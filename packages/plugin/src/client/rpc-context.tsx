@@ -26,7 +26,14 @@ export type PluginSubscribe = (
   observer: PluginSubscriptionObserver,
 ) => PluginSubscriptionHandle;
 
+export type PluginHostInvoke = (
+  serverId: string,
+  method: string,
+  input: unknown,
+) => Promise<unknown>;
+
 export interface PluginRpcContextValue {
+  invokeOnHost?: PluginHostInvoke;
   invoke(method: string, input: unknown): Promise<unknown>;
   subscribe: PluginSubscribe;
 }
@@ -40,13 +47,18 @@ export function usePluginRpcContextValue(): PluginRpcContextValue | null {
 export function PluginRpcProvider({
   children,
   invoke,
+  invokeOnHost,
   subscribe,
 }: {
   children: ReactNode;
+  invokeOnHost?: PluginHostInvoke;
   invoke(method: string, input: unknown): Promise<unknown>;
   subscribe: PluginSubscribe;
 }) {
-  const value = useMemo(() => ({ invoke, subscribe }), [invoke, subscribe]);
+  const value = useMemo(
+    () => ({ invoke, invokeOnHost, subscribe }),
+    [invoke, invokeOnHost, subscribe],
+  );
   return <PluginRpcContext.Provider value={value}>{children}</PluginRpcContext.Provider>;
 }
 
@@ -60,6 +72,25 @@ export function useRpc<InputSchema extends ZodType, OutputSchema extends ZodType
     (input: PluginWireInput<ZodInput<InputSchema>>) =>
       callPluginRpc(contract, context.invoke, input),
     [context, contract],
+  );
+}
+
+/** Calls a server RPC on the same plugin's installation on an explicitly selected host. */
+export function useHostRpc<InputSchema extends ZodType, OutputSchema extends ZodType>(
+  contract: PluginRpcContract<InputSchema, OutputSchema>,
+): (
+  serverId: string,
+  input: PluginWireInput<ZodInput<InputSchema>>,
+) => Promise<ZodOutput<OutputSchema>> {
+  const context = usePluginRpcContextValue();
+  if (!context) throw new Error("useHostRpc must run inside a contributed plugin surface");
+  const invoke = context.invokeOnHost;
+  return useCallback(
+    (serverId, input) => {
+      if (!invoke) return Promise.reject(new Error("Host-targeted plugin RPC is unavailable"));
+      return callPluginRpc(contract, (method, parsed) => invoke(serverId, method, parsed), input);
+    },
+    [invoke, contract],
   );
 }
 

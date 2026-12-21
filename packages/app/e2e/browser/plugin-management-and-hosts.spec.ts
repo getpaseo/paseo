@@ -1411,6 +1411,11 @@ test("plugin discovers offline hosts and borrows another host without installing
   await withHostClientsScenario(page, async (hosts) => {
     await hosts.expectOnline();
     await readHost(page, "selected", "selected:plugins=true");
+    await hosts.identify("Primary", "Primary RPC");
+    await hosts.identify(
+      "Secondary",
+      `Plugin host-clients is unavailable on host ${hosts.serverId}`,
+    );
     await readHost(page, "Secondary", `${hosts.serverId}:plugins=false`);
     await hosts.disposeSecondaryAndExpectObservationReleased();
     await readHost(page, "Secondary", `${hosts.serverId}:plugins=false`);
@@ -1422,7 +1427,11 @@ test("plugin discovers offline hosts and borrows another host without installing
     await readHost(page, "Secondary", `${hosts.serverId}:plugins=false`);
     await hosts.useCompactLayout();
     await readHost(page, "Secondary", `${hosts.serverId}:plugins=false`);
+    await hosts.installSecondaryPlugin();
+    await hosts.identify("Secondary", "Secondary RPC");
+    await hosts.identify("Primary", "Primary RPC");
     await hosts.disconnectSecondary();
+    await hosts.identify("Secondary", `Paseo host is disconnected: ${hosts.serverId}`);
     await readHost(page, "Secondary", `Paseo host is disconnected: ${hosts.serverId}`);
     await readHost(page, "selected", "selected:plugins=true");
   });

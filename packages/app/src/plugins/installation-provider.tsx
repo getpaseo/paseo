@@ -71,7 +71,11 @@ function PluginRuntimeProviders({
   children: ReactNode;
 }) {
   return (
-    <PluginRpcProvider invoke={plugin.invoke} subscribe={plugin.subscribe}>
+    <PluginRpcProvider
+      invoke={plugin.invoke}
+      invokeOnHost={plugin.invokeOnHost}
+      subscribe={plugin.subscribe}
+    >
       <PluginTranslationProvider runtime={plugin.i18n}>
         <PluginHandleSources plugin={plugin}>
           <PluginClientStateProvider source={state}>{children}</PluginClientStateProvider>
