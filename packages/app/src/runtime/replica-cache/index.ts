@@ -427,7 +427,10 @@ function isStoredAgentSnapshotCollections(s: Record<string, unknown>): boolean {
     isRecord(s.capabilities) &&
     Array.isArray(s.availableModes) &&
     Array.isArray(s.pendingPermissions) &&
-    s.pendingPermissions.length === 0 &&
+    s.pendingPermissions.every(isRecord) &&
+    // Require the marker so rows written before pending permissions were cached invalidate the
+    // agent cursor and refetch from the daemon.
+    s.pendingPermissionsCached === true &&
     isRecord(s.labels) &&
     // Require metadata so older rows invalidate the agent cursor and refetch from the daemon.
     isRecord(s.metadata) &&
@@ -927,7 +930,8 @@ function serializeAgent(agent: Agent): StoredAgent {
     capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
     availableModes: agent.availableModes,
-    pendingPermissions: [],
+    pendingPermissions: agent.pendingPermissions,
+    pendingPermissionsCached: true as const,
     persistence: null,
     ...(agent.runtimeInfo !== undefined ? { runtimeInfo: agent.runtimeInfo } : {}),
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
