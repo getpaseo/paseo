@@ -86,10 +86,11 @@ function framesAfter(current: AgentSnapshotPayload | null, frames: RemoteFrame[]
   );
 }
 
+/** A null `turnId` is the latest turn of an older host that ended while disconnected, unnamed. */
 async function readTurnReply(
   client: DaemonClient,
   agentId: string,
-  turnId: string | undefined,
+  turnId: string | null | undefined,
 ): Promise<string | null> {
   const rows: FetchAgentTimelinePayload["entries"] = [];
   let before: FetchAgentTimelinePayload["startCursor"] = null;
@@ -100,6 +101,11 @@ async function readTurnReply(
       timeout: REPLY_READ_TIMEOUT_MS,
     });
     rows.unshift(...result.entries);
+    if (turnId === null) {
+      // Prompts are recorded too, so an older turn's reply is never the newest row.
+      const isNewest = rows.at(-1)?.item.type === "assistant_message";
+      return isNewest ? lastAssistantMessageText(rows) : null;
+    }
     const reply = lastAssistantMessageText(rows, turnId);
     if (reply !== null) return reply;
     before = result.startCursor;
@@ -207,8 +213,10 @@ export function remoteObservation(client: DaemonClient): HostObservation {
         for (const frame of newerFrames) deliver(frame);
         return {
           current: current && observeRemoteAgent(current),
-          readTurnReply: (turnId) =>
-            readTurnReply(client, agentId, legacy && turnId ? legacy.turnId(turnId) : turnId),
+          readTurnReply: (turnId) => {
+            const hostTurnId = legacy && turnId ? (legacy.turnId(turnId) ?? null) : turnId;
+            return readTurnReply(client, agentId, hostTurnId);
+          },
           release,
         };
       } catch (error) {

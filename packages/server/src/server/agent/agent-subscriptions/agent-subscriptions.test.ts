@@ -851,7 +851,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "peer",
       targetAgentId: "b",
       initiallyActive: false,
-      initialSettledTurnId: "t0",
+      idleTarget: { lastSettledTurnId: "t0" },
     });
     await vi.waitFor(() => h.streamFor("peer", "b"));
     const stream = h.streamFor("peer", "b");
@@ -886,7 +886,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       targetAgentId: "remote-child",
       targetServerId: "srv_remote",
       initiallyActive: false,
-      initialSettledTurnId: "remote-turn-1",
+      idleTarget: { lastSettledTurnId: "remote-turn-1" },
     });
     await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
     const stream = h.streamFor("parent", "remote-child", "srv_remote");

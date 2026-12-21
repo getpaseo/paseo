@@ -53,7 +53,11 @@ export {
   observeAgent,
   streamEventFrame,
 } from "./internal/agent-frame.js";
-export { isLegacySettledToken, remoteSettledToken } from "./internal/legacy-settlement.js";
+export {
+  isLegacySettledToken,
+  remoteSettledToken,
+  type SettledAgent,
+} from "./internal/legacy-settlement.js";
 export { isRemoteSnapshotActive } from "./internal/remote-observation.js";
 
 export class HostOperationRejectedError extends Error {

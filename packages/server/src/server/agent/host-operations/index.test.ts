@@ -1554,7 +1554,7 @@ test.each([
 
 test("remote observation rejects when the routed connection drops during subscription bootstrap", async () => {
   const h = createRemoteHost();
-  const subscription = h.hold("agent.timeline.set_subscription.request");
+  const subscription = h.hold(["agent.timeline.set_subscription.request"]);
   const lifetime = new AbortController();
 
   const outcome = await h.resolver.use(

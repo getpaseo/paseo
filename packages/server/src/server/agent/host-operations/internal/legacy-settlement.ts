@@ -11,14 +11,18 @@ import {
 
 const TOKEN_PREFIX = "remote:";
 const QUEUED_PROMPT_WAIT_MS = 100;
-const MAX_REMEMBERED_TURNS = 32;
 
 export function isLegacySettledToken(token: string | null): boolean {
   return token?.startsWith(TOKEN_PREFIX) ?? false;
 }
 
-/** The turn an idle remote agent settled on, or a stand-in when its host does not name one. */
-export function remoteSettledToken(snapshot: AgentSnapshotPayload): string | null {
+/** An idle agent's last settled turn, or when its host does not name one, when it last changed. */
+export type SettledAgent =
+  | { lastSettledTurnId: string | null }
+  | { lastSettledTurnId?: undefined; updatedAt: string };
+
+/** The turn an idle agent settled on, or a stand-in when its host does not name one. */
+export function remoteSettledToken(snapshot: SettledAgent): string | null {
   if (snapshot.lastSettledTurnId !== undefined) return snapshot.lastSettledTurnId;
   return `${TOKEN_PREFIX}${snapshot.updatedAt}`;
 }
@@ -31,12 +35,6 @@ export function createLegacySettlement(isActive: (snapshot: AgentSnapshotPayload
   let token: string | null = null;
   let endedTurnId: string | undefined;
   const turnIds = new Map<string, string>();
-
-  function rememberTurn(): void {
-    if (!token || !endedTurnId) return;
-    turnIds.set(token, endedTurnId);
-    if (turnIds.size > MAX_REMEMBERED_TURNS) turnIds.delete(turnIds.keys().next().value!);
-  }
 
   function beginWork(): void {
     token = null;
@@ -65,7 +63,7 @@ export function createLegacySettlement(isActive: (snapshot: AgentSnapshotPayload
       }
       if (!token) {
         token = remoteSettledToken(snapshot);
-        rememberTurn();
+        if (token && endedTurnId) turnIds.set(token, endedTurnId);
       }
       return { ...snapshot, lastSettledTurnId: token };
     },
@@ -82,12 +80,12 @@ export function createLegacySettlement(isActive: (snapshot: AgentSnapshotPayload
         beginWork();
       } else {
         endedTurnId = getAgentStreamEventTurnId(event);
-        rememberTurn();
+        if (token && endedTurnId) turnIds.set(token, endedTurnId);
       }
       return { ...event, turnId: token ?? undefined };
     },
 
-    /** The host's own turn ID, which its timeline rows carry. */
+    /** The host's own turn ID, unknown for a turn that ended while disconnected. */
     turnId: (settledToken: string) => turnIds.get(settledToken),
   };
 }

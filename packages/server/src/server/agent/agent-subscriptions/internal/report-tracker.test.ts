@@ -7,16 +7,18 @@ function callTool(tracker: ReportTracker, turnId: string | undefined, name: stri
   tracker.onActivity({ ...call, status: "completed" });
 }
 
-test("a turn stays reported however late it is asked about", () => {
+test("a turn stays reported until a later outcome is handled, however many turns follow", () => {
   const tracker = createReportTracker({ remote: true });
-  tracker.onActivity({ type: "turn_started", turnId: "t1" });
+  tracker.onActivity({ type: "turn_started", turnId: "t0" });
   tracker.markReported();
-  tracker.onActivity({ type: "turn_ended", turnId: "t1" });
-  tracker.onActivity({ type: "turn_started", turnId: "t2" });
-  callTool(tracker, "t2", "Bash");
-
-  expect(tracker.isReported("t1")).toBe(true);
-  expect(tracker.isReported("t2")).toBe(false);
+  for (let turn = 0; turn < 100; turn++) {
+    tracker.onActivity({ type: "turn_ended", turnId: `t${turn}` });
+  }
+  tracker.forgetTurnsBefore("t0");
+  expect(tracker.isReported("t0")).toBe(true);
+  expect(tracker.isReported("t1")).toBe(false);
+  tracker.forgetTurnsBefore("t1");
+  expect(tracker.isReported("t0")).toBe(false);
 });
 
 test("a report that arrives before the first frame of its turn counts for that turn", () => {

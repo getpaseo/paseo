@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { remoteSettledToken } from "../host-operations/index.js";
 import { createRemoteHost, type RemoteHost } from "../test-utils/remote-host.js";
 import {
   createAgentSubscriptions,
@@ -16,7 +17,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
 });
 
-/** Watches the remote agent, and returns once the watch has handled the state it opened with. */
+/** Watches the remote agent, and returns once the host has sent the state the watch opens with. */
 async function watchRemote(
   remote: RemoteHost,
   options: {
@@ -29,18 +30,13 @@ async function watchRemote(
   const { agentId, serverId, resolver } = remote;
   const store = createMemoryAgentSubscriptionStore();
   const notices: string[] = [];
-  let opened = 0;
   let announce: Parameters<SubscriptionMessages["onEnqueued"]>[0] = () => {};
   const messages: SubscriptionMessages = {
     async enqueue(message) {
       notices.push(message.text);
-      return {
-        status: "queued",
-        messageId: message.messageId ?? "notice",
-        activeTurnBehavior: "steer",
-        guidance: "",
-        dispatched: Promise.resolve("turn_started" as const),
-      };
+      const messageId = message.messageId ?? "notice";
+      const dispatched = Promise.resolve("turn_started" as const);
+      return { status: "queued", messageId, activeTurnBehavior: "steer", guidance: "", dispatched };
     },
     hasPending: () => false,
     onEnqueued(listener) {
@@ -57,24 +53,8 @@ async function watchRemote(
     maxRetryDelayMs: 5,
     messages: () => messages,
     callerIsActive: async () => true,
-    async open(record, signal, reportTracker) {
-      const session = await openSubscriptionObservation({
-        resolver,
-        record,
-        signal,
-        reportTracker,
-      });
-      let reads = 0;
-      return {
-        ...session,
-        next() {
-          reads += 1;
-          // The watch asks for a second event once it has handled the opening state.
-          if (reads === 2) opened += 1;
-          return session.next();
-        },
-      };
-    },
+    open: (record, signal, reportTracker) =>
+      openSubscriptionObservation({ resolver, record, signal, reportTracker }),
     hasLocalRootWork: () => false,
     wasTurnTriggeredOnlyByNotificationFrom: () => false,
     getLocalTargetInfo: async () => null,
@@ -86,14 +66,14 @@ async function watchRemote(
   }
   await subscriptions.start();
   if (!options.saved) {
-    const { initiallyActive = false } = options;
+    const { initiallyActive } = options;
     await subscriptions.subscribe({
       ...edge,
       initiallyActive,
-      initialSettledTurnId: remote.idleToken,
+      idleTarget: initiallyActive ? undefined : remote.snapshot(),
     });
   }
-  const waitForOpen = (times: number) => vi.waitFor(() => expect(opened).toBe(times));
+  const waitForOpen = (times: number) => vi.waitFor(() => expect(remote.openings()).toBe(times));
   await (options.until ?? waitForOpen(1));
   return {
     notices,
@@ -123,7 +103,7 @@ test.each([{ legacy: false }, { legacy: true }])(
     const watch = await watchRemote(remote);
     remote.start("t1");
     watch.report();
-    const reads = remote.hold(...replyReads);
+    const reads = remote.hold(replyReads);
     remote.finish("t1");
     remote.start("t2");
     reads.release();
@@ -138,7 +118,7 @@ test.each([{ legacy: false }, { legacy: true }])(
   async ({ legacy }) => {
     const remote = createRemoteHost({ legacy });
     const watch = await watchRemote(remote);
-    const reads = remote.hold(...replyReads);
+    const reads = remote.hold(replyReads);
     remote.start("t1");
     remote.finish("t1");
     await reads.requested;
@@ -154,7 +134,7 @@ test("reply reads that never answer hold back a notice for seconds, not minutes"
   const remote = createRemoteHost();
   const watch = await watchRemote(remote);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const reads = remote.hold(...replyReads);
+  const reads = remote.hold(replyReads);
   remote.start("t1");
   remote.finish("t1");
   remote.start("t2");
@@ -171,19 +151,28 @@ test("reply reads that never answer hold back a notice for seconds, not minutes"
   expect(watch.notices[1]).toContain("Reply t2");
 });
 
-test("a turn stopped before it replied does not quote the turn before it", async () => {
-  const remote = createRemoteHost();
-  const watch = await watchRemote(remote);
-  remote.start("t1");
-  remote.finish("t1");
-  await expectReplies(watch, ["t1"]);
-  remote.start("t2");
-  remote.cancel("t2");
+test.each([
+  { legacy: false, offline: false, reason: "was canceled" },
+  { legacy: false, offline: true, reason: "finished" },
+  { legacy: true, offline: true, reason: "finished" },
+])(
+  "a turn stopped before it replied does not quote the turn before it (legacy: $legacy, offline: $offline)",
+  async ({ legacy, offline, reason }) => {
+    const remote = createRemoteHost({ legacy });
+    const watch = await watchRemote(remote);
+    remote.start("t1");
+    remote.finish("t1");
+    await expectReplies(watch, ["t1"]);
+    if (offline) remote.disconnect();
+    remote.start("t2");
+    remote.cancel("t2");
+    remote.reconnect();
 
-  await vi.waitFor(() => expect(watch.notices).toHaveLength(2));
-  expect(watch.notices[1]).toContain("was canceled");
-  expect(watch.notices[1]).not.toContain("Reply");
-});
+    await vi.waitFor(() => expect(watch.notices).toHaveLength(2));
+    expect(watch.notices[1]).toContain(reason);
+    expect(watch.notices[1]).not.toContain("Reply");
+  },
+);
 
 test.each([{ legacy: false }, { legacy: true }])(
   "a dropped link announces the turn that finished offline, then live turns again (legacy: $legacy)",
@@ -201,7 +190,8 @@ test.each([{ legacy: false }, { legacy: true }])(
     await expectReplies(watch, ["t1", "t2"]);
 
     // Reopening with nothing new repeats nothing.
-    await watch.waitForOpen(2);
+    const settled = remoteSettledToken(remote.snapshot());
+    await vi.waitFor(async () => expect(await watch.savedToken()).toBe(settled));
     remote.disconnect();
     remote.reconnect();
     await watch.waitForOpen(3);
@@ -224,27 +214,30 @@ test("two turns that share updatedAt are both announced", async () => {
   await expectReplies(watch, ["t1", "t2"]);
 });
 
-test("a turn that settles while the watch opens is announced once", async () => {
-  const remote = createRemoteHost();
-  remote.finish("a");
-  const fetch = remote.hold("fetch_agent_request");
-  const watch = await watchRemote(remote, { saved: "a", until: fetch.requested });
-  remote.stream({ type: "turn_completed", provider, turnId: "a" });
-  remote.start("b");
-  remote.finish("b");
-  fetch.release();
-  await vi.waitFor(async () => expect(await watch.savedToken()).toBe("b"));
+test.each([{ stale: false }, { stale: true }])(
+  "a turn that settles while the watch opens is announced once (stale fetch: $stale)",
+  async ({ stale }) => {
+    const remote = createRemoteHost();
+    remote.finish("a");
+    const fetch = remote.hold(["fetch_agent_request"], { stale });
+    const watch = await watchRemote(remote, { saved: "a", until: fetch.requested });
+    remote.stream({ type: "turn_completed", provider, turnId: "a" });
+    remote.start("b");
+    remote.finish("b");
+    fetch.release();
+    await vi.waitFor(async () => expect(await watch.savedToken()).toBe("b"));
 
-  remote.start("c");
-  remote.finish("c");
-  await expectReplies(watch, ["b", "c"]);
-});
+    remote.start("c");
+    remote.finish("c");
+    await expectReplies(watch, ["b", "c"]);
+  },
+);
 
 test("a permission resolved while the watch opens is not announced", async () => {
   const remote = createRemoteHost();
   const request = { id: "write", provider, name: "Write", kind: "tool" as const };
   remote.update({ status: "running", pendingPermissions: [request] });
-  const fetch = remote.hold("fetch_agent_request");
+  const fetch = remote.hold(["fetch_agent_request"]);
   const watch = await watchRemote(remote, { initiallyActive: true, until: fetch.requested });
   const resolution = { behavior: "allow" as const };
   remote.stream({ type: "permission_resolved", provider, requestId: "write", resolution });

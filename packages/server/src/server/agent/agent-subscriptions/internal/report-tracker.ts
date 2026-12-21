@@ -22,6 +22,8 @@ export interface ReportTracker {
   onActivity(event: SubscriptionActivityEvent): void;
   /** True when the target messaged its subscriber in that turn and did no further tool work. */
   isReported(turnId?: string): boolean;
+  /** Outcomes are handled in turn order, so handling one means earlier turns are not asked about. */
+  forgetTurnsBefore(turnId: string): void;
 }
 
 export function isSendAgentPromptTool(name: string): boolean {
@@ -36,55 +38,39 @@ export function isSendAgentPromptTool(name: string): boolean {
   );
 }
 
-interface TurnReport {
-  /** Unset until a frame names the turn. */
-  id?: string;
-  ended: boolean;
-  reported: boolean;
-  workedAfterReport: boolean;
-  awaitingSendTool: boolean;
-  activeToolCalls: Set<string>;
-  activeSendCalls: Set<string>;
-}
-
-const MAX_TRACKED_TURNS = 32;
-
-function createTurnReport(): TurnReport {
+function createTurnReport() {
   return {
+    /** Unset until a frame names the turn. */
+    id: undefined as string | undefined,
     ended: false,
     reported: false,
     workedAfterReport: false,
     awaitingSendTool: false,
-    activeToolCalls: new Set(),
-    activeSendCalls: new Set(),
+    activeToolCalls: new Set<string>(),
+    activeSendCalls: new Set<string>(),
   };
 }
 
 /**
- * Tracks whether a watched target already reported directly to its subscriber at the end of a turn.
- * A target that calls `send_agent_prompt` and wraps up does not need a duplicate `finished` wakeup;
- * a target that runs further tools or starts a new turn still gets one. Each turn keeps its own
- * record, so handling one turn late does not depend on what later turns did.
+ * Tracks whether a watched target already reported directly to its subscriber at the end of its
+ * current turn. A target that calls `send_agent_prompt` and wraps up does not need a duplicate
+ * `finished` wakeup; a target that runs further tools or starts a new turn clears the mark so its
+ * later completion still fires. Durable subscriptions remain active regardless.
+ * Each turn keeps its own record, so handling one late does not depend on what later turns did.
  */
 export function createReportTracker(options: { remote: boolean }): ReportTracker {
   let latest = createTurnReport();
-  const turns = [latest];
-
-  function beginTurn(): TurnReport {
-    latest = createTurnReport();
-    turns.push(latest);
-    if (turns.length > MAX_TRACKED_TURNS) turns.shift();
-    return latest;
-  }
+  const namedTurns = new Map<string, typeof latest>();
 
   /** A report can arrive before the first frame of its turn; that frame then names the record. */
-  function turnFor(turnId: string | undefined): TurnReport {
+  function turnFor(turnId: string | undefined): typeof latest {
     if (!turnId) return latest;
-    const known = turns.find((turn) => turn.id === turnId);
+    const known = namedTurns.get(turnId);
     if (known) return known;
-    const turn = latest.ended || latest.id ? beginTurn() : latest;
-    turn.id = turnId;
-    return turn;
+    if (latest.ended || latest.id) latest = createTurnReport();
+    latest.id = turnId;
+    namedTurns.set(turnId, latest);
+    return latest;
   }
 
   return {
@@ -95,7 +81,7 @@ export function createReportTracker(options: { remote: boolean }): ReportTracker
     },
     onActivity(event) {
       if (event.type === "turn_started" && !event.turnId && latest.ended) {
-        beginTurn();
+        latest = createTurnReport();
         return;
       }
       const turn = turnFor(event.turnId);
@@ -120,9 +106,16 @@ export function createReportTracker(options: { remote: boolean }): ReportTracker
       }
     },
     isReported(turnId) {
-      const named = turnId ? turns.find((turn) => turn.id === turnId) : latest;
+      const named = turnId ? namedTurns.get(turnId) : latest;
       const turn = named ?? (latest.id ? undefined : latest);
       return turn !== undefined && turn.reported && !turn.workedAfterReport;
+    },
+    forgetTurnsBefore(turnId) {
+      if (!namedTurns.has(turnId)) return;
+      for (const earlier of namedTurns.keys()) {
+        if (earlier === turnId) return;
+        namedTurns.delete(earlier);
+      }
     },
   };
 }

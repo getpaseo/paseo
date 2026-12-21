@@ -13,6 +13,8 @@ import {
   type AgentObservation,
   HostObservationError,
   isLegacySettledToken,
+  type SettledAgent,
+  remoteSettledToken,
   isRemoteSnapshotActive,
 } from "../host-operations/index.js";
 import {
@@ -93,8 +95,8 @@ export interface SubscribeAgentInput {
   initiallyActive?: boolean;
   /** True only when subscribing before an initial turn has started (e.g., `create_agent`). */
   awaitingInitialRun?: boolean;
-  /** Initial `lastNotifiedTurnId` when subscribing to an already-settled target so old turns are not replayed. */
-  initialSettledTurnId?: string | null;
+  /** The state of a target that is already idle, so the turn it settled on is not announced. */
+  idleTarget?: SettledAgent;
 }
 
 export interface AgentSubscriptionView {
@@ -204,7 +206,7 @@ const DEFAULT_RETRY_DELAY_MS = 1000;
 const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
 const REPLY_READ_ATTEMPTS = 3;
 /** Saved for a target that had settled no turn when it was subscribed to. */
-export const NO_SETTLED_TURN = "settled:initial";
+const NO_SETTLED_TURN = "settled:initial";
 
 function edgeKey(
   subscriberAgentId: string,
@@ -1011,7 +1013,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
     ): Promise<void> {
       if (event.final) watch.latestSnapshot = event.final;
-      if (event.turnId) watch.latestTurnId = event.turnId;
+      if (event.turnId) {
+        watch.latestTurnId = event.turnId;
+        watch.reportTracker.forgetTurnsBefore(event.turnId);
+      }
       if (event.status === "error" || event.reason === "was canceled") {
         await handleErrorOutcomeEvent(event);
         return;
@@ -1218,8 +1223,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           targetAgentId: input.targetAgentId,
           targetServerId,
           boundToParent,
-          ...(input.initialSettledTurnId !== undefined
-            ? { lastNotifiedTurnId: input.initialSettledTurnId }
+          ...(input.idleTarget
+            ? { lastNotifiedTurnId: remoteSettledToken(input.idleTarget) ?? NO_SETTLED_TURN }
             : {}),
         });
         attachWatch(record, {

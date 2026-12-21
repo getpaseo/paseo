@@ -14,10 +14,12 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
   let link: { reply(message: object): void; drop(): void } | null = null;
   let hostStatus: HostStatus | "removed" = "online";
   let directoryReads = 0;
+  let openings = 0;
   let promptQueued = false;
   let directoryFails = false;
-  const held = new Map<string, (answer: () => void) => void>();
-  const rows: Array<{ turnId: string; text: string }> = [];
+  /** `prepare` builds the response, and returns the function that sends it. */
+  const held = new Map<string, (prepare: () => () => void) => void>();
+  const rows: Array<{ turnId: string; item: { type: string; text: string } }> = [];
   const at = new Date(clock).toISOString();
   const stored = { id: AGENT_ID, cwd: "/tmp", provider, labels: {}, createdAt: at, updatedAt: at };
   let agent: AgentSnapshotPayload = {
@@ -59,9 +61,8 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
       const view = { direction: "tail", projection: "projected", epoch: "epoch" };
       const window = { minSeq: 1, maxSeq: rows.length, nextSeq: rows.length + 1 };
       const row = { provider, timestamp: agent.updatedAt, sourceSeqRanges: [], collapsed: [] };
-      const entries = rows.map(({ turnId, text }, index) => {
-        const item = { type: "assistant_message", text };
-        return { ...row, turnId, item, seqStart: index + 1, seqEnd: index + 1 };
+      const entries = rows.map((entry, index) => {
+        return { ...row, ...entry, seqStart: index + 1, seqEnd: index + 1 };
       });
       const payload = { agentId: AGENT_ID, agent, ...view, ...flags, window, ...range, entries };
       return { type: "fetch_agent_timeline_response", payload };
@@ -78,20 +79,11 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
         directoryReads += 1;
         const self = { serverId: "origin", label: "Origin" };
         if (hostStatus === "removed") return { self, hosts: [] };
-        const host = {
-          registrationId: "remote",
-          serverId: SERVER_ID,
-          status: hostStatus,
-          label: null,
-          source: { id: "manual", key: "remote" },
-          metadata: {},
-          enabled: true,
-          targetDescription: "Remote",
-          lastOnlineAt: null,
-          nextRetryAt: null,
-          error: null,
-        };
-        return { self, hosts: [host] };
+        const source = { id: "manual", key: "remote" };
+        const ids = { registrationId: "remote", serverId: SERVER_ID, label: null, source };
+        const details = { metadata: {}, enabled: true, targetDescription: "Remote" };
+        const connection = { lastOnlineAt: null, nextRetryAt: null, error: null };
+        return { self, hosts: [{ ...ids, ...details, ...connection, status: hostStatus }] };
       },
       openRoute: async ({ frame, ended }) => {
         if (hostStatus !== "online") throw new Error("Host is offline");
@@ -116,14 +108,18 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
             }
             const respond = responses[message?.type];
             if (!respond) return;
-            const answer = () => {
+            const prepare = () => {
               const response = respond(message);
               const payload = { requestId: message.requestId, ...response.payload };
-              reply({ type: response.type, payload });
+              return () => {
+                reply({ type: response.type, payload });
+                // An observation makes this request last. Everything sent after it is live.
+                const last = options.legacy ? "wait_for_finish_request" : "fetch_agent_request";
+                if (message.type === last) openings += 1;
+              };
             };
-            const holdAnswer = held.get(message.type);
-            if (holdAnswer) holdAnswer(answer);
-            else answer();
+            const hold = held.get(message.type) ?? ((answer) => answer()());
+            hold(prepare);
           },
           close() {
             closed = true;
@@ -147,15 +143,16 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
         },
       },
     }),
-    /** The token a new subscription to this idle host's agent starts from. */
-    idleToken: options.legacy ? `remote:${agent.updatedAt}` : "settled:initial",
-    /** Leaves requests of these types unanswered until `release`. */
-    hold(...types: string[]) {
+    snapshot: () => agent,
+    /** How many observations have been sent everything they open with. */
+    openings: () => openings,
+    /** Answers these requests at `release`, or with `stale`, as they stood when they arrived. */
+    hold(types: string[], { stale = false } = {}) {
       const answers: Array<() => void> = [];
       const requested = Promise.withResolvers<void>();
       for (const type of types) {
-        held.set(type, (answer) => {
-          answers.push(answer);
+        held.set(type, (prepare) => {
+          answers.push(stale ? prepare() : () => prepare()());
           requested.resolve();
         });
       }
@@ -184,11 +181,12 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
     },
     start(turnId: string) {
       promptQueued = false;
+      rows.push({ turnId, item: { type: "user_message", text: `Prompt ${turnId}` } });
       remote.stream({ type: "turn_started", provider, turnId });
       remote.update({ status: "running" });
     },
     finish(turnId: string, patch: Partial<AgentSnapshotPayload> = {}) {
-      rows.push({ turnId, text: `Reply ${turnId}` });
+      rows.push({ turnId, item: { type: "assistant_message", text: `Reply ${turnId}` } });
       remote.update({ status: "idle", lastSettledTurnId: turnId, ...patch });
       remote.stream({ type: "turn_completed", provider, turnId });
     },
