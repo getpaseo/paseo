@@ -1,4 +1,4 @@
-import React, { act, createRef } from "react";
+import React, { act, createRef, Profiler, useCallback, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,8 +8,10 @@ import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
-import type { StreamViewportHandle } from "./strategy";
+import { useIsNearBottom, useNearBottom } from "./near-bottom";
+import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -65,6 +67,38 @@ function countRenderedRows(): number {
   return host.querySelectorAll('[data-testid^="native-row-"]').length;
 }
 
+function Shell({ children }: { children: ReactNode }) {
+  return (
+    <ViewportProvider>
+      <ShellLayoutProvider intent={INTENT} reconcileOverlayStore={false}>
+        <KeyboardShiftProvider>
+          <MobilePanelsProvider>
+            <RetainedPanelActivity active>{children}</RetainedPanelActivity>
+          </MobilePanelsProvider>
+        </KeyboardShiftProvider>
+      </ShellLayoutProvider>
+    </ViewportProvider>
+  );
+}
+
+// Forty short rows fit inside the draw distance, so scrolling them mounts and unmounts nothing.
+const SHORT_ROW_COUNT = 40;
+const SHORT_ROW_STYLE = { height: 40 };
+const SHORT_VIEWPORT_STYLE = { height: 100 };
+
+function renderShortRow(item: StreamItem) {
+  return <View testID={`native-row-${item.id}`} style={SHORT_ROW_STYLE} />;
+}
+
+let commits = 0;
+function countCommit() {
+  commits += 1;
+}
+
+async function loadNoHistory() {
+  return true;
+}
+
 describe("computeEstimatedNativeListSize", () => {
   it("subtracts headerHeight once when non-floating and insets.top when floating, using solver geometry", () => {
     const viewport = {
@@ -118,64 +152,56 @@ describe("NativeStreamViewport", () => {
 
     await act(async () => {
       root.render(
-        <ViewportProvider>
-          <ShellLayoutProvider intent={INTENT} reconcileOverlayStore={false}>
-            <KeyboardShiftProvider>
-              <MobilePanelsProvider>
-                <RetainedPanelActivity active>
-                  <View style={FILL}>
-                    {strategy.render({
-                      agentId: "agent-1",
-                      segments: {
-                        historyVirtualized: [],
-                        historyMounted: rows,
-                        liveHead: [],
-                      },
-                      boundary: {
-                        hasVirtualizedHistory: false,
-                        hasMountedHistory: true,
-                        hasLiveHead: false,
-                      },
-                      renderers: {
-                        renderHistoryVirtualizedRow: () => null,
-                        renderHistoryMountedRow: (item) => (
-                          <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                        ),
-                        renderLiveHeadRow: (item) => (
-                          <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                        ),
-                        renderLiveAuxiliary: () => null,
-                      },
-                      listEmptyComponent: null,
-                      viewportRef,
-                      routeBottomAnchorRequest: null,
-                      isAuthoritativeHistoryReady: true,
-                      isInitialHistoryLoading: false,
-                      revealInitialHistory: true,
-                      onInitialHistoryVisibilityChange: (visible) => {
-                        visibilityEvents.push(visible);
-                        if (visible && rowsAtFirstVisibility === null) {
-                          rowsAtFirstVisibility = countRenderedRows();
-                          nearBottomCountAtFirstVisibility = nearBottomEvents.length;
-                        }
-                      },
-                      onNearBottomChange: (value) => nearBottomEvents.push(value),
-                      onNearHistoryStart: async () => false,
-                      isLoadingOlderHistory: false,
-                      hasOlderHistory: false,
-                      olderHistoryProgressKey: null,
-                      scrollEnabled: true,
-                      listStyle: FILL,
-                      baseListContentContainerStyle: undefined,
-                      forwardListContentContainerStyle: undefined,
-                      contentMaxWidth: undefined,
-                    })}
-                  </View>
-                </RetainedPanelActivity>
-              </MobilePanelsProvider>
-            </KeyboardShiftProvider>
-          </ShellLayoutProvider>
-        </ViewportProvider>,
+        <Shell>
+          <View style={FILL}>
+            {strategy.render({
+              agentId: "agent-1",
+              segments: {
+                historyVirtualized: [],
+                historyMounted: rows,
+                liveHead: [],
+              },
+              boundary: {
+                hasVirtualizedHistory: false,
+                hasMountedHistory: true,
+                hasLiveHead: false,
+              },
+              renderers: {
+                renderHistoryVirtualizedRow: () => null,
+                renderHistoryMountedRow: (item) => (
+                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                ),
+                renderLiveHeadRow: (item) => (
+                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                ),
+                renderLiveAuxiliary: () => null,
+              },
+              listEmptyComponent: null,
+              viewportRef,
+              routeBottomAnchorRequest: null,
+              isAuthoritativeHistoryReady: true,
+              isInitialHistoryLoading: false,
+              revealInitialHistory: true,
+              onInitialHistoryVisibilityChange: (visible) => {
+                visibilityEvents.push(visible);
+                if (visible && rowsAtFirstVisibility === null) {
+                  rowsAtFirstVisibility = countRenderedRows();
+                  nearBottomCountAtFirstVisibility = nearBottomEvents.length;
+                }
+              },
+              onNearBottomChange: (value) => nearBottomEvents.push(value),
+              onNearHistoryStart: async () => false,
+              isLoadingOlderHistory: false,
+              hasOlderHistory: false,
+              olderHistoryProgressKey: null,
+              scrollEnabled: true,
+              listStyle: FILL,
+              baseListContentContainerStyle: undefined,
+              forwardListContentContainerStyle: undefined,
+              contentMaxWidth: undefined,
+            })}
+          </View>
+        </Shell>,
       );
     });
 
@@ -189,5 +215,101 @@ describe("NativeStreamViewport", () => {
     await expect.poll(countRenderedRows).toBeGreaterThan((rowsAtFirstVisibility ?? 0) + 4);
     // Check the full event sequence after expansion finishes so late duplicates fail.
     expect(visibilityEvents).toEqual([false, true]);
+  });
+
+  it("commits nothing while a reader scrolls between the thresholds", async () => {
+    const strategy = createNativeStreamStrategy();
+    const rows = makeRows(SHORT_ROW_COUNT);
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const renderers: StreamRenderInput["renderers"] = {
+      renderHistoryVirtualizedRow: () => null,
+      renderHistoryMountedRow: renderShortRow,
+      renderLiveHeadRow: renderShortRow,
+      renderLiveAuxiliary: () => null,
+    };
+    const reports: boolean[] = [];
+    commits = 0;
+
+    // The stream with the one subscriber `onNearBottomChange` has in the app: the button.
+    function Timeline() {
+      const nearBottom = useNearBottom("agent");
+      const isNearBottom = useIsNearBottom(nearBottom);
+      const report = useCallback(
+        (value: boolean) => {
+          reports.push(value);
+          nearBottom.set(value);
+        },
+        [nearBottom],
+      );
+      return (
+        <View style={SHORT_VIEWPORT_STYLE}>
+          {strategy.render({
+            agentId: "agent",
+            segments: { historyVirtualized: [], historyMounted: rows, liveHead: [] },
+            boundary: {
+              hasVirtualizedHistory: false,
+              hasMountedHistory: true,
+              hasLiveHead: false,
+            },
+            renderers,
+            listEmptyComponent: null,
+            viewportRef,
+            routeBottomAnchorRequest: null,
+            isAuthoritativeHistoryReady: true,
+            onNearBottomChange: report,
+            onNearHistoryStart: loadNoHistory,
+            isLoadingOlderHistory: false,
+            hasOlderHistory: true,
+            olderHistoryProgressKey: "page-1",
+            scrollEnabled: true,
+            listStyle: FILL,
+            baseListContentContainerStyle: undefined,
+            forwardListContentContainerStyle: undefined,
+            contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+          })}
+          {isNearBottom ? null : <View testID="scroll-to-bottom" />}
+        </View>
+      );
+    }
+
+    await act(async () => {
+      root.render(
+        <Shell>
+          <Profiler id="timeline" onRender={countCommit}>
+            <Timeline />
+          </Profiler>
+        </Shell>,
+      );
+    });
+    const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
+    if (!scroller) throw new Error("Expected agent chat scroll container");
+    const end = () => scroller.scrollHeight - scroller.clientHeight;
+    // react-native-web reports the first event of a scroll, and a scroll lasts until 100ms of quiet.
+    const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 150)));
+    const scrollTo = async (top: number) => {
+      scroller.scrollTop = top;
+      await settle();
+    };
+    const button = () => host.querySelector('[data-testid="scroll-to-bottom"]');
+    await expect.poll(countRenderedRows).toBe(SHORT_ROW_COUNT);
+    await expect.poll(() => end() - scroller.scrollTop).toBeLessThanOrEqual(1);
+    await settle();
+    expect(button()).toBeNull();
+
+    // Leaving the end flips following and shows the button.
+    const commitsAtEnd = commits;
+    await scrollTo(end() - 400);
+    await settle();
+    expect(button()).not.toBeNull();
+    expect(commits).toBeGreaterThan(commitsAtEnd);
+
+    const settledCommits = commits;
+    const settledReports = reports.length;
+    for (const offset of [420, 460, 520, 600, 700, 640, 560, 500]) {
+      await scrollTo(end() - offset);
+    }
+
+    expect(reports.length - settledReports).toBeGreaterThanOrEqual(8);
+    expect(commits - settledCommits).toBe(0);
   });
 });

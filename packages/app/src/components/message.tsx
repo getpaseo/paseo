@@ -23,7 +23,6 @@ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
 import { buildToolCallPresentation } from "@/tool-calls/presentation";
 import type {
@@ -147,6 +146,7 @@ const ThemedMicVocal = withUnistyles(MicVocal);
 const ThemedFileSymlinkIcon = withUnistyles(FileSymlink);
 const ThemedTriangleAlertIcon = withUnistyles(TriangleAlertIcon);
 const ThemedChevronRightIcon = withUnistyles(ChevronRight);
+const ThemedChevronDownIcon = withUnistyles(ChevronDown);
 const ThemedNotificationInfo = withUnistyles(Info);
 const ThemedNotificationWarning = withUnistyles(TriangleAlertIcon);
 const ThemedNotificationError = withUnistyles(XCircle);
@@ -975,9 +975,6 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   secondaryLabelActive: {
     color: theme.colors.foreground,
   },
-  chevron: {
-    flexShrink: 0,
-  },
   openFileButton: {
     marginRight: theme.spacing[2],
     marginLeft: theme.spacing[1],
@@ -1681,11 +1678,14 @@ function ExpandableBadgeLabelRow({
 //   - LUCIDE_TOOL_ICON_NUDGE_LEFT: regular tool icons (path mostly fills
 //     the viewBox); needs ~1px left shift.
 //   - LUCIDE_CHEVRON_NUDGE_LEFT: chevron-right (path in right half of
-//     viewBox, and we scale it 1.3×); needs ~4px left shift.
+//     viewBox, and drawn larger than the tool icons); needs ~4px left shift.
 // If we ever want this exact, the principled fix is a custom <Svg> wrapper
 // with a tight viewBox per icon — see option (2) in the design discussion.
 const LUCIDE_TOOL_ICON_NUDGE_LEFT: ViewStyle = { marginLeft: -1 };
 const LUCIDE_CHEVRON_NUDGE_LEFT: ViewStyle = { marginLeft: -4 };
+// 1.3× the 12px tool icons. The chevron takes its size and direction from the icon itself because a
+// scale or rotate transform inside a scroll view stops GPUI from compositing its scroll layer.
+const DISCLOSURE_CHEVRON_SIZE = 15.6;
 
 function renderExpandableBadgeIcon({
   isError,
@@ -1718,17 +1718,18 @@ function renderExpandableBadgeIcon({
 
 function renderExpandableBadgeIconSlot({
   showChevron,
-  chevronStyle,
+  isExpanded,
   iconNode,
 }: {
   showChevron: boolean;
-  chevronStyle: StyleProp<ViewStyle>;
+  isExpanded: boolean;
   iconNode: ReactNode;
 }): ReactNode {
   if (showChevron) {
+    const Chevron = isExpanded ? ThemedChevronDownIcon : ThemedChevronRightIcon;
     return (
-      <View style={chevronStyle}>
-        <ThemedChevronRightIcon size={12} uniProps={foregroundColorMapping} />
+      <View style={LUCIDE_CHEVRON_NUDGE_LEFT}>
+        <Chevron size={DISCLOSURE_CHEVRON_SIZE} uniProps={foregroundColorMapping} />
       </View>
     );
   }
@@ -1867,22 +1868,11 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     [isActive],
   );
 
-  const chevronStyle = useMemo(
-    () => [
-      expandableBadgeStylesheet.chevron,
-      LUCIDE_CHEVRON_NUDGE_LEFT,
-      inlineUnistylesStyle({
-        transform: isExpanded ? [{ scale: 1.3 }, { rotate: "90deg" }] : [{ scale: 1.3 }],
-      }),
-    ],
-    [isExpanded],
-  );
-
   const ThemedIcon = useMemo(() => (icon ? withUnistyles(icon) : null), [icon]);
   const iconNode = renderExpandableBadgeIcon({ isError, isActive, ThemedIcon });
   const iconSlotNode = renderExpandableBadgeIconSlot({
     showChevron: isInteractive && isActive,
-    chevronStyle,
+    isExpanded,
     iconNode,
   });
 
