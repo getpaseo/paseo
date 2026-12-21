@@ -138,17 +138,13 @@ async function sumStoredPayloadBytes(driver: ReplicaSqliteDriver): Promise<numbe
 
 describe("ReplicaCache readTimelineSync over SQLite", () => {
   it("reads synchronously from SQLite on every call and observes out-of-band updates", async () => {
-    let allSyncCalls = 0;
+    const syncCounter = createSyncReadCountingDriver(createNodeSqliteDriver());
     let allAsyncCalls = 0;
-    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
+    const driver = wrapSqliteDriver(syncCounter.driver, (connection) => ({
       ...connection,
       all(sql, params) {
         allAsyncCalls += 1;
         return connection.all(sql, params);
-      },
-      allSync(sql, params) {
-        allSyncCalls += 1;
-        return connection.allSync(sql, params);
       },
     }));
     const writer = openCache(driver);
@@ -158,7 +154,7 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     const cache = openCache(driver);
     // Not opened yet: must fall back to async.
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
-    expect(allSyncCalls).toBe(0);
+    expect(syncCounter.count()).toBe(0);
 
     // Prepare the store via an initial read (matches startup directory restore).
     await cache.readDirectory(SERVER_ID);
@@ -277,11 +273,16 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
       });
       expect(syncCounter.count()).toBe(syncBefore + 2);
 
-      // Unrelated async read resolves before the held write commits; overlapping async read waits.
+      // Start the overlapping read before awaiting the unrelated read while the write is held.
+      let overlappingSettled = false;
+      const overlappingRead = cache.readTimeline(SERVER_ID, "agent-other").then((result) => {
+        overlappingSettled = true;
+        return result;
+      });
       expect((await cache.readTimeline(SERVER_ID, "agent-target"))?.items[0]).toMatchObject({
         text: "target-v1",
       });
-      const overlappingRead = cache.readTimeline(SERVER_ID, "agent-other");
+      expect(overlappingSettled).toBe(false);
 
       hold.release();
       await flushing;

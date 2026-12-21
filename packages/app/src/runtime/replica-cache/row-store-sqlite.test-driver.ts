@@ -33,10 +33,10 @@ export interface SyncReadCounter {
   count(): number;
 }
 
-export function wrapSqliteDriver(
+export function wrapSqliteDriver<Connection extends ReplicaSqliteConnection>(
   base: NodeSqliteDriver,
-  wrapConnection: (connection: NodeSqliteConnection) => ReplicaSqliteConnection,
-): ReplicaSqliteDriver {
+  wrapConnection: (connection: NodeSqliteConnection) => Connection,
+): { open(): Promise<Connection> } {
   return {
     async open() {
       return wrapConnection(await base.open());
@@ -48,18 +48,13 @@ export function wrapSqliteDriver(
 export function createSyncReadCountingDriver(base: NodeSqliteDriver): SyncReadCounter {
   let calls = 0;
   return {
-    driver: {
-      async open() {
-        const connection = await base.open();
-        return {
-          ...connection,
-          allSync(sql, params) {
-            calls += 1;
-            return connection.allSync(sql, params);
-          },
-        };
-      },
-    },
+    driver: wrapSqliteDriver(base, (connection) => {
+      const allSync: NodeSqliteConnection["allSync"] = (sql, params) => {
+        calls += 1;
+        return connection.allSync(sql, params);
+      };
+      return { ...connection, allSync };
+    }),
     count() {
       return calls;
     },
@@ -73,23 +68,20 @@ export function createTransactionHoldDriver(base: NodeSqliteDriver): Transaction
     release: ReturnType<typeof createDeferred<void>>;
   } | null = null;
   return {
-    driver: {
-      async open() {
-        const connection = await base.open();
-        const transaction: NodeSqliteConnection["transaction"] = (operation) => {
-          const runHeld: typeof operation = async (tx) => {
-            await operation(tx);
-            if (!activeHold) return;
-            const hold = activeHold;
-            activeHold = null;
-            hold.entered.resolve();
-            await hold.release.promise;
-          };
-          return connection.transaction(runHeld);
+    driver: wrapSqliteDriver(base, (connection) => {
+      const transaction: NodeSqliteConnection["transaction"] = (operation) => {
+        const runHeld: typeof operation = async (tx) => {
+          await operation(tx);
+          if (!activeHold) return;
+          const hold = activeHold;
+          activeHold = null;
+          hold.entered.resolve();
+          await hold.release.promise;
         };
-        return { ...connection, transaction };
-      },
-    },
+        return connection.transaction(runHeld);
+      };
+      return { ...connection, transaction };
+    }),
     holdNextTransaction() {
       const hold = { entered: createDeferred<void>(), release: createDeferred<void>() };
       activeHold = hold;

@@ -215,24 +215,21 @@ describe("SQLite replica row store readSync", () => {
   });
 
   it("closes the opened connection when schema setup fails during open", async () => {
-    let closed = false;
     const base = createNodeSqliteDriver();
-    const driver = wrapSqliteDriver(base, (connection) => ({
-      ...connection,
-      async exec(sql) {
-        if (sql.includes("CREATE TABLE IF NOT EXISTS meta")) {
+    let capturedConnection: Awaited<ReturnType<typeof base.open>> | undefined;
+    const driver = wrapSqliteDriver(base, (connection) => {
+      capturedConnection = connection;
+      return {
+        ...connection,
+        async exec() {
           throw new Error("schema init failed");
-        }
-        return connection.exec(sql);
-      },
-      async close() {
-        closed = true;
-      },
-    }));
+        },
+      };
+    });
     const store = createSqliteReplicaRowStore(driver, 1);
 
     await expect(store.open()).rejects.toThrow("schema init failed");
-    expect(closed).toBe(true);
+    await expect(capturedConnection!.all("SELECT 1")).rejects.toThrow();
     expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toBeUndefined();
   });
 
