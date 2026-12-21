@@ -2827,6 +2827,35 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
+  test("publishes an image-only OMP user message once before the following reply", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    onTestFinished(() => omp.close());
+    const frame = OmpRuntimeEventSchema.parse({
+      type: "message_end",
+      message: {
+        role: "user",
+        id: "photo-1",
+        content: [{ type: "image", mimeType: "image/png", data: ONE_PIXEL_PNG }],
+      },
+    });
+    omp.emit(frame);
+    omp.emit(frame);
+    omp.runtime().streamAssistantText("An image.");
+
+    await expect
+      .poll(() => omp.timeline())
+      .toMatchObject([
+        {
+          type: "user_message",
+          messageId: "photo-1",
+          text: "",
+          images: [{ mimeType: "image/png" }],
+        },
+        { type: "assistant_message", text: "An image." },
+      ]);
+  });
+
   test("re-emitted user message_end frames dedupe by native entry id", async () => {
     const omp = new OmpHarness();
     await omp.start();

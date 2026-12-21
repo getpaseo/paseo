@@ -1747,3 +1747,41 @@ it("omits supportsActiveTurnSteering on write while still restoring legacy cache
   const restoredLegacy = await createCache(storage).readDirectory(SERVER_ID);
   expect(restoredLegacy.agents.get(legacyAgent.id)?.id).toBe(legacyAgent.id);
 });
+
+it("preserves daemon-uploaded user message images across replica-cache reload", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const uploadedImage = {
+    id: "upload_1",
+    fileName: "photo.png",
+    mimeType: "image/png",
+    size: 42,
+    path: "/tmp/paseo/uploads/upload_1/photo.png",
+    storageType: "daemon-upload" as const,
+  };
+  writer.commitTimeline(SERVER_ID, "agent-1", {
+    ...timeline(),
+    items: [
+      {
+        kind: "user_message",
+        id: "client-1",
+        clientMessageId: "client-1",
+        messageId: "msg-1",
+        timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
+        text: "",
+        images: [uploadedImage],
+        timestamp: new Date("2026-07-18T08:00:00.000Z"),
+      },
+    ],
+  });
+  await writer.flush();
+
+  const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+  expect(restored?.range).toEqual(timeline().range);
+  expect(restored?.items).toHaveLength(1);
+  expect(restored?.items[0]).toMatchObject({
+    kind: "user_message",
+    text: "",
+    images: [uploadedImage],
+  });
+});
