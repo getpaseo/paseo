@@ -1,26 +1,7 @@
-import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import type { HighlightStyle } from "@getpaseo/highlight/themes";
 import { vim } from "@replit/codemirror-vim";
 import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
-import { editorBaseExtensions, editorTheme, type EditorVisualTheme } from "./extensions.web";
-
-// The file editor's vim over the real CodeMirror: a line-wise delete at the end of the file
-// leaves the lines Vim would, and the register holds the lines as they read.
-
-const THEME: EditorVisualTheme = {
-  colorScheme: "light",
-  background: "#ffffff",
-  foreground: "#1a1a1e",
-  cursor: "#1a1a1e",
-  foregroundMuted: "#8a8a8e",
-  border: "#e3e3e6",
-  selection: "rgba(26, 26, 30, 0.15)",
-  monoFont: "monospace",
-  codeFontSize: 14,
-  syntax: {} as Record<HighlightStyle, string>,
-};
 
 let view: EditorView | null = null;
 
@@ -30,15 +11,7 @@ afterEach(() => {
 });
 
 async function openEditor(doc: string): Promise<EditorView> {
-  const parent = document.createElement("div");
-  document.body.append(parent);
-  view = new EditorView({
-    parent,
-    state: EditorState.create({
-      doc,
-      extensions: [...editorBaseExtensions(() => {}), vim(), ...editorTheme(THEME)],
-    }),
-  });
+  view = new EditorView({ parent: document.body, doc, extensions: [vim()] });
   await userEvent.click(view.contentDOM);
   return view;
 }
