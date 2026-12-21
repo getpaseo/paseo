@@ -60,7 +60,8 @@ async function serveGitHttp({
   const closed = once(child, "close");
   let stdinError: Error | undefined;
   child.stdin.on("error", (error: NodeJS.ErrnoException) => {
-    if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") {
+    // Windows reports EOF instead of EPIPE when writing to a closed child stdin pipe.
+    if (error.code !== "EPIPE" && error.code !== "EOF" && error.code !== "ERR_STREAM_DESTROYED") {
       stdinError = error;
     }
   });
