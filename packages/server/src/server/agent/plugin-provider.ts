@@ -221,7 +221,8 @@ class ProviderRuntime {
   private closePromise: Promise<void> | null = null;
   private unsubscribe: (() => void) | null = null;
   private readonly sessions = new Map<string, ProviderRuntimeSession>();
-  private readonly providerSessions = new Map<string, ProviderRuntimeSession>();
+  private readonly providerSessions = new Map<string, Set<ProviderRuntimeSession>>();
+  private readonly providerSessionParents = new Map<ProviderRuntimeSession, string>();
   private readonly sessionListeners = new Set<
     (
       session: ProviderRuntimeSession,
@@ -490,7 +491,7 @@ class ProviderRuntime {
       "core",
     );
     this.sessions.set(input.sessionId, session);
-    this.providerSessions.set(input.sessionId, session);
+    this.addProviderSession(input.sessionId, session);
     const requestId = randomUUID();
     const ready = session.beginOpen(requestId);
     this.sessionRequests.set(requestId, input.sessionId);
@@ -509,7 +510,7 @@ class ProviderRuntime {
       this.sessionRequests.delete(requestId);
       this.discardPendingOpenDescendants(session);
       this.sessions.delete(input.sessionId);
-      this.providerSessions.delete(input.sessionId);
+      this.removeProviderSession(input.sessionId, session);
       throw error;
     }
   }
@@ -540,6 +541,7 @@ class ProviderRuntime {
     for (const session of this.sessions.values()) session.connectionClosed();
     this.sessions.clear();
     this.providerSessions.clear();
+    this.providerSessionParents.clear();
     this.pendingOpenDescendants.clear();
     this.pendingOpenDescendantsByRoot.clear();
     this.sessionListeners.clear();
@@ -567,7 +569,7 @@ class ProviderRuntime {
       kind: input.type,
       sessionId:
         "sessionId" in input
-          ? (this.providerSessions.get(input.sessionId)?.id ?? input.sessionId)
+          ? (this.latestProviderSession(input.sessionId)?.id ?? input.sessionId)
           : undefined,
       resolve: pending.resolve,
       reject: pending.reject,
@@ -597,8 +599,39 @@ class ProviderRuntime {
   }
 
   removeSession(sessionId: string, providerSessionId: string): void {
+    const session = this.sessions.get(sessionId);
     this.sessions.delete(sessionId);
-    this.providerSessions.delete(providerSessionId);
+    if (session) this.removeProviderSession(providerSessionId, session);
+  }
+
+  private addProviderSession(providerSessionId: string, session: ProviderRuntimeSession): void {
+    let routes = this.providerSessions.get(providerSessionId);
+    if (!routes) {
+      routes = new Set();
+      this.providerSessions.set(providerSessionId, routes);
+    }
+    routes.add(session);
+  }
+
+  private removeProviderSession(providerSessionId: string, session: ProviderRuntimeSession): void {
+    const routes = this.providerSessions.get(providerSessionId);
+    if (routes) {
+      routes.delete(session);
+      if (routes.size === 0) this.providerSessions.delete(providerSessionId);
+    }
+    this.providerSessionParents.delete(session);
+  }
+
+  private providerSessionRoutes(providerSessionId: string): ProviderRuntimeSession[] {
+    return [...(this.providerSessions.get(providerSessionId) ?? [])];
+  }
+
+  private latestProviderSession(providerSessionId: string): ProviderRuntimeSession | undefined {
+    const routes = this.providerSessions.get(providerSessionId);
+    if (!routes) return undefined;
+    let latest: ProviderRuntimeSession | undefined;
+    for (const route of routes) latest = route;
+    return latest;
   }
 
   private ensureConnectionForListing(): Promise<ProviderConnection | null> {
@@ -706,30 +739,34 @@ class ProviderRuntime {
     this.finishSessionReadyRequest(event);
     if (this.holdPendingOpenDescendant(event)) return;
     if (this.acceptProviderChild(event)) return;
-    if ("sessionId" in event) {
-      const session = this.providerSessions.get(event.sessionId);
-      if (!session) return;
-      event = {
+    if (!("sessionId" in event)) return;
+    const nativeSessionId = event.sessionId;
+    // One native session ID can have several routes (e.g. the same saved
+    // child session resumed under two overlapping parents, #13952). Deliver
+    // the event to every route, remapped to that route's local session ID.
+    const routes = this.providerSessionRoutes(nativeSessionId);
+    if (routes.length === 0) return;
+    for (const route of routes) {
+      const mappedSessionId = route.id;
+      const mapped = {
         ...event,
-        sessionId: session.id,
+        sessionId: mappedSessionId,
         ...(event.type === "session.opened" && event.parentSessionId
-          ? { parentSessionId: this.providerSessions.get(event.parentSessionId)?.id }
+          ? { parentSessionId: this.latestProviderSession(event.parentSessionId)?.id }
           : {}),
       } as ProviderEvent;
-    }
-    if (event.type === "session.runtime_failed") {
-      this.failSessionRequests(event.sessionId, providerError(event.error));
-    } else if (event.type === "session.closed") {
-      this.settleClosedSessionRequests(
-        event.sessionId,
-        new Error(event.error?.message ?? `Provider session ${event.sessionId} closed`),
-        event,
-      );
-    }
-    if ("sessionId" in event) {
-      const session = this.sessions.get(event.sessionId);
-      session?.accept(event);
-      if (event.type === "session.closed" && session) {
+      if (mapped.type === "session.runtime_failed") {
+        this.failSessionRequests(mappedSessionId, providerError(mapped.error));
+      } else if (mapped.type === "session.closed") {
+        this.settleClosedSessionRequests(
+          mappedSessionId,
+          new Error(mapped.error?.message ?? `Provider session ${nativeSessionId} closed`),
+          mapped,
+        );
+      }
+      const session = this.sessions.get(mappedSessionId);
+      session?.accept(mapped);
+      if (mapped.type === "session.closed" && session) {
         this.removeSession(session.id, session.providerId);
       }
     }
@@ -745,10 +782,18 @@ class ProviderRuntime {
   }
 
   private acceptProviderChild(event: ProviderEvent): boolean {
-    if (event.type !== "session.opened" || this.providerSessions.has(event.sessionId)) return false;
+    if (event.type !== "session.opened") return false;
     const parent = event.parentSessionId
-      ? this.providerSessions.get(event.parentSessionId)
+      ? this.latestProviderSession(event.parentSessionId)
       : undefined;
+    const routes = this.providerSessionRoutes(event.sessionId);
+    if (routes.length > 0) {
+      // A route for this parent already exists: fall through to generic
+      // delivery, which replays the open to it. A route for a different
+      // parent does not claim this open (#13952).
+      if (!parent || routes.some((route) => this.providerSessionParents.get(route) === parent.id))
+        return false;
+    }
     if (!parent) return true;
     const sessionId = randomUUID();
     const session = new ProviderRuntimeSession(
@@ -759,7 +804,8 @@ class ProviderRuntime {
       event.restoration,
     );
     this.sessions.set(sessionId, session);
-    this.providerSessions.set(event.sessionId, session);
+    this.addProviderSession(event.sessionId, session);
+    this.providerSessionParents.set(session, parent.id);
     const mappedEvent = { ...event, sessionId, parentSessionId: parent.id };
     session.accept(mappedEvent);
     for (const listener of this.sessionListeners) listener(session, mappedEvent);
@@ -770,7 +816,7 @@ class ProviderRuntime {
     if (!("sessionId" in event)) return false;
     let state = this.pendingOpenDescendants.get(event.sessionId);
     if (event.type === "session.opened" && event.parentSessionId) {
-      const parent = this.providerSessions.get(event.parentSessionId);
+      const parent = this.latestProviderSession(event.parentSessionId);
       state =
         this.pendingOpenDescendants.get(event.parentSessionId) ??
         (parent?.hasPendingOpen() ? this.pendingOpenDescendantStateFor(parent) : undefined);
@@ -863,7 +909,7 @@ class ProviderRuntime {
     if (!request) return;
     if (
       event.type === "session.can_stop_runtime" &&
-      this.providerSessions.get(event.sessionId)?.id !== request.sessionId
+      this.latestProviderSession(event.sessionId)?.id !== request.sessionId
     ) {
       this.requests.delete(event.requestId);
       request.reject(new Error("Runtime safety response belongs to another session"));
