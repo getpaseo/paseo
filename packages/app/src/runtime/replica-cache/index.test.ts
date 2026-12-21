@@ -1695,6 +1695,48 @@ it("restores agent metadata for plugins when the directory cache reopens", async
   expect(restored.checkpoint).toEqual(baseline.checkpoint);
 });
 
+it("retains an agent's pending permission across reload and invalidates rows written without it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const request = {
+    id: "permission-1",
+    provider: "codex" as const,
+    name: "plan",
+    kind: "plan" as const,
+    title: "Plan approval",
+    input: { plan: "Inspect the repository" },
+  };
+  baseline.agents.set("agent-1", { ...agent(), pendingPermissions: [request] });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.agents.get("agent-1")?.pendingPermissions).toEqual([request]);
+  expect(restored.checkpoint).toEqual(checkpoint);
+
+  // Simulate a row written before pending permissions were cached: the cursor must be
+  // invalidated so the daemon resends the agent with its pending permission.
+  const key = `${SERVER_ID}:agent:agent-1`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as { snapshot: Record<string, unknown> };
+  delete legacyPayload.snapshot.pendingPermissionsCached;
+  legacyPayload.snapshot.pendingPermissions = [];
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.agents.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    projects: checkpoint.projects,
+    workspaces: checkpoint.workspaces,
+  });
+});
+
 it("discards the agent cursor when a pre-metadata agent row is restored", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);

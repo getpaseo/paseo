@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   AgentBackgroundWorkSummarySchema,
   AgentMetricSchema,
+  AgentPermissionRequestPayloadSchema,
   AgentStatusSchema,
   AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
@@ -284,7 +285,10 @@ const StoredAgentSnapshotSchema = z.strictObject({
   capabilities: AgentCapabilitiesSchema,
   currentModeId: z.string().nullable(),
   availableModes: z.array(z.never()).max(0),
-  pendingPermissions: z.array(z.never()).max(0),
+  pendingPermissions: z.array(AgentPermissionRequestPayloadSchema),
+  // Require the marker so rows written before pending permissions were cached invalidate the
+  // agent cursor and refetch from the daemon.
+  pendingPermissionsCached: z.literal(true),
   persistence: z.null(),
   lastError: z.string().optional(),
   title: z.string().nullable(),
@@ -810,7 +814,8 @@ function serializeAgent(agent: Agent): StoredAgent {
     capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
     availableModes: [],
-    pendingPermissions: [],
+    pendingPermissions: agent.pendingPermissions,
+    pendingPermissionsCached: true as const,
     persistence: null,
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     title: agent.title,
