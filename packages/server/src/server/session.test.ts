@@ -438,6 +438,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       getAgentBackgroundWorkSummary: () => undefined,
       getAgentWaitingOn: () => 0,
       getAgentLocalWaitingOn: () => 0,
+      supportsSessionFilePath: () => false,
       subscribe: vi.fn(() => () => {}),
       ...options.agentManager,
     }),
@@ -1750,6 +1751,40 @@ function createStoredAgentRecord(
     archivedAt: overrides.archivedAt ?? null,
   };
 }
+
+test("session file lookup uses the host record and leaves internal and archived agents alone", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const persistence = { provider: "codex", sessionId: "thread" };
+  const resolveSessionFile = vi.fn().mockResolvedValue("/host/session.jsonl");
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+  const session = createSessionForTest({
+    providerSnapshotManager: providers.manager,
+    permissions: ["workspace.read"],
+    messages,
+    agentManager: { getAgent: () => null, resolveSessionFile },
+    agentStorage: {
+      get: async (id: string) =>
+        createStoredAgentRecord({
+          id,
+          cwd: "/work",
+          persistence,
+          internal: id === "internal",
+          archivedAt: id === "archived" ? "2026-01-01T00:00:00.000Z" : null,
+        }),
+    },
+  });
+  for (const agentId of ["internal", "archived", "visible"]) {
+    const requestId = "get-" + agentId;
+    await session.handleMessage({ type: "agent.get_session_file.request", agentId, requestId });
+    expect(messages.at(-1)).toEqual({
+      type: "agent.get_session_file.response",
+      payload: { requestId, agentId, path: agentId === "visible" ? "/host/session.jsonl" : null },
+    });
+  }
+  expect(resolveSessionFile).toHaveBeenCalledTimes(1);
+  expect(resolveSessionFile).toHaveBeenCalledWith("codex", persistence, "/work");
+});
 
 describe("plugin timeline append RPC", () => {
   test("stamps the plugin identity and returns the timeline position", async () => {

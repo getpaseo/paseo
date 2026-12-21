@@ -70,6 +70,7 @@ function recordCommands(calls: Call[]): WorkspaceActionCommands {
       agentId: recordAsync("copy.agentId"),
       terminalId: recordAsync("copy.terminalId"),
       resumeCommand: recordAsync("copy.resumeCommand"),
+      sessionFile: recordAsync("copy.sessionFile"),
     },
   };
 }
@@ -345,6 +346,9 @@ describe("workspace actions", () => {
       expect(run("paseo/workspace.tab.copy-resume-command").calls).toEqual([
         { name: "copy.resumeCommand", args: ["agent-a"] },
       ]);
+      expect(run("paseo/workspace.tab.copy-session-file").calls).toEqual([
+        { name: "copy.sessionFile", args: ["agent-a"] },
+      ]);
       expect(run("paseo/workspace.tab.copy-id").calls).toEqual([
         { name: "copy.agentId", args: ["agent-a"] },
       ]);
@@ -355,6 +359,7 @@ describe("workspace actions", () => {
       });
       expect(run("paseo/workspace.tab.reload-current").calls).toEqual([]);
       expect(run("paseo/workspace.tab.copy-resume-command").calls).toEqual([]);
+      expect(run("paseo/workspace.tab.copy-session-file").calls).toEqual([]);
       expect(run("paseo/workspace.tab.copy-id").calls).toEqual([
         { name: "copy.terminalId", args: ["term-a"] },
       ]);

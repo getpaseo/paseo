@@ -852,6 +852,7 @@ export const zhCN: TranslationResources = {
       },
       menu: {
         openFor: "打开 {{label}} 的菜单",
+        copySessionFile: "复制会话文件路径",
         copyResumeCommand: "复制恢复命令",
         copyAgentId: "复制智能体 ID",
         copyTerminalId: "复制终端 ID",
@@ -900,6 +901,8 @@ export const zhCN: TranslationResources = {
         copyFailed: "复制失败",
         agentIdCopiedLabel: "智能体 ID",
         terminalIdCopiedLabel: "终端 ID",
+        sessionFileCopiedLabel: "会话文件路径",
+        sessionFileUnavailable: "此主机上没有可用的会话文件。",
         resumeCommandCopiedLabel: "恢复命令",
         resumeIdUnavailable: "恢复 ID 不可用",
         resumeCommandUnavailable: "恢复命令不可用",

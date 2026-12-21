@@ -853,6 +853,7 @@ export const ko: TranslationResources = {
       },
       menu: {
         openFor: "{{label}}의 메뉴 열기",
+        copySessionFile: "세션 파일 경로 복사",
         copyResumeCommand: "재개 명령 복사",
         copyAgentId: "에이전트 ID 복사",
         copyTerminalId: "터미널 ID 복사",
@@ -902,6 +903,8 @@ export const ko: TranslationResources = {
         copyFailed: "복사 실패",
         agentIdCopiedLabel: "에이전트 ID",
         terminalIdCopiedLabel: "터미널 ID",
+        sessionFileCopiedLabel: "세션 파일 경로",
+        sessionFileUnavailable: "이 호스트에서 세션 파일을 찾을 수 없습니다.",
         resumeCommandCopiedLabel: "재개 명령",
         resumeIdUnavailable: "재개 ID를 사용할 수 없습니다",
         resumeCommandUnavailable: "재개 명령을 사용할 수 없습니다",

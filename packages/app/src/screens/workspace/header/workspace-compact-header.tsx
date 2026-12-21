@@ -85,6 +85,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
           onCreateDraftTab={commands.create.draft}
           onCreateTerminal={commands.create.terminal}
           onCopyResumeCommand={commands.copy.resumeCommand}
+          onCopySessionFile={commands.copy.sessionFile}
           onCopyAgentId={commands.copy.agentId}
           onCopyTerminalId={commands.copy.terminalId}
           onReloadAgent={onReloadAgent}

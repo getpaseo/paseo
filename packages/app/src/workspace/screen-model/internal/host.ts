@@ -107,6 +107,7 @@ export type WorkspaceCopySubject =
   | "agentId"
   | "terminalId"
   | "resumeCommand"
+  | "sessionFile"
   | "workspacePath"
   | "branchName";
 
@@ -115,7 +116,7 @@ export type WorkspaceCopyOutcome =
   | { kind: "copied"; subject: WorkspaceCopySubject }
   | {
       kind: "unavailable";
-      subject: "resumeSession" | "resumeCommand" | "workspacePath" | "branchName";
+      subject: "resumeSession" | "resumeCommand" | "sessionFile" | "workspacePath" | "branchName";
     }
   | { kind: "failed" };
 
@@ -137,6 +138,8 @@ export interface WorkspaceHostPort {
   /** The provider session an agent on `serverId` can be resumed from, or null when it has none. */
   agents: {
     resumeSource(serverId: string, agentId: string): { provider: string; sessionId: string } | null;
+    /** The agent's session file on the host, or null when the host has none for it. */
+    sessionFile(serverId: string, agentId: string): Promise<string | null>;
   };
   terminals: {
     /**

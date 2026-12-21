@@ -211,6 +211,7 @@ function mapPiSlashCommands(
 const PI_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: true,
   supportsSessionPersistence: true,
+  supportsSessionFilePath: true,
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: false,
@@ -2897,6 +2898,10 @@ export class PiRpcAgentSession implements AgentSession {
 }
 
 export class PiRpcAgentClient implements AgentClient {
+  async resolveSessionFile(handle: AgentPersistenceHandle): Promise<string | null> {
+    return handle.nativeHandle ?? null;
+  }
+
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
   readonly installation: AgentClientInstallation;

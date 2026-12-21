@@ -1,3 +1,4 @@
+import { useCanCopySessionFile } from "@/screens/workspace/use-copy-session-file";
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
 import { memo, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
@@ -141,6 +142,7 @@ interface MobileWorkspaceTabSwitcherProps {
   onCreateDraftTab: (input?: { paneId?: string }) => void;
   onCreateTerminal: (input?: { paneId?: string }) => void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
+  onCopySessionFile: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
@@ -206,6 +208,7 @@ function MobileWorkspaceTabOption({
   active,
   onPress,
   onCopyResumeCommand,
+  onCopySessionFile,
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
@@ -224,6 +227,7 @@ function MobileWorkspaceTabOption({
   active: boolean;
   onPress: () => void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
+  onCopySessionFile: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
@@ -237,6 +241,7 @@ function MobileWorkspaceTabOption({
   const { t } = useTranslation();
   const tabMenuLabels = useMemo<WorkspaceTabMenuLabels>(
     () => ({
+      copySessionFile: t("workspace.tabs.menu.copySessionFile"),
       copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
@@ -253,7 +258,11 @@ function MobileWorkspaceTabOption({
     [t],
   );
   const menuTestIDBase = `workspace-tab-menu-${tab.tabId}`;
+  const canCopySessionFile = useCanCopySessionFile(workspace.serverId, tab.target);
+  const sessionFileAgentId =
+    canCopySessionFile && tab.target.kind === "agent" ? tab.target.agentId : null;
   const menuEntries = buildWorkspaceTabMenuEntries({
+    onCopySessionFile: sessionFileAgentId ? () => onCopySessionFile(sessionFileAgentId) : undefined,
     surface: "mobile",
     tab,
     index: tabIndex,
@@ -327,6 +336,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   onCreateTerminal,
   paneId,
   onCopyResumeCommand,
+  onCopySessionFile,
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
@@ -458,6 +468,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
           active={active}
           onPress={onPress}
           onCopyResumeCommand={onCopyResumeCommand}
+          onCopySessionFile={onCopySessionFile}
           onCopyAgentId={onCopyAgentId}
           onCopyTerminalId={onCopyTerminalId}
           onReloadAgent={onReloadAgent}
@@ -476,6 +487,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
       tabs.length,
       workspace,
       onCopyResumeCommand,
+      onCopySessionFile,
       onCopyAgentId,
       onCopyTerminalId,
       onReloadAgent,

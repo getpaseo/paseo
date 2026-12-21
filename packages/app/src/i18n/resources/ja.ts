@@ -858,6 +858,7 @@ export const ja: TranslationResources = {
       },
       menu: {
         openFor: "{{label}}のメニューを開く",
+        copySessionFile: "セッションファイルのパスをコピー",
         copyResumeCommand: "再開コマンドをコピー",
         copyAgentId: "エージェントIDをコピー",
         copyTerminalId: "ターミナルIDをコピー",
@@ -907,6 +908,8 @@ export const ja: TranslationResources = {
         copyFailed: "コピーに失敗しました",
         agentIdCopiedLabel: "エージェントID",
         terminalIdCopiedLabel: "ターミナルID",
+        sessionFileCopiedLabel: "セッションファイルのパス",
+        sessionFileUnavailable: "このホストにセッションファイルが見つかりません。",
         resumeCommandCopiedLabel: "再開コマンド",
         resumeIdUnavailable: "再開IDが利用できません",
         resumeCommandUnavailable: "再開コマンドが利用できません",

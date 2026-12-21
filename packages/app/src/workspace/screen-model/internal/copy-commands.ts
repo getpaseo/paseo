@@ -5,6 +5,7 @@ export interface WorkspaceCopyCommands {
   agentId(agentId: string): Promise<void>;
   terminalId(terminalId: string): Promise<void>;
   resumeCommand(agentId: string): Promise<void>;
+  sessionFile(agentId: string): Promise<void>;
   workspacePath(): Promise<void>;
   branchName(): Promise<void>;
 }
@@ -62,6 +63,23 @@ export function createWorkspaceCopyCommands({
         return;
       }
       await copyText(command, "resumeCommand");
+    },
+    async sessionFile(agentId) {
+      if (!agentId) {
+        return;
+      }
+      let path: string | null;
+      try {
+        path = await host.agents.sessionFile(serverId, agentId);
+      } catch {
+        host.reportCopy({ kind: "failed" });
+        return;
+      }
+      if (!path) {
+        reportUnavailable("sessionFile");
+        return;
+      }
+      await copyText(path, "sessionFile");
     },
     async workspacePath() {
       const directory = live()?.directory;

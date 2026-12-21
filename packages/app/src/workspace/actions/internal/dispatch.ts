@@ -56,7 +56,7 @@ export interface WorkspaceActionCommands {
   >;
   create: Pick<WorkspaceCommands["create"], "draft" | "terminal" | "browser">;
   explorer: WorkspaceCommands["explorer"];
-  copy: Pick<WorkspaceCommands["copy"], "agentId" | "terminalId" | "resumeCommand">;
+  copy: Pick<WorkspaceCommands["copy"], "agentId" | "terminalId" | "resumeCommand" | "sessionFile">;
 }
 
 /** The render-time facts the actions read when they fire. */
@@ -211,6 +211,11 @@ const ALWAYS_AVAILABLE_ACTIONS: Readonly<Record<string, WorkspaceActionHandler>>
   "paseo/workspace.tab.copy-resume-command": (ctx) => {
     const agentId = activeAgentId(ctx);
     if (agentId) void ctx.commands.copy.resumeCommand(agentId);
+  },
+  "paseo/workspace.tab.copy-session-file": (ctx) => {
+    const agentId = activeAgentId(ctx);
+    if (!agentId) return DECLINED;
+    void ctx.commands.copy.sessionFile(agentId);
   },
   "paseo/workspace.tab.copy-id": ({ commands, focusedPane }) => {
     const target = focusedPane.activeTab?.descriptor.target;

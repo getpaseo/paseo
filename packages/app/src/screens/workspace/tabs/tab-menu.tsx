@@ -17,6 +17,7 @@ import {
 import { useFilePanelOpenWithMenu } from "@/file-panels";
 import type { TabMenuContext } from "@/screens/workspace/tabs/tab-strip";
 import { FileTabMenu } from "@/screens/workspace/use-file-tab-menu";
+import { useCanCopySessionFile } from "@/screens/workspace/use-copy-session-file";
 import {
   buildWorkspaceDesktopTabActions,
   type WorkspaceTabMenuEntry,
@@ -59,6 +60,7 @@ export function TabMenu({
   const { commands, dialogs } = useWorkspaceScreenModel();
   const labels = useMemo<WorkspaceTabMenuLabels>(
     () => ({
+      copySessionFile: t("workspace.tabs.menu.copySessionFile"),
       copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
@@ -81,9 +83,15 @@ export function TabMenu({
     },
     [dialogs, dismissHover],
   );
+  const canCopySessionFile = useCanCopySessionFile(workspace.serverId, tab.target);
+  const sessionFileAgentId =
+    canCopySessionFile && tab.target.kind === "agent" ? tab.target.agentId : null;
   const { contextMenuTestId, menuEntries } = useMemo(
     () =>
       buildWorkspaceDesktopTabActions({
+        onCopySessionFile: sessionFileAgentId
+          ? () => commands.copy.sessionFile(sessionFileAgentId)
+          : undefined,
         tab,
         index,
         tabCount,
@@ -98,7 +106,17 @@ export function TabMenu({
         onCloseOtherTabs: (tabId) => commands.tabs.closeOthers(tabId, paneId),
         labels,
       }),
-    [commands, handleRename, index, labels, onReloadAgent, paneId, tab, tabCount],
+    [
+      commands,
+      handleRename,
+      index,
+      labels,
+      onReloadAgent,
+      paneId,
+      sessionFileAgentId,
+      tab,
+      tabCount,
+    ],
   );
   const content = { workspace, tab, testId: contextMenuTestId, entries: menuEntries };
 

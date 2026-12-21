@@ -199,6 +199,11 @@ export function createWorkspaceHostPort(input: {
         const sessionId = agent?.runtimeInfo?.sessionId ?? agent?.persistence?.sessionId ?? null;
         return agent && sessionId ? { provider: agent.provider, sessionId } : null;
       },
+      sessionFile(serverId, agentId) {
+        return requireClient(serverId, "workspace.terminal.hostDisconnected").getAgentSessionFile(
+          agentId,
+        );
+      },
     },
     terminals: { ...PRODUCTION_TERMINALS, notify: input.reportTerminal },
     scripts: { ...PRODUCTION_SCRIPTS, notifyFailure: input.reportScriptFailure },
