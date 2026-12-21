@@ -96,7 +96,6 @@ import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store"
 import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
-import { useGetIsWorkspaceSwitchCovering } from "@/mobile-panels/switch-cover";
 import {
   buildSchedulesRoute,
   buildSettingsHostSectionRoute,
@@ -151,30 +150,41 @@ interface SidebarLabels {
   closeSidebar: string;
 }
 
+export interface BackPressSource {
+  addListener(handler: () => boolean): () => void;
+}
+
+const defaultBackPressSource: BackPressSource = {
+  addListener(handler) {
+    if (Platform.OS !== "android") return () => {};
+    const subscription = BackHandler.addEventListener("hardwareBackPress", handler);
+    return () => subscription.remove();
+  },
+};
+
 export function useCompactSidebarBackHandler(input: {
   enabled: boolean;
   closeSidebar: () => void;
+  backPressSource?: BackPressSource;
 }): void {
-  const { enabled, closeSidebar } = input;
-  const getIsSwitchCovering = useGetIsWorkspaceSwitchCovering();
+  const { enabled, closeSidebar, backPressSource = defaultBackPressSource } = input;
   const isCompactSidebarOpen = usePanelStore(
     (state) => enabled && selectPresentedMobilePanel(state) === "agent-list",
   );
   useEffect(() => {
-    if (Platform.OS !== "android" || !isCompactSidebarOpen) {
+    if (!isCompactSidebarOpen) {
       return;
     }
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+    return backPressSource.addListener(() => {
       if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) {
-        // Yield while the switch mask covers the destination so WorkspaceSwitchProvider can cancel
-        // it; once laidOut() lifts the mask, consume Back so it cannot pop the stack mid-slide.
-        return !getIsSwitchCovering();
+        // Consume Back throughout the entire close slide (before and after laidOut()) so it
+        // neither strips the switch mask off already-navigated destination UI nor pops the stack.
+        return true;
       }
       closeSidebar();
       return true;
     });
-    return () => subscription.remove();
-  }, [closeSidebar, getIsSwitchCovering, isCompactSidebarOpen]);
+  }, [backPressSource, closeSidebar, isCompactSidebarOpen]);
 }
 
 export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boolean }) {

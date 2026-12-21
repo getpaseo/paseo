@@ -11,11 +11,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { BackHandler, Keyboard, Platform, Text, View } from "react-native";
+import { Keyboard, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useCompactSidebarBackHandler } from "@/components/left-sidebar";
+import { useCompactSidebarBackHandler, type BackPressSource } from "@/components/left-sidebar";
 import {
   createNativePointerCapabilitiesSource,
   PointerCapabilitiesProvider,
@@ -88,34 +88,25 @@ const createTestStack = createNavigatorFactory(TestStack);
 const RootStack = createTestStack();
 const HostStack = createTestStack();
 
-type BackPressListener = Parameters<typeof BackHandler.addEventListener>[1];
+interface TestBackPressSource extends BackPressSource {
+  pressBack(): boolean;
+}
 
-function createBackHandlerSpy() {
-  const listeners: BackPressListener[] = [];
-  const spy = vi
-    .spyOn(BackHandler, "addEventListener")
-    .mockImplementation((_eventName, handler) => {
-      listeners.push(handler);
-      return {
-        remove() {
-          const index = listeners.indexOf(handler);
-          if (index !== -1) listeners.splice(index, 1);
-        },
-      };
-    });
-
+function createFakeBackPressSource(): TestBackPressSource {
+  const listeners: Array<() => boolean> = [];
   return {
-    /** Emulates Android BackHandler.android.js LIFO dispatch. Returns true if consumed. */
-    pressBack(): boolean {
-      const event = {} as Parameters<BackPressListener>[0];
+    addListener(handler) {
+      listeners.push(handler);
+      return () => {
+        const index = listeners.indexOf(handler);
+        if (index !== -1) listeners.splice(index, 1);
+      };
+    },
+    pressBack() {
       for (let i = listeners.length - 1; i >= 0; i--) {
-        if (listeners[i]?.(event)) return true;
+        if (listeners[i]?.()) return true;
       }
       return false;
-    },
-    restore() {
-      spy.mockRestore();
-      listeners.length = 0;
     },
   };
 }
@@ -130,8 +121,6 @@ let activeHarness: HarnessRuntime | null = null;
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let unregisterNav: (() => void) | null = null;
-let backSpy: ReturnType<typeof createBackHandlerSpy> | null = null;
-let platformOsSpy: ReturnType<typeof vi.spyOn> | null = null;
 const initialPanelState = usePanelStore.getState();
 
 function WorkspaceScreen({
@@ -180,14 +169,20 @@ function NewWorkspaceRoute() {
   return <Text testID="new-workspace-route">New workspace</Text>;
 }
 
-function SwitchProbe({ closeSidebar }: { closeSidebar: () => void }) {
+function SwitchProbe({
+  closeSidebar,
+  backPressSource,
+}: {
+  closeSidebar: () => void;
+  backPressSource?: BackPressSource;
+}) {
   const controller = useWorkspaceSwitchControllerForTest();
   const settledPanel = useSettledMobilePanel();
   if (activeHarness) {
     activeHarness.controller = controller;
     activeHarness.settledPanel = settledPanel;
   }
-  useCompactSidebarBackHandler({ enabled: true, closeSidebar });
+  useCompactSidebarBackHandler({ enabled: true, closeSidebar, backPressSource });
   return null;
 }
 
@@ -195,19 +190,21 @@ function HarnessNavigator({
   navRef,
   overrides,
   closeSidebar,
+  backPressSource,
 }: {
   navRef: ReturnType<typeof createNavigationContainerRef<ReactNavigation.RootParamList>>;
   overrides: {
-    prepare: () => () => void;
+    prepare: (dest: ActiveWorkspaceSelection) => () => void;
     navigate: (dest: ActiveWorkspaceSelection) => void;
   };
   closeSidebar: () => void;
+  backPressSource?: BackPressSource;
 }) {
   return (
     <NavigationContainer ref={navRef}>
       <MobilePanelsProvider>
         <WorkspaceSwitchProvider overrides={overrides}>
-          <SwitchProbe closeSidebar={closeSidebar} />
+          <SwitchProbe closeSidebar={closeSidebar} backPressSource={backPressSource} />
           <WorkspaceSwitchDeck>
             <RootStack.Navigator initialRouteName="h/[serverId]">
               <RootStack.Screen
@@ -248,9 +245,12 @@ function dispatchWorkspaceRoute(
 function createHarnessOverrides(
   navRef: ReturnType<typeof createNavigationContainerRef<ReactNavigation.RootParamList>>,
   openedDestinations: ActiveWorkspaceSelection[],
+  releasedLeases: string[],
 ) {
   return {
-    prepare: () => () => {},
+    prepare: (dest: ActiveWorkspaceSelection) => () => {
+      releasedLeases.push(`${dest.serverId}:${dest.workspaceId}`);
+    },
     navigate(dest: ActiveWorkspaceSelection) {
       openedDestinations.push(dest);
       // Execute the real navigateToWorkspace() reveal path and drive the isolated container
@@ -264,8 +264,6 @@ function createHarnessOverrides(
 beforeEach(() => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  backSpy = createBackHandlerSpy();
-  platformOsSpy = vi.spyOn(Platform, "OS", "get").mockReturnValue("android");
   usePanelStore.setState({ mobilePanel: { target: "agent-list", revision: 1 } });
 });
 
@@ -273,14 +271,10 @@ afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
   unregisterNav?.();
-  backSpy?.restore();
-  platformOsSpy?.mockRestore();
   usePanelStore.setState(initialPanelState, true);
   root = null;
   container = null;
   unregisterNav = null;
-  backSpy = null;
-  platformOsSpy = null;
   activeHarness = null;
 });
 
@@ -308,11 +302,15 @@ function HarnessProviders({
   );
 }
 
-async function mountSwitchNavigationHarness(options?: { autoLayoutWorkspace?: string | null }) {
+async function mountSwitchNavigationHarness(options?: {
+  autoLayoutWorkspace?: string | null;
+  backPressSource?: BackPressSource;
+}) {
   const navRef = createNavigationContainerRef<ReactNavigation.RootParamList>();
   unregisterNav = registerWorkspaceRouteNavigationRef(navRef);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const openedDestinations: ActiveWorkspaceSelection[] = [];
+  const releasedLeases: string[] = [];
   const closeSidebar = vi.fn(() => usePanelStore.getState().showMobileAgent());
   const runtime: HarnessRuntime = {
     autoLayoutWorkspace: options?.autoLayoutWorkspace ?? null,
@@ -332,8 +330,9 @@ async function mountSwitchNavigationHarness(options?: { autoLayoutWorkspace?: st
       <HarnessProviders queryClient={queryClient}>
         <HarnessNavigator
           navRef={navRef}
-          overrides={createHarnessOverrides(navRef, openedDestinations)}
+          overrides={createHarnessOverrides(navRef, openedDestinations, releasedLeases)}
           closeSidebar={closeSidebar}
+          backPressSource={options?.backPressSource}
         />
       </HarnessProviders>,
     );
@@ -366,6 +365,7 @@ async function mountSwitchNavigationHarness(options?: { autoLayoutWorkspace?: st
     command,
     closeSidebar,
     openedDestinations,
+    releasedLeases,
     getController: () => runtime.controller!,
     getSettledPanel: () => runtime.settledPanel!,
     maskHost,
@@ -478,33 +478,41 @@ describe("t=0 compact mobile workspace switch cover", () => {
     await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
   });
 
-  it("lets Back cancel an active cover before laidOut(), and consumes Back mid-slide after laidOut()", async () => {
-    const h = await mountSwitchNavigationHarness();
+  it("consumes Back throughout the entire close slide without cancelling the cover or popping the stack", async () => {
+    const backSource = createFakeBackPressSource();
+    const h = await mountSwitchNavigationHarness({ backPressSource: backSource });
 
-    // 1. Before laidOut() (isCovering === true): production Back hook yields so WorkspaceSwitchProvider cancels cover.
+    // 1. Before laidOut() (isCovering === true): Back is consumed without ripping off the cover
+    //    or releasing the prepareHistory lease while the drawer slides shut onto ws-2.
     act(() => {
       h.openWorkspace("ws-2");
     });
-    await expect.poll(() => h.getController().isCovering()).toBe(true);
+    expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-2" });
+    expect(usePanelStore.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
+    expect(h.getController().isCovering()).toBe(true);
 
     let consumed = false;
     act(() => {
-      consumed = backSpy!.pressBack();
+      consumed = backSource.pressBack();
     });
     expect(consumed).toBe(true);
     expect(h.closeSidebar).not.toHaveBeenCalled();
-    expect(h.getController().getSnapshot()).toBeNull();
-    await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
-    await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("0");
+    expect(h.getController().isCovering()).toBe(true);
+    expect(h.releasedLeases).toEqual([]);
+    expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-2" });
+    await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("1");
+    await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
 
-    // 2. Reopen sidebar cleanly, start a new switch to ws-3, lift mask, and press Back mid-slide.
+    // 2. Wait for drawer close to settle, reopen sidebar, open ws-3, lift the mask, and press Back
+    //    synchronously after commit (isCovering === false while closingWorkspaceSidebar === true).
+    await expect
+      .poll(() => usePanelStore.getState().mobilePanel.closingWorkspaceSidebar, { timeout: 2000 })
+      .toBeFalsy();
     act(() => {
       usePanelStore.getState().snapMobileAgentList();
     });
     await expect.poll(() => h.getSettledPanel().target).toBe("agent-list");
 
-    // Open ws-3, then verify focus, lift the mask, and press Back synchronously after commit
-    // (no async poll that could race the 220 ms drawer slide).
     act(() => {
       h.openWorkspace("ws-3");
     });
@@ -517,11 +525,12 @@ describe("t=0 compact mobile workspace switch cover", () => {
 
     consumed = false;
     act(() => {
-      consumed = backSpy!.pressBack();
+      consumed = backSource.pressBack();
     });
     expect(consumed).toBe(true);
     expect(h.closeSidebar).not.toHaveBeenCalled();
     expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-3" });
+    await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
     await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
 
     // 3. Wait for drawer close to settle, then reopen normally: Back closes the sidebar.
@@ -534,7 +543,7 @@ describe("t=0 compact mobile workspace switch cover", () => {
     await expect.poll(() => h.getSettledPanel().target).toBe("agent-list");
     consumed = false;
     act(() => {
-      consumed = backSpy!.pressBack();
+      consumed = backSource.pressBack();
     });
     expect(consumed).toBe(true);
     expect(h.closeSidebar).toHaveBeenCalledTimes(1);

@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { BackHandler, Keyboard, StyleSheet as RNStyleSheet, View } from "react-native";
+import { Keyboard, StyleSheet as RNStyleSheet, View } from "react-native";
 import Animated, {
   useAnimatedProps,
   useAnimatedStyle,
@@ -161,16 +161,10 @@ export function WorkspaceSwitchProvider({
     const stopExternalNavigate = registerBeforeNavigateToWorkspaceListener(
       controller.beforeExternalNavigation,
     );
-    const back = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (!controller.isCovering()) return false;
-      controller.cancel();
-      return true;
-    });
     return () => {
       stopSelection();
       stopSettlement();
       stopExternalNavigate();
-      back.remove();
       controller.cancel();
     };
   }, [controller, settled]);
@@ -275,15 +269,6 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
 export function useGetIsWorkspaceSwitchActive(): () => boolean {
   const controller = useContext(SwitchContext)?.controller ?? null;
   return useCallback(() => (controller ? controller.getSnapshot() !== null : false), [controller]);
-}
-
-/**
- * Returns a stable reader for whether a compact native workspace switch mask is still covering
- * the outgoing screen (before destination layout). Never subscribes the caller to switch state.
- */
-export function useGetIsWorkspaceSwitchCovering(): () => boolean {
-  const controller = useContext(SwitchContext)?.controller ?? null;
-  return useCallback(() => (controller ? controller.isCovering() : false), [controller]);
 }
 
 /**
