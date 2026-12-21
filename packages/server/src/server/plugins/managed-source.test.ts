@@ -58,10 +58,19 @@ async function serveGitHttp({
     },
   });
   const closed = once(child, "close");
-  child.stdin.end(body);
+  let stdinError: Error | undefined;
+  child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") {
+      stdinError = error;
+    }
+  });
+  if (!child.stdin.destroyed) {
+    child.stdin.end(body);
+  }
   const output: Buffer[] = [];
   for await (const chunk of child.stdout) output.push(chunk as Buffer);
   const [code] = await closed;
+  if (stdinError) throw stdinError;
   const data = Buffer.concat(output);
   const end = data.indexOf("\r\n\r\n");
   if (code !== 0 || end < 0) throw new Error("git http-backend failed");
@@ -261,6 +270,28 @@ describe("managed Git plugin sources", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 30_000);
+
+  it("handles early exit from git http-backend without an unhandled EPIPE", async () => {
+    const root = await createTempDir("paseo-plugin-smart-http-missing-");
+    const server = createGitFixtureServer({ root, posts: [] });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected HTTP port");
+    try {
+      const response = await fetch(`http://127.0.0.1:${address.port}/missing.git/git-upload-pack`, {
+        method: "POST",
+        headers: {
+          authorization: `Basic ${Buffer.from("fixture:fake-secret").toString("base64")}`,
+          "content-type": "application/x-git-upload-pack-request",
+        },
+        body: Buffer.alloc(1024 * 1024, "a"),
+      });
+      expect(response.status).toBe(404);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 
   it("rejects updating to a reviewed commit after the remote amends it away", async () => {
     const repository = await createRepository();
