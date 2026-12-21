@@ -1381,7 +1381,7 @@ server.addHook("command.run.before", async ({ request }) => ({
 | `env`         | Paseo 在 daemon 环境之上添加的变量：`PASEO_SOURCE_CHECKOUT_PATH`、`PASEO_WORKTREE_PATH`、`PASEO_BRANCH_NAME` 等，或[端口脚本的变量](/docs/worktrees#dynamic-port-allocation) |
 | `wrap`        | 可选的[启动包装](#launch-wraps)。Paseo 在包装之后启动 shell：在 macOS 和 Linux 上是 `[...wrap, "bash", "-c", command]`。端口脚本以 `[...wrap, command, ...args]` 启动        |
 
-setup 在工作区注册并发出 `workspace.create.after` 之后开始，与第一个 Agent 同时运行。setup 再次运行时，例如在 setup 被阻止的 worktree 上点击 **运行设置**，每条命令都会再次触发此钩子。teardown 在 worktree 上最后一个工作区归档时运行，在 Paseo 删除目录之前。服务启动时，端口脚本为工作区中每个尚无端口的服务各运行一次，早于服务的终端及其 `terminal.create.before`。
+setup 在工作区注册并发出 `workspace.create.after` 之后开始，与第一个 Agent 同时运行。setup 再次运行时，例如在 setup 被阻止的 worktree 上点击 **运行设置**，每条命令都会再次触发此钩子。teardown 在 worktree 上最后一个工作区归档时运行，在 Paseo 删除目录之前。服务启动时，端口脚本为工作区中每个尚无端口的服务各运行一次，已停止的服务再次启动时也会再次运行，早于服务的终端及其 `terminal.create.before`。
 
 ### agent.create.before {#agentcreatebefore}
 
