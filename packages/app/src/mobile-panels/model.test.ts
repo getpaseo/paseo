@@ -10,6 +10,7 @@ import {
   createMobilePanelMotionState,
   getMobilePanelFrame,
   getMobilePanelGesturePosition,
+  getMobilePanelSlideStart,
   shouldMountExplorerContent,
   isMobilePanelActive,
   isMobilePanelGestureCurrent,
@@ -651,15 +652,14 @@ describe("mobile panel ownership", () => {
       type: "command",
       selection: { target: "agent-list", revision: 1 },
     }).state;
-    expect(isMobilePanelOverlayInteractive(opening, "agent-list", 0)).toBe(false);
-    expect(isMobilePanelOverlayInteractive(opening, "agent-list", -0.25)).toBe(true);
-    expect(isMobilePanelOverlayInteractive(opening, "file-explorer", -0.25)).toBe(false);
+    expect(isMobilePanelOverlayInteractive(opening, "agent-list")).toBe(true);
+    expect(isMobilePanelOverlayInteractive(opening, "file-explorer")).toBe(false);
 
     const closing = transitionMobilePanel(opening, {
       type: "command",
       selection: { target: "agent", revision: 2 },
     }).state;
-    expect(isMobilePanelOverlayInteractive(closing, "agent-list", -0.6)).toBe(false);
+    expect(isMobilePanelOverlayInteractive(closing, "agent-list")).toBe(false);
   });
 
   it("projects mid-slide gesture positions without jumping and clamps to the active side", () => {
@@ -909,6 +909,15 @@ it("cancels an active gesture via snap on resign-active or animated cancel on fi
   expect(cancelledReverse.state.gesture).toBeNull();
   expect(cancelledReverse.state.motionTarget).toBe("agent-list");
   expect(cancelledReverse.state.pendingCommits).toEqual([{ revision: 3, target: "agent-list" }]);
+});
+
+describe("mobile panel slide start", () => {
+  it("slides from where the drawer is, and snaps under reduced motion", () => {
+    const slide = { position: -0.4, target: "agent-list" as const };
+
+    expect(getMobilePanelSlideStart({ ...slide, reducedMotion: false })).toBe(-0.4);
+    expect(getMobilePanelSlideStart({ ...slide, reducedMotion: true })).toBe(-1);
+  });
 });
 
 describe("mobile workspace switch", () => {
