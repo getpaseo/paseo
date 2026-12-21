@@ -204,11 +204,11 @@ export class V2Harness {
       form: { list: async () => [], reply: unexpected, cancel: unexpected },
       create: async (input = {}) => {
         this.creates.push(input);
-        return this.info;
+        return structuredClone(this.info);
       },
       get: async () => {
         if (this.sessionGetError) throw this.sessionGetError;
-        return this.info;
+        return structuredClone(this.info);
       },
       update: async (input) => {
         this.updates.push(input);
@@ -219,7 +219,9 @@ export class V2Harness {
         return this.active ? { [this.info.id]: { type: "running" as const } } : {};
       },
       remove: async () => undefined,
-      switchAgent: unexpected,
+      switchAgent: async ({ agent }) => {
+        this.info.agent = agent;
+      },
       switchModel: unexpected,
       environment: async (input) => {
         this.environments.push(input);
