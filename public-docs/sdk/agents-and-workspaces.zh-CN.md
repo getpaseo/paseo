@@ -335,6 +335,7 @@ await workspace.archive({ force: true });
 
 ```ts
 await agent.archive(); // Soft-deletes the agent and closes its runtime.
+await agent.unarchive(); // Restores an archived agent without reloading its provider session.
 await child.detach(); // Keeps the subagent alive but removes its parent relationship.
 ```
 

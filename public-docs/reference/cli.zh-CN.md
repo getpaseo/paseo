@@ -176,6 +176,15 @@ paseo archive abc123 --force
 
 :::
 
+:::entry[`paseo unarchive <id>` — 恢复已归档的 Agent {#paseo-unarchive}]
+别名：`paseo agent unarchive <id>`。在不重启或重新加载 Provider 会话的前提下，将已归档的 Agent 恢复到活跃列表。`<id>` 支持 ID、前缀或名称。若 Agent 未处于归档状态，则返回 `AGENT_NOT_ARCHIVED`。
+
+```bash
+paseo unarchive abc123
+```
+
+:::
+
 :::entry[`paseo delete [id]` — 永久删除 Agent {#paseo-delete}]
 别名：`paseo agent delete [id]`。若 Agent 正在运行则先中断，然后从 daemon 历史记录中永久删除。必须提供 `[id]`、`--all` 或 `--cwd` 之一。
 

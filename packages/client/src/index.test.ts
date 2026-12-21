@@ -1179,6 +1179,131 @@ test("agent handles delegate create, send, timeline refetch, archive, and local 
   await client.close();
 });
 
+test("agent handle unarchive clears archivedAt and surfaces host errors without mutating snapshot", async () => {
+  const { client, ws } = await connectClient({
+    providerUsageList: true,
+    providersSnapshotCwd: true,
+    ownedSubscriptions: true,
+    unarchiveAgent: true,
+  });
+
+  const archivedSnapshot = {
+    id: "agent_archived",
+    workspaceId: "workspace_sdk",
+    provider: "codex",
+    cwd: "/repo/sdk",
+    status: "closed",
+    createdAt: "2026-05-16T00:00:00.000Z",
+    updatedAt: "2026-05-16T01:00:00.000Z",
+    lastActivityAt: "2026-05-16T01:00:00.000Z",
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: "auto",
+    availableModes: [{ id: "auto", label: "Auto" }],
+    pendingPermissions: [],
+    persistence: null,
+    title: "Archived SDK agent",
+    archivedAt: "2026-05-16T01:00:00.000Z",
+    labels: {},
+    background: false,
+  } as unknown as PaseoAgent;
+
+  const agent = client.agents.ref(archivedSnapshot);
+  expect(agent.archivedAt).toBe("2026-05-16T01:00:00.000Z");
+
+  const failedPromise = agent.unarchive({ requestId: "unarchive-err" });
+  const failedRequest = parseSentSessionMessage(ws.sent.at(-1));
+  expect(failedRequest).toMatchObject({
+    type: "agent.unarchive.request",
+    agentId: "agent_archived",
+    requestId: "unarchive-err",
+  });
+  ws.message(
+    sessionMessage({
+      type: "agent.unarchive.response",
+      payload: {
+        requestId: "unarchive-err",
+        agentId: "agent_archived",
+        error: "Workspace is archived",
+      },
+    }),
+  );
+  await expect(failedPromise).rejects.toThrow("Workspace is archived");
+  expect(agent.archivedAt).toBe("2026-05-16T01:00:00.000Z");
+  expect(agent.current()?.archivedAt).toBe("2026-05-16T01:00:00.000Z");
+
+  const okPromise = agent.unarchive({ requestId: "unarchive-ok" });
+  const okRequest = parseSentSessionMessage(ws.sent.at(-1));
+  expect(okRequest).toMatchObject({
+    type: "agent.unarchive.request",
+    agentId: "agent_archived",
+    requestId: "unarchive-ok",
+  });
+  ws.message(
+    sessionMessage({
+      type: "agent.unarchive.response",
+      payload: {
+        requestId: "unarchive-ok",
+        agentId: "agent_archived",
+        error: null,
+      },
+    }),
+  );
+  await expect(okPromise).resolves.toBeUndefined();
+  expect(agent.archivedAt).toBeNull();
+  expect(agent.current()?.archivedAt).toBeNull();
+
+  await client.close();
+});
+
+test("agent handle unarchive rejects without mutating snapshot when host lacks unarchiveAgent feature", async () => {
+  const { client } = await connectClient({
+    providerUsageList: true,
+    providersSnapshotCwd: true,
+    ownedSubscriptions: true,
+  });
+
+  const archivedSnapshot = {
+    id: "agent_archived_legacy",
+    workspaceId: "workspace_sdk",
+    provider: "codex",
+    cwd: "/repo/sdk",
+    status: "closed",
+    createdAt: "2026-05-16T00:00:00.000Z",
+    updatedAt: "2026-05-16T01:00:00.000Z",
+    lastActivityAt: "2026-05-16T01:00:00.000Z",
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: "auto",
+    availableModes: [{ id: "auto", label: "Auto" }],
+    pendingPermissions: [],
+    persistence: null,
+    title: "Archived SDK agent",
+    archivedAt: "2026-05-16T01:00:00.000Z",
+    labels: {},
+    background: false,
+  } as unknown as PaseoAgent;
+
+  const agent = client.agents.ref(archivedSnapshot);
+  await expect(agent.unarchive()).rejects.toThrow(
+    "Update the host to unarchive an agent without reloading.",
+  );
+  expect(agent.archivedAt).toBe("2026-05-16T01:00:00.000Z");
+  await client.close();
+});
+
 test("agent handles list the session's own commands through the existing daemon RPC", async () => {
   const { client, ws } = await connectClient();
   const agent = client.agents.ref("agent_sdk");

@@ -962,6 +962,25 @@ describe("workspace archive SDK boundary", () => {
   });
 });
 
+describe("agent unarchive SDK boundary", () => {
+  it("exposes unarchive with optional requestId and timeout on agent handles", () => {
+    expect(
+      typeErrors(`
+      import type { PaseoAgentUnarchiveOptions, PaseoApi } from "@getpaseo/client";
+      async function restore(paseo: PaseoApi, options?: PaseoAgentUnarchiveOptions) {
+        const result: void = await paseo.agents.ref("agent-1").unarchive();
+        await paseo.agents.ref("agent-1").unarchive({ requestId: "req-1", timeout: 5_000 });
+        await paseo.agents.ref("agent-1").unarchive(options);
+        // @ts-expect-error timeout is a number
+        await paseo.agents.ref("agent-1").unarchive({ timeout: "5s" });
+        void result;
+      }
+      void restore;
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("agent session reload SDK boundary", () => {
   it("exposes reload separately from snapshot refresh", () => {
     expect(

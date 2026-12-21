@@ -173,6 +173,18 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     },
   },
   {
+    name: "unarchive",
+    args: ["<id>"],
+    description: "Restore an archived agent without reloading its provider session",
+    load: async () => {
+      const { addUnarchiveOptions, runUnarchiveCommand } =
+        await import("./commands/agent/unarchive.js");
+      return addJsonAndDaemonHostOptions(addUnarchiveOptions(new Command("unarchive"))).action(
+        withOutput(runUnarchiveCommand),
+      );
+    },
+  },
+  {
     name: "onboard",
     args: [],
     description: "Run first-time setup, start daemon, and print pairing instructions",

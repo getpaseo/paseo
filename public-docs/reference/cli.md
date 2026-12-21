@@ -176,6 +176,15 @@ paseo archive abc123 --force
 
 :::
 
+:::entry[`paseo unarchive <id>` — Restore an archived agent {#paseo-unarchive}]
+Alias: `paseo agent unarchive <id>`. Restores an archived agent to active listings without restarting or reloading its provider session. `<id>` accepts an ID, prefix, or name. Fails with `AGENT_NOT_ARCHIVED` if the agent is not archived.
+
+```bash
+paseo unarchive abc123
+```
+
+:::
+
 :::entry[`paseo delete [id]` — Permanently delete an agent {#paseo-delete}]
 Alias: `paseo agent delete [id]`. Interrupts running agents if needed and permanently removes them from daemon history. Requires `[id]`, `--all`, or `--cwd`.
 

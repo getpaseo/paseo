@@ -583,6 +583,11 @@ export interface PaseoAgentQueueHandle {
   ): () => void;
 }
 
+export interface PaseoAgentUnarchiveOptions {
+  requestId?: string;
+  timeout?: number;
+}
+
 export interface PaseoAgentHandle {
   readonly id: string;
   readonly address: AgentAddress;
@@ -645,6 +650,11 @@ export interface PaseoAgentHandle {
    */
   commands(options?: PaseoAgentCommandsOptions): Promise<PaseoAgentCommandsResult>;
   archive(): Promise<{ archivedAt: string }>;
+  /**
+   * Restores an archived agent without restarting or reloading its provider session.
+   * Requires host feature `unarchiveAgent`.
+   */
+  unarchive(options?: PaseoAgentUnarchiveOptions): Promise<void>;
   detach(): Promise<void>;
   subscribe(handler: (update: PaseoAgentUpdate) => void): () => void;
 }
@@ -1561,6 +1571,12 @@ function createAgentHandleFactory(
           current = { ...current, archivedAt: result.archivedAt };
         }
         return result;
+      },
+      unarchive: async (options) => {
+        await daemonClient.unarchiveAgent(id, options);
+        if (current) {
+          current = { ...current, archivedAt: null };
+        }
       },
       detach: async () => {
         await daemonClient.detachAgent(id);
