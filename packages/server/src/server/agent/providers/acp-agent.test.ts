@@ -3852,6 +3852,39 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 
 describe("ACPAgentSession", () => {
+  test("preserves pending, in-progress and completed plan entries on the timeline", async () => {
+    const session = createSession();
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await session.sessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "plan",
+        entries: [
+          { content: "Read", status: "completed", priority: "medium" },
+          { content: "Implement", status: "in_progress", priority: "high" },
+          { content: "Verify", status: "pending", priority: "medium" },
+        ],
+      },
+    });
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: {
+          type: "todo",
+          items: [
+            { text: "Read", completed: true, status: "completed" },
+            { text: "Implement", completed: false, status: "in_progress" },
+            { text: "Verify", completed: false, status: "pending" },
+          ],
+        },
+      }),
+    );
+  });
+
   test("hides provider-marked prompts while preserving adjacent user messages", async () => {
     const session = createSession();
     asInternals<ACPSessionInternals>(session).sessionId = "session-1";
