@@ -1,3 +1,5 @@
+import { access } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import Ajv, { type ErrorObject, type Options as AjvOptions } from "ajv";
 import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
@@ -107,22 +109,72 @@ export function clearRejectedStructuredGenerationModels(
   store.providerGeneration.set(provider, (store.providerGeneration.get(provider) ?? 0) + 1);
 }
 
+const OPENCODE_PROJECT_CONFIG_FILES = [
+  "opencode.json",
+  "opencode.jsonc",
+  join(".opencode", "opencode.json"),
+  join(".opencode", "opencode.jsonc"),
+] as const;
+
+async function pathExists(candidatePath: string): Promise<boolean> {
+  try {
+    await access(candidatePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveStructuredGenerationCooldownScope(cwd?: string): Promise<string> {
+  const trimmed = cwd?.trim();
+  if (!trimmed) {
+    return "global";
+  }
+  let dir = resolve(trimmed);
+  while (true) {
+    for (const rel of OPENCODE_PROJECT_CONFIG_FILES) {
+      const candidatePath = join(dir, rel);
+      if (await pathExists(candidatePath)) {
+        return `config:${candidatePath}`;
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) {
+      return "global";
+    }
+    dir = parent;
+  }
+}
+
+function resolveCooldownScopeKey(provider: AgentProvider, openCodeScope?: string): string {
+  if (provider === "opencode" && openCodeScope) {
+    return openCodeScope;
+  }
+  return "global";
+}
+
 export function isStructuredGenerationModelRejected(
   manager: object,
   candidate: StructuredGenerationProvider,
-  nowMs = Date.now(),
+  options?: { scopeKey?: string; nowMs?: number } | number,
 ): boolean {
   const store = rejectedCandidatesByManager.get(manager) ?? null;
-  return hasActiveModelRejection(store, candidate, nowMs);
+  const scopeKey = typeof options === "object" ? options.scopeKey : undefined;
+  const nowMs = typeof options === "number" ? options : (options?.nowMs ?? Date.now());
+  return hasActiveModelRejection(store, candidate, nowMs, scopeKey);
 }
 
-function rejectedCandidateKey(candidate: StructuredGenerationProvider): string | null {
+function rejectedCandidateKey(
+  candidate: StructuredGenerationProvider,
+  openCodeScope?: string,
+): string | null {
   const model = candidate.model?.trim();
   if (!model) {
     return null;
   }
   const thinking = candidate.thinkingOptionId?.trim() ?? "";
-  return `${candidate.provider}\0${model}\0${thinking}`;
+  const scope = resolveCooldownScopeKey(candidate.provider, openCodeScope);
+  return `${candidate.provider}\0${scope}\0${model}\0${thinking}`;
 }
 
 const TRANSIENT_OR_AUTH_ERROR_PATTERNS: readonly RegExp[] = [
@@ -176,12 +228,13 @@ function hasActiveModelRejection(
   store: RejectedCandidateStore | null,
   candidate: StructuredGenerationProvider,
   nowMs: number,
+  cwd?: string,
 ): boolean {
   if (!store) {
     return false;
   }
   pruneExpiredModelRejections(store, nowMs);
-  const key = rejectedCandidateKey(candidate);
+  const key = rejectedCandidateKey(candidate, cwd);
   if (!key) {
     return false;
   }
@@ -193,11 +246,12 @@ function clearActiveModelRejection(
   store: RejectedCandidateStore | null,
   candidate: StructuredGenerationProvider,
   generationAtStart: number,
+  cwd?: string,
 ): void {
   if (!store || readProviderGeneration(store, candidate.provider) !== generationAtStart) {
     return;
   }
-  const key = rejectedCandidateKey(candidate);
+  const key = rejectedCandidateKey(candidate, cwd);
   if (key) {
     store.entries.delete(key);
   }
@@ -210,12 +264,13 @@ function recordModelRejectionIfApplicable(
   nowMs: number,
   expiresAt: number,
   generationAtStart: number,
+  cwd?: string,
 ): void {
   if (!store || readProviderGeneration(store, candidate.provider) !== generationAtStart) {
     return;
   }
   pruneExpiredModelRejections(store, nowMs);
-  const key = rejectedCandidateKey(candidate);
+  const key = rejectedCandidateKey(candidate, cwd);
   if (key && isNonTransientModelRejectionError(error)) {
     store.entries.set(key, { provider: candidate.provider, expiresAt });
   }
@@ -641,6 +696,7 @@ function resolveRejectedCandidateCache(
 interface CandidateExecutionContext<T> {
   manager: AgentManager;
   cwd: string;
+  openCodeScope: string;
   prompt: string;
   schema: z.ZodType<T> | JsonSchema;
   agentConfigOverrides: StructuredAgentGenerationWithFallbackOptions<T>["agentConfigOverrides"];
@@ -678,7 +734,7 @@ async function tryStructuredCandidate<T>(
   ctx: CandidateExecutionContext<T>,
   candidate: StructuredGenerationProvider,
 ): Promise<{ ok: true; value: T } | { ok: false }> {
-  if (hasActiveModelRejection(ctx.rejectedCache, candidate, ctx.getNow())) {
+  if (hasActiveModelRejection(ctx.rejectedCache, candidate, ctx.getNow(), ctx.openCodeScope)) {
     ctx.attempts.push({
       provider: candidate.provider,
       model: candidate.model ?? null,
@@ -732,7 +788,7 @@ async function tryStructuredCandidate<T>(
       timeoutMs: remainingMs,
       agentConfig: buildStructuredCandidateConfig(ctx.cwd, candidate, ctx.agentConfigOverrides),
     });
-    clearActiveModelRejection(ctx.rejectedCache, candidate, generationAtStart);
+    clearActiveModelRejection(ctx.rejectedCache, candidate, generationAtStart, ctx.openCodeScope);
     if (ctx.attempts.some((attempt) => !attempt.skipped)) {
       ctx.logger?.info(
         {
@@ -755,6 +811,7 @@ async function tryStructuredCandidate<T>(
       nowMs,
       nowMs + ctx.rejectedModelCooldownMs,
       generationAtStart,
+      ctx.openCodeScope,
     );
     ctx.attempts.push({
       provider: candidate.provider,
@@ -785,9 +842,14 @@ export async function generateStructuredAgentResponseWithFallback<T>(
   const getNow = options.now ?? Date.now;
   const rejectedModelCooldownMs =
     options.rejectedModelCooldownMs ?? DEFAULT_STRUCTURED_GENERATION_MODEL_REJECTION_TTL_MS;
+  const openCodeScope =
+    (options.rememberRejectedModels ?? false) && rejectedModelCooldownMs > 0
+      ? await resolveStructuredGenerationCooldownScope(options.cwd)
+      : "global";
   const ctx: CandidateExecutionContext<T> = {
     manager: options.manager,
     cwd: options.cwd,
+    openCodeScope,
     prompt: options.prompt,
     schema: options.schema,
     agentConfigOverrides: options.agentConfigOverrides,

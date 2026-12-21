@@ -1,10 +1,15 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it, expect, vi } from "vitest";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { z } from "zod";
 import {
   clearRejectedStructuredGenerationModels,
   getStructuredAgentResponse,
   generateStructuredAgentResponse,
   generateStructuredAgentResponseWithFallback,
+  isStructuredGenerationModelRejected,
+  resolveStructuredGenerationCooldownScope,
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
   StructuredAgentTimeoutError,
@@ -1011,5 +1016,120 @@ describe("generateStructuredAgentResponseWithFallback", () => {
       }),
     ).resolves.toEqual({ summary: "still-cooled-down" });
     expect(calls).toEqual(["antigravity"]);
+  });
+
+  it("isolates OpenCode cooldowns across repositories with distinct project-local opencode.json files while sharing global scope", async () => {
+    const tempRoot = createTempDirSync("paseo-opencode-cooldown-scope-");
+    const repoA = join(tempRoot, "repo-a");
+    const repoB = join(tempRoot, "repo-b");
+    const repoGlobal1 = join(tempRoot, "repo-global-1");
+    const repoGlobal2 = join(tempRoot, "repo-global-2");
+    try {
+      mkdirSync(repoA, { recursive: true });
+      mkdirSync(repoB, { recursive: true });
+      mkdirSync(repoGlobal1, { recursive: true });
+      mkdirSync(repoGlobal2, { recursive: true });
+      writeFileSync(join(repoA, "opencode.json"), '{"provider":{"opencode-go":{}}}');
+      writeFileSync(join(repoB, "opencode.json"), '{"provider":{"opencode-go":{}}}');
+
+      const manager = createManager([
+        { provider: "opencode", available: true, error: null },
+        { provider: "antigravity", available: true, error: null },
+      ]);
+      const candidate = { provider: "opencode", model: "opencode-go/claude-haiku-5-5" } as const;
+      const calls: Array<{ cwd: string; provider: string }> = [];
+
+      // Repo A hits 403 -> cooled down for Repo A, NOT for Repo B or global repos.
+      await expect(
+        generateStructuredAgentResponseWithFallback({
+          manager,
+          cwd: repoA,
+          prompt: "Return JSON",
+          schema,
+          rememberRejectedModels: true,
+          providers: [candidate, { provider: "antigravity", model: "gemini-4-neon" }],
+          runner: (async (options) => {
+            calls.push({ cwd: options.agentConfig.cwd, provider: options.agentConfig.provider });
+            if (options.agentConfig.provider === "opencode") {
+              throw new Error("Model access is disabled.\n\ncode: 403");
+            }
+            return { summary: "a-fallback" };
+          }) as typeof generateStructuredAgentResponse,
+        }),
+      ).resolves.toEqual({ summary: "a-fallback" });
+
+      expect(
+        isStructuredGenerationModelRejected(manager, candidate, {
+          scopeKey: await resolveStructuredGenerationCooldownScope(repoA),
+        }),
+      ).toBe(true);
+      expect(
+        isStructuredGenerationModelRejected(manager, candidate, {
+          scopeKey: await resolveStructuredGenerationCooldownScope(repoB),
+        }),
+      ).toBe(false);
+      expect(
+        isStructuredGenerationModelRejected(manager, candidate, {
+          scopeKey: await resolveStructuredGenerationCooldownScope(repoGlobal1),
+        }),
+      ).toBe(false);
+
+      // Repo B still tries OpenCode and succeeds.
+      calls.length = 0;
+      await expect(
+        generateStructuredAgentResponseWithFallback({
+          manager,
+          cwd: repoB,
+          prompt: "Return JSON",
+          schema,
+          rememberRejectedModels: true,
+          providers: [candidate, { provider: "antigravity", model: "gemini-4-neon" }],
+          runner: (async (options) => {
+            calls.push({ cwd: options.agentConfig.cwd, provider: options.agentConfig.provider });
+            return { summary: "b-opencode-ok" };
+          }) as typeof generateStructuredAgentResponse,
+        }),
+      ).resolves.toEqual({ summary: "b-opencode-ok" });
+      expect(calls).toEqual([{ cwd: repoB, provider: "opencode" }]);
+
+      // Global workspace 1 hits 403 -> global workspace 2 shares global scope and skips OpenCode.
+      calls.length = 0;
+      await expect(
+        generateStructuredAgentResponseWithFallback({
+          manager,
+          cwd: repoGlobal1,
+          prompt: "Return JSON",
+          schema,
+          rememberRejectedModels: true,
+          providers: [candidate, { provider: "antigravity", model: "gemini-4-neon" }],
+          runner: (async (options) => {
+            calls.push({ cwd: options.agentConfig.cwd, provider: options.agentConfig.provider });
+            if (options.agentConfig.provider === "opencode") {
+              throw new Error("Model access is disabled.\n\ncode: 403");
+            }
+            return { summary: "g1-fallback" };
+          }) as typeof generateStructuredAgentResponse,
+        }),
+      ).resolves.toEqual({ summary: "g1-fallback" });
+
+      calls.length = 0;
+      await expect(
+        generateStructuredAgentResponseWithFallback({
+          manager,
+          cwd: repoGlobal2,
+          prompt: "Return JSON",
+          schema,
+          rememberRejectedModels: true,
+          providers: [candidate, { provider: "antigravity", model: "gemini-4-neon" }],
+          runner: (async (options) => {
+            calls.push({ cwd: options.agentConfig.cwd, provider: options.agentConfig.provider });
+            return { summary: "g2-fallback" };
+          }) as typeof generateStructuredAgentResponse,
+        }),
+      ).resolves.toEqual({ summary: "g2-fallback" });
+      expect(calls).toEqual([{ cwd: repoGlobal2, provider: "antigravity" }]);
+    } finally {
+      removeTempDirSync(tempRoot);
+    }
   });
 });

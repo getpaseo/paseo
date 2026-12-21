@@ -5,6 +5,7 @@ import {
   StructuredAgentResponseError,
   generateStructuredAgentResponseWithFallback,
   isStructuredGenerationModelRejected,
+  resolveStructuredGenerationCooldownScope,
 } from "./agent/agent-response-loop.js";
 import {
   hasManualStructuredGenerationProviders,
@@ -113,6 +114,9 @@ export async function generateBranchNameFromFirstAgentContext(
 
   try {
     const rememberRejectedModels = !hasManualStructuredGenerationProviders(options.daemonConfig);
+    const cooldownScopeKey = rememberRejectedModels
+      ? await resolveStructuredGenerationCooldownScope(options.cwd)
+      : undefined;
     const providers = options.providerSnapshotManager
       ? await resolveStructuredGenerationProviders({
           cwd: options.cwd,
@@ -122,7 +126,9 @@ export async function generateBranchNameFromFirstAgentContext(
           ...(rememberRejectedModels
             ? {
                 shouldSkipCandidate: (candidate) =>
-                  isStructuredGenerationModelRejected(options.agentManager, candidate),
+                  isStructuredGenerationModelRejected(options.agentManager, candidate, {
+                    scopeKey: cooldownScopeKey,
+                  }),
               }
             : {}),
         })

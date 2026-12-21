@@ -4,6 +4,7 @@ import {
   StructuredAgentResponseError,
   generateStructuredAgentResponseWithFallback,
   isStructuredGenerationModelRejected,
+  resolveStructuredGenerationCooldownScope,
   type StructuredGenerationLogger,
 } from "../../agent/agent-response-loop.js";
 import type { AgentManager } from "../../agent/agent-manager.js";
@@ -215,6 +216,9 @@ export function createAgentStructuredTextGeneration(deps: {
     async generate({ cwd, prompt, schema, schemaName, agentTitle }) {
       const daemonConfig = deps.readDaemonConfig();
       const rememberRejectedModels = !hasManualStructuredGenerationProviders(daemonConfig);
+      const cooldownScopeKey = rememberRejectedModels
+        ? await resolveStructuredGenerationCooldownScope(cwd)
+        : undefined;
       const providers = await resolveStructuredGenerationProviders({
         cwd,
         providerSnapshotManager: deps.providerSnapshotManager,
@@ -223,7 +227,9 @@ export function createAgentStructuredTextGeneration(deps: {
         ...(rememberRejectedModels
           ? {
               shouldSkipCandidate: (candidate) =>
-                isStructuredGenerationModelRejected(deps.agentManager, candidate),
+                isStructuredGenerationModelRejected(deps.agentManager, candidate, {
+                  scopeKey: cooldownScopeKey,
+                }),
             }
           : {}),
       });
