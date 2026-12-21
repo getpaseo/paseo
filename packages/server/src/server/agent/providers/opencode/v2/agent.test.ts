@@ -3485,7 +3485,9 @@ describe("OpenCode v2 usageSession()", () => {
       location: harness.info.location,
       data: { providerID: "openai", id: "gpt-5.4" },
     });
-    harness.api.session.switchModel = async () => ({ ...harness.info });
+    harness.api.session.switchModel = async ({ model }) => {
+      harness.info.model = model;
+    };
 
     const client = new OpenCodeV2AgentClient({
       logger: createTestLogger(),
@@ -3632,7 +3634,7 @@ describe("OpenCode v2 rewind", () => {
 });
 
 describe("OpenCode v2 slash commands and skill mentions", () => {
-  function createSkillHarness() {
+  function createSkillHarness(commandAgent?: string) {
     const harness = new V2Harness();
     const location = { directory: "/tmp/project" };
     let commandListCalls = 0;
@@ -3666,6 +3668,7 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
     };
     harness.api.session.command = async (input) => {
       sentCommands.push(input);
+      if (commandAgent) harness.info.agent = commandAgent;
       if (harness.autoComplete) harness.finishExecution();
     };
     harness.api.session.compact = async (input) => {
@@ -3856,17 +3859,51 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
     }
   });
 
-  test("reports the agent a command switches the session to", async () => {
+  test("a delayed session read cannot undo a newer mode selection", async () => {
     const h = createSkillHarness();
     h.harness.info.agent = "plan";
-    // OpenCode returns a fresh snapshot per read, so a later switch cannot alter one Paseo already holds.
-    h.harness.api.session.create = async () => structuredClone(h.harness.info);
-    h.harness.api.session.get = async () => structuredClone(h.harness.info);
-    h.harness.api.session.command = async (input) => {
-      h.sentCommands.push(input);
-      h.harness.info.agent = "build";
-      h.harness.finishExecution();
-    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({
+      provider: "opencode",
+      cwd: "/tmp/project",
+      modeId: "plan",
+    });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    try {
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const read = h.harness.api.session.get;
+      h.harness.api.session.get = async (...args) => {
+        const snapshot = await read(...args);
+        started.resolve();
+        await release.promise;
+        return snapshot;
+      };
+      const refresh = session.getRuntimeInfo();
+      await started.promise;
+      await session.setMode!("build");
+      release.resolve();
+      await refresh;
+      expect(
+        events.filter((event) => event.type === "mode_changed").map((event) => event.currentModeId),
+      ).toEqual(["build"]);
+      expect(await session.getCurrentMode()).toBe("build");
+      expect(session.describePersistence()?.metadata).toMatchObject({
+        modeId: "build",
+      });
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
+  test("reports the agent a command switches the session to", async () => {
+    const h = createSkillHarness("build");
+    h.harness.info.agent = "plan";
     const client = new OpenCodeV2AgentClient({
       logger: createTestLogger(),
       runtime: h.harness.runtime,
@@ -3880,13 +3917,13 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
     const unsubscribe = session.subscribe((event) => events.push(event));
     try {
       await session.run("/review src/index.ts");
-      await vi.waitFor(() =>
-        expect(events).toContainEqual(
-          expect.objectContaining({ type: "mode_changed", currentModeId: "build" }),
-        ),
-      );
+      expect(
+        events.filter((event) => event.type === "mode_changed").map((event) => event.currentModeId),
+      ).toEqual(["build"]);
       expect(await session.getCurrentMode()).toBe("build");
-      expect(session.describePersistence()?.metadata).toMatchObject({ modeId: "build" });
+      expect(session.describePersistence()?.metadata).toMatchObject({
+        modeId: "build",
+      });
     } finally {
       unsubscribe();
       await session.close();
