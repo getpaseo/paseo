@@ -218,7 +218,7 @@ test.each([
 });
 
 test("keeps the custom Opus minor version after SDK init", async () => {
-  const model = "claude-opus-5-6";
+  const model = "claude-opus-5-99";
   const client = new ClaudeAgentClient({
     logger: createTestLogger(),
     queryFactory: contextQuery({ runtimeModel: model, reportedLimit: 800_000 }),
