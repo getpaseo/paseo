@@ -65,11 +65,15 @@
 #     one-task nudge of change 4, once native has reported content that can hold the target.
 # 21. The end target stops waiting for the footer once it reports
 #     (handleBootstrapInitialScrollFooterLayout), so change 18 applies to the passes after it.
+# 22. suppressInitialHide (react-native.d.ts, ContainersLayer, RevealedLayoutView, LegendListInner
+#     props): rows, header and footer stay at opacity 1 while they place, for a caller whose own
+#     opaque cover is up. Hiding them would commit opacity 1 only after onReady, a frame or more
+#     after that caller lifts its cover.
 #
 # Upgrading: drop each hunk whose fix the new version ships, regenerate with
 # `npx patch-package @legendapp/list`, and copy this header back on top.
 diff --git a/node_modules/@legendapp/list/react-native.d.ts b/node_modules/@legendapp/list/react-native.d.ts
-index 983e937..d211d0a 100644
+index 983e937..3c3b78e 100644
 --- a/node_modules/@legendapp/list/react-native.d.ts
 +++ b/node_modules/@legendapp/list/react-native.d.ts
 @@ -204,6 +204,11 @@ interface LegendListSpecificProps<ItemT, TItemType extends string | undefined> {
@@ -84,7 +88,7 @@ index 983e937..d211d0a 100644
      /**
       * Returns a stable item type used for pooling and size estimation.
       */
-@@ -287,6 +292,11 @@ interface LegendListSpecificProps<ItemT, TItemType extends string | undefined> {
+@@ -287,6 +292,16 @@ interface LegendListSpecificProps<ItemT, TItemType extends string | undefined> {
       * @default 0.1
       */
      maintainScrollAtEndThreshold?: number;
@@ -93,11 +97,16 @@ index 983e937..d211d0a 100644
 +     * without issuing JS scrollToEnd() calls, for callers whose native ScrollView pins the end.
 +     */
 +    projectWindowToEnd?: boolean;
++    /**
++     * Paseo patch: show rows, header and footer before initial placement finishes, for callers
++     * that already cover the list with their own opaque view.
++     */
++    suppressInitialHide?: boolean;
      /**
       * Maintains visibility of content.
       * - size (default: true) stabilizes during size/layout changes while scrolling.
 diff --git a/node_modules/@legendapp/list/react-native.js b/node_modules/@legendapp/list/react-native.js
-index eeb3fb0..7a4dd80 100644
+index eeb3fb0..68662bf 100644
 --- a/node_modules/@legendapp/list/react-native.js
 +++ b/node_modules/@legendapp/list/react-native.js
 @@ -1497,7 +1497,15 @@ function getItemSize(ctx, key, index, data, useAverageSize, preferCachedSize, no
@@ -514,7 +523,7 @@ index eeb3fb0..7a4dd80 100644
      return 0;
    }
    const size = Platform.OS === "web" ? Math.round(rawSize) : roundSize(rawSize);
-@@ -6283,6 +6411,10 @@ function useFreshDataTransitionVisibility(readyToRender, transitionEpoch) {
+@@ -6283,17 +6411,24 @@ function useFreshDataTransitionVisibility(readyToRender, transitionEpoch) {
  
  // src/components/Containers.native.tsx
  var useCommittedMinSize = IsNewArchitecture ? () => useArr$(["totalSize"])[0] : () => void 0;
@@ -525,7 +534,9 @@ index eeb3fb0..7a4dd80 100644
  var ContainersLayer = typedMemo(function ContainersLayer2({
    children,
    freshDataTransitionEpoch,
-@@ -6290,7 +6422,7 @@ var ContainersLayer = typedMemo(function ContainersLayer2({
+-  horizontal
++  horizontal,
++  suppressInitialHide
  }) {
    const ctx = useStateContext();
    const columnWrapperStyle = ctx.columnWrapperStyle;
@@ -533,23 +544,57 @@ index eeb3fb0..7a4dd80 100644
 +  const size = useContentSize();
    const minSize = useCommittedMinSize();
    const [readyToRender, numColumns, otherAxisSize = 0] = useArr$(["readyToRender", "numColumns", "otherAxisSize"]);
-   const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
-@@ -6513,6 +6645,14 @@ var AlignItemsAtEndSpacer = typedMemo(function AlignItemsAtEndSpacer2({ horizont
+-  const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
++  const isRevealed = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
++  // Paseo patch: see suppressInitialHide.
++  const isVisible = suppressInitialHide || isRevealed;
+   const style = horizontal ? {
+     height: otherAxisSize || "100%",
+     minHeight: otherAxisSize,
+@@ -6329,7 +6464,8 @@ var Containers = typedMemo(function Containers2({
+   recycleItems,
+   ItemSeparatorComponent,
+   stickyHeaderConfig,
+-  getRenderedItem: getRenderedItem2
++  getRenderedItem: getRenderedItem2,
++  suppressInitialHide
+ }) {
+   const [numContainersPooled] = useArr$(["numContainersPooled"]);
+   const containers = [];
+@@ -6349,7 +6485,7 @@ var Containers = typedMemo(function Containers2({
+       )
+     );
+   }
+-  return /* @__PURE__ */ React2__namespace.createElement(ContainersLayer, { freshDataTransitionEpoch, horizontal }, containers);
++  return /* @__PURE__ */ React2__namespace.createElement(ContainersLayer, { freshDataTransitionEpoch, horizontal, suppressInitialHide }, containers);
+ });
+ var ListComponentScrollView = ReactNative.Animated.ScrollView;
+ 
+@@ -6513,6 +6649,15 @@ var AlignItemsAtEndSpacer = typedMemo(function AlignItemsAtEndSpacer2({ horizont
      null
    );
  });
 +// Paseo patch: the header and footer reveal with the rows. Upstream hides only the containers until
 +// readyToRender, so a cold open paints the header and footer at their estimated place a frame or more
 +// before the rows appear around them.
-+var RevealedLayoutView = function RevealedLayoutView2({ freshDataTransitionEpoch, style, ...rest }) {
++var RevealedLayoutView = function RevealedLayoutView2({ freshDataTransitionEpoch, suppressInitialHide, style, ...rest }) {
 +  const [readyToRender] = useArr$(["readyToRender"]);
-+  const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
++  const isRevealed = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
++  const isVisible = suppressInitialHide || isRevealed;
 +  return /* @__PURE__ */ React2__namespace.createElement(LayoutView, { ...rest, pointerEvents: isVisible ? "auto" : "none", style: isVisible ? style : [style, { opacity: 0 }] });
 +};
  var ListComponent = typedMemo(function ListComponent2({
    canRender,
    freshDataTransitionEpoch,
-@@ -6604,7 +6744,9 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -6544,6 +6689,7 @@ var ListComponent = typedMemo(function ListComponent2({
+   stickyHeaderIndices,
+   useWindowScroll = false,
+   scrollElement,
++  suppressInitialHide,
+   ...rest
+ }) {
+   const ctx = useStateContext();
+@@ -6604,7 +6750,9 @@ var ListComponent = typedMemo(function ListComponent2({
    const { onContentSizeChange } = rest;
    const onContentSizeChangeInternal = React2.useCallback(
      (width, height) => {
@@ -559,25 +604,30 @@ index eeb3fb0..7a4dd80 100644
        onContentSizeChange == null ? void 0 : onContentSizeChange(width, height);
      },
      [ctx, onContentSizeChange]
-@@ -6651,7 +6793,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -6651,7 +6799,7 @@ var ListComponent = typedMemo(function ListComponent2({
        style: autoOtherAxisStyle ? [autoOtherAxisStyle, style] : style
      },
      /* @__PURE__ */ React2__namespace.createElement(ScrollAdjust, null),
 -    ListHeaderComponent && /* @__PURE__ */ React2__namespace.createElement(LayoutView, { onLayoutChange: onLayoutHeader, style: ListHeaderComponentStyle }, getComponent(ListHeaderComponent)),
-+    ListHeaderComponent && /* @__PURE__ */ React2__namespace.createElement(RevealedLayoutView, { freshDataTransitionEpoch, onLayoutChange: onLayoutHeader, style: ListHeaderComponentStyle }, getComponent(ListHeaderComponent)),
++    ListHeaderComponent && /* @__PURE__ */ React2__namespace.createElement(RevealedLayoutView, { freshDataTransitionEpoch, suppressInitialHide, onLayoutChange: onLayoutHeader, style: ListHeaderComponentStyle }, getComponent(ListHeaderComponent)),
      ListEmptyComponent && getComponent(ListEmptyComponent),
      shouldRenderAlignItemsAtEndSpacer && /* @__PURE__ */ React2__namespace.createElement(AlignItemsAtEndSpacer, { horizontal }),
      canRender && !ListEmptyComponent && /* @__PURE__ */ React2__namespace.createElement(
-@@ -6665,7 +6807,7 @@ var ListComponent = typedMemo(function ListComponent2({
-         stickyHeaderConfig
+@@ -6662,10 +6810,11 @@ var ListComponent = typedMemo(function ListComponent2({
+         horizontal,
+         ItemSeparatorComponent,
+         recycleItems,
+-        stickyHeaderConfig
++        stickyHeaderConfig,
++        suppressInitialHide
        }
      ),
 -    ListFooterComponent && /* @__PURE__ */ React2__namespace.createElement(LayoutView, { onLayoutChange: onLayoutFooterInternal, style: ListFooterComponentStyle }, getComponent(ListFooterComponent)),
-+    ListFooterComponent && /* @__PURE__ */ React2__namespace.createElement(RevealedLayoutView, { freshDataTransitionEpoch, onLayoutChange: onLayoutFooterInternal, style: ListFooterComponentStyle }, getComponent(ListFooterComponent)),
++    ListFooterComponent && /* @__PURE__ */ React2__namespace.createElement(RevealedLayoutView, { freshDataTransitionEpoch, suppressInitialHide, onLayoutChange: onLayoutFooterInternal, style: ListFooterComponentStyle }, getComponent(ListFooterComponent)),
      IS_DEV && ENABLE_DEVMODE
    );
  });
-@@ -6892,8 +7034,11 @@ function doInitialAllocateContainers(ctx) {
+@@ -6892,8 +7041,11 @@ function doInitialAllocateContainers(ctx) {
      }
      set$(ctx, "numContainers", numContainers);
      set$(ctx, "numContainersPooled", getInitialContainerPoolSize(data.length, numContainers));
@@ -591,7 +641,7 @@ index eeb3fb0..7a4dd80 100644
          requestAnimationFrame(() => {
            calculateItemsInView(ctx, { dataChanged: true, doMVCP: true });
          });
-@@ -7886,7 +8031,10 @@ function setPaddingTop(ctx, { stylePaddingTop }) {
+@@ -7886,7 +8038,10 @@ function setPaddingTop(ctx, { stylePaddingTop }) {
    const state = ctx.state;
    if (stylePaddingTop !== void 0) {
      const prevStylePaddingTop = peek$(ctx, "stylePaddingTop") || 0;
@@ -603,7 +653,7 @@ index eeb3fb0..7a4dd80 100644
        let prevTotalSize = peek$(ctx, "totalSize") || 0;
        set$(ctx, "totalSize", prevTotalSize + prevStylePaddingTop);
        state.timeoutSetPaddingTop = setTimeout(() => {
-@@ -7989,6 +8137,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7989,6 +8144,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      estimatedListSize,
      extraData,
      getFixedItemSize,
@@ -611,7 +661,7 @@ index eeb3fb0..7a4dd80 100644
      getItemType,
      horizontal,
      rtl,
-@@ -8029,6 +8178,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8029,6 +8185,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onFirstVisibleItemChanged,
      onViewableItemsChanged,
      progressViewOffset,
@@ -619,7 +669,15 @@ index eeb3fb0..7a4dd80 100644
      recycleItems = false,
      refreshControl,
      refreshing,
-@@ -8113,7 +8263,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8039,6 +8196,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     snapToIndices,
+     stickyHeaderIndices: stickyHeaderIndicesProp,
+     style: styleProp,
++    suppressInitialHide = false,
+     useWindowScroll = false,
+     scrollElement,
+     viewabilityConfig,
+@@ -8113,7 +8271,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      index: 0,
      viewOffset: 0
    } : void 0;
@@ -631,7 +689,7 @@ index eeb3fb0..7a4dd80 100644
    const [, scheduleImperativeScrollCommit] = React2__namespace.useReducer((value) => value + 1, 0);
    const ctx = useStateContext();
    ctx.columnWrapperStyle = columnWrapperStyle || (contentContainerStyle ? createColumnWrapperStyle(contentContainerStyle) : void 0);
-@@ -8148,6 +8301,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8148,6 +8309,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    if (!refState.current) {
      if (!ctx.state) {
        const initialScrollLength = (estimatedListSize != null ? estimatedListSize : IsNewArchitecture ? { height: 0, width: 0 } : getWindowSize())[horizontal ? "width" : "height"];
@@ -639,7 +697,7 @@ index eeb3fb0..7a4dd80 100644
        ctx.values.set("adaptiveRender", (_n = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _n : "normal");
        ctx.state = {
          averageSizes: {},
-@@ -8188,6 +8342,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8188,6 +8350,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          loadStartTime: Date.now(),
          nativeContentInset: void 0,
          nativeMarginTop: 0,
@@ -647,7 +705,7 @@ index eeb3fb0..7a4dd80 100644
          pendingDataComparison: void 0,
          pendingNativeMVCPAdjust: void 0,
          positionRecalculationStartIndex: 0,
-@@ -8226,6 +8381,11 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8226,6 +8389,11 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        internalState.reprocessCurrentScroll = () => updateScroll(ctx, internalState.scroll, true);
        set$(ctx, "maintainVisibleContentPosition", maintainVisibleContentPositionConfig);
        set$(ctx, "extraData", extraData);
@@ -659,7 +717,7 @@ index eeb3fb0..7a4dd80 100644
        if (estimatedHeaderSize !== void 0) {
          set$(ctx, "headerSize", estimatedHeaderSize);
        }
-@@ -8282,6 +8442,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8282,6 +8450,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      dataVersion,
      drawDistance,
      estimatedItemSize,
@@ -667,7 +725,7 @@ index eeb3fb0..7a4dd80 100644
      getFixedItemSize: useWrapIfItem(getFixedItemSize),
      getItemType: useWrapIfItem(getItemType),
      hasExternalScroll,
-@@ -8292,6 +8453,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8292,6 +8461,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      maintainScrollAtEnd: maintainScrollAtEndConfig,
      maintainScrollAtEndThreshold,
      maintainVisibleContentPosition: maintainVisibleContentPositionConfig,
@@ -675,7 +733,7 @@ index eeb3fb0..7a4dd80 100644
      numColumns: numColumnsProp,
      onEndReached,
      onEndReachedThreshold,
-@@ -8549,6 +8711,15 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8549,6 +8719,15 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        doMaintainScrollAtEnd(ctx);
      }
    }, [!!maintainScrollAtEndConfig]);
@@ -691,7 +749,7 @@ index eeb3fb0..7a4dd80 100644
    const previousAlwaysRenderIndices = React2.useRef(alwaysRenderIndices);
    React2.useLayoutEffect(() => {
      const previousPins = previousAlwaysRenderIndices.current;
-@@ -8635,7 +8806,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8635,7 +8814,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      }
    }, [viewabilityConfig, viewabilityConfigCallbackPairs, onViewableItemsChanged]);
    useInit(() => {
@@ -713,8 +771,16 @@ index eeb3fb0..7a4dd80 100644
        doInitialAllocateContainers(ctx);
      }
    });
+@@ -8737,6 +8929,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+       snapToIndices,
+       stickyHeaderIndices,
+       style,
++      suppressInitialHide,
+       useWindowScroll: useWindowScrollResolved
+     }
+   ), IS_DEV && ENABLE_DEBUG_VIEW);
 diff --git a/node_modules/@legendapp/list/react-native.mjs b/node_modules/@legendapp/list/react-native.mjs
-index fe5f415..5b4b7df 100644
+index fe5f415..090a53e 100644
 --- a/node_modules/@legendapp/list/react-native.mjs
 +++ b/node_modules/@legendapp/list/react-native.mjs
 @@ -1476,7 +1476,15 @@ function getItemSize(ctx, key, index, data, useAverageSize, preferCachedSize, no
@@ -1131,7 +1197,7 @@ index fe5f415..5b4b7df 100644
      return 0;
    }
    const size = Platform.OS === "web" ? Math.round(rawSize) : roundSize(rawSize);
-@@ -6262,6 +6390,10 @@ function useFreshDataTransitionVisibility(readyToRender, transitionEpoch) {
+@@ -6262,17 +6390,24 @@ function useFreshDataTransitionVisibility(readyToRender, transitionEpoch) {
  
  // src/components/Containers.native.tsx
  var useCommittedMinSize = IsNewArchitecture ? () => useArr$(["totalSize"])[0] : () => void 0;
@@ -1142,7 +1208,9 @@ index fe5f415..5b4b7df 100644
  var ContainersLayer = typedMemo(function ContainersLayer2({
    children,
    freshDataTransitionEpoch,
-@@ -6269,7 +6401,7 @@ var ContainersLayer = typedMemo(function ContainersLayer2({
+-  horizontal
++  horizontal,
++  suppressInitialHide
  }) {
    const ctx = useStateContext();
    const columnWrapperStyle = ctx.columnWrapperStyle;
@@ -1150,23 +1218,57 @@ index fe5f415..5b4b7df 100644
 +  const size = useContentSize();
    const minSize = useCommittedMinSize();
    const [readyToRender, numColumns, otherAxisSize = 0] = useArr$(["readyToRender", "numColumns", "otherAxisSize"]);
-   const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
-@@ -6492,6 +6624,14 @@ var AlignItemsAtEndSpacer = typedMemo(function AlignItemsAtEndSpacer2({ horizont
+-  const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
++  const isRevealed = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
++  // Paseo patch: see suppressInitialHide.
++  const isVisible = suppressInitialHide || isRevealed;
+   const style = horizontal ? {
+     height: otherAxisSize || "100%",
+     minHeight: otherAxisSize,
+@@ -6308,7 +6443,8 @@ var Containers = typedMemo(function Containers2({
+   recycleItems,
+   ItemSeparatorComponent,
+   stickyHeaderConfig,
+-  getRenderedItem: getRenderedItem2
++  getRenderedItem: getRenderedItem2,
++  suppressInitialHide
+ }) {
+   const [numContainersPooled] = useArr$(["numContainersPooled"]);
+   const containers = [];
+@@ -6328,7 +6464,7 @@ var Containers = typedMemo(function Containers2({
+       )
+     );
+   }
+-  return /* @__PURE__ */ React2.createElement(ContainersLayer, { freshDataTransitionEpoch, horizontal }, containers);
++  return /* @__PURE__ */ React2.createElement(ContainersLayer, { freshDataTransitionEpoch, horizontal, suppressInitialHide }, containers);
+ });
+ var ListComponentScrollView = Animated.ScrollView;
+ 
+@@ -6492,6 +6628,15 @@ var AlignItemsAtEndSpacer = typedMemo(function AlignItemsAtEndSpacer2({ horizont
      null
    );
  });
 +// Paseo patch: the header and footer reveal with the rows. Upstream hides only the containers until
 +// readyToRender, so a cold open paints the header and footer at their estimated place a frame or more
 +// before the rows appear around them.
-+var RevealedLayoutView = function RevealedLayoutView2({ freshDataTransitionEpoch, style, ...rest }) {
++var RevealedLayoutView = function RevealedLayoutView2({ freshDataTransitionEpoch, suppressInitialHide, style, ...rest }) {
 +  const [readyToRender] = useArr$(["readyToRender"]);
-+  const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
++  const isRevealed = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
++  const isVisible = suppressInitialHide || isRevealed;
 +  return /* @__PURE__ */ React2.createElement(LayoutView, { ...rest, pointerEvents: isVisible ? "auto" : "none", style: isVisible ? style : [style, { opacity: 0 }] });
 +};
  var ListComponent = typedMemo(function ListComponent2({
    canRender,
    freshDataTransitionEpoch,
-@@ -6583,7 +6723,9 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -6523,6 +6668,7 @@ var ListComponent = typedMemo(function ListComponent2({
+   stickyHeaderIndices,
+   useWindowScroll = false,
+   scrollElement,
++  suppressInitialHide,
+   ...rest
+ }) {
+   const ctx = useStateContext();
+@@ -6583,7 +6729,9 @@ var ListComponent = typedMemo(function ListComponent2({
    const { onContentSizeChange } = rest;
    const onContentSizeChangeInternal = useCallback(
      (width, height) => {
@@ -1176,25 +1278,30 @@ index fe5f415..5b4b7df 100644
        onContentSizeChange == null ? void 0 : onContentSizeChange(width, height);
      },
      [ctx, onContentSizeChange]
-@@ -6630,7 +6772,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -6630,7 +6778,7 @@ var ListComponent = typedMemo(function ListComponent2({
        style: autoOtherAxisStyle ? [autoOtherAxisStyle, style] : style
      },
      /* @__PURE__ */ React2.createElement(ScrollAdjust, null),
 -    ListHeaderComponent && /* @__PURE__ */ React2.createElement(LayoutView, { onLayoutChange: onLayoutHeader, style: ListHeaderComponentStyle }, getComponent(ListHeaderComponent)),
-+    ListHeaderComponent && /* @__PURE__ */ React2.createElement(RevealedLayoutView, { freshDataTransitionEpoch, onLayoutChange: onLayoutHeader, style: ListHeaderComponentStyle }, getComponent(ListHeaderComponent)),
++    ListHeaderComponent && /* @__PURE__ */ React2.createElement(RevealedLayoutView, { freshDataTransitionEpoch, suppressInitialHide, onLayoutChange: onLayoutHeader, style: ListHeaderComponentStyle }, getComponent(ListHeaderComponent)),
      ListEmptyComponent && getComponent(ListEmptyComponent),
      shouldRenderAlignItemsAtEndSpacer && /* @__PURE__ */ React2.createElement(AlignItemsAtEndSpacer, { horizontal }),
      canRender && !ListEmptyComponent && /* @__PURE__ */ React2.createElement(
-@@ -6644,7 +6786,7 @@ var ListComponent = typedMemo(function ListComponent2({
-         stickyHeaderConfig
+@@ -6641,10 +6789,11 @@ var ListComponent = typedMemo(function ListComponent2({
+         horizontal,
+         ItemSeparatorComponent,
+         recycleItems,
+-        stickyHeaderConfig
++        stickyHeaderConfig,
++        suppressInitialHide
        }
      ),
 -    ListFooterComponent && /* @__PURE__ */ React2.createElement(LayoutView, { onLayoutChange: onLayoutFooterInternal, style: ListFooterComponentStyle }, getComponent(ListFooterComponent)),
-+    ListFooterComponent && /* @__PURE__ */ React2.createElement(RevealedLayoutView, { freshDataTransitionEpoch, onLayoutChange: onLayoutFooterInternal, style: ListFooterComponentStyle }, getComponent(ListFooterComponent)),
++    ListFooterComponent && /* @__PURE__ */ React2.createElement(RevealedLayoutView, { freshDataTransitionEpoch, suppressInitialHide, onLayoutChange: onLayoutFooterInternal, style: ListFooterComponentStyle }, getComponent(ListFooterComponent)),
      IS_DEV && ENABLE_DEVMODE
    );
  });
-@@ -6871,8 +7013,11 @@ function doInitialAllocateContainers(ctx) {
+@@ -6871,8 +7020,11 @@ function doInitialAllocateContainers(ctx) {
      }
      set$(ctx, "numContainers", numContainers);
      set$(ctx, "numContainersPooled", getInitialContainerPoolSize(data.length, numContainers));
@@ -1208,7 +1315,7 @@ index fe5f415..5b4b7df 100644
          requestAnimationFrame(() => {
            calculateItemsInView(ctx, { dataChanged: true, doMVCP: true });
          });
-@@ -7865,7 +8010,10 @@ function setPaddingTop(ctx, { stylePaddingTop }) {
+@@ -7865,7 +8017,10 @@ function setPaddingTop(ctx, { stylePaddingTop }) {
    const state = ctx.state;
    if (stylePaddingTop !== void 0) {
      const prevStylePaddingTop = peek$(ctx, "stylePaddingTop") || 0;
@@ -1220,7 +1327,7 @@ index fe5f415..5b4b7df 100644
        let prevTotalSize = peek$(ctx, "totalSize") || 0;
        set$(ctx, "totalSize", prevTotalSize + prevStylePaddingTop);
        state.timeoutSetPaddingTop = setTimeout(() => {
-@@ -7968,6 +8116,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7968,6 +8123,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      estimatedListSize,
      extraData,
      getFixedItemSize,
@@ -1228,7 +1335,7 @@ index fe5f415..5b4b7df 100644
      getItemType,
      horizontal,
      rtl,
-@@ -8008,6 +8157,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8008,6 +8164,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onFirstVisibleItemChanged,
      onViewableItemsChanged,
      progressViewOffset,
@@ -1236,7 +1343,15 @@ index fe5f415..5b4b7df 100644
      recycleItems = false,
      refreshControl,
      refreshing,
-@@ -8092,7 +8242,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8018,6 +8175,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     snapToIndices,
+     stickyHeaderIndices: stickyHeaderIndicesProp,
+     style: styleProp,
++    suppressInitialHide = false,
+     useWindowScroll = false,
+     scrollElement,
+     viewabilityConfig,
+@@ -8092,7 +8250,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      index: 0,
      viewOffset: 0
    } : void 0;
@@ -1248,7 +1363,7 @@ index fe5f415..5b4b7df 100644
    const [, scheduleImperativeScrollCommit] = React2.useReducer((value) => value + 1, 0);
    const ctx = useStateContext();
    ctx.columnWrapperStyle = columnWrapperStyle || (contentContainerStyle ? createColumnWrapperStyle(contentContainerStyle) : void 0);
-@@ -8127,6 +8280,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8127,6 +8288,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    if (!refState.current) {
      if (!ctx.state) {
        const initialScrollLength = (estimatedListSize != null ? estimatedListSize : IsNewArchitecture ? { height: 0, width: 0 } : getWindowSize())[horizontal ? "width" : "height"];
@@ -1256,7 +1371,7 @@ index fe5f415..5b4b7df 100644
        ctx.values.set("adaptiveRender", (_n = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _n : "normal");
        ctx.state = {
          averageSizes: {},
-@@ -8167,6 +8321,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8167,6 +8329,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          loadStartTime: Date.now(),
          nativeContentInset: void 0,
          nativeMarginTop: 0,
@@ -1264,7 +1379,7 @@ index fe5f415..5b4b7df 100644
          pendingDataComparison: void 0,
          pendingNativeMVCPAdjust: void 0,
          positionRecalculationStartIndex: 0,
-@@ -8205,6 +8360,11 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8205,6 +8368,11 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        internalState.reprocessCurrentScroll = () => updateScroll(ctx, internalState.scroll, true);
        set$(ctx, "maintainVisibleContentPosition", maintainVisibleContentPositionConfig);
        set$(ctx, "extraData", extraData);
@@ -1276,7 +1391,7 @@ index fe5f415..5b4b7df 100644
        if (estimatedHeaderSize !== void 0) {
          set$(ctx, "headerSize", estimatedHeaderSize);
        }
-@@ -8261,6 +8421,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8261,6 +8429,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      dataVersion,
      drawDistance,
      estimatedItemSize,
@@ -1284,7 +1399,7 @@ index fe5f415..5b4b7df 100644
      getFixedItemSize: useWrapIfItem(getFixedItemSize),
      getItemType: useWrapIfItem(getItemType),
      hasExternalScroll,
-@@ -8271,6 +8432,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8271,6 +8440,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      maintainScrollAtEnd: maintainScrollAtEndConfig,
      maintainScrollAtEndThreshold,
      maintainVisibleContentPosition: maintainVisibleContentPositionConfig,
@@ -1292,7 +1407,7 @@ index fe5f415..5b4b7df 100644
      numColumns: numColumnsProp,
      onEndReached,
      onEndReachedThreshold,
-@@ -8528,6 +8690,15 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8528,6 +8698,15 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        doMaintainScrollAtEnd(ctx);
      }
    }, [!!maintainScrollAtEndConfig]);
@@ -1308,7 +1423,7 @@ index fe5f415..5b4b7df 100644
    const previousAlwaysRenderIndices = useRef(alwaysRenderIndices);
    useLayoutEffect(() => {
      const previousPins = previousAlwaysRenderIndices.current;
-@@ -8614,7 +8785,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8614,7 +8793,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      }
    }, [viewabilityConfig, viewabilityConfigCallbackPairs, onViewableItemsChanged]);
    useInit(() => {
@@ -1330,3 +1445,11 @@ index fe5f415..5b4b7df 100644
        doInitialAllocateContainers(ctx);
      }
    });
+@@ -8716,6 +8908,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+       snapToIndices,
+       stickyHeaderIndices,
+       style,
++      suppressInitialHide,
+       useWindowScroll: useWindowScrollResolved
+     }
+   ), IS_DEV && ENABLE_DEBUG_VIEW);

@@ -124,6 +124,14 @@ async function waitForCommitsToStop() {
   }
 }
 
+function effectiveOpacity(node: Element): number {
+  let opacity = 1;
+  for (let el: Element | null = node; el && el !== host; el = el.parentElement) {
+    opacity *= Number(getComputedStyle(el).opacity);
+  }
+  return opacity;
+}
+
 describe("computeEstimatedNativeListSize", () => {
   it("leaves out the docked composer, and the header only when it does not float over the list", () => {
     const viewport = {
@@ -232,6 +240,63 @@ describe("NativeStreamViewport", () => {
     // Check the full event sequence after expansion finishes so late duplicates fail.
     expect(visibilityEvents).toEqual([false, true]);
   });
+
+  it.each([
+    { suppressInitialHide: false, opacityAtFirstRow: 0 },
+    { suppressInitialHide: true, opacityAtFirstRow: 1 },
+  ])(
+    "draws history at opacity $opacityAtFirstRow before the list is ready when suppressInitialHide is $suppressInitialHide",
+    async ({ suppressInitialHide, opacityAtFirstRow }) => {
+      const strategy = createNativeStreamStrategy();
+      const viewportRef = createRef<StreamViewportHandle | null>();
+      const firstRowOpacities: number[] = [];
+      // Read in the mutation that adds the first row, which is before the list can report ready.
+      const observer = new MutationObserver(() => {
+        const row = host.querySelector('[data-testid^="native-row-"]');
+        if (!row || firstRowOpacities.length > 0) return;
+        firstRowOpacities.push(effectiveOpacity(row));
+      });
+      observer.observe(host, { childList: true, subtree: true });
+
+      await act(async () => {
+        root.render(
+          <Shell>
+            <View style={FILL}>
+              {strategy.render({
+                agentId: "agent-1",
+                ...mountedHistory(makeRows(ROW_COUNT)),
+                renderers: {
+                  renderHistoryVirtualizedRow: () => null,
+                  renderHistoryMountedRow: renderShortRow,
+                  renderLiveHeadRow: renderShortRow,
+                  renderLiveAuxiliary: () => null,
+                },
+                listEmptyComponent: null,
+                viewportRef,
+                routeBottomAnchorRequest: null,
+                isAuthoritativeHistoryReady: true,
+                revealInitialHistory: true,
+                suppressInitialHide,
+                onNearBottomChange: () => {},
+                onNearHistoryStart: loadNoHistory,
+                isLoadingOlderHistory: false,
+                hasOlderHistory: false,
+                olderHistoryProgressKey: null,
+                scrollEnabled: true,
+                listStyle: FILL,
+                baseListContentContainerStyle: undefined,
+                forwardListContentContainerStyle: undefined,
+                contentMaxWidth: undefined,
+              })}
+            </View>
+          </Shell>,
+        );
+      });
+
+      await expect.poll(() => firstRowOpacities).toEqual([opacityAtFirstRow]);
+      observer.disconnect();
+    },
+  );
 
   it("commits nothing while a reader scrolls between the thresholds", async () => {
     const strategy = createNativeStreamStrategy();

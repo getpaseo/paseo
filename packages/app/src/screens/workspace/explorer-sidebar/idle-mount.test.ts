@@ -77,7 +77,7 @@ describe("scheduleExplorerIdleMount", () => {
 
     const destination = f.controller.getOpeningDestination("srv", "ws-b")!;
     destination.laidOut();
-    destination.present({ kind: "usable", view: "chat" });
+    destination.present({ kind: "fallthrough", view: "chat" });
     expect(f.controller.getSnapshot()).toBeNull();
     expect(f.requestCount).toBe(1);
     expect(f.flushOne()).toBe(true);

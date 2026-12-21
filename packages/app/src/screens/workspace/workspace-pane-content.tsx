@@ -58,7 +58,7 @@ function renderPanelError(error: string, retry: () => void) {
   return <PanelRenderError error={error} onRetry={retry} />;
 }
 
-const PANEL_ERROR_CONTENT: FirstContent = { kind: "usable", view: "error" };
+const PANEL_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "error" };
 
 function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
   const { t } = useTranslation();

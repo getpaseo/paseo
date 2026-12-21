@@ -16,15 +16,15 @@ import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-st
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceGateState } from "./use-workspace-gate";
 
-const SWITCH_ERROR_USABLE: FirstContent = { kind: "usable", view: "error" };
-const SWITCH_RECOVERY_USABLE: FirstContent = { kind: "usable", view: "recovery" };
+const SWITCH_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "error" };
+const SWITCH_RECOVERY_CONTENT: FirstContent = { kind: "fallthrough", view: "recovery" };
 
 function resolveGateSwitchReport(cover: GatedWorkspaceRouteState | null): FirstContent | null {
   if (!cover || cover.kind === "loading") return null;
   if (cover.kind === "unreachable" || cover.kind === "recoveryInspectionFailed") {
-    return SWITCH_ERROR_USABLE;
+    return SWITCH_ERROR_CONTENT;
   }
-  return SWITCH_RECOVERY_USABLE;
+  return SWITCH_RECOVERY_CONTENT;
 }
 
 /**
