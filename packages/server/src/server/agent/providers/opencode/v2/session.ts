@@ -188,7 +188,7 @@ export class OpenCodeV2Session implements AgentSession {
       signal: this.abort.signal,
       logger: this.logger,
       sessionIdleTime: () => this.info.time.idle,
-      beginInfoRead: () => this.beginInfoRead(),
+      refreshInfo: (isCurrent) => this.refreshInfo(isCurrent),
       emit: (event) => this.emit(event),
       reconcile: async () => {
         await this.reconcile();
@@ -441,19 +441,17 @@ export class OpenCodeV2Session implements AgentSession {
   private modeRevision = 0;
 
   // A read started before a mode switch can finish after it, especially while paging history.
-  private beginInfoRead() {
+  private async refreshInfo(isCurrent?: () => boolean) {
     const revision = this.modeRevision;
-    return (info: SessionInfo) => {
-      if (revision !== this.modeRevision) return;
-      const previous = this.info.agent;
-      this.info = info;
-      if (info.agent && info.agent !== previous) this.publishMode(info.agent);
-    };
-  }
-
-  private async refreshInfo() {
-    const apply = this.beginInfoRead();
-    apply(await this.client.session.get({ sessionID: this.id }));
+    const info = await this.client.session.get(
+      { sessionID: this.id },
+      { signal: this.abort.signal },
+    );
+    if (revision !== this.modeRevision || (isCurrent && !isCurrent())) return info;
+    const previous = this.info.agent;
+    this.info = info;
+    if (info.agent && info.agent !== previous) this.publishMode(info.agent);
+    return info;
   }
 
   async getAvailableModes() {
