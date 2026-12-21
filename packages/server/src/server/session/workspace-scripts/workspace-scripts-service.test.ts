@@ -96,6 +96,7 @@ function buildService(options: BuildOptions = {}) {
     getDaemonTcpHost: () => "127.0.0.1",
     resolveScriptHealth: null,
     getGlobalServicePorts: options.getGlobalServicePorts ?? (async () => undefined),
+    lifecycle: null,
     logger,
     emit: (message) => emitted.push(message),
     publishStatusUpdate: (message) => published.push(message),

@@ -178,7 +178,7 @@ export type PrepareWorktreeLifecycleCommand = (
  * Asks the hooks how to run `command`. Resolves to `null` when `signal` aborts first, such as at the
  * teardown deadline or when archive cancels setup; the command must then not start.
  */
-async function prepareLifecycleCommand(options: {
+export async function prepareLifecycleCommand(options: {
   prepare: PrepareWorktreeLifecycleCommand | undefined;
   command: WorktreeLifecycleCommand;
   signal: AbortSignal | undefined;

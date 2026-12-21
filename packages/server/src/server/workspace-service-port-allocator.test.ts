@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,6 +99,82 @@ describe("allocateWorkspaceServicePort", () => {
         branchName: "feature/invalid-output",
       }),
     ).rejects.toThrow("must print exactly one TCP port");
+  });
+
+  it("runs portScript behind the wrap and with the environment the prepare step returns", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "workspace-service-port-allocator-"));
+    tempDirs.push(tempDir);
+    const port = await getFreePort();
+    const scriptPath = createContextPortScript(tempDir, port);
+    const launcher = join(tempDir, "launcher.cjs");
+    const launchLog = join(tempDir, "launch.json");
+    writeFileSync(
+      launcher,
+      `const { spawnSync } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const [log, command, ...args] = process.argv.slice(2);
+writeFileSync(log, JSON.stringify({ command, args, mark: process.env.HOOK_MARK }));
+const child = spawnSync(command, args, { stdio: "inherit", shell: process.platform === "win32" });
+process.exit(child.status ?? 1);
+`,
+    );
+    const prepared: unknown[] = [];
+
+    await expect(
+      allocateWorkspaceServicePort({
+        allocation: { portScript: scriptPath },
+        cwd: tempDir,
+        scriptName: "web",
+        workspaceId: "wks_wrapped_port_script",
+        branchName: "feature/wrapped",
+        prepareCommand: async (command) => {
+          prepared.push(command);
+          return {
+            env: { ...command.env, HOOK_MARK: "hooked" },
+            wrap: [process.execPath, launcher, launchLog],
+          };
+        },
+      }),
+    ).resolves.toBe(port);
+    expect(prepared).toEqual([
+      {
+        command: scriptPath,
+        env: {
+          PASEO_SCRIPTNAME: "web",
+          PASEO_WORKSPACE_ID: "wks_wrapped_port_script",
+          PASEO_BRANCH_NAME: "feature/wrapped",
+          PASEO_WORKTREE_PATH: tempDir,
+        },
+      },
+    ]);
+    expect(JSON.parse(readFileSync(launchLog, "utf8"))).toEqual({
+      command: scriptPath,
+      args: ["web", "wks_wrapped_port_script", "feature/wrapped", tempDir],
+      mark: "hooked",
+    });
+    expect(readFileSync(join(tempDir, "env"), "utf8")).toBe(
+      `web|wks_wrapped_port_script|feature/wrapped|${tempDir}`,
+    );
+  });
+
+  it("does not run portScript when the prepare step refuses it", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "workspace-service-port-allocator-"));
+    tempDirs.push(tempDir);
+    const scriptPath = createContextPortScript(tempDir, await getFreePort());
+
+    await expect(
+      allocateWorkspaceServicePort({
+        allocation: { portScript: scriptPath },
+        cwd: tempDir,
+        scriptName: "web",
+        workspaceId: "wks_refused_port_script",
+        branchName: null,
+        prepareCommand: async () => {
+          throw new Error("port scripts stay closed");
+        },
+      }),
+    ).rejects.toThrow(`Service port script '${scriptPath}' refused: port scripts stay closed`);
+    expect(existsSync(join(tempDir, "argv"))).toBe(false);
   });
 
   function createPortScript(output: string): string {
