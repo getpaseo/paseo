@@ -1,7 +1,8 @@
 import type { Logger } from "pino";
 
-import type { AgentProvider } from "./agent-sdk-types.js";
+import type { AgentProvider, AgentSlashCommand } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
+import { dedupeSlashCommands } from "./agent-projections.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import type { DaemonCaller } from "../authorization/index.js";
 import {
@@ -104,6 +105,76 @@ export async function ensureUnarchivedAgentLoaded(
   }
 
   return agent;
+}
+
+export type AgentCommandsResult =
+  | { kind: "commands"; commands: AgentSlashCommand[] }
+  | { kind: "unsupported" }
+  | { kind: "not_found" };
+
+export type AgentCommandsManager = AgentLoaderManager &
+  Pick<
+    AgentManager,
+    "queryLiveAgentCommands" | "waitForAgentClose" | "reconcilePendingProviderSwitch"
+  >;
+
+export interface LoadAgentCommandsDeps extends EnsureAgentLoadedDeps {
+  agentManager: AgentCommandsManager;
+}
+
+function readStoredCommandsResult(stored: StoredAgentRecord): AgentCommandsResult {
+  return {
+    kind: "commands",
+    commands: stored.lastCommands ? dedupeSlashCommands(stored.lastCommands) : [],
+  };
+}
+
+/**
+ * Resolves slash commands for an agent without waking asleep or history-only sessions
+ * when `lastCommands` is already persisted. Waits for in-flight close/reload operations
+ * and reconciles any committed provider switch before trusting stored commands.
+ */
+export async function loadAgentCommands(
+  agentId: string,
+  deps: LoadAgentCommandsDeps,
+): Promise<AgentCommandsResult> {
+  await deps.agentManager.waitForAgentClose(agentId);
+  // Check the record even when loaded: a timeline read loads an archived agent for history,
+  // and listing its commands would start the provider process.
+  const initialStored = await deps.agentStorage.get(agentId);
+  if (initialStored?.archivedAt) {
+    return { kind: "not_found" };
+  }
+
+  const live = await deps.agentManager.queryLiveAgentCommands(agentId);
+  if (live.kind !== "unavailable") {
+    return live;
+  }
+
+  // A concurrent close, cleanup, or reload may have started between the initial wait and query.
+  await deps.agentManager.waitForAgentClose(agentId);
+  let stored = initialStored;
+  if (deps.agentManager.getAgent(agentId) || initialStored) {
+    await deps.agentManager.reconcilePendingProviderSwitch(agentId);
+    stored = await deps.agentStorage.get(agentId);
+    if (stored?.archivedAt) {
+      return { kind: "not_found" };
+    }
+  }
+
+  if (stored && stored.lastCommands !== undefined) {
+    return readStoredCommandsResult(stored);
+  }
+
+  if (deps.agentManager.getAgent(agentId) || stored) {
+    await ensureAgentLoaded(agentId, deps);
+    const upgraded = await deps.agentManager.queryLiveAgentCommands(agentId, {
+      upgradeHistory: true,
+    });
+    return upgraded.kind === "unavailable" ? { kind: "not_found" } : upgraded;
+  }
+
+  return { kind: "not_found" };
 }
 
 export async function ensureAgentLoaded(

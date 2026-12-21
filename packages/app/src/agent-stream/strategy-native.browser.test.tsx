@@ -125,7 +125,7 @@ async function waitForCommitsToStop() {
 }
 
 describe("computeEstimatedNativeListSize", () => {
-  it("subtracts headerHeight once when non-floating and insets.top when floating, using solver geometry", () => {
+  it("leaves out the docked composer, and the header only when it does not float over the list", () => {
     const viewport = {
       width: 390,
       height: 844,
@@ -138,21 +138,21 @@ describe("computeEstimatedNativeListSize", () => {
       fontScale: 1,
     };
 
+    // The resting dock in this web build: a 120dp input box above the 34dp safe area.
+    const dockHeight = 154;
     const nonFloating = solveShellLayout(viewport, { ...INTENT, floatingHeaderEligible: false });
     expect(nonFloating.center.chrome.floatingHeader).toBe(false);
     expect(computeEstimatedNativeListSize(nonFloating.center)).toEqual({
       width: nonFloating.center.width,
-      height:
-        nonFloating.center.height -
-        nonFloating.center.chrome.headerHeight -
-        nonFloating.center.insets.bottom,
+      height: nonFloating.center.height - nonFloating.center.chrome.headerHeight - dockHeight,
     });
 
     const floating = solveShellLayout(viewport, { ...INTENT, floatingHeaderEligible: true });
     expect(floating.center.chrome.floatingHeader).toBe(true);
     expect(computeEstimatedNativeListSize(floating.center)).toEqual({
       width: floating.center.width,
-      height: floating.center.height - floating.center.insets.top - floating.center.insets.bottom,
+      // The header lies over the list, so neither it nor the top inset shortens the list.
+      height: floating.center.height - dockHeight,
     });
 
     expect(
