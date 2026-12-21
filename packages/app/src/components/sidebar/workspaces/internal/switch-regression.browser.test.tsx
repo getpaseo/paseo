@@ -429,11 +429,11 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
   for (const groupMode of Object.keys(SIX_CELL_FIXTURES) as SidebarGroupMode[]) {
     for (const placement of ["pinned", "regular"] as const) {
       const fixture: SwitchCellFixture = SIX_CELL_FIXTURES[groupMode][placement];
-      it(`orders ack -> cover -> close -> prepare -> settle -> open -> usable identically in ${fixture.label}`, async () => {
+      it(`orders ack -> cover -> close -> prepare -> open -> usable identically in ${fixture.label}`, async () => {
         const events: string[] = [];
         const presentations: SwitchPresentation[] = [];
         const focused = { serverId: SERVER_A, workspaceId: "ws-1" };
-        let settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
+        const settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
         let revision = 1;
         const opened: Array<{ serverId: string; workspaceId: string }> = [];
 
@@ -446,7 +446,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
             events.push(`prepare:${dest.serverId}:${dest.workspaceId}`);
             return () => events.push(`release:${dest.serverId}:${dest.workspaceId}`);
           },
-          exists: (dest) => hasWorkspaceInHosts(fixture.hosts, dest),
           navigate: (dest) => {
             opened.push(dest);
             events.push(`open:${dest.serverId}:${dest.workspaceId}`);
@@ -462,7 +461,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
           closeWorkspaceSidebar: () => {
             revision += 1;
             events.push(`close:r${revision}`);
-            return revision;
           },
           workspaceExists: (dest) => hasWorkspaceInHosts(fixture.hosts, dest),
           navigateToWorkspace: (dest) => {
@@ -503,30 +501,21 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         const row = container.querySelector<HTMLElement>(`[data-testid="${rowTestId}"]`)!;
         act(() => row.click());
 
-        // 1. Ack -> dismiss kb -> mask+indicator cover -> close -> prepare BEFORE any navigation.
+        // 1. Ack -> dismiss kb -> mask+indicator cover -> close -> prepare -> open IMMEDIATELY at t=0.
         expect(events).toEqual([
           "ack",
           "dismiss-kb",
           "present:true:true",
           "close:r2",
           `prepare:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
+          `open:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
         ]);
-        expect(opened).toEqual([]);
-
-        // 2. Stale revision settle (r - 1) and intermediate motion must NOT open.
-        controller.settle({ target: "agent", revision: revision - 1 });
-        expect(opened).toEqual([]);
-        expect(controller.getPresentation()).toEqual({ mask: true, indicator: true });
-
-        // 3. Matching revision settle opens EXACTLY ONCE even on duplicate settlement.
-        settled = { target: "agent", revision };
-        controller.settle(settled);
-        controller.settle(settled);
         expect(opened).toEqual([
           { serverId: fixture.targetServerId, workspaceId: fixture.targetWorkspaceId },
         ]);
+        expect(controller.getPresentation()).toEqual({ mask: true, indicator: true });
 
-        // 4. Destination layout lifts mask & releases lease once while spinner stays active.
+        // 2. Destination layout lifts mask & releases lease once while spinner stays active.
         const dest = controller.getOpeningDestination(
           fixture.targetServerId,
           fixture.targetWorkspaceId,
@@ -605,7 +594,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
 function createTestSwitchOverrides(onNavigate: () => void) {
   return {
     prepare: () => () => {},
-    exists: () => true,
     navigate: onNavigate,
   };
 }
@@ -632,7 +620,6 @@ describe("persistent centered spinner host continuity", () => {
     type Stage = "outgoing" | "workspace" | "agent" | "sync" | "placement" | "chat" | "post-switch";
     let setStage!: (next: Stage) => void;
     let triggerBegin!: () => void;
-    let triggerSettle!: () => void;
     let triggerLayout!: () => void;
 
     function SimulatedDestination({ stage }: { stage: Stage }) {
@@ -673,10 +660,7 @@ describe("persistent centered spinner host continuity", () => {
       setStage = updateStage;
       const controller = useWorkspaceSwitchControllerForTest()!;
       triggerBegin = () => {
-        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => 2);
-      };
-      triggerSettle = () => {
-        settledStore.setState({ target: "agent", revision: 2 });
+        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
       };
       return (
         <WorkspaceSwitchDeck>
@@ -715,14 +699,10 @@ describe("persistent centered spinner host continuity", () => {
     expect(progressbars()).toHaveLength(1);
     const persistentSpinner = progressbars()[0]!;
 
-    // 1. Begin switch -> mask + indicator visible, still 1 spinner.
+    // 1. Begin switch -> mask + indicator visible AND destination mounts WorkspaceLoading immediately at t=0.
     act(() => triggerBegin());
     await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("1");
     await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("1");
-    expect(progressbars()).toEqual([persistentSpinner]);
-
-    // 2. Settle -> destination mounts WorkspaceLoading (workspace-loading testID present, NO second spinner!).
-    act(() => triggerSettle());
     await expect
       .poll(() => container.querySelector('[data-testid="workspace-loading"]'))
       .not.toBeNull();
@@ -792,7 +772,6 @@ describe("persistent centered spinner host continuity", () => {
 
     let setOpening!: (opening: boolean) => void;
     let triggerBegin!: () => void;
-    let triggerSettle!: () => void;
     let triggerLayout!: () => void;
     let getController!: () => ReturnType<typeof useWorkspaceSwitchControllerForTest>;
 
@@ -820,10 +799,7 @@ describe("persistent centered spinner host continuity", () => {
       const controller = useWorkspaceSwitchControllerForTest()!;
       getController = () => controller;
       triggerBegin = () => {
-        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => 2);
-      };
-      triggerSettle = () => {
-        settledStore.setState({ target: "agent", revision: 2 });
+        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
       };
       return (
         <WorkspaceSwitchDeck>
@@ -856,12 +832,13 @@ describe("persistent centered spinner host continuity", () => {
     act(() => triggerBegin());
     await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("1");
     await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("1");
-
-    act(() => triggerSettle());
     await expect
       .poll(() => container.textContent)
       .toContain(i18n.t("agentPanel.unavailable.reconnectingTo", { serverLabel: "Offline Host" }));
-    expect(getController()?.getSnapshot()?.stage).toBe("opening");
+    expect(getController()?.getSnapshot()?.destination).toEqual({
+      serverId: SERVER_A,
+      workspaceId: "ws-2",
+    });
 
     act(() => triggerLayout());
     await expect.poll(() => getController()?.getSnapshot()).toBeNull();

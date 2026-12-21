@@ -55,7 +55,6 @@ const WORKSPACE_B = workspaceRef("srv-switch", "ws-b");
 const NOOP = () => {};
 const SWITCH_OVERRIDES = {
   prepare: () => () => {},
-  exists: () => true,
   navigate: () => {},
 };
 const TEST_LAUNCHER: NewTabLauncher = {

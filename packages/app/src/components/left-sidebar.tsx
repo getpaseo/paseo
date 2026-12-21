@@ -18,7 +18,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { BackHandler, Platform, ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
@@ -94,6 +94,7 @@ import {
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
+import { systemBackPress, type BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
@@ -148,6 +149,31 @@ interface SidebarLabels {
   searchHosts: string;
   usage: string;
   closeSidebar: string;
+}
+
+export function useCompactSidebarBackHandler(input: {
+  enabled: boolean;
+  closeSidebar: () => void;
+  backPressSource?: BackPressSource;
+}): void {
+  const { enabled, closeSidebar, backPressSource = systemBackPress } = input;
+  const isCompactSidebarOpen = usePanelStore(
+    (state) => enabled && selectPresentedMobilePanel(state) === "agent-list",
+  );
+  useEffect(() => {
+    if (!isCompactSidebarOpen) {
+      return;
+    }
+    return backPressSource.subscribe(() => {
+      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) {
+        // Consume Back throughout the entire close slide (before and after laidOut()) so it
+        // neither strips the switch mask off already-navigated destination UI nor pops the stack.
+        return true;
+      }
+      closeSidebar();
+      return true;
+    });
+  }, [backPressSource, closeSidebar, isCompactSidebarOpen]);
 }
 
 export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boolean }) {
@@ -242,20 +268,10 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
   const isDocked = leading.placement === "dock";
   const isOverlay = leading.placement === "overlay";
-  const isCompactSidebarOpen = usePanelStore(
-    (state) => isCompactLayout && isOverlay && selectPresentedMobilePanel(state) === "agent-list",
-  );
-  useEffect(() => {
-    if (Platform.OS !== "android" || !isCompactSidebarOpen) {
-      return;
-    }
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) return false;
-      closeSidebar();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [closeSidebar, isCompactSidebarOpen]);
+  useCompactSidebarBackHandler({
+    enabled: isCompactLayout && isOverlay,
+    closeSidebar,
+  });
   const hasDivision = isDocked && !leading.resizable;
   // The built-in list draws no scrollbar. A plugin's view may, along the edge the handle sits on.
   const showsDefaultView = useIsDefaultSidebarViewShown();

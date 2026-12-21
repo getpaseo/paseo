@@ -27,12 +27,9 @@ export interface SwitchDestination {
   relinquish(): void;
 }
 
-export type WorkspaceSwitchStage = "closing" | "opening";
-
 export interface WorkspaceSwitchSnapshot {
   readonly id: number;
   readonly destination: ActiveWorkspaceSelection;
-  readonly stage: WorkspaceSwitchStage;
   readonly laidOut: boolean;
   readonly content: FirstContent;
 }
@@ -47,12 +44,11 @@ export interface WorkspaceSwitchController {
   isCovering(): boolean;
   getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null;
   subscribe(listener: () => void): () => void;
-  /** Notifies when active state flips between idle and active (covers both closing and opening). */
+  /** Notifies when active state flips between idle and active. */
   subscribeActivity(listener: () => void): () => void;
   cancel(): void;
   select(selection: MobilePanelSelection): void;
-  begin(next: ActiveWorkspaceSelection, close: () => number): number;
-  settle(selection: MobilePanelSelection): void;
+  begin(next: ActiveWorkspaceSelection, close: () => void): number;
   beforeExternalNavigation(): void;
   routeAction(noop: boolean): void;
 }
@@ -60,12 +56,10 @@ export interface WorkspaceSwitchController {
 interface ActiveSwitch {
   id: number;
   destination: ActiveWorkspaceSelection;
-  revision: number;
-  stage: WorkspaceSwitchStage;
   laidOut: boolean;
   content: FirstContent;
   release: (() => void) | null;
-  handle: SwitchDestination | null;
+  handle: SwitchDestination;
 }
 
 const IDLE_PRESENTATION: SwitchPresentation = { mask: false, indicator: false };
@@ -75,7 +69,6 @@ const WAIT_PRESENTATION: SwitchPresentation = { mask: false, indicator: true };
 export function createWorkspaceSwitch(deps: {
   present(state: SwitchPresentation): void;
   prepare(destination: ActiveWorkspaceSelection): () => void;
-  exists(destination: ActiveWorkspaceSelection): boolean;
   navigate(destination: ActiveWorkspaceSelection): void;
 }): WorkspaceSwitchController {
   let nextId = 0;
@@ -99,8 +92,7 @@ export function createWorkspaceSwitch(deps: {
 
   function desiredPresentation(): SwitchPresentation {
     if (!active) return IDLE_PRESENTATION;
-    if (active.stage === "closing" || !active.laidOut) return COVER_PRESENTATION;
-    return WAIT_PRESENTATION;
+    return active.laidOut ? WAIT_PRESENTATION : COVER_PRESENTATION;
   }
 
   function applyPresentation(next: SwitchPresentation): void {
@@ -124,59 +116,56 @@ export function createWorkspaceSwitch(deps: {
     if (options?.syncPresentation !== false) {
       applyPresentation(IDLE_PRESENTATION);
     }
-    // Only notify destination subscribers when an opening attempt ends. Beginning or cancelling
-    // during "closing" never exposes a destination handle, so outgoing screens skip rerendering.
-    if (previous.stage === "opening") {
-      emit();
-    }
+    emit();
     if (options?.notifyActivity !== false) {
       emitActivity();
     }
   }
 
   function finishIfReady(attempt: ActiveSwitch): void {
-    if (active !== attempt || attempt.stage !== "opening") return;
-    if (!attempt.laidOut || attempt.content.kind !== "usable") return;
+    if (active !== attempt || !attempt.laidOut || attempt.content.kind !== "usable") return;
     clearActive();
   }
 
-  function createScopedDestination(attempt: ActiveSwitch): SwitchDestination {
-    return {
-      id: attempt.id,
+  function createAttempt(
+    id: number,
+    destination: ActiveWorkspaceSelection,
+    release: () => void,
+  ): ActiveSwitch {
+    const handle: SwitchDestination = {
+      id,
       laidOut() {
-        if (active !== attempt || attempt.stage !== "opening") return;
-        if (attempt.laidOut) return;
-        attempt.laidOut = true;
-        releaseLease(attempt);
-        if (attempt.content.kind === "usable") {
+        if (!active || active.id !== id || active.laidOut) return;
+        active.laidOut = true;
+        releaseLease(active);
+        if (active.content.kind === "usable") {
           clearActive();
         } else {
           applyPresentation(desiredPresentation());
         }
       },
       present(content: FirstContent) {
-        if (active !== attempt || attempt.stage !== "opening") return;
-        attempt.content = content;
-        finishIfReady(attempt);
+        if (!active || active.id !== id) return;
+        active.content = content;
+        finishIfReady(active);
       },
       relinquish() {
-        if (active !== attempt) return;
+        if (!active || active.id !== id) return;
         clearActive();
       },
+    };
+    return {
+      id,
+      destination,
+      laidOut: false,
+      content: { kind: "waiting", reason: "workspace" },
+      release,
+      handle,
     };
   }
 
   function select(selection: MobilePanelSelection): void {
     if (!active) return;
-    if (active.stage === "closing") {
-      if (
-        selection.revision > active.revision ||
-        (selection.revision === active.revision && selection.target !== "agent")
-      ) {
-        clearActive();
-      }
-      return;
-    }
     if (selection.target !== "agent") {
       clearActive();
     }
@@ -188,7 +177,6 @@ export function createWorkspaceSwitch(deps: {
       return {
         id: active.id,
         destination: active.destination,
-        stage: active.stage,
         laidOut: active.laidOut,
         content: active.content,
       };
@@ -198,7 +186,6 @@ export function createWorkspaceSwitch(deps: {
     getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null {
       if (
         !active ||
-        active.stage !== "opening" ||
         active.destination.serverId !== serverId ||
         active.destination.workspaceId !== workspaceId
       ) {
@@ -222,68 +209,49 @@ export function createWorkspaceSwitch(deps: {
       clearActive();
     },
     select,
-    begin(next: ActiveWorkspaceSelection, close: () => number): number {
+    begin(next: ActiveWorkspaceSelection, close: () => void): number {
       // Drop prior attempt without flashing the mask/indicator off before re-presenting.
       const wasActive = active !== null;
       clearActive({ syncPresentation: false, notifyActivity: false });
       const id = ++nextId;
       applyPresentation(COVER_PRESENTATION);
       try {
-        const revision = close();
+        // Close first so mobilePanel records closingWorkspaceSidebar: true before navigate()
+        // runs showMobileAgent() (which becomes a no-op preserving the close flag and revision).
+        close();
         const release = deps.prepare(next);
-        active = {
-          id,
-          destination: next,
-          revision,
-          stage: "closing",
-          laidOut: false,
-          content: { kind: "waiting", reason: "workspace" },
-          release,
-          handle: null,
-        };
-      } catch (error) {
-        active = null;
-        applyPresentation(IDLE_PRESENTATION);
-        if (wasActive) {
+        const attempt = createAttempt(id, next, release);
+        active = attempt;
+        emit();
+        if (!wasActive) {
           emitActivity();
         }
-        throw error;
-      }
-      if (!wasActive) {
-        emitActivity();
-      }
-      return id;
-    },
-    settle(selection: MobilePanelSelection): void {
-      select(selection);
-      if (!active || active.stage !== "closing") return;
-      if (selection.target !== "agent" || selection.revision !== active.revision) return;
-      const attempt = active;
-      if (!deps.exists(attempt.destination)) {
-        clearActive();
-        return;
-      }
-      attempt.stage = "opening";
-      attempt.handle = createScopedDestination(attempt);
-      emit();
-      navigatingSelf = true;
-      try {
-        deps.navigate(attempt.destination);
+        navigatingSelf = true;
+        try {
+          deps.navigate(attempt.destination);
+        } finally {
+          navigatingSelf = false;
+        }
       } catch (error) {
-        if (active === attempt) {
+        if (active?.id === id) {
           clearActive();
+        } else {
+          active = null;
+          applyPresentation(IDLE_PRESENTATION);
+          if (wasActive) {
+            emitActivity();
+          }
         }
         throw error;
-      } finally {
-        navigatingSelf = false;
       }
+      return id;
     },
     beforeExternalNavigation(): void {
       if (navigatingSelf || !active) return;
       clearActive();
     },
     routeAction(noop: boolean): void {
-      if (active?.stage === "opening" && noop) {
+      if (active && noop) {
         clearActive();
       }
     },
@@ -296,7 +264,7 @@ export interface WorkspaceSwitchCommandDeps {
   getFocusedWorkspace(): ActiveWorkspaceSelection | null;
   getSettledPanel(): MobilePanelSelection;
   dismissKeyboard(): void;
-  closeWorkspaceSidebar(): number;
+  closeWorkspaceSidebar(): void;
   workspaceExists(destination: ActiveWorkspaceSelection): boolean;
   navigateToWorkspace(destination: ActiveWorkspaceSelection): void;
 }
@@ -328,7 +296,6 @@ export function createWorkspaceSwitchCommand(
           { serverId: destination.serverId, workspaceId: destination.workspaceId },
           deps.closeWorkspaceSidebar,
         );
-        controller.settle(deps.getSettledPanel());
         return;
       }
       deps.navigateToWorkspace({
