@@ -13,8 +13,7 @@ import type {
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { DirectorySync } from "@/runtime/directory-sync";
-import { ReplicaCache } from "@/runtime/replica-cache";
-import { createIndexedDbReplicaRowStore } from "@/runtime/replica-cache/row-store.web";
+import { openBrowserReplicaCache } from "@/runtime/replica-cache/row-store-web.test-fixture";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import {
   clearLiveAgentMutationsForServer,
@@ -578,14 +577,9 @@ describe("live agent settings sheet (state & races)", () => {
     expect(sheetScroller.scrollTop).toBeGreaterThan(0);
   });
 
-  it("renders cached OpenCode Plan/Build mode, controls, model/thinking, and rewind capabilities before live sync arrives", async () => {
+  it("renders cached OpenCode Plan/Build mode, option controls, and thinking while hydrating model and rewind capabilities before live sync arrives", async () => {
     const databaseName = `replica-opencode-frame1-${crypto.randomUUID()}`;
-    const openCache = () => {
-      const store = createIndexedDbReplicaRowStore({ databaseName, schemaVersion: 1 });
-      const cache = new ReplicaCache(store, { clearLegacyCache: async () => undefined });
-      cache.setHosts([SERVER_ID]);
-      return cache;
-    };
+    const openCache = () => openBrowserReplicaCache(databaseName, SERVER_ID);
 
     const cachedAgent: Agent = {
       ...createAgent(),
