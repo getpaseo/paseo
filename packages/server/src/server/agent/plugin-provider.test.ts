@@ -21,13 +21,14 @@ import type {
   ProviderCapability,
   ProviderConnection,
   ProviderLaunch,
+  ProviderConfigState,
   ProviderEvent,
   ProviderInput,
   ProviderRegistration,
   ProviderStatus,
 } from "@getpaseo/plugin/server/provider";
 import { sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
-import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
+import type { JsonValue, ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -5983,4 +5984,145 @@ test("cold listing surfaces status() failures and does not block shutdown", asyn
   resolveHangingStatus?.({ available: true });
   await expect(hangingListing).rejects.toThrow("Provider runtime is closed");
   expect(hangingConnects).toBe(0);
+});
+
+/**
+ * A plugin provider whose session controls depend on the selected model: a session opened for a
+ * model reports that model's own toggle plus a provider-resolved `tier` option, and
+ * `session.configure` moves the running session to a newly selected model and reports its
+ * controls instead. Used to prove draft control lookups reuse one session across model switches.
+ */
+function createModelControlsHarness() {
+  const state = {
+    model: "model-a",
+    options: {} as Record<string, JsonValue>,
+  };
+  const configFor = (): ProviderConfigState => ({
+    model: state.model,
+    mode: "build",
+    models: [
+      { id: "model-a", label: "Model A" },
+      { id: "model-b", label: "Model B" },
+    ],
+    modes: [{ id: "build", label: "Build" }],
+    thinkingOptions: [],
+    controls: [{ type: "toggle", key: "fast", label: `Fast on ${state.model}` }],
+    providerOptions: { ...state.options, tier: state.model },
+  });
+  const harness = createProviderHarness({
+    async handleInput(input, emit) {
+      if (input.type === "session.open") {
+        state.model = input.config.model ?? "model-a";
+        state.options = { ...input.config.providerOptions };
+        emit({
+          type: "session.opened",
+          requestId: input.requestId,
+          sessionId: input.sessionId,
+          capabilities: [...CAPABILITIES],
+          restoration: "core",
+          persistence: { version: 1, data: { token: "draft-probe" } },
+          cwd: input.config.cwd,
+        });
+        emit({ type: "session.config", sessionId: input.sessionId, config: configFor() });
+        emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        return true;
+      }
+      if (input.type === "session.configure") {
+        if (input.changes.model !== undefined) state.model = input.changes.model ?? "model-a";
+        for (const [key, value] of Object.entries(input.changes.providerOptions ?? {})) {
+          if (value === null) delete state.options[key];
+          else state.options[key] = value;
+        }
+        emit({ type: "session.config", sessionId: input.sessionId, config: configFor() });
+        emit({ type: "request.completed", requestId: input.requestId });
+        return true;
+      }
+      return false;
+    },
+  });
+  const opens = () => harness.inputs.filter((input) => input.type === "session.open").length;
+  const closes = () => harness.inputs.filter((input) => input.type === "session.close").length;
+  return { ...harness, opens, closes };
+}
+
+test("listControls on a plugin client answers model switches from one reused session", async () => {
+  const harness = createModelControlsHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  try {
+    const client = registry.clients()[harness.registration.id]!;
+    expect(client.listControls).toBeTypeOf("function");
+
+    const first = await client.listControls!({
+      provider: harness.registration.id,
+      cwd: tmpdir(),
+      model: "model-a",
+    });
+    expect(first.controls.map((control) => control.label)).toEqual(["Fast on model-a"]);
+    expect(first.options).toEqual({ tier: "model-a" });
+    expect(harness.opens()).toBe(1);
+
+    const second = await client.listControls!({
+      provider: harness.registration.id,
+      cwd: tmpdir(),
+      model: "model-b",
+    });
+    expect(second.controls.map((control) => control.label)).toEqual(["Fast on model-b"]);
+    expect(second.options).toEqual({ tier: "model-b" });
+    // The model switch reconfigures the already-open session instead of opening a new one.
+    expect(harness.opens()).toBe(1);
+
+    const third = await client.listControls!({
+      provider: harness.registration.id,
+      cwd: tmpdir(),
+      model: "model-a",
+      providerOptions: { fast: true },
+    });
+    expect(third.controls.map((control) => control.label)).toEqual(["Fast on model-a"]);
+    expect(third.options).toEqual({ fast: true, tier: "model-a" });
+    expect(harness.opens()).toBe(1);
+
+    // A different workspace cannot reuse the probe: its controls may differ there.
+    await client.listControls!({
+      provider: harness.registration.id,
+      cwd: join(tmpdir(), "other-workspace"),
+      model: "model-a",
+    });
+    expect(harness.opens()).toBe(2);
+  } finally {
+    await registry.shutdown();
+  }
+  // Shutdown ends both probe sessions instead of leaking them.
+  expect(harness.closes()).toBe(2);
+});
+
+test("listDraftControls for a plugin provider does not open a session per model switch", async () => {
+  const harness = createModelControlsHarness();
+  const logger = createTestLogger();
+  const registry = new PluginAgentClientRegistry(logger);
+  registry.replace([harness.registration]);
+  const workdir = createTempDirSync("plugin-draft-controls-");
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: registry.clients(), registry: storage, logger });
+  try {
+    const first = await manager.listDraftControls({
+      provider: harness.registration.id,
+      cwd: workdir,
+      model: "model-a",
+    });
+    expect(first.controls.map((control) => control.label)).toEqual(["Fast on model-a"]);
+
+    const second = await manager.listDraftControls({
+      provider: harness.registration.id,
+      cwd: workdir,
+      model: "model-b",
+    });
+    expect(second.controls.map((control) => control.label)).toEqual(["Fast on model-b"]);
+
+    // Two model switches, one opened session between them.
+    expect(harness.opens()).toBe(1);
+  } finally {
+    await registry.shutdown();
+    await storage.flush();
+  }
 });
