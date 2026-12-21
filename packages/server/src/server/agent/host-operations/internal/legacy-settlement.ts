@@ -2,7 +2,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
   getAgentStreamEventTurnId,
-  isTerminalTurnStreamEvent,
+  isTurnTerminalEvent,
   type AgentStreamEvent,
 } from "../../agent-sdk-types.js";
 
@@ -77,7 +77,7 @@ export function createLegacySettlement(isActive: (snapshot: AgentSnapshotPayload
         return { ...event, turnId: undefined };
       }
       if (event.type === "timeline") return { ...event, turnId: undefined };
-      if (!isTerminalTurnStreamEvent(event)) return event;
+      if (!isTurnTerminalEvent(event)) return event;
       if ("nextTurnPending" in event && event.nextTurnPending) {
         beginWork();
       } else {

@@ -512,12 +512,13 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   }
 
   async function deliverNotification(input: {
+    watch?: Watch;
     subscriberAgentId: string;
     targetAgentId: string;
     targetServerId: string | null;
     title: string;
     reason: SubscriptionNotificationReason;
-    lastAssistantMessage: string | null;
+    lastAssistantMessage: string | null | Promise<string | null>;
     error?: string | null;
     permissionRequest?: AgentSnapshotPayload["pendingPermissions"][number];
     messageId?: string;
@@ -527,39 +528,44 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     awaitDispatch?: boolean;
   }): Promise<void> {
     const serverId = input.targetServerId ?? deps.serverId;
-    const receipt = await deps.messages().enqueue({
-      recipientId: input.subscriberAgentId,
-      messageId: input.messageId,
-      text: formatSubscriptionNotificationBody({
-        targetAgentId: input.targetAgentId,
-        serverId,
-        title: input.title,
-        reason: input.reason,
-        lastAssistantMessage: input.lastAssistantMessage,
-        error: input.error,
-        permissionRequest: input.permissionRequest,
-        undeliveredMessageId: input.undeliveredMessageId,
-      }),
-      source: {
-        kind: "agent-notification",
-        agentId: input.targetAgentId,
-        serverId,
-        title: input.title,
-        event: subscriptionNotificationEvents[input.reason],
-      },
-      activeTurnBehavior: "steer",
-      unarchive: false,
-    });
-    const acknowledged = receipt.dispatched.catch((error) => {
-      if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
-    });
-    if (input.awaitDispatch === false) {
-      return;
-    }
-    if (input.signal) {
-      await abortable(acknowledged, input.signal);
-    } else {
-      await acknowledged;
+    if (input.watch) input.watch.activeDeliveries += 1;
+    try {
+      const receipt = await deps.messages().enqueue({
+        recipientId: input.subscriberAgentId,
+        messageId: input.messageId,
+        text: formatSubscriptionNotificationBody({
+          targetAgentId: input.targetAgentId,
+          serverId,
+          title: input.title,
+          reason: input.reason,
+          lastAssistantMessage: await input.lastAssistantMessage,
+          error: input.error,
+          permissionRequest: input.permissionRequest,
+          undeliveredMessageId: input.undeliveredMessageId,
+        }),
+        source: {
+          kind: "agent-notification",
+          agentId: input.targetAgentId,
+          serverId,
+          title: input.title,
+          event: subscriptionNotificationEvents[input.reason],
+        },
+        activeTurnBehavior: "steer",
+        unarchive: false,
+      });
+      const acknowledged = receipt.dispatched.catch((error) => {
+        if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
+      });
+      if (input.awaitDispatch === false) {
+        return;
+      }
+      if (input.signal) {
+        await abortable(acknowledged, input.signal);
+      } else {
+        await acknowledged;
+      }
+    } finally {
+      if (input.watch) input.watch.activeDeliveries -= 1;
     }
   }
 
@@ -650,20 +656,16 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       permissionRequest?: AgentSnapshotPayload["pendingPermissions"][number];
     }): Promise<void> {
       const { reply, messageId, ...content } = notice;
-      watch.activeDeliveries += 1;
-      try {
-        await deliverNotification({
-          subscriberAgentId: watch.record.subscriberAgentId,
-          targetAgentId: watch.record.targetAgentId,
-          targetServerId: watch.record.targetServerId,
-          ...content,
-          lastAssistantMessage: reply ? await abortable(readTurnReply(reply.turnId), signal) : null,
-          messageId: `${watch.record.id}:${messageId}`,
-          signal,
-        });
-      } finally {
-        watch.activeDeliveries -= 1;
-      }
+      await deliverNotification({
+        watch,
+        subscriberAgentId: watch.record.subscriberAgentId,
+        targetAgentId: watch.record.targetAgentId,
+        targetServerId: watch.record.targetServerId,
+        ...content,
+        lastAssistantMessage: reply ? abortable(readTurnReply(reply.turnId), signal) : null,
+        messageId: `${watch.record.id}:${messageId}`,
+        signal,
+      });
     }
 
     async function nextEvent(): Promise<SubscriptionObservationEvent | "recheck" | undefined> {

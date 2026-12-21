@@ -55,11 +55,6 @@ function makeChildSnapshot(
   });
 }
 
-/** Lets every queued event be handled. */
-async function flush(): Promise<void> {
-  for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
-}
-
 /** `lastMessage` is the reply a read of that turn returns. */
 type FakeObservationEvent = SubscriptionObservationEvent & { lastMessage?: string };
 
@@ -90,6 +85,11 @@ class FakeObservationStream implements SubscriptionObservationSession {
       return;
     }
     this.queue.push(event);
+  }
+
+  /** Resolves once the watch has handled every pushed event and waits for another. */
+  async handled(): Promise<void> {
+    await vi.waitFor(() => expect(this.waiter).not.toBeNull());
   }
 
   fail(error: unknown): void {
@@ -373,8 +373,8 @@ describe("AgentSubscriptions durable lifecycle", () => {
       turnId: "t1",
     });
 
-    // Give event loop a chance to settle; parent must NOT be notified and waitingOn stays 1.
-    await flush();
+    // Parent must NOT be notified and waitingOn stays 1.
+    await stream.handled();
     expect(h.delivered).toHaveLength(0);
     expect(subs.awaitedCount("parent")).toBe(1);
     expect(subs.isSubscribed({ subscriberAgentId: "parent", targetAgentId: "child" })).toBe(true);
@@ -428,7 +428,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       error: null,
       turnId: "t1",
     });
-    await flush();
+    await stream.handled();
     expect(h.delivered).toHaveLength(0);
 
     // Human stops PR watch in UI without starting another turn.
@@ -612,7 +612,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       turnId: "t1",
     });
 
-    await flush();
+    await stream.handled();
     expect(h.delivered).toHaveLength(0);
     // Subscription MUST remain alive!
     expect(subs.isSubscribed({ subscriberAgentId: "parent", targetAgentId: "child" })).toBe(true);
@@ -749,7 +749,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       turnId: "t1",
       fromInitial: true,
     });
-    await flush();
+    await h.streamFor("parent", "child").handled();
     expect(h.delivered).toHaveLength(1);
     await second.close();
     activeInstances.pop();
@@ -1019,7 +1019,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       kind: "state_change",
       snapshot: makeSnapshot("b", { status: "idle", waitingOn: 1, localWaitingOn: 0 }),
     });
-    await flush();
+    await streamAtoB.handled();
     expect(subs1.awaitedCount("a")).toBe(0);
 
     // 2. A finishes on srv_1 -> B receives A's finish notice and BOTH return to awaitedCount = 0!

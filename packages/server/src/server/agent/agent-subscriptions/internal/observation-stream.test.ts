@@ -5,14 +5,16 @@ import {
   createHostObservationResolver,
   type HostObservation,
   HostObservationError,
+  observeAgent,
+  streamEventFrame,
   type ToolHosts,
 } from "../../host-operations/index.js";
 import type { AgentSubscription } from "../store.js";
 import { PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
 import { openSubscriptionObservation } from "./observation-stream.js";
 
-function childSnapshot(status: "idle" | "running") {
-  return projectTestStoredAgent({
+function child(status: "idle" | "running") {
+  const snapshot = projectTestStoredAgent({
     id: "child",
     cwd: "/tmp",
     provider: "codex",
@@ -21,6 +23,7 @@ function childSnapshot(status: "idle" | "running") {
     createdAt: "2026-01-01",
     updatedAt: "2026-01-01",
   });
+  return observeAgent(snapshot, 0);
 }
 
 class Host implements HostObservation {
@@ -36,15 +39,15 @@ class Host implements HostObservation {
     this.handler = handler;
     this.failure = onError;
     return {
-      current: childSnapshot("running"),
+      current: child("running"),
       readTurnReply: async () => null,
       release: async () => {
         this.released = true;
       },
     };
   }
-  emit(status: "idle" | "running", event?: AgentStreamEvent) {
-    this.handler!(childSnapshot(status), event);
+  emit(status: "idle" | "running", event: AgentStreamEvent) {
+    this.handler!(streamEventFrame(event, () => child(status))!);
   }
 }
 

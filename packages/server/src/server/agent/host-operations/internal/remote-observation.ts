@@ -6,31 +6,32 @@ import {
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
   getAgentStreamEventTurnId,
-  isTerminalTurnStreamEvent,
-  isWorkToolCallEvent,
+  isTurnTerminalEvent,
   type AgentStreamEvent,
 } from "../../agent-sdk-types.js";
 import { lastAssistantMessageText } from "../../assistant-message.js";
 import type { HostObservation } from "../index.js";
+import { type ObservedAgent, observeAgent, streamEventFrame } from "./agent-frame.js";
 import { createLegacySettlement } from "./legacy-settlement.js";
 
 const REPLY_PAGE_SIZE = 50;
 const MAX_REPLY_PAGES = 5;
+/** Later notices wait for a reply read, so a stalled one gives up well before other requests do. */
+const REPLY_READ_TIMEOUT_MS = 5_000;
 
-type Frame = { snapshot: AgentSnapshotPayload | null } | { event: AgentStreamEvent };
+type RemoteFrame = { snapshot: AgentSnapshotPayload | null } | { event: AgentStreamEvent };
 
 function remoteWaitingOn(snapshot: AgentSnapshotPayload): number {
   // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
   return snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0;
 }
 
+function observeRemoteAgent(snapshot: AgentSnapshotPayload): ObservedAgent {
+  return observeAgent(snapshot, remoteWaitingOn(snapshot));
+}
+
 export function isRemoteSnapshotActive(snapshot: AgentSnapshotPayload): boolean {
-  return (
-    snapshot.status === "running" ||
-    snapshot.status === "initializing" ||
-    remoteWaitingOn(snapshot) > 0 ||
-    snapshot.pendingPermissions.length > 0
-  );
+  return observeRemoteAgent(snapshot).active;
 }
 
 /** An agent that only became idle is left to its terminal event, which carries the outcome. */
@@ -50,16 +51,6 @@ function reportsMoreThanIdle(
   );
 }
 
-function isObservedEvent(event: AgentStreamEvent): boolean {
-  return (
-    event.type === "turn_started" ||
-    event.type === "permission_requested" ||
-    event.type === "permission_resolved" ||
-    isTerminalTurnStreamEvent(event) ||
-    isWorkToolCallEvent(event)
-  );
-}
-
 /** Whether `current` already includes the state in `snapshot`. */
 function isIncludedIn(current: AgentSnapshotPayload, snapshot: AgentSnapshotPayload): boolean {
   if (snapshot.updatedAt !== current.updatedAt) return snapshot.updatedAt < current.updatedAt;
@@ -73,7 +64,7 @@ function isIncludedIn(current: AgentSnapshotPayload, snapshot: AgentSnapshotPayl
  * it, so a frame that arrived ahead of the response can still be newer than the agent in it.
  * Resolved permissions and tool calls stay, because `current` does not show them.
  */
-function framesAfter(current: AgentSnapshotPayload | null, frames: Frame[]): Frame[] {
+function framesAfter(current: AgentSnapshotPayload | null, frames: RemoteFrame[]): RemoteFrame[] {
   if (!current) return [];
   const settledTurnIds = new Set([current.lastSettledTurnId]);
   let included = -1;
@@ -82,7 +73,7 @@ function framesAfter(current: AgentSnapshotPayload | null, frames: Frame[]): Fra
       if (!frame.snapshot || !isIncludedIn(current, frame.snapshot)) continue;
       settledTurnIds.add(frame.snapshot.lastSettledTurnId);
       included = index;
-    } else if (isTerminalTurnStreamEvent(frame.event)) {
+    } else if (isTurnTerminalEvent(frame.event)) {
       const turnId = getAgentStreamEventTurnId(frame.event);
       if (turnId && settledTurnIds.has(turnId)) included = index;
     }
@@ -106,6 +97,7 @@ async function readTurnReply(
     const result: FetchAgentTimelinePayload = await client.fetchAgentTimeline(agentId, {
       limit: REPLY_PAGE_SIZE,
       ...(before ? { direction: "before", cursor: before } : { direction: "tail" }),
+      timeout: REPLY_READ_TIMEOUT_MS,
     });
     rows.unshift(...result.entries);
     const reply = lastAssistantMessageText(rows, turnId);
@@ -113,9 +105,9 @@ async function readTurnReply(
     before = result.startCursor;
     if (!result.hasOlder || !before) break;
   }
-  // The daemon names a turn itself when its provider did not, and the rows of that turn have no ID.
+  // Older hosts send rows without turn IDs. A row that names another turn never answers for this one.
   const isRecordedTurn = rows.some((row) => row.turnId === turnId);
-  return isRecordedTurn ? null : lastAssistantMessageText(rows);
+  return isRecordedTurn ? null : lastAssistantMessageText(rows.filter((row) => !row.turnId));
 }
 
 /**
@@ -128,20 +120,23 @@ export function remoteObservation(client: DaemonClient): HostObservation {
       let ready = false;
       let latest: AgentSnapshotPayload | null = null;
       let legacy: ReturnType<typeof createLegacySettlement> | null = null;
-      let startupFrames: Frame[] | null = [];
+      let startupFrames: RemoteFrame[] | null = [];
 
-      function deliver(frame: Frame): void {
-        if ("event" in frame) {
-          const event = legacy ? legacy.event(frame.event) : frame.event;
-          const precedesSnapshot = event.type === "turn_started" || event.type === "timeline";
-          handler(precedesSnapshot ? null : latest, event);
+      function deliver(received: RemoteFrame): void {
+        if ("event" in received) {
+          const event = legacy ? legacy.event(received.event) : received.event;
+          const frame = streamEventFrame(event, () => latest && observeRemoteAgent(latest));
+          if (frame) handler(frame);
           return;
         }
         const previous = latest;
-        latest = legacy && frame.snapshot ? legacy.snapshot(frame.snapshot) : frame.snapshot;
-        if (reportsMoreThanIdle(previous, latest)) handler(latest);
+        const { snapshot } = received;
+        latest = legacy && snapshot ? legacy.snapshot(snapshot) : snapshot;
+        if (reportsMoreThanIdle(previous, latest)) {
+          handler({ kind: "state", agent: latest && observeRemoteAgent(latest) });
+        }
       }
-      function receive(frame: Frame): void {
+      function receive(frame: RemoteFrame): void {
         if (startupFrames) startupFrames.push(frame);
         else deliver(frame);
       }
@@ -187,7 +182,7 @@ export function remoteObservation(client: DaemonClient): HostObservation {
         snapshot: () => {},
         update: (message) => {
           if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
-          if (isObservedEvent(message.payload.event)) receive({ event: message.payload.event });
+          receive({ event: message.payload.event });
         },
         error: onError,
       });
@@ -211,7 +206,7 @@ export function remoteObservation(client: DaemonClient): HostObservation {
         ready = true;
         for (const frame of newerFrames) deliver(frame);
         return {
-          current,
+          current: current && observeRemoteAgent(current),
           readTurnReply: (turnId) =>
             readTurnReply(client, agentId, legacy && turnId ? legacy.turnId(turnId) : turnId),
           release,

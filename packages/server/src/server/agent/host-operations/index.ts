@@ -1,4 +1,3 @@
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -45,8 +44,15 @@ import {
   describeSubscribedUpdates,
   TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
 } from "../agent-messages/guidance.js";
+import type { AgentFrame, ObservedAgent } from "./internal/agent-frame.js";
 import { remoteObservation } from "./internal/remote-observation.js";
 
+export {
+  type AgentFrame,
+  type ObservedAgent,
+  observeAgent,
+  streamEventFrame,
+} from "./internal/agent-frame.js";
 export { isLegacySettledToken, remoteSettledToken } from "./internal/legacy-settlement.js";
 export { isRemoteSnapshotActive } from "./internal/remote-observation.js";
 
@@ -99,16 +105,15 @@ export interface AgentObservation {
    * The agent when the observation began, or null when it does not exist. Work that is queued but
    * not started counts as running. Every frame given to the handler is newer.
    */
-  current: AgentSnapshotPayload | null;
+  current: ObservedAgent | null;
   /** The agent's last message in that turn, or its latest message when no turn is given. */
   readTurnReply(turnId?: string): Promise<string | null>;
   release(): Promise<void>;
 }
 export interface HostObservation {
-  /** A snapshot alone is a state change. An event comes with the state it left behind, if any. */
   observe(
     agentId: string,
-    handler: (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void,
+    handler: (frame: AgentFrame) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,
   ): Promise<AgentObservation>;

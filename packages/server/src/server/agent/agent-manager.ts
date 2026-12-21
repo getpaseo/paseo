@@ -51,6 +51,7 @@ import type { TerminalManager } from "../../terminal/terminal-manager.js";
 import {
   AgentTurnStartCanceledError,
   getAgentStreamEventTurnId,
+  isTurnTerminalEvent,
   type AgentCapabilityFlags,
   type AgentClient,
   type AgentCreateSessionOptions,
@@ -1233,14 +1234,6 @@ const AgentIdSchema = z.guid();
 // Not the protocol's isAgentBusy, which also counts what the agent waits on after its turn.
 function isStartingOrRunning(status: AgentLifecycleStatus): boolean {
   return STARTING_OR_RUNNING.has(status);
-}
-
-function isTurnTerminalEvent(event: AgentStreamEvent): boolean {
-  return (
-    event.type === "turn_completed" ||
-    event.type === "turn_failed" ||
-    event.type === "turn_canceled"
-  );
 }
 
 function abortMessage(reason: unknown, fallbackMessage: string): string {

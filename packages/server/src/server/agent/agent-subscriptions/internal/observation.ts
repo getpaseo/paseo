@@ -4,14 +4,20 @@ import type { Logger } from "pino";
 import type { AgentManager } from "../../agent-manager.js";
 import type { AgentStorage } from "../../agent-storage.js";
 import { type AgentProjector, resolveAgentTitle, toAgentPayload } from "../../agent-projections.js";
+import { isTurnTerminalEvent } from "../../agent-sdk-types.js";
 import {
-  isTerminalTurnStreamEvent,
-  isWorkToolCallEvent,
-  type AgentStreamEvent,
-} from "../../agent-sdk-types.js";
-import { createHostObservationResolver, type ToolHosts } from "../../host-operations/index.js";
+  createHostObservationResolver,
+  observeAgent,
+  type ObservedAgent,
+  streamEventFrame,
+  type ToolHosts,
+} from "../../host-operations/index.js";
 import type { SubscriptionMessages, SubscriptionObservation } from "../index.js";
 import { openSubscriptionObservation } from "./observation-stream.js";
+
+function observeLocalAgent(snapshot: AgentSnapshotPayload): ObservedAgent {
+  return observeAgent(snapshot, snapshot.waitingOn ?? 0);
+}
 
 export function createSubscriptionObservation(input: {
   agentManager: AgentManager;
@@ -42,61 +48,35 @@ export function createSubscriptionObservation(input: {
           waitingOn: agentManager.getAgentWaitingOn(agentId),
           localWaitingOn: agentManager.getAgentLocalWaitingOn(agentId),
         });
-        const readCurrent = (): AgentSnapshotPayload | null => {
+        const observeLive = (): ObservedAgent | null => {
           const live = agentManager.getAgent(agentId);
-          if (!live && !stored) return null;
-          const snapshot = live ? snapshotWithWaiting(live) : agentProjector.projectStored(stored!);
+          return live && observeLocalAgent(snapshotWithWaiting(live));
+        };
+        const readCurrent = (): ObservedAgent | null => {
+          const agent =
+            observeLive() ?? (stored && observeLocalAgent(agentProjector.projectStored(stored)));
+          if (!agent) return null;
           const hasQueuedWork =
             agentManager.hasInFlightRun(agentId) ||
             agentManager.hasPendingWakeup(agentId) ||
             input.messages().hasPending(agentId);
-          return hasQueuedWork ? { ...snapshot, status: "running" } : snapshot;
-        };
-        const handleStreamEvent = (streamEvent: AgentStreamEvent) => {
-          if (streamEvent.type === "turn_started" || isWorkToolCallEvent(streamEvent)) {
-            handler(null, streamEvent);
-            return;
-          }
-          if (
-            streamEvent.type !== "permission_requested" &&
-            streamEvent.type !== "permission_resolved" &&
-            !isTerminalTurnStreamEvent(streamEvent)
-          ) {
-            return;
-          }
-          const current = agentManager.getAgent(agentId);
-          if (!current) return;
-          handler(snapshotWithWaiting(current), streamEvent);
+          return hasQueuedWork
+            ? observeLocalAgent({ ...agent.snapshot, status: "running" })
+            : agent;
         };
         const unsubscribe = agentManager.subscribe(
           (event) => {
             if (event.type === "agent_state") {
-              if (event.agent.lifecycle === "running" || event.agent.lifecycle === "initializing") {
-                handler(snapshotWithWaiting(event.agent));
-              } else if (event.agent.lifecycle === "error") {
-                handler(snapshotWithWaiting(event.agent), {
-                  type: "turn_failed",
-                  provider: event.agent.provider,
-                  error: event.agent.lastError ?? "",
-                });
-              }
-              return;
-            }
-            if (event.type === "background_work" || event.type === "waiting_on") {
-              const current = agentManager.getAgent(agentId);
-              if (!current) return;
-              handler(snapshotWithWaiting(current), {
-                type: "background_work",
-                provider: current.provider,
-                items:
-                  event.type === "background_work"
-                    ? event.items
-                    : agentManager.listAgentBackgroundWork(agentId),
-              });
-              return;
-            }
-            if (event.type === "agent_stream") {
-              handleStreamEvent(event.event);
+              // The event that ends a turn reports the agent as idle, with the outcome.
+              if (event.agent.lifecycle === "idle" || event.agent.lifecycle === "closed") return;
+              const agent = observeLocalAgent(snapshotWithWaiting(event.agent));
+              handler({ kind: "state", agent });
+            } else if (event.type === "background_work" || event.type === "waiting_on") {
+              const agent = observeLive();
+              if (agent) handler({ kind: "waits_changed", agent });
+            } else if (event.type === "agent_stream") {
+              const frame = streamEventFrame(event.event, observeLive);
+              if (frame) handler(frame);
             }
           },
           { agentId, replayState: false },
@@ -105,10 +85,7 @@ export function createSubscriptionObservation(input: {
         signal.addEventListener("abort", stop, { once: true });
         return {
           current: readCurrent(),
-          // A turn the provider did not name has no ID on its rows, so its reply is the latest one.
-          readTurnReply: async (turnId) =>
-            (turnId && (await agentManager.getLastAssistantMessage(agentId, turnId))) ||
-            agentManager.getLastAssistantMessage(agentId),
+          readTurnReply: (turnId) => agentManager.getLastAssistantMessage(agentId, turnId),
           release: async () => {
             signal.removeEventListener("abort", stop);
             unsubscribe();
@@ -186,7 +163,7 @@ export function createSubscriptionObservation(input: {
             listener(event.agent.id);
           } else if (event.type === "background_work" || event.type === "waiting_on") {
             listener(event.agentId, "settled");
-          } else if (event.type === "agent_stream" && isTerminalTurnStreamEvent(event.event)) {
+          } else if (event.type === "agent_stream" && isTurnTerminalEvent(event.event)) {
             listener(event.agentId, "settled");
           } else if (
             event.type === "agent_stream" &&
