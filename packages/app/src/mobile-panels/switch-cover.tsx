@@ -48,12 +48,14 @@ import { subscribeMobilePanelSelection } from "./selection";
 import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
+  loadingSwitchContent,
   type FirstContent,
   type SwitchDestination,
   type WorkspaceSwitchCommand,
   type WorkspaceSwitchController,
 } from "./workspace-switch";
 
+export { loadingSwitchContent };
 export type { FirstContent, SwitchDestination, WorkspaceSwitchCommand };
 
 /** Switches that finish sooner than this never show a spinner behind the closing drawer. */
@@ -373,14 +375,10 @@ export function useSwitchDestinationReport(
   destination: SwitchDestination | null,
   content: FirstContent | null,
 ): void {
-  const kind = content?.kind ?? null;
-  const view = content?.kind === "fallthrough" ? content.view : null;
   useLayoutEffect(() => {
-    if (!destination || !kind) return;
-    destination.present(
-      view ? { kind: "fallthrough", view } : { kind: "waiting", reason: "local" },
-    );
-  }, [destination, kind, view]);
+    if (!destination || !content) return;
+    destination.present(content);
+  }, [destination, content]);
 }
 
 export function WorkspaceSwitchDeck({ children }: { children: ReactNode }) {

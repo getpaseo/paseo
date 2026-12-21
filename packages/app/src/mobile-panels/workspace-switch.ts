@@ -19,6 +19,14 @@ export type FirstContent =
   | { kind: "waiting"; reason: "local" }
   | { kind: "fallthrough"; view: WorkspaceSwitchView };
 
+const LOCAL_LOADING: FirstContent = { kind: "waiting", reason: "local" };
+const HOST_LOADING: FirstContent = { kind: "fallthrough", view: "host-wait" };
+
+/** What a destination reports while loading: the cover holds for this device, never for the host. */
+export function loadingSwitchContent(source: "cache" | "host"): FirstContent {
+  return source === "cache" ? LOCAL_LOADING : HOST_LOADING;
+}
+
 export interface SwitchPresentation {
   covering: boolean;
 }
@@ -150,7 +158,7 @@ export function createWorkspaceSwitch(deps: {
       id,
       destination,
       laidOut: false,
-      content: { kind: "waiting", reason: "local" },
+      content: LOCAL_LOADING,
       release,
       handle,
     };

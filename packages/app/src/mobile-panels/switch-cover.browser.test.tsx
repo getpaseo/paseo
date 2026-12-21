@@ -371,7 +371,7 @@ function opacityOf(element: HTMLElement): string {
   return getComputedStyle(element).opacity;
 }
 
-/** The longest a test waits to prove a spinner that should not arm never does. */
+/** How long a test watches to prove a spinner that should not arm never does. */
 const PAST_SPINNER_DELAY_MS = SWITCH_SPINNER_DELAY_MS * 2;
 
 describe("t=0 compact mobile workspace switch cover", () => {
@@ -456,7 +456,6 @@ describe("t=0 compact mobile workspace switch cover", () => {
     });
 
     await expect.poll(() => opacityOf(h.maskHost()), { interval: 5 }).toBe("1");
-    expect(opacityOf(h.indicatorHost())).toBe("0");
     await expect.poll(() => opacityOf(h.indicatorHost()), { interval: 5 }).toBe("1");
     expect(performance.now() - openedAt).toBeGreaterThanOrEqual(SWITCH_SPINNER_DELAY_MS);
   });
@@ -464,18 +463,21 @@ describe("t=0 compact mobile workspace switch cover", () => {
   it("never arms the spinner when the destination is ready before the delay", async () => {
     const h = await mountSwitchNavigationHarness();
 
+    // Ready in the same task as the switch, so no runner is slow enough to reach the delay first.
     act(() => {
       h.openWorkspace("ws-2");
-    });
-    await expect.poll(() => opacityOf(h.maskHost()), { interval: 5 }).toBe("1");
-    act(() => {
       h.laidOut("ws-2");
       h.present("ws-2", { kind: "fallthrough", view: "chat" });
     });
 
-    await expect.poll(() => opacityOf(h.maskHost())).toBe("0");
-    await new Promise((resolve) => setTimeout(resolve, PAST_SPINNER_DELAY_MS));
-    expect(opacityOf(h.indicatorHost())).toBe("0");
+    const opacities = new Set<string>();
+    const until = performance.now() + PAST_SPINNER_DELAY_MS;
+    while (performance.now() < until) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      opacities.add(opacityOf(h.indicatorHost()));
+    }
+    expect([...opacities]).toEqual(["0"]);
+    expect(opacityOf(h.maskHost())).toBe("0");
   });
 
   it("keeps the whole screen covered at layout and lifts it in one step with the content", async () => {

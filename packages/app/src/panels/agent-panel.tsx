@@ -1,6 +1,7 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
 import {
+  loadingSwitchContent,
   useSwitchDestination,
   useSwitchDestinationReport,
   type FirstContent,
@@ -247,8 +248,6 @@ function buildChatAgentFromState(
 const SWITCH_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "error" };
 const SWITCH_DRAFT_CONTENT: FirstContent = { kind: "fallthrough", view: "draft" };
 const SWITCH_CHAT_CONTENT: FirstContent = { kind: "fallthrough", view: "chat" };
-const SWITCH_HOST_WAIT: FirstContent = { kind: "fallthrough", view: "host-wait" };
-const SWITCH_LOCAL_WAIT: FirstContent = { kind: "waiting", reason: "local" };
 
 function resolveReadyChatSwitchContent(input: {
   showHistorySyncOverlay: boolean;
@@ -259,7 +258,7 @@ function resolveReadyChatSwitchContent(input: {
   hasDraft: boolean;
 }): FirstContent {
   if (input.showHistorySyncOverlay || input.isInitialHistoryHidden) {
-    return input.awaitsHostHistory ? SWITCH_HOST_WAIT : SWITCH_LOCAL_WAIT;
+    return loadingSwitchContent(input.awaitsHostHistory ? "host" : "cache");
   }
   if (input.showHistorySyncError) return SWITCH_ERROR_CONTENT;
   if (input.hasDraft) return SWITCH_DRAFT_CONTENT;
@@ -770,7 +769,7 @@ function AgentLoadingState({
   useNativeSplashHold(isPaneVisible && wait.source === "cache");
   useSwitchDestinationReport(
     reportWait ? switchDestination : null,
-    wait.source === "cache" ? SWITCH_LOCAL_WAIT : SWITCH_HOST_WAIT,
+    loadingSwitchContent(wait.source),
   );
   if (wait.source === "cache") return <LoadingState testID={testID} />;
   return (

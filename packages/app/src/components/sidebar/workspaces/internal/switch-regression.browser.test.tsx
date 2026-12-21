@@ -11,7 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
 import { I18nextProvider } from "react-i18next";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -651,7 +651,7 @@ const FOCUSED_PANE = {
   focusPane: () => {},
 };
 
-/** A switch whose destination is the real agent panel under a stand-in header. */
+/** A switch whose destination is the real agent panel. */
 function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>["target"]) {
   const settledStore = createSettledPanelStore({ target: "agent-list", revision: 1 });
   const container = document.createElement("div");
@@ -665,15 +665,13 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
   let setOpening!: (opening: boolean) => void;
   let begin!: () => void;
   let laidOut!: () => void;
+  let getController!: () => ReturnType<typeof useWorkspaceSwitchControllerForTest>;
 
   function Destination({ opening }: { opening: boolean }) {
     const dest = useWorkspaceSwitchDestination(SERVER_A, "ws-2", opening);
     laidOut = () => dest?.laidOut();
     return (
       <SwitchDestinationProvider value={dest}>
-        <View testID="destination-header">
-          <Text>Real Destination Header</Text>
-        </View>
         {opening ? (
           <PaneFocusProvider value={FOCUSED_PANE}>
             <AgentPanelContent
@@ -693,6 +691,7 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
     const [opening, updateOpening] = useState(false);
     setOpening = updateOpening;
     const controller = useWorkspaceSwitchControllerForTest()!;
+    getController = () => controller;
     begin = () => {
       controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
     };
@@ -723,11 +722,29 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
     container,
     begin: () => act(() => begin()),
     laidOut: () => act(() => laidOut()),
+    switching: () => getController()!.getSnapshot(),
     cover: () => opacityOf("workspace-switch-mask"),
     spinner: () => opacityOf("workspace-switch-indicator-host"),
     find: (testId: string) => container.querySelector(`[data-testid="${testId}"]`),
   };
 }
+
+/** A timeline owner whose host has not caught the opened chat up yet. */
+const UNCAUGHT_UP_TIMELINE: ViewedTimelineOwner = {
+  getAgentTimelineStatus: () => "pending",
+  getAgentTimelineError: () => null,
+  subscribe: () => () => {},
+  replaceVisibleAgentIds: () => {},
+  replaceOpenTabAgentIds: () => {},
+  retryVisibleAgentTimeline: () => {},
+  setActive: () => {},
+  setConnected: () => {},
+  recoverGap: () => {},
+  dispose: () => {},
+  applyTimelineResponse: () => "discarded",
+  applyStreamEvent: () => {},
+  flushStreamAgent: () => {},
+};
 
 function withCachedDirectoryUnread(state: ReturnType<typeof useSessionStore.getState>) {
   const session = { ...state.sessions[SERVER_A]!, hasRestoredCachedDirectory: false };
@@ -752,7 +769,7 @@ async function seedSwitchTargetHost(): Promise<void> {
 }
 
 describe("switch cover over a real agent panel", () => {
-  it("hands a chat only the host can fill to the body loader, under its real header", async () => {
+  it("hands a chat only the host can fill to the body loader", async () => {
     await seedSwitchTargetHost();
     const panel = mountAgentPanelSwitch(UNAVAILABLE_TARGET);
     // The device is still reading its own copy.
@@ -770,7 +787,6 @@ describe("switch cover over a real agent panel", () => {
     await expect.poll(panel.cover).toBe("0");
     await expect.poll(panel.spinner).toBe("0");
     expect(panel.find("agent-loading")?.querySelector('[role="progressbar"]')).not.toBeNull();
-    expect(panel.find("destination-header")?.textContent).toContain("Real Destination Header");
   });
 
   it("keeps Updating messages off screen until a chat from this device is revealed", async () => {
@@ -788,12 +804,7 @@ describe("switch cover over a real agent panel", () => {
           ],
         ]),
       );
-      // The host has not caught this chat up yet.
-      store.setViewedTimelineSync(SERVER_A, {
-        getAgentTimelineStatus: () => "pending",
-        getAgentTimelineError: () => null,
-        subscribe: () => () => {},
-      } as unknown as ViewedTimelineOwner);
+      store.setViewedTimelineSync(SERVER_A, UNCAUGHT_UP_TIMELINE);
     });
     const panel = mountAgentPanelSwitch({ kind: "agent", agentId: agent.id });
     // Toasts render in the overlay root, outside the panel's container.
@@ -829,89 +840,20 @@ describe("switch cover over a real agent panel", () => {
         lastError: "Connection refused",
       });
     });
+    const panel = mountAgentPanelSwitch(UNAVAILABLE_TARGET);
 
-    const settledStore = createSettledPanelStore({ target: "agent-list", revision: 1 });
-    const container = document.createElement("div");
-    container.style.width = "390px";
-    container.style.height = "844px";
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    mounted.push({ root, container });
-
-    let setOpening!: (opening: boolean) => void;
-    let triggerBegin!: () => void;
-    let triggerLayout!: () => void;
-    let getController!: () => ReturnType<typeof useWorkspaceSwitchControllerForTest>;
-
-    function UnavailableDestination({ opening }: { opening: boolean }) {
-      const dest = useWorkspaceSwitchDestination(SERVER_A, "ws-2", opening);
-      triggerLayout = () => dest?.laidOut();
-      return (
-        <SwitchDestinationProvider value={dest}>
-          {opening ? (
-            <AgentPanelContent
-              serverId={SERVER_A}
-              workspace={workspaceRef(SERVER_A, "ws-2")}
-              target={UNAVAILABLE_TARGET}
-              surface={UNAVAILABLE_SURFACE}
-              isPaneFocused
-            />
-          ) : null}
-        </SwitchDestinationProvider>
-      );
-    }
-
-    function Harness() {
-      const [opening, updateOpening] = useState(false);
-      setOpening = updateOpening;
-      const controller = useWorkspaceSwitchControllerForTest()!;
-      getController = () => controller;
-      triggerBegin = () => {
-        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
-      };
-      return (
-        <WorkspaceSwitchDeck>
-          <UnavailableDestination opening={opening} />
-        </WorkspaceSwitchDeck>
-      );
-    }
-
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const switchOverrides = createTestSwitchOverrides(() => setOpening(true));
-    act(() => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <I18nextProvider i18n={i18n}>
-            <SettledPanelContext.Provider value={settledStore}>
-              <WorkspaceSwitchProvider bindNavigation={false} overrides={switchOverrides}>
-                <Harness />
-              </WorkspaceSwitchProvider>
-            </SettledPanelContext.Provider>
-          </I18nextProvider>
-        </QueryClientProvider>,
-      );
-    });
-
-    const maskHost = () =>
-      container.querySelector<HTMLElement>('[data-testid="workspace-switch-mask"]')!;
-    const indicatorHost = () =>
-      container.querySelector<HTMLElement>('[data-testid="workspace-switch-indicator-host"]')!;
-
-    act(() => triggerBegin());
-    await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("1");
-    await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("1");
+    panel.begin();
+    await expect.poll(panel.cover).toBe("1");
+    await expect.poll(panel.spinner).toBe("1");
     await expect
-      .poll(() => container.textContent)
+      .poll(() => panel.container.textContent)
       .toContain(i18n.t("agentPanel.unavailable.reconnectingTo", { serverLabel: "Offline Host" }));
-    expect(getController()?.getSnapshot()?.destination).toEqual({
-      serverId: SERVER_A,
-      workspaceId: "ws-2",
-    });
+    expect(panel.switching()?.destination).toEqual({ serverId: SERVER_A, workspaceId: "ws-2" });
 
-    act(() => triggerLayout());
-    await expect.poll(() => getController()?.getSnapshot()).toBeNull();
-    await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("0");
-    await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("0");
+    panel.laidOut();
+    await expect.poll(panel.switching).toBeNull();
+    await expect.poll(panel.cover).toBe("0");
+    await expect.poll(panel.spinner).toBe("0");
   });
 });
 
