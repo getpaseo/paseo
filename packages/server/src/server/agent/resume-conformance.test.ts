@@ -178,27 +178,6 @@ function findResumedLaunch<T extends { session?: string; noSession?: boolean }>(
   return found;
 }
 
-function scheduleTurnCompletion(
-  appServer: ReturnType<typeof createFakeCodexAppServer>,
-  threadId: string,
-) {
-  queueMicrotask(() => {
-    appServer.completeTurn({ threadId, status: "completed" });
-  });
-}
-
-function findLastTurnStartParams(
-  appServer: ReturnType<typeof createFakeCodexAppServer>,
-): Record<string, unknown> {
-  const requests = appServer.requests();
-  for (let i = requests.length - 1; i >= 0; i -= 1) {
-    if (requests[i]?.method === "turn/start") {
-      return (requests[i]?.params ?? {}) as Record<string, unknown>;
-    }
-  }
-  throw new Error("Expected a turn/start request");
-}
-
 function createClaudeTurn(sessionId: string): Array<Record<string, unknown>> {
   return [
     createInitMessage(sessionId),
@@ -222,7 +201,7 @@ function collectAgentStreamEvents(
   return { events, unsubscribe };
 }
 
-function wrapResetModelRuntime<
+function configureResetModelRuntime<
   TModel extends { provider: string; id: string },
   TSession extends {
     state: Record<string, unknown>;
@@ -231,7 +210,7 @@ function wrapResetModelRuntime<
   },
   TInput extends { session?: string; noSession?: boolean },
 >(
-  runtime: { startSession: (input: TInput) => Promise<TSession> },
+  runtime: { setSessionSetup: (setup: (session: TSession, input: TInput) => void) => void },
   input: {
     sessionId: string;
     root: string;
@@ -248,13 +227,11 @@ function wrapResetModelRuntime<
     model: input.oldModel,
     ...input.extraState,
   };
-  const originalStartSession = runtime.startSession.bind(runtime);
-  runtime.startSession = async (startInput: TInput): Promise<TSession> => {
-    const session = await originalStartSession(startInput);
+  runtime.setSessionSetup((session, startInput) => {
     session.models = [input.defaultModel, input.oldModel];
     if (startInput.noSession) {
       session.state = { ...session.state, model: input.defaultModel };
-      return session;
+      return;
     }
     if (startInput.session) {
       resumedSession = session;
@@ -264,15 +241,14 @@ function wrapResetModelRuntime<
         thinkingLevel: "medium",
       };
       session.setModelResult = input.defaultModel;
-      return session;
+      return;
     }
     session.state = {
       ...session.state,
       ...baseState,
       thinkingLevel: "high",
     };
-    return session;
-  };
+  });
   return { getResumedSession: () => resumedSession };
 }
 
@@ -282,7 +258,7 @@ function setupPiConformanceSessions(
   defaultModel: PiModel,
   oldModel: PiModel,
 ): () => FakePiSession {
-  return wrapResetModelRuntime(pi, { sessionId: "pi-1", root, defaultModel, oldModel })
+  return configureResetModelRuntime(pi, { sessionId: "pi-1", root, defaultModel, oldModel })
     .getResumedSession;
 }
 
@@ -292,7 +268,7 @@ function setupOmpConformanceSessions(
   defaultModel: { provider: string; id: string },
   oldModel: { provider: string; id: string },
 ): () => FakeOmpSession {
-  return wrapResetModelRuntime(omp, {
+  return configureResetModelRuntime(omp, {
     sessionId: "omp-1",
     root,
     defaultModel,
@@ -774,10 +750,7 @@ describe("Provider disk round-trip resume conformance", () => {
               },
             ],
           }),
-          "turn/start": () => {
-            scheduleTurnCompletion(resumeAppServer, "codex-thread-1");
-            return { turn: { id: "turn-1" } };
-          },
+          "turn/start": () => ({ turn: { id: "turn-1" } }),
         });
         let spawnCount = 0;
         const client = withAvailableClient(
@@ -845,8 +818,10 @@ describe("Provider disk round-trip resume conformance", () => {
           logger,
         });
         await reloadedManager.loadAgentFromRecord(agentId);
-        await reloadedManager.runAgent(agentId, "after clear");
-        const sent = findLastTurnStartParams(resumeAppServer);
+        const firstRun = reloadedManager.runAgent(agentId, "after clear");
+        const sent = await resumeAppServer.waitForTurnStart(1);
+        resumeAppServer.completeTurn({ threadId: "codex-thread-1", status: "completed" });
+        await firstRun;
         expect(sent.model).toBe("gpt-default");
         expect(sent.effort).toBe("medium");
         expect(sent.collaborationMode).toMatchObject({
@@ -859,8 +834,10 @@ describe("Provider disk round-trip resume conformance", () => {
 
         await reloadedManager.setAgentModel(agentId, null);
         await reloadedManager.setAgentThinkingOption(agentId, null);
-        await reloadedManager.runAgent(agentId, "after mid-session clear");
-        const afterClear = findLastTurnStartParams(resumeAppServer);
+        const secondRun = reloadedManager.runAgent(agentId, "after mid-session clear");
+        const afterClear = await resumeAppServer.waitForTurnStart(2);
+        resumeAppServer.completeTurn({ threadId: "codex-thread-1", status: "completed" });
+        await secondRun;
         expect(afterClear.model).toBeUndefined();
         expect(afterClear.effort).toBeUndefined();
         expect(
@@ -1051,6 +1028,7 @@ describe("Provider disk round-trip resume conformance", () => {
           ],
         });
         resumeClient = setup.resumeClient;
+        resumeClient.appendSessionPermissions = true;
         return setup.client;
       },
       clearOptions: { clearModeId: true },
@@ -1065,27 +1043,12 @@ describe("Provider disk round-trip resume conformance", () => {
           }),
         ]);
 
-        // Reflect OpenCode 1.19.5 append-only session rules across live mode switches.
-        const currentRules = [{ permission: "bash", pattern: "*", action: "deny" }, ...buildRules];
-        resumeClient.sessionGetResponse = {
-          data: { id: "ses_oc1", directory: resumed.cwd, title: null, permission: currentRules },
-        };
-
         // Build -> Plan must append Plan's rules last so edit denies win over Build's allow.
         await manager.setAgentMode(resumed.id, "plan");
         expect(resumeClient.calls.sessionUpdate.at(-1)).toMatchObject({
           sessionID: "ses_oc1",
           permission: planRules,
         });
-
-        resumeClient.sessionGetResponse = {
-          data: {
-            id: "ses_oc1",
-            directory: resumed.cwd,
-            title: null,
-            permission: [...currentRules, ...planRules],
-          },
-        };
 
         // Plan -> Build must append Build's rules last so Plan's denies do not stick in Build.
         await manager.setAgentMode(resumed.id, "build");
