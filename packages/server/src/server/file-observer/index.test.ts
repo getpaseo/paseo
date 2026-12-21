@@ -33,20 +33,7 @@ test("observes nested files while pruning excluded directories", async () => {
   const observed = join(root, "nested");
   await mkdir(ignored);
   await mkdir(observed);
-  const canary = createWatcherLivenessCanary(root);
-  const events: FileChange[] = [];
-  const subscription = await subscribeToFileChanges(
-    root,
-    (error, batch) => {
-      expect(error).toBeNull();
-      events.push(...canary.filterEvents(batch));
-    },
-    { ignore: [ignored] },
-  );
-
-  // macOS starts delivering native events asynchronously after subscription.
-  await canary.verify();
-  events.length = 0;
+  const { events, subscription } = await subscribeReadyFileChanges(root, { ignore: [ignored] });
 
   await writeFile(join(ignored, "ignored.txt"), "ignored");
   const observedPath = join(observed, "observed.txt");
@@ -91,16 +78,7 @@ test.skipIf(process.platform !== "linux")(
 
 test("covers files populated immediately inside a newly created directory", async () => {
   const root = await createRoot();
-  const canary = createWatcherLivenessCanary(root);
-  const events: FileChange[] = [];
-  const subscription = await subscribeToFileChanges(root, (error, batch) => {
-    expect(error).toBeNull();
-    events.push(...canary.filterEvents(batch));
-  });
-
-  // macOS starts delivering native events asynchronously after subscription.
-  await canary.verify();
-  events.length = 0;
+  const { events, subscription } = await subscribeReadyFileChanges(root);
 
   const createdDirectory = join(root, "new", "nested");
   await mkdir(createdDirectory, { recursive: true });
@@ -122,20 +100,7 @@ test("re-admits an excluded directory without replacing the subscription", async
   const root = await createRoot();
   const ignored = join(root, "ignored");
   await mkdir(ignored);
-  const canary = createWatcherLivenessCanary(root);
-  const events: FileChange[] = [];
-  const subscription = await subscribeToFileChanges(
-    root,
-    (error, batch) => {
-      expect(error).toBeNull();
-      events.push(...canary.filterEvents(batch));
-    },
-    { ignore: [ignored] },
-  );
-
-  // macOS starts delivering native events asynchronously after subscription.
-  await canary.verify();
-  events.length = 0;
+  const { events, subscription } = await subscribeReadyFileChanges(root, { ignore: [ignored] });
 
   await subscription.updateIgnore([]);
   const observedPath = join(ignored, "observed.txt");
@@ -199,16 +164,7 @@ test("survives atomic replacement and remains observable", async () => {
   const root = await createRoot();
   const target = join(root, "target.txt");
   await writeFile(target, "before");
-  const canary = createWatcherLivenessCanary(root);
-  const events: FileChange[] = [];
-  const subscription = await subscribeToFileChanges(root, (error, batch) => {
-    expect(error).toBeNull();
-    events.push(...canary.filterEvents(batch));
-  });
-
-  // macOS starts delivering native events asynchronously after subscription.
-  await canary.verify();
-  events.length = 0;
+  const { events, subscription } = await subscribeReadyFileChanges(root);
 
   const replacement = join(root, "replacement.txt");
   await writeFile(replacement, "after");
@@ -229,14 +185,8 @@ test("classifies a removed file as deleted", async () => {
   const root = await createRoot();
   const target = join(root, "removed.txt");
   await writeFile(target, "before");
-  const canary = createWatcherLivenessCanary(root);
-  const events: FileChange[] = [];
-  const subscription = await subscribeToFileChanges(root, (error, batch) => {
-    expect(error).toBeNull();
-    events.push(...canary.filterEvents(batch));
-  });
+  const { events, subscription } = await subscribeReadyFileChanges(root);
 
-  await canary.verify();
   await rm(target);
   // macOS FSEvents can replay the write above as a create after the subscription starts,
   // so the delete is the latest event for the path, not the first. Native recursive delivery
@@ -319,16 +269,7 @@ test("observes files moved into the tree with their directory", async () => {
   await mkdir(movedFrom);
   const movedFile = join(movedFrom, "already-written.txt");
   await writeFile(movedFile, "ready");
-  const canary = createWatcherLivenessCanary(root);
-  const events: FileChange[] = [];
-  const subscription = await subscribeToFileChanges(root, (error, batch) => {
-    expect(error).toBeNull();
-    events.push(...canary.filterEvents(batch));
-  });
-
-  // macOS starts delivering native events asynchronously after subscription.
-  await canary.verify();
-  events.length = 0;
+  const { events, subscription } = await subscribeReadyFileChanges(root);
 
   const movedTo = join(root, "prepared");
   await rename(movedFrom, movedTo);
@@ -622,6 +563,26 @@ test("closing the observer service releases every subscription and rejects reuse
     "File observer is closed",
   );
 });
+
+async function subscribeReadyFileChanges(
+  directory: string,
+  options?: FileObserverOptions,
+): Promise<{ events: FileChange[]; subscription: FileObserverSubscription }> {
+  const canary = createWatcherLivenessCanary(directory);
+  const events: FileChange[] = [];
+  const subscription = await subscribeToFileChanges(
+    directory,
+    (error, batch) => {
+      expect(error).toBeNull();
+      events.push(...canary.filterEvents(batch));
+    },
+    options,
+  );
+  // macOS starts delivering native events asynchronously after subscription.
+  await canary.verify();
+  events.length = 0;
+  return { events, subscription };
+}
 
 async function subscribeToFileChanges(
   directory: string,
