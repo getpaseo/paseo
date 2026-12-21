@@ -1691,7 +1691,17 @@ describe("cancelling a run that is already cancelled", () => {
     const leases = createLeaseRecorder();
     const clock = createFakeClock();
     const store = createMemoryWorkflowStore();
-    const runner = createFakeAgentRunner(() => ({ status: "running" }));
+    const fake = createFakeAgentRunner(() => ({ status: "running" }));
+    const faults = { runnerUnreachable: false };
+    const runner: AgentRunner = {
+      start: (request) => fake.start(request),
+      async cancel(executionId, reason) {
+        if (faults.runnerUnreachable) {
+          throw new Error("runner unreachable");
+        }
+        await fake.cancel(executionId, reason);
+      },
+    };
     const workflow = roundTripIR(
       defineWorkflow({
         id: "one-per-subject",
@@ -1723,7 +1733,7 @@ describe("cancelling a run that is already cancelled", () => {
         onConflict: "cancel_previous",
         now: clock.now(),
       });
-    return { leases, clock, store, runner, engine, createEngine, start, supersede };
+    return { leases, clock, store, fake, faults, engine, createEngine, start, supersede };
   }
 
   it("revokes the leases of a superseded run, even once its workflow is gone", async () => {
@@ -1760,7 +1770,7 @@ describe("cancelling a run that is already cancelled", () => {
   });
 
   it("stops the agent still running without starting the next queued run", async () => {
-    const { leases, clock, store, runner, engine, start } = createSubjectHarness(
+    const { leases, clock, store, fake, engine, start } = createSubjectHarness(
       authedAgent,
       "queue",
     );
@@ -1777,13 +1787,59 @@ describe("cancelling a run that is already cancelled", () => {
 
     const cancelled = await engine.cancel(run.id, "cleanup");
 
-    expect(runner.cancelled).toEqual([
+    expect(fake.cancelled).toEqual([
       { executionId: run.attempts[0]!.executionId, reason: "cleanup" },
     ]);
     expect(cancelled.attempts[0]?.status).toBe("cancelled");
     expect(leases.active.size).toBe(0);
     expect(cancelled.completedAt).toEqual(stopped.completedAt);
     expect(cancelled.terminalReason).toBe("host_stop");
+    expect((await engine.getRun(queued.id))?.status).toBe("queued");
+  });
+
+  it("keeps the attempt running until the runner accepts the stop", async () => {
+    const { leases, clock, store, fake, faults, engine, start } = createSubjectHarness();
+    const run = await start();
+    await store.transitionRun({ runId: run.id, status: "cancelled", now: clock.now() });
+    faults.runnerUnreachable = true;
+
+    const unstopped = await engine.cancel(run.id, "cleanup");
+
+    expect(unstopped.attempts[0]?.status).toBe("running");
+    expect(leases.active.size).toBe(0);
+
+    faults.runnerUnreachable = false;
+    const stopped = await engine.cancel(run.id, "cleanup");
+
+    expect(fake.cancelled).toEqual([
+      { executionId: run.attempts[0]!.executionId, reason: "cleanup" },
+    ]);
+    expect(stopped.attempts[0]?.status).toBe("cancelled");
+  });
+
+  it("stays cancelled when an agent it could not stop then reports a failure", async () => {
+    const { clock, store, faults, engine, start } = createSubjectHarness(authedAgent, "queue");
+    const run = await start();
+    const queued = await start();
+    const cancelled = await store.transitionRun({
+      runId: run.id,
+      status: "cancelled",
+      terminalReason: "host_stop",
+      now: clock.now(),
+    });
+    faults.runnerUnreachable = true;
+    await engine.cancel(run.id);
+    clock.advance(1_000);
+
+    const after = await engine.completeAgentStep({
+      runId: run.id,
+      executionId: run.attempts[0]!.executionId,
+      error: "boom",
+    });
+
+    expect(after.status).toBe("cancelled");
+    expect(after.terminalReason).toBe("host_stop");
+    expect(after.completedAt).toEqual(cancelled.completedAt);
     expect((await engine.getRun(queued.id))?.status).toBe("queued");
   });
 
@@ -1794,7 +1850,9 @@ describe("cancelling a run that is already cancelled", () => {
     leases.faults.unrevocable.add("acme");
     await engine.cancel(run.id);
 
+    const since = leases.checkpoint();
     const stillHeld = await engine.cancel(run.id);
+    expect(since().calls).toEqual([{ op: "revoke", leaseId: held[0]!.leaseId }]);
     expect(stillHeld.attempts[0]?.activeLeases).toEqual(held);
 
     leases.faults.unrevocable.delete("acme");

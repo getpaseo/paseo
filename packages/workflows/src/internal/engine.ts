@@ -314,6 +314,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (latest === undefined) {
       throw new Error(`run "${runId}" not found`);
     }
+    // Cancelled is final. An agent the runner could not stop may still report afterwards.
+    if (latest.status === "cancelled") {
+      return latest;
+    }
     const ctx = buildExpressionContext(workflow, latest);
     const terminalOutputs =
       outputsExpr === undefined ? undefined : evaluateExprMap(outputsExpr, ctx);
@@ -415,11 +419,14 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     });
   };
 
-  const cancelExecution = async (executionId: string, reason: string): Promise<void> => {
+  /** Resolves to `false` when the runner rejects the stop, so the agent may still be working. */
+  const cancelExecution = async (executionId: string, reason: string): Promise<boolean> => {
     try {
       await runner.cancel(executionId, reason);
+      return true;
     } catch (error) {
       log.warn("agent runner cancel failed", { executionId, error: errorMessage(error) });
+      return false;
     }
   };
 
@@ -1091,11 +1098,16 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
 
     for (const attempt of run.attempts) {
+      let stopRejected = false;
       if (attempt.status === "running") {
-        await cancelExecution(attempt.executionId, reason);
+        stopRejected = !(await cancelExecution(attempt.executionId, reason));
       }
       if (attempt.activeLeases.length > 0) {
         await revokeLeases(attempt.id, attempt.activeLeases);
+      }
+      // On a run that is already cancelled, `running` is what makes the next call retry the stop.
+      if (stopRejected && run.status === "cancelled") {
+        continue;
       }
       if (attempt.status === "running" || attempt.status === "waiting") {
         await store.completeStepAttempt({
