@@ -3079,7 +3079,7 @@ Unknown providers render Paseo's standard provider fallback.
 | `agentId`                 | The conversation's agent ID.                                                    |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
 
-Footer item components receive the host props plus `agentId` and `openScreen`, but not the plugin client. To play audio from a footer item, capture `client.playAudio` from the contribution closure and pass it to the component; alternatively play it from a command or action handler where the client is available.
+Footer items do not receive the plugin client as a prop. To play audio, pass `client.playAudio` from the contribution closure to the component. You can also play audio from a command or action handler that has access to the client.
 
 The host gives each item a raw bounded canvas at the chat column width with no imposed horizontal padding or card chrome. Supply your own spacing and styling, or return `null` when there is nothing to show (returning `null` keeps empty-chat prompts intact).
 
