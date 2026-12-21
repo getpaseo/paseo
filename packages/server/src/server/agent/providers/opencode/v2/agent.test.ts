@@ -4,7 +4,7 @@ import type { FormInfo, ModelInfo, SessionInfo, SessionMessageInfo } from "@open
 import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
-import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
+import type { AgentSession, AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
 import { AgentTimeline } from "../../../timeline/index.js";
 import type { V2RuntimeAcquireOptions } from "./runtime.js";
@@ -298,34 +298,22 @@ describe("OpenCode v2 session lifecycle", () => {
     const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
-    let readSnapshot!: () => void;
-    let release!: () => void;
-    const reading = new Promise<void>((resolve) => {
-      readSnapshot = resolve;
-    });
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    let held: ReturnType<V2Harness["holdNextSessionRead"]> | undefined;
     try {
       await session.startTurn("work");
       await expect.poll(() => harness.prompts).toHaveLength(1);
-      harness.api.session.get = async () => {
-        const snapshot = { ...harness.info };
-        readSnapshot();
-        await blocked;
-        return snapshot;
-      };
+      held = harness.holdNextSessionRead();
       harness.finishExecution();
-      await reading;
+      await held.started;
       const reads = harness.activeReads;
       harness.startExecution();
-      release();
+      held?.release();
       await expect.poll(() => harness.activeReads).toBeGreaterThan(reads);
       expect(terminalEvents(events)).toEqual([]);
       harness.finishExecution();
       await expect.poll(() => terminalEvents(events)).toHaveLength(1);
     } finally {
-      release();
+      held?.release();
       await session.close();
     }
   });
@@ -3572,9 +3560,7 @@ describe("OpenCode v2 usageSession()", () => {
 });
 
 describe("OpenCode v2 rewind", () => {
-  async function rewindCalls(
-    rewind: (session: Awaited<ReturnType<OpenCodeV2AgentClient["createSession"]>>) => Promise<void>,
-  ) {
+  async function rewindCalls(rewind: (session: AgentSession) => Promise<void>) {
     const harness = new V2Harness();
     const calls: string[] = [];
     const stages: unknown[] = [];
@@ -3848,7 +3834,7 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
 
   async function expectSwitchToBuild(
     harness: V2Harness,
-    act: (session: Awaited<ReturnType<OpenCodeV2AgentClient["createSession"]>>) => Promise<void>,
+    act: (session: AgentSession) => Promise<void>,
   ) {
     harness.info.agent = "plan";
     const client = new OpenCodeV2AgentClient({
@@ -3880,21 +3866,15 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
   test("a delayed session read cannot undo a newer mode selection", async () => {
     const harness = new V2Harness();
     await expectSwitchToBuild(harness, async (session) => {
-      const started = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const read = harness.api.session.get;
-      harness.api.session.get = async (...args) => {
-        harness.api.session.get = read;
-        const snapshot = await read(...args);
-        started.resolve();
-        await release.promise;
-        return snapshot;
-      };
+      const held = harness.holdNextSessionRead();
       const refresh = session.getRuntimeInfo();
-      await started.promise;
-      await session.setMode!("build");
-      expect((await session.getRuntimeInfo()).modeId).toBe("build");
-      release.resolve();
+      try {
+        await held.started;
+        await session.setMode!("build");
+        expect((await session.getRuntimeInfo()).modeId).toBe("build");
+      } finally {
+        held.release();
+      }
       await refresh;
     });
   });

@@ -16,6 +16,20 @@ export type HarnessSessionInfo = SessionInfo & {
 };
 
 export class V2Harness {
+  holdNextSessionRead() {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const read = this.api.session.get;
+    this.api.session.get = async (...args) => {
+      this.api.session.get = read;
+      const snapshot = await read(...args);
+      started.resolve();
+      await release.promise;
+      return snapshot;
+    };
+    return { started: started.promise, release: release.resolve };
+  }
+
   readonly info: HarnessSessionInfo = {
     id: "session",
     projectID: "project",
