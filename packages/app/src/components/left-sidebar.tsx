@@ -1,4 +1,4 @@
-import { router, usePathname } from "expo-router";
+import { router } from "expo-router";
 import { SidebarViewSlot, useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import type { LucideIcon } from "lucide-react-native";
@@ -101,8 +101,8 @@ import {
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
 } from "@/utils/host-routes";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
+import { getSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
 import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
@@ -155,15 +155,24 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const isCompactLayout = useIsCompactFormFactor();
   const leading = useLeadingRegionLayout();
   const viewport = useViewportSnapshot();
-  const pathname = usePathname();
-  const activeWorkspace = useActiveWorkspaceSelection();
-  const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
-  const sidebarOriginWorkspace = activeWorkspace ?? settingsSidebarWorkspace;
+  const getRouteLocation = useGetCurrentRouteLocation();
   const closeSidebar = usePanelStore((state) => state.showMobileAgent);
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
 
   const openProjectPicker = useOpenAddProject();
   const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
+
+  const readSidebarSettingsOrigin = useCallback(() => {
+    const location = getRouteLocation();
+    const settingsSidebarWorkspace = getSettingsSidebarWorkspace({
+      isSettingsRoute: location.isSettingsRoute,
+      isCompact: isCompactLayout,
+    });
+    return {
+      pathname: location.pathname,
+      workspace: location.activeWorkspace ?? settingsSidebarWorkspace,
+    };
+  }, [getRouteLocation, isCompactLayout]);
 
   // Workspace destinations close the overlay; Settings retains it for the return journey.
   const handleOpenProject = useCallback(() => {
@@ -171,34 +180,37 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   }, [openProjectPicker]);
 
   const handleSettings = useCallback(() => {
+    const { pathname, workspace } = readSidebarSettingsOrigin();
     openSettingsFromSidebar({
-      workspace: sidebarOriginWorkspace,
+      workspace,
       isCompact: isCompactLayout,
       currentPathname: pathname,
     });
-  }, [isCompactLayout, pathname, sidebarOriginWorkspace]);
+  }, [isCompactLayout, readSidebarSettingsOrigin]);
 
   const handleAddHost = useAddHost();
 
   const handleManageHosts = useCallback(() => {
+    const { pathname, workspace } = readSidebarSettingsOrigin();
     openSettingsFromSidebar({
-      workspace: sidebarOriginWorkspace,
+      workspace,
       isCompact: isCompactLayout,
       currentPathname: pathname,
       route: buildSettingsSectionRoute("hosts"),
     });
-  }, [isCompactLayout, pathname, sidebarOriginWorkspace]);
+  }, [isCompactLayout, readSidebarSettingsOrigin]);
 
   const handleOpenHostSettings = useCallback(
     (serverId: string) => {
+      const { pathname, workspace } = readSidebarSettingsOrigin();
       openSettingsFromSidebar({
-        workspace: sidebarOriginWorkspace,
+        workspace,
         isCompact: isCompactLayout,
         currentPathname: pathname,
         route: buildSettingsHostSectionRoute(serverId, "daemon"),
       });
     },
-    [isCompactLayout, pathname, sidebarOriginWorkspace],
+    [isCompactLayout, readSidebarSettingsOrigin],
   );
 
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
