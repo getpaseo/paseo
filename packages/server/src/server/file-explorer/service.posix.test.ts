@@ -1,9 +1,10 @@
 // POSIX-only: symlink fixtures
 /* eslint-disable max-nested-callbacks */
+import { promises as fs } from "node:fs";
 import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getDownloadableFileInfo, listDirectoryEntries, readExplorerFile } from "./service.js";
 import { isPlatform } from "../../test-utils/platform.js";
 
@@ -12,6 +13,37 @@ async function createTempDir(prefix: string): Promise<string> {
 }
 
 describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
+  it("resolves the workspace root once while listing a directory", async () => {
+    const root = await createTempDir("paseo-file-explorer-");
+    const lookups = vi.spyOn(fs, "realpath");
+    try {
+      await mkdir(path.join(root, "src"));
+      await writeFile(path.join(root, "src", "a.txt"), "a");
+      await writeFile(path.join(root, "src", "b.txt"), "bb");
+      await writeFile(path.join(root, "src", "notes "), "trailing space");
+      await symlink("a.txt", path.join(root, "src", "link.txt"));
+      await symlink("../..", path.join(root, "src", "outside"));
+
+      const listing = await listDirectoryEntries({ root, relativePath: "src" });
+
+      expect(listing.path).toBe("src");
+      expect(listing.entries.map((entry) => entry.path).sort()).toEqual([
+        "src/a.txt",
+        "src/b.txt",
+        "src/link.txt",
+        "src/notes ",
+      ]);
+      const byPath = new Map(listing.entries.map((entry) => [entry.path, entry]));
+      expect(byPath.get("src/a.txt")).toMatchObject({ kind: "file", size: 1 });
+      expect(byPath.get("src/link.txt")).toMatchObject({ kind: "file", size: 1 });
+      // One root lookup for the listing itself, and none per child entry.
+      expect(lookups.mock.calls.filter(([target]) => target === root)).toHaveLength(1);
+    } finally {
+      lookups.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("lists directory entries even when a dangling symlink exists", async () => {
     const root = await createTempDir("paseo-file-explorer-");
 

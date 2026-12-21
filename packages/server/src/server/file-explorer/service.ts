@@ -142,12 +142,14 @@ interface ScopedPathParams {
 }
 
 interface ScopedPath {
+  canonicalRoot: string;
   requestedPath: string;
   resolvedPath: string;
 }
 
 interface EntryPayloadParams {
   root: string;
+  directory: ScopedPath;
   targetPath: string;
   name: string;
 }
@@ -171,6 +173,7 @@ export async function listDirectoryEntries({
       try {
         return await buildEntryPayload({
           root,
+          directory: directoryPath,
           targetPath,
           name: dirent.name,
         });
@@ -830,12 +833,16 @@ async function resolveScopedPath({
   const requestedPath = resolvePathFromBase(workspacePath, relativePath);
   assertWithinWorkspace(workspacePath, requestedPath);
   const canonicalRoot = await fs.realpath(workspacePath);
+  if (requestedPath === workspacePath) {
+    return { canonicalRoot, requestedPath, resolvedPath: canonicalRoot };
+  }
   try {
     const canonicalPath = await fs.realpath(requestedPath);
     assertWithinWorkspace(canonicalRoot, canonicalPath);
-    return { requestedPath, resolvedPath: canonicalPath };
+    return { canonicalRoot, requestedPath, resolvedPath: canonicalPath };
   } catch (error) {
-    if (isMissingEntryError(error)) return { requestedPath, resolvedPath: requestedPath };
+    if (isMissingEntryError(error))
+      return { canonicalRoot, requestedPath, resolvedPath: requestedPath };
     throw error;
   }
 }
@@ -853,16 +860,14 @@ async function openFileForRead(filePath: string): Promise<FileHandle> {
 
 async function buildEntryPayload({
   root,
+  directory,
   targetPath,
   name,
 }: EntryPayloadParams): Promise<FileExplorerEntry> {
-  const entryPath = await resolveScopedPath({
-    root,
-    relativePath: normalizeRelativePath({ root, targetPath }),
-  });
+  const resolvedPath = await resolveEntryPath(directory, targetPath);
   // Follow symlinks so a link to a directory (e.g. macOS /tmp -> private/tmp) lists as one,
   // matching the size and modification time already read from the link target.
-  const stats = await fs.stat(entryPath.resolvedPath);
+  const stats = await fs.stat(resolvedPath);
   const kind: ExplorerEntryKind = stats.isDirectory() ? "directory" : "file";
   return {
     name,
@@ -871,6 +876,21 @@ async function buildEntryPayload({
     size: stats.size,
     modifiedAt: stats.mtime.toISOString(),
   };
+}
+
+// Resolve one listed child against the directory's already-resolved scope.
+// Re-running the full scoped-path resolution per entry used to resolve the
+// same workspace root once per file in the listing; the child itself is still
+// realpath-checked against the canonical root here.
+async function resolveEntryPath(directory: ScopedPath, targetPath: string): Promise<string> {
+  try {
+    const canonicalPath = await fs.realpath(targetPath);
+    assertWithinWorkspace(directory.canonicalRoot, canonicalPath);
+    return canonicalPath;
+  } catch (error) {
+    if (isMissingEntryError(error)) return targetPath;
+    throw error;
+  }
 }
 
 function isMissingEntryError(error: unknown): boolean {
