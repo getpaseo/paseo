@@ -1454,6 +1454,11 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
+  // The latest history read that loaded (or refreshed) a runtime, keyed by its
+  // session so the mark cannot outlive the runtime. Idle cleanup releases a
+  // marked runtime minutes after the read instead of after the full idle
+  // period; foreground use deletes the mark.
+  private readonly historyReadAt = new WeakMap<AgentSession, number>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly runtimeCleanupIdentities = new WeakMap<
     AgentSession,
@@ -2639,7 +2644,7 @@ export class AgentManager {
             `Agent ${resolvedAgentId} references unavailable provider '${record.provider}'`,
           );
         }
-        return this.createAgentInternal(
+        const created = await this.createAgentInternal(
           config,
           resolvedAgentId,
           {
@@ -2655,6 +2660,10 @@ export class AgentManager {
           // The stored agent's history is still its own; registration keeps it.
           { history: "keep", publishWhenReady: purpose === "history" },
         );
+        if (purpose === "history" && created.session) {
+          this.historyReadAt.set(created.session, Date.now());
+        }
+        return created;
       }),
     );
   }
@@ -2881,6 +2890,7 @@ export class AgentManager {
       currentResumeOptions,
     );
     if (purpose === "history") this.historySessions.add(session);
+    if (requestedPurpose === "history") this.historyReadAt.set(session, Date.now());
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
@@ -3962,6 +3972,18 @@ export class AgentManager {
     });
   }
 
+  /**
+   * Refresh the read mark of a runtime a history read loaded, so repeated reads
+   * keep it resident. A runtime that carries no mark was loaded for foreground
+   * use; reading it changes nothing.
+   */
+  noteHistoryRead(agentId: string): void {
+    const agent = this.agents.get(agentId);
+    if (agent && this.historyReadAt.has(agent.session)) {
+      this.historyReadAt.set(agent.session, Date.now());
+    }
+  }
+
   /** Capture runtime capabilities without handing lifecycle ownership to the collector. */
   getRuntimeCleanupCandidates(): RuntimeCleanupCandidate[] {
     if (!this.registry) return [];
@@ -3984,6 +4006,7 @@ export class AgentManager {
         provider: agent.provider,
         sessionId: agent.persistence?.sessionId ?? null,
         lastActivityAt: Math.max(updatedAt.getTime(), identity.openedAt),
+        lastHistoryReadAt: this.historyReadAt.get(agent.session),
         isEligible,
         canStopRuntime: agent.session.canStopRuntime?.bind(agent.session),
         closeIfEligible: async (revalidate) => {
@@ -5652,7 +5675,9 @@ export class AgentManager {
         this.ensureInteractiveSessionUnlocked(agentId),
       );
     }
-    return this.requireSessionAgent(agentId);
+    const current = this.requireSessionAgent(agentId);
+    this.historyReadAt.delete(current.session);
+    return current;
   }
 
   /** Inside the agent's lane: a history session is upgraded before anything is applied to it. */
@@ -5743,6 +5768,7 @@ export class AgentManager {
     if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
       return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
     const existingAgent = this.requireSessionAgent(agentId);
+    this.historyReadAt.delete(existingAgent.session);
     if (this.historySessions.has(existingAgent.session))
       return this.streamAfterHistoryLoad(agentId, prompt, options, promptStart);
     this.logger.trace(
@@ -6566,6 +6592,7 @@ export class AgentManager {
     options?: { caller?: DaemonCaller },
   ): Promise<AgentPermissionResult | void> {
     const agent = this.requireAgent(agentId);
+    if (agent.session) this.historyReadAt.delete(agent.session);
     if (agent.inFlightPermissionResponses.has(requestId)) {
       throw new Error("A response to this permission request is already being submitted");
     }
@@ -6922,6 +6949,7 @@ export class AgentManager {
 
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
     let agent = this.requireSessionAgent(agentId);
+    this.historyReadAt.delete(agent.session);
     if (this.historySessions.has(agent.session)) {
       agent = await this.ensureInteractiveSession(agentId);
     }

@@ -25,7 +25,9 @@ export type AgentLoaderManager = Pick<
   AgentManager,
   "createAgentFromRecord" | "getAgent" | "getRegisteredProviderIds" | "resumeAgentFromPersistence"
 > &
-  Partial<Pick<AgentManager, "waitForAgentClose" | "reconcilePendingProviderSwitch">>;
+  Partial<
+    Pick<AgentManager, "waitForAgentClose" | "reconcilePendingProviderSwitch" | "noteHistoryRead">
+  >;
 
 export interface EnsureAgentLoadedDeps {
   agentManager: AgentLoaderManager;
@@ -56,14 +58,19 @@ export async function loadAgentHistory(
   deps: LoadAgentHistoryDeps,
 ): Promise<AgentHistorySource> {
   const live = deps.agentManager.getAgent(agentId);
-  if (live) return { kind: "live", agent: live };
+  if (live) {
+    deps.agentManager.noteHistoryRead?.(agentId);
+    return { kind: "live", agent: live };
+  }
   await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
   const record = await deps.agentStorage.get(agentId);
   if (!record) throw new AgentNotFoundError(agentId);
   if (await deps.agentManager.hasStoredHistory(agentId)) {
     return { kind: "stored", record };
   }
-  return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
+  const loaded = await ensureAgentLoaded(agentId, deps);
+  deps.agentManager.noteHistoryRead?.(agentId);
+  return { kind: "live", agent: loaded };
 }
 
 async function requireLoadableRecord(

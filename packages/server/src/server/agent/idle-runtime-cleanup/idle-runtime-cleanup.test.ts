@@ -15,6 +15,7 @@ class Runtime {
   closed = false;
   resumable = true;
   activity = 0;
+  readAt: number | undefined;
   parentAgentId: string | undefined;
   probe: (() => Promise<boolean>) | undefined;
   admitClose: (() => Promise<void>) | undefined;
@@ -29,6 +30,7 @@ class Runtime {
       provider: "test",
       sessionId: this.resumable ? this.id : null,
       lastActivityAt: activity,
+      lastHistoryReadAt: this.readAt,
       isEligible: () => !this.closed && !this.busy && this.activity === activity,
       canStopRuntime: this.probe,
       closeIfEligible: async (eligible) => {
@@ -396,4 +398,30 @@ test("disabling lets a started close finish but prevents the next closure in tha
   expect((await s.sweep(62)).collected).toEqual([
     { agentId: "sibling", provider: "test", sessionId: "sibling" },
   ]);
+});
+
+test("a runtime loaded for a history read is collected two minutes after the read", async () => {
+  const s = scenario();
+  s.runtime.readAt = 0;
+  expect((await s.sweep(1)).collected).toEqual([]);
+  expect((await s.sweep(2)).collected).toEqual([
+    { agentId: "agent", provider: "test", sessionId: "agent" },
+  ]);
+});
+
+test("a later history read restarts the two-minute release window", async () => {
+  const s = scenario();
+  s.runtime.readAt = 0;
+  await s.sweep(1);
+  s.runtime.readAt = 30 * 60_000;
+  expect((await s.sweep(31)).collected).toEqual([]);
+  expect((await s.sweep(32)).collected).toHaveLength(1);
+});
+
+test("activity after a history read moves the release to two minutes after the activity", async () => {
+  const s = scenario();
+  s.runtime.readAt = 0;
+  s.runtime.activity = 10 * 60_000;
+  expect((await s.sweep(11)).collected).toEqual([]);
+  expect((await s.sweep(12)).collected).toHaveLength(1);
 });
