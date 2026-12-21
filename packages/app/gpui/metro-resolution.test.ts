@@ -268,6 +268,22 @@ const CASES = [
     native: path.join(APP_DIR, "src/components/zoomable-viewport/index.tsx"),
     web: path.join(APP_DIR, "src/components/zoomable-viewport/index.web.tsx"),
   },
+  {
+    label: "file drop zone",
+    origin: path.join(APP_DIR, "src/panels/agent-panel.tsx"),
+    specifier: "../components/file-drop/file-drop-zone",
+    gpui: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.tsx"),
+    web: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.tsx"),
+  },
+  {
+    label: "read desktop file bytes",
+    origin: path.join(APP_DIR, "src/attachments/selected-file.ts"),
+    specifier: "./read-desktop-file-bytes",
+    gpui: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.gpui.ts"),
+    native: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.ts"),
+    web: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -312,6 +328,10 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/components/desktop/caption-button",
         path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
+      ],
+      [
+        "@/components/file-drop/file-drop-zone",
+        path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
       ],
     ] as const) {
       const ctx = createResolutionContext(
