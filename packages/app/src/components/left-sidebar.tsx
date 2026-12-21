@@ -167,7 +167,7 @@ export function useCompactSidebarBackHandler(input: {
     return backPressSource.subscribe(() => {
       if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) {
         // Consume Back throughout the entire close slide (before and after laidOut()) so it
-        // neither strips the switch mask off already-navigated destination UI nor pops the stack.
+        // neither strips the switch cover off already-navigated destination UI nor pops the stack.
         return true;
       }
       closeSidebar();
