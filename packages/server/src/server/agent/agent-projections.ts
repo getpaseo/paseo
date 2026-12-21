@@ -370,7 +370,7 @@ function buildStoredAttention(
   };
 }
 
-export function buildStoredAgentPayload(
+function buildStoredAgentPayload(
   record: StoredAgentRecord,
   validProviders: Iterable<AgentProvider>,
   effectiveOptionsFor: EffectiveOptionsResolver,

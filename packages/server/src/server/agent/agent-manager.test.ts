@@ -38,7 +38,8 @@ import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";
+import { toAgentPayload } from "./agent-projections.js";
+import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import { createChangeRequestWatches } from "./change-request-watches/index.js";
 import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import type { ChangeRequestRouter } from "../../services/change-request-router.js";
@@ -17893,25 +17894,10 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-1" },
     });
 
-    const payload = buildStoredAgentPayload(
-      record,
-      ["codex"],
-      (provider, own) => manager.effectiveOptionsFor(provider, own),
-      undefined,
-      undefined,
-      undefined,
-      {
-        capabilities: {
-          supportsStreaming: false,
-          supportsSessionPersistence: true,
-          supportsDynamicModes: false,
-          supportsMcpServers: false,
-          supportsReasoningStream: false,
-          supportsToolInvocations: true,
-        },
-        availableModes: [],
-      },
-    );
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+      effectiveOptionsFor: (provider, own) => manager.effectiveOptionsFor(provider, own),
+    });
 
     expect(payload.options).toEqual({ service_tier: "fast" });
     expect(payload.features).toEqual([
@@ -17933,25 +17919,10 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-2" },
     });
 
-    const payload = buildStoredAgentPayload(
-      record,
-      ["codex"],
-      (provider, own) => manager.effectiveOptionsFor(provider, own),
-      undefined,
-      undefined,
-      undefined,
-      {
-        capabilities: {
-          supportsStreaming: false,
-          supportsSessionPersistence: true,
-          supportsDynamicModes: false,
-          supportsMcpServers: false,
-          supportsReasoningStream: false,
-          supportsToolInvocations: true,
-        },
-        availableModes: [],
-      },
-    );
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+      effectiveOptionsFor: (provider, own) => manager.effectiveOptionsFor(provider, own),
+    });
 
     expect(payload.options).toEqual({ service_tier: "default", fast_mode: "false" });
   });
@@ -18684,25 +18655,11 @@ test("PR watches count toward waitingOn across idle runtime cleanup while heartb
     expect(manager.getAgent(created.id)).toBeNull();
     const stored = await storage.get(created.id);
     expect(stored).not.toBeNull();
-    const storedPayload = buildStoredAgentPayload(
-      stored!,
-      ["codex"],
-      (_provider, own) => own ?? {},
-      manager.getAgentBackgroundWorkSummary(created.id),
-      manager.getAgentWaitingOn(created.id),
-      undefined,
-      {
-        capabilities: {
-          supportsStreaming: false,
-          supportsSessionPersistence: true,
-          supportsDynamicModes: false,
-          supportsMcpServers: false,
-          supportsReasoningStream: false,
-          supportsToolInvocations: true,
-        },
-        availableModes: [],
-      },
-    );
+    const storedPayload = projectTestStoredAgent(stored!, {
+      validProviders: ["codex"],
+      backgroundWork: manager.getAgentBackgroundWorkSummary(created.id),
+      waitingOn: manager.getAgentWaitingOn(created.id),
+    });
     expect(storedPayload.waitingOn).toBe(1);
     expect(
       deriveAgentStateBucket({

@@ -3,13 +3,13 @@ import { describe, expect, it } from "vitest";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-manager.js";
 import {
   AgentProjector,
-  buildStoredAgentPayload,
   toAgentPayload,
   toAgentListItemPayload,
   toRecentProviderSessionDescriptorPayload,
   toStoredAgentRecord,
   type ManagedAgent,
 } from "./agent-projections.js";
+import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import type { AgentSession } from "./agent-sdk-types.js";
 import type {
   AgentOptionControl,
@@ -18,21 +18,6 @@ import type {
   AgentPersistenceHandle,
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
-
-const RESOLVED_DEFAULTS = {
-  capabilities: {
-    supportsStreaming: false,
-    supportsSessionPersistence: true,
-    supportsDynamicModes: false,
-    supportsMcpServers: false,
-    supportsReasoningStream: false,
-    supportsToolInvocations: true,
-    supportsRewindConversation: false,
-    supportsRewindFiles: false,
-    supportsRewindBoth: false,
-  },
-  availableModes: [],
-};
 
 /** A provider with no defaults of its own: the effective options are the agent's own. */
 const ownOptionsOnly = (_provider: string, own: Record<string, unknown> | undefined) => own ?? {};
@@ -417,15 +402,10 @@ describe("toAgentPayload", () => {
       }),
     );
 
-    const payload = buildStoredAgentPayload(
-      record,
-      ["codex"],
-      ownOptionsOnly,
-      undefined,
-      undefined,
-      undefined,
-      RESOLVED_DEFAULTS,
-    );
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+      effectiveOptionsFor: ownOptionsOnly,
+    });
 
     expect(record.persistence?.metadata).toEqual({
       conversationId: "conversation-stored",
@@ -468,15 +448,10 @@ describe("toAgentPayload", () => {
       }),
     );
 
-    const payload = buildStoredAgentPayload(
-      record,
-      ["codex"],
-      ownOptionsOnly,
-      undefined,
-      undefined,
-      undefined,
-      RESOLVED_DEFAULTS,
-    );
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+      effectiveOptionsFor: ownOptionsOnly,
+    });
 
     expect(payload.status).toBe("closed");
     expect(payload.controls).toEqual(controls);
@@ -509,15 +484,10 @@ describe("toAgentPayload", () => {
       ...own,
     });
 
-    const payload = buildStoredAgentPayload(
-      record,
-      ["claude"],
-      withConfigDefaults,
-      undefined,
-      undefined,
-      undefined,
-      RESOLVED_DEFAULTS,
-    );
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["claude"],
+      effectiveOptionsFor: withConfigDefaults,
+    });
 
     expect(payload.options).toEqual({ fast_mode: true });
     expect(payload.features).toEqual([
@@ -531,25 +501,18 @@ describe("toAgentPayload", () => {
     );
 
     expect(
-      buildStoredAgentPayload(
-        record,
-        ["codex"],
-        ownOptionsOnly,
-        undefined,
-        undefined,
-        undefined,
-        RESOLVED_DEFAULTS,
-      ).lastError,
+      projectTestStoredAgent(record, {
+        validProviders: ["codex"],
+        effectiveOptionsFor: ownOptionsOnly,
+      }).lastError,
     ).toBe("boom");
     expect(
-      buildStoredAgentPayload(
+      projectTestStoredAgent(
         { ...record, lastError: null },
-        ["codex"],
-        ownOptionsOnly,
-        undefined,
-        undefined,
-        undefined,
-        RESOLVED_DEFAULTS,
+        {
+          validProviders: ["codex"],
+          effectiveOptionsFor: ownOptionsOnly,
+        },
       ),
     ).not.toHaveProperty("lastError");
   });
@@ -612,15 +575,10 @@ describe("toAgentPayload", () => {
     expect(toAgentPayload(agent).sessionMetrics).toEqual(sessionMetrics);
     expect(record.sessionMetrics).toEqual(sessionMetrics);
     expect(
-      buildStoredAgentPayload(
-        record,
-        ["codex"],
-        ownOptionsOnly,
-        undefined,
-        undefined,
-        undefined,
-        RESOLVED_DEFAULTS,
-      ).sessionMetrics,
+      projectTestStoredAgent(record, {
+        validProviders: ["codex"],
+        effectiveOptionsFor: ownOptionsOnly,
+      }).sessionMetrics,
     ).toEqual(sessionMetrics);
   });
 
@@ -631,15 +589,10 @@ describe("toAgentPayload", () => {
     expect(toAgentPayload(agent)).not.toHaveProperty("sessionMetrics");
     expect(record).not.toHaveProperty("sessionMetrics");
     expect(
-      buildStoredAgentPayload(
-        record,
-        ["codex"],
-        ownOptionsOnly,
-        undefined,
-        undefined,
-        undefined,
-        RESOLVED_DEFAULTS,
-      ),
+      projectTestStoredAgent(record, {
+        validProviders: ["codex"],
+        effectiveOptionsFor: ownOptionsOnly,
+      }),
     ).not.toHaveProperty("sessionMetrics");
     expect(toAgentPayload({ ...agent, sessionMetrics: [] })).not.toHaveProperty("sessionMetrics");
   });

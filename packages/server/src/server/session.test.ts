@@ -8923,7 +8923,6 @@ describe("session agent_update and agent_stream ordering", () => {
       modes: [{ id: "plan", label: "Plan" }],
     });
 
-    const listActiveWorkspaces = vi.fn(async () => [workspace]);
     const session = createSessionForTest({
       messages,
       providerSnapshotManager: providers.manager,
@@ -8953,7 +8952,7 @@ describe("session agent_update and agent_stream ordering", () => {
       },
       workspaceRegistry: {
         get: async (id: string) => (id === workspaceId ? workspace : null),
-        listActive: listActiveWorkspaces,
+        listActive: async () => [workspace],
       },
       projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
     });
@@ -8961,13 +8960,32 @@ describe("session agent_update and agent_stream ordering", () => {
     try {
       session.updateClientCapabilities({ all_providers: true });
       await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "sub-ws",
+        filter: undefined,
+        subscribe: { subscriptionId: "sub-ws" },
+      });
+      await session.handleMessage({
         type: "fetch_agents_request",
         requestId: "sub-all",
         filter: { includeArchived: false },
         subscribe: { subscriptionId: "sub-all" },
       });
       messages.length = 0;
-      const reconcilesBeforeClear = listActiveWorkspaces.mock.calls.length;
+
+      const isAgentUpsert = (
+        m: SessionOutboundMessage,
+      ): m is Extract<SessionOutboundMessage, { type: "agent_update" }> & {
+        payload: { kind: "upsert" };
+      } => m.type === "agent_update" && m.payload.kind === "upsert";
+      const isWorkspaceUpsert = (
+        m: SessionOutboundMessage,
+      ): m is Extract<SessionOutboundMessage, { type: "workspace_update" }> & {
+        payload: { kind: "upsert" };
+      } =>
+        m.type === "workspace_update" &&
+        m.payload.kind === "upsert" &&
+        m.payload.workspace.id === workspaceId;
 
       // Clear attention on asleep agent via stored_agent_updated.
       storedRecord = {
@@ -8978,17 +8996,12 @@ describe("session agent_update and agent_stream ordering", () => {
         attentionTimestamp: null,
       };
       emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
-      const isUpsert = (
-        m: SessionOutboundMessage,
-      ): m is Extract<SessionOutboundMessage, { type: "agent_update" }> & {
-        payload: { kind: "upsert" };
-      } => m.type === "agent_update" && m.payload.kind === "upsert";
       await vi.waitFor(() => {
-        expect(messages.some(isUpsert)).toBe(true);
-        expect(listActiveWorkspaces.mock.calls.length).toBeGreaterThan(reconcilesBeforeClear);
+        expect(messages.some(isAgentUpsert)).toBe(true);
+        expect(messages.some(isWorkspaceUpsert)).toBe(true);
       });
 
-      const upsert = messages.find(isUpsert);
+      const upsert = messages.find(isAgentUpsert);
       if (!upsert) {
         throw new Error("Expected upsert");
       }
@@ -8996,9 +9009,13 @@ describe("session agent_update and agent_stream ordering", () => {
       expect(upsert.payload.agent.capabilities.supportsRewindConversation).toBe(true);
       expect(upsert.payload.agent.capabilities.supportsRewindBoth).toBe(true);
       expect(upsert.payload.agent.requiresAttention).toBe(false);
+      expect(messages.findLast(isWorkspaceUpsert)?.payload.workspace).toMatchObject({
+        id: workspaceId,
+        status: "done",
+      });
 
-      // Mark unread via stored_agent_updated moves bucket back from done -> attention and reconciles.
-      const reconcilesBeforeUnread = listActiveWorkspaces.mock.calls.length;
+      // Mark unread via stored_agent_updated publishes workspace attention state.
+      messages.length = 0;
       storedRecord = {
         ...storedRecord,
         updatedAt: "2026-12-01T10:06:00.000Z",
@@ -9008,11 +9025,15 @@ describe("session agent_update and agent_stream ordering", () => {
       };
       emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
       await vi.waitFor(() => {
-        expect(listActiveWorkspaces.mock.calls.length).toBeGreaterThan(reconcilesBeforeUnread);
+        expect(messages.some(isWorkspaceUpsert)).toBe(true);
+      });
+      expect(messages.findLast(isWorkspaceUpsert)?.payload.workspace).toMatchObject({
+        id: workspaceId,
+        status: "attention",
       });
 
-      // Archive the unread asleep agent via stored_agent_updated moves bucket attention -> done and reconciles.
-      const reconcilesBeforeArchive = listActiveWorkspaces.mock.calls.length;
+      // Archive the unread asleep agent via stored_agent_updated clears workspace attention back to done.
+      messages.length = 0;
       storedRecord = {
         ...storedRecord,
         updatedAt: "2026-12-01T10:07:00.000Z",
@@ -9023,7 +9044,11 @@ describe("session agent_update and agent_stream ordering", () => {
       };
       emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
       await vi.waitFor(() => {
-        expect(listActiveWorkspaces.mock.calls.length).toBeGreaterThan(reconcilesBeforeArchive);
+        expect(messages.some(isWorkspaceUpsert)).toBe(true);
+      });
+      expect(messages.findLast(isWorkspaceUpsert)?.payload.workspace).toMatchObject({
+        id: workspaceId,
+        status: "done",
       });
     } finally {
       await session.cleanup();

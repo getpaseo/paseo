@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { buildStoredAgentPayload } from "./agent-projections.js";
+import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import { AgentStorage } from "./agent-storage.js";
 import { AgentDirectory, type BackgroundVisibility } from "./directory.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -55,26 +55,7 @@ beforeEach(async () => {
     projectLive: () => {
       throw new Error("No live agents in this suite");
     },
-    projectStored: (record) =>
-      buildStoredAgentPayload(
-        record,
-        ["codex"],
-        (_provider, own) => own ?? {},
-        undefined,
-        undefined,
-        undefined,
-        {
-          capabilities: {
-            supportsStreaming: false,
-            supportsSessionPersistence: true,
-            supportsDynamicModes: false,
-            supportsMcpServers: false,
-            supportsReasoningStream: false,
-            supportsToolInvocations: true,
-          },
-          availableModes: [],
-        },
-      ),
+    projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
     isProviderVisible: () => true,
     isStoredProviderAvailable: () => true,
   });
@@ -278,25 +259,7 @@ async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promi
         throw new Error("No live agents");
       },
       projectStored: (record) =>
-        buildStoredAgentPayload(
-          record,
-          ["codex", "claude"],
-          (_provider, own) => own ?? {},
-          undefined,
-          undefined,
-          undefined,
-          {
-            capabilities: {
-              supportsStreaming: false,
-              supportsSessionPersistence: true,
-              supportsDynamicModes: false,
-              supportsMcpServers: false,
-              supportsReasoningStream: false,
-              supportsToolInvocations: true,
-            },
-            availableModes: [],
-          },
-        ),
+        projectTestStoredAgent(record, { validProviders: ["codex", "claude"] }),
       isProviderVisible: () => true,
       isStoredProviderAvailable: () => true,
     });
@@ -456,26 +419,7 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       projectLive: () => {
         throw new Error("No live agents");
       },
-      projectStored: (record) =>
-        buildStoredAgentPayload(
-          record,
-          ["codex"],
-          (_provider, own) => own ?? {},
-          undefined,
-          undefined,
-          undefined,
-          {
-            capabilities: {
-              supportsStreaming: false,
-              supportsSessionPersistence: true,
-              supportsDynamicModes: false,
-              supportsMcpServers: false,
-              supportsReasoningStream: false,
-              supportsToolInvocations: true,
-            },
-            availableModes: [],
-          },
-        ),
+      projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
       isProviderVisible: () => true,
       isStoredProviderAvailable: () => true,
     });

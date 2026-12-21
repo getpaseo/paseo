@@ -1635,24 +1635,15 @@ export class AgentManager {
       return laterInflight;
     }
 
-    let resolveInit!: (agent: ManagedAgent) => void;
-    let rejectInit!: (error: unknown) => void;
-    const promise = new Promise<ManagedAgent>((res, rej) => {
-      resolveInit = res;
-      rejectInit = rej;
-    });
-    this.pendingAgentInitializations.set(agentId, promise);
-    void (async () => {
-      try {
-        resolveInit(await initialize());
-      } catch (error) {
-        rejectInit(error);
-      } finally {
+    let promise!: Promise<ManagedAgent>;
+    promise = Promise.resolve()
+      .then(initialize)
+      .finally(() => {
         if (this.pendingAgentInitializations.get(agentId) === promise) {
           this.pendingAgentInitializations.delete(agentId);
         }
-      }
-    })();
+      });
+    this.pendingAgentInitializations.set(agentId, promise);
     return promise;
   }
 
