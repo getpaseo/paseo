@@ -642,20 +642,13 @@ test("agent.config.apply sets an option that has no control and the next snapsho
 });
 
 test("asleep config RPCs save and clear settings without resuming the provider session", async () => {
-  const clients = createTestAgentClients();
-  const codex = clients.codex as AgentClient;
   let resumeCalls = 0;
-  const countingCodex: AgentClient = Object.create(codex, {
-    resumeSession: {
-      value: async (...args: Parameters<AgentClient["resumeSession"]>) => {
-        resumeCalls += 1;
-        return codex.resumeSession(...args);
-      },
+  const clients = createTestAgentClients({
+    beforeResumeSession: async () => {
+      resumeCalls += 1;
     },
   });
-  const daemon = await createTestPaseoDaemon({
-    agentClients: { ...clients, codex: countingCodex },
-  });
+  const daemon = await createTestPaseoDaemon({ agentClients: clients });
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",

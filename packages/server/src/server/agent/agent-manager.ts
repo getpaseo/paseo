@@ -474,15 +474,12 @@ function pickDefinedOptions(patch: ProviderOptionsPatch | undefined): ProviderOp
   return Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
 }
 
-function hasConfigPatchChanges(
-  patch: AgentConfigPatch,
-  definedOptions: ProviderOptionsPatch,
-): boolean {
+function hasConfigPatchChanges(patch: AgentConfigPatch): boolean {
   return (
     patch.modelId !== undefined ||
     patch.modeId !== undefined ||
     patch.thinkingOptionId !== undefined ||
-    Object.keys(definedOptions).length > 0
+    Object.keys(patch.options ?? {}).length > 0
   );
 }
 
@@ -529,10 +526,9 @@ function applyConfigPatchToStoredRecord(input: {
   record: StoredAgentRecord;
   patch: AgentConfigPatch;
   existingOptions: ProviderOptions | undefined;
-  convertedOptions: ProviderOptionsPatch;
   updatedAt: string;
 }): StoredAgentRecord {
-  const { record, patch, existingOptions, convertedOptions, updatedAt } = input;
+  const { record, patch, existingOptions, updatedAt } = input;
   const nextConfig: NonNullable<StoredAgentRecord["config"]> = { ...record.config };
   let nextRuntimeInfo = record.runtimeInfo ? { ...record.runtimeInfo } : undefined;
   let nextLastModeId = record.lastModeId ?? null;
@@ -566,10 +562,11 @@ function applyConfigPatchToStoredRecord(input: {
     }
   }
 
-  if (Object.keys(convertedOptions).length > 0) {
+  const optionsPatch = patch.options;
+  if (optionsPatch && Object.keys(optionsPatch).length > 0) {
     const mergedOptions = applyProviderOptionsPatch({
       options: existingOptions,
-      patch: convertedOptions,
+      patch: optionsPatch,
     });
     if (Object.keys(mergedOptions).length > 0) {
       nextConfig.providerOptions = mergedOptions;
@@ -4883,20 +4880,22 @@ export class AgentManager {
     }
     return this.runLifecycleMutation(agentId, async () => {
       const target = await this.resolveConfigTargetUnlocked(agentId, options);
-      const definedOptions = pickDefinedOptions(patch.options);
-      if (!hasConfigPatchChanges(patch, definedOptions)) {
+      const normalizedPatch: AgentConfigPatch = {
+        ...patch,
+        options: pickDefinedOptions(patch.options),
+      };
+      if (!hasConfigPatchChanges(normalizedPatch)) {
         return null;
       }
 
       if (target.kind === "live") {
-        return this.applyLiveAgentConfigUnlocked(agentId, patch, definedOptions);
+        return this.applyLiveAgentConfigUnlocked(agentId, normalizedPatch);
       }
 
       return this.applyAsleepAgentConfigUnlocked({
         agentId,
         target,
-        patch,
-        definedOptions,
+        patch: normalizedPatch,
       });
     });
   }
@@ -4905,7 +4904,7 @@ export class AgentManager {
     agentId: string,
     options?: ApplyAgentConfigOptions,
   ): Promise<
-    | { kind: "live" }
+    | { kind: "live"; provider: AgentProvider }
     | { kind: "asleep"; hasResidentHistorySession: boolean; record: StoredAgentRecord }
   > {
     const pendingCancellation = this.pendingCancellations.get(agentId);
@@ -4926,29 +4925,28 @@ export class AgentManager {
     if (record?.archivedAt) {
       throw new Error(`Agent is archived: ${agentId}`);
     }
+    let target:
+      | { kind: "live"; provider: AgentProvider }
+      | { kind: "asleep"; hasResidentHistorySession: boolean; record: StoredAgentRecord };
     if (liveAgent && !isHistorySession) {
-      if (options?.expectedProvider && liveAgent.provider !== options.expectedProvider) {
-        throw new Error(
-          `Cannot update settings for provider '${options.expectedProvider}' because agent ${agentId} is now using '${liveAgent.provider}'`,
-        );
-      }
-      return { kind: "live" };
-    }
-    if (!record) {
+      target = { kind: "live", provider: liveAgent.provider };
+    } else if (record) {
+      target = { kind: "asleep", hasResidentHistorySession: isHistorySession, record };
+    } else {
       throw new AgentNotFoundError(agentId);
     }
-    if (options?.expectedProvider && record.provider !== options.expectedProvider) {
+    const currentProvider = target.kind === "live" ? target.provider : target.record.provider;
+    if (options?.expectedProvider && currentProvider !== options.expectedProvider) {
       throw new Error(
-        `Cannot update settings for provider '${options.expectedProvider}' because agent ${agentId} is now using '${record.provider}'`,
+        `Cannot update settings for provider '${options.expectedProvider}' because agent ${agentId} is now using '${currentProvider}'`,
       );
     }
-    return { kind: "asleep", hasResidentHistorySession: isHistorySession, record };
+    return target;
   }
 
   private async applyLiveAgentConfigUnlocked(
     agentId: string,
     patch: AgentConfigPatch,
-    definedOptions: ProviderOptionsPatch,
   ): Promise<AgentProviderNotice | null> {
     let notice: AgentProviderNotice | null = null;
     let mutated = false;
@@ -4984,8 +4982,9 @@ export class AgentManager {
         const thinkingOptionId = patch.thinkingOptionId;
         await runStep((agent) => this.applyLiveThinkingStepUnlocked(agent, thinkingOptionId));
       }
-      if (Object.keys(definedOptions).length > 0) {
-        await runStep((agent) => this.applyLiveOptionsStepUnlocked(agent, definedOptions));
+      if (patch.options && Object.keys(patch.options).length > 0) {
+        const optionsPatch = patch.options;
+        await runStep((agent) => this.applyLiveOptionsStepUnlocked(agent, optionsPatch));
       }
     } catch (error) {
       primaryError = error;
@@ -5117,16 +5116,16 @@ export class AgentManager {
     agentId: string;
     target: { hasResidentHistorySession: boolean; record: StoredAgentRecord };
     patch: AgentConfigPatch;
-    definedOptions: ProviderOptionsPatch;
   }): Promise<null> {
-    const { agentId, target, patch, definedOptions } = input;
+    const { agentId, target, patch } = input;
     const registry = this.requireRegistry();
     let record = target.record;
-    const hasOptions = Object.keys(definedOptions).length > 0;
+    const optionsPatch = patch.options;
+    const hasOptions = optionsPatch !== undefined && Object.keys(optionsPatch).length > 0;
     // Validate incoming options before evicting a resident history-only session.
     const convertedOptions = hasOptions
-      ? this.convertLegacyOptions(record.provider, definedOptions)
-      : {};
+      ? this.convertLegacyOptions(record.provider, optionsPatch)
+      : undefined;
     if (target.hasResidentHistorySession) {
       // Evict without persisting, emitting state, or firing `agent.close.after`.
       await this.shutdownAgentRuntimeUnlocked(agentId);
@@ -5144,9 +5143,8 @@ export class AgentManager {
       : undefined;
     const nextRecord = applyConfigPatchToStoredRecord({
       record,
-      patch,
+      patch: { ...patch, options: convertedOptions },
       existingOptions,
-      convertedOptions,
       updatedAt: this.nextStoredUpdatedAt(record),
     });
     await registry.upsert(nextRecord);

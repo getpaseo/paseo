@@ -22467,11 +22467,23 @@ describe("AgentManager.applyAgentConfig", () => {
     });
     // Registered after rmSync above so Vitest LIFO teardown closes and flushes before deleting workdir.
     onTestFinished(async () => {
+      const errors: unknown[] = [];
       for (const agent of manager.listAgents()) {
-        await manager.closeAgent(agent.id).catch(() => undefined);
+        try {
+          await manager.closeAgent(agent.id);
+        } catch (error) {
+          errors.push(error);
+        }
       }
-      await manager.flush().catch(() => undefined);
-      await storage.flush().catch(() => undefined);
+      for (const flush of [() => manager.flush(), () => storage.flush()]) {
+        try {
+          await flush();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, "Config fixture cleanup failed");
     });
     const events: AgentManagerEvent[] = [];
     manager.subscribe((event) => events.push(event), { replayState: false });
