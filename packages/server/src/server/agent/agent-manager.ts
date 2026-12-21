@@ -2959,7 +2959,11 @@ export class AgentManager {
     purpose?: AgentResumePurpose,
     options?: { caller?: DaemonCaller; validProviders?: Iterable<AgentProvider> },
   ): Promise<ManagedAgent> {
-    const resolvedAgentId = validateAgentId(agentId, "loadAgentFromRecord");
+    const parsed = AgentIdSchema.safeParse(agentId);
+    if (!parsed.success) {
+      return Promise.reject(new AgentNotFoundError(agentId));
+    }
+    const resolvedAgentId = parsed.data;
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(resolvedAgentId, async () => {
         const record = await this.requireRegistry().get(resolvedAgentId);
