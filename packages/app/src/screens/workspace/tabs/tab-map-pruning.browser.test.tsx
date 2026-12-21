@@ -1,20 +1,43 @@
-import React, { act, type SetStateAction } from "react";
+import React, { act, type SetStateAction, useCallback, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasStaleMapKey, pruneMapToKeys, usePruneStaleTabKeys } from "./tab-map-pruning";
+import { afterEach, describe, expect, it } from "vitest";
+import { usePruneStaleTabKeys } from "./tab-map-pruning";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+let committedMap = new Map<string, number>();
+let pruneDispatches = 0;
+
 function Harness({
-  map,
-  setMap,
   expectedKeys,
+  queueWrite,
 }: {
-  map: Map<string, number>;
-  setMap: (action: SetStateAction<Map<string, number>>) => void;
   expectedKeys: ReadonlySet<string>;
+  queueWrite?: { key: string; value: number } | null;
 }) {
-  usePruneStaleTabKeys(map, setMap, expectedKeys);
+  const [map, setMap] = useState(
+    () =>
+      new Map([
+        ["a", 1],
+        ["b", 2],
+      ]),
+  );
+  const trackedSetMap = useCallback((action: SetStateAction<Map<string, number>>) => {
+    pruneDispatches += 1;
+    setMap(action);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!queueWrite) return;
+    setMap((current) => {
+      const next = new Map(current);
+      next.set(queueWrite.key, queueWrite.value);
+      return next;
+    });
+  }, [queueWrite]);
+
+  usePruneStaleTabKeys(map, trackedSetMap, expectedKeys);
+  committedMap = map;
   return null;
 }
 
@@ -23,75 +46,43 @@ document.body.appendChild(container);
 const root = createRoot(container);
 
 afterEach(async () => {
+  pruneDispatches = 0;
+  committedMap = new Map();
   await act(async () => root.render(null));
 });
 
-describe("tab map pruning", () => {
-  it("reports and prunes only stale keys while preserving the input map when clean", () => {
-    const clean = new Map([
-      ["a", 1],
-      ["b", 2],
-    ]);
-    const expected = new Set(["a", "b"]);
-    expect(hasStaleMapKey(clean, expected)).toBe(false);
-    expect(pruneMapToKeys(clean, expected)).toBe(clean);
-
-    const withStale = new Map([
-      ["a", 1],
-      ["stale", 9],
-      ["b", 2],
-    ]);
-    expect(hasStaleMapKey(withStale, expected)).toBe(true);
-    expect([...pruneMapToKeys(withStale, expected).entries()]).toEqual([
-      ["a", 1],
-      ["b", 2],
-    ]);
-  });
-
-  it("skips setState when equivalent key sets change identity and prunes once per removal", async () => {
-    const setMap = vi.fn<(action: SetStateAction<Map<string, number>>) => void>();
-    const initialMap = new Map([
-      ["a", 1],
-      ["b", 2],
-    ]);
-
-    const render = async (map: Map<string, number>, keys: string[]) => {
+describe("usePruneStaleTabKeys", () => {
+  it("skips setState for fresh equivalent key sets and preserves queued writes when pruning", async () => {
+    const render = async (keys: string[], queueWrite?: { key: string; value: number } | null) => {
       await act(async () => {
-        root.render(<Harness map={map} setMap={setMap} expectedKeys={new Set(keys)} />);
+        root.render(<Harness expectedKeys={new Set(keys)} queueWrite={queueWrite} />);
       });
     };
 
-    await render(initialMap, ["a", "b"]);
-    expect(setMap).not.toHaveBeenCalled();
+    await render(["a", "b"]);
+    expect(pruneDispatches).toBe(0);
+    expect([...committedMap.entries()]).toEqual([
+      ["a", 1],
+      ["b", 2],
+    ]);
 
     // Fresh Set instances with equivalent keys must never request a pruning update.
     for (let i = 0; i < 25; i += 1) {
-      await render(initialMap, ["a", "b"]);
+      await render(["a", "b"]);
     }
-    expect(setMap).not.toHaveBeenCalled();
+    expect(pruneDispatches).toBe(0);
 
-    // Removing "a" schedules a single pruning update whose updater preserves queued writes.
-    await render(initialMap, ["b"]);
-    expect(setMap).toHaveBeenCalledTimes(1);
-    const updater = setMap.mock.calls[0]![0];
-    expect(typeof updater).toBe("function");
-    if (typeof updater === "function") {
-      const withQueuedWrite = new Map([
-        ["a", 1],
-        ["b", 99],
-      ]);
-      const pruned = updater(withQueuedWrite);
-      expect([...pruned.entries()]).toEqual([["b", 99]]);
-      // Once clean, the updater returns the original map reference unchanged.
-      const alreadyClean = new Map([["b", 2]]);
-      expect(updater(alreadyClean)).toBe(alreadyClean);
-    }
+    // Queue a write to retained key "b" in the same commit that removes "a":
+    // pruning must run once, drop "a", and keep the queued write b=99.
+    await render(["b"], { key: "b", value: 99 });
+    expect(pruneDispatches).toBe(1);
+    expect([...committedMap.entries()]).toEqual([["b", 99]]);
 
-    // Re-rendering with the pruned map and fresh equivalent key sets schedules no further updates.
-    setMap.mockClear();
-    const prunedMap = new Map([["b", 2]]);
-    await render(prunedMap, ["b"]);
-    await render(prunedMap, ["b"]);
-    expect(setMap).not.toHaveBeenCalled();
+    // Subsequent equivalent key sets after pruning must schedule zero further updates.
+    pruneDispatches = 0;
+    await render(["b"]);
+    await render(["b"]);
+    expect(pruneDispatches).toBe(0);
+    expect([...committedMap.entries()]).toEqual([["b", 99]]);
   });
 });

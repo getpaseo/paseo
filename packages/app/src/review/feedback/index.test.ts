@@ -297,47 +297,80 @@ describe("review feedback listener notifications", () => {
     expect(notifications).toBe(0);
     expect(model.getState()).toBe(initial);
 
-    // Every mutable state field must notify when it changes.
-    comments = [makeComment("first"), makeComment("second")];
-    attachment = makeAttachment(comments);
-    model.refresh();
-    expect(notifications).toBe(1);
+    const assertNotifies = async (
+      mutate: () => void | Promise<void>,
+      expected: Record<string, unknown>,
+    ) => {
+      const before = notifications;
+      await mutate();
+      expect(notifications).toBe(before + 1);
+      expect(model.getState()).toMatchObject(expected);
+    };
 
-    // sendableCommentCount change (attachment drops one comment while comments stay 2).
-    attachment = makeAttachment([makeComment("first")]);
-    model.refresh();
-    expect(notifications).toBe(2);
+    // Every mutable state field must notify once and reflect the new snapshot.
+    await assertNotifies(
+      () => {
+        comments = [makeComment("first"), makeComment("second")];
+        attachment = makeAttachment(comments);
+        model.refresh();
+      },
+      { commentCount: 2, sendableCommentCount: 2 },
+    );
 
-    // disabledReason + canSend change (disconnect).
-    connected = false;
-    model.refresh();
-    expect(notifications).toBe(3);
+    await assertNotifies(
+      () => {
+        attachment = makeAttachment([makeComment("first")]);
+        model.refresh();
+      },
+      { commentCount: 2, sendableCommentCount: 1 },
+    );
 
-    connected = true;
-    model.refresh();
-    expect(notifications).toBe(4);
+    await assertNotifies(
+      () => {
+        connected = false;
+        model.refresh();
+      },
+      { disabledReason: "disconnected", canSend: false },
+    );
 
-    // recipients change: add, reorder, tab state change.
-    recipients = [makeRecipient("one"), makeRecipient("two")];
-    model.refresh();
-    expect(notifications).toBe(5);
+    await assertNotifies(
+      () => {
+        connected = true;
+        model.refresh();
+      },
+      { disabledReason: null, canSend: true },
+    );
 
-    recipients = [makeRecipient("two"), makeRecipient("one")];
-    model.refresh();
-    expect(notifications).toBe(6);
+    await assertNotifies(
+      () => {
+        recipients = [makeRecipient("one"), makeRecipient("two")];
+        model.refresh();
+      },
+      { recipients: [makeRecipient("one"), makeRecipient("two")] },
+    );
+
+    await assertNotifies(
+      () => {
+        recipients = [makeRecipient("two"), makeRecipient("one")];
+        model.refresh();
+      },
+      { recipients: [makeRecipient("two"), makeRecipient("one")] },
+    );
 
     const updatedRecipient = makeRecipient("two");
-    recipients = [
-      { ...updatedRecipient, tab: { ...updatedRecipient.tab, state: { v: 1 } } },
-      makeRecipient("one"),
-    ];
-    model.refresh();
-    expect(notifications).toBe(7);
+    const recipientWithState = {
+      ...updatedRecipient,
+      tab: { ...updatedRecipient.tab, state: { v: 1 } },
+    };
+    await assertNotifies(
+      () => {
+        recipients = [recipientWithState, makeRecipient("one")];
+        model.refresh();
+      },
+      { recipients: [recipientWithState, makeRecipient("one")] },
+    );
 
-    // phase transitions (idle -> choosing -> idle).
-    await model.press();
-    expect(notifications).toBe(8);
-    model.closeMenu();
-    expect(notifications).toBe(9);
+    await assertNotifies(() => model.press(), { phase: { kind: "choosing" } });
+    await assertNotifies(() => model.closeMenu(), { phase: { kind: "idle" } });
   });
 });

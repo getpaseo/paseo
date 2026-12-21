@@ -1,6 +1,6 @@
 import { type Dispatch, type SetStateAction, useEffect } from "react";
 
-export function hasStaleMapKey<T>(
+function hasStaleMapKey<T>(
   map: ReadonlyMap<string, T>,
   expectedKeys: ReadonlySet<string>,
 ): boolean {
@@ -12,7 +12,7 @@ export function hasStaleMapKey<T>(
   return false;
 }
 
-export function pruneMapToKeys<T>(
+function pruneMapToKeys<T>(
   current: Map<string, T>,
   expectedKeys: ReadonlySet<string>,
 ): Map<string, T> {

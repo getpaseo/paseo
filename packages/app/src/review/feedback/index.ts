@@ -129,10 +129,7 @@ function createFeedbackView(
   return {
     getState: () => {
       const nextPhase = getPhase();
-      if (!equal(state.phase, nextPhase)) {
-        const next = deriveState(ports.read(), nextPhase);
-        if (!equal(state, next)) state = next;
-      }
+      if (!equal(state.phase, nextPhase)) state = deriveState(ports.read(), nextPhase);
       return state;
     },
     subscribe: (listener: () => void) => {
