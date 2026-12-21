@@ -562,31 +562,28 @@ test("live turn settlement emits the same lastSettledTurnId across agent_update,
     });
     expect(created.lastSettledTurnId).toBeNull();
 
-    let settledUpdateTurnId: string | null = null;
-    const unsubscribe = client.on("agent_update", (message) => {
-      if (
-        message.type === "agent_update" &&
-        message.payload.kind === "upsert" &&
-        message.payload.agent.id === created.id &&
-        message.payload.agent.status === "idle" &&
-        typeof message.payload.agent.lastSettledTurnId === "string"
-      ) {
-        settledUpdateTurnId = message.payload.agent.lastSettledTurnId;
-      }
-    });
+    const settledUpdateTurnIdPromise = waitForSignal<string>(10_000, (resolve) =>
+      client.on("agent_update", (message) => {
+        if (
+          message.type === "agent_update" &&
+          message.payload.kind === "upsert" &&
+          message.payload.agent.id === created.id &&
+          message.payload.agent.status === "idle" &&
+          typeof message.payload.agent.lastSettledTurnId === "string"
+        ) {
+          resolve(message.payload.agent.lastSettledTurnId);
+        }
+      }),
+    );
 
-    try {
-      await client.sendMessage(created.id, "Say hello");
-      const waited = await client.waitForFinish(created.id, 10_000);
-      await expect.poll(() => settledUpdateTurnId, { timeout: 10_000 }).toEqual(expect.any(String));
-      const fetched = await client.fetchAgent(created.id);
+    await client.sendMessage(created.id, "Say hello");
+    const waited = await client.waitForFinish(created.id, 10_000);
+    const settledUpdateTurnId = await settledUpdateTurnIdPromise;
+    const fetched = await client.fetchAgent(created.id);
 
-      expect(waited.status).toBe("idle");
-      expect(waited.final?.lastSettledTurnId).toBe(settledUpdateTurnId);
-      expect(fetched?.agent.lastSettledTurnId).toBe(settledUpdateTurnId);
-    } finally {
-      unsubscribe();
-    }
+    expect(waited.status).toBe("idle");
+    expect(waited.final?.lastSettledTurnId).toBe(settledUpdateTurnId);
+    expect(fetched?.agent.lastSettledTurnId).toBe(settledUpdateTurnId);
   } finally {
     await client.close();
     await daemon.close();

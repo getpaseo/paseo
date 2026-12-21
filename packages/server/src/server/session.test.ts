@@ -6707,8 +6707,58 @@ test("passes the automation grant to the dormant background work stop operation"
   await session.cleanup();
 });
 
-test("projects dormant heartbeat counts in directory snapshots and live updates", async () => {
+function createStoredAgentSessionFixture(options: {
+  records: StoredAgentRecord[];
+  workspaceId: string;
+  projectId: string;
+  displayName?: string;
+  projectName?: string;
+  agentManager?: SessionForTestOptions["agentManager"];
+}) {
+  const { records, workspaceId, projectId } = options;
+  const first = records[0];
   const messages: SessionOutboundMessage[] = [];
+  const storedById = new Map(records.map((record) => [record.id, record]));
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId,
+    projectId,
+    cwd: first.cwd,
+    kind: "directory",
+    displayName: options.displayName ?? "Workspace",
+    createdAt: first.createdAt,
+    updatedAt: first.updatedAt,
+  });
+  const project = createPersistedProjectRecord({
+    projectId: workspace.projectId,
+    rootPath: workspace.cwd,
+    kind: "non_git",
+    displayName: options.projectName ?? "Project",
+    createdAt: first.createdAt,
+    updatedAt: first.updatedAt,
+  });
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue([
+    ...new Set(records.map((record) => record.provider)),
+  ]);
+  const session = createSessionForTest({
+    messages,
+    providerSnapshotManager: providers.manager,
+    permissions: ["workspace.read"],
+    agentManager: {
+      getAgent: () => undefined,
+      ...options.agentManager,
+    },
+    agentStorage: {
+      get: async (agentId: string) => storedById.get(agentId) ?? null,
+      listAll: async () => [...storedById.values()],
+    },
+    workspaceRegistry: { get: async () => workspace },
+    projectRegistry: { get: async () => project },
+  });
+  return { messages, session };
+}
+
+test("projects dormant heartbeat counts in directory snapshots and live updates", async () => {
   let listener: ((event: AgentManagerEvent) => void) | undefined;
   let count = 1;
   const record = createStoredAgentRecord({
@@ -6716,40 +6766,17 @@ test("projects dormant heartbeat counts in directory snapshots and live updates"
     workspaceId: "workspace-a",
     cwd: "/tmp/repo",
   });
-  const workspace = createPersistedWorkspaceRecord({
+  const { messages, session } = createStoredAgentSessionFixture({
+    records: [record],
     workspaceId: "workspace-a",
     projectId: "project-a",
-    cwd: record.cwd,
-    kind: "directory",
-    displayName: "Workspace",
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-  });
-  const project = createPersistedProjectRecord({
-    projectId: workspace.projectId,
-    rootPath: workspace.cwd,
-    kind: "non_git",
-    displayName: "Project",
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-  });
-  const providers = createProviderSnapshotManagerStub();
-  providers.listRegisteredProviderIds.mockReturnValue([record.provider]);
-  const session = createSessionForTest({
-    messages,
-    providerSnapshotManager: providers.manager,
-    permissions: ["workspace.read"],
     agentManager: {
-      getAgent: () => undefined,
       getAgentBackgroundWorkSummary: () => (count ? { count } : undefined),
       subscribe: (callback: (event: AgentManagerEvent) => void) => {
         listener = callback;
         return () => {};
       },
     },
-    agentStorage: { get: async () => record, listAll: async () => [record] },
-    workspaceRegistry: { get: vi.fn(async () => workspace) },
-    projectRegistry: { get: async () => project },
   });
 
   await session.handleMessage({
@@ -8989,7 +9016,6 @@ describe("session agent_update and agent_stream ordering", () => {
 
 describe("session snapshot lastSettledTurnId round-trip", () => {
   test("carries lastSettledTurnId across fetch_agent and wait_for_finish_response.final for stored agents", async () => {
-    const messages: SessionOutboundMessage[] = [];
     const storedSettled = createStoredAgentRecord({
       id: "agent-stored-settled",
       cwd: "/tmp/settle-repo",
@@ -9005,45 +9031,16 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
       provider: "codex",
       title: "Stored Unsettled",
     });
-    const workspace = createPersistedWorkspaceRecord({
+    const { messages, session } = createStoredAgentSessionFixture({
+      records: [storedSettled, storedUnsettled],
       workspaceId: "ws-settle",
       projectId: "proj-settle",
-      cwd: "/tmp/settle-repo",
-      kind: "directory",
       displayName: "Settle Workspace",
-      createdAt: storedSettled.createdAt,
-      updatedAt: storedSettled.updatedAt,
-    });
-    const project = createPersistedProjectRecord({
-      projectId: workspace.projectId,
-      rootPath: workspace.cwd,
-      kind: "non_git",
-      displayName: "settle-repo",
-      createdAt: storedSettled.createdAt,
-      updatedAt: storedSettled.updatedAt,
-    });
-    const storedById = new Map<string, StoredAgentRecord>([
-      [storedSettled.id, storedSettled],
-      [storedUnsettled.id, storedUnsettled],
-    ]);
-    const providers = createProviderSnapshotManagerStub();
-    providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
-
-    const session = createSessionForTest({
-      messages,
-      providerSnapshotManager: providers.manager,
-      permissions: ["workspace.read"],
+      projectName: "settle-repo",
       agentManager: {
-        getAgent: () => undefined,
         getLastAssistantMessage: async () => "done",
         waitForProviderSwitchUnlessAborted: async () => {},
       },
-      agentStorage: {
-        get: async (agentId: string) => storedById.get(agentId) ?? null,
-        listAll: async () => [...storedById.values()],
-      },
-      workspaceRegistry: { get: async () => workspace },
-      projectRegistry: { get: async () => project },
     });
 
     try {
