@@ -30,11 +30,16 @@ const WORKSPACE_B = "workspace-b";
 const DEFAULT_CONTEXT: AutomationExecutionContext = { serverId: SERVER_A, uploadRoot: null };
 
 class FakeImage implements TabImage {
+  private readonly bitmap: Uint8Array;
+
   public constructor(
     private readonly bytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3]),
     private readonly size = { width: 640, height: 480 },
-    private readonly alpha = 255,
-  ) {}
+    alpha = 255,
+    bitmap?: Uint8Array,
+  ) {
+    this.bitmap = bitmap ?? new Uint8Array([0, 0, 0, 0, 10, 20, 30, alpha]);
+  }
 
   public toPNG(): Uint8Array {
     return this.bytes;
@@ -45,11 +50,44 @@ class FakeImage implements TabImage {
   }
 
   public toBitmap(): Uint8Array {
-    return new Uint8Array([0, 0, 0, 0, 10, 20, 30, this.alpha]);
+    return this.bitmap;
   }
 }
 
 const UNPAINTED_FULL_PAGE_PNG = "unpaintedPng";
+
+function pagePngToken(
+  kind: "tile" | "repeat",
+  width: number,
+  height: number,
+  offset: number,
+): string {
+  return Buffer.from(`${kind}:${width}x${height}:${offset}`).toString("base64");
+}
+
+function pageImageFromToken(text: string): TabImage | null {
+  const match = /^(tile|repeat):(\d+)x(\d+):(\d+)$/.exec(text);
+  if (!match) return null;
+  const width = Number(match[2]);
+  const height = Number(match[3]);
+  const offset = Number(match[4]);
+  const bitmap = new Uint8Array(width * height * 4);
+  for (let row = 0; row < height; row += 1) {
+    const contentRow = match[1] === "tile" ? offset + row : row % offset;
+    for (let column = 0; column < width; column += 1) {
+      const index = (row * width + column) * 4;
+      bitmap[index + 1] = contentRow >> 8;
+      bitmap[index + 2] = contentRow & 0xff;
+      bitmap[index + 3] = 255;
+    }
+  }
+  return new FakeImage(bitmap, { width, height }, 255, bitmap);
+}
+
+function contentRowAt(bitmap: Uint8Array, width: number, y: number): number {
+  const index = y * width * 4;
+  return (bitmap[index + 1] << 8) | bitmap[index + 2];
+}
 
 class FakeTab implements TabContents {
   public withFrameProduction<T>(capture: () => Promise<T>): Promise<T> {
@@ -88,6 +126,7 @@ class FakeTab implements TabContents {
   public consoleMessages: BrowserAutomationConsoleLogEntry[] = [];
   public dialogsToCapture: BrowserAutomationDialogEvent[] = [];
   public paintDelayMs = 0;
+  public paintNeverResolves = false;
   public captureNeverPaints = false;
   public captureThrows = false;
   public captureErrorMessage = "capture failed";
@@ -100,6 +139,11 @@ class FakeTab implements TabContents {
     cssLayoutViewport: { clientWidth: 390, clientHeight: 844 },
     cssContentSize: { width: 390, height: 1200 },
   };
+  public pageViewport = { width: 100, height: 80 };
+  public pageContentHeight = 0;
+  public pageScrollY = 0;
+  public pageScrollRefused = false;
+  private pageRestoredScrollY = 0;
   public fullPageScreenshotData = "fullPagePng";
   public documentNodeId = 1;
   public queriedNodeId = 2;
@@ -142,11 +186,49 @@ class FakeTab implements TabContents {
     return this.destroyed;
   }
 
+  private handlePageScript(code: string): { handled: boolean; value: unknown } {
+    if (code.includes("scroll-snap-type: none")) {
+      this.pageRestoredScrollY = this.pageScrollY;
+      return {
+        handled: true,
+        value: {
+          width: this.pageViewport.width,
+          height: this.pageViewport.height,
+          x: 0,
+          y: this.pageScrollY,
+        },
+      };
+    }
+    if (code.includes("state.style.remove()")) {
+      this.pageScrollY = this.pageRestoredScrollY;
+      return { handled: true, value: true };
+    }
+    if (code.includes("entry.visibility")) {
+      return { handled: true, value: true };
+    }
+    if (code.includes("scrollingElement.scrollTop = ") && !code.includes("state.scrollY")) {
+      const requested = /scrollTop = (\d+)/.exec(code);
+      if (!this.pageScrollRefused && requested) this.pageScrollY = Number(requested[1]);
+      return { handled: true, value: { x: 0, y: this.pageScrollY } };
+    }
+    if (
+      code.includes("return { x: scrollingElement.scrollLeft, y: scrollingElement.scrollTop };")
+    ) {
+      return { handled: true, value: { x: 0, y: this.pageScrollY } };
+    }
+    return { handled: false, value: undefined };
+  }
+
   public async executeJavaScript(code: string): Promise<unknown> {
     this.scripts.push(code);
-    if (code.includes("requestAnimationFrame") && this.paintDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, this.paintDelayMs));
+    if (code.includes("requestAnimationFrame")) {
+      if (this.paintNeverResolves) return new Promise<never>(() => {});
+      if (this.paintDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.paintDelayMs));
+      }
     }
+    const pageScript = this.handlePageScript(code);
+    if (pageScript.handled) return pageScript.value;
     if (code.includes("document.body.innerText")) {
       return this.bodyText;
     }
@@ -216,8 +298,17 @@ class FakeTab implements TabContents {
   }
 
   public decodePng(png: Uint8Array): TabImage {
+    const pageImage = pageImageFromToken(Buffer.from(png).toString());
+    if (pageImage) return pageImage;
     const unpainted = Buffer.from(png).equals(Buffer.from(UNPAINTED_FULL_PAGE_PNG, "base64"));
     return new FakeImage(png, { width: 390, height: 1200 }, unpainted ? 0 : 255);
+  }
+
+  public createImageFromBitmap(
+    bitmap: Uint8Array,
+    size: { width: number; height: number },
+  ): TabImage {
+    return new FakeImage(bitmap, size, 255, bitmap);
   }
 
   public getConsoleMessages(): BrowserAutomationConsoleLogEntry[] {
@@ -247,6 +338,15 @@ class FakeTab implements TabContents {
       throw new Error("mousePressed failed");
     }
     if (command === "Page.getLayoutMetrics") {
+      if (this.pageContentHeight > 0) {
+        return {
+          cssLayoutViewport: {
+            clientWidth: this.pageViewport.width,
+            clientHeight: this.pageViewport.height,
+          },
+          cssContentSize: { width: this.pageViewport.width, height: this.pageContentHeight },
+        };
+      }
       return this.layoutMetrics;
     }
     if (command === "Page.captureScreenshot") {
@@ -260,6 +360,27 @@ class FakeTab implements TabContents {
       if (this.fullPageUnpaintedCapturesBeforePainted > 0) {
         this.fullPageUnpaintedCapturesBeforePainted -= 1;
         return { data: UNPAINTED_FULL_PAGE_PNG };
+      }
+      if (this.pageContentHeight > 0) {
+        if (params?.captureBeyondViewport === true) {
+          // Electron repeats the painted viewport below the fold.
+          return {
+            data: pagePngToken(
+              "repeat",
+              this.pageViewport.width,
+              this.pageContentHeight,
+              this.pageViewport.height,
+            ),
+          };
+        }
+        return {
+          data: pagePngToken(
+            "tile",
+            this.pageViewport.width,
+            this.pageViewport.height,
+            this.pageScrollY,
+          ),
+        };
       }
       return { data: this.fullPageScreenshotData };
     }
@@ -2096,47 +2217,47 @@ describe("executeAutomationCommand", () => {
     expect(secondTab.actions).toEqual(["invalidate", "capture"]);
   });
 
-  test("screenshot with fullPage captures the page content area through CDP", async () => {
+  test("screenshot with fullPage captures off-viewport rows instead of repeating the viewport", async () => {
     const browser = new BrowserAutomationHarness();
+    browser.tab.pageContentHeight = 160;
+    browser.tab.pageViewport = { width: 100, height: 80 };
+    browser.tab.pageScrollY = 12;
 
     const result = await browser.execute({
       command: "screenshot",
       args: { browserId: BROWSER_A, fullPage: true },
     });
 
-    expect(result).toEqual({
-      requestId: "req-screenshot",
-      ok: true,
-      result: {
-        command: "screenshot",
-        browserId: BROWSER_A,
-        mimeType: "image/png",
-        dataBase64: "fullPagePng",
-        width: 390,
-        height: 1200,
-      },
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.result).toMatchObject({
+      command: "screenshot",
+      browserId: BROWSER_A,
+      mimeType: "image/png",
+      width: 100,
+      height: 160,
     });
-    expect(browser.tab.debugCommands).toEqual([
-      { command: "Page.getLayoutMetrics" },
-      {
-        command: "Page.captureScreenshot",
-        params: {
-          format: "png",
-          captureBeyondViewport: true,
-          clip: { x: 0, y: 0, width: 390, height: 1200, scale: 1 },
-        },
-      },
-    ]);
-    expect(browser.tab.actions).toEqual([
-      "invalidate",
-      "debug:Page.getLayoutMetrics",
-      "debug:Page.captureScreenshot",
-    ]);
+    const bytes = Buffer.from(result.result.dataBase64, "base64");
+    const text = bytes.toString();
+    const bitmap = text.startsWith("repeat:")
+      ? (pageImageFromToken(text)?.toBitmap() ?? new Uint8Array())
+      : bytes;
+    expect(bitmap.length).toBe(100 * 160 * 4);
+    expect(contentRowAt(bitmap, 100, 10)).toBe(10);
+    expect(contentRowAt(bitmap, 100, 110)).toBe(110);
+    expect(
+      browser.tab.debugCommands
+        .filter((entry) => entry.command === "Page.captureScreenshot")
+        .map((entry) => entry.params?.captureBeyondViewport),
+    ).toEqual([false, false]);
+    expect(browser.tab.pageScrollY).toBe(12);
   });
 
-  test("screenshot with fullPage returns unsupported when CDP returns no image", async () => {
+  test("screenshot with fullPage returns unsupported when the page refuses to scroll", async () => {
     const browser = new BrowserAutomationHarness();
-    browser.tab.fullPageScreenshotData = "";
+    browser.tab.pageContentHeight = 160;
+    browser.tab.pageViewport = { width: 100, height: 80 };
+    browser.tab.pageScrollRefused = true;
 
     const result = await browser.execute({
       command: "screenshot",
@@ -2148,21 +2269,18 @@ describe("executeAutomationCommand", () => {
       ok: false,
       error: {
         code: "browser_unsupported",
-        message: "browser_screenshot fullPage returned no data",
+        message: "The page did not stay at the requested full-page scroll position.",
         retryable: false,
       },
     });
-    expect(browser.tab.actions).toEqual([
-      "invalidate",
-      "debug:Page.getLayoutMetrics",
-      "debug:Page.captureScreenshot",
-    ]);
   });
 
   test("screenshot with fullPage retries UnknownVizError until the first CDP frame appears", async () => {
     vi.useFakeTimers();
     try {
       const browser = new BrowserAutomationHarness();
+      browser.tab.pageContentHeight = 160;
+      browser.tab.pageViewport = { width: 100, height: 80 };
       browser.tab.fullPageCaptureFailuresBeforeSuccess = 1;
 
       const resultPromise = browser.execute({
@@ -2171,26 +2289,14 @@ describe("executeAutomationCommand", () => {
       });
       await vi.advanceTimersByTimeAsync(200);
 
-      await expect(resultPromise).resolves.toEqual({
+      await expect(resultPromise).resolves.toMatchObject({
         requestId: "req-screenshot",
         ok: true,
-        result: {
-          command: "screenshot",
-          browserId: BROWSER_A,
-          mimeType: "image/png",
-          dataBase64: "fullPagePng",
-          width: 390,
-          height: 1200,
-        },
+        result: { command: "screenshot", width: 100, height: 160 },
       });
-      expect(browser.tab.actions).toEqual([
-        "invalidate",
-        "debug:Page.getLayoutMetrics",
-        "debug:Page.captureScreenshot",
-        "invalidate",
-        "debug:Page.getLayoutMetrics",
-        "debug:Page.captureScreenshot",
-      ]);
+      expect(
+        browser.tab.debugCommands.filter((entry) => entry.command === "Page.captureScreenshot"),
+      ).toHaveLength(3);
     } finally {
       vi.useRealTimers();
     }
@@ -2200,6 +2306,8 @@ describe("executeAutomationCommand", () => {
     vi.useFakeTimers();
     try {
       const browser = new BrowserAutomationHarness();
+      browser.tab.pageContentHeight = 160;
+      browser.tab.pageViewport = { width: 100, height: 80 };
       browser.tab.fullPageUnpaintedCapturesBeforePainted = 1;
 
       const resultPromise = browser.execute({
@@ -2210,34 +2318,64 @@ describe("executeAutomationCommand", () => {
 
       await expect(resultPromise).resolves.toMatchObject({
         ok: true,
-        result: { command: "screenshot", dataBase64: "fullPagePng" },
+        result: { command: "screenshot", width: 100, height: 160 },
       });
       expect(
         browser.tab.debugCommands.filter((entry) => entry.command === "Page.captureScreenshot"),
-      ).toHaveLength(2);
+      ).toHaveLength(3);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  test("screenshot with fullPage returns no-frame when the page never paints", async () => {
+  test("screenshot with fullPage returns retryable browser_timeout when the page never paints", async () => {
     vi.useFakeTimers();
     try {
       const browser = new BrowserAutomationHarness();
+      browser.tab.pageContentHeight = 160;
+      browser.tab.pageViewport = { width: 100, height: 80 };
       browser.tab.fullPageUnpaintedCapturesBeforePainted = Number.POSITIVE_INFINITY;
 
       const resultPromise = browser.execute({
         command: "screenshot",
         args: { browserId: BROWSER_A, fullPage: true },
       });
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(30_000);
 
       await expect(resultPromise).resolves.toEqual({
         requestId: "req-screenshot",
         ok: false,
         error: {
-          code: "screenshot_no_frame",
-          message: "The tab has not painted yet. Retry the screenshot.",
+          code: "browser_timeout",
+          message: "Full-page screenshot exceeded the 30-second capture budget.",
+          retryable: true,
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("screenshot with fullPage returns retryable browser_timeout when the first paint never resolves", async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.pageContentHeight = 160;
+      browser.tab.pageViewport = { width: 100, height: 80 };
+      browser.tab.paintNeverResolves = true;
+
+      const resultPromise = browser.execute({
+        command: "screenshot",
+        args: { browserId: BROWSER_A, fullPage: true },
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await expect(resultPromise).resolves.toEqual({
+        requestId: "req-screenshot",
+        ok: false,
+        error: {
+          code: "browser_timeout",
+          message: "Full-page screenshot exceeded the 30-second capture budget.",
           retryable: true,
         },
       });
@@ -2248,6 +2386,8 @@ describe("executeAutomationCommand", () => {
 
   test("screenshot with fullPage surfaces ordinary CDP capture errors", async () => {
     const browser = new BrowserAutomationHarness();
+    browser.tab.pageContentHeight = 160;
+    browser.tab.pageViewport = { width: 100, height: 80 };
     browser.tab.fullPageScreenshotThrows = true;
     browser.tab.fullPageScreenshotErrorMessage = "Debugger detached";
 
@@ -2257,11 +2397,6 @@ describe("executeAutomationCommand", () => {
         args: { browserId: BROWSER_A, fullPage: true },
       }),
     ).rejects.toThrow("Debugger detached");
-    expect(browser.tab.actions).toEqual([
-      "invalidate",
-      "debug:Page.getLayoutMetrics",
-      "debug:Page.captureScreenshot",
-    ]);
   });
 
   test("upload resolves regular workspace files inside uploadRoot, including subdirectory cwd", async () => {

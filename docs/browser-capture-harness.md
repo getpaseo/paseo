@@ -10,8 +10,8 @@ It validates the compositor behavior that unit tests cannot see:
   stacking changes;
 - a newly attached resident webview whose first useful frame is delayed can be captured
   by retrying until the frame appears;
-- both viewport `capturePage` and full-page CDP screenshots return real pixels from
-  the permanent production parking state;
+- both viewport `capturePage` and the production full-page screenshot return real pixels
+  from the permanent production parking state, including the fixture's bottom marker;
 - parked guests remain capturable with Chromium background throttling enabled;
 - the real-Electron host-composer sentinel proves guest Enter cannot submit a focused
   host composer;
@@ -93,8 +93,8 @@ is usually saved as 2560x1600.
 The existing `npm run test:e2e:browser-tabs --workspace=@getpaseo/desktop` journey
 verifies that a hidden window stops guest animation, captures fresh viewport pixels,
 and resumes animation after restoring the window. Its artifacts include the screenshot
-and animation measurements. Full-page content correctness remains separately tracked in
-[the full-page repetition bug](https://github.com/getpaseo/paseo/issues/3196).
+and animation measurements. The permanent parking checks require the full-page fixture's
+bottom marker, so a correctly sized screenshot that repeats the painted viewport fails.
 
 ## Mechanism
 
@@ -127,5 +127,9 @@ that has painted nothing yet (a dev server hiding `body` until its JS boots) pro
 every pixel is transparent. Both screenshot paths skip those frames and return `screenshot_no_frame`
 when the capture budget expires without a painted one. A resized resident guest can produce fresh pixels
 while `capturePage()` leaves its surface-copy request pending; waiting for animation frames or
-retrying the copy does not repair that state. Full-page screenshots retain the CDP path with layout
-metrics and screenshot clip.
+retrying the copy does not repair that state. Electron repeats the painted viewport below
+the fold when CDP `Page.captureScreenshot` is called with `captureBeyondViewport: true`,
+so full-page screenshots scroll the guest one viewport at a time, capture each viewport
+with `captureBeyondViewport: false`, and stitch the tiles into one bitmap. Fixed elements
+are shown only in the first tile, sticky positioning and scroll constraints are neutralized
+while capturing, and the guest's scroll position and inline styles are restored afterward.
