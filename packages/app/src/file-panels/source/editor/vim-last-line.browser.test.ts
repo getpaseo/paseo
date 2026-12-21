@@ -16,42 +16,37 @@ async function openEditor(doc: string): Promise<EditorView> {
   return view;
 }
 
-/** Presses the keys in order; the editor handles each on its keydown. */
-async function press(keys: string): Promise<void> {
-  for (const key of keys.split(" ")) await userEvent.keyboard(key);
-}
-
 const docOf = (editor: EditorView) => editor.state.doc.toString();
 
 describe("file editor vim deletes at the end of the file", () => {
   it("puts back the last line without an empty line above it", async () => {
     const editor = await openEditor("one\ntwo\nthree\nfour");
-    await press("{Escape} g g j j j d d");
+    await userEvent.keyboard("{Escape}ggjjjdd");
     expect(docOf(editor)).toBe("one\ntwo\nthree");
-    await press("k p");
+    await userEvent.keyboard("kp");
     expect(docOf(editor)).toBe("one\ntwo\nfour\nthree");
   });
 
   it("leaves no empty last line when a line-wise delete reaches the end", async () => {
     const editor = await openEditor("one\ntwo\nthree\nfour");
-    await press("{Escape} g g j j d j");
+    await userEvent.keyboard("{Escape}ggjjdj");
     expect(docOf(editor)).toBe("one\ntwo");
-    await press("p");
+    await userEvent.keyboard("p");
     expect(docOf(editor)).toBe("one\ntwo\nthree\nfour");
   });
 
   it("keeps the file's last line break", async () => {
     // Most files end with a line break, which is the empty last line to the editor.
     const editor = await openEditor("one\ntwo\nthree\n");
-    await press("{Escape} G k d d");
+    await userEvent.keyboard("{Escape}Gkdd");
     expect(docOf(editor)).toBe("one\ntwo\n");
-    await press("k p");
+    await userEvent.keyboard("kp");
     expect(docOf(editor)).toBe("one\ntwo\nthree\n");
   });
 
   it("keeps the file's last line break when the delete runs through it", async () => {
     const editor = await openEditor("one\ntwo\nthree\n");
-    await press("{Escape} g g j d G");
+    await userEvent.keyboard("{Escape}ggjdG");
     expect(docOf(editor)).toBe("one\n");
   });
 });
