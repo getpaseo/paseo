@@ -241,16 +241,6 @@ function buildStoredRuntimeInfo(record: StoredAgentRecord): AgentRuntimeInfo | u
   return runtimeInfo;
 }
 
-function buildStoredPersistenceHandle(
-  record: StoredAgentRecord,
-  validProviders: Iterable<AgentProvider>,
-): AgentPersistenceHandle | null {
-  if (!isStoredAgentProviderAvailable(record, validProviders)) {
-    return null;
-  }
-  return toAgentPersistenceHandle(validProviders, record.persistence);
-}
-
 /** The wire carries `internal` and `background` only when set. */
 function visibilityFlags(agent: {
   internal?: boolean;
@@ -262,20 +252,12 @@ function visibilityFlags(agent: {
   };
 }
 
-/** The options an agent runs with, given the options it owns; see `toAgentPayload`. */
-export type EffectiveOptionsResolver = (
-  provider: AgentProvider,
-  own: ProviderOptions | undefined,
-) => ProviderOptions;
-
 function buildStoredOptionControls(
   record: StoredAgentRecord,
-  effectiveOptionsFor: EffectiveOptionsResolver,
+  effectiveOptions: ProviderOptions,
 ): Pick<AgentSnapshotPayload, "features" | "options" | "controls"> {
   const controls = normalizeControls(record.controls);
-  const options = sanitizeEffectiveOptions(
-    effectiveOptionsFor(record.provider, record.config?.providerOptions ?? undefined),
-  );
+  const options = sanitizeEffectiveOptions(effectiveOptions);
   return {
     // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01.
     features: featuresFromControls({ controls, options }),
@@ -341,6 +323,10 @@ export class AgentProjector {
     const registeredProviders = rawProviders instanceof Set ? rawProviders : new Set(rawProviders);
     const providerAvailable = isStoredAgentProviderAvailable(record, registeredProviders);
     const ownOptions = record.config?.providerOptions ?? undefined;
+    const effectiveOptions = this.deps.agentManager.effectiveOptionsFor(
+      record.provider,
+      ownOptions,
+    );
     const capabilities = providerAvailable
       ? (this.deps.agentManager.resolveCapabilitiesFor(record.provider, ownOptions) ??
         DEFAULT_STORED_CAPABILITIES)
@@ -348,15 +334,19 @@ export class AgentProjector {
     const availableModes = providerAvailable
       ? this.deps.providerSnapshotManager.peek(record.cwd, record.provider).modes
       : [];
-    return buildStoredAgentPayload(
-      record,
-      registeredProviders,
-      (provider, own) => this.deps.agentManager.effectiveOptionsFor(provider, own),
-      this.deps.agentManager.getAgentBackgroundWorkSummary(record.id),
-      options?.waitingOn ?? this.deps.agentManager.getAgentWaitingOn(record.id),
-      this.deps.agentManager.getAgentLocalWaitingOn(record.id),
-      { capabilities, availableModes },
-    );
+    const persistence = providerAvailable
+      ? toAgentPersistenceHandle(registeredProviders, record.persistence)
+      : null;
+    return buildStoredAgentPayload(record, {
+      providerAvailable,
+      effectiveOptions,
+      capabilities,
+      availableModes,
+      persistence,
+      backgroundWork: this.deps.agentManager.getAgentBackgroundWorkSummary(record.id),
+      waitingOn: options?.waitingOn ?? this.deps.agentManager.getAgentWaitingOn(record.id),
+      localWaitingOn: this.deps.agentManager.getAgentLocalWaitingOn(record.id),
+    });
   }
 }
 
@@ -372,28 +362,24 @@ function buildStoredAttention(
 
 function buildStoredAgentPayload(
   record: StoredAgentRecord,
-  validProviders: Iterable<AgentProvider>,
-  effectiveOptionsFor: EffectiveOptionsResolver,
-  backgroundWork: AgentSnapshotPayload["backgroundWork"] | undefined,
-  waitingOn: number | undefined,
-  localWaitingOn: number | undefined,
   resolved: {
+    providerAvailable: boolean;
+    effectiveOptions: ProviderOptions;
     capabilities: AgentCapabilityFlags;
     availableModes: AgentMode[];
+    persistence: AgentPersistenceHandle | null;
+    backgroundWork: AgentSnapshotPayload["backgroundWork"] | undefined;
+    waitingOn: number | undefined;
+    localWaitingOn: number | undefined;
   },
 ): AgentSnapshotPayload {
-  const registeredProviders =
-    validProviders instanceof Set ? validProviders : new Set(validProviders);
   const createdAt = new Date(record.createdAt);
   const updatedAt = new Date(resolveStoredAgentUpdatedAt(record));
   const lastUserMessageAt = record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null;
 
   const runtimeInfo = buildStoredRuntimeInfo(record);
-  const optionControls = buildStoredOptionControls(record, effectiveOptionsFor);
-  const providerAvailable = isStoredAgentProviderAvailable(record, registeredProviders);
-  const persistence = projectPersistenceHandleForWire(
-    buildStoredPersistenceHandle(record, registeredProviders),
-  );
+  const optionControls = buildStoredOptionControls(record, resolved.effectiveOptions);
+  const persistence = projectPersistenceHandleForWire(resolved.persistence);
   const configuredThinkingOptionId = record.config?.thinkingOptionId ?? null;
 
   return {
@@ -413,7 +399,7 @@ function buildStoredAgentPayload(
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
     status: record.lastStatus,
     lastSettledTurnId: record.lastSettledTurnId ?? null,
-    ...visibleStoredActivity(record, { backgroundWork, waitingOn, localWaitingOn }),
+    ...visibleStoredActivity(record, resolved),
     capabilities: { ...resolved.capabilities },
     currentModeId: record.lastModeId ?? null,
     availableModes: resolved.availableModes,
@@ -428,7 +414,7 @@ function buildStoredAgentPayload(
     metadata: record.metadata,
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
     ...projectSessionMetrics(record.sessionMetrics),
-    ...(providerAvailable ? {} : { providerUnavailable: true }),
+    ...(resolved.providerAvailable ? {} : { providerUnavailable: true }),
   };
 }
 

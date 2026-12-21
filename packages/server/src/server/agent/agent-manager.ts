@@ -4749,6 +4749,13 @@ export class AgentManager {
    * Resolves provider capabilities for a stored/asleep agent given its own options.
    * Returns null when the provider client is not registered.
    */
+  private resolveClientCapabilities(
+    client: AgentClient,
+    effectiveOptions: ProviderOptions,
+  ): AgentCapabilityFlags {
+    return client.resolveCapabilities?.(effectiveOptions) ?? client.capabilities;
+  }
+
   resolveCapabilitiesFor(
     provider: AgentProvider,
     own: ProviderOptions | undefined,
@@ -4758,7 +4765,7 @@ export class AgentManager {
       return null;
     }
     const effectiveOptions = this.effectiveOptionsFor(provider, own);
-    return { ...(client.resolveCapabilities?.(effectiveOptions) ?? client.capabilities) };
+    return { ...this.resolveClientCapabilities(client, effectiveOptions) };
   }
 
   private convertStoredOptions(
@@ -9826,8 +9833,7 @@ export class AgentManager {
       client,
       own: storedConfig.providerOptions,
     });
-    const clientCapabilities =
-      client.resolveCapabilities?.(effectiveOptions) ?? client.capabilities;
+    const clientCapabilities = this.resolveClientCapabilities(client, effectiveOptions);
     const toolSupport = this.resolveSessionToolSupport({
       clientCapabilities,
       paseoToolPolicy,

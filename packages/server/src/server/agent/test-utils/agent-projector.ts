@@ -28,7 +28,7 @@ export function projectTestStoredAgent(
       resolveCapabilitiesFor: () => options.capabilities ?? null,
       getAgentBackgroundWorkSummary: () => options.backgroundWork,
       getAgentWaitingOn: () => options.waitingOn ?? 0,
-      getAgentLocalWaitingOn: () => options.localWaitingOn ?? options.waitingOn ?? 0,
+      getAgentLocalWaitingOn: () => options.localWaitingOn ?? 0,
     },
     providerSnapshotManager: {
       listRegisteredProviderIds: () =>

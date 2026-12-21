@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import type { AgentManagerEvent } from "./agent/agent-manager.js";
+import { createTestLogger } from "../test-utils/test-logger.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import {
   attachAgentStoragePersistence,
@@ -281,27 +281,20 @@ describe("persistence hooks", () => {
   });
 
   test("attachAgentStoragePersistence ignores stored_agent_updated events", () => {
-    let listener: ((event: AgentManagerEvent) => void) | null = null;
     const applySnapshot = vi.fn(async () => undefined);
     attachAgentStoragePersistence(
+      createTestLogger(),
       {
-        child: () => ({ child: () => ({}) as never, error: () => {}, warn: () => {} }),
-        error: () => {},
-        warn: () => {},
-      },
-      {
-        subscribe: (cb: (event: AgentManagerEvent) => void) => {
-          listener = cb;
+        subscribe: (cb) => {
+          cb({
+            type: "stored_agent_updated",
+            record: createRecord({ lastStatus: "idle" }),
+          });
           return () => {};
         },
       },
       { applySnapshot },
     );
-
-    listener!({
-      type: "stored_agent_updated",
-      record: createRecord({ lastStatus: "idle" }),
-    } as AgentManagerEvent);
 
     expect(applySnapshot).not.toHaveBeenCalled();
   });

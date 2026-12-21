@@ -674,10 +674,6 @@ test("two AgentManager instances loading the same agentId concurrently do not sh
   const startedAPromise = new Promise<void>((resolve) => {
     startedA = resolve;
   });
-  let startedB!: () => void;
-  const startedBPromise = new Promise<void>((resolve) => {
-    startedB = resolve;
-  });
 
   const makeClient = (label: string, onStart?: () => void, gate?: Promise<void>): AgentClient => {
     const base = createTestAgentClient("codex");
@@ -706,7 +702,7 @@ test("two AgentManager instances loading the same agentId concurrently do not sh
     logger,
   });
   const managerB = new AgentManager({
-    clients: { codex: makeClient("B", startedB) },
+    clients: { codex: makeClient("B") },
     registry: storageB,
     logger,
   });
@@ -741,21 +737,19 @@ test("two AgentManager instances loading the same agentId concurrently do not sh
     });
     await startedAPromise;
 
+    // Start B while A is in flight, then release A before awaiting both so a shared
+    // pending promise fails directly on the distinct cwd/sessionId assertions.
     const loadB = ensureAgentLoaded(agentId, {
       agentManager: managerB,
       agentStorage: storageB,
       logger,
     });
-    // Instance B must start and finish its own load even while instance A is blocked on the same agentId.
-    const agentB = await loadB;
-    await startedBPromise;
-    expect(agentB.cwd).toBe(rootB);
-    expect(agentB.persistence?.sessionId).toBe("session-b");
-
     releaseA();
-    const agentA = await loadA;
+    const [agentA, agentB] = await Promise.all([loadA, loadB]);
     expect(agentA.cwd).toBe(rootA);
     expect(agentA.persistence?.sessionId).toBe("session-a");
+    expect(agentB.cwd).toBe(rootB);
+    expect(agentB.persistence?.sessionId).toBe("session-b");
   } finally {
     releaseA();
     await Promise.all([
