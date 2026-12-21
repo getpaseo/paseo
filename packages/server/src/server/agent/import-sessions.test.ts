@@ -9,6 +9,7 @@ import {
   type ManagedImportableProviderSession,
 } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createStoredAgentTimeline } from "./timeline/index.js";
 import { openTestTimelineDatabase } from "./timeline/testing.js";
@@ -920,7 +921,7 @@ class ProviderImportHarness {
       },
       notifyAgentState: () => {},
       getAgent: () => this.activeAgent,
-      ensureAgentInitialized: async (_agentId, initialize) => this.activeAgent ?? initialize(),
+      ensureAgentInitialized: createTestEnsureAgentInitialized(() => this.activeAgent),
       getRegisteredProviderIds: () => ["codex"],
       createAgentFromRecord: async () => {
         throw new Error("Stored provider imports must resume their persisted session");

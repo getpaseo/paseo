@@ -211,7 +211,11 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
-import { AgentProjector, toAgentPayload } from "./agent/agent-projections.js";
+import {
+  AgentProjector,
+  projectStoredAttention,
+  toAgentPayload,
+} from "./agent/agent-projections.js";
 import {
   assertPluginTimelineDataSize,
   assertPluginTimelineKind,
@@ -2938,7 +2942,7 @@ export class Session {
   }
 
   private handleStoredAgentUpdated(record: StoredAgentRecord): void {
-    const requiresAttention = record.requiresAttention === true;
+    const attention = projectStoredAttention(record);
     this.workspaceObservation.onAgentState({
       id: record.id,
       workspaceId: record.workspaceId,
@@ -2947,8 +2951,8 @@ export class Session {
       background: record.background,
       lifecycle: record.archivedAt ? "closed" : record.lastStatus,
       pendingPermissionCount: 0,
-      requiresAttention,
-      attentionReason: requiresAttention ? (record.attentionReason ?? null) : null,
+      requiresAttention: attention.requiresAttention,
+      attentionReason: attention.attentionReason,
     });
     void this.agentUpdates.forwardStoredAgent(record);
   }

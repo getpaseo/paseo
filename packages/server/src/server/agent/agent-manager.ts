@@ -4745,10 +4745,6 @@ export class AgentManager {
     return client ? this.launchOptionsFor({ client, own: converted }) : (converted ?? {});
   }
 
-  /**
-   * Resolves provider capabilities for a stored/asleep agent given its own options.
-   * Returns null when the provider client is not registered.
-   */
   private resolveClientCapabilities(
     client: AgentClient,
     effectiveOptions: ProviderOptions,

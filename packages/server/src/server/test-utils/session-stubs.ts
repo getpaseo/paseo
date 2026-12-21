@@ -24,6 +24,7 @@ import {
 } from "../agent/create-agent-mode.js";
 
 import type { ProviderSnapshotEntry } from "../agent/agent-sdk-types.js";
+import { createTestEnsureAgentInitialized } from "../agent/test-utils/agent-loading.js";
 import type { ProviderSnapshot } from "../agent/provider-snapshot-manager.js";
 import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
@@ -53,10 +54,9 @@ export function asAgentManager(stub: {
     getRetiredInternalAgent: () => null,
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     resolveCapabilitiesFor: () => null,
-    ensureAgentInitialized: async (agentId: string, initialize: () => Promise<unknown>) => {
-      const existing = typeof stub.getAgent === "function" ? stub.getAgent(agentId) : null;
-      return existing ?? initialize();
-    },
+    ensureAgentInitialized: createTestEnsureAgentInitialized((agentId) =>
+      typeof stub.getAgent === "function" ? stub.getAgent(agentId) : null,
+    ),
     getAgentBackgroundWorkSummary: () => undefined,
     getAgentWaitingOn: () => 0,
     getAgentLocalWaitingOn: () => 0,

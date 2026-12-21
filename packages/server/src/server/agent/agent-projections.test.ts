@@ -19,9 +19,6 @@ import type {
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
 
-/** A provider with no defaults of its own: the effective options are the agent's own. */
-const ownOptionsOnly = (_provider: string, own: Record<string, unknown> | undefined) => own ?? {};
-
 type ManagedAgentOverrides = Omit<Partial<ManagedAgent>, "config" | "pendingPermissions"> & {
   config?: Partial<AgentSessionConfig>;
   pendingPermissions?: Map<string, AgentPermissionRequest>;
@@ -404,7 +401,6 @@ describe("toAgentPayload", () => {
 
     const payload = projectTestStoredAgent(record, {
       validProviders: ["codex"],
-      effectiveOptionsFor: ownOptionsOnly,
     });
 
     expect(record.persistence?.metadata).toEqual({
@@ -450,7 +446,6 @@ describe("toAgentPayload", () => {
 
     const payload = projectTestStoredAgent(record, {
       validProviders: ["codex"],
-      effectiveOptionsFor: ownOptionsOnly,
     });
 
     expect(payload.status).toBe("closed");
@@ -503,7 +498,6 @@ describe("toAgentPayload", () => {
     expect(
       projectTestStoredAgent(record, {
         validProviders: ["codex"],
-        effectiveOptionsFor: ownOptionsOnly,
       }).lastError,
     ).toBe("boom");
     expect(
@@ -511,7 +505,6 @@ describe("toAgentPayload", () => {
         { ...record, lastError: null },
         {
           validProviders: ["codex"],
-          effectiveOptionsFor: ownOptionsOnly,
         },
       ),
     ).not.toHaveProperty("lastError");
@@ -529,7 +522,6 @@ describe("toAgentPayload", () => {
     expect(
       projectTestStoredAgent(settledRecord, {
         validProviders: ["codex"],
-        effectiveOptionsFor: ownOptionsOnly,
       }).lastSettledTurnId,
     ).toBe("turn-settled-1");
     expect(
@@ -537,7 +529,6 @@ describe("toAgentPayload", () => {
         { ...settledRecord, archivedAt: "2026-12-21T00:00:00.000Z" },
         {
           validProviders: ["codex"],
-          effectiveOptionsFor: ownOptionsOnly,
         },
       ).lastSettledTurnId,
     ).toBe("turn-settled-1");
@@ -555,7 +546,6 @@ describe("toAgentPayload", () => {
     expect(
       projectTestStoredAgent(unsettledRecord, {
         validProviders: ["codex"],
-        effectiveOptionsFor: ownOptionsOnly,
       }).lastSettledTurnId,
     ).toBeNull();
     expect(
@@ -563,7 +553,6 @@ describe("toAgentPayload", () => {
         { ...unsettledRecord, lastSettledTurnId: null },
         {
           validProviders: ["codex"],
-          effectiveOptionsFor: ownOptionsOnly,
         },
       ).lastSettledTurnId,
     ).toBeNull();
@@ -587,7 +576,6 @@ describe("toAgentPayload", () => {
     expect(
       projectTestStoredAgent(record, {
         validProviders: ["codex"],
-        effectiveOptionsFor: ownOptionsOnly,
       }).sessionMetrics,
     ).toEqual(sessionMetrics);
   });
@@ -601,7 +589,6 @@ describe("toAgentPayload", () => {
     expect(
       projectTestStoredAgent(record, {
         validProviders: ["codex"],
-        effectiveOptionsFor: ownOptionsOnly,
       }),
     ).not.toHaveProperty("sessionMetrics");
     expect(toAgentPayload({ ...agent, sessionMetrics: [] })).not.toHaveProperty("sessionMetrics");

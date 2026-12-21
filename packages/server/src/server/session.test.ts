@@ -8995,7 +8995,7 @@ describe("session agent_update and agent_stream ordering", () => {
         attentionReason: null,
         attentionTimestamp: null,
       };
-      emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
+      emitManagerEvent({ type: "stored_agent_updated", record: storedRecord });
       await vi.waitFor(() => {
         expect(messages.some(isAgentUpsert)).toBe(true);
         expect(messages.some(isWorkspaceUpsert)).toBe(true);
@@ -9023,7 +9023,7 @@ describe("session agent_update and agent_stream ordering", () => {
         attentionReason: "finished",
         attentionTimestamp: "2026-12-01T10:06:00.000Z",
       };
-      emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
+      emitManagerEvent({ type: "stored_agent_updated", record: storedRecord });
       await vi.waitFor(() => {
         expect(messages.some(isWorkspaceUpsert)).toBe(true);
       });
@@ -9042,7 +9042,7 @@ describe("session agent_update and agent_stream ordering", () => {
         attentionReason: null,
         attentionTimestamp: null,
       };
-      emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
+      emitManagerEvent({ type: "stored_agent_updated", record: storedRecord });
       await vi.waitFor(() => {
         expect(messages.some(isWorkspaceUpsert)).toBe(true);
       });

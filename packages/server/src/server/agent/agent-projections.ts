@@ -340,12 +340,20 @@ export class AgentProjector {
   }
 }
 
-function serializeAttention(
-  attention:
-    | AttentionState
-    | Pick<StoredAgentRecord, "requiresAttention" | "attentionReason" | "attentionTimestamp">,
-): Pick<AgentSnapshotPayload, "requiresAttention" | "attentionReason" | "attentionTimestamp"> {
-  if (!attention.requiresAttention) {
+interface ProjectedAttention {
+  requiresAttention: boolean;
+  attentionReason: NonNullable<AgentSnapshotPayload["attentionReason"]> | null;
+  attentionTimestamp: string | null;
+}
+
+/**
+ * Normalizes persisted attention fields without dropping unread status when
+ * `attentionTimestamp` is missing (unlike `extractAttention` for live agents).
+ */
+export function projectStoredAttention(
+  record: Pick<StoredAgentRecord, "requiresAttention" | "attentionReason" | "attentionTimestamp">,
+): ProjectedAttention {
+  if (!record.requiresAttention) {
     return {
       requiresAttention: false,
       attentionReason: null,
@@ -354,12 +362,21 @@ function serializeAttention(
   }
   return {
     requiresAttention: true,
-    attentionReason: attention.attentionReason ?? null,
-    attentionTimestamp:
-      attention.attentionTimestamp instanceof Date
-        ? attention.attentionTimestamp.toISOString()
-        : (attention.attentionTimestamp ?? null),
+    attentionReason: record.attentionReason ?? null,
+    attentionTimestamp: record.attentionTimestamp ?? null,
   };
+}
+
+function serializeAttention(attention: AttentionState): ProjectedAttention {
+  return projectStoredAttention(
+    attention.requiresAttention
+      ? {
+          requiresAttention: true,
+          attentionReason: attention.attentionReason,
+          attentionTimestamp: attention.attentionTimestamp.toISOString(),
+        }
+      : { requiresAttention: false },
+  );
 }
 
 function buildStoredAgentPayload(
@@ -409,7 +426,7 @@ function buildStoredAgentPayload(
     pendingPermissions: [],
     persistence,
     title: record.title ?? null,
-    ...serializeAttention(record),
+    ...projectStoredAttention(record),
     archivedAt: record.archivedAt ?? null,
     ...visibilityFlags(record),
     labels: normalizeLabels(record.labels),

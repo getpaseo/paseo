@@ -33,6 +33,7 @@ import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import type { TerminalSession } from "../../../terminal/terminal.js";
 import type { ScheduleService } from "../../schedule/service.js";
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
+import { createTestEnsureAgentInitialized } from "../test-utils/agent-loading.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
@@ -393,7 +394,7 @@ function createConformanceDeps(options?: {
     getAgentWaitingOn: () => 0,
     getAgentLocalWaitingOn: () => 0,
     getAgentBackgroundWorkSummary: () => undefined,
-    ensureAgentInitialized: async (agentId, initialize) => agents.get(agentId) ?? initialize(),
+    ensureAgentInitialized: createTestEnsureAgentInitialized((agentId) => agents.get(agentId)),
     effectiveOptionsFor: (_provider, own) => own ?? {},
     resolveCapabilitiesFor: () => null,
     assertSettingsMutationAllowedDuringSwitch: () => {},
