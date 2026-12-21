@@ -14,6 +14,8 @@ import {
 import { createObserverPaths } from "./internal/paths.js";
 import { FileObserverService } from "./internal/service.js";
 
+const EVENT_POLL_TIMEOUT_MS = 10_000;
+
 const roots = new Set<string>();
 const observers = new Set<FileObserver>();
 
@@ -31,21 +33,28 @@ test("observes nested files while pruning excluded directories", async () => {
   const observed = join(root, "nested");
   await mkdir(ignored);
   await mkdir(observed);
+  const canary = createWatcherLivenessCanary(root);
   const events: FileChange[] = [];
   const subscription = await subscribeToFileChanges(
     root,
     (error, batch) => {
       expect(error).toBeNull();
-      events.push(...batch);
+      events.push(...canary.filterEvents(batch));
     },
     { ignore: [ignored] },
   );
+
+  // macOS starts delivering native events asynchronously after subscription.
+  await canary.verify();
+  events.length = 0;
 
   await writeFile(join(ignored, "ignored.txt"), "ignored");
   const observedPath = join(observed, "observed.txt");
   await writeFile(observedPath, "observed");
 
-  await expect.poll(() => events.map((event) => event.path)).toContain(observedPath);
+  await expect
+    .poll(() => events.map((event) => event.path), { timeout: EVENT_POLL_TIMEOUT_MS })
+    .toContain(observedPath);
   expect(events.map((event) => event.path)).not.toContain(join(ignored, "ignored.txt"));
   await subscription.unsubscribe();
 });
@@ -72,7 +81,9 @@ test.skipIf(process.platform !== "linux")(
 
     const laterPath = join(root, "src", "nested", "later.txt");
     await writeFile(laterPath, "later");
-    await expect.poll(() => events.map((event) => event.path)).toContain(laterPath);
+    await expect
+      .poll(() => events.map((event) => event.path), { timeout: EVENT_POLL_TIMEOUT_MS })
+      .toContain(laterPath);
     expect(new Set(events.map((event) => event.path))).toEqual(new Set([laterPath]));
     await subscription.unsubscribe();
   },
@@ -80,21 +91,30 @@ test.skipIf(process.platform !== "linux")(
 
 test("covers files populated immediately inside a newly created directory", async () => {
   const root = await createRoot();
+  const canary = createWatcherLivenessCanary(root);
   const events: FileChange[] = [];
   const subscription = await subscribeToFileChanges(root, (error, batch) => {
     expect(error).toBeNull();
-    events.push(...batch);
+    events.push(...canary.filterEvents(batch));
   });
+
+  // macOS starts delivering native events asynchronously after subscription.
+  await canary.verify();
+  events.length = 0;
 
   const createdDirectory = join(root, "new", "nested");
   await mkdir(createdDirectory, { recursive: true });
   const firstPath = join(createdDirectory, "first.txt");
   await writeFile(firstPath, "first");
-  await expect.poll(() => events.map((event) => event.path)).toContain(firstPath);
+  await expect
+    .poll(() => events.map((event) => event.path), { timeout: EVENT_POLL_TIMEOUT_MS })
+    .toContain(firstPath);
 
   const secondPath = join(createdDirectory, "second.txt");
   await writeFile(secondPath, "second");
-  await expect.poll(() => events.map((event) => event.path)).toContain(secondPath);
+  await expect
+    .poll(() => events.map((event) => event.path), { timeout: EVENT_POLL_TIMEOUT_MS })
+    .toContain(secondPath);
   await subscription.unsubscribe();
 });
 
@@ -102,20 +122,27 @@ test("re-admits an excluded directory without replacing the subscription", async
   const root = await createRoot();
   const ignored = join(root, "ignored");
   await mkdir(ignored);
+  const canary = createWatcherLivenessCanary(root);
   const events: FileChange[] = [];
   const subscription = await subscribeToFileChanges(
     root,
     (error, batch) => {
       expect(error).toBeNull();
-      events.push(...batch);
+      events.push(...canary.filterEvents(batch));
     },
     { ignore: [ignored] },
   );
 
+  // macOS starts delivering native events asynchronously after subscription.
+  await canary.verify();
+  events.length = 0;
+
   await subscription.updateIgnore([]);
   const observedPath = join(ignored, "observed.txt");
   await writeFile(observedPath, "observed");
-  await expect.poll(() => events.map((event) => event.path)).toContain(observedPath);
+  await expect
+    .poll(() => events.map((event) => event.path), { timeout: EVENT_POLL_TIMEOUT_MS })
+    .toContain(observedPath);
   await subscription.unsubscribe();
 });
 
@@ -144,7 +171,9 @@ test("an ignore update is a barrier for later delivery", async () => {
     subscription.updateIgnore([ignored]),
   ]);
   await expect
-    .poll(() => outsidePaths.filter((path) => !deliveredPaths.has(path)), { timeout: 10_000 })
+    .poll(() => outsidePaths.filter((path) => !deliveredPaths.has(path)), {
+      timeout: EVENT_POLL_TIMEOUT_MS,
+    })
     .toEqual([]);
   const deliveredAtBarrier = delivered.length;
   await Promise.all(
@@ -154,7 +183,9 @@ test("an ignore update is a barrier for later delivery", async () => {
   );
   const sentinel = join(root, "still-observed.txt");
   await writeFile(sentinel, "observed");
-  await expect.poll(() => deliveredPaths.has(sentinel)).toBe(true);
+  await expect
+    .poll(() => deliveredPaths.has(sentinel), { timeout: EVENT_POLL_TIMEOUT_MS })
+    .toBe(true);
 
   expect(
     delivered
@@ -182,11 +213,15 @@ test("survives atomic replacement and remains observable", async () => {
   const replacement = join(root, "replacement.txt");
   await writeFile(replacement, "after");
   await rename(replacement, target);
-  await expect.poll(() => events.map((event) => event.path)).toContain(target);
+  await expect
+    .poll(() => events.map((event) => event.path), { timeout: EVENT_POLL_TIMEOUT_MS })
+    .toContain(target);
 
   events.length = 0;
   await writeFile(target, "again");
-  await expect.poll(() => events.map((event) => event.path)).toContain(target);
+  await expect
+    .poll(() => events.map((event) => event.path), { timeout: EVENT_POLL_TIMEOUT_MS })
+    .toContain(target);
   await subscription.unsubscribe();
 });
 
@@ -207,7 +242,9 @@ test("classifies a removed file as deleted", async () => {
   // so the delete is the latest event for the path, not the first. Native recursive delivery
   // can also be coalesced before the backend's deletion audit, hence the longer timeout.
   await expect
-    .poll(() => events.findLast((event) => event.path === target)?.type, { timeout: 10_000 })
+    .poll(() => events.findLast((event) => event.path === target)?.type, {
+      timeout: EVENT_POLL_TIMEOUT_MS,
+    })
     .toBe("delete");
   await subscription.unsubscribe();
 });
@@ -230,10 +267,10 @@ test.skipIf(process.platform !== "linux")(
 
     await rm(removed, { recursive: true });
     await expect
-      .poll(() => events.map((event) => event.path))
+      .poll(() => events.map((event) => event.path), { timeout: EVENT_POLL_TIMEOUT_MS })
       .toEqual(expect.arrayContaining([removed, nested]));
     await expect
-      .poll(() => observer.getDiagnostics(), { timeout: 10_000 })
+      .poll(() => observer.getDiagnostics(), { timeout: EVENT_POLL_TIMEOUT_MS })
       .toMatchObject({
         pendingEventCount: 0,
         pendingReconciliationWorkCount: 0,
@@ -260,9 +297,17 @@ test.skipIf(process.platform !== "linux")(
     });
 
     await writeFile(target, "created");
-    await expect.poll(() => events.find((event) => event.path === target)?.type).toBe("create");
+    await expect
+      .poll(() => events.find((event) => event.path === target)?.type, {
+        timeout: EVENT_POLL_TIMEOUT_MS,
+      })
+      .toBe("create");
     await rm(target);
-    await expect.poll(() => events.findLast((event) => event.path === target)?.type).toBe("delete");
+    await expect
+      .poll(() => events.findLast((event) => event.path === target)?.type, {
+        timeout: EVENT_POLL_TIMEOUT_MS,
+      })
+      .toBe("delete");
     await subscription.unsubscribe();
   },
 );
@@ -289,7 +334,7 @@ test("observes files moved into the tree with their directory", async () => {
   await rename(movedFrom, movedTo);
   // Native recursive backends discover moved directory contents on their quiet audit.
   await expect
-    .poll(() => events.map((event) => event.path), { timeout: 10_000 })
+    .poll(() => events.map((event) => event.path), { timeout: EVENT_POLL_TIMEOUT_MS })
     .toContain(join(movedTo, "already-written.txt"));
   await subscription.unsubscribe();
 });
@@ -392,7 +437,7 @@ test("observes a thousand concurrent writes and remains healthy after delete and
   // classifications. Drain those deliveries before starting a separate deletion
   // phase, so a late create cannot coalesce with the expected delete as update.
   await expect
-    .poll(() => observer.getDiagnostics(), { timeout: 10_000 })
+    .poll(() => observer.getDiagnostics(), { timeout: EVENT_POLL_TIMEOUT_MS })
     .toMatchObject({
       pendingEventCount: 0,
       pendingClassificationCount: 0,
