@@ -1796,7 +1796,8 @@ impl<'a> LayoutEngine<'a> {
                 let alt_text = image_alt_text(node);
                 let w = avail_width.unwrap_or(240.0);
                 // Sizing precedence matches web/native: aspectRatio > maxHeight > height.
-                let mut h = if im.aspect_ratio > 0.0 {
+                // aspectRatio ignores maxHeight (matching MarkdownStyle.ts and web styles).
+                let h = if im.aspect_ratio > 0.0 {
                     w / im.aspect_ratio
                 } else if im.max_height > 0.0 {
                     im.max_height
@@ -1805,9 +1806,6 @@ impl<'a> LayoutEngine<'a> {
                 } else {
                     180.0
                 };
-                if im.max_height > 0.0 {
-                    h = h.min(im.max_height);
-                }
                 let object_fit = ImageFit::from_resize_mode(
                     &im.resize_mode,
                     im.aspect_ratio > 0.0 || im.max_height > 0.0,
@@ -2567,6 +2565,7 @@ mod tests {
                 "paragraph": { "fontSize": 15, "lineHeight": 20, "marginTop": 0, "marginBottom": 0 },
                 "image": {
                     "height": 320,
+                    "maxHeight": 100,
                     "aspectRatio": 2.0,
                     "marginTop": 0,
                     "marginBottom": 0
@@ -2608,7 +2607,7 @@ mod tests {
         assert_eq!(*width, 500.0);
         assert_eq!(
             *height, 250.0,
-            "aspectRatio must take precedence over height"
+            "aspectRatio must take precedence over height and ignore maxHeight"
         );
         assert_eq!(
             *image_y,

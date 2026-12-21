@@ -174,16 +174,10 @@ export async function connectGpuiDriver(options: {
     return (await nodes()).find((node) => node.component === "TextInput")!;
   }
 
-  async function decodeCapture(pngBase64: string): Promise<ElementCapture> {
-    const bytes = Buffer.from(pngBase64, "base64");
-    const { data, info } = await sharp(bytes)
-      .removeAlpha()
-      .raw()
-      .toBuffer({ resolveWithObject: true });
-    return { bytes, data, width: info.width, height: info.height, channels: info.channels };
-  }
-
-  async function captureElement(tag: number): Promise<ElementCapture> {
+  async function capture(
+    params: Record<string, unknown>,
+    failureMessage: string,
+  ): Promise<ElementCapture> {
     // The renderer rejects a capture until it has drawn a frame, so the request is retried. The poll
     // value is the rejection, so a timeout reports the driver's last reason.
     let png: string | undefined;
@@ -191,34 +185,29 @@ export async function connectGpuiDriver(options: {
       .poll(
         async () => {
           try {
-            png = (await request<{ png: string }>("screenshot", { tag })).png;
+            png = (await request<{ png: string }>("screenshot", params)).png;
             return undefined;
           } catch (error) {
             return String(error);
           }
         },
-        { timeout: 10_000, interval: 100, message: `screenshot of tag ${tag} failed` },
+        { timeout: 10_000, interval: 100, message: failureMessage },
       )
       .toBeUndefined();
-    return decodeCapture(png as string);
+    const bytes = Buffer.from(png as string, "base64");
+    const { data, info } = await sharp(bytes)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    return { bytes, data, width: info.width, height: info.height, channels: info.channels };
   }
 
-  async function captureWindow(): Promise<ElementCapture> {
-    let png: string | undefined;
-    await expect
-      .poll(
-        async () => {
-          try {
-            png = (await request<{ png: string }>("screenshot", {})).png;
-            return undefined;
-          } catch (error) {
-            return String(error);
-          }
-        },
-        { timeout: 10_000, interval: 100, message: "window screenshot failed" },
-      )
-      .toBeUndefined();
-    return decodeCapture(png as string);
+  function captureElement(tag: number): Promise<ElementCapture> {
+    return capture({ tag }, `screenshot of tag ${tag} failed`);
+  }
+
+  function captureWindow(): Promise<ElementCapture> {
+    return capture({}, "window screenshot failed");
   }
 
   async function commandCenterOpen(): Promise<boolean> {

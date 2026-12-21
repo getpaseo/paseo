@@ -13,6 +13,7 @@ import {
   createActionScopeStore,
 } from "../src/actions";
 import { AttachmentLightbox } from "../src/components/attachment-lightbox";
+import { AttachmentLeadView } from "../src/components/compact-attachments/lead";
 import { i18n } from "../src/i18n/i18next";
 import {
   createKeybindingRegistry,
@@ -29,6 +30,19 @@ UnistylesRuntime.setAdaptiveThemes(false);
 UnistylesRuntime.setTheme("dark");
 
 const CHAT_IMAGE_MARKDOWN = `![Wide screenshot](${RED_WITH_BLUE_STRIPE_PNG_DATA_URI})`;
+
+const THUMB_LEAD = {
+  type: "image",
+  metadata: {
+    id: "thumb-1",
+    mimeType: "image/png",
+    storageType: "native-file",
+    storageKey: RED_WITH_BLUE_STRIPE_PNG_DATA_URI,
+    fileName: "thumb.png",
+    byteSize: 182,
+    createdAt: 1,
+  },
+};
 
 const MARKDOWN_STYLE = {
   image: { marginTop: 0, marginBottom: 0, height: 240, resizeMode: "contain", borderRadius: 8 },
@@ -104,6 +118,9 @@ function ChatImagesRegression() {
       <Text testID="pressed-image-url" style={styles.meta}>
         {pressedUrl}
       </Text>
+      <View testID="attachment-thumb" style={styles.thumbRow}>
+        <AttachmentLeadView lead={THUMB_LEAD} size={48} radius={12} />
+      </View>
       <View testID="chat-image-column" style={styles.column}>
         <EnrichedMarkdownText
           testID="chat-markdown-image"
@@ -167,6 +184,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   column: {
     width: 600,
+    backgroundColor: theme.colors.surface0,
+  },
+  thumbRow: {
+    width: 48,
+    height: 48,
     backgroundColor: theme.colors.surface0,
   },
 }));

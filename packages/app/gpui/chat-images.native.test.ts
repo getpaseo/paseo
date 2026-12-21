@@ -48,6 +48,7 @@ async function queryById(testID: string) {
 const isRed = (r: number, g: number, b: number) => r > 180 && g < 80 && b < 80;
 const isBlueLandmark = (r: number, g: number, b: number) => b > 190 && r < 80 && g < 140;
 const isImageInk = (r: number, g: number, b: number) => isRed(r, g, b) || isBlueLandmark(r, g, b);
+const isDarkBackground = (r: number, g: number, b: number) => r < 45 && g < 45 && b < 50;
 // Hardcoded light-mode #F1F5F9 fill that previously painted behind GPUI markdown images.
 const isLightPlaceholder = (r: number, g: number, b: number) =>
   Math.abs(r - 0xf1) <= 10 && Math.abs(g - 0xf5) <= 10 && Math.abs(b - 0xf9) <= 10;
@@ -58,14 +59,41 @@ function landmarkCenterX(capture: ElementCapture): number | null {
 }
 
 test.skipIf(!endpoint || !chatImagesScene)(
-  "chat markdown image spans full width on dark surface and opens, zooms, pans, resets, and dismisses AttachmentLightbox",
+  "chat markdown image, square attachment thumbnail, and AttachmentLightbox wheel/pinch/pan/reset/dismiss work live on GPUI",
   async () => {
     mkdirSync(screenshotDirectory, { recursive: true });
+    // Widen the window so the canvas center (700, 450) does not sit directly over the 600px
+    // markdown column behind the modal (rn-gpui wheel.rs paint_path does not rank portal roots
+    // above surface-1 siblings with a higher index).
+    await driver.request("setWindowSize", { width: 1400, height: 900 });
 
+    // 1. Square AttachmentLeadView thumbnail crops a 4:1 image with cover (center blue stripe spans
+    // ~60% of the square, vs ~15% under stretch) and clips its rounded corners against surface0.
+    const thumbNode = await driver.nodeWithId("attachment-thumb", true);
+    let thumbCapture: ElementCapture | null = null;
+    await expect
+      .poll(
+        async () => {
+          thumbCapture = await driver.captureElement(thumbNode.tag);
+          const blue = scanPixels(thumbCapture, isBlueLandmark);
+          if (!blue.bounds) return null;
+          const cornerR = thumbCapture.data[0]!;
+          const cornerG = thumbCapture.data[1]!;
+          const cornerB = thumbCapture.data[2]!;
+          return {
+            coverCropped: blue.bounds.width / thumbCapture.width > 0.45,
+            cornerClippedToDarkBg: isDarkBackground(cornerR, cornerG, cornerB),
+          };
+        },
+        { timeout: 10_000 },
+      )
+      .toEqual({ coverCropped: true, cornerClippedToDarkBg: true });
+    writeFileSync(path.join(screenshotDirectory, "00-attachment-thumb.png"), thumbCapture!.bytes);
+
+    // 2. Markdown block image fills the full 600px column on a dark surface without #F1F5F9 fill.
     const markdownNode = await driver.nodeWithId("chat-markdown-image", true);
     expect(markdownNode.frame?.[2] ?? 0).toBeGreaterThanOrEqual(580);
 
-    // Wait for the 80x20 (4:1) image to paint across the full 600px column, not capped at 360px.
     let columnCapture: ElementCapture | null = null;
     await expect
       .poll(
@@ -91,7 +119,7 @@ test.skipIf(!endpoint || !chatImagesScene)(
 
     writeFileSync(path.join(screenshotDirectory, "01-markdown-image.png"), columnCapture!.bytes);
 
-    // Clicking the markdown image opens AttachmentLightbox via real measureImage + expo-image adapter.
+    // 3. Clicking the markdown image opens AttachmentLightbox via real measureImage + expo-image adapter.
     await driver.click(markdownNode.tag);
     await expect.poll(async () => (await driver.nodeWithId("lightbox-status")).text).toBe("open");
     expect((await driver.nodeWithId("scene-error")).text).toBe("none");
@@ -99,7 +127,6 @@ test.skipIf(!endpoint || !chatImagesScene)(
       RED_WITH_BLUE_STRIPE_PNG_DATA_URI,
     );
 
-    // Modal contents live in the modal layer; query searches all layers including modals.
     const lightboxImage = await queryById("attachment-lightbox-image");
     const zoomInButton = await queryById("zoomable-viewport-zoom-in");
     const closeButton = await queryById("attachment-lightbox-close");
@@ -130,8 +157,16 @@ test.skipIf(!endpoint || !chatImagesScene)(
 
     writeFileSync(path.join(screenshotDirectory, "02-lightbox-open.png"), lightboxWindow!.bytes);
 
-    // Zoom in twice via the dedicated toolbar button testID so the image overflows horizontally.
-    await driver.click(zoomInButton.tag);
+    // 4. Real GPUI wheel event zooms in through the native wheel bridge -> index.gpui.tsx onWheel.
+    const canvas = await queryById("attachment-lightbox-canvas");
+    await driver.request("scroll", { tag: canvas.tag, dx: 0, dy: 120 });
+    await expect
+      .poll(async () => scanPixels(await driver.captureWindow(), isImageInk).bounds?.height ?? 0, {
+        timeout: 5_000,
+      })
+      .toBeGreaterThan(initialHeight * 1.15);
+
+    // Zoom in once more via the dedicated toolbar button testID so the image overflows horizontally.
     await driver.click(zoomInButton.tag);
     let zoomedWindow: ElementCapture | null = null;
     await expect
@@ -145,8 +180,7 @@ test.skipIf(!endpoint || !chatImagesScene)(
       .toBeGreaterThan(initialHeight * 1.4);
     writeFileSync(path.join(screenshotDirectory, "03-lightbox-zoomed.png"), zoomedWindow!.bytes);
 
-    // Drag right across the canvas and verify the blue landmark visibly translates right on screen.
-    const canvas = await queryById("attachment-lightbox-canvas");
+    // 5. Drag right across the canvas and verify the blue landmark visibly translates right on screen.
     const dragStart = {
       x: canvas.frame.x + canvas.frame.width / 2,
       y: canvas.frame.y + canvas.frame.height / 2,
@@ -168,7 +202,7 @@ test.skipIf(!endpoint || !chatImagesScene)(
       .toBeGreaterThan(initialCenterX + 40);
     writeFileSync(path.join(screenshotDirectory, "04-lightbox-panned.png"), pannedWindow!.bytes);
 
-    // Double-click inside the image to reset both zoom and pan back to the fitted view.
+    // 6. Double-click inside the image to reset both zoom and pan back to the fitted view.
     await driver.request("mouseDown", { ...dragStart, button: "left" });
     await driver.request("mouseUp", { ...dragStart, button: "left" });
     await driver.request("mouseDown", { ...dragStart, button: "left" });
@@ -186,18 +220,18 @@ test.skipIf(!endpoint || !chatImagesScene)(
       )
       .toBe(true);
 
-    // 1. Dismiss via toolbar close button.
+    // 7. Dismiss via toolbar close button.
     await driver.click(closeButton.tag);
     await expect.poll(async () => (await driver.nodeWithId("lightbox-status")).text).toBe("closed");
 
-    // 2. Re-open and dismiss via Escape key.
+    // 8. Re-open and dismiss via Escape key.
     await driver.click(markdownNode.tag);
     await expect.poll(async () => (await driver.nodeWithId("lightbox-status")).text).toBe("open");
     await queryById("attachment-lightbox-image");
     await driver.pressKey("escape");
     await expect.poll(async () => (await driver.nodeWithId("lightbox-status")).text).toBe("closed");
 
-    // 3. Re-open and dismiss by clicking outside the centered fitted image on the canvas.
+    // 9. Re-open and dismiss by clicking outside the centered fitted image on the canvas.
     await driver.click(markdownNode.tag);
     await expect.poll(async () => (await driver.nodeWithId("lightbox-status")).text).toBe("open");
     await queryById("attachment-lightbox-image");
