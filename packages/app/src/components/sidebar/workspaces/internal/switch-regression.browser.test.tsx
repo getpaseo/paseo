@@ -786,7 +786,9 @@ describe("switch cover over a real agent panel", () => {
     act(() => useSessionStore.getState().markCachedDirectoryRestored(SERVER_A));
     await expect.poll(panel.cover).toBe("0");
     await expect.poll(panel.spinner).toBe("0");
-    expect(panel.find("agent-loading")?.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(
+      panel.container.querySelector('[data-testid="agent-loading"] [role="progressbar"]'),
+    ).not.toBeNull();
   });
 
   it("keeps Updating messages off screen until a chat from this device is revealed", async () => {
