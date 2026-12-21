@@ -592,3 +592,12 @@ test("patched node-pty sets ConPTY worker connection timeout to 30 seconds", () 
   const ptyAgent = readFileSync(serverRequire.resolve("node-pty/lib/windowsPtyAgent.js"), "utf8");
   assert.match(ptyAgent, /\bCONNECTION_TIMEOUT\s*=\s*30000\b/);
 });
+
+test("patched @replit/codemirror-vim-core reads a line-wise delete's register before it widens the range", () => {
+  const appRequire = createRequire(path.resolve("packages/app/package.json"));
+  // Through the adapter, so the copy the file editor uses is the one checked.
+  const adapterRequire = createRequire(appRequire.resolve("@replit/codemirror-vim"));
+  const vim = readFileSync(adapterRequire.resolve("@replit/codemirror-vim-core"), "utf8");
+  assert.match(vim, /The register keeps the lines as they read/);
+  assert.doesNotMatch(vim, /Special case for dd on last line/);
+});

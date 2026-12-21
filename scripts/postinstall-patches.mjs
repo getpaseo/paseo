@@ -187,6 +187,17 @@ const patchedPackages = [
     patchPrefix: "@opencode-ai+sdk+",
     cwd: "packages/server",
   },
+  // A line-wise delete that takes the whole last line of a text without a final line break has
+  // no line break after it, so the one before the first deleted line has to go. The engine did
+  // that for `dd` on the last line alone, and read the register from the widened range: a put
+  // added an empty line above the text. Every other such delete (`dj`, `dk`, `dG`, a Visual-line
+  // `d`) left an empty last line behind. The patch reads the register first and widens the range
+  // in all of these cases. No upstream fix: 0.1.0 is the only release, and upstream `main` has
+  // the same code. Remove when a release does both.
+  {
+    nodeModulesPath: "node_modules/@replit/codemirror-vim-core",
+    patchPrefix: "@replit+codemirror-vim-core+",
+  },
   // Windows: wait 30 s instead of 5 s for the ConPTY output worker to report ready. A loaded
   // machine delays that message past 5 s, and the program then exits with code -1 before it
   // starts. Upstream keeps 5 s through 1.2.0-beta.18; keep while the server uses node-pty.

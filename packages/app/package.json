@@ -85,7 +85,7 @@
     "@react-native-masked-view/masked-view": "0.3.2",
     "@react-native/normalize-colors": "0.86.3",
     "@react-navigation/native": "7.1.33",
-    "@replit/codemirror-vim": "6.3.0",
+    "@replit/codemirror-vim": "6.4.0",
     "@shopify/react-native-skia": "2.6.2",
     "@tanstack/react-query": "5.90.21",
     "@tanstack/react-virtual": "3.13.21",
