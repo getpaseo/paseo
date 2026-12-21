@@ -1,7 +1,7 @@
-import { useId, useLayoutEffect, useMemo, type ReactNode } from "react";
+import { useId, useMemo, type ReactNode } from "react";
 import { Pressable, StyleSheet, type StyleProp, type ViewStyle } from "react-native";
 import { GestureDetector, type GestureType } from "react-native-gesture-handler";
-import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { isWeb } from "@/constants/platform";
 import { useLeadingRegionLayout } from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
@@ -42,21 +42,12 @@ export function MobilePanelOverlay({
   const isLeft = panel === "agent-list";
   const width = isLeft ? leftPanelWidth : windowWidth;
 
+  const motionStyles = usePanelMotionStyles(positionDriver, { isLeft, width, docked });
+  const { dockedShared } = motionStyles;
+
   // Pointer ownership follows the UI-thread motionTarget, so a close swipe or tap lands as soon as
   // a panel starts opening and passes through as soon as it starts closing, without waiting for
   // React settle. It lives on nodes apart from the motion views, which belong to the driver.
-  const dockedShared = useSharedValue(docked);
-  useLayoutEffect(() => {
-    dockedShared.value = docked;
-  }, [docked, dockedShared]);
-
-  const motionStyles = usePanelMotionStyles(positionDriver, {
-    isLeft,
-    width,
-    docked,
-    dockedShared,
-  });
-
   // Web gates the gesture host's CSS pointer-events; native gates the overlay inside it.
   const webHostAnimatedStyle = useAnimatedStyle(() => {
     if (!isWeb) return {};

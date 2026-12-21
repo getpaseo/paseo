@@ -1,4 +1,4 @@
-import { Easing, type SharedValue } from "react-native-reanimated";
+import { Easing } from "react-native-reanimated";
 
 export const PANEL_SLIDE_DURATION_MS = 220;
 export const PANEL_SLIDE_BEZIER = [0.25, 0.1, 0.25, 1] as const;
@@ -40,8 +40,6 @@ export interface PanelProjection {
   isLeft: boolean;
   width: number;
   docked: boolean;
-  /** `docked` for style worklets. */
-  dockedShared: SharedValue<boolean>;
 }
 
 /** What a platform animates. Both calls replace whatever is running. */

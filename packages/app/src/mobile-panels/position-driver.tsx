@@ -8,6 +8,7 @@ import {
   type PanelPosition,
   type PanelProjection,
 } from "./position";
+import { useMirroredSharedValue } from "./use-mirrored-shared-value";
 
 // Native drives the drawers with React Native's native driver. Reanimated commits its transforms
 // through Fabric's ShadowTree and pauses them while React commits, which froze the slide.
@@ -59,7 +60,8 @@ export function usePanelMotionStyles(
   { value }: PanelPositionDriver,
   { isLeft, width, docked }: PanelProjection,
 ) {
-  return useMemo(() => {
+  const dockedShared = useMirroredSharedValue(docked);
+  const styles = useMemo(() => {
     const frames = ANCHORS.map((position) => getMobilePanelFrame(position, width));
     // A docked panel keeps constant interpolations instead of dropping them: a native view that
     // loses its animated style keeps the last value the driver wrote.
@@ -83,4 +85,5 @@ export function usePanelMotionStyles(
       overlay: { opacity: interpolate(visibleRange, docked ? [1, 1, 1, 1] : visibility) },
     };
   }, [docked, isLeft, value, width]);
+  return { ...styles, dockedShared };
 }

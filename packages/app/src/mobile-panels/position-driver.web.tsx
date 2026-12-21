@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useState } from "react";
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -15,6 +15,7 @@ import {
   type PanelPosition,
   type PanelProjection,
 } from "./position";
+import { useMirroredSharedValue } from "./use-mirrored-shared-value";
 
 export interface PanelPositionDriver {
   apply: (position: PanelPosition) => void;
@@ -58,14 +59,10 @@ export const PanelMotionView = Animated.View;
 
 export function usePanelMotionStyles(
   { value }: PanelPositionDriver,
-  { isLeft, width, dockedShared }: PanelProjection,
+  { isLeft, width, docked }: PanelProjection,
 ) {
-  // Width is mirrored in a layout effect, as the caller mirrors docking, so resizes update before
-  // paint without tearing down and re-registering the style mappers.
-  const widthShared = useSharedValue(width);
-  useLayoutEffect(() => {
-    widthShared.value = width;
-  }, [width, widthShared]);
+  const dockedShared = useMirroredSharedValue(docked);
+  const widthShared = useMirroredSharedValue(width);
 
   const panel = useAnimatedStyle(() => {
     if (dockedShared.value) return { transform: [{ translateX: 0 }] };
@@ -86,5 +83,5 @@ export function usePanelMotionStyles(
     return { display: isVisible ? ("flex" as const) : ("none" as const) };
   }, [dockedShared, isLeft, value]);
 
-  return { panel, backdrop, overlay };
+  return { panel, backdrop, overlay, dockedShared };
 }
