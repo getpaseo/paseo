@@ -1693,20 +1693,24 @@ describe("cancelling a run that is already cancelled", () => {
     const store = createMemoryWorkflowStore();
     const fake = createFakeAgentRunner(() => ({ status: "running" }));
     const faults = { runnerUnreachable: false };
+    /** Every stop the engine asked for, rejected ones included. */
+    const stopRequests: string[] = [];
     const runner: AgentRunner = {
       start: (request) => fake.start(request),
       async cancel(executionId, reason) {
+        stopRequests.push(executionId);
         if (faults.runnerUnreachable) {
           throw new Error("runner unreachable");
         }
         await fake.cancel(executionId, reason);
       },
     };
+    const subjectKey = "acme/widget#1";
     const workflow = roundTripIR(
       defineWorkflow({
         id: "one-per-subject",
         on: { "manual.run": {} },
-        subject: { key: "acme/widget#1", onConflict },
+        subject: { key: subjectKey, onConflict },
         initial: "work",
         steps: { work },
       }),
@@ -1727,13 +1731,24 @@ describe("cancelling a run that is already cancelled", () => {
       store.acceptRun({
         workflowId: workflow.id,
         initialState: workflow.initial,
-        subjectKey: "acme/widget#1",
+        subjectKey,
         subjectData: {},
         inputs: {},
         onConflict: "cancel_previous",
         now: clock.now(),
       });
-    return { leases, clock, store, fake, faults, engine, createEngine, start, supersede };
+    return {
+      leases,
+      clock,
+      store,
+      fake,
+      faults,
+      stopRequests,
+      engine,
+      createEngine,
+      start,
+      supersede,
+    };
   }
 
   it("revokes the leases of a superseded run, even once its workflow is gone", async () => {
@@ -1798,22 +1813,22 @@ describe("cancelling a run that is already cancelled", () => {
   });
 
   it("keeps the attempt running until the runner accepts the stop", async () => {
-    const { leases, clock, store, fake, faults, engine, start } = createSubjectHarness();
+    const { leases, clock, store, faults, stopRequests, engine, start } = createSubjectHarness();
     const run = await start();
+    const { executionId } = run.attempts[0]!;
     await store.transitionRun({ runId: run.id, status: "cancelled", now: clock.now() });
     faults.runnerUnreachable = true;
 
     const unstopped = await engine.cancel(run.id, "cleanup");
 
+    expect(stopRequests).toEqual([executionId]);
     expect(unstopped.attempts[0]?.status).toBe("running");
     expect(leases.active.size).toBe(0);
 
     faults.runnerUnreachable = false;
     const stopped = await engine.cancel(run.id, "cleanup");
 
-    expect(fake.cancelled).toEqual([
-      { executionId: run.attempts[0]!.executionId, reason: "cleanup" },
-    ]);
+    expect(stopRequests).toEqual([executionId, executionId]);
     expect(stopped.attempts[0]?.status).toBe("cancelled");
   });
 
