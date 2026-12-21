@@ -13,7 +13,7 @@ import * as ReactNative from "react-native";
 // eslint-disable-next-line no-restricted-imports -- plugin bundles receive TanStack's real runtime, not Paseo's query wrappers.
 import * as ReactQuery from "@tanstack/react-query";
 import * as Zod from "zod";
-import { type PluginCleanup } from "@getpaseo/plugin";
+import { assertContributionId, type PluginCleanup } from "@getpaseo/plugin";
 import {
   type PluginClientContext,
   type PluginAgentPanelContribution,
@@ -56,7 +56,6 @@ import {
   type SidebarViewSelectionStore,
 } from "./sidebar-view/selection";
 
-const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
 const TIMELINE_ITEM_TYPES = new Set([
   "user_message",
@@ -124,9 +123,7 @@ function normalizePluginText(text: import("@getpaseo/plugin/client").PluginText)
 }
 
 function requireId(value: string, label: string): string {
-  const id = value.trim();
-  if (!CONTRIBUTION_ID.test(id)) throw new Error(`Invalid ${label}: ${value}`);
-  return id;
+  return assertContributionId(value, label);
 }
 
 /** A non-empty string, or a function of the screen's params resolved when the header renders. */

@@ -61,6 +61,8 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
+The view `id` must match `/^[a-z][a-z0-9-]*$/` (lowercase kebab-case, no `.` or `_`); see [Create a plugin](/docs/plugins#create-a-plugin).
+
 Registration adds an option under **Settings → Sidebar → Sidebar view**. The user selects it;
 installing the plugin leaves the current view selected. Header navigation, plugin header items,
 the callout and footer stay visible. A missing or disabled view falls back to Default view.
