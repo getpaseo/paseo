@@ -514,6 +514,11 @@ describe("ReplicaCache", () => {
       expect([...restored.workspaces.keys()]).toEqual([...baseline.workspaces.keys()]);
       expect([...restored.projects.keys()]).toEqual([...baseline.projects.keys()]);
       expect([...restored.agents.keys()]).toEqual([...baseline.agents.keys()]);
+      const restoredAgent = restored.agents.get("agent-1");
+      expect(restoredAgent?.availableModes).toEqual([]);
+      expect(restoredAgent?.controls).toBeUndefined();
+      expect(restoredAgent?.options).toBeUndefined();
+      expect(restoredAgent?.runtimeInfo).toBeUndefined();
       expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
       expect(await storage.read(SERVER_ID, ["checkpoint"])).toEqual([]);
 
@@ -1895,7 +1900,9 @@ describe("ReplicaCache asleep agent metadata", () => {
     expect(restoredOmitted?.runtimeInfo).toBeUndefined();
   });
 
-  it("restores pre-T3 agent rows missing new fields while revalidating the v4 checkpoint", async () => {
+  async function seedRichAgentWithEdit(
+    mutateSnapshot: (snapshot: Record<string, unknown>) => void,
+  ): Promise<{ storage: MemoryStorage; agentKey: string }> {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
     const baseline = directory(fullCheckpoint);
@@ -1905,59 +1912,23 @@ describe("ReplicaCache asleep agent metadata", () => {
     await writer.flush();
 
     const agentKey = `${SERVER_ID}:agent:agent-1`;
-    const agentRow = storage.rows.get(agentKey)!;
-    const legacyAgent = JSON.parse(agentRow.payload) as { snapshot: Record<string, unknown> };
-    legacyAgent.snapshot.availableModes = [];
-    delete legacyAgent.snapshot.controls;
-    delete legacyAgent.snapshot.options;
-    delete legacyAgent.snapshot.runtimeInfo;
-    storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(legacyAgent) });
-
-    await storage.apply({
-      deletes: [],
-      upserts: [
-        {
-          serverId: SERVER_ID,
-          kind: "checkpoint",
-          id: "singleton",
-          payload: JSON.stringify({ version: 4, cursors: fullCheckpoint }),
-        },
-      ],
-    });
-
-    const reader = createCache(storage);
-    const restored = await reader.readDirectory(SERVER_ID);
-
-    expect(restored.checkpoint).toBeUndefined();
-    expect(restored.agents.get("agent-1")?.availableModes).toEqual([]);
-    expect(restored.agents.get("agent-1")?.controls).toBeUndefined();
-    expect(restored.agents.get("agent-1")?.options).toBeUndefined();
-    expect(restored.agents.get("agent-1")?.runtimeInfo).toBeUndefined();
-    expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
-    expect(await reader.readAgent(SERVER_ID, "agent-1")).toBeDefined();
-  });
+    const agentRow = storage.rows.get(agentKey);
+    if (!agentRow) throw new Error(`missing seeded agent row ${agentKey}`);
+    const raw = JSON.parse(agentRow.payload) as { snapshot: Record<string, unknown> };
+    mutateSnapshot(raw.snapshot);
+    storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(raw) });
+    return { storage, agentKey };
+  }
 
   it("accepts forward-compatible extra fields inside nested modes, controls, and runtimeInfo", async () => {
-    const storage = new MemoryStorage();
-    const writer = createCache(storage);
-    const baseline = directory(fullCheckpoint);
-    baseline.agents.set("agent-1", richAgent());
-    commitDirectory(writer, SERVER_ID, baseline);
-    await writer.flush();
-
-    const agentKey = `${SERVER_ID}:agent:agent-1`;
-    const agentRow = storage.rows.get(agentKey)!;
-    const future = JSON.parse(agentRow.payload) as {
-      snapshot: {
-        availableModes: Array<Record<string, unknown>>;
-        controls: Array<Record<string, unknown>>;
-        runtimeInfo: Record<string, unknown>;
-      };
-    };
-    future.snapshot.availableModes[0].futureModeField = true;
-    future.snapshot.controls[0].futureControlField = "v2";
-    future.snapshot.runtimeInfo.futureRuntimeField = 123;
-    storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(future) });
+    const { storage } = await seedRichAgentWithEdit((snapshot) => {
+      const availableModes = snapshot.availableModes as Array<Record<string, unknown>>;
+      const controls = snapshot.controls as Array<Record<string, unknown>>;
+      const runtimeInfo = snapshot.runtimeInfo as Record<string, unknown>;
+      availableModes[0].futureModeField = true;
+      controls[0].futureControlField = "v2";
+      runtimeInfo.futureRuntimeField = 123;
+    });
 
     const reader = createCache(storage);
     const restored = await reader.readDirectory(SERVER_ID);
@@ -2001,19 +1972,7 @@ describe("ReplicaCache asleep agent metadata", () => {
   ])(
     "self-heals %s via readDirectory without losing other entities or timelines",
     async (_caseName, mutateSnapshot) => {
-      const storage = new MemoryStorage();
-      const writer = createCache(storage);
-      const baseline = directory(fullCheckpoint);
-      baseline.agents.set("agent-1", richAgent());
-      writer.replaceDirectoryBaseline(SERVER_ID, baseline);
-      writer.commitTimeline(SERVER_ID, "agent-1", timeline());
-      await writer.flush();
-
-      const agentKey = `${SERVER_ID}:agent:agent-1`;
-      const agentRow = storage.rows.get(agentKey)!;
-      const raw = JSON.parse(agentRow.payload) as { snapshot: Record<string, unknown> };
-      mutateSnapshot(raw.snapshot);
-      storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(raw) });
+      const { storage, agentKey } = await seedRichAgentWithEdit(mutateSnapshot);
 
       const reader = createCache(storage);
       const restored = await reader.readDirectory(SERVER_ID);
@@ -2031,19 +1990,9 @@ describe("ReplicaCache asleep agent metadata", () => {
   );
 
   it("self-heals malformed agent row via readAgent without losing other cursors or timelines", async () => {
-    const storage = new MemoryStorage();
-    const writer = createCache(storage);
-    const baseline = directory(fullCheckpoint);
-    baseline.agents.set("agent-1", richAgent());
-    writer.replaceDirectoryBaseline(SERVER_ID, baseline);
-    writer.commitTimeline(SERVER_ID, "agent-1", timeline());
-    await writer.flush();
-
-    const agentKey = `${SERVER_ID}:agent:agent-1`;
-    const agentRow = storage.rows.get(agentKey)!;
-    const raw = JSON.parse(agentRow.payload) as { snapshot: Record<string, unknown> };
-    raw.snapshot.runtimeInfo = { provider: "codex" };
-    storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(raw) });
+    const { storage, agentKey } = await seedRichAgentWithEdit((snapshot) => {
+      snapshot.runtimeInfo = { provider: "codex" };
+    });
 
     const reader = createCache(storage);
     expect(await reader.readAgent(SERVER_ID, "agent-1")).toBeUndefined();
