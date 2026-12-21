@@ -29,6 +29,10 @@ type PreparedSegmentResult =
 
 const MAX_TTS_SEGMENT_CHARS = 260;
 const TTS_PREFETCH_SEGMENTS = 2;
+// Voice mode: segments emitted to the app whose playback is not yet confirmed. The app queues
+// voice audio groups in order, so the next sentence is already on the device when the previous
+// one ends instead of waiting for the ack round trip.
+const TTS_VOICE_MAX_UNCONFIRMED_SEGMENTS = 2;
 const CLOSED_AUDIO_ID_TTL_MS = 10_000;
 
 function splitOversizedFragment(fragment: string, maxChars: number): string[] {
@@ -189,6 +193,8 @@ export class TTSManager {
 
     scheduleNextSegments();
 
+    const unconfirmed: Promise<void>[] = [];
+
     try {
       for (const segment of segments) {
         if (abortSignal.aborted) {
@@ -221,24 +227,40 @@ export class TTSManager {
         );
 
         const emitStart = Date.now();
-        await this.emitPreparedSegment({
+        const { played } = await this.emitPreparedSegment({
           prepared: result.prepared,
           emitMessage,
           abortSignal,
           isVoiceMode,
         });
-        this.logger.info(
-          {
-            segmentIndex: segment.index,
-            emitAndPlayMs: Date.now() - emitStart,
-            totalElapsedMs: Date.now() - ttsStartMs,
-          },
-          `TTS segment ${segment.index} playback confirmed (emit+play ${Date.now() - emitStart}ms, total ${Date.now() - ttsStartMs}ms)`,
-        );
+        const confirmed = played.then(() => {
+          this.logger.info(
+            {
+              segmentIndex: segment.index,
+              emitAndPlayMs: Date.now() - emitStart,
+              totalElapsedMs: Date.now() - ttsStartMs,
+            },
+            `TTS segment ${segment.index} playback confirmed (emit+play ${Date.now() - emitStart}ms, total ${Date.now() - ttsStartMs}ms)`,
+          );
+        });
+        unconfirmed.push(confirmed);
+
+        // Only voice mode may run ahead: its app queues audio groups in order. Other clients
+        // play each group immediately, so they must finish one segment before the next.
+        const maxUnconfirmed = isVoiceMode ? TTS_VOICE_MAX_UNCONFIRMED_SEGMENTS : 1;
+        while (unconfirmed.length >= maxUnconfirmed) {
+          await unconfirmed.shift()!;
+        }
 
         scheduleNextSegments();
       }
+
+      while (unconfirmed.length > 0) {
+        await unconfirmed.shift()!;
+      }
     } finally {
+      // Do not leave unobserved rejections behind when we leave early (abort, error, cleanup()).
+      void Promise.allSettled(unconfirmed);
       this.cleanupPrefetchedSegments(inflight);
       this.logger.info(
         { totalMs: Date.now() - ttsStartMs },
@@ -342,12 +364,16 @@ export class TTSManager {
     this.recentlyClosedAudioIds.set(audioId, now + CLOSED_AUDIO_ID_TTL_MS);
   }
 
+  /**
+   * Emits the segment's audio to the client. Resolves once the audio is sent; the returned
+   * promise resolves when the client has confirmed playback (or playback was cancelled).
+   */
   private async emitPreparedSegment(params: {
     prepared: PreparedTtsSegment;
     emitMessage: (msg: SessionOutboundMessage) => void;
     abortSignal: AbortSignal;
     isVoiceMode: boolean;
-  }): Promise<void> {
+  }): Promise<{ played: Promise<void> }> {
     const { prepared, emitMessage, abortSignal, isVoiceMode } = params;
     const { stream, format, text } = prepared;
 
@@ -420,27 +446,44 @@ export class TTSManager {
         playbackResolve();
       }
 
-      await playbackPromise;
     } catch (error) {
-      if (abortSignal.aborted) {
-        this.logger.debug("Audio stream closed after abort");
-      } else {
-        this.logger.error({ err: error }, "Error streaming audio");
-        this.pendingPlaybacks.delete(audioId);
-        throw error;
-      }
-    } finally {
       if (onAbort) {
         abortSignal.removeEventListener("abort", onAbort);
       }
       this.destroySpeechStream(stream);
+      if (abortSignal.aborted) {
+        this.logger.debug("Audio stream closed after abort");
+        return { played: Promise.resolve() };
+      }
+      this.logger.error({ err: error }, "Error streaming audio");
+      this.pendingPlaybacks.delete(audioId);
+      throw error;
     }
 
-    if (abortSignal.aborted) {
-      return;
-    }
-
-    this.logger.debug({ audioId, textLength: text.length }, "Audio playback confirmed");
+    // Wrapped in an object: returning a bare promise from an async function would flatten it
+    // and make the caller wait for the confirmation again.
+    const played = playbackPromise.then(
+      () => {
+        if (onAbort) {
+          abortSignal.removeEventListener("abort", onAbort);
+        }
+        this.destroySpeechStream(stream);
+        if (!abortSignal.aborted) {
+          this.logger.debug({ audioId, textLength: text.length }, "Audio playback confirmed");
+        }
+      },
+      (error: unknown) => {
+        if (onAbort) {
+          abortSignal.removeEventListener("abort", onAbort);
+        }
+        this.destroySpeechStream(stream);
+        if (abortSignal.aborted) {
+          return;
+        }
+        throw error;
+      },
+    );
+    return { played };
   }
 
   /**
