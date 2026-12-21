@@ -1191,6 +1191,14 @@ function createToolCatalog(
     };
   };
 
+  // Reject a bad provider/profile before any workspace is created for the call.
+  function validateCreateAgentLaunch<T extends Parameters<typeof resolveCreateAgentLaunch>[0]>(
+    parsed: T,
+  ): T {
+    resolveCreateAgentLaunch(parsed);
+    return parsed;
+  }
+
   const resolveCreateAgentConfig = (
     selectedProvider: string,
     rawSystemPrompt?: string,
@@ -1532,14 +1540,14 @@ function createToolCatalog(
       .max(60, "Title must be 60 characters or fewer")
       .describe("Short descriptive title (<= 60 chars) summarizing the agent's focus."),
     provider: ProviderModelInputSchema.optional().describe(
-      "Provider/model pair, for example codex/gpt-5.4. Required unless profileId is set; overrides the profile's provider and model.",
+      "Provider/model pair, for example codex/gpt-5.4. Required unless profileId is set. With profileId it can change the model but must name the profile's provider.",
     ),
     profileId: z
       .string()
       .min(1)
       .optional()
       .describe(
-        "Agent profile id from list_profiles. The daemon applies the profile's provider, model, mode, thinking option, system prompt and options. Explicit provider and settings override them.",
+        "Agent profile id from list_profiles. The daemon applies the profile's provider, model, mode, thinking option, system prompt and options. Explicit provider (same provider) and settings override them. Not supported with serverId.",
       ),
     labels: z.record(z.string(), z.string()).optional().describe("Labels to set on the agent"),
     settings: CreateAgentSettingsInputSchema.optional().describe(
@@ -2345,7 +2353,9 @@ function createToolCatalog(
       if (hasLegacyCreateAgentPlacement(args)) {
         // COMPAT(nestedCreateAgentPlacement): accept the old relationship/workspace shape without
         // advertising it to models. Added in v0.2.0; remove after 2027-01-17.
-        const parsed = parseToolArguments(legacyAgentToAgentCreateAgentArgsSchema, args);
+        const parsed = validateCreateAgentLaunch(
+          parseToolArguments(legacyAgentToAgentCreateAgentArgsSchema, args),
+        );
         const { cwd, workspaceId } = await resolveCreateAgentWorkspace(parsed.workspace, {
           prompt: parsed.initialPrompt,
         });
@@ -2357,7 +2367,9 @@ function createToolCatalog(
           workspaceId,
         };
       }
-      const parsed = parseToolArguments(agentToAgentCreateAgentArgsSchema, args);
+      const parsed = validateCreateAgentLaunch(
+        parseToolArguments(agentToAgentCreateAgentArgsSchema, args),
+      );
       const { cwd, workspaceId } = await resolveCanonicalCreateAgentWorkspace(parsed.workspaceId, {
         prompt: parsed.initialPrompt,
       });
@@ -2371,8 +2383,10 @@ function createToolCatalog(
     }
     if (hasLegacyCreateAgentPlacement(args)) {
       // COMPAT(nestedCreateAgentPlacement): see the agent-scoped branch above.
-      const parsedArgs = normalizeTopLevelCreateAgentArgs(
-        parseToolArguments(legacyTopLevelCreateAgentArgsSchema, args),
+      const parsedArgs = validateCreateAgentLaunch(
+        normalizeTopLevelCreateAgentArgs(
+          parseToolArguments(legacyTopLevelCreateAgentArgsSchema, args),
+        ),
       );
       if (parsedArgs.relationship?.kind === "subagent") {
         throw new PaseoToolInputError(
@@ -2393,7 +2407,9 @@ function createToolCatalog(
         workspaceId,
       };
     }
-    const parsedArgs = parseToolArguments(canonicalTopLevelCreateAgentArgsSchema, args);
+    const parsedArgs = validateCreateAgentLaunch(
+      parseToolArguments(canonicalTopLevelCreateAgentArgsSchema, args),
+    );
     const { cwd, workspaceId } = await resolveCanonicalCreateAgentWorkspace(
       parsedArgs.workspaceId,
       { prompt: parsedArgs.initialPrompt },
@@ -4165,7 +4181,8 @@ function createToolCatalog(
         "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
         "delegating, then pass its `id` as `profileId` to create_agent: the daemon applies the " +
         "profile's provider, model, mode, thinking option, system prompt and options. Explicit " +
-        "`provider` and `settings` on create_agent override the profile. Pass `compact: true` to " +
+        "`provider` and `settings` on create_agent override the profile; `profileId` is not " +
+        "supported with `serverId`. Pass `compact: true` to " +
         "omit system prompts and provider options and keep only what you need to choose. " +
         "Returns an empty list if none are configured. When host usage reporting is enabled, " +
         "usage is keyed by report ID and matching profiles reference it in usageReportIds. " +

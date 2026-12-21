@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { execSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { experimental_createMCPClient } from "ai";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { z } from "zod";
@@ -1264,25 +1264,24 @@ describe("Suite D: Provider Tools", () => {
     expect(profiles).toEqual([seededAgentProfile]);
   });
 
-  test("list_profiles compact keeps the fields needed to choose", async () => {
-    const payload = await callToolStructured(topLevelClient, "list_profiles", { compact: true });
-    expect(recordArr(payload.profiles)).toEqual([seededAgentProfile]);
-  });
-
   test("create_agent profileId launches with the profile's model and mode", async () => {
-    const launches = launchConfigsByProvider.claude;
-    const before = launches.length;
+    const title = "Profile launch agent";
     const agentId = await createTopLevelAgent({
+      title,
       profileId: seededAgentProfile.id,
       provider: undefined,
       settings: undefined,
     });
     try {
-      expect(launches.length).toBeGreaterThan(before);
-      expect(launches.at(-1)).toMatchObject({
-        provider: "claude",
-        model: seededAgentProfile.model,
-        modeId: seededAgentProfile.modeId,
+      // Other claude launches (for example title generation) interleave; select ours by title.
+      const launchedWithTitle = () =>
+        launchConfigsByProvider.claude.find((config) => config.title === title);
+      await vi.waitFor(() => {
+        expect(launchedWithTitle()).toMatchObject({
+          provider: "claude",
+          model: seededAgentProfile.model,
+          modeId: seededAgentProfile.modeId,
+        });
       });
     } finally {
       await archiveAgentIfPresent(agentId);

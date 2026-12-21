@@ -78,7 +78,7 @@ paseo script stop <name> [--cwd <path> | --workspace <workspace-id>]
 
 ## Agents
 
-**`create_agent`** — required: `title`, `provider` (`<provider>/<model>`), `initialPrompt`. Optional: `workspaceId`, `detached`, `subscribe`, `settings`, `labels`. Returns `{ agentId, workspaceId, detached, subscribed, guidance, … }`.
+**`create_agent`** — required: `title`, `initialPrompt`, and `provider` (`<provider>/<model>`) unless `profileId` is set. Optional: `profileId`, `workspaceId`, `detached`, `subscribe`, `settings`, `labels`. Returns `{ agentId, workspaceId, detached, subscribed, guidance, … }`.
 
 Choose a model available in the target workspace. `list_profiles` reads the calling daemon’s profiles. `list_models` uses the calling agent’s working directory, even when you plan to pass a different `workspaceId` to `create_agent`. For workspace-specific models, call `list_models` from an agent in the target workspace.
 
@@ -128,7 +128,7 @@ A steer the agent has not read is lost if its turn stops or is interrupted, alon
 
 **`list_profiles`** — named launch bundles configured by the human. Before choosing how to launch a delegated agent, call this tool and read every profile's `notes`. When usage reporting is enabled, matching profiles reference the top-level `usage` map through `usageReportIds`; consider quota, balances, reset times, and staleness when choosing. Pick a named profile the user requested, or the profile whose notes best match the work.
 
-Pass `compact: true` to omit system prompts and options when you only need to choose. Launch the selected profile by passing its `id` as `profileId` to `create_agent`; the daemon applies the profile's provider, model, mode, thinking option, system prompt, and options. Explicit `provider` and `settings` override the profile. If the profile has no `model`, pass `provider` as `provider/model` (see `list_models`). Do not remember a selected profile or infer drift later; a profile is only launch configuration.
+Pass `compact: true` to omit system prompts and options when you only need to choose. Launch the selected profile by passing its `id` as `profileId` to `create_agent`; the daemon applies the profile's provider, model, mode, thinking option, system prompt, and options. Explicit `settings` override the profile; an explicit `provider` may change the model but must stay on the profile's provider. `profileId` works only for launches on this host, not with `serverId`. If the profile has no `model`, pass `provider` as `provider/model` (see `list_models`). Do not remember a selected profile or infer drift later; a profile is only launch configuration.
 
 If no profile fits, or no profiles are configured, use the provider discovery tools below rather than guessing. Tell the user when you fall back because no configured profile fits.
 

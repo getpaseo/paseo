@@ -317,6 +317,17 @@ test("a background caller's remote child asks the host to update instead of turn
   expect(socket.requests.map((request) => request.type)).not.toContain("create_agent_request");
 });
 
+test("a routed launch rejects profileId before sending anything to the host", async () => {
+  const { client, socket } = await olderHost();
+
+  await expect(
+    resolverFor(client, visibleCodexCaller).use("srv_older", (host) =>
+      host.createAgent({ ...createArgs, profileId: "worker" }, {} as never),
+    ),
+  ).rejects.toThrow("profileId is only supported for launches on this host");
+  expect(socket.requests.map((request) => request.type)).not.toContain("create_agent_request");
+});
+
 async function forwardedMode(caller: Caller | null, args: Record<string, unknown> = createArgs) {
   const { client, socket } = await olderHost();
   const creating = resolverFor(client, caller).use("srv_older", (host) =>

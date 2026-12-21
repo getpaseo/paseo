@@ -8433,6 +8433,31 @@ describe("agent profile listing MCP tool", () => {
       expect(createAgent).not.toHaveBeenCalled();
     });
 
+    it("creates no workspace when the launch is invalid", async () => {
+      const deps = createTestDeps();
+      const ensureWorkspace = vi.fn();
+      const server = await createAgentMcpServer({
+        agentManager: deps.agentManager,
+        agentStorage: deps.agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        daemonConfigStore: daemonConfigStoreStub([profile]),
+        ensureWorkspaceForCreate: ensureWorkspace,
+        logger,
+      });
+      const tool = registeredTool(server, "create_agent");
+
+      for (const invalid of [
+        { profileId: "missing" },
+        {},
+        { profileId: "worker", provider: "codex/gpt-5.4" },
+      ]) {
+        await expect(
+          tool.handler({ title: "Worker", initialPrompt: "Do the task", ...invalid }),
+        ).rejects.toThrow();
+      }
+      expect(ensureWorkspace).not.toHaveBeenCalled();
+    });
+
     it("requires provider or profileId", async () => {
       const { server, createAgent } = await createServerWithProfiles([profile]);
 

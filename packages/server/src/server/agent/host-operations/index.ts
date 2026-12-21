@@ -453,6 +453,13 @@ export function createHostResolver(input: {
       return input.hosts().use(destination, async (client) =>
         action({
           async createAgent(args) {
+            // The destination never sees these args; this host builds its RPC from remoteCreate,
+            // which cannot carry a profile's system prompt. Profiles resolve for local launches only.
+            if ((args as { profileId?: unknown } | null)?.profileId !== undefined) {
+              throw new Error(
+                "profileId is only supported for launches on this host. Pass provider and settings explicitly when using serverId.",
+              );
+            }
             const parsed = remoteCreate.parse(args);
             const { provider, model } = resolveRequiredProviderModel(parsed.provider);
             input.callerPolicy.assertMutableLabels(parsed.labels);
