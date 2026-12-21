@@ -96,6 +96,7 @@ import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store"
 import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
+import { useGetIsWorkspaceSwitchCovering } from "@/mobile-panels/switch-cover";
 import {
   buildSchedulesRoute,
   buildSettingsHostSectionRoute,
@@ -150,6 +151,20 @@ interface SidebarLabels {
   closeSidebar: string;
 }
 
+export function handleCompactSidebarBackPress(input: {
+  closingWorkspaceSidebar: boolean;
+  isSwitchCovering: () => boolean;
+  closeSidebar: () => void;
+}): boolean {
+  if (input.closingWorkspaceSidebar) {
+    // Yield while the switch mask covers the destination so WorkspaceSwitchProvider can cancel it;
+    // once laidOut() lifts the mask, consume Back so it cannot pop the stack mid-slide.
+    return !input.isSwitchCovering();
+  }
+  input.closeSidebar();
+  return true;
+}
+
 export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boolean }) {
   const { t } = useTranslation();
   const isCompactLayout = useIsCompactFormFactor();
@@ -157,6 +172,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const viewport = useViewportSnapshot();
   const getRouteLocation = useGetCurrentRouteLocation();
   const closeSidebar = usePanelStore((state) => state.showMobileAgent);
+  const getIsSwitchCovering = useGetIsWorkspaceSwitchCovering();
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
 
   const openProjectPicker = useOpenAddProject();
@@ -249,13 +265,17 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     if (Platform.OS !== "android" || !isCompactSidebarOpen) {
       return;
     }
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) return false;
-      closeSidebar();
-      return true;
-    });
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () =>
+      handleCompactSidebarBackPress({
+        closingWorkspaceSidebar: Boolean(
+          usePanelStore.getState().mobilePanel.closingWorkspaceSidebar,
+        ),
+        isSwitchCovering: getIsSwitchCovering,
+        closeSidebar,
+      }),
+    );
     return () => subscription.remove();
-  }, [closeSidebar, isCompactSidebarOpen]);
+  }, [closeSidebar, getIsSwitchCovering, isCompactSidebarOpen]);
   const hasDivision = isDocked && !leading.resizable;
   // The built-in list draws no scrollbar. A plugin's view may, along the edge the handle sits on.
   const showsDefaultView = useIsDefaultSidebarViewShown();

@@ -17,7 +17,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { runOnUISync } from "react-native-worklets";
-import { useNavigationContainerRef } from "expo-router";
+import { NavigationContainerRefContext } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
 import { LoadingState } from "@/components/ui/loading-state";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -113,7 +113,6 @@ function createRuntime(
   indicatorVisible: SharedValue<boolean>,
   overrides?: {
     prepare?: (destination: ActiveWorkspaceSelection) => () => void;
-    exists?: (destination: ActiveWorkspaceSelection) => boolean;
     navigate?: (destination: ActiveWorkspaceSelection) => void;
   },
 ): SwitchControllerRuntime {
@@ -122,10 +121,6 @@ function createRuntime(
       writeSwitchPresentation(maskVisible, indicatorVisible, next);
     },
     prepare: overrides?.prepare ?? prepareHistory,
-    exists:
-      overrides?.exists ??
-      (({ serverId, workspaceId }) =>
-        selectWorkspaceExists(useSessionStore.getState(), serverId, workspaceId)),
     navigate:
       overrides?.navigate ??
       (({ serverId, workspaceId }) => navigateToWorkspace({ serverId, workspaceId })),
@@ -149,7 +144,6 @@ export function WorkspaceSwitchProvider({
   children: ReactNode;
   overrides?: {
     prepare?: (destination: ActiveWorkspaceSelection) => () => void;
-    exists?: (destination: ActiveWorkspaceSelection) => boolean;
     navigate?: (destination: ActiveWorkspaceSelection) => void;
   };
   /** Set false in isolated harnesses that mount outside a NavigationContainer. */
@@ -163,7 +157,7 @@ export function WorkspaceSwitchProvider({
 
   useLayoutEffect(() => {
     const stopSelection = subscribeMobilePanelSelection(controller.select);
-    const stopSettlement = settled.subscribe(controller.settle);
+    const stopSettlement = settled.subscribe(controller.select);
     const stopExternalNavigate = registerBeforeNavigateToWorkspaceListener(
       controller.beforeExternalNavigation,
     );
@@ -194,8 +188,9 @@ function WorkspaceSwitchNavigationBindings({
 }: {
   controller: WorkspaceSwitchController;
 }) {
-  const navigation = useNavigationContainerRef();
+  const navigation = useContext(NavigationContainerRefContext);
   useLayoutEffect(() => {
+    if (!navigation) return;
     const stopAction = navigation.addListener("__unsafe_action__", ({ data }) =>
       controller.routeAction(data.noop),
     );
@@ -239,7 +234,6 @@ export function useWorkspaceSwitchCommand(): WorkspaceSwitchCommand {
       dismissKeyboard: () => Keyboard.dismiss(),
       closeWorkspaceSidebar: () => {
         usePanelStore.getState().closeWorkspaceSidebar();
-        return usePanelStore.getState().mobilePanel.revision;
       },
       workspaceExists: ({ serverId, workspaceId }) =>
         selectWorkspaceExists(useSessionStore.getState(), serverId, workspaceId),
@@ -275,8 +269,8 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
 }
 
 /**
- * Returns a stable reader for whether any compact native workspace switch is active (closing or
- * opening). Never subscribes the caller to switch state.
+ * Returns a stable reader for whether any compact native workspace switch is active.
+ * Never subscribes the caller to switch state.
  */
 export function useGetIsWorkspaceSwitchActive(): () => boolean {
   const controller = useContext(SwitchContext)?.controller ?? null;
@@ -284,8 +278,17 @@ export function useGetIsWorkspaceSwitchActive(): () => boolean {
 }
 
 /**
+ * Returns a stable reader for whether a compact native workspace switch mask is still covering
+ * the outgoing screen (before destination layout). Never subscribes the caller to switch state.
+ */
+export function useGetIsWorkspaceSwitchCovering(): () => boolean {
+  const controller = useContext(SwitchContext)?.controller ?? null;
+  return useCallback(() => (controller ? controller.isCovering() : false), [controller]);
+}
+
+/**
  * Returns a stable subscriber notified whenever compact native workspace switch activity flips
- * between idle and active (covers both closing and opening).
+ * between idle and active.
  */
 export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
   const controller = useContext(SwitchContext)?.controller ?? null;
@@ -296,7 +299,7 @@ export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) 
   );
 }
 
-/** True while a compact native workspace switch is in flight (closing or opening). */
+/** True while a compact native workspace switch is in flight. */
 export function useIsWorkspaceSwitchActive(): boolean {
   const subscribe = useSubscribeToWorkspaceSwitchActivity();
   const getSnapshot = useGetIsWorkspaceSwitchActive();
@@ -305,8 +308,7 @@ export function useIsWorkspaceSwitchActive(): boolean {
 
 /**
  * Reads the active opening attempt for the matching focused workspace destination only.
- * Returns null for outgoing workspaces and while closing, so beginning a switch never rerenders
- * the outgoing workspace or navigator during the drawer slide.
+ * Returns null for outgoing workspaces.
  */
 export function useWorkspaceSwitchDestination(
   serverId: string,
