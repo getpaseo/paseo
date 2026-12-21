@@ -102,7 +102,11 @@ import {
   resolveAllowedExtensionUiAnswer,
 } from "./extension-ui-answer.js";
 import { resolveResumeProcessCwd } from "../resume-process-cwd.js";
-import { parseResumeModelReference, reconcileResumedModel } from "../resume-model.js";
+import {
+  formatResumeModelId as modelToId,
+  parseResumeModelReference,
+  reconcileResumedModel,
+} from "../resume-model.js";
 import { revertPiConversation } from "./rewind.js";
 import {
   copyPiSessionFileWithCwd,
@@ -889,10 +893,6 @@ function isPiRequestAbortError(error: unknown): boolean {
   }
 
   return /\brequest was aborted\b|\babort(ed)?\b/i.test(toDiagnosticErrorMessage(error));
-}
-
-function modelToId(model: PiModel | null | undefined): string | null {
-  return model?.provider && model.id ? `${model.provider}/${model.id}` : null;
 }
 
 function piAssistantText(message: Extract<PiAgentMessage, { role: "assistant" }>): string | null {

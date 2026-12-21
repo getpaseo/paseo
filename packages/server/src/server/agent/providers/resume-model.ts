@@ -35,8 +35,8 @@ export function parseResumeModelReference(modelId: string | null): {
   return { id: modelId };
 }
 
-function formatModelId(model: ResumeModelReference | null | undefined): string | null {
-  return model ? `${model.provider}/${model.id}` : null;
+export function formatResumeModelId(model: ResumeModelReference | null | undefined): string | null {
+  return model?.provider && model.id ? `${model.provider}/${model.id}` : null;
 }
 
 // Resumes on the requested model (or the runtime's default probe when cleared),
@@ -69,7 +69,7 @@ export async function reconcileResumedModel<
   const availableModels = await input.runtimeSession.getAvailableModels();
   if (!availableModels.some(isRequested)) {
     input.logger.warn(
-      { requestedModel: targetModel, sessionModel: formatModelId(state.model) },
+      { requestedModel: targetModel, sessionModel: formatResumeModelId(state.model) },
       `${input.providerLabel} resumed on the session's model because the requested model is unavailable`,
     );
     return state;

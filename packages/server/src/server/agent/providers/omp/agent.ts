@@ -1,5 +1,9 @@
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
-import { parseResumeModelReference, reconcileResumedModel } from "../resume-model.js";
+import {
+  formatResumeModelId as modelToId,
+  parseResumeModelReference,
+  reconcileResumedModel,
+} from "../resume-model.js";
 import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
@@ -508,10 +512,6 @@ function resolveThinkingOptionId(
 ): OmpThinkingLevel | null {
   const currentThinking = cachedThinkingOptionId ?? sessionThinkingLevel;
   return normalizeOmpThinkingOption(currentThinking);
-}
-
-function modelToId(model: OmpModel | null | undefined): string | null {
-  return model?.provider && model.id ? `${model.provider}/${model.id}` : null;
 }
 
 function ompAssistantText(message: Extract<OmpAgentMessage, { role: "assistant" }>): string | null {
@@ -3073,12 +3073,16 @@ export class OmpAgentClient implements AgentClient {
         extraArgs: [...(startInput.extraArgs ?? []), "--no-skills", "--no-title"],
       });
       const requested = parseResumeModelReference(requestedModel ?? null);
-      const available = await probe.getAvailableModels();
-      const requestedIsAvailable = available.some(
-        (model) => model.provider === requested?.provider && model.id === requested.id,
-      );
-      if (requested?.provider && requestedIsAvailable)
-        return `${requested.provider}/${requested.id}`;
+      if (requested?.provider) {
+        const available = await probe.getAvailableModels();
+        if (
+          available.some(
+            (model) => model.provider === requested.provider && model.id === requested.id,
+          )
+        ) {
+          return `${requested.provider}/${requested.id}`;
+        }
+      }
       return modelToId((await probe.getState()).model);
     } catch {
       return null;

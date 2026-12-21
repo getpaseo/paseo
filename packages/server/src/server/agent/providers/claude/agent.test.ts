@@ -6011,3 +6011,128 @@ describe("Claude import descriptor scheduling", () => {
     await expect(later).resolves.toEqual(["later descriptor"]);
   });
 });
+
+function createDeferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function createStubClaudeQuery(overrides: {
+  next?: () => Promise<IteratorResult<Record<string, unknown> | undefined>>;
+  setModel?: ReturnType<typeof vi.fn>;
+  applyFlagSettings?: () => Promise<void>;
+}) {
+  return {
+    next: overrides.next ?? (async () => ({ done: true as const, value: undefined })),
+    interrupt: async () => undefined,
+    return: async () => undefined,
+    close: () => undefined,
+    setPermissionMode: async () => undefined,
+    setModel: overrides.setModel ?? vi.fn(async () => undefined),
+    applyFlagSettings: overrides.applyFlagSettings ?? (async () => undefined),
+    getContextUsage: async () => undefined,
+    supportedModels: async () => [],
+    supportedCommands: async () => [],
+    rewindFiles: async () => ({ canRewind: true }),
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+  };
+}
+
+describe("ClaudeAgentSession setModel query readiness", () => {
+  test("waits for an in-flight launch to finish before calling setModel on the reused query", async () => {
+    const logger = createTestLogger();
+    const setModel = vi.fn(async () => undefined);
+    const enteredFlags = createDeferred();
+    const flagsGate = createDeferred();
+    const stubQuery = createStubClaudeQuery({
+      setModel,
+      applyFlagSettings: async () => {
+        enteredFlags.resolve();
+        await flagsGate.promise;
+      },
+    });
+    const queryFactory = vi.fn(() => stubQuery) as unknown as ClaudeQueryFactory;
+
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-opus-4-6",
+      providerOptions: { fast_mode: true },
+    });
+    try {
+      const pendingCommands = session.listCommands!();
+      await enteredFlags.promise;
+
+      const pendingSetModel = session.setModel!("claude-sonnet-4-6");
+      await Promise.resolve();
+      expect(setModel).not.toHaveBeenCalled();
+
+      flagsGate.resolve();
+      await Promise.all([pendingCommands, pendingSetModel]);
+      expect(setModel).toHaveBeenCalledWith("claude-sonnet-4-6");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("updates the running foreground query when a restart is already pending", async () => {
+    const logger = createTestLogger();
+    const setModel = vi.fn(async () => undefined);
+    const turnStarted = createDeferred();
+    const turnGate = createDeferred();
+    let step = 0;
+    const stubQuery = createStubClaudeQuery({
+      setModel,
+      next: async () => {
+        step += 1;
+        if (step === 1) {
+          return { done: false, value: createInitMessage("claude-fg-1") };
+        }
+        if (step === 2) {
+          turnStarted.resolve();
+          await turnGate.promise;
+          return {
+            done: false,
+            value: createSuccessResult({ session_id: "claude-fg-1", result: "ok" }),
+          };
+        }
+        return { done: true, value: undefined };
+      },
+    });
+    const queryFactory = vi.fn(() => stubQuery) as unknown as ClaudeQueryFactory;
+
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-opus-4-6",
+    });
+    try {
+      const runningTurn = session.run("hold turn");
+      await turnStarted.promise;
+
+      await session.setThinkingOption!("high");
+      await session.setModel!("claude-sonnet-4-6");
+      expect(setModel).toHaveBeenCalledWith("claude-sonnet-4-6");
+
+      turnGate.resolve();
+      await runningTurn;
+    } finally {
+      await session.close();
+    }
+  });
+});

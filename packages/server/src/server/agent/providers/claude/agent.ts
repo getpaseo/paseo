@@ -3266,28 +3266,21 @@ class ClaudeAgentSession implements AgentSession {
     const normalizedModelId =
       typeof modelId === "string" && modelId.trim().length > 0 ? modelId.trim() : null;
     const previousUltracode = this.resolveUltracodeSetting();
+    const previousQuery = this.query;
+    const previousModel = this.config.model;
+    const previousThinkingOptionId = this.config.thinkingOptionId;
+    this.config.model = normalizedModelId ?? undefined;
+    this.reconcileThinkingOptionForModel(normalizedModelId);
     let activeQuery: Query;
-    if (this.query && !this.queryRestartNeeded) {
-      activeQuery = this.query;
-      try {
+    try {
+      activeQuery = await this.ensureQuery();
+      if (activeQuery === previousQuery) {
         await activeQuery.setModel(normalizedModelId ?? undefined);
-      } catch (error) {
-        throw normalizeClaudeSdkError(error);
       }
-      this.config.model = normalizedModelId ?? undefined;
-      this.reconcileThinkingOptionForModel(normalizedModelId);
-    } else {
-      const previousModel = this.config.model;
-      const previousThinkingOptionId = this.config.thinkingOptionId;
-      this.config.model = normalizedModelId ?? undefined;
-      this.reconcileThinkingOptionForModel(normalizedModelId);
-      try {
-        activeQuery = await this.ensureQuery();
-      } catch (error) {
-        this.config.model = previousModel;
-        this.config.thinkingOptionId = previousThinkingOptionId;
-        throw error;
-      }
+    } catch (error) {
+      this.config.model = previousModel;
+      this.config.thinkingOptionId = previousThinkingOptionId;
+      throw normalizeClaudeSdkError(error);
     }
     const ultracode = this.resolveUltracodeSetting();
     if (previousUltracode !== ultracode && this.config.providerOptions.ultracode !== undefined) {
