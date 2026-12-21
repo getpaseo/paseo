@@ -1,6 +1,7 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { useEffect, useMemo } from "react";
 import { usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
+import { useWaitForWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import equal from "fast-deep-equal";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { selectSubagentBucket } from "@/stores/session-agent-index";
@@ -223,12 +224,21 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
   );
   const client = useSessionStore((state) => state.sessions[params.serverId]?.client ?? null);
 
+  const waitForSwitch = useWaitForWorkspaceSwitch();
+
   useEffect(() => {
     if (!client || !supported) return;
-    void refreshProviderSubagents(client, params.serverId, params.parentAgentId).catch(
-      () => undefined,
-    );
-  }, [client, params.parentAgentId, params.serverId, supported]);
+    let cancelled = false;
+    void waitForSwitch()
+      .then(() => {
+        if (cancelled) return undefined;
+        return refreshProviderSubagents(client, params.serverId, params.parentAgentId);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [client, params.parentAgentId, params.serverId, supported, waitForSwitch]);
 
   return useMemo(() => {
     if (params.providerParentSubagentId) return providerRows;

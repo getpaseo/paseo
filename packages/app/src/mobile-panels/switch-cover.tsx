@@ -299,6 +299,49 @@ export function useIsWorkspaceSwitchActive(): boolean {
 }
 
 /**
+ * Mounts `children` once the switch the caller mounted into has ended, or at once outside one, and
+ * keeps them through later switches. For what nothing on screen needs before the reveal; `needed`
+ * mounts them regardless.
+ */
+export function AfterWorkspaceSwitch({
+  needed = false,
+  children,
+}: {
+  needed?: boolean;
+  children: ReactNode;
+}) {
+  const subscribe = useSubscribeToWorkspaceSwitchActivity();
+  const getIsActive = useGetIsWorkspaceSwitchActive();
+  const settledRef = useRef(false);
+  const getSettled = useCallback(() => {
+    settledRef.current ||= !getIsActive();
+    return settledRef.current;
+  }, [getIsActive]);
+  const settled = useSyncExternalStore(subscribe, getSettled, getSettled);
+  return settled || needed ? children : null;
+}
+
+/**
+ * Returns a stable wait for host reads that nothing on screen needs before a switch reveals its
+ * destination. It resolves when the switch in flight ends, or at once when there is none. Never
+ * subscribes the caller to switch state.
+ */
+export function useWaitForWorkspaceSwitch(): () => Promise<void> {
+  const subscribe = useSubscribeToWorkspaceSwitchActivity();
+  const getIsActive = useGetIsWorkspaceSwitchActive();
+  return useCallback(() => {
+    if (!getIsActive()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const stop = subscribe(() => {
+        if (getIsActive()) return;
+        stop();
+        resolve();
+      });
+    });
+  }, [subscribe, getIsActive]);
+}
+
+/**
  * Reads the active opening attempt for the matching focused workspace destination only.
  * Returns null for outgoing workspaces.
  */

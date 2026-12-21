@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
+import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { getWorkspaceDirectory } from "@/screens/workspace/workspace-selectors";
 import { WorkspaceTabRenameModal } from "@/screens/workspace/workspace-tab-rename-modal";
@@ -13,6 +14,16 @@ import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
  * nothing until `visible` again.
  */
 export function WorkspaceDialogs({ visible }: { visible: boolean }) {
+  const { dialogs } = useWorkspaceScreenModel();
+  const state = useSyncExternalStore(dialogs.subscribe, dialogs.getSnapshot);
+  return (
+    <AfterWorkspaceSwitch needed={state.isImportSheetOpen || state.renamingTab !== null}>
+      <Dialogs visible={visible} />
+    </AfterWorkspaceSwitch>
+  );
+}
+
+function Dialogs({ visible }: { visible: boolean }) {
   const { serverId, workspaceId } = useWorkspaceRef();
   const { commands, dialogs } = useWorkspaceScreenModel();
   const state = useSyncExternalStore(dialogs.subscribe, dialogs.getSnapshot);

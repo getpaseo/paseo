@@ -6,6 +6,11 @@ import { createCoreRegistries, type CoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
+import {
+  useWorkspaceSwitchControllerForTest,
+  WorkspaceSwitchProvider,
+} from "@/mobile-panels/switch-cover";
+import type { WorkspaceSwitchController } from "@/mobile-panels/workspace-switch";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
   collectAllPanes,
@@ -30,6 +35,8 @@ const openSetupTab = () => {
   opened.push("setup");
 };
 const queryClient = new QueryClient();
+const noop = () => {};
+const SWITCH_OVERRIDES = { prepare: () => noop, navigate: noop };
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
@@ -156,5 +163,55 @@ describe("WorkspaceActions", () => {
     // Next from the first tab is the second. A handler holding the render-one pane (second active)
     // would wrap to the first.
     expect(readFocusedPane().activeTabId).toBe(second);
+  });
+
+  it("binds after the reveal when mounted behind a switch cover", () => {
+    const core = createCoreRegistries();
+    let controller: WorkspaceSwitchController | null = null;
+    function Probe() {
+      controller = useWorkspaceSwitchControllerForTest();
+      return null;
+    }
+    const model = createTestWorkspaceScreenModel(WORKSPACE);
+    const render = (mounted: boolean) =>
+      act(() =>
+        root?.render(
+          <QueryClientProvider client={queryClient}>
+            <ToastProvider>
+              <CoreRegistriesProvider registries={core}>
+                <WorkspaceProvider workspace={WORKSPACE}>
+                  <WorkspaceScreenModelProvider model={model}>
+                    <WorkspaceSwitchProvider overrides={SWITCH_OVERRIDES} bindNavigation={false}>
+                      <Probe />
+                      {mounted ? (
+                        <WorkspaceActions
+                          enabled
+                          focusedPane={readFocusedPane()}
+                          isGitCheckout
+                          showWorkspaceSetup={false}
+                          openSetupTab={openSetupTab}
+                        />
+                      ) : null}
+                    </WorkspaceSwitchProvider>
+                  </WorkspaceScreenModelProvider>
+                </WorkspaceProvider>
+              </CoreRegistriesProvider>
+            </ToastProvider>
+          </QueryClientProvider>,
+        ),
+      );
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    render(false);
+    act(() => {
+      controller?.begin(WORKSPACE, noop);
+    });
+
+    render(true);
+    expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(false);
+
+    act(() => controller?.cancel());
+    expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(true);
   });
 });

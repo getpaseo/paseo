@@ -2,6 +2,7 @@ import { isWeb } from "@/constants/platform";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
+import { useWaitBeforeChatReads } from "@/screens/workspace/use-wait-before-chat-reads";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { WorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
 import type { WorkspaceAgentVisibility } from "@/workspace-tabs/agent-visibility";
@@ -75,11 +76,12 @@ export function WorkspaceSync({
   const { commands } = useWorkspaceScreenModel();
   const activeTab = focusedPane.activeTab?.descriptor ?? null;
   const { workspaceLayout, uiTabs } = layoutTabs;
+  const waitBeforeChatReads = useWaitBeforeChatReads(focusedPane);
 
   useActiveRefusalHost(workspace.serverId, isFocused);
   usePrepareWorkspaceRoute(workspace);
   useScriptStatusDemand(workspace, isFocused);
-  usePrefetchWorkspaceProviders(workspace, isFocused);
+  usePrefetchWorkspaceProviders(workspace, isFocused, waitBeforeChatReads);
   useOpenPendingWorkspaceTab(workspace);
   useObserveTerminalCreateConditions(workspace, terminals.canCreateNow);
   useObserveWorkspaceScripts(workspace, terminals);

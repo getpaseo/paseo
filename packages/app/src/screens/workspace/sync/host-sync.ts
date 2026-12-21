@@ -38,6 +38,7 @@ export function useScriptStatusDemand(
 export function usePrefetchWorkspaceProviders(
   { serverId, workspaceId }: WorkspaceRef,
   isFocused: boolean,
+  beforeRead?: () => Promise<void>,
 ): void {
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -50,6 +51,13 @@ export function usePrefetchWorkspaceProviders(
     if (!isFocused || !isConnected || !client || !directory || !supportsProvidersSnapshot) {
       return;
     }
-    prefetchProvidersSnapshot(serverId, client, { cwd: directory });
-  }, [client, isConnected, isFocused, serverId, supportsProvidersSnapshot, directory]);
+    let cancelled = false;
+    void Promise.resolve(beforeRead?.()).then(() => {
+      if (!cancelled) prefetchProvidersSnapshot(serverId, client, { cwd: directory });
+      return undefined;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, isConnected, isFocused, serverId, supportsProvidersSnapshot, directory, beforeRead]);
 }
