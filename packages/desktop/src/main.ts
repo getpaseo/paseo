@@ -942,7 +942,7 @@ async function createWindow(
   }
 
   setupDarwinCompositorWatchdog(mainWindow);
-  reloadWhenRendererExits(mainWindow);
+  const rendererRecovery = reloadWhenRendererExits(mainWindow);
   setupWindowResizeEvents(mainWindow);
   if (windowStateStore) {
     setupWindowStatePersistence(mainWindow, windowStateStore);
@@ -1044,11 +1044,13 @@ async function createWindow(
     const initialUrl = options.initialRoute
       ? new URL(options.initialRoute, `${DEV_SERVER_URL}/`).toString()
       : DEV_SERVER_URL;
-    await mainWindow.loadURL(initialUrl);
+    await rendererRecovery.loadInitialPage(() => mainWindow.loadURL(initialUrl));
     return mainWindow;
   }
 
-  await mainWindow.loadURL(`${APP_SCHEME}://app${options.initialRoute ?? "/"}`);
+  await rendererRecovery.loadInitialPage(() =>
+    mainWindow.loadURL(`${APP_SCHEME}://app${options.initialRoute ?? "/"}`),
+  );
   return mainWindow;
 }
 
