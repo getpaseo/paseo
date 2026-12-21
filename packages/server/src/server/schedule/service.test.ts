@@ -123,6 +123,9 @@ type TestScheduleServiceOptions = Omit<
 };
 
 function createScheduleService(options: TestScheduleServiceOptions): ScheduleService {
+  const agentManager =
+    options.agentManager ??
+    new AgentManager({ logger: options.logger, registry: options.agentStorage });
   let workspaceCounter = 0;
   const workspaces = new Map<string, PersistedWorkspaceRecord>();
   const workspaceGitService = createNoopWorkspaceGitService();
@@ -164,7 +167,7 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
         {
           github: { invalidate: () => {} } as never,
           workspaceGitService,
-          agentManager: options.agentManager,
+          agentManager,
           agentStorage: options.agentStorage,
           findWorkspaceIdForCwd: async (cwd) =>
             Array.from(workspaces.values()).find((workspace) => workspace.cwd === cwd)
@@ -196,15 +199,13 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
   };
   return new ScheduleService({
     ...options,
-    agentManager:
-      options.agentManager ??
-      new AgentManager({ logger: options.logger, registry: options.agentStorage }),
+    agentManager,
     createAgent:
       options.createAgent ??
       ((input) =>
         createAgentCommand(
           {
-            agentManager: options.agentManager,
+            agentManager,
             agentStorage: options.agentStorage,
             logger: options.logger,
             providerSnapshotManager: options.providerSnapshotManager as ProviderSnapshotManager,

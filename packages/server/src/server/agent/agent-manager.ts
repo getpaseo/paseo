@@ -2947,6 +2947,7 @@ export class AgentManager {
         ...(options?.purpose ? { purpose: options.purpose } : {}),
         authoritativeConfig: true,
       },
+      record,
     );
   }
 
@@ -3035,9 +3036,10 @@ export class AgentManager {
     agentId: string,
     options?: ResumeAgentOptions,
     resumeOptions?: AgentResumeSessionOptions,
+    storedRecord?: StoredAgentRecord,
   ): Promise<ManagedAgent> {
     return this.launchAgent(agentId, () =>
-      this.resumeAgentSession(handle, overrides, agentId, options, resumeOptions),
+      this.resumeAgentSession(handle, overrides, agentId, options, resumeOptions, storedRecord),
     );
   }
 
@@ -3047,6 +3049,7 @@ export class AgentManager {
     agentId?: string,
     options?: ResumeAgentOptions,
     resumeOptions?: AgentResumeSessionOptions,
+    storedRecord?: StoredAgentRecord,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     const resolvedAgentId = validateAgentId(
@@ -3063,7 +3066,8 @@ export class AgentManager {
     // have read the record before a queued archive or restore completed. Residency is
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
-    const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
+    const record =
+      storedRecord ?? (this.registry ? await this.registry.get(resolvedAgentId) : null);
     const requestedPurpose = resumeOptions?.purpose;
     const purpose = await resolveResumePurpose(record, requestedPurpose, mergedConfig.cwd);
     const currentResumeOptions: AgentResumeSessionOptions = {
