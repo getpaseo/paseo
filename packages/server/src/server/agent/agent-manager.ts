@@ -61,6 +61,7 @@ import {
   type AgentClient,
   type AgentCreateSessionOptions,
   type AgentResumePurpose,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentDraftControls,
   type AgentOptionControl,
@@ -198,7 +199,12 @@ import {
 } from "./background-work/index.js";
 import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import {
+  buildSessionConfig,
+  extractAttention,
+  resolveStoredAgentUpdatedAt,
+  toAgentPersistenceHandle,
+} from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
@@ -1040,6 +1046,7 @@ const HISTORY_SAVE_ERROR_PREFIX = "Conversation history could not be saved";
 function normalizePersistenceForConfig(
   handle: AgentPersistenceHandle | null,
   config: AgentSessionConfig,
+  options?: { stripConfig?: boolean },
 ): AgentPersistenceHandle | null {
   if (!handle) {
     return null;
@@ -1048,8 +1055,22 @@ function normalizePersistenceForConfig(
     mcpServers: _launchMcpServers,
     pluginAppendSystemPrompt: _pluginAppendSystemPrompt,
     daemonAppendSystemPrompt: _daemonAppendSystemPrompt,
-    ...metadata
+    ...rest
   } = handle.metadata ?? {};
+  const metadata = options?.stripConfig
+    ? (() => {
+        const {
+          modeId: _modeId,
+          model: _model,
+          thinkingOptionId: _thinkingOptionId,
+          providerOptions: _providerOptions,
+          toolPolicy: _toolPolicy,
+          systemPrompt: _systemPrompt,
+          ...providerMetadata
+        } = rest;
+        return providerMetadata;
+      })()
+    : rest;
   return {
     ...handle,
     metadata: {
@@ -1274,34 +1295,36 @@ function toPersistenceHandle(
   };
 }
 
-function toResumeConfigFromStored(storedRecord: StoredAgentRecord): AgentSessionConfig {
-  return {
-    provider: storedRecord.provider,
-    cwd: storedRecord.cwd,
-    modeId: storedRecord.lastModeId ?? storedRecord.config?.modeId ?? undefined,
-    model: storedRecord.config?.model ?? undefined,
-    thinkingOptionId: storedRecord.config?.thinkingOptionId ?? undefined,
-    providerOptions: storedRecord.config?.providerOptions ?? undefined,
-    toolPolicy: storedRecord.config?.toolPolicy ?? undefined,
-    systemPrompt: storedRecord.config?.systemPrompt ?? undefined,
-    mcpServers: storedRecord.config?.mcpServers ?? undefined,
-  };
+function resolveResumeConfigAndHandle(
+  handle: AgentPersistenceHandle,
+  overrides: Partial<AgentSessionConfig> | undefined,
+  authoritativeConfig: boolean,
+): { mergedConfig: AgentSessionConfig; resumeHandle: AgentPersistenceHandle } {
+  const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+  const mergedConfig = resolveResumeSessionConfig({
+    provider: handle.provider,
+    metadata,
+    overrides,
+    authoritativeConfig,
+  });
+  const resumeHandle = authoritativeConfig
+    ? (normalizePersistenceForConfig(handle, mergedConfig, { stripConfig: true }) ?? handle)
+    : handle;
+  return { mergedConfig, resumeHandle };
 }
 
 function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
   return {
     createdAt: new Date(storedRecord.createdAt),
-    updatedAt: new Date(storedRecord.updatedAt),
+    updatedAt: new Date(resolveStoredAgentUpdatedAt(storedRecord)),
     lastUserMessageAt: storedRecord.lastUserMessageAt
       ? new Date(storedRecord.lastUserMessageAt)
       : null,
     labels: storedRecord.labels,
-    metadata: storedRecord.metadata,
     workspaceId: storedRecord.workspaceId,
     owner: storedRecord.owner,
     profile: storedRecord.profile,
     background: storedRecord.background,
-    attention: extractAttention(storedRecord),
     lastSettledTurnId: storedRecord.lastSettledTurnId ?? null,
     approveProjectResources: !storedRecord.archivedAt,
   };
@@ -2761,47 +2784,40 @@ export class AgentManager {
     );
   }
 
-  /**
-   * Opens a stored agent whose provider left no session to resume: its first session, created
-   * from the record as it is when the lane reaches it. A write queued ahead (`setMetadata`,
-   * `setLabels`) is in that record; one queued behind applies to the live agent.
-   */
-  createAgentFromRecord(
-    agentId: string,
-    purpose?: AgentResumePurpose,
-    options?: { caller?: DaemonCaller },
+  private requireSessionConfig(record: StoredAgentRecord): AgentSessionConfig {
+    const config = buildSessionConfig(record, {
+      validProviders: this.getRegisteredProviderIds(),
+    });
+    if (!config) {
+      throw new Error(`Agent ${record.id} references unavailable provider '${record.provider}'`);
+    }
+    return config;
+  }
+
+  private createFromRecordUnlocked(
+    record: StoredAgentRecord,
+    options?: {
+      caller?: DaemonCaller;
+      publishWhenReady?: boolean;
+    },
   ): Promise<ManagedAgent> {
-    const resolvedAgentId = validateAgentId(agentId, "createAgentFromRecord");
-    return this.trackAgentRegistrationOperation(
-      this.runLifecycleMutation(resolvedAgentId, async () => {
-        const record = await this.requireRegistry().get(resolvedAgentId);
-        if (!record) throw new AgentNotFoundError(resolvedAgentId);
-        const config = buildSessionConfig(record, {
-          validProviders: this.getRegisteredProviderIds(),
-        });
-        if (!config) {
-          throw new Error(
-            `Agent ${resolvedAgentId} references unavailable provider '${record.provider}'`,
-          );
-        }
-        return this.createAgentInternal(
-          config,
-          resolvedAgentId,
-          {
-            approveProjectResources: !record.archivedAt,
-            labels: record.labels,
-            metadata: record.metadata,
-            workspaceId: record.workspaceId,
-            owner: record.owner,
-            profile: record.profile,
-            background: record.background,
-            env: record.launchEnv,
-            ...(options?.caller ? { caller: options.caller } : {}),
-          },
-          // The stored agent's history is still its own; registration keeps it.
-          { history: "keep", publishWhenReady: purpose === "history" },
-        );
-      }),
+    const config = this.requireSessionConfig(record);
+    return this.createAgentInternal(
+      config,
+      record.id,
+      {
+        approveProjectResources: !record.archivedAt,
+        labels: record.labels,
+        metadata: record.metadata,
+        workspaceId: record.workspaceId,
+        owner: record.owner,
+        profile: record.profile,
+        background: record.background,
+        env: record.launchEnv,
+        ...(options?.caller ? { caller: options.caller } : {}),
+      },
+      // The stored agent's history is still its own; registration keeps it.
+      { history: "keep", publishWhenReady: options?.publishWhenReady },
     );
   }
 
@@ -2926,6 +2942,79 @@ export class AgentManager {
       : { persistSession: options.persistSession };
   }
 
+  private resumeStoredRecordUnlocked(
+    record: StoredAgentRecord,
+    handle: AgentPersistenceHandle,
+    options?: {
+      purpose?: AgentResumePurpose;
+      caller?: DaemonCaller;
+    },
+  ): Promise<ManagedAgent> {
+    const config = this.requireSessionConfig(record);
+    return this.resumeAgentFromPersistenceInternal(
+      handle,
+      config,
+      record.id,
+      {
+        ...toResumeOptionsFromStored(record),
+        ...(options?.caller ? { caller: options.caller } : {}),
+      },
+      {
+        ...(options?.purpose ? { purpose: options.purpose } : {}),
+        authoritativeConfig: true,
+      },
+      record,
+    );
+  }
+
+  /**
+   * Open an agent from its stored record, deciding inside the lifecycle lane whether to resume
+   * an existing provider handle or create the agent's first session.
+   */
+  loadAgentFromRecord(
+    agentId: string,
+    purpose?: AgentResumePurpose,
+    options?: { caller?: DaemonCaller },
+  ): Promise<ManagedAgent> {
+    const parsed = AgentIdSchema.safeParse(agentId);
+    if (!parsed.success) {
+      return Promise.reject(new AgentNotFoundError(agentId));
+    }
+    const resolvedAgentId = parsed.data;
+    return this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(resolvedAgentId, async () => {
+        const record = await this.requireRegistry().get(resolvedAgentId);
+        if (!record) throw new AgentNotFoundError(resolvedAgentId);
+        return this.loadStoredRecordUnlocked(record, {
+          purpose,
+          caller: options?.caller,
+          publishWhenReady: purpose === "history",
+        });
+      }),
+    );
+  }
+
+  private loadStoredRecordUnlocked(
+    record: StoredAgentRecord,
+    options?: {
+      purpose?: AgentResumePurpose;
+      caller?: DaemonCaller;
+      publishWhenReady?: boolean;
+    },
+  ): Promise<ManagedAgent> {
+    const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
+    if (handle) {
+      return this.resumeStoredRecordUnlocked(record, handle, {
+        purpose: options?.purpose,
+        caller: options?.caller,
+      });
+    }
+    return this.createFromRecordUnlocked(record, {
+      caller: options?.caller,
+      publishWhenReady: options?.publishWhenReady,
+    });
+  }
+
   // Reconstruct an agent from provider persistence. Callers should explicitly
   // hydrate timeline history after resume.
   resumeAgentFromPersistence(
@@ -2958,9 +3047,10 @@ export class AgentManager {
     agentId: string,
     options?: ResumeAgentOptions,
     resumeOptions?: AgentResumeSessionOptions,
+    storedRecord?: StoredAgentRecord,
   ): Promise<ManagedAgent> {
     return this.launchAgent(agentId, () =>
-      this.resumeAgentSession(handle, overrides, agentId, options, resumeOptions),
+      this.resumeAgentSession(handle, overrides, agentId, options, resumeOptions, storedRecord),
     );
   }
 
@@ -2970,32 +3060,37 @@ export class AgentManager {
     agentId?: string,
     options?: ResumeAgentOptions,
     resumeOptions?: AgentResumeSessionOptions,
+    storedRecord?: StoredAgentRecord,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     const resolvedAgentId = validateAgentId(
       agentId ?? this.idFactory(),
       "resumeAgentFromPersistence",
     );
-    const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    const mergedConfig = {
-      ...metadata,
-      ...overrides,
-      provider: handle.provider,
-    } as AgentSessionConfig;
+    const authoritativeConfig = resumeOptions?.authoritativeConfig === true;
+    const { mergedConfig, resumeHandle } = resolveResumeConfigAndHandle(
+      handle,
+      overrides,
+      authoritativeConfig,
+    );
     // Decide residency from durable state inside the lifecycle lane. A loader may
     // have read the record before a queued archive or restore completed. Residency is
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
-    const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
+    const record =
+      storedRecord ?? (this.registry ? await this.registry.get(resolvedAgentId) : null);
     const requestedPurpose = resumeOptions?.purpose;
     const purpose = await resolveResumePurpose(record, requestedPurpose, mergedConfig.cwd);
-    const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
+    const currentResumeOptions: AgentResumeSessionOptions = {
+      purpose,
+      ...(authoritativeConfig ? { authoritativeConfig: true } : {}),
+    };
 
     const launchEnv = record?.launchEnv;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
-      { purpose, env: launchEnv },
+      { purpose, env: launchEnv, resolveDefaultModel: !authoritativeConfig },
     );
     const client = this.requireClient(handle.provider);
     await this.requireProviderAvailableForSession(handle.provider, {
@@ -3027,7 +3122,7 @@ export class AgentManager {
     );
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
     const session = await client.resumeSession(
-      handle,
+      resumeHandle,
       providerLaunchConfig,
       launchContext,
       currentResumeOptions,
@@ -3037,8 +3132,8 @@ export class AgentManager {
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
       ...options,
-      // The caller read its metadata and attention before this turn in the lane; a setMetadata
-      // or attention clear queued ahead of it has saved a newer record, the one the open hooks saw.
+      // Stored loads pass the single in-lane snapshot here; explicit-handle callers may have
+      // read metadata and attention before a queued write updated the stored record.
       ...(record
         ? {
             metadata: record.metadata,
@@ -3053,8 +3148,8 @@ export class AgentManager {
       launchEnv,
       persistence:
         purpose === "interactive" && session.persistenceUpdatedOnResume
-          ? (session.describePersistence() ?? handle)
-          : handle,
+          ? (session.describePersistence() ?? resumeHandle)
+          : resumeHandle,
       restoring: true,
       importMissingHistory: true,
       // A history read can need an interactive runtime when the working directory still exists.
@@ -3349,17 +3444,15 @@ export class AgentManager {
     if (existingHead) {
       return null;
     }
-    if (!storedRecord.persistence) {
+    const handle = toAgentPersistenceHandle(
+      this.getRegisteredProviderIds(),
+      storedRecord.persistence,
+    );
+    if (!handle) {
       await this.timeline.open(scope);
       return null;
     }
-    const handle = toPersistenceHandle(storedRecord.persistence);
-    await this.resumeAgentFromPersistenceInternal(
-      handle,
-      toResumeConfigFromStored(storedRecord),
-      agentId,
-      toResumeOptionsFromStored(storedRecord),
-    );
+    await this.resumeStoredRecordUnlocked(storedRecord, handle);
     return this.requireSessionAgent(agentId);
   }
 
@@ -3409,29 +3502,7 @@ export class AgentManager {
     if (!storedRecord) {
       throw new AgentNotFoundError(agentId);
     }
-    if (storedRecord.persistence) {
-      return await this.resumeAgentFromPersistenceInternal(
-        toPersistenceHandle(storedRecord.persistence),
-        toResumeConfigFromStored(storedRecord),
-        agentId,
-        toResumeOptionsFromStored(storedRecord),
-      );
-    }
-    return await this.createAgentInternal(
-      toResumeConfigFromStored(storedRecord),
-      agentId,
-      {
-        approveProjectResources: !storedRecord.archivedAt,
-        labels: storedRecord.labels,
-        metadata: storedRecord.metadata,
-        workspaceId: storedRecord.workspaceId,
-        owner: storedRecord.owner,
-        profile: storedRecord.profile,
-        background: storedRecord.background,
-        env: storedRecord.launchEnv,
-      },
-      { history: "keep" },
-    );
+    return await this.loadStoredRecordUnlocked(storedRecord);
   }
 
   private async tryResumeCommittedEmptySegmentSwitch(
@@ -4816,6 +4887,7 @@ export class AgentManager {
               thinkingOptionId: effectiveThinkingOptionId,
             };
           }
+          this.refreshSessionPersistence(agent);
           this.touchUpdatedAt(agent);
           this.emitState(agent);
           return notice;

@@ -187,6 +187,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     isAuthoritativeHistoryReady,
     isInitialHistoryLoading,
     revealInitialHistory,
+    suppressInitialHide,
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onNearHistoryStart,
@@ -908,6 +909,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         alignItemsAtEnd
         initialScrollAtEnd
         estimatedListSize={estimatedListSize}
+        suppressInitialHide={suppressInitialHide}
         estimatedItemSize={ESTIMATED_NATIVE_STREAM_ITEM_SIZE}
         drawDistance={drawDistance}
         getEstimatedItemSize={getEstimatedItemSize}

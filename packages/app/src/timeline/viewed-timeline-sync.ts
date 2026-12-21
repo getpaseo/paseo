@@ -35,7 +35,7 @@ import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
   readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined>;
-  readTimelineSync?(serverId: string, agentId: string): CachedTimeline | undefined;
+  readTimelineSync?(serverId: string, agentId: string): CachedTimeline | null | undefined;
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void;
 }
 
@@ -150,15 +150,17 @@ class TimelineReplicaOwner implements TimelineReplica {
     }
     if (beforeTimeline.status !== "synced") {
       const stored = this.storage.readTimelineSync?.(this.serverId, agentId);
-      if (stored) {
+      if (stored !== undefined) {
         this.completeRestoration(agentId, () =>
-          applyCachedTimeline({
-            serverId: this.serverId,
-            agentId,
-            stored,
-            beforeTimeline,
-            isTurnSettled: () => this.settledDuringPreparation.has(agentId),
-          }),
+          stored
+            ? applyCachedTimeline({
+                serverId: this.serverId,
+                agentId,
+                stored,
+                beforeTimeline,
+                isTurnSettled: () => this.settledDuringPreparation.has(agentId),
+              })
+            : undefined,
         );
         return this.trackPreparation(agentId, () => this.prepareAgent(agentId));
       }
@@ -897,19 +899,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const loadedCache = new Set<string>();
   const cacheLoads = new Map<string, Promise<void>>();
   // Chats whose freshness answer is outstanding. No catch-up starts for them until it arrives.
-  // An "open" check stays `quiet`, short of "pending", until FRESHNESS_CHECK_QUIET_MS elapses.
-  const freshnessChecks = new Map<
-    string,
-    {
-      reason: FreshnessCheckReason;
-      quiet: boolean;
-      timer: ReturnType<typeof setTimeout> | null;
-    }
-  >();
-  // Opened chats without a cursor (for example, a display-only cache) cannot ask the daemon's
-  // freshness check, so they keep the same FRESHNESS_CHECK_QUIET_MS quiet window across their
-  // initial subscribe + tail catch-up before reporting "pending".
-  const openCatchUpQuiet = new Map<string, ReturnType<typeof setTimeout>>();
+  // `asked` marks an "open" check whose quiet window has started.
+  const freshnessChecks = new Map<string, { reason: FreshnessCheckReason; asked: boolean }>();
+  // An opened chat reports "checking", short of "pending", for FRESHNESS_CHECK_QUIET_MS. The window
+  // covers the daemon's answer and the catch-up behind it, or the subscribe and tail fetch of a
+  // chat that has no cursor to ask about.
+  const openQuiet = new Map<string, ReturnType<typeof setTimeout>>();
   const listeners = new Set<() => void>();
   let active = true;
   let connected = false;
@@ -949,28 +944,28 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     for (const listener of listeners) listener();
   };
 
-  const startOpenCatchUpQuiet = (agentId: string) => {
-    if (openCatchUpQuiet.has(agentId)) return;
+  const startOpenQuiet = (agentId: string) => {
+    if (openQuiet.has(agentId)) return;
     const timer = setTimeout(() => {
-      openCatchUpQuiet.delete(agentId);
+      openQuiet.delete(agentId);
       notifyListeners();
     }, FRESHNESS_CHECK_QUIET_MS);
-    openCatchUpQuiet.set(agentId, timer);
+    openQuiet.set(agentId, timer);
   };
 
-  const endOpenCatchUpQuiet = (agentId: string) => {
-    const timer = openCatchUpQuiet.get(agentId);
+  const endOpenQuiet = (agentId: string) => {
+    const timer = openQuiet.get(agentId);
     if (!timer) return;
     clearTimeout(timer);
-    openCatchUpQuiet.delete(agentId);
+    openQuiet.delete(agentId);
   };
 
-  const endAllOpenCatchUpQuiet = () => {
-    for (const agentId of openCatchUpQuiet.keys()) endOpenCatchUpQuiet(agentId);
+  const endAllOpenQuiet = () => {
+    for (const agentId of openQuiet.keys()) endOpenQuiet(agentId);
   };
 
   const setVisibilityCatchUpReady = (agentId: string) => {
-    endOpenCatchUpQuiet(agentId);
+    endOpenQuiet(agentId);
     const wasPending = visibilityCatchUpPending.delete(agentId);
     const hadError = visibilityCatchUpErrors.delete(agentId);
     const wasRetrying = manualRetries.delete(agentId);
@@ -983,7 +978,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     const message = error instanceof Error ? error.message : String(error);
     let changed = false;
     for (const agentId of agentIds) {
-      endOpenCatchUpQuiet(agentId);
+      endOpenQuiet(agentId);
       ports.onCatchUpSettled(agentId);
       if (manualRetries.delete(agentId)) changed = true;
       if (visibilityCatchUpPending.delete(agentId)) changed = true;
@@ -1002,32 +997,20 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   const startFreshnessCheck = (agentId: string, reason: FreshnessCheckReason = "open") => {
     if (freshnessChecks.has(agentId)) return;
-    freshnessChecks.set(agentId, { reason, quiet: true, timer: null });
+    freshnessChecks.set(agentId, { reason, asked: false });
   };
 
-  // The delay measures the daemon's answer, so it starts when the question is sent. On a cold
-  // start the cache read that precedes the question can outlast it on its own. Only opening a
+  // The quiet window measures the daemon's answer, so it starts when the question is sent. On a
+  // cold start the cache read that precedes the question can outlast it on its own. Only opening a
   // chat escalates. A reconnect already shows Reconnecting until the answer. A resume
   // kept its socket subscribed, so a slow answer is no reason to doubt the chat; a socket that
   // died quietly is caught by the foreground liveness probe and becomes a reconnect.
-  const startFreshnessCheckDelay = (agentId: string) => {
+  const markFreshnessAsked = (agentId: string) => {
     const check = freshnessChecks.get(agentId);
-    if (!check || check.timer || check.reason !== "open") return;
-    check.timer = setTimeout(() => {
-      check.quiet = false;
-      notifyListeners();
-    }, FRESHNESS_CHECK_QUIET_MS);
-  };
-
-  const endFreshnessCheck = (agentId: string) => {
-    const check = freshnessChecks.get(agentId);
-    if (!check) return;
-    if (check.timer) clearTimeout(check.timer);
-    freshnessChecks.delete(agentId);
-  };
-
-  const endAllFreshnessChecks = () => {
-    for (const agentId of freshnessChecks.keys()) endFreshnessCheck(agentId);
+    if (!check || check.asked || check.reason !== "open") return;
+    check.asked = true;
+    endOpenQuiet(agentId);
+    startOpenQuiet(agentId);
   };
 
   const cancelCatchUp = (agentId: string) => {
@@ -1249,7 +1232,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     timelines: Record<string, TimelineFreshness> | undefined,
   ) => {
     for (const agentId of checked) {
-      endFreshnessCheck(agentId);
+      freshnessChecks.delete(agentId);
       // A gap found during the check still needs its fetch; "current" only speaks for the cursor.
       if (timelines?.[agentId] === "current" && !pendingCatchUps.has(agentId)) {
         completeCurrentCatchUp(agentId);
@@ -1263,15 +1246,13 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   const askDaemonAboutFreshness = (checked: string[]) => {
     for (const agentId of checked) {
-      endOpenCatchUpQuiet(agentId);
       startFreshnessCheck(agentId);
-      startFreshnessCheckDelay(agentId);
+      markFreshnessAsked(agentId);
     }
     for (const [agentId, check] of freshnessChecks.entries()) {
       if (checked.includes(agentId)) continue;
-      const shouldKeepOpenQuiet = check.reason === "open" && check.quiet;
-      endFreshnessCheck(agentId);
-      if (shouldKeepOpenQuiet) startOpenCatchUpQuiet(agentId);
+      freshnessChecks.delete(agentId);
+      if (check.reason === "open" && !check.asked) startOpenQuiet(agentId);
     }
   };
 
@@ -1307,7 +1288,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (isReconcileSuperseded(generation)) return;
       membershipNeedsRetry = true;
       acknowledged = [];
-      for (const agentId of checked) endFreshnessCheck(agentId);
+      for (const agentId of checked) freshnessChecks.delete(agentId);
       for (const agentId of requested) cancelCatchUp(agentId);
       setVisibilityCatchUpError(requested, error);
       ports.reportError(error);
@@ -1357,8 +1338,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     for (const agentId of desired) {
       if (!nextDesired.includes(agentId)) {
         cancelCatchUp(agentId);
-        endFreshnessCheck(agentId);
-        endOpenCatchUpQuiet(agentId);
+        freshnessChecks.delete(agentId);
+        endOpenQuiet(agentId);
         visibilityCatchUpPending.delete(agentId);
         visibilityCatchUpErrors.delete(agentId);
         manualRetries.delete(agentId);
@@ -1389,9 +1370,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     const check = freshnessChecks.get(agentId);
     if (check) {
       if (check.reason === "reconnect") return "reattaching";
-      return check.quiet ? "checking" : "pending";
+      return check.asked && !openQuiet.has(agentId) ? "pending" : "checking";
     }
-    if (openCatchUpQuiet.has(agentId)) return "checking";
+    if (openQuiet.has(agentId)) return "checking";
     if (!ports.canCheckFreshness()) return "pending";
     if (!connected) return "reattaching";
     return isDesired(agentId) ? "pending" : "checking";
@@ -1499,8 +1480,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         acknowledged = [];
         membershipGeneration += 1;
         freshnessCheckOwed = false;
-        endAllFreshnessChecks();
-        endAllOpenCatchUpQuiet();
+        freshnessChecks.clear();
+        endAllOpenQuiet();
         for (const agentId of desired) cancelCatchUp(agentId);
         return;
       }
@@ -1540,8 +1521,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       visibilityCatchUpPending.clear();
       visibilityCatchUpErrors.clear();
       manualRetries.clear();
-      endAllFreshnessChecks();
-      endAllOpenCatchUpQuiet();
+      freshnessChecks.clear();
+      endAllOpenQuiet();
       notifyListeners();
       listeners.clear();
     },
