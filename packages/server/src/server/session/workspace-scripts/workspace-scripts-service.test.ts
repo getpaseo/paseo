@@ -29,6 +29,8 @@ import type {
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorkspaceScriptsService } from "./workspace-scripts-service.js";
+import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 
 const logger = pino({ level: "silent" });
 
@@ -71,6 +73,7 @@ interface BuildOptions {
   runtimeStore?: Pick<WorkspaceRuntimeStore, "get">;
   automationError?: Error;
   getGlobalServicePorts?: () => Promise<PaseoServicePortAllocation | undefined>;
+  lifecycle?: Pick<PluginLifecycle, "before">;
 }
 
 function buildService(options: BuildOptions = {}) {
@@ -96,7 +99,7 @@ function buildService(options: BuildOptions = {}) {
     getDaemonTcpHost: () => "127.0.0.1",
     resolveScriptHealth: null,
     getGlobalServicePorts: options.getGlobalServicePorts ?? (async () => undefined),
-    lifecycle: null,
+    lifecycle: options.lifecycle ?? null,
     logger,
     emit: (message) => emitted.push(message),
     publishStatusUpdate: (message) => published.push(message),
@@ -517,6 +520,43 @@ describe("start", () => {
         error: null,
       },
     });
+  });
+
+  test("asks command.run.before about the port script as setup, for the caller that starts the script", async () => {
+    const hookCalls: unknown[][] = [];
+    const lifecycle = {
+      async before(...args: unknown[]) {
+        hookCalls.push(args);
+        return { ...(args[1] as object), wrap: ["/usr/bin/sandbox-run"] };
+      },
+    } as unknown as Pick<PluginLifecycle, "before">;
+    const caller: DaemonCaller = {
+      account: { id: "acct-1", service: false, label: "Phone", permissions: [], metadata: {} },
+      origin: { sessionId: "session-1", transport: "direct" },
+    };
+    const { service, spawnCalls } = buildService({ lifecycle });
+    await service.start(request, caller);
+
+    expect(spawnCalls).toHaveLength(1);
+    await expect(
+      spawnCalls[0].prepareCommand?.({
+        command: "/usr/bin/portmake",
+        env: { PASEO_SCRIPTNAME: "app" },
+      }),
+    ).resolves.toEqual({ env: { PASEO_SCRIPTNAME: "app" }, wrap: ["/usr/bin/sandbox-run"] });
+    expect(hookCalls).toEqual([
+      [
+        "command.run.before",
+        {
+          workspaceId: "ws-1",
+          cwd: "/tmp/repo",
+          purpose: "setup",
+          command: "/usr/bin/portmake",
+          env: { PASEO_SCRIPTNAME: "app" },
+        },
+        caller,
+      ],
+    ]);
   });
 
   test("reports the launcher error when spawning fails", async () => {
