@@ -11,6 +11,7 @@ import {
   shouldPruneWorkspaceAgentTab,
   workspaceAgentVisibilityEqual,
 } from "@/workspace-tabs/agent-visibility";
+import { countFieldReads } from "@/test/count-field-reads";
 import { IterationCountingMap } from "@/test/iteration-counting-map";
 
 function makeAgent(input: {
@@ -673,9 +674,10 @@ describe("workspace agent visibility", () => {
     });
 
     it("returns the cached result without walking agents when a stream tick leaves them unchanged", () => {
+      // Copies: watching reads rewrites the objects, and other tests share these fixtures.
       const agents = new IterationCountingMap<string, Agent>([
-        [parent.id, parent],
-        [otherWorkspace.id, otherWorkspace],
+        [parent.id, { ...parent }],
+        [otherWorkspace.id, { ...otherWorkspace }],
       ]);
       seedSession(agents);
       const select = createWorkspaceAgentVisibilitySelector({
@@ -683,6 +685,7 @@ describe("workspace agent visibility", () => {
         workspaceId: WORKSPACE_ID,
       });
       const before = select(useSessionStore.getState());
+      const reads = countFieldReads(agents.values());
       const iterationsAfterFirstSelect = agents.iterations;
 
       for (let tick = 0; tick < 100; tick += 1) {
@@ -692,6 +695,7 @@ describe("workspace agent visibility", () => {
 
       expect(useSessionStore.getState().sessions[SERVER_ID]?.agents).toBe(agents);
       expect(agents.iterations).toBe(iterationsAfterFirstSelect);
+      expect(reads()).toBe(0);
       expect(before.activeAgentIds).toEqual(new Set([parent.id]));
     });
 

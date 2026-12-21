@@ -97,7 +97,6 @@ describe("applyLegacyDaemonWorkspaceOwnership", () => {
       serverId: SERVER_ID,
       agent: oldDaemonUpdate,
     });
-    useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
     useSessionStore.getState().setAgents(SERVER_ID, new Map([[stampedUpdate.id, stampedUpdate]]));
     const visibility = deriveWorkspaceAgentVisibility({
       session: useSessionStore.getState().sessions[SERVER_ID],

@@ -17,6 +17,7 @@ import {
   selectSubagentBucket,
   selectWorkspaceBucket,
 } from "./session-agent-index";
+import { countFieldReads } from "@/test/count-field-reads";
 import { IterationCountingMap } from "@/test/iteration-counting-map";
 
 const HOST = "host-a";
@@ -284,18 +285,8 @@ describe("indexed selectors on a large account", () => {
 
   /** Counts the fields read from here on of the agents `skip` does not name. */
   function watchReads(skip: (agent: Agent) => boolean): () => number {
-    let reads = 0;
     const agents = [...session().agents.values(), ...session(OTHER_HOST).agents.values()];
-    for (const agent of agents.filter((candidate) => !skip(candidate))) {
-      for (const [field, value] of Object.entries(agent)) {
-        const get = () => {
-          reads += 1;
-          return value;
-        };
-        Object.defineProperty(agent, field, { get, enumerable: true });
-      }
-    }
-    return () => reads;
+    return countFieldReads(agents.filter((agent) => !skip(agent)));
   }
 
   const isSharedParent = (agent: Agent) => agent.serverId === HOST && agent.id === "agent-0-0";
