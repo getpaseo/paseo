@@ -1,25 +1,51 @@
-import type { UsageInput } from "../shared/input.js";
-import { promises as fs } from "node:fs";
-import { homedir } from "node:os";
+import type { OidcUsageInput, UsageInput } from "../shared/input.js";
 import { join } from "node:path";
 import { z } from "zod";
-import { execCommand } from "@getpaseo/plugin/server";
 import {
   hashAccountKey,
+  isWrapperLaunch,
   toneFromUsedPct,
   unavailable,
   windowFromUsedPct,
   type UsageAccount,
   type UsageDetail,
   type UsageReport,
+  type UsageScope,
   type UsageWindow,
 } from "@getpaseo/plugin/server/usage";
+import {
+  API_KEY_ENV,
+  API_KEY_KEYRING_SERVICE,
+  configuredTokenStore,
+  isOidcEnabled,
+  isValidHttpsOrigin,
+  jwtEmail,
+  matchingStoredTenant,
+  oidcAccountKey,
+  oidcIdTokenExpiresAtMs,
+  oidcSubjectKey,
+  readDotenvApiKey,
+  readKeyringIfSupported,
+  readOidcTokens,
+  resolveEffectiveAuthMode,
+  resolveOidcConfig,
+  resolveVibeHome,
+  systemEnvironment,
+  type OidcTokens,
+  type UsageEnvironment,
+} from "./credentials.js";
 
-const BUDGET_URL = "https://api.mistral.ai/v1/billing/budget";
-const API_KEY_ENV = "MISTRAL_API_KEY";
-// Vibe stores its login under this service, with the env var name as the account.
-const KEYCHAIN_SERVICE = "ai.mistral.vibe";
-const KEYCHAIN_TIMEOUT_MS = 2_000;
+export type { UsageEnvironment } from "./credentials.js";
+
+const DEFAULT_API_ORIGIN = "https://api.mistral.ai";
+const BUDGET_PATH = "/v1/billing/budget";
+const WORKSPACES_PATH = "/v1/users/me/workspaces";
+const WORKSPACES_PAGE_SIZE = 100;
+const WORKSPACES_MAX_PAGES = 10;
+const HTTP_TIMEOUT_MS = 15_000;
+
+// Printable ASCII without spaces: the only tokens an HTTP header can carry, and Vibe refuses the rest.
+const SENDABLE_TOKEN = /^[\x21-\x7e]+$/;
 
 const BudgetSchema = z.object({
   usage_percentage: z.number().finite().nonnegative(),
@@ -29,6 +55,14 @@ const BudgetSchema = z.object({
 const BudgetResponseSchema = z.object({
   vibe_budget: z.unknown().optional(),
   api_budget: z.unknown().optional(),
+});
+const WorkspacesPageSchema = z.object({
+  workspaces: z.array(
+    z.object({
+      id: z.string().min(1),
+      organization_id: z.string().min(1),
+    }),
+  ),
 });
 
 const BUDGETS = [
@@ -50,97 +84,110 @@ const BUDGETS = [
   },
 ] as const;
 
-function vibeHome(env: UsageEnvironment): string {
-  return env.variables["VIBE_HOME"] || join(env.homeDir, ".vibe");
-}
+type ApiKeyInput = Exclude<UsageInput, { store: "oidc" }>;
 
-// Vibe reads `$VIBE_HOME/.env` with python-dotenv, so a line here means what it means there:
-// optional `export`, quoted or unquoted key and value, ` # comment` tails, and the last assignment
-// wins, even an empty one (an empty value is no key).
-const DOTENV_LINE =
-  /^\s*(?:export\s+)?(?:'([^']+)'|([^=#\s]+))\s*=\s*(?:'((?:\\'|[^'])*)'|"((?:\\"|[^"])*)"|(.*))/;
-
-function parseDotenvValue(content: string, name: string): string | undefined {
-  let found: string | undefined;
-  for (const line of content.split(/\r\n|\n|\r/)) {
-    const match = DOTENV_LINE.exec(line);
-    if (!match || (match[1] ?? match[2]) !== name) continue;
-    const quoted = match[3] ?? match[4];
-    const value =
-      quoted !== undefined
-        ? quoted.replace(/\\(["'\\])/g, "$1")
-        : (match[5] ?? "").replace(/\s+#.*/, "").trimEnd();
-    found = value;
-  }
-  return found || undefined;
-}
-
-/** Everything the usage source takes from the machine, so tests can supply synthetic ones. */
-export interface UsageEnvironment {
-  fetch: typeof fetch;
-  platform: NodeJS.Platform;
-  /** The environment variables Vibe would see: `MISTRAL_API_KEY` and `VIBE_HOME`. */
-  variables: Readonly<Record<string, string | undefined>>;
-  /** The user's home directory, where Vibe keeps `.vibe` unless `VIBE_HOME` says otherwise. */
-  homeDir: string;
-  /** The Keychain password Vibe stored under `service` for `MISTRAL_API_KEY`, if any. */
-  readKeychain(service: string): Promise<string | undefined>;
-}
-
-async function readMacKeychain(service: string): Promise<string | undefined> {
-  try {
-    // The absolute path, as Vibe uses: a `security` planted on PATH must not see Keychain queries.
-    const { stdout } = await execCommand(
-      "/usr/bin/security",
-      ["find-generic-password", "-a", API_KEY_ENV, "-w", "-s", service],
-      { timeout: KEYCHAIN_TIMEOUT_MS },
-    );
-    return stdout.trim() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-const systemEnvironment: UsageEnvironment = {
-  fetch: (input, init) => fetch(input, init),
-  platform: process.platform,
-  variables: process.env,
-  homeDir: homedir(),
-  readKeychain: readMacKeychain,
-};
-
-async function readApiKey(input: UsageInput, env: UsageEnvironment): Promise<string | undefined> {
+async function readApiKey(input: ApiKeyInput, env: UsageEnvironment): Promise<string | undefined> {
   if (input.store === "env") return env.variables[API_KEY_ENV] || undefined;
-  if (input.store === "keychain") return env.readKeychain(KEYCHAIN_SERVICE);
-  try {
-    // Vibe never reads a FIFO (e.g. a 1Password environment file): opening one blocks.
-    if (!(await fs.stat(input.path)).isFile()) return undefined;
-    return parseDotenvValue(await fs.readFile(input.path, "utf8"), API_KEY_ENV);
-  } catch {
-    return undefined;
+  if (input.store === "keychain") {
+    return readKeyringIfSupported(env, API_KEY_KEYRING_SERVICE, API_KEY_ENV);
   }
+  return readDotenvApiKey(input.path);
 }
 
-// Printable ASCII without spaces: the only keys an HTTP header can carry, and Vibe refuses the rest.
-const SENDABLE_KEY = /^[\x21-\x7e]+$/;
+interface TenantHeaders {
+  "x-external-organization-id": string;
+  "x-external-workspace-id"?: string;
+}
 
-export async function fetchUsage(
-  input: UsageInput,
-  env: UsageEnvironment = systemEnvironment,
-): Promise<UsageReport> {
-  const apiKey = await readApiKey(input, env);
-  if (!apiKey) throw new Error("Mistral Vibe login store no longer exists");
-  // An invalid header value makes fetch throw an error that quotes the whole Bearer value.
-  if (!SENDABLE_KEY.test(apiKey)) {
-    throw new Error("Mistral Vibe login is not a valid API key (check for stray whitespace)");
+function buildTenantHeaders(organizationId: string, workspaceId?: string): TenantHeaders {
+  return {
+    "x-external-organization-id": organizationId,
+    ...(workspaceId ? { "x-external-workspace-id": workspaceId } : {}),
+  };
+}
+
+type TenantResolution =
+  | { status: "ok"; headers: TenantHeaders }
+  | { status: "rejected"; httpStatus: number }
+  | { status: "missing" };
+
+async function discoverTenantHeaders(
+  audience: string,
+  idToken: string,
+  workspaceSelection: string | undefined,
+  env: UsageEnvironment,
+): Promise<TenantResolution> {
+  const base = audience.replace(/\/+$/, "");
+  for (let page = 0; page < WORKSPACES_MAX_PAGES; page += 1) {
+    const offset = page * WORKSPACES_PAGE_SIZE;
+    const res = await env
+      .fetch(`${base}${WORKSPACES_PATH}?limit=${WORKSPACES_PAGE_SIZE}&offset=${offset}`, {
+        method: "GET",
+        redirect: "error",
+        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+        headers: { Authorization: `Bearer ${idToken}`, Accept: "application/json" },
+      })
+      .catch(() => {
+        throw new Error("Could not reach the Mistral workspace API");
+      });
+    if (res.status === 401) return { status: "rejected", httpStatus: res.status };
+    if (!res.ok) throw new Error(`Mistral workspace API returned ${res.status}`);
+    const parsed = WorkspacesPageSchema.safeParse(
+      await res.json().catch(() => {
+        throw new Error("Mistral returned an unreadable workspace response");
+      }),
+    );
+    if (!parsed.success) throw new Error("Mistral returned an invalid workspace response");
+    for (const workspace of parsed.data.workspaces) {
+      if (!workspaceSelection || workspace.id === workspaceSelection) {
+        return {
+          status: "ok",
+          headers: buildTenantHeaders(workspace.organization_id, workspace.id),
+        };
+      }
+    }
+    if (parsed.data.workspaces.length < WORKSPACES_PAGE_SIZE) break;
   }
+  return { status: "missing" };
+}
 
+async function resolveOidcTenantHeaders(
+  input: OidcUsageInput,
+  tokens: OidcTokens,
+  env: UsageEnvironment,
+): Promise<TenantResolution> {
+  if (input.organizationId) {
+    return {
+      status: "ok",
+      headers: buildTenantHeaders(input.organizationId, input.workspaceId),
+    };
+  }
+  const storedTenant = matchingStoredTenant(tokens, input.workspaceId);
+  if (storedTenant) {
+    return {
+      status: "ok",
+      headers: buildTenantHeaders(
+        storedTenant.organization_id,
+        storedTenant.workspace_id || undefined,
+      ),
+    };
+  }
+  return discoverTenantHeaders(input.audience, tokens.id_token, input.workspaceId, env);
+}
+
+async function fetchBudgetReport(
+  origin: string,
+  headers: Record<string, string>,
+  env: UsageEnvironment,
+  forbiddenActor: "key" | "account",
+): Promise<UsageReport> {
+  const url = `${origin.replace(/\/+$/, "")}${BUDGET_PATH}`;
   const res = await env
-    .fetch(BUDGET_URL, {
+    .fetch(url, {
       method: "GET",
       redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+      headers: { ...headers, Accept: "application/json" },
     })
     .catch(() => {
       // Never forward the raw error: a fetch failure can echo the request headers.
@@ -150,10 +197,10 @@ export async function fetchUsage(
     return unavailable({ kind: "rejected", status: res.status, refreshedBy: "vibe" });
   }
   if (res.status === 403) {
+    const actor = forbiddenActor === "key" ? "The key" : "Your account";
     return unavailable({
       kind: "no_quota",
-      detail:
-        "Mistral denied billing access (403). The key may lack see_org_inference_usage permission.",
+      detail: `Mistral denied billing access (403). ${actor} may lack see_org_inference_usage permission.`,
     });
   }
   if (res.status === 404) {
@@ -212,32 +259,215 @@ export async function fetchUsage(
   return { status: "available", windows, details };
 }
 
-/** What distinguishes one login from another of the same store; keeps account keys stable. */
-function accountLocator(input: UsageInput): string {
+async function fetchOidcUsage(input: OidcUsageInput, env: UsageEnvironment): Promise<UsageReport> {
+  if (!isValidHttpsOrigin(input.audience)) {
+    throw new Error("Mistral Vibe OIDC configuration has an invalid audience URL");
+  }
+  const tokens = await readOidcTokens(input, env);
+  if (!tokens) throw new Error("Mistral Vibe login store no longer exists");
+  if (input.subjectKey && oidcSubjectKey(tokens) !== input.subjectKey) {
+    throw new Error(
+      "This Mistral Vibe login now belongs to a different account. Refresh the usage list.",
+    );
+  }
+  const currentOrgId =
+    input.organizationId ?? matchingStoredTenant(tokens, input.workspaceId)?.organization_id;
+  if (input.expectedOrgId && currentOrgId && currentOrgId !== input.expectedOrgId) {
+    throw new Error(
+      "This Mistral Vibe login now belongs to a different account. Refresh the usage list.",
+    );
+  }
+
+  const expiresAtMs = oidcIdTokenExpiresAtMs(tokens);
+  if (expiresAtMs <= env.now()) {
+    return unavailable({
+      kind: "expired",
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      refreshedBy: "vibe",
+    });
+  }
+  if (!SENDABLE_TOKEN.test(tokens.id_token)) {
+    throw new Error("Mistral Vibe OIDC token is invalid");
+  }
+
+  const tenant = await resolveOidcTenantHeaders(input, tokens, env);
+  if (tenant.status === "rejected") {
+    return unavailable({ kind: "rejected", status: tenant.httpStatus, refreshedBy: "vibe" });
+  }
+  if (tenant.status === "missing") {
+    return unavailable({
+      kind: "no_quota",
+      detail: "No accessible Mistral workspace found for this account.",
+    });
+  }
+
+  if (
+    !SENDABLE_TOKEN.test(tenant.headers["x-external-organization-id"]) ||
+    (tenant.headers["x-external-workspace-id"] &&
+      !SENDABLE_TOKEN.test(tenant.headers["x-external-workspace-id"]))
+  ) {
+    throw new Error("Mistral Vibe OIDC tenant header is invalid");
+  }
+
+  return fetchBudgetReport(
+    input.audience,
+    { Authorization: `Bearer ${tokens.id_token}`, ...tenant.headers },
+    env,
+    "account",
+  );
+}
+
+export async function fetchUsage(
+  input: UsageInput,
+  env: UsageEnvironment = systemEnvironment,
+): Promise<UsageReport> {
+  if (input.store === "oidc") return fetchOidcUsage(input, env);
+
+  const apiKey = await readApiKey(input, env);
+  if (!apiKey) throw new Error("Mistral Vibe login store no longer exists");
+  // An invalid header value makes fetch throw an error that quotes the whole Bearer value.
+  if (!SENDABLE_TOKEN.test(apiKey)) {
+    throw new Error("Mistral Vibe login is not a valid API key (check for stray whitespace)");
+  }
+
+  return fetchBudgetReport(DEFAULT_API_ORIGIN, { Authorization: `Bearer ${apiKey}` }, env, "key");
+}
+
+/** What distinguishes one API-key login from another of the same store; keeps account keys stable. */
+function accountLocator(input: ApiKeyInput): string {
   if (input.store === "env") return API_KEY_ENV;
-  if (input.store === "keychain") return KEYCHAIN_SERVICE;
+  if (input.store === "keychain") return API_KEY_KEYRING_SERVICE;
   return input.path;
 }
 
-/** Same precedence as Vibe: process env, then `$VIBE_HOME/.env`, then the macOS Keychain. */
-export async function discover(env: UsageEnvironment = systemEnvironment): Promise<UsageAccount[]> {
-  const candidates: UsageInput[] = [
-    { store: "env" },
-    { store: "dotenv", path: join(vibeHome(env), ".env") },
-  ];
-  if (env.platform === "darwin") {
-    candidates.push({ store: "keychain" });
-  }
-  for (const input of candidates) {
-    if (await readApiKey(input, env)) {
-      return [
-        {
-          key: hashAccountKey(`mistral-vibe:${input.store}:${accountLocator(input)}`),
-          harness: "Vibe",
-          input,
-        },
-      ];
+function apiKeyAccount(input: ApiKeyInput): UsageAccount {
+  return {
+    key: hashAccountKey(`mistral-vibe:${input.store}:${accountLocator(input)}`),
+    harness: "Vibe",
+    provider: "mistral-vibe",
+    input,
+  };
+}
+
+async function discoverOidcAccount(
+  vibeHome: string,
+  variables: Readonly<Record<string, string | undefined>>,
+  env: UsageEnvironment,
+): Promise<UsageAccount | undefined> {
+  const tokenStore = configuredTokenStore(variables);
+  if (tokenStore === "memory" || tokenStore === "invalid") return undefined;
+  const config = resolveOidcConfig(variables);
+  if (!config) return undefined;
+  const baseLocator: OidcUsageInput = {
+    store: "oidc",
+    vibeHome,
+    ...(tokenStore ? { tokenStore } : {}),
+    issuer: config.issuer,
+    clientId: config.clientId,
+    audience: config.audience,
+    ...(config.organizationId ? { organizationId: config.organizationId } : {}),
+    ...(config.workspaceId ? { workspaceId: config.workspaceId } : {}),
+  };
+  const tokens = await readOidcTokens(baseLocator, env, variables);
+  if (!tokens) return undefined;
+  const key = oidcAccountKey(tokens, config.organizationId, config.workspaceId);
+  const label = jwtEmail(tokens.id_token);
+  const expectedOrgId =
+    config.organizationId ?? matchingStoredTenant(tokens, config.workspaceId)?.organization_id;
+  const input: OidcUsageInput = {
+    ...baseLocator,
+    subjectKey: oidcSubjectKey(tokens),
+    ...(expectedOrgId ? { expectedOrgId } : {}),
+  };
+  return {
+    key,
+    ...(label ? { label } : {}),
+    harness: "Vibe",
+    provider: "mistral-vibe",
+    input,
+  };
+}
+
+async function discoverApiKeyAccount(
+  vibeHome: string,
+  variables: Readonly<Record<string, string | undefined>>,
+  env: UsageEnvironment,
+): Promise<UsageAccount | undefined> {
+  const effectiveEnvKey = variables[API_KEY_ENV] || undefined;
+  if (effectiveEnvKey) {
+    // Only reference `{ store: "env" }` when the daemon environment holds this same key.
+    // A launch- or session-only `MISTRAL_API_KEY` cannot be placed in `input`, and falling
+    // through to local files or Keychain would report the wrong account.
+    if (env.variables[API_KEY_ENV] === effectiveEnvKey) {
+      return apiKeyAccount({ store: "env" });
     }
+    return undefined;
   }
-  return [];
+
+  const dotenvPath = join(vibeHome, ".env");
+  if (await readDotenvApiKey(dotenvPath)) {
+    return apiKeyAccount({ store: "dotenv", path: dotenvPath });
+  }
+  if (await readKeyringIfSupported(env, API_KEY_KEYRING_SERVICE, API_KEY_ENV, variables)) {
+    return apiKeyAccount({ store: "keychain" });
+  }
+  return undefined;
+}
+
+function scopedVariables(
+  scope: UsageScope,
+  env: UsageEnvironment,
+): { variables: Readonly<Record<string, string | undefined>>; homeDir: string } {
+  if (scope.kind === "session") {
+    const variables = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
+    const homeDir = variables["HOME"] || variables["USERPROFILE"] || env.homeDir;
+    return { variables, homeDir };
+  }
+  const variables = scope.launch ? { ...env.variables, ...scope.launch.env } : env.variables;
+  const homeDir = scope.launch
+    ? variables["HOME"] || variables["USERPROFILE"] || env.homeDir
+    : env.homeDir;
+  return { variables, homeDir };
+}
+
+/**
+ * Discovers the active Mistral Vibe login (OIDC auth account or API key) for `scope`,
+ * matching Vibe 3.2.7's auth-mechanism precedence and storage layout across macOS, Linux,
+ * and Windows.
+ */
+export async function discover(
+  scope: UsageScope = { kind: "global" },
+  env: UsageEnvironment = systemEnvironment,
+): Promise<UsageAccount[]> {
+  if (scope.kind === "session" && scope.provider !== "mistral-vibe") return [];
+  if (isWrapperLaunch({ launch: scope.launch, expectedBinary: "vibe-acp" })) return [];
+
+  const { variables, homeDir } = scopedVariables(scope, env);
+  const vibeHome = resolveVibeHome(variables, homeDir);
+  const mode = await resolveEffectiveAuthMode(variables, vibeHome);
+
+  if (mode === "oidc") {
+    const account = await discoverOidcAccount(vibeHome, variables, env);
+    return account ? [account] : [];
+  }
+  if (mode === "api_key") {
+    const account = await discoverApiKeyAccount(vibeHome, variables, env);
+    return account ? [account] : [];
+  }
+
+  // Auto mode (no persisted auth_mechanism.json and no env MISTRAL_API_KEY):
+  // when OIDC is enabled (default in Vibe 3.2.7), a stored OIDC session wins over
+  // legacy API keys; when disabled, durable API keys win and an existing OIDC session
+  // still resolves as a rollback safeguard.
+  if (isOidcEnabled(variables)) {
+    const oidc = await discoverOidcAccount(vibeHome, variables, env);
+    if (oidc) return [oidc];
+    const apiKey = await discoverApiKeyAccount(vibeHome, variables, env);
+    return apiKey ? [apiKey] : [];
+  }
+
+  const apiKey = await discoverApiKeyAccount(vibeHome, variables, env);
+  if (apiKey) return [apiKey];
+  const oidc = await discoverOidcAccount(vibeHome, variables, env);
+  return oidc ? [oidc] : [];
 }
