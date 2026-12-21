@@ -26,7 +26,7 @@ export function resolveWorkspaceReadStateFlags({
 } {
   return {
     hasClearableAttention: statusBucket === "attention" || statusBucket === "failed",
-    // Older daemons report status without agent eligibility.
+    // COMPAT(hasReadAgent): added after v0.22.2, remove after 2027-06-21 once all supported daemons report unread eligibility.
     canMarkUnread: supportsMarkUnread && statusBucket === "done" && hasReadAgent !== false,
   };
 }

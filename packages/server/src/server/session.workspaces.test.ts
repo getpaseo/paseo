@@ -2171,11 +2171,18 @@ test.each([
     "background parent",
     [
       {
-        ...makeAgent({ id: "parent", cwd: REPO_CWD, workspaceId: REPO_CWD, status: "idle" }),
+        ...makeAgent({
+          id: "parent",
+          cwd: REPO_CWD,
+          workspaceId: REPO_CWD,
+          status: "idle",
+          updatedAt: "2026-03-30T15:00:00.000Z",
+        }),
         background: true,
       },
       makeAgent({
         id: "child",
+        updatedAt: "2026-03-30T16:00:00.000Z",
         cwd: REPO_CWD,
         workspaceId: REPO_CWD,
         status: "idle",
