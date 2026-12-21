@@ -22773,6 +22773,10 @@ describe("AgentManager.applyAgentConfig", () => {
     // Confirm the resident history session was upgraded before validation (not treated as asleep).
     expect(historySession.closeCalls).toBe(historyCloseCountBefore + 1);
     expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).not.toBe("history");
+    // ensureInteractiveSession returns a snapshot so mutating top-level fields cannot leak into manager state.
+    const snapshot = await fixture.manager.ensureInteractiveSession(created.id);
+    snapshot.currentModeId = "mutated-outside-manager";
+    expect(fixture.manager.getAgent(created.id)?.currentModeId).toBe("default");
     // Stored record must not be poisoned by the rejected mode.
     expect((await fixture.storage.get(created.id))?.lastModeId).toBe("default");
     expect((await fixture.storage.get(created.id))?.config?.modeId).toBe("default");

@@ -522,6 +522,14 @@ function applyConfigModelField(input: {
   };
 }
 
+function mergeOwnProviderOptions(input: {
+  options: ProviderOptions | undefined;
+  patch: ProviderOptionsPatch;
+}): ProviderOptions | undefined {
+  const merged = applyProviderOptionsPatch(input);
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 function applyConfigPatchToStoredRecord(input: {
   record: StoredAgentRecord;
   patch: AgentConfigPatch;
@@ -563,11 +571,11 @@ function applyConfigPatchToStoredRecord(input: {
   }
 
   if (patch.options) {
-    const mergedOptions = applyProviderOptionsPatch({
+    const mergedOptions = mergeOwnProviderOptions({
       options: existingOptions,
       patch: patch.options,
     });
-    if (Object.keys(mergedOptions).length > 0) {
+    if (mergedOptions) {
       nextConfig.providerOptions = mergedOptions;
     } else {
       delete nextConfig.providerOptions;
@@ -5159,17 +5167,18 @@ export class AgentManager {
     const { config } = input;
     const opened = input.session.openOptionsPatch;
     if (!opened || Object.keys(opened).length === 0) return config;
-    const own = applyProviderOptionsPatch({ options: config.providerOptions, patch: opened });
-    return { ...config, providerOptions: Object.keys(own).length > 0 ? own : undefined };
+    return {
+      ...config,
+      providerOptions: mergeOwnProviderOptions({ options: config.providerOptions, patch: opened }),
+    };
   }
 
   private storeOptionsPatch(input: { agent: ManagedAgent; patch: ProviderOptionsPatch }): void {
     const { agent } = input;
-    const own = applyProviderOptionsPatch({
+    agent.config.providerOptions = mergeOwnProviderOptions({
       options: agent.config.providerOptions,
       patch: input.patch,
     });
-    agent.config.providerOptions = Object.keys(own).length > 0 ? own : undefined;
   }
 
   /**
@@ -6100,14 +6109,14 @@ export class AgentManager {
     }
   }
 
-  async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
+  async ensureInteractiveSession(agentId: string): Promise<ManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       await this.runLifecycleMutation(agentId, () =>
         this.ensureInteractiveSessionUnlocked(agentId),
       );
     }
-    return this.requireSessionAgent(agentId);
+    return { ...this.requireSessionAgent(agentId) };
   }
 
   /** Inside the agent's lane: a history session is upgraded before anything is applied to it. */
@@ -7361,7 +7370,8 @@ export class AgentManager {
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
     let agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
-      agent = await this.ensureInteractiveSession(agentId);
+      await this.ensureInteractiveSession(agentId);
+      agent = this.requireSessionAgent(agentId);
     }
     // An interactive session acquires its rewind lock without yielding: without an active run,
     // the rewind holds the run from its call, so no prompt starts while it reads the history.
