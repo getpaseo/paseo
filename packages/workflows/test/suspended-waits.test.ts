@@ -167,6 +167,26 @@ describe("suspending a step", () => {
       expect(await store.listRuns()).toHaveLength(1);
     },
   );
+
+  it("cancels only its own gate when another engine replaced the attempt first", async () => {
+    const { store, createEngine } = createHost();
+    const other = createEngine();
+    const late = createEngine({
+      ...store,
+      async suspendStepAttempt(...args) {
+        const [run] = await store.listRuns();
+        await other.pause(run!.id);
+        await other.resume(run!.id);
+        return store.suspendStepAttempt(...args);
+      },
+    });
+
+    const run = await late.start({ workflowId: WAITING_WORKFLOWS.gate.id });
+
+    const open = await store.listOpenGates();
+    expect(open.map((gate) => gate.attemptId)).toEqual([run.attempts[1]!.id]);
+    expect((await other.resolveGate(open[0]!.id, { choice: "go" })).status).toBe("done");
+  });
 });
 
 const STARTED_AT = new Date("2026-01-01T00:00:00.000Z");
@@ -240,6 +260,29 @@ describe("memory store suspendStepAttempt", () => {
     expect(await store.suspendStepAttempt(attempt.id, WAIT, PARKED_AT)).toBeUndefined();
     expect(await store.suspendStepAttempt("att_missing", WAIT, PARKED_AT)).toBeUndefined();
     expect(await store.loadRun(runId)).toEqual(before);
+  });
+});
+
+describe("memory store cancelGate", () => {
+  it("cancels that gate alone, and only while it is open", async () => {
+    const { store, runId, attempt } = await createRunningAttempt();
+    const openGate = () =>
+      store.openGate({
+        runId,
+        workflowId: "wf",
+        stepId: "work",
+        attemptId: attempt.id,
+        title: "Go?",
+        choices: [{ id: "go", label: "Go" }],
+        openedAt: STARTED_AT,
+      });
+    const first = await openGate();
+    const second = await openGate();
+
+    expect(await store.cancelGate(first.id)).toEqual({ ...first, status: "cancelled" });
+    expect(await store.listOpenGates()).toEqual([second]);
+    expect(await store.cancelGate(first.id)).toBeUndefined();
+    expect(await store.cancelGate("gate_missing")).toBeUndefined();
   });
 });
 

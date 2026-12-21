@@ -804,9 +804,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       { kind: "gate", gateId: gate.id, wakeAt: expiresAt },
       openedAt,
     );
-    // The run was cancelled or paused while the gate opened, so nobody should answer it.
+    // The attempt was taken while its gate opened, so nobody should answer it. The run may
+    // already have a replacement gate, which stays open.
     if (suspended === undefined) {
-      await store.cancelRunGates(run.id);
+      await store.cancelGate(gate.id);
       return { done: false };
     }
     await gates.onGateOpened(gate);

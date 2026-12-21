@@ -726,6 +726,15 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       return cloneGate(gate);
     },
 
+    async cancelGate(gateId: string): Promise<WorkflowGateRecord | undefined> {
+      const gate = gates.get(gateId);
+      if (gate === undefined || gate.status !== "open") {
+        return undefined;
+      }
+      gate.status = "cancelled";
+      return cloneGate(gate);
+    },
+
     async cancelRunGates(runId: string): Promise<readonly WorkflowGateRecord[]> {
       const cancelled: WorkflowGateRecord[] = [];
       for (const gate of gates.values()) {

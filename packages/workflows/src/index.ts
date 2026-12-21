@@ -475,6 +475,8 @@ export interface WorkflowStore {
   listOpenGates(filter?: ListOpenGatesFilter): Promise<readonly WorkflowGateRecord[]>;
   resolveGate(gateId: string, resolution: GateResolution): Promise<WorkflowGateRecord | undefined>;
   expireGate(gateId: string): Promise<WorkflowGateRecord | undefined>;
+  /** Cancels one gate. Resolves to `undefined`, changing nothing, unless it is open. */
+  cancelGate(gateId: string): Promise<WorkflowGateRecord | undefined>;
   cancelRunGates(runId: string): Promise<readonly WorkflowGateRecord[]>;
 }
 
