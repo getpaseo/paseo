@@ -1293,6 +1293,21 @@ export const DeleteAgentRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+const AgentSubscriptionsListRequestSchema = z.object({
+  type: z.literal("agent.subscriptions.list.request"),
+  agentId: z.string().min(1),
+  requestId: z.string(),
+});
+
+const AgentSubscriptionsSubscribeRequestSchema = AgentSubscriptionsListRequestSchema.extend({
+  type: z.literal("agent.subscriptions.subscribe.request"),
+  targetAgentId: z.string().min(1),
+});
+
+const AgentSubscriptionsUnsubscribeRequestSchema = AgentSubscriptionsSubscribeRequestSchema.extend({
+  type: z.literal("agent.subscriptions.unsubscribe.request"),
+});
+
 export const ArchiveAgentRequestMessageSchema = z.object({
   type: z.literal("archive_agent_request"),
   agentId: z.string(),
@@ -4304,6 +4319,9 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   FetchAgentRequestMessageSchema,
   DeleteAgentRequestMessageSchema,
   ArchiveAgentRequestMessageSchema,
+  AgentSubscriptionsListRequestSchema,
+  AgentSubscriptionsSubscribeRequestSchema,
+  AgentSubscriptionsUnsubscribeRequestSchema,
   AgentUnarchiveRequestMessageSchema,
   CloseItemsRequestMessageSchema,
   UpdateAgentRequestMessageSchema,
@@ -5003,6 +5021,8 @@ export const ServerInfoStatusPayloadSchema = z
         projectCustomIcon: z.boolean().optional(),
         // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
         unarchiveAgent: z.boolean().optional(),
+        // COMPAT(agentSubscriptions): added in v0.23.0, remove gate after 2027-06-21.
+        agentSubscriptions: z.boolean().optional(),
         // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
         providerSubagentArchive: z.boolean().optional(),
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.
@@ -6757,6 +6777,42 @@ export const AgentArchivedMessageSchema = z.object({
     agentId: z.string(),
     archivedAt: z.string(),
     requestId: z.string(),
+  }),
+});
+
+const AgentSubscriptionSchema = z.object({
+  agentId: z.string(),
+  boundToParent: z.boolean(),
+  createdAt: z.string(),
+});
+
+const AgentSubscriptionsListResponseSchema = z.object({
+  type: z.literal("agent.subscriptions.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    subscriptions: z.array(
+      AgentSubscriptionSchema.extend({
+        title: z.string().optional(),
+        targetStatus: AgentStatusSchema.optional(),
+        targetWaitingOn: z.number().int().nonnegative().optional(),
+      }),
+    ),
+  }),
+});
+
+const AgentSubscriptionsSubscribeResponseSchema = z.object({
+  type: z.literal("agent.subscriptions.subscribe.response"),
+  payload: z.object({
+    requestId: z.string(),
+    subscription: AgentSubscriptionSchema,
+  }),
+});
+
+const AgentSubscriptionsUnsubscribeResponseSchema = z.object({
+  type: z.literal("agent.subscriptions.unsubscribe.response"),
+  payload: z.object({
+    requestId: z.string(),
+    unsubscribed: z.boolean(),
   }),
 });
 
@@ -9032,6 +9088,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentPermissionResolvedMessageSchema,
   AgentDeletedMessageSchema,
   AgentArchivedMessageSchema,
+  AgentSubscriptionsListResponseSchema,
+  AgentSubscriptionsSubscribeResponseSchema,
+  AgentSubscriptionsUnsubscribeResponseSchema,
   AgentUnarchiveResponseMessageSchema,
   CloseItemsResponseSchema,
   DiffSubscribeResponseSchema,

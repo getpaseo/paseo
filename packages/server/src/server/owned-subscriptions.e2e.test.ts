@@ -2373,3 +2373,36 @@ test.each([
     }
   },
 );
+
+test("persistent agent subscriptions are directional and idempotent without MCP", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const api = createPaseoApi(client);
+  try {
+    await client.connect();
+    const create = () => client.createAgent({ provider: "codex", cwd: daemon.workDir });
+    const observer = await create();
+    const target = await create();
+    const subscriptions = api.agents.ref(observer.id).subscriptions;
+    expect(await subscriptions.list()).toEqual([]);
+    await expect(subscriptions.subscribe(observer.id)).rejects.toThrow("itself");
+    await expect(subscriptions.subscribe("missing")).rejects.toThrow("Unknown agent");
+    await expect(api.agents.ref("missing").subscriptions.subscribe(target.id)).rejects.toThrow(
+      "Unknown agent",
+    );
+    const edge = await subscriptions.subscribe(target.id);
+    expect(edge).toMatchObject({ agentId: target.id, boundToParent: false });
+    expect(await subscriptions.subscribe(target.id)).toEqual(edge);
+    expect(await subscriptions.list()).toMatchObject([edge]);
+    expect(await api.agents.ref(target.id).subscriptions.list()).toEqual([]);
+    expect(await subscriptions.unsubscribe(target.id)).toBe(true);
+    expect(await subscriptions.unsubscribe(target.id)).toBe(false);
+    expect(await subscriptions.list()).toEqual([]);
+    await client.archiveAgent(target.id);
+    await expect(subscriptions.subscribe(target.id)).rejects.toThrow("archived");
+  } finally {
+    await api.dispose();
+    await client.close();
+    await daemon.close();
+  }
+});

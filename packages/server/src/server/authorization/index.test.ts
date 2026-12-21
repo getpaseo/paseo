@@ -197,6 +197,42 @@ describe("SessionAuthorization", () => {
     expect(hub.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
   });
 
+  test("authorizes agent subscription requests and their correlated responses consistently", () => {
+    const readOnly = new SessionAuthorization(["workspace.read"]);
+    expect(readOnly.allowsInbound(inboundMessage("agent.subscriptions.list.request"))).toBe(true);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.subscriptions.list.response"))).toBe(
+      true,
+    );
+    expect(readOnly.allowsInbound(inboundMessage("agent.subscriptions.subscribe.request"))).toBe(
+      false,
+    );
+    expect(readOnly.allowsOutbound(outboundMessage("agent.subscriptions.subscribe.response"))).toBe(
+      false,
+    );
+
+    const writer = new SessionAuthorization(["workspace.write"]);
+    for (const operation of ["subscribe", "unsubscribe"] as const) {
+      expect(writer.allowsInbound(inboundMessage(`agent.subscriptions.${operation}.request`))).toBe(
+        true,
+      );
+      expect(
+        writer.allowsOutbound(outboundMessage(`agent.subscriptions.${operation}.response`)),
+      ).toBe(true);
+    }
+
+    const hub = new SessionAuthorization(["hub.execute"]);
+    expect(hub.allowsInbound(inboundMessage("agent.subscriptions.list.request"))).toBe(true);
+    expect(hub.allowsOutbound(outboundMessage("agent.subscriptions.list.response"))).toBe(true);
+    for (const operation of ["subscribe", "unsubscribe"] as const) {
+      expect(hub.allowsInbound(inboundMessage(`agent.subscriptions.${operation}.request`))).toBe(
+        true,
+      );
+      expect(hub.allowsOutbound(outboundMessage(`agent.subscriptions.${operation}.response`))).toBe(
+        true,
+      );
+    }
+  });
+
   test("every permission but the Hub's reaches access status and the account directory", () => {
     for (const permission of DAEMON_PERMISSIONS) {
       const authorization = new SessionAuthorization([permission]);

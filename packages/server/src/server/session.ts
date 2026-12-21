@@ -233,6 +233,11 @@ import {
   type AgentSessionConfig,
 } from "./agent/agent-sdk-types.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
+import {
+  localSubscriptionState,
+  type AgentSubscriptionView,
+  type AgentSubscriptions,
+} from "./agent/agent-subscriptions/index.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import {
   ImportSessionsRequestError,
@@ -656,6 +661,7 @@ export interface SessionOptions {
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send" | "accept">;
+  agentSubscriptions?: AgentSubscriptions;
   agentMessages: AgentMessageDelivery;
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
@@ -1118,6 +1124,7 @@ export class Session {
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
+  private readonly agentSubscriptions?: AgentSubscriptions;
   private readonly agentMessages: AgentMessageDelivery;
   private readonly agentQueue: AgentQueueBackend;
   private readonly ownsAgentQueue: boolean;
@@ -1223,6 +1230,7 @@ export class Session {
     this.pushNotifications = pushNotifications;
     this.paseoHome = paseoHome;
     this.messageReceipts = options.messageReceipts;
+    this.agentSubscriptions = options.agentSubscriptions;
     this.agentMessages = options.agentMessages;
     this.ownsAgentQueue = !options.agentQueue;
     this.agentQueue = this.resolveAgentQueue(options);
@@ -4354,6 +4362,10 @@ export class Session {
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
         return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
+      case "agent.subscriptions.list.request":
+      case "agent.subscriptions.subscribe.request":
+      case "agent.subscriptions.unsubscribe.request":
+        return this.handleAgentSubscription(msg);
       case "agent.unarchive.request":
         return this.handleUnarchiveAgentRequest(msg.agentId, msg.requestId);
       case "close_items_request":
@@ -4994,6 +5006,86 @@ export class Session {
     }
 
     return { agentId, archivedAt, workspaceId };
+  }
+
+  private async subscriptionParticipant(agentId: string) {
+    const live = this.agentManager.getAgent(agentId);
+    const stored = await this.agentStorage.get(agentId);
+    if ((!live && !stored) || live?.internal || stored?.internal) {
+      throw new Error(`Unknown agent '${agentId}'`);
+    }
+    if (stored?.archivedAt) throw new Error(`Agent ${agentId} is archived`);
+    return { live, stored };
+  }
+
+  private async filterAgentSubscriptionsByScope(
+    subscriptions: AgentSubscriptionView[],
+  ): Promise<AgentSubscriptionView[]> {
+    if (!this.authorization.hasScope()) return subscriptions;
+    const visible: AgentSubscriptionView[] = [];
+    for (const subscription of subscriptions) {
+      if (await this.scopeResolver.allowsAgentId(subscription.agentId)) {
+        visible.push(subscription);
+      }
+    }
+    return visible;
+  }
+
+  private async handleAgentSubscription(
+    msg: Extract<
+      SessionInboundMessage,
+      {
+        type:
+          | "agent.subscriptions.list.request"
+          | "agent.subscriptions.subscribe.request"
+          | "agent.subscriptions.unsubscribe.request";
+      }
+    >,
+  ): Promise<void> {
+    const service = this.agentSubscriptions;
+    if (!service) throw new Error("Agent subscriptions unavailable");
+    const { agentId, requestId } = msg;
+    await this.subscriptionParticipant(agentId);
+    if (msg.type === "agent.subscriptions.list.request") {
+      const all = await service.listBySubscriber(agentId);
+      const local = all.filter((entry) => !entry.serverId);
+      const subscriptions = await this.filterAgentSubscriptionsByScope(local);
+      this.emit({
+        type: "agent.subscriptions.list.response",
+        payload: { requestId, subscriptions },
+      });
+      return;
+    }
+    const { targetAgentId } = msg;
+    const edge = { subscriberAgentId: agentId, targetAgentId };
+    if (msg.type === "agent.subscriptions.unsubscribe.request") {
+      // Unscoped owners can remove an edge after its target disappears. Scoped requests fail
+      // earlier because the target's former location can no longer be proven.
+      const unsubscribed = await service.unsubscribe(edge);
+      this.emit({
+        type: "agent.subscriptions.unsubscribe.response",
+        payload: { requestId, unsubscribed },
+      });
+      return;
+    }
+    if (agentId === targetAgentId) throw new Error("An agent cannot subscribe to itself");
+    const { live, stored } = await this.subscriptionParticipant(targetAgentId);
+    const { initiallyActive, initialSettledTurnId } = localSubscriptionState({
+      agentId: targetAgentId,
+      live,
+      stored,
+      agentManager: this.agentManager,
+      messages: () => this.agentMessages,
+    });
+    const { boundToParent, createdAt } = await service.subscribe({
+      ...edge,
+      initiallyActive,
+      initialSettledTurnId,
+    });
+    this.emit({
+      type: "agent.subscriptions.subscribe.response",
+      payload: { requestId, subscription: { agentId: targetAgentId, boundToParent, createdAt } },
+    });
   }
 
   private async handleUnarchiveAgentRequest(agentId: string, requestId: string): Promise<void> {

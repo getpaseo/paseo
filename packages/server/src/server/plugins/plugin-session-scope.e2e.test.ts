@@ -196,11 +196,18 @@ export default function contribute(server: PluginServerContext) {
       provider: "claude",
       cwd: dirA,
     });
+    const agentA2 = await owner.createAgent({
+      workspaceId: wsA.workspace.id,
+      provider: "claude",
+      cwd: dirA,
+    });
     const agentB = await owner.createAgent({
       workspaceId: wsB.workspace.id,
       provider: "claude",
       cwd: dirB,
     });
+    await owner.subscribeAgent(agentA.id, agentA2.id);
+    await owner.subscribeAgent(agentA.id, agentB.id);
     const termA = await owner.createTerminal(dirA, "Term A", undefined, {
       workspaceId: wsA.workspace.id,
     });
@@ -237,13 +244,48 @@ export default function contribute(server: PluginServerContext) {
     );
     expect((await alice.listProjects()).projects.map((p) => p.projectId)).toEqual([projectAId]);
     expect((await alice.fetchWorkspaces({})).entries.map((w) => w.id)).toEqual([wsA.workspace.id]);
-    expect((await alice.fetchAgents({})).entries.map((a) => a.agent.id)).toEqual([agentA.id]);
+    expect((await alice.fetchAgents({})).entries.map((a) => a.agent.id).sort()).toEqual(
+      [agentA.id, agentA2.id].sort(),
+    );
     expect((await alice.listTerminals()).terminals.map((t) => t.id)).toEqual([termA.terminal!.id]);
-    expect(await alice.invokePluginRpc("scope-auth", "list-via-ctx", {})).toEqual({
+    const aliceCtxList = (await alice.invokePluginRpc("scope-auth", "list-via-ctx", {})) as {
+      projectIds: string[];
+      workspaceIds: string[];
+      agentIds: string[];
+      terminalIds: string[];
+    };
+    expect({ ...aliceCtxList, agentIds: aliceCtxList.agentIds.sort() }).toEqual({
       projectIds: [projectAId],
       workspaceIds: [wsA.workspace.id],
-      agentIds: [agentA.id],
+      agentIds: [agentA.id, agentA2.id].sort(),
       terminalIds: [termA.terminal!.id],
+    });
+
+    await daemon.daemon.agentManager.closeAgent(agentA2.id);
+    expect(await alice.listAgentSubscriptions(agentA.id)).toMatchObject([{ agentId: agentA2.id }]);
+    await expectAccessDenied(
+      alice.listAgentSubscriptions(agentB.id),
+      "agent subscriptions list subscriber B",
+    );
+    await expectAccessDenied(
+      alice.subscribeAgent(agentA.id, agentB.id),
+      "agent subscriptions subscribe target B",
+    );
+    await expectAccessDenied(
+      alice.subscribeAgent(agentB.id, agentA.id),
+      "agent subscriptions subscribe subscriber B",
+    );
+    await expectAccessDenied(
+      alice.unsubscribeAgent(agentA.id, agentB.id),
+      "agent subscriptions unsubscribe target B",
+    );
+    await expectAccessDenied(
+      alice.unsubscribeAgent(agentA.id, "missing-agent"),
+      "agent subscriptions unsubscribe missing target",
+    );
+    expect(await alice.unsubscribeAgent(agentA.id, agentA2.id)).toBe(true);
+    await expect(alice.subscribeAgent(agentA.id, agentA2.id)).resolves.toMatchObject({
+      agentId: agentA2.id,
     });
 
     // workspace.archive.sync returns ONLY archived A (never archived B).

@@ -12765,6 +12765,104 @@ test.each([
   expect(mock.sent.length).toBe(sentBeforeCreate);
 });
 
+test("agent subscriptions fail locally on older hosts", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_old_subscriptions",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connecting;
+  const before = mock.sent.length;
+  await expect(client.listAgentSubscriptions("a")).rejects.toThrow("Update the host");
+  await expect(client.subscribeAgent("a", "b")).rejects.toThrow("Update the host");
+  await expect(client.unsubscribeAgent("a", "b")).rejects.toThrow("Update the host");
+  expect(mock.sent.length).toBe(before);
+});
+
+test("agent subscriptions send namespaced requests and resolve their payloads", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_agent_subscriptions",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ preserveSent: true, features: { agentSubscriptions: true } });
+  await connecting;
+
+  const listPromise = client.listAgentSubscriptions("observer");
+  const listRequest = parseSentFrame(mock.sent.at(-1));
+  expect(listRequest).toMatchObject({
+    type: "agent.subscriptions.list.request",
+    agentId: "observer",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.subscriptions.list.response",
+      payload: {
+        requestId: listRequest.requestId as string,
+        subscriptions: [
+          {
+            agentId: "target",
+            title: "Target",
+            targetStatus: "idle",
+            targetWaitingOn: 0,
+            boundToParent: false,
+            createdAt: "2026-12-21T00:00:00.000Z",
+          },
+        ],
+      },
+    }),
+  );
+  await expect(listPromise).resolves.toEqual([
+    expect.objectContaining({ agentId: "target", title: "Target" }),
+  ]);
+
+  const subscribePromise = client.subscribeAgent("observer", "target");
+  const subscribeRequest = parseSentFrame(mock.sent.at(-1));
+  expect(subscribeRequest).toMatchObject({
+    type: "agent.subscriptions.subscribe.request",
+    agentId: "observer",
+    targetAgentId: "target",
+  });
+  const subscription = {
+    agentId: "target",
+    boundToParent: false,
+    createdAt: "2026-12-21T00:00:00.000Z",
+  };
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.subscriptions.subscribe.response",
+      payload: { requestId: subscribeRequest.requestId as string, subscription },
+    }),
+  );
+  await expect(subscribePromise).resolves.toEqual(subscription);
+
+  const unsubscribePromise = client.unsubscribeAgent("observer", "target");
+  const unsubscribeRequest = parseSentFrame(mock.sent.at(-1));
+  expect(unsubscribeRequest).toMatchObject({
+    type: "agent.subscriptions.unsubscribe.request",
+    agentId: "observer",
+    targetAgentId: "target",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.subscriptions.unsubscribe.response",
+      payload: { requestId: unsubscribeRequest.requestId as string, unsubscribed: true },
+    }),
+  );
+  await expect(unsubscribePromise).resolves.toBe(true);
+});
+
 test("unarchiveAgent gates on serverInfo.features.unarchiveAgent, sends request, and handles error", async () => {
   const mockUnsupported = createMockTransport();
   const oldClient = new DaemonClient({

@@ -4364,6 +4364,42 @@ export class DaemonClientCore {
     return { archivedAt: result.archivedAt };
   }
 
+  private requireAgentSubscriptions(): void {
+    // COMPAT(agentSubscriptions): added in v0.23.0, remove gate after 2027-06-21.
+    if (this.lastServerInfoMessage?.features?.agentSubscriptions !== true) {
+      throw new Error("Update the host to manage agent subscriptions.");
+    }
+  }
+
+  async listAgentSubscriptions(agentId: string) {
+    this.requireAgentSubscriptions();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.subscriptions.list.response">({
+        message: { type: "agent.subscriptions.list.request", agentId },
+      });
+    return payload.subscriptions;
+  }
+
+  async subscribeAgent(agentId: string, targetAgentId: string) {
+    this.requireAgentSubscriptions();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.subscriptions.subscribe.response">({
+        message: { type: "agent.subscriptions.subscribe.request", agentId, targetAgentId },
+      });
+    return payload.subscription;
+  }
+
+  async unsubscribeAgent(agentId: string, targetAgentId: string) {
+    this.requireAgentSubscriptions();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.subscriptions.unsubscribe.response">(
+        {
+          message: { type: "agent.subscriptions.unsubscribe.request", agentId, targetAgentId },
+        },
+      );
+    return payload.unsubscribed;
+  }
+
   async unarchiveAgent(
     agentId: string,
     options: { requestId?: string; timeout?: number } = {},

@@ -583,6 +583,11 @@ export interface PaseoAgentQueueHandle {
   ): () => void;
 }
 
+export type PaseoAgentSubscription = Extract<
+  SessionOutboundMessage,
+  { type: "agent.subscriptions.list.response" }
+>["payload"]["subscriptions"][number];
+
 export interface PaseoAgentHandle {
   readonly id: string;
   readonly address: AgentAddress;
@@ -644,6 +649,12 @@ export interface PaseoAgentHandle {
    * rejecting.
    */
   commands(options?: PaseoAgentCommandsOptions): Promise<PaseoAgentCommandsResult>;
+  /** Durable lifecycle notifications from other agents on this host. */
+  readonly subscriptions: {
+    list(): Promise<PaseoAgentSubscription[]>;
+    subscribe(targetAgentId: string): Promise<PaseoAgentSubscription>;
+    unsubscribe(targetAgentId: string): Promise<boolean>;
+  };
   archive(): Promise<{ archivedAt: string }>;
   detach(): Promise<void>;
   subscribe(handler: (update: PaseoAgentUpdate) => void): () => void;
@@ -1555,6 +1566,11 @@ function createAgentHandleFactory(
         return result;
       },
       commands: (options) => daemonClient.listCommands({ agentId: id, ...options }),
+      subscriptions: {
+        list: () => daemonClient.listAgentSubscriptions(id),
+        subscribe: (targetAgentId) => daemonClient.subscribeAgent(id, targetAgentId),
+        unsubscribe: (targetAgentId) => daemonClient.unsubscribeAgent(id, targetAgentId),
+      },
       archive: async () => {
         const result = await daemonClient.archiveAgent(id);
         if (current) {

@@ -1,4 +1,6 @@
 import { setTimeout as pause } from "node:timers/promises";
+import type { AgentManager, ManagedAgent } from "../agent-manager.js";
+import type { StoredAgentRecord } from "../agent-storage.js";
 import type { Logger } from "pino";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
@@ -77,6 +79,45 @@ export interface SubscriptionObservation {
   getLocalTargetInfo(agentId: string): Promise<LocalTargetInfo | null>;
   /** Optional live activity hook for local agents so `awaitedCount` updates reactively. */
   subscribeLocalActivity?(listener: (agentId: string, kind?: "settled") => void): () => void;
+}
+
+export interface LocalSubscriptionState {
+  targetStatus: AgentStatus;
+  targetWaitingOn: number;
+  initiallyActive: boolean;
+  initialSettledTurnId: string | undefined;
+}
+
+export interface LocalSubscriptionStateInput {
+  agentId: string;
+  live: ManagedAgent | null;
+  stored: StoredAgentRecord | null;
+  agentManager: AgentManager;
+  messages?: () => AgentMessageDelivery;
+}
+
+/** Seed a watch from the current run without replaying an already settled turn. */
+export function localSubscriptionState({
+  agentId,
+  live,
+  stored,
+  agentManager,
+  messages,
+}: LocalSubscriptionStateInput): LocalSubscriptionState {
+  const targetStatus = live?.lifecycle ?? stored?.lastStatus ?? "closed";
+  const targetWaitingOn = agentManager.getAgentWaitingOn(agentId);
+  const initiallyActive =
+    agentManager.hasInFlightRun(agentId) ||
+    targetStatus === "running" ||
+    targetStatus === "initializing" ||
+    targetWaitingOn > 0 ||
+    agentManager.hasPendingWakeup(agentId) ||
+    agentManager.hasPendingPermissions(agentId) ||
+    (messages?.().hasPending(agentId) ?? false);
+  const initialSettledTurnId = initiallyActive
+    ? undefined
+    : (live?.lastSettledTurnId ?? stored?.lastSettledTurnId ?? "settled:initial");
+  return { targetStatus, targetWaitingOn, initiallyActive, initialSettledTurnId };
 }
 
 export interface SubscribeAgentInput {

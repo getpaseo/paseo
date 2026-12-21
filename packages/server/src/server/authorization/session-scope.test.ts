@@ -425,3 +425,61 @@ describe("filterOutboundScope worktree lists", () => {
     });
   });
 });
+
+describe("agent subscription scope checks", () => {
+  test("allows only in-scope subscribers and targets", async () => {
+    const resolver = makeTestResolver(
+      new SessionAuthorization(["workspace.read", "workspace.write"], {
+        workspaceIds: ["ws-allowed"],
+      }),
+      {
+        getAgent: async (agentId) => {
+          if (agentId === "subscriber" || agentId === "target") {
+            return { workspaceId: "ws-allowed", cwd: "/allowed" };
+          }
+          if (agentId === "outside") {
+            return { workspaceId: "ws-outside", cwd: "/outside" };
+          }
+          return undefined;
+        },
+      },
+    );
+    await resolver.refresh();
+
+    await expect(
+      checkInboundScope(
+        { type: "agent.subscriptions.list.request", requestId: "list", agentId: "subscriber" },
+        resolver,
+      ),
+    ).resolves.toEqual({ allowed: true });
+    for (const agentId of ["outside", "missing"]) {
+      await expect(
+        checkInboundScope(
+          { type: "agent.subscriptions.list.request", requestId: "list", agentId },
+          resolver,
+        ),
+      ).resolves.toMatchObject({ allowed: false });
+    }
+
+    for (const type of [
+      "agent.subscriptions.subscribe.request",
+      "agent.subscriptions.unsubscribe.request",
+    ] as const) {
+      await expect(
+        checkInboundScope(
+          { type, requestId: type, agentId: "subscriber", targetAgentId: "target" },
+          resolver,
+        ),
+      ).resolves.toEqual({ allowed: true });
+      for (const [agentId, targetAgentId] of [
+        ["outside", "target"],
+        ["subscriber", "outside"],
+        ["subscriber", "missing"],
+      ] as const) {
+        await expect(
+          checkInboundScope({ type, requestId: type, agentId, targetAgentId }, resolver),
+        ).resolves.toMatchObject({ allowed: false });
+      }
+    }
+  });
+});

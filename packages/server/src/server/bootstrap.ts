@@ -2391,6 +2391,7 @@ async function assemblePaseoDaemon({
                 getHostnames: () => configuredHostnames,
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
+                agentSubscriptions,
                 startPaused: true,
                 workspaceFileObserver,
                 projectConfigStore,

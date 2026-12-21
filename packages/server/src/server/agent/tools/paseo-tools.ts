@@ -1,7 +1,7 @@
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
-import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
+import { localSubscriptionState, type AgentSubscriptions } from "../agent-subscriptions/index.js";
 import { toQueuedSender, type AgentMessageDelivery } from "../agent-messages/index.js";
 import { SYSTEM_PLUGIN_CALLER, type DaemonCaller } from "../../authorization/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
@@ -2638,22 +2638,6 @@ function createToolCatalog(
     },
   );
 
-  function isLocalSubscribeTargetActive(
-    agentId: string,
-    targetStatus: z.infer<typeof AgentStatusEnum>,
-    targetWaitingOn: number,
-  ): boolean {
-    return (
-      agentManager.hasInFlightRun(agentId) ||
-      targetStatus === "running" ||
-      targetStatus === "initializing" ||
-      targetWaitingOn > 0 ||
-      agentManager.hasPendingWakeup(agentId) ||
-      agentManager.hasPendingPermissions(agentId) ||
-      (options.agentMessages?.().hasPending(agentId) ?? false)
-    );
-  }
-
   async function resolveLocalSubscribeTarget(
     requestedAgentId: string,
     subscriberId: string,
@@ -2676,21 +2660,15 @@ function createToolCatalog(
     if (stored?.archivedAt) {
       throw new PaseoToolInputError(`Agent ${resolvedAgentId} is archived`);
     }
-    const targetStatus = live ? live.lifecycle : (stored!.lastStatus ?? "closed");
-    const targetWaitingOn = agentManager.getAgentWaitingOn(resolvedAgentId);
-    const initiallyActive = isLocalSubscribeTargetActive(
-      resolvedAgentId,
-      targetStatus,
-      targetWaitingOn,
-    );
-    const settledTurnId = live?.lastSettledTurnId ?? stored?.lastSettledTurnId ?? null;
-    const initialSettledTurnId = initiallyActive ? undefined : (settledTurnId ?? "settled:initial");
     return {
       resolvedAgentId,
-      targetStatus,
-      targetWaitingOn,
-      initiallyActive,
-      initialSettledTurnId,
+      ...localSubscriptionState({
+        agentId: resolvedAgentId,
+        live,
+        stored,
+        agentManager,
+        messages: options.agentMessages,
+      }),
     };
   }
 
