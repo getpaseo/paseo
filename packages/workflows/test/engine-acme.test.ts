@@ -1670,3 +1670,228 @@ describe("integration auth grantSchema and mint", () => {
     expect(grants).toEqual([{ connection: "acme-main", duration: "1h" }]);
   });
 });
+
+describe("cancelling a run that is already cancelled", () => {
+  const authedAgent = step.agent({
+    auth: { acme: {} },
+    prompt: "work",
+    on: { ok: terminal.done() },
+  });
+  const approval = step.gate({
+    title: "Go?",
+    choices: [{ id: "go", label: "Go" }],
+    on: { go: terminal.done() },
+  });
+
+  /** One run per subject, so a later run supersedes or queues behind the first. */
+  function createSubjectHarness(
+    work: typeof authedAgent | typeof approval = authedAgent,
+    onConflict: "cancel_previous" | "queue" = "cancel_previous",
+  ) {
+    const leases = createLeaseRecorder();
+    const clock = createFakeClock();
+    const store = createMemoryWorkflowStore();
+    const fake = createFakeAgentRunner(() => ({ status: "running" }));
+    const faults = { runnerUnreachable: false };
+    /** Every stop the engine asked for, rejected ones included. */
+    const stopRequests: string[] = [];
+    const runner: AgentRunner = {
+      start: (request) => fake.start(request),
+      async cancel(executionId, reason) {
+        stopRequests.push(executionId);
+        if (faults.runnerUnreachable) {
+          throw new Error("runner unreachable");
+        }
+        await fake.cancel(executionId, reason);
+      },
+    };
+    const subjectKey = "acme/widget#1";
+    const workflow = roundTripIR(
+      defineWorkflow({
+        id: "one-per-subject",
+        on: { "manual.run": {} },
+        subject: { key: subjectKey, onConflict },
+        initial: "work",
+        steps: { work },
+      }),
+    );
+    const createEngine = (workflows: readonly WorkflowIR[]) =>
+      createWorkflowEngine({
+        store,
+        runner,
+        gates: createFakeGateSink(),
+        integrations: [{ id: "acme", auth: leases.auth("acme") }],
+        clock,
+        workflows: [...workflows],
+      });
+    const engine = createEngine([workflow]);
+    const start = () => engine.start({ workflowId: workflow.id });
+    /** A host replacing the run in the store, without going through the engine. */
+    const supersede = () =>
+      store.acceptRun({
+        workflowId: workflow.id,
+        initialState: workflow.initial,
+        subjectKey,
+        subjectData: {},
+        inputs: {},
+        onConflict: "cancel_previous",
+        now: clock.now(),
+      });
+    return {
+      leases,
+      clock,
+      store,
+      fake,
+      faults,
+      stopRequests,
+      engine,
+      createEngine,
+      start,
+      supersede,
+    };
+  }
+
+  it("revokes the leases of a superseded run, even once its workflow is gone", async () => {
+    const { leases, clock, engine, createEngine, start, supersede } = createSubjectHarness();
+    const run = await start();
+    clock.advance(1_000);
+    await supersede();
+    const superseded = (await engine.getRun(run.id))!;
+    expect(superseded.attempts[0]?.activeLeases).toHaveLength(1);
+    clock.advance(1_000);
+
+    const redeployed = createEngine([]);
+    const cancelled = await redeployed.cancel(run.id, "cleanup");
+
+    expect(leases.active.size).toBe(0);
+    expect(cancelled.attempts[0]?.activeLeases).toEqual([]);
+    expect(cancelled.completedAt).toEqual(superseded.completedAt);
+    expect(cancelled.terminalReason).toBe("superseded_by_new_run");
+
+    const since = leases.checkpoint();
+    expect(await redeployed.cancel(run.id, "cleanup")).toEqual(cancelled);
+    expect(since().calls).toEqual([]);
+  });
+
+  it("closes the gate a superseded run left open", async () => {
+    const { store, engine, start, supersede } = createSubjectHarness(approval);
+    const run = await start();
+    await supersede();
+    expect(await store.listOpenGates({ runId: run.id })).toHaveLength(1);
+
+    await engine.cancel(run.id);
+
+    expect(await store.listOpenGates({ runId: run.id })).toEqual([]);
+  });
+
+  it("stops the agent still running without starting the next queued run", async () => {
+    const { leases, clock, store, fake, engine, start } = createSubjectHarness(
+      authedAgent,
+      "queue",
+    );
+    const run = await start();
+    const queued = await start();
+    // The status was written, and nothing else happened.
+    const stopped = await store.transitionRun({
+      runId: run.id,
+      status: "cancelled",
+      terminalReason: "host_stop",
+      now: clock.now(),
+    });
+    clock.advance(1_000);
+
+    const cancelled = await engine.cancel(run.id, "cleanup");
+
+    expect(fake.cancelled).toEqual([
+      { executionId: run.attempts[0]!.executionId, reason: "cleanup" },
+    ]);
+    expect(cancelled.attempts[0]?.status).toBe("cancelled");
+    expect(leases.active.size).toBe(0);
+    expect(cancelled.completedAt).toEqual(stopped.completedAt);
+    expect(cancelled.terminalReason).toBe("host_stop");
+    expect((await engine.getRun(queued.id))?.status).toBe("queued");
+  });
+
+  it("keeps the attempt running until the runner accepts the stop", async () => {
+    const { leases, clock, store, faults, stopRequests, engine, start } = createSubjectHarness();
+    const run = await start();
+    const { executionId } = run.attempts[0]!;
+    await store.transitionRun({ runId: run.id, status: "cancelled", now: clock.now() });
+    faults.runnerUnreachable = true;
+
+    const unstopped = await engine.cancel(run.id, "cleanup");
+
+    expect(stopRequests).toEqual([executionId]);
+    expect(unstopped.attempts[0]?.status).toBe("running");
+    expect(leases.active.size).toBe(0);
+
+    faults.runnerUnreachable = false;
+    const stopped = await engine.cancel(run.id, "cleanup");
+
+    expect(stopRequests).toEqual([executionId, executionId]);
+    expect(stopped.attempts[0]?.status).toBe("cancelled");
+  });
+
+  it("stays cancelled when an agent it could not stop then reports a failure", async () => {
+    const { clock, store, faults, engine, start } = createSubjectHarness(authedAgent, "queue");
+    const run = await start();
+    const queued = await start();
+    const cancelled = await store.transitionRun({
+      runId: run.id,
+      status: "cancelled",
+      terminalReason: "host_stop",
+      now: clock.now(),
+    });
+    faults.runnerUnreachable = true;
+    await engine.cancel(run.id);
+    clock.advance(1_000);
+
+    const after = await engine.completeAgentStep({
+      runId: run.id,
+      executionId: run.attempts[0]!.executionId,
+      error: "boom",
+    });
+
+    expect(after.status).toBe("cancelled");
+    expect(after.terminalReason).toBe("host_stop");
+    expect(after.completedAt).toEqual(cancelled.completedAt);
+    expect((await engine.getRun(queued.id))?.status).toBe("queued");
+  });
+
+  it("retries a revocation that failed during the first cancel", async () => {
+    const { leases, engine, start } = createSubjectHarness();
+    const run = await start();
+    const held = run.attempts[0]!.activeLeases;
+    leases.faults.unrevocable.add("acme");
+    await engine.cancel(run.id);
+
+    const since = leases.checkpoint();
+    const stillHeld = await engine.cancel(run.id);
+    expect(since().calls).toEqual([{ op: "revoke", leaseId: held[0]!.leaseId }]);
+    expect(stillHeld.attempts[0]?.activeLeases).toEqual(held);
+
+    leases.faults.unrevocable.delete("acme");
+    const released = await engine.cancel(run.id);
+    expect(released.attempts[0]?.activeLeases).toEqual([]);
+    expect(leases.active.size).toBe(0);
+  });
+
+  it.each([
+    ["done", { outcome: "ok" }],
+    ["failed", { error: "boom" }],
+  ] as const)("leaves a %s run untouched", async (status, completion) => {
+    const { leases, engine, start } = createSubjectHarness();
+    leases.faults.unrevocable.add("acme");
+    const run = await start();
+    const ended = await engine.completeAgentStep({
+      runId: run.id,
+      executionId: run.attempts[0]!.executionId,
+      ...completion,
+    });
+    expect(ended.status).toBe(status);
+    const since = leases.checkpoint();
+
+    expect(await engine.cancel(run.id)).toEqual(ended);
+    expect(since().calls).toEqual([]);
+  });
+});
