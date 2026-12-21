@@ -15,7 +15,7 @@ export function useActiveAgentProfile(input: {
   profileId?: string | null;
 }): ResolvedAgentProfile | null {
   const { serverId, stored, profileId } = input;
-  // COMPAT(agentProfileAttribution): added in v0.22.0, remove gate after 2027-06-14.
+  // COMPAT(agentProfileAttribution): added in v0.22.3, remove gate after 2027-06-21.
   // An older daemon drops the profile on the agent, so the pill would vanish once it exists.
   const attributes = useHostFeature(serverId, "agentProfileAttribution");
   const hasTarget = attributes && Boolean(profileId?.trim() || stored?.id?.trim());

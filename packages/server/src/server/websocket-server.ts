@@ -3923,7 +3923,7 @@ export class VoiceAssistantWebSocketServer {
         agentProfiles: true,
         // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
         agentConfigApply: true,
-        // COMPAT(agentProfileAttribution): added in v0.22.0, remove gate after 2027-06-14.
+        // COMPAT(agentProfileAttribution): added in v0.22.3, remove gate after 2027-06-21.
         agentProfileAttribution: true,
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: true,

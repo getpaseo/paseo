@@ -5031,7 +5031,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfiles: z.boolean().optional(),
         // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
         agentConfigApply: z.boolean().optional(),
-        // COMPAT(agentProfileAttribution): added in v0.22.0, remove gate after 2027-06-14.
+        // COMPAT(agentProfileAttribution): added in v0.22.3, remove gate after 2027-06-21.
         // Daemons without it drop `profileId` on create, provider switch and config apply and
         // never project `profile` on agent snapshots, so the client hides the active-profile
         // pill rather than showing one that vanishes once the agent exists.

@@ -87,7 +87,7 @@ export function useAgentProfilePicker(
   const { serverId, availableProviders, activeProfileId = null, target } = input;
   const { t } = useTranslation();
   const { profiles, isSupported } = useAgentProfiles(serverId);
-  // COMPAT(agentProfileAttribution): added in v0.22.0, remove gate after 2027-06-14.
+  // COMPAT(agentProfileAttribution): added in v0.22.3, remove gate after 2027-06-21.
   const attributes = useHostFeature(serverId, "agentProfileAttribution");
   // Profiles are host config, so their labels read from the host-wide catalog
   // rather than a workspace's. That is also the key the settings section uses,

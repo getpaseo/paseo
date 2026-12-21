@@ -1128,7 +1128,8 @@ function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
   } else if (result.kind === "archived-agent") {
     accessibilityLabel = result.title;
   }
-  const selectedState = presentation?.selected;
+  const selectedState =
+    presentation?.kind === "choice" ? presentation.selected : presentation?.current;
   const accessibilityState = useMemo(
     () => (isNative && selectedState !== undefined ? { selected: selectedState } : undefined),
     [selectedState],
@@ -1661,7 +1662,7 @@ function ActionRowContent({
   const Icon = presentation.icon;
   const hasSubtitle = Boolean(presentation.subtitle);
   const hasShortcut = Boolean(shortcutsAvailable && presentation.shortcutKeys);
-  const hasTrailing = Boolean(presentation.value || hasShortcut || presentation.selected);
+  const hasTrailing = Boolean(presentation.value || hasShortcut || presentation.current);
   const titleStyle = hasSubtitle ? styles.title : styles.titleSingleLine;
   return (
     <View style={styles.rowContent}>
@@ -1713,7 +1714,7 @@ function ActionRowContent({
           {hasShortcut && presentation.shortcutKeys ? (
             <Shortcut chord={presentation.shortcutKeys} style={styles.rowShortcut} />
           ) : null}
-          {presentation.selected ? (
+          {presentation.current ? (
             <View style={styles.iconSlot}>
               <ThemedCheck size={16} strokeWidth={2.2} />
             </View>

@@ -274,7 +274,7 @@ function buildProfileSublistContribution(
       kind: "action",
       title: profile.name,
       subtitle: profile.summary,
-      selected: activeProfileId !== null && profile.id === activeProfileId,
+      current: activeProfileId !== null && profile.id === activeProfileId,
       icon: source.icons.profile(profile),
       testId: `command-center-profile-${source.serverId}:${source.ownerKey}:${profile.id}`,
     },

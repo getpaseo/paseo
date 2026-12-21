@@ -198,7 +198,7 @@ describe("Command Center agent-control contributions", () => {
     expect(applied).toEqual(["reviewer", "reviewer"]);
   });
 
-  it("marks the active profile as selected while keeping it runnable to reset drifted settings", () => {
+  it("marks the active profile as current while keeping it runnable to reset drifted settings", () => {
     const applied: string[] = [];
     const contributions = buildAgentControlContributions({
       ...makeSource({ provider: null }),
@@ -237,12 +237,12 @@ describe("Command Center agent-control contributions", () => {
     expect(trigger.sublist.items[0].presentation).toMatchObject({
       kind: "action",
       title: "Reviewer",
-      selected: true,
+      current: true,
     });
     expect(trigger.sublist.items[1].presentation).toMatchObject({
       kind: "action",
       title: "Developer",
-      selected: false,
+      current: false,
     });
     // Pressing the already-active profile still invokes apply so drifted settings can be reset.
     trigger.sublist.items[0].run?.();

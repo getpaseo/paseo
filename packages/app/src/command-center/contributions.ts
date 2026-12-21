@@ -34,7 +34,7 @@ export interface CommandCenterActionPresentation {
   /** Quiet current value shown on the trailing side (never matched by top-level search). */
   value?: string;
   /** Marks the currently active action item (for example, the active agent profile) while remaining runnable. */
-  selected?: boolean;
+  current?: boolean;
   sectionTitle?: string;
   icon?: CommandCenterIcon;
   shortcutKeys?: ShortcutKey[][];
