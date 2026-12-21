@@ -81,11 +81,11 @@ const historyStartSlotStyle: ViewStyle = {
 const HISTORY_START_SETTLE_FRAMES = 2;
 // Start with a viewport-only buffer so LegendList mounts fewer Markdown rows before first paint,
 // then expand to the full scroll reserve once onReady fires.
-export const INITIAL_NATIVE_STREAM_DRAW_DISTANCE = 100;
-export const NATIVE_STREAM_DRAW_DISTANCE = 2000;
+const INITIAL_NATIVE_STREAM_DRAW_DISTANCE = 100;
+const NATIVE_STREAM_DRAW_DISTANCE = 2000;
 // Match the average rendered stream row height so doInitialAllocateContainers avoids allocating
 // 2-3x too many containers before layout measurements arrive.
-export const ESTIMATED_NATIVE_STREAM_ITEM_SIZE = 220;
+const ESTIMATED_NATIVE_STREAM_ITEM_SIZE = 220;
 // Following resumes after a disclosure or a user scroll only from the end, so resuming never moves
 // the rows the user is looking at. Web resumes within the same distance (strategy-web.tsx).
 const AT_END_OFFSET_PX = 1;

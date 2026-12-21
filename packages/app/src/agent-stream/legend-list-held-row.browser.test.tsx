@@ -1,7 +1,7 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import React, { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { disclosureAnchor } from "./native-disclosure-hold";
 
@@ -600,4 +600,101 @@ it("keeps detached scroll anchored when projectWindowToEnd is false and data gro
 
   expect(list.heldRowTop()).toBe(topBefore);
   expect(host.querySelector('[data-testid="row-row-69"]')).toBeNull();
+});
+
+let nativeReadyCount = 0;
+function handleNativeReady() {
+  nativeReadyCount += 1;
+}
+
+function makeNativeFooter(height: number) {
+  return function NativeFooter() {
+    return <View testID="async-footer" style={rowStyle(height)} />;
+  };
+}
+
+const NativeFooterInitial = makeNativeFooter(0);
+const NativeFooterGrown = makeNativeFooter(120);
+
+it("settles Android initialScrollAtEnd at the true end when observed offset mismatches or a footer grows", async () => {
+  const originalOS = Platform.OS;
+  (Platform as { OS: string }).OS = "android";
+  try {
+    const rows: Row[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `native-${index}`,
+      height: 40,
+    }));
+    const listRef = React.createRef<LegendListRef>();
+    nativeReadyCount = 0;
+
+    // 1. Mismatched / missing native scroll offset: must not finish early at offset 0.
+    act(() => {
+      root.render(
+        <LegendList
+          ref={listRef}
+          data={rows}
+          renderItem={renderRow}
+          keyExtractor={keyExtractor}
+          estimatedListSize={ESTIMATED_LIST_SIZE}
+          estimatedItemSize={40}
+          alignItemsAtEnd
+          initialScrollAtEnd
+          onReady={handleNativeReady}
+          style={LIST_STYLE}
+        />,
+      );
+    });
+
+    await expect.poll(() => nativeReadyCount).toBe(1);
+    const expectedRowEnd = rows.length * 40 - VIEWPORT_HEIGHT;
+    expect(
+      Math.abs((listRef.current?.getState().scroll ?? -1) - expectedRowEnd),
+    ).toBeLessThanOrEqual(1);
+
+    // 2. Footer arriving asynchronously changes the target offset: list must land past the footer.
+    nativeReadyCount = 0;
+    const footerRows: Row[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `footer-native-${index}`,
+      height: 40,
+    }));
+    const footerListRef = React.createRef<LegendListRef>();
+    const footerHost = document.createElement("div");
+    footerHost.style.cssText = `display:flex;flex-direction:column;width:300px;height:${VIEWPORT_HEIGHT}px`;
+    document.body.appendChild(footerHost);
+    const footerRoot = createRoot(footerHost);
+    try {
+      const renderWithFooter = (Footer: React.ComponentType) => {
+        act(() => {
+          footerRoot.render(
+            <LegendList
+              ref={footerListRef}
+              data={footerRows}
+              renderItem={renderRow}
+              keyExtractor={keyExtractor}
+              estimatedListSize={ESTIMATED_LIST_SIZE}
+              estimatedItemSize={40}
+              alignItemsAtEnd
+              initialScrollAtEnd
+              ListFooterComponent={Footer}
+              onReady={handleNativeReady}
+              style={LIST_STYLE}
+            />,
+          );
+        });
+      };
+
+      renderWithFooter(NativeFooterInitial);
+      renderWithFooter(NativeFooterGrown);
+      await expect.poll(() => nativeReadyCount).toBe(1);
+      const expectedFooterEnd = footerRows.length * 40 + 120 - VIEWPORT_HEIGHT;
+      await expect
+        .poll(() => Math.abs((footerListRef.current?.getState().scroll ?? -1) - expectedFooterEnd))
+        .toBeLessThanOrEqual(1);
+    } finally {
+      act(() => footerRoot.unmount());
+      footerHost.remove();
+    }
+  } finally {
+    (Platform as { OS: string }).OS = originalOS;
+  }
 });

@@ -1376,19 +1376,21 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     !showHistorySyncError;
   const {
     isHidden: isInitialHistoryHidden,
+    waitForVisibility: waitsForInitialHistoryVisibility,
     onVisibilityChange: onInitialHistoryOverlayVisibilityChange,
   } = useInitialHistoryOverlay(agentId, { isInitialHistoryLoading, draft, showHistorySyncError });
   const switchDestination = useSwitchDestination();
   const handleInitialHistoryVisibilityChange = useStableEvent((visible: boolean) => {
     onInitialHistoryOverlayVisibilityChange(visible);
-    if (
-      visible &&
-      !showHistorySyncOverlay &&
-      !showHistorySyncError &&
-      draft === null &&
-      switchDestination
-    ) {
-      switchDestination.present(SWITCH_CHAT_CONTENT);
+    if (!switchDestination) return;
+    const nextContent = resolveReadyChatSwitchContent({
+      showHistorySyncOverlay,
+      isInitialHistoryHidden: waitsForInitialHistoryVisibility && !visible,
+      showHistorySyncError,
+      hasDraft: draft !== null,
+    });
+    if (nextContent.kind === "usable") {
+      switchDestination.present(nextContent);
     }
   });
   const readySwitchContent = resolveReadyChatSwitchContent({
@@ -1537,6 +1539,7 @@ function useInitialHistoryOverlay(
   );
   return {
     isHidden: waitForVisibility && revealedAgentId !== agentId,
+    waitForVisibility,
     onVisibilityChange,
   };
 }

@@ -1259,3 +1259,52 @@ it("prepares the first compact explorer swipe without waiting for a settled open
   expect(shouldMountExplorerContent({ ...overlay, requested: true })).toBe(true);
   expect(shouldMountExplorerContent({ ...overlay, defer: false })).toBe(true);
 });
+
+it("notifies activity subscribers across closing transitions without waking opening subscribers", () => {
+  let revision = 0;
+  let throwOnPrepare = false;
+  const activity: boolean[] = [];
+  const opening: number[] = [];
+
+  const controller = createWorkspaceSwitch({
+    present() {},
+    prepare() {
+      if (throwOnPrepare) throw new Error("prepare failed");
+      return () => {};
+    },
+    exists: () => true,
+    navigate() {},
+  });
+
+  const stopActivity = controller.subscribeActivity(() => {
+    activity.push(controller.getSnapshot() !== null);
+  });
+  const stopOpening = controller.subscribe(() => {
+    opening.push(controller.getSnapshot()?.stage === "opening" ? 1 : 0);
+  });
+
+  controller.begin({ serverId: "srv", workspaceId: "ws-a" }, () => ++revision);
+  expect(activity).toEqual([true]);
+  expect(opening).toEqual([]);
+
+  // Replacing an active switch stays active without emitting a false -> true flicker.
+  controller.begin({ serverId: "srv", workspaceId: "ws-b" }, () => ++revision);
+  expect(activity).toEqual([true]);
+  expect(opening).toEqual([]);
+
+  // Cancelling during closing notifies activity subscribers only.
+  controller.cancel();
+  expect(activity).toEqual([true, false]);
+  expect(opening).toEqual([]);
+
+  // If prepare throws during replacement, subscribers learn the switch went idle.
+  controller.begin({ serverId: "srv", workspaceId: "ws-a" }, () => ++revision);
+  throwOnPrepare = true;
+  expect(() =>
+    controller.begin({ serverId: "srv", workspaceId: "ws-c" }, () => ++revision),
+  ).toThrow("prepare failed");
+  expect(activity).toEqual([true, false, true, false]);
+
+  stopActivity();
+  stopOpening();
+});

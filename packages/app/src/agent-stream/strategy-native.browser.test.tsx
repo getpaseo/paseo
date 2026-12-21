@@ -10,13 +10,7 @@ import { ShellLayoutProvider, type ShellIntent } from "@/shell-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import type { StreamItem } from "@/types/stream";
 import type { StreamViewportHandle } from "./strategy";
-import {
-  ESTIMATED_NATIVE_STREAM_ITEM_SIZE,
-  INITIAL_NATIVE_STREAM_DRAW_DISTANCE,
-  NATIVE_STREAM_DRAW_DISTANCE,
-  computeEstimatedNativeListSize,
-  createNativeStreamStrategy,
-} from "./strategy-native";
+import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -142,10 +136,8 @@ describe("NativeStreamViewport", () => {
     const viewportRef = createRef<StreamViewportHandle | null>();
     const visibilityEvents: boolean[] = [];
     const nearBottomEvents: boolean[] = [];
-
-    expect(INITIAL_NATIVE_STREAM_DRAW_DISTANCE).toBe(100);
-    expect(NATIVE_STREAM_DRAW_DISTANCE).toBe(2000);
-    expect(ESTIMATED_NATIVE_STREAM_ITEM_SIZE).toBe(220);
+    let rowsAtFirstVisibility: number | null = null;
+    let nearBottomCountAtFirstVisibility: number | null = null;
 
     await act(async () => {
       root.render(
@@ -183,7 +175,13 @@ describe("NativeStreamViewport", () => {
                       isAuthoritativeHistoryReady: true,
                       isInitialHistoryLoading: false,
                       revealInitialHistory: true,
-                      onInitialHistoryVisibilityChange: (visible) => visibilityEvents.push(visible),
+                      onInitialHistoryVisibilityChange: (visible) => {
+                        visibilityEvents.push(visible);
+                        if (visible && rowsAtFirstVisibility === null) {
+                          rowsAtFirstVisibility = countRenderedRows();
+                          nearBottomCountAtFirstVisibility = nearBottomEvents.length;
+                        }
+                      },
                       onNearBottomChange: (value) => nearBottomEvents.push(value),
                       onNearHistoryStart: async () => false,
                       isLoadingOlderHistory: false,
@@ -204,19 +202,15 @@ describe("NativeStreamViewport", () => {
       );
     });
 
-    // Initial mount uses the viewport-only drawDistance (100 dp), so far fewer than all 25 rows
-    // mount on the first pass.
-    const initialRowCount = countRenderedRows();
-    expect(initialRowCount).toBeGreaterThan(0);
-    expect(initialRowCount).toBeLessThan(10);
-
+    // Wait for initial visibility transition, then confirm drawDistance expands past it.
+    await expect.poll(() => rowsAtFirstVisibility).not.toBeNull();
+    expect(rowsAtFirstVisibility).toBeGreaterThan(0);
+    expect(rowsAtFirstVisibility).toBeLessThan(10);
     // Near-bottom events must stay quiet before onReady fires.
-    expect(nearBottomEvents).toEqual([]);
+    expect(nearBottomCountAtFirstVisibility).toBe(0);
 
-    // Once LegendList finishes initial placement and expansion rAFs run, visibility reports true
-    // exactly once (deduped) and drawDistance expands to 2000 dp, mounting substantially more rows.
-    await expect.poll(() => visibilityEvents).toContain(true);
-    expect(visibilityEvents.filter((value) => value === true)).toHaveLength(1);
-    await expect.poll(countRenderedRows).toBeGreaterThan(initialRowCount + 4);
+    await expect.poll(countRenderedRows).toBeGreaterThan((rowsAtFirstVisibility ?? 0) + 4);
+    // Check the full event sequence after expansion finishes so late duplicates fail.
+    expect(visibilityEvents).toEqual([false, true]);
   });
 });

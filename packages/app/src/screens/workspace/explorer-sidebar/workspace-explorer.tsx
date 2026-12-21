@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, type ReactNode } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import { useIsWorkspaceSwitchActive } from "@/mobile-panels/switch-cover";
@@ -9,11 +9,8 @@ import {
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
 import { useWorkspaceRef } from "@/workspace/context";
-import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { ExplorerSidebarDock } from "./dock";
 import { ExplorerFrame } from "./frame";
-
-type ExplorerPane = NonNullable<ReturnType<typeof findPaneById>>;
 
 export interface WorkspaceExplorerProps {
   /** The screen is focused. */
@@ -26,35 +23,6 @@ export interface WorkspaceExplorerProps {
   /** The Explorer's slot from `useWorkspaceExplorerControls`. */
   headerAction: ReactNode;
 }
-
-interface ExplorerSnapshot {
-  workspaceKey: string;
-  isFocused: boolean;
-  isPaneFocused: boolean;
-  paneFocusSuspended: boolean;
-  pane: ExplorerPane;
-  uiTabs: WorkspaceTab[];
-  headerAction: ReactNode;
-}
-
-const MemoExplorerFrameBody = memo(function MemoExplorerFrameBody({
-  snapshot,
-}: {
-  snapshot: ExplorerSnapshot;
-}) {
-  return (
-    <ExplorerFrame isWorkspaceActive={snapshot.isFocused} persistenceKey={snapshot.workspaceKey}>
-      <ExplorerSidebarDock
-        key={snapshot.workspaceKey}
-        pane={snapshot.pane}
-        uiTabs={snapshot.uiTabs}
-        isWorkspaceFocused={snapshot.isPaneFocused}
-        paneFocusSuspended={snapshot.paneFocusSuspended}
-        headerAction={snapshot.headerAction}
-      />
-    </ExplorerFrame>
-  );
-});
 
 /** The enclosing workspace's Explorer: its Explorer pane in a sidebar or, on compact, a drawer. */
 export const WorkspaceExplorer = memo(function WorkspaceExplorer({
@@ -76,26 +44,23 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
     () => (layout && paneId ? findPaneById(layout.root, paneId) : null),
     [layout, paneId],
   );
-  const frozenSnapshotRef = useRef<ExplorerSnapshot | null>(null);
-  const liveSnapshot = useMemo<ExplorerSnapshot | null>(
-    () =>
-      pane
-        ? {
-            workspaceKey,
-            isFocused,
-            isPaneFocused,
-            paneFocusSuspended,
-            pane,
-            uiTabs,
-            headerAction,
-          }
-        : null,
-    [workspaceKey, isFocused, isPaneFocused, paneFocusSuspended, pane, uiTabs, headerAction],
-  );
-  if (!freezeHiddenExplorer) {
-    frozenSnapshotRef.current = liveSnapshot;
-  }
-  const snapshot = freezeHiddenExplorer ? frozenSnapshotRef.current : liveSnapshot;
-  if (!snapshot) return null;
-  return <MemoExplorerFrameBody snapshot={snapshot} />;
+  const committedContentRef = useRef<ReactNode>(null);
+  const liveContent = pane ? (
+    <ExplorerFrame isWorkspaceActive={isFocused} persistenceKey={workspaceKey}>
+      <ExplorerSidebarDock
+        key={workspaceKey}
+        pane={pane}
+        uiTabs={uiTabs}
+        isWorkspaceFocused={isPaneFocused}
+        paneFocusSuspended={paneFocusSuspended}
+        headerAction={headerAction}
+      />
+    </ExplorerFrame>
+  ) : null;
+  useLayoutEffect(() => {
+    if (!freezeHiddenExplorer) {
+      committedContentRef.current = liveContent;
+    }
+  });
+  return freezeHiddenExplorer ? committedContentRef.current : liveContent;
 });
