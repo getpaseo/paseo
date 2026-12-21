@@ -4069,6 +4069,9 @@ export const es: TranslationResources = {
         updateInstructions: "Instrucciones de actualización",
         update: "Actualizar",
         updating: "Actualizando...",
+        autoUpdate: "Actualizar automáticamente",
+        autoUpdateHint:
+          "El host comprueba cada pocas horas e instala las versiones nuevas. Los agentes en ejecución conservan su versión hasta reiniciarse.",
         updated: "Actualizado",
         updateFailed: "No se pudo actualizar",
         outputTruncated: "Se descartó la salida anterior.",

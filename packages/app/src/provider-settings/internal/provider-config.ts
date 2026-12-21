@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
 import { useToast } from "@/contexts/toast-api-context";
+import type { ProviderAutoUpdateSetting } from "@/components/provider-installation-section";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
   buildAcpProviderConfigPatch,
@@ -33,6 +34,31 @@ export interface ProviderConfigActions {
   addingProviderId: string | null;
   /** Writes a catalog provider to config and probes it; resolves true once it is listed. */
   add: (entry: AcpProviderCatalogItem) => Promise<boolean>;
+}
+
+/** A provider's `autoUpdate` setting, which the host acts on for providers that support it. */
+export function useProviderAutoUpdate(
+  serverId: string,
+  providerId: string,
+): ProviderAutoUpdateSetting {
+  const { t } = useTranslation();
+  const { config, patchConfig } = useDaemonConfig(serverId);
+  const [saving, setSaving] = useState(false);
+  const onChange = useCallback(
+    (autoUpdate: boolean) => {
+      setSaving(true);
+      void patchConfig({ providers: { [providerId]: { autoUpdate } } })
+        .catch((error: unknown) => {
+          Alert.alert(
+            t("settings.providers.updateErrorTitle"),
+            error instanceof Error ? error.message : String(error),
+          );
+        })
+        .finally(() => setSaving(false));
+    },
+    [patchConfig, providerId, t],
+  );
+  return { enabled: config?.providers?.[providerId]?.autoUpdate === true, saving, onChange };
 }
 
 /** Writes a provider's Enabled flag, adds catalog providers and removes config-owned ones. */

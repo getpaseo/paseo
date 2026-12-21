@@ -4160,6 +4160,9 @@ export const en = {
         updateInstructions: "Update instructions",
         update: "Update",
         updating: "Updating...",
+        autoUpdate: "Update automatically",
+        autoUpdateHint:
+          "The host checks every few hours and installs new releases. Running agents keep their version until restarted.",
         updated: "Updated",
         updateFailed: "Update failed",
         outputTruncated: "Earlier output was dropped.",

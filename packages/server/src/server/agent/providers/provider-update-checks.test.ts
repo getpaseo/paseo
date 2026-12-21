@@ -334,8 +334,79 @@ test("Copilot reports the copy on the provider's PATH", async () => {
   await expect(inspect(client)).resolves.toEqual({ status: "installed", version: "9.9.9" });
 });
 
+/**
+ * A fake `pi` that is a Node script, the way upstream pi installs via npm.
+ */
+async function upstreamPiCli(banner: string): Promise<[string, string]> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-pi-"));
+  roots.push(root);
+  const script = path.join(root, "pi");
+  await fs.writeFile(script, `#!/usr/bin/env node\nconsole.log(${JSON.stringify(banner)});\n`, {
+    mode: 0o755,
+  });
+  return [script];
+}
+
+/**
+ * A fake `pi` that is a native binary, the way pi-rust is a single native executable. It is a
+ * copy of the node executable with pi-rust's marker appended, which answers `--version` with its own version.
+ */
+async function piRustCli(): Promise<[string, string]> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-pi-rust-"));
+  roots.push(root);
+  const fakePi = path.join(root, "pi");
+  await fs.copyFile(process.execPath, fakePi);
+  await fs.appendFile(fakePi, "PI_RUST_VERSION");
+  await fs.chmod(fakePi, 0o755);
+  return [fakePi];
+}
+
+test("Pi detects pi-rust and checks its own release channel", async () => {
+  const argv = await piRustCli();
+  const piRustLookups: string[] = [];
+  const piRustLookup: LatestReleaseLookup = async ({ executablePath }) => {
+    piRustLookups.push(executablePath);
+    return "99.9.9";
+  };
+  const upstreamLookups: string[] = [];
+  const upstreamLookup: LatestReleaseLookup = async ({ executablePath }) => {
+    upstreamLookups.push(executablePath);
+    return "1.8.0";
+  };
+  const client = new PiRpcAgentClient({
+    logger: createTestLogger(),
+    runtimeSettings: { command: { mode: "replace", argv } },
+    lookupLatestRelease: upstreamLookup,
+    lookupLatestPiRustRelease: piRustLookup,
+  });
+  await expect(check(client)).resolves.toEqual({ status: "available", versions: ["99.9.9"] });
+  expect(piRustLookups).toEqual([argv[0]]);
+  expect(upstreamLookups).toEqual([]);
+  await client.installation?.prepare?.();
+  expect(client.installation?.installUrl).toBe("https://pi-rust.com/install/");
+  expect(client.installation?.updateUrl).toBe("https://pi-rust.com/install/");
+});
+
+test("Pi treats a Node script as upstream pi", async () => {
+  const argv = await upstreamPiCli("1.3.0");
+  const upstreamLookups: string[] = [];
+  const upstreamLookup: LatestReleaseLookup = async ({ executablePath }) => {
+    upstreamLookups.push(executablePath);
+    return "1.5.2";
+  };
+  const client = new PiRpcAgentClient({
+    logger: createTestLogger(),
+    runtimeSettings: { command: { mode: "replace", argv } },
+    lookupLatestRelease: upstreamLookup,
+  });
+  await expect(check(client)).resolves.toEqual({ status: "available", versions: ["1.5.2"] });
+  expect(upstreamLookups).toEqual([argv[0]]);
+  await client.installation?.prepare?.();
+  expect(client.installation?.installUrl).toBe("https://pi.dev/docs/latest/quickstart");
+});
+
 test("Pi checks the release its own update check reads", async () => {
-  const argv = await versionCommand("1.3.0");
+  const argv = await upstreamPiCli("1.3.0");
   const { lookup, lookups } = releases("1.5.2");
   const client = new PiRpcAgentClient({
     logger: createTestLogger(),
@@ -343,7 +414,7 @@ test("Pi checks the release its own update check reads", async () => {
     lookupLatestRelease: lookup,
   });
   await expect(check(client)).resolves.toEqual({ status: "available", versions: ["1.5.2"] });
-  expect(lookups).toEqual([await fs.realpath(process.execPath)]);
+  expect(lookups).toEqual([argv[0]]);
 });
 
 describe("Oh My Pi update check", () => {
@@ -377,4 +448,18 @@ test("Copilot and OpenCode declare no update check", () => {
   const argv: [string, string] = [process.execPath, "cli.mjs"];
   expect(selfUpdatingClis[0]!.client(argv).installation.checkForUpdates).toBeUndefined();
   expect(selfUpdatingClis[1]!.client(argv).installation.checkForUpdates).toBeUndefined();
+});
+
+test("Pi detects Pi-Bolt by its version and checks its own release channel", async () => {
+  const argv = await upstreamPiCli("Pi-Bolt 1.5.0, Pi 1.10.0, darwin-arm64, JIT off");
+  const client = new PiRpcAgentClient({
+    logger: createTestLogger(),
+    runtimeSettings: { command: { mode: "replace", argv } },
+    lookupLatestRelease: async () => "99.0.0",
+    lookupLatestPiRustRelease: async () => "99.0.0",
+    lookupLatestPiBoltRelease: async () => "1.6.0",
+  });
+  await expect(check(client)).resolves.toEqual({ status: "available", versions: ["1.6.0"] });
+  await client.installation?.prepare?.();
+  expect(client.installation?.installUrl).toBe("https://pi-bolt.opensec.in/docs/installation.html");
 });

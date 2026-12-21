@@ -19,6 +19,30 @@ export interface InstalledCli {
   env: Record<string, string> | undefined;
 }
 
+/** The CLI as configured, found on the provider's PATH, or null when it is not available. */
+export async function resolveCliInstallation(options: {
+  defaultBinary: string;
+  runtimeSettings: ProviderRuntimeSettings | undefined;
+}): Promise<InstalledCli | null> {
+  const { runtimeSettings } = options;
+  const launch = await resolveProviderLaunch({
+    commandConfig: runtimeSettings?.command,
+    defaultBinary: options.defaultBinary,
+  });
+  // Agents spawn the bare command with the provider's environment, so look on its PATH. The
+  // OpenCode 1.x legacy server is the exception: it resolves on the daemon's PATH.
+  const availability = await checkProviderLaunchAvailable({
+    ...launch,
+    env: createProviderEnv({ runtimeSettings }),
+  });
+  if (!availability.available) return null;
+  return {
+    command: availability.resolvedPath ?? launch.command,
+    args: [...launch.args],
+    env: runtimeSettings?.env,
+  };
+}
+
 export interface CliInstallationOptions {
   /** The product name used in messages, such as "Copilot". */
   name: string;
@@ -27,7 +51,10 @@ export interface CliInstallationOptions {
   installUrl: string;
   updateUrl?: string;
   /** The version shown for the CLI's `--version` output. Defaults to its first line. */
-  versionLabel?(output: string): string | undefined;
+  versionLabel?(
+    output: string,
+    cli: InstalledCli,
+  ): string | undefined | Promise<string | undefined>;
   /** Asks the source the CLI's own updater asks. Left out when that source is not known. */
   checkForUpdates?(input: {
     cli: InstalledCli;
@@ -35,8 +62,16 @@ export interface CliInstallationOptions {
     installedVersion: string | undefined;
     signal: AbortSignal;
   }): Promise<ProviderUpdateCheck>;
-  /** The CLI's own update command. Left out when the CLI cannot update itself. */
-  update?: { args: string[]; successMessage: string };
+  /**
+   * The CLI's own update command. Left out when the CLI cannot update itself. A function is for
+   * a CLI whose updater depends on how it was installed.
+   */
+  update?:
+    | { args: string[]; successMessage: string }
+    | ((
+        cli: InstalledCli,
+        signal: AbortSignal,
+      ) => Promise<{ command: string; args: string[]; successMessage: string }>);
 }
 
 function firstLine(output: string): string | undefined {
@@ -52,22 +87,10 @@ export function createCliInstallation(options: CliInstallationOptions): AgentCli
   const versionLabel = options.versionLabel ?? firstLine;
 
   async function resolveCli(): Promise<InstalledCli | null> {
-    const launch = await resolveProviderLaunch({
-      commandConfig: runtimeSettings?.command,
+    return resolveCliInstallation({
       defaultBinary: options.defaultBinary,
+      runtimeSettings,
     });
-    // Agents spawn the bare command with the provider's environment, so look on its PATH. The
-    // OpenCode 1.x legacy server is the exception: it resolves on the daemon's PATH.
-    const availability = await checkProviderLaunchAvailable({
-      ...launch,
-      env: createProviderEnv({ runtimeSettings }),
-    });
-    if (!availability.available) return null;
-    return {
-      command: availability.resolvedPath ?? launch.command,
-      args: [...launch.args],
-      env: runtimeSettings?.env,
-    };
   }
 
   async function readVersion(cli: InstalledCli, signal: AbortSignal): Promise<string | undefined> {
@@ -77,7 +100,7 @@ export function createCliInstallation(options: CliInstallationOptions): AgentCli
       env: cli.env,
       signal,
     });
-    return versionLabel(output);
+    return versionLabel(output, cli);
   }
 
   const installation: AgentClientInstallation = {
@@ -105,13 +128,16 @@ export function createCliInstallation(options: CliInstallationOptions): AgentCli
     installation.update = async (context) => {
       const cli = await resolveCli();
       if (!cli) return { status: "failed", message: `${name} is not installed` };
+      const command =
+        typeof update === "function"
+          ? await update(cli, context.signal)
+          : {
+              command: cli.command,
+              args: [...cli.args, ...update.args],
+              successMessage: update.successMessage,
+            };
       return runUpdateCommand(
-        {
-          command: cli.command,
-          args: [...cli.args, ...update.args],
-          env: createProviderEnvSpec({ runtimeSettings }),
-          successMessage: update.successMessage,
-        },
+        { ...command, env: createProviderEnvSpec({ runtimeSettings }) },
         context,
       );
     };

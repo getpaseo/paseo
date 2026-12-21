@@ -4050,6 +4050,9 @@ export const ptBR: TranslationResources = {
         updateInstructions: "Instruções de atualização",
         update: "Atualizar",
         updating: "Atualizando...",
+        autoUpdate: "Atualizar automaticamente",
+        autoUpdateHint:
+          "O host verifica a cada poucas horas e instala novas versões. Agentes em execução mantêm a versão até serem reiniciados.",
         updated: "Atualizado",
         updateFailed: "Falha na atualização",
         outputTruncated: "A saída anterior foi descartada.",

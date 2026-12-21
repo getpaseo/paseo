@@ -148,6 +148,7 @@ import {
 } from "./agent/tools/paseo-tools.js";
 import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
+import { createProviderAutoUpdater } from "./agent/provider-installation/provider-auto-update.js";
 import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "./agent/provider-refresh-schedule.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
@@ -1261,6 +1262,14 @@ async function assemblePaseoDaemon({
     },
   });
   const providerSnapshotManager = agentProviderRuntime.snapshotManager;
+  const providerAutoUpdater = createProviderAutoUpdater({
+    installations: providerSnapshotManager.installations,
+    listProviders: () =>
+      Object.entries(daemonConfigStore.get().providers ?? {})
+        .filter(([, provider]) => provider.autoUpdate === true && provider.enabled !== false)
+        .map(([providerId]) => providerId),
+    logger: logger.child({ module: "provider-auto-update" }),
+  });
   daemonConfigStore.onFieldChange("catalogRefreshTimeoutMs", (value) => {
     providerSnapshotManager.setRefreshTimeoutMs(typeof value === "number" ? value : undefined);
   });
@@ -2547,6 +2556,9 @@ async function assemblePaseoDaemon({
       // model loading doesn't block the server from accepting connections.
       speechService.start();
       scriptHealthMonitor.start();
+      // Turning automatic updates on takes effect at once, not at the next scheduled pass.
+      daemonConfigStore.onFieldChange("providers", () => void providerAutoUpdater.run());
+      void providerAutoUpdater.run();
     } catch (error) {
       await scheduleService.stop().catch(() => undefined);
       agentMcpTokens.clear();
@@ -2603,6 +2615,7 @@ async function assemblePaseoDaemon({
       await hubRelationships.stop();
       workspaceReconciliation.dispose();
       scriptHealthMonitor.stop();
+      providerAutoUpdater.stop();
       unsubscribeIdleRuntimeCleanup();
       await idleRuntimeCleanup.close();
       // Freeze both ingress and registration before taking the agent closure snapshot.

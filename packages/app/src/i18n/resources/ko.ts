@@ -4076,6 +4076,9 @@ export const ko: TranslationResources = {
         updateInstructions: "업데이트 안내",
         update: "업데이트",
         updating: "업데이트 중...",
+        autoUpdate: "자동 업데이트",
+        autoUpdateHint:
+          "호스트가 몇 시간마다 확인하여 새 릴리스를 설치합니다. 실행 중인 에이전트는 다시 시작할 때까지 기존 버전을 사용합니다.",
         updated: "업데이트됨",
         updateFailed: "업데이트 실패",
         outputTruncated: "이전 출력이 삭제되었습니다.",

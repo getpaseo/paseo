@@ -25,7 +25,11 @@ import {
   type DetailPresence,
 } from "./detail-sections";
 import { DiagnosticSheet } from "./diagnostic-sheet";
-import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
+import {
+  useProviderAutoUpdate,
+  useProviderConfigActions,
+  type ProviderEntry,
+} from "./provider-config";
 import { ProviderModels } from "./provider-models";
 import { ProviderNotice } from "./provider-notice";
 import { ProviderRefreshButton, useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
@@ -97,6 +101,7 @@ export function ProviderDetail({
   const { provider, presence, label } = detail;
   const { refresh, isRefreshing } = useProvidersSnapshot(serverId);
   const installation = useProviderInstallation({ serverId, provider, visible: true });
+  const autoUpdate = useProviderAutoUpdate(serverId, provider);
   const refreshInstallation = installation.refresh;
   const handleRefresh = useCallback(() => {
     void refresh([provider]);
@@ -127,6 +132,7 @@ export function ProviderDetail({
         state={shownInstallation}
         updates={installation.updates}
         action={installation.action}
+        autoUpdate={autoUpdate}
       />
       <ProviderAuthentication serverId={serverId} entry={entry} />
       {sections.models ? (

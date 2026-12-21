@@ -4031,6 +4031,9 @@ export const ja: TranslationResources = {
         updateInstructions: "アップデート手順",
         update: "アップデート",
         updating: "アップデート中...",
+        autoUpdate: "自動的に更新",
+        autoUpdateHint:
+          "ホストは数時間ごとに確認し、新しいリリースをインストールします。実行中のエージェントは再起動するまで現在のバージョンを使います。",
         updated: "アップデート済み",
         updateFailed: "アップデートに失敗しました",
         outputTruncated: "以前の出力は破棄されました。",

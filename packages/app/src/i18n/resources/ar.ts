@@ -4057,6 +4057,9 @@ export const ar: TranslationResources = {
         updateInstructions: "تعليمات التحديث",
         update: "تحديث",
         updating: "جارٍ التحديث...",
+        autoUpdate: "التحديث تلقائيًا",
+        autoUpdateHint:
+          "يتحقق المضيف كل بضع ساعات ويثبّت الإصدارات الجديدة. تحتفظ الوكلاء قيد التشغيل بإصدارها حتى إعادة تشغيلها.",
         updated: "تم التحديث",
         updateFailed: "فشل التحديث",
         outputTruncated: "تم حذف المخرجات السابقة.",

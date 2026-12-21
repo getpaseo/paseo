@@ -4146,6 +4146,9 @@ export const fr: TranslationResources = {
         updateInstructions: "Instructions de mise à jour",
         update: "Mettre à jour",
         updating: "Mise à jour...",
+        autoUpdate: "Mettre à jour automatiquement",
+        autoUpdateHint:
+          "L’hôte vérifie toutes les quelques heures et installe les nouvelles versions. Les agents en cours gardent leur version jusqu’à leur redémarrage.",
         updated: "Mis à jour",
         updateFailed: "Échec de la mise à jour",
         outputTruncated: "La sortie précédente a été supprimée.",

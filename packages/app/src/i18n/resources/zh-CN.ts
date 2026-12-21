@@ -3998,6 +3998,8 @@ export const zhCN: TranslationResources = {
         updateInstructions: "更新说明",
         update: "更新",
         updating: "正在更新...",
+        autoUpdate: "自动更新",
+        autoUpdateHint: "主机每隔几小时检查一次并安装新版本。正在运行的代理在重启前仍使用原版本。",
         updated: "已更新",
         updateFailed: "更新失败",
         outputTruncated: "较早的输出已被丢弃。",

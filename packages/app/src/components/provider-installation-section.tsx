@@ -7,7 +7,7 @@ import type {
   ProviderInstallationUpdate,
   ProviderInstallationUpdateCheck,
 } from "@getpaseo/protocol/messages";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ui/external-link";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -45,14 +45,24 @@ export interface ProviderUpdateAction {
   start(): void;
 }
 
+/** The host's `autoUpdate` setting for the provider. */
+export interface ProviderAutoUpdateSetting {
+  enabled: boolean;
+  /** A change is being saved. */
+  saving: boolean;
+  onChange(enabled: boolean): void;
+}
+
 export function ProviderInstallationSection({
   state,
   updates,
   action,
+  autoUpdate,
 }: {
   state: ProviderInstallationState;
   updates: ProviderUpdatesState;
   action?: ProviderUpdateAction;
+  autoUpdate?: ProviderAutoUpdateSetting;
 }) {
   const { t } = useTranslation();
   if (state.status === "unsupported") return null;
@@ -82,9 +92,32 @@ export function ProviderInstallationSection({
             action={updating || installation?.canUpdate ? action : undefined}
           />
         ) : null}
+        <AutoUpdateRow installation={installation} setting={autoUpdate} />
         {run ? <UpdateRunRow run={run} updateUrl={installation?.updateUrl} /> : null}
       </SettingsCard>
     </SettingsSection>
+  );
+}
+
+/** Offered only where the host says it can update this provider on its own. */
+function AutoUpdateRow({
+  installation,
+  setting,
+}: {
+  installation: ProviderInstallation | null;
+  setting: ProviderAutoUpdateSetting | undefined;
+}) {
+  const { t } = useTranslation();
+  if (!installation?.canAutoUpdate || !setting) return null;
+  return (
+    <SettingsSwitch
+      label={t("settings.providers.installation.autoUpdate")}
+      hint={t("settings.providers.installation.autoUpdateHint")}
+      value={setting.enabled}
+      onValueChange={setting.onChange}
+      disabled={setting.saving}
+      testID="provider-auto-update"
+    />
   );
 }
 

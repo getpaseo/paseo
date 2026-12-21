@@ -118,6 +118,9 @@ export const ProviderOverrideSchema = z.object({
   paseoTools: ProviderPaseoToolsPolicySchema.optional(),
   enabled: z.boolean().optional(),
   order: z.number().optional(),
+  // COMPAT(providerAutoUpdate): added in v0.22.3, absent in older configs.
+  /** The host updates this provider's CLI on its own when a newer release appears. */
+  autoUpdate: z.boolean().optional(),
   /** Give this instance its own directory under the daemon home. */
   instanceDir: z.literal(true).optional(),
   /** Non-secret values for the fields the base provider declares. Secrets never live here. */

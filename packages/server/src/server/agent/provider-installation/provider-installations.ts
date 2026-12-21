@@ -17,6 +17,7 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import type {
   AgentClient,
+  AgentClientInstallation,
   AgentClientInstallationContext,
   AgentClientUpdateContext,
   AgentProvider,
@@ -83,6 +84,10 @@ interface CachedRead<T> {
   cacheMs: number;
 }
 
+function canAutoUpdate(installation: AgentClientInstallation): boolean {
+  return Boolean(installation.autoUpdatable && installation.update && installation.checkForUpdates);
+}
+
 /**
  * Calls provider installation callbacks for every provider, built-in or plugin, through
  * `AgentClient.installation`. Owns deadlines, in-flight sharing and result caching. Results are
@@ -132,13 +137,21 @@ export class ProviderInstallations {
     const client = this.requireClient(provider);
     const installation = client.installation;
     if (!installation) return null;
+    await installation.prepare?.();
     const result: ProviderInstallation = {};
     if (installation.installUrl) result.installUrl = installation.installUrl;
     if (installation.updateUrl) result.updateUrl = installation.updateUrl;
     if (installation.update) result.canUpdate = true;
+    if (canAutoUpdate(installation)) result.canAutoUpdate = true;
     const inspection = await this.readInspection(provider, client, options);
     if (inspection) result.inspection = inspection;
     return result;
+  }
+
+  /** Whether the provider's update may run without anyone asking for it. */
+  supportsAutoUpdate(provider: AgentProvider): boolean {
+    const installation = this.requireClient(provider).installation;
+    return installation !== undefined && canAutoUpdate(installation);
   }
 
   /**

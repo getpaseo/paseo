@@ -630,6 +630,9 @@
               "order": {
                 "type": "number"
               },
+              "autoUpdate": {
+                "type": "boolean"
+              },
               "instanceDir": {
                 "type": "boolean",
                 "const": true

@@ -7935,6 +7935,9 @@ export const ProviderInstallationSchema = z.object({
   inspection: ProviderInstallationInspectionSchema.optional(),
   /** True when the provider can run its own update through `provider.installation.update`. */
   canUpdate: z.boolean().optional(),
+  // COMPAT(providerAutoUpdate): added in v0.22.3, absent on older hosts, which hide the setting.
+  /** True when the host can also run that update on its own (`providers.<id>.autoUpdate`). */
+  canAutoUpdate: z.boolean().optional(),
 });
 
 export const ProviderInstallationInspectResponseMessageSchema = z.object({

@@ -20,6 +20,32 @@ Pi is built into Paseo and enabled by default.
 
 Pi appears in Paseo when the daemon can launch `pi`. If `pi` is outside your daemon PATH, use a [command override](/docs/providers/custom#custom-binary).
 
+## Pi distributions and updates
+
+Three programs can run as `pi`, and Paseo works out which one it is launching:
+
+| Distribution                           | How Paseo tells                                  | Releases it checks                       | Update runs             |
+| -------------------------------------- | ------------------------------------------------ | ---------------------------------------- | ----------------------- |
+| [Pi](https://pi.dev)                   | Anything that is not one of the two below        | pi.dev                                   | `pi update --self`      |
+| [pi-rust](https://pi-rust.com/)        | A native executable that names `PI_RUST_VERSION` | GitHub releases of `yannelli/pi-rust`    | `pi update --self`      |
+| [Pi-Bolt](https://pi-bolt.opensec.in/) | `--version` starts with `Pi-Bolt`                | GitHub releases of `opensec-git/Pi-Bolt` | `pi-bolt update --self` |
+
+Where a package manager owns the install, Paseo runs that manager instead:
+
+| Installed with              | Update runs                         |
+| --------------------------- | ----------------------------------- |
+| Homebrew (any distribution) | `brew upgrade <formula>`            |
+| Pi-Bolt through npm or Bun  | `npm install -g` / `bun add -g`     |
+| Pi-Bolt through Scoop       | `scoop update pi-bolt`              |
+| Pi-Bolt through mise        | `mise upgrade --bump`               |
+| pi-rust through Cargo       | `cargo install` from the Git branch |
+
+For Homebrew, Paseo checks the formula's version, which can lag the release. The others are checked against the release, so an update can run before the package manager has it. A Cargo install compiles from source. Any other install method, such as a downloaded upstream binary, is left to the harness's own updater, which fails and prints what to do when it cannot replace itself.
+
+To use a distribution that is not first on your PATH, such as Pi-Bolt, set a [command override](/docs/custom-providers#custom-binary).
+
+**Update** in the provider's settings runs the updater once. **Update automatically**, off by default, makes the host check every six hours and run it when a newer release appears. It tries each release once. Turn the setting off and on to try again.
+
 ## Modes and sessions
 
 - Pi has no permission modes, so Paseo shows no mode selector for a Pi agent.

@@ -55,13 +55,28 @@ import {
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { StaleProviderSessionError } from "../../stale-provider-session-error.js";
-import { createCliInstallation } from "../cli-installation.js";
+import {
+  createCliInstallation,
+  resolveCliInstallation,
+  type InstalledCli,
+} from "../cli-installation.js";
+import {
+  detectPiDistribution,
+  fetchPiHomebrewVersion,
+  lookupLatestPiBoltRelease,
+  lookupLatestPiRustRelease,
+  PI_DISTRIBUTIONS,
+  piUpdateCommand,
+  piUpdatedMessage,
+  piVersionLabel,
+  type PiDistribution,
+  type PiDistributionKind,
+} from "./distribution.js";
 import {
   compareWithLatestRelease,
   fetchReleaseField,
   type LatestReleaseLookup,
 } from "../release-check.js";
-import { updatedForNewAgents } from "../update-command.js";
 import { runProviderRefreshActivity } from "../../provider-refresh-deadline.js";
 import { runProviderTurn } from "../provider-runner.js";
 import {
@@ -78,6 +93,7 @@ import {
   formatProviderDiagnostic,
   formatProviderDiagnosticError,
   toDiagnosticErrorMessage,
+  readCommandVersionOutput,
 } from "../diagnostic-utils.js";
 import {
   getUserMessageText,
@@ -249,10 +265,15 @@ export interface PiRpcAgentClientOptions {
   runtimeSettings?: ProviderRuntimeSettings;
   runtime?: PiRuntime;
   usagePollScheduler?: PiUsagePollScheduler;
+  /** The release channel for an upstream pi install. */
   lookupLatestRelease?: LatestReleaseLookup;
+  /** The release channel for a pi-rust install. */
+  lookupLatestPiRustRelease?: LatestReleaseLookup;
+  /** The release channel for a Pi-Bolt install. */
+  lookupLatestPiBoltRelease?: LatestReleaseLookup;
+  /** The version Homebrew offers, for an install Homebrew owns. */
+  lookupPiHomebrewVersion?: typeof fetchPiHomebrewVersion;
 }
-
-const PI_INSTALL_URL = "https://pi.dev/docs/latest/quickstart";
 
 /** The release `pi update` installs, from the endpoint Pi's own version check reads. */
 const lookupLatestPiRelease: LatestReleaseLookup = ({ signal }) =>
@@ -2851,6 +2872,8 @@ export class PiRpcAgentClient implements AgentClient {
   private readonly runtime?: PiRuntime;
   private readonly usagePollScheduler?: PiUsagePollScheduler;
   private readonly adapterHints = new Set<string>();
+  private distributionDetection?: Promise<PiDistribution>;
+  private cachedInstallUrl = PI_DISTRIBUTIONS.pi.installUrl;
 
   constructor(options: PiRpcAgentClientOptions) {
     this.provider = PI_PROVIDER;
@@ -2859,21 +2882,87 @@ export class PiRpcAgentClient implements AgentClient {
     this.runtimeSettings = options.runtimeSettings;
     this.runtime = options.runtime;
     this.usagePollScheduler = options.usagePollScheduler;
-    const lookup = options.lookupLatestRelease ?? lookupLatestPiRelease;
-    this.installation = createCliInstallation({
+    this.installation = this.createInstallation(options);
+  }
+
+  private createInstallation(options: PiRpcAgentClientOptions): AgentClientInstallation {
+    const releaseLookups: Record<PiDistributionKind, LatestReleaseLookup> = {
+      pi: options.lookupLatestRelease ?? lookupLatestPiRelease,
+      "pi-rust": options.lookupLatestPiRustRelease ?? lookupLatestPiRustRelease,
+      "pi-bolt": options.lookupLatestPiBoltRelease ?? lookupLatestPiBoltRelease,
+    };
+    const homebrewVersion = options.lookupPiHomebrewVersion ?? fetchPiHomebrewVersion;
+    const base = createCliInstallation({
       name: "Pi",
       defaultBinary: PI_BINARY_COMMAND,
       runtimeSettings: options.runtimeSettings,
-      installUrl: PI_INSTALL_URL,
-      updateUrl: PI_INSTALL_URL,
-      checkForUpdates: async ({ cli, installedVersion, signal }) =>
-        compareWithLatestRelease({
-          installed: installedVersion,
-          latest: await lookup({ executablePath: cli.command, signal }),
-        }),
-      // `--self` updates Pi itself and leaves installed Pi packages alone.
-      update: { args: ["update", "--self"], successMessage: updatedForNewAgents("Pi") },
+      installUrl: PI_DISTRIBUTIONS.pi.installUrl,
+      updateUrl: PI_DISTRIBUTIONS.pi.installUrl,
+      versionLabel: async (output, cli) =>
+        piVersionLabel(await this.detectDistribution(cli, output), output),
+      checkForUpdates: async ({ cli, installedVersion, signal }) => {
+        const { kind, manager } = await this.detectDistribution(cli);
+        // Offer only what the updater can install: Homebrew can lag the release.
+        const latest =
+          manager?.name === "homebrew"
+            ? await homebrewVersion(kind, signal)
+            : await releaseLookups[kind]({ executablePath: cli.command, signal });
+        return compareWithLatestRelease({ installed: installedVersion, latest });
+      },
+      update: async (cli) => {
+        const distribution = await this.detectDistribution(cli);
+        return {
+          ...piUpdateCommand(distribution, cli),
+          successMessage: piUpdatedMessage(distribution),
+        };
+      },
     });
+    const installation: AgentClientInstallation = {
+      ...base,
+      autoUpdatable: true,
+      prepare: () => this.prepareDistribution(),
+    };
+    // The installed harness decides the product links, so they follow the binary.
+    for (const key of ["installUrl", "updateUrl"] as const) {
+      Object.defineProperty(installation, key, {
+        enumerable: true,
+        configurable: true,
+        get: () => this.cachedInstallUrl,
+      });
+    }
+    return installation;
+  }
+
+  private async prepareDistribution(): Promise<void> {
+    const cli = await resolveCliInstallation({
+      defaultBinary: PI_BINARY_COMMAND,
+      runtimeSettings: this.runtimeSettings,
+    });
+    if (cli) await this.detectDistribution(cli).catch(() => undefined);
+  }
+
+  /** Which harness is installed as `pi`, asked once per client. */
+  private detectDistribution(cli: InstalledCli, versionOutput?: string): Promise<PiDistribution> {
+    if (!this.distributionDetection) {
+      this.distributionDetection = (async () => {
+        const output =
+          versionOutput ??
+          (await readCommandVersionOutput({
+            command: cli.command,
+            args: [...cli.args, "--version"],
+            env: cli.env,
+          }));
+        const distribution = await detectPiDistribution({
+          command: cli.command,
+          versionOutput: output,
+        });
+        this.cachedInstallUrl = PI_DISTRIBUTIONS[distribution.kind].installUrl;
+        return distribution;
+      })();
+      // A failed version read is retried by the next call.
+      this.distributionDetection.catch(() => (this.distributionDetection = undefined));
+    }
+    return this.distributionDetection;
   }
 
   async createSession(
