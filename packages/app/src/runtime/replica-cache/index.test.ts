@@ -22,15 +22,9 @@ import type {
   ReplicaRowStore,
 } from "./row-store";
 
-const SERVER_ID = "cached-host";
+import { createDeferred as deferred } from "@/test-utils/deferred";
 
-function deferred(): { promise: Promise<void>; resolve(): void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
-}
+const SERVER_ID = "cached-host";
 
 class MemoryStorage implements ReplicaRowStore {
   readonly rows = new Map<string, ReplicaRow>();

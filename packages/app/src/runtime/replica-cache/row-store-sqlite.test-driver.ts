@@ -9,14 +9,6 @@ export interface NodeSqliteDriver extends ReplicaSqliteDriver {
   open(): Promise<NodeSqliteConnection>;
 }
 
-export function createDeferred<Value = void>() {
-  let resolve!: (value: Value | PromiseLike<Value>) => void;
-  const promise = new Promise<Value>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
 export function wrapSqliteDriver(
   base: NodeSqliteDriver,
   wrapConnection: (connection: NodeSqliteConnection) => ReplicaSqliteConnection,

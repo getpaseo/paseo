@@ -1,5 +1,6 @@
 import { createStreamPresentation } from "@/agent-stream/presentation";
 import { DatabaseSync } from "node:sqlite";
+import { createDeferred } from "@/test-utils/deferred";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import {
   createSqliteReplicaRowStore,
@@ -3086,10 +3087,7 @@ describe("TimelineReplica synchronous preparation", () => {
     let asyncReads = 0;
     let syncReads = 0;
     let prepareAgentCalls = 0;
-    let resolvePrepareAgent!: () => void;
-    const prepareAgentDone = new Promise<void>((resolve) => {
-      resolvePrepareAgent = resolve;
-    });
+    const prepareAgentDone = createDeferred();
     const replica = createTimelineReplica({
       serverId: SERVER_ID,
       storage: {
@@ -3105,7 +3103,7 @@ describe("TimelineReplica synchronous preparation", () => {
       },
       prepareAgent: () => {
         prepareAgentCalls += 1;
-        return prepareAgentDone;
+        return prepareAgentDone.promise;
       },
     });
 
@@ -3124,9 +3122,31 @@ describe("TimelineReplica synchronous preparation", () => {
     expect(replica.readCursor(AGENT_ID)).toEqual({ epoch: "epoch-1", endSeq: 4 });
     expect(replica.readRange(AGENT_ID)).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 4 });
 
-    resolvePrepareAgent();
+    prepareAgentDone.resolve();
     await preparation;
     expect(asyncReads).toBe(0);
+  });
+
+  it("propagates prepareAgent rejection after synchronous hydration", async () => {
+    setupSession();
+    const failure = new Error("agent preparation failed");
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => undefined,
+        readTimelineSync: () => cachedTimeline(),
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => {
+        throw failure;
+      },
+    });
+
+    const preparation = replica.prepare(AGENT_ID);
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
+    ).toBe("painted");
+    await expect(preparation).rejects.toBe(failure);
   });
 
   it("falls back to async readTimeline when readTimelineSync returns undefined", async () => {

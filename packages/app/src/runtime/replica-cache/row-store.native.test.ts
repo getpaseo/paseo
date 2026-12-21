@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { createDeferred } from "@/test-utils/deferred";
 import { runReplicaRowStoreContract } from "./row-store.contract";
 import { createSqliteReplicaRowStore, type ReplicaSqliteDriver } from "./row-store-sqlite";
-import {
-  createDeferred,
-  createNodeSqliteDriver,
-  wrapSqliteDriver,
-} from "./row-store-sqlite.test-driver";
+import { createNodeSqliteDriver, wrapSqliteDriver } from "./row-store-sqlite.test-driver";
 
 runReplicaRowStoreContract("SQLite", async () => {
   const driver = createNodeSqliteDriver();

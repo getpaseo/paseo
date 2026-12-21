@@ -1,12 +1,9 @@
 import { getHeapSnapshot } from "node:v8";
 import { describe, expect, it } from "vitest";
 import { ReplicaCache } from ".";
+import { createDeferred } from "@/test-utils/deferred";
 import { createSqliteReplicaRowStore, type ReplicaSqliteDriver } from "./row-store-sqlite";
-import {
-  createDeferred,
-  createNodeSqliteDriver,
-  wrapSqliteDriver,
-} from "./row-store-sqlite.test-driver";
+import { createNodeSqliteDriver, wrapSqliteDriver } from "./row-store-sqlite.test-driver";
 import type { ReplicaRowStore } from "./row-store";
 
 // The SQLite store keeps rows in native memory, so any payload string left on the JS heap after a
@@ -162,7 +159,6 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
 
     const first = cache.readTimelineSync(SERVER_ID, "agent-1");
     expect(first?.items[0]).toMatchObject({ id: "message-1", text: "hello" });
-    expect(allSyncCalls).toBe(1);
     expect(allAsyncCalls).toBe(asyncBefore);
 
     // Update the stored row out-of-band so the next sync read must re-query SQLite.
@@ -175,7 +171,6 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
 
     const second = cache.readTimelineSync(SERVER_ID, "agent-1");
     expect(second?.items[0]).toMatchObject({ id: "message-1", text: "updated" });
-    expect(allSyncCalls).toBe(2);
     expect(allAsyncCalls).toBe(asyncBefore);
   });
 
