@@ -151,18 +151,30 @@ interface SidebarLabels {
   closeSidebar: string;
 }
 
-export function handleCompactSidebarBackPress(input: {
-  closingWorkspaceSidebar: boolean;
-  isSwitchCovering: () => boolean;
+export function useCompactSidebarBackHandler(input: {
+  enabled: boolean;
   closeSidebar: () => void;
-}): boolean {
-  if (input.closingWorkspaceSidebar) {
-    // Yield while the switch mask covers the destination so WorkspaceSwitchProvider can cancel it;
-    // once laidOut() lifts the mask, consume Back so it cannot pop the stack mid-slide.
-    return !input.isSwitchCovering();
-  }
-  input.closeSidebar();
-  return true;
+}): void {
+  const { enabled, closeSidebar } = input;
+  const getIsSwitchCovering = useGetIsWorkspaceSwitchCovering();
+  const isCompactSidebarOpen = usePanelStore(
+    (state) => enabled && selectPresentedMobilePanel(state) === "agent-list",
+  );
+  useEffect(() => {
+    if (Platform.OS !== "android" || !isCompactSidebarOpen) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) {
+        // Yield while the switch mask covers the destination so WorkspaceSwitchProvider can cancel
+        // it; once laidOut() lifts the mask, consume Back so it cannot pop the stack mid-slide.
+        return !getIsSwitchCovering();
+      }
+      closeSidebar();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [closeSidebar, getIsSwitchCovering, isCompactSidebarOpen]);
 }
 
 export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boolean }) {
@@ -172,7 +184,6 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const viewport = useViewportSnapshot();
   const getRouteLocation = useGetCurrentRouteLocation();
   const closeSidebar = usePanelStore((state) => state.showMobileAgent);
-  const getIsSwitchCovering = useGetIsWorkspaceSwitchCovering();
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
 
   const openProjectPicker = useOpenAddProject();
@@ -258,24 +269,10 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
   const isDocked = leading.placement === "dock";
   const isOverlay = leading.placement === "overlay";
-  const isCompactSidebarOpen = usePanelStore(
-    (state) => isCompactLayout && isOverlay && selectPresentedMobilePanel(state) === "agent-list",
-  );
-  useEffect(() => {
-    if (Platform.OS !== "android" || !isCompactSidebarOpen) {
-      return;
-    }
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () =>
-      handleCompactSidebarBackPress({
-        closingWorkspaceSidebar: Boolean(
-          usePanelStore.getState().mobilePanel.closingWorkspaceSidebar,
-        ),
-        isSwitchCovering: getIsSwitchCovering,
-        closeSidebar,
-      }),
-    );
-    return () => subscription.remove();
-  }, [closeSidebar, getIsSwitchCovering, isCompactSidebarOpen]);
+  useCompactSidebarBackHandler({
+    enabled: isCompactLayout && isOverlay,
+    closeSidebar,
+  });
   const hasDivision = isDocked && !leading.resizable;
   // The built-in list draws no scrollbar. A plugin's view may, along the edge the handle sits on.
   const showsDefaultView = useIsDefaultSidebarViewShown();

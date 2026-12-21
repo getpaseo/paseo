@@ -11,26 +11,56 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { BackHandler, Text, View } from "react-native";
+import { BackHandler, Keyboard, Platform, Text, View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { handleCompactSidebarBackPress } from "@/components/left-sidebar";
+import { useCompactSidebarBackHandler } from "@/components/left-sidebar";
+import {
+  createNativePointerCapabilitiesSource,
+  PointerCapabilitiesProvider,
+} from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
 import {
   getFocusedWorkspaceSelection,
   registerWorkspaceRouteNavigationRef,
 } from "@/navigation/workspace-route-navigation";
-import { SettledPanelContext, createSettledPanelStore } from "@/mobile-panels/settled-panel";
+import { MobilePanelsProvider, useSettledMobilePanel } from "@/mobile-panels/provider";
 import {
-  useGetIsWorkspaceSwitchCovering,
   useWorkspaceSwitchControllerForTest,
   useWorkspaceSwitchDestination,
   WorkspaceSwitchDeck,
   WorkspaceSwitchProvider,
 } from "@/mobile-panels/switch-cover";
+import { createWorkspaceSwitchCommand } from "@/mobile-panels/workspace-switch";
+import { ShellLayoutProvider } from "@/shell-layout/provider";
+import type { ShellIntent } from "@/shell-layout/types";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 
 const SERVER_ID = "srv-t0";
+const FILL = { flex: 1 } as const;
+const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
+const INITIAL_HOST_PARAMS = { serverId: SERVER_ID } as const;
+const INITIAL_WORKSPACE_PARAMS = { serverId: SERVER_ID, workspaceId: "ws-1" } as const;
+const COMPACT_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: false,
+  leadingPreferredWidth: 320,
+  trailingWantedOpen: false,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 0,
+  activeOverlay: "none",
+  floatingHeaderEligible: true,
+  hasTopLeftWindowControls: false,
+  leadingUsageItemShown: false,
+  consumesWideTopInset: true,
+};
+const touchCapabilities = createNativePointerCapabilitiesSource();
 
 function TestStack({
   initialRouteName,
@@ -89,43 +119,19 @@ function createBackHandlerSpy() {
   };
 }
 
+interface HarnessRuntime {
+  autoLayoutWorkspace: string | null;
+  controller: ReturnType<typeof useWorkspaceSwitchControllerForTest>;
+  settledPanel: ReturnType<typeof useSettledMobilePanel> | null;
+}
+
+let activeHarness: HarnessRuntime | null = null;
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let unregisterNav: (() => void) | null = null;
 let backSpy: ReturnType<typeof createBackHandlerSpy> | null = null;
+let platformOsSpy: ReturnType<typeof vi.spyOn> | null = null;
 const initialPanelState = usePanelStore.getState();
-
-beforeEach(() => {
-  vi.stubGlobal("React", React);
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  backSpy = createBackHandlerSpy();
-  usePanelStore.setState({ mobilePanel: { target: "agent-list", revision: 1 } });
-});
-
-afterEach(() => {
-  act(() => root?.unmount());
-  container?.remove();
-  unregisterNav?.();
-  backSpy?.restore();
-  usePanelStore.setState(initialPanelState, true);
-  root = null;
-  container = null;
-  unregisterNav = null;
-  backSpy = null;
-  activeHarness = null;
-});
-
-const INITIAL_HOST_PARAMS = { serverId: SERVER_ID } as const;
-const INITIAL_WORKSPACE_PARAMS = { serverId: SERVER_ID, workspaceId: "ws-1" } as const;
-
-interface HarnessRuntime {
-  autoLayoutWorkspace: string | null;
-  controller: ReturnType<typeof useWorkspaceSwitchControllerForTest>;
-  getIsCovering: (() => boolean) | null;
-  latestLaidOut: (() => void) | null;
-}
-
-let activeHarness: HarnessRuntime | null = null;
 
 function WorkspaceScreen({
   route,
@@ -138,9 +144,6 @@ function WorkspaceScreen({
   const workspaceId = route.params?.workspaceId ?? "ws-1";
   const destination = useWorkspaceSwitchDestination(serverId, workspaceId, navigation.isFocused());
 
-  if (activeHarness) {
-    activeHarness.latestLaidOut = destination ? () => destination.laidOut() : null;
-  }
   useLayoutEffect(() => {
     if (!destination) return;
     destination.present({ kind: "waiting", reason: "connection" });
@@ -176,33 +179,34 @@ function NewWorkspaceRoute() {
   return <Text testID="new-workspace-route">New workspace</Text>;
 }
 
-function SwitchProbe() {
+function SwitchProbe({ closeSidebar }: { closeSidebar: () => void }) {
   const controller = useWorkspaceSwitchControllerForTest();
-  const getIsCovering = useGetIsWorkspaceSwitchCovering();
+  const settledPanel = useSettledMobilePanel();
   if (activeHarness) {
     activeHarness.controller = controller;
-    activeHarness.getIsCovering = getIsCovering;
+    activeHarness.settledPanel = settledPanel;
   }
+  useCompactSidebarBackHandler({ enabled: true, closeSidebar });
   return null;
 }
 
 function HarnessNavigator({
   navRef,
-  settledStore,
   overrides,
+  closeSidebar,
 }: {
   navRef: ReturnType<typeof createNavigationContainerRef<ReactNavigation.RootParamList>>;
-  settledStore: ReturnType<typeof createSettledPanelStore>;
   overrides: {
     prepare: () => () => void;
     navigate: (dest: ActiveWorkspaceSelection) => void;
   };
+  closeSidebar: () => void;
 }) {
   return (
     <NavigationContainer ref={navRef}>
-      <SettledPanelContext.Provider value={settledStore}>
+      <MobilePanelsProvider>
         <WorkspaceSwitchProvider overrides={overrides}>
-          <SwitchProbe />
+          <SwitchProbe closeSidebar={closeSidebar} />
           <WorkspaceSwitchDeck>
             <RootStack.Navigator initialRouteName="h/[serverId]">
               <RootStack.Screen
@@ -215,7 +219,7 @@ function HarnessNavigator({
             </RootStack.Navigator>
           </WorkspaceSwitchDeck>
         </WorkspaceSwitchProvider>
-      </SettledPanelContext.Provider>
+      </MobilePanelsProvider>
     </NavigationContainer>
   );
 }
@@ -228,8 +232,10 @@ function createHarnessOverrides(
     prepare: () => () => {},
     navigate(dest: ActiveWorkspaceSelection) {
       openedDestinations.push(dest);
-      // Simulate navigateToWorkspace()'s showMobileAgent() call before route dispatch.
-      usePanelStore.getState().showMobileAgent();
+      // Execute the real navigateToWorkspace() reveal path (including showMobileAgent()).
+      navigateToWorkspace({ serverId: dest.serverId, workspaceId: dest.workspaceId });
+      // Standalone NavigationContainer does not drain Expo Router's global routingQueue, so
+      // dispatch the same destination directly to move the navigator state.
       navRef.dispatch(
         CommonActions.navigate({
           name: "h/[serverId]",
@@ -244,17 +250,63 @@ function createHarnessOverrides(
   };
 }
 
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  backSpy = createBackHandlerSpy();
+  platformOsSpy = vi.spyOn(Platform, "OS", "get").mockReturnValue("android");
+  usePanelStore.setState({ mobilePanel: { target: "agent-list", revision: 1 } });
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  unregisterNav?.();
+  backSpy?.restore();
+  platformOsSpy?.mockRestore();
+  usePanelStore.setState(initialPanelState, true);
+  root = null;
+  container = null;
+  unregisterNav = null;
+  backSpy = null;
+  platformOsSpy = null;
+  activeHarness = null;
+});
+
+function HarnessProviders({
+  queryClient,
+  children,
+}: {
+  queryClient: QueryClient;
+  children: ReactNode;
+}) {
+  return (
+    <GestureHandlerRootView style={FILL}>
+      <PointerCapabilitiesProvider value={touchCapabilities}>
+        <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+          <ViewportProvider>
+            <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
+              <QueryClientProvider client={queryClient}>
+                <I18nextProvider i18n={i18n}>{children}</I18nextProvider>
+              </QueryClientProvider>
+            </ShellLayoutProvider>
+          </ViewportProvider>
+        </SafeAreaInsetsContext.Provider>
+      </PointerCapabilitiesProvider>
+    </GestureHandlerRootView>
+  );
+}
+
 async function mountSwitchNavigationHarness(options?: { autoLayoutWorkspace?: string | null }) {
   const navRef = createNavigationContainerRef<ReactNavigation.RootParamList>();
   unregisterNav = registerWorkspaceRouteNavigationRef(navRef);
-  const settledStore = createSettledPanelStore({ target: "agent-list", revision: 1 });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const openedDestinations: ActiveWorkspaceSelection[] = [];
+  const closeSidebar = vi.fn(() => usePanelStore.getState().showMobileAgent());
   const runtime: HarnessRuntime = {
     autoLayoutWorkspace: options?.autoLayoutWorkspace ?? null,
     controller: null,
-    getIsCovering: null,
-    latestLaidOut: null,
+    settledPanel: null,
   };
   activeHarness = runtime;
 
@@ -266,21 +318,31 @@ async function mountSwitchNavigationHarness(options?: { autoLayoutWorkspace?: st
 
   act(() => {
     root!.render(
-      <QueryClientProvider client={queryClient}>
-        <I18nextProvider i18n={i18n}>
-          <HarnessNavigator
-            navRef={navRef}
-            settledStore={settledStore}
-            overrides={createHarnessOverrides(navRef, openedDestinations)}
-          />
-        </I18nextProvider>
-      </QueryClientProvider>,
+      <HarnessProviders queryClient={queryClient}>
+        <HarnessNavigator
+          navRef={navRef}
+          overrides={createHarnessOverrides(navRef, openedDestinations)}
+          closeSidebar={closeSidebar}
+        />
+      </HarnessProviders>,
     );
   });
 
   await vi.waitFor(() => {
     expect(navRef.isReady()).toBe(true);
     expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-1" });
+    expect(runtime.settledPanel?.target).toBe("agent-list");
+  });
+
+  const command = createWorkspaceSwitchCommand({
+    isCompactNative: () => true,
+    getController: () => runtime.controller,
+    getFocusedWorkspace: getFocusedWorkspaceSelection,
+    getSettledPanel: () => runtime.settledPanel ?? usePanelStore.getState().mobilePanel,
+    dismissKeyboard: () => Keyboard.dismiss(),
+    closeWorkspaceSidebar: () => usePanelStore.getState().closeWorkspaceSidebar(),
+    workspaceExists: () => true,
+    navigateToWorkspace: (dest) => navigateToWorkspace(dest),
   });
 
   const maskHost = () =>
@@ -290,17 +352,22 @@ async function mountSwitchNavigationHarness(options?: { autoLayoutWorkspace?: st
 
   return {
     navRef,
-    settledStore,
+    command,
+    closeSidebar,
     openedDestinations,
     getController: () => runtime.controller!,
-    getIsCovering: () => runtime.getIsCovering!(),
-    laidOut: () => runtime.latestLaidOut?.(),
+    getSettledPanel: () => runtime.settledPanel!,
     maskHost,
     indicatorHost,
-    beginTo(workspaceId: string) {
-      runtime.controller!.begin({ serverId: SERVER_ID, workspaceId }, () => {
-        usePanelStore.getState().closeWorkspaceSidebar();
-      });
+    laidOut(workspaceId: string) {
+      const dest = runtime.controller!.getOpeningDestination(SERVER_ID, workspaceId);
+      if (!dest) {
+        throw new Error(`Expected active switch destination for ${SERVER_ID}:${workspaceId}`);
+      }
+      dest.laidOut();
+    },
+    openWorkspace(workspaceId: string) {
+      command.openWorkspace({ serverId: SERVER_ID, workspaceId });
     },
   };
 }
@@ -310,10 +377,10 @@ describe("t=0 compact mobile workspace switch cover", () => {
     const h = await mountSwitchNavigationHarness();
 
     act(() => {
-      h.beginTo("ws-2");
+      h.openWorkspace("ws-2");
     });
 
-    // close() ran before navigate(), so showMobileAgent() was a no-op preserving the close flag.
+    // close() ran before navigateToWorkspace(), so showMobileAgent() was a no-op preserving the flag.
     expect(usePanelStore.getState().mobilePanel).toEqual({
       target: "agent",
       revision: 2,
@@ -322,7 +389,10 @@ describe("t=0 compact mobile workspace switch cover", () => {
     expect(selectPresentedMobilePanel(usePanelStore.getState())).toBe("agent-list");
     expect(h.openedDestinations).toEqual([{ serverId: SERVER_ID, workspaceId: "ws-2" }]);
     expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-2" });
-    expect(h.getController().getSnapshot()?.stage).toBe("opening");
+    expect(h.getController().getSnapshot()?.destination).toEqual({
+      serverId: SERVER_ID,
+      workspaceId: "ws-2",
+    });
 
     await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("1");
     await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
@@ -377,7 +447,7 @@ describe("t=0 compact mobile workspace switch cover", () => {
       const h = await mountSwitchNavigationHarness();
 
       act(() => {
-        h.beginTo("ws-2");
+        h.openWorkspace("ws-2");
       });
       await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("1");
       await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
@@ -393,29 +463,23 @@ describe("t=0 compact mobile workspace switch cover", () => {
     },
   );
 
-  it("clears closingWorkspaceSidebar on drawer arrival even while a connecting host keeps the switch active", async () => {
+  it("clears closingWorkspaceSidebar through MobilePanelsProvider arrival even while a connecting host keeps the switch active", async () => {
     const h = await mountSwitchNavigationHarness({ autoLayoutWorkspace: "ws-2" });
 
     act(() => {
-      h.beginTo("ws-2");
+      h.openWorkspace("ws-2");
     });
 
     const closingRevision = usePanelStore.getState().mobilePanel.revision;
     expect(usePanelStore.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
-    expect(h.getController().getSnapshot()).not.toBeNull();
     await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
     await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
 
-    // Drawer arrival calls finishWorkspaceClose unconditionally, regardless of active switch state.
-    act(() => {
-      usePanelStore.getState().finishWorkspaceClose(closingRevision);
-      h.settledStore.setState({ target: "agent", revision: closingRevision });
-    });
-
-    expect(usePanelStore.getState().mobilePanel).toEqual({
-      target: "agent",
-      revision: closingRevision,
-    });
+    // Wait for MobilePanelsProvider's real drawer slide to arrive and clear closingWorkspaceSidebar.
+    await expect
+      .poll(() => usePanelStore.getState().mobilePanel, { timeout: 2000 })
+      .toEqual({ target: "agent", revision: closingRevision });
+    await expect.poll(() => h.getSettledPanel().target).toBe("agent");
     expect(selectPresentedMobilePanel(usePanelStore.getState())).toBe("agent");
     expect(h.getController().getSnapshot()).not.toBeNull();
     await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
@@ -423,70 +487,61 @@ describe("t=0 compact mobile workspace switch cover", () => {
 
   it("lets Back cancel an active cover before laidOut(), and consumes Back mid-slide after laidOut()", async () => {
     const h = await mountSwitchNavigationHarness();
-    const closeSidebar = vi.fn(() => usePanelStore.getState().showMobileAgent());
 
-    // Register LeftSidebar's BackHandler AFTER WorkspaceSwitchProvider (Android LIFO order).
-    const sidebarBackSub = BackHandler.addEventListener("hardwareBackPress", () =>
-      handleCompactSidebarBackPress({
-        closingWorkspaceSidebar: Boolean(
-          usePanelStore.getState().mobilePanel.closingWorkspaceSidebar,
-        ),
-        isSwitchCovering: h.getIsCovering,
-        closeSidebar,
-      }),
-    );
+    // 1. Before laidOut() (isCovering === true): production Back hook yields so WorkspaceSwitchProvider cancels cover.
+    act(() => {
+      h.openWorkspace("ws-2");
+    });
+    await expect.poll(() => h.getController().isCovering()).toBe(true);
 
-    try {
-      // 1. Before laidOut() (isCovering === true): LeftSidebar yields so WorkspaceSwitchProvider cancels cover.
-      act(() => {
-        h.beginTo("ws-2");
-      });
-      await expect.poll(() => h.getController().isCovering()).toBe(true);
+    let consumed = false;
+    act(() => {
+      consumed = backSpy!.pressBack();
+    });
+    expect(consumed).toBe(true);
+    expect(h.closeSidebar).not.toHaveBeenCalled();
+    expect(h.getController().getSnapshot()).toBeNull();
+    await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
+    await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("0");
 
-      let consumed = false;
-      act(() => {
-        consumed = backSpy!.pressBack();
-      });
-      expect(consumed).toBe(true);
-      expect(closeSidebar).not.toHaveBeenCalled();
-      expect(h.getController().getSnapshot()).toBeNull();
-      await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
-      await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("0");
+    // 2. Reopen sidebar cleanly, start a new switch to ws-3, lift mask, and press Back mid-slide.
+    act(() => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    await expect.poll(() => h.getSettledPanel().target).toBe("agent-list");
 
-      // 2. After laidOut() (isCovering === false) while closingWorkspaceSidebar === true:
-      //    LeftSidebar consumes Back so React Navigation cannot pop the stack mid-slide.
-      act(() => {
-        usePanelStore.setState({ mobilePanel: { target: "agent-list", revision: 10 } });
-        h.beginTo("ws-3");
-      });
-      await expect.poll(() => getFocusedWorkspaceSelection()?.workspaceId).toBe("ws-3");
-      act(() => {
-        h.laidOut();
-      });
-      expect(usePanelStore.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
-      expect(h.getController().isCovering()).toBe(false);
+    act(() => {
+      h.openWorkspace("ws-3");
+    });
+    await expect.poll(() => getFocusedWorkspaceSelection()?.workspaceId).toBe("ws-3");
+    act(() => {
+      h.laidOut("ws-3");
+    });
+    expect(usePanelStore.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
+    expect(h.getController().isCovering()).toBe(false);
 
-      consumed = false;
-      act(() => {
-        consumed = backSpy!.pressBack();
-      });
-      expect(consumed).toBe(true);
-      expect(closeSidebar).not.toHaveBeenCalled();
-      expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-3" });
-      await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
+    consumed = false;
+    act(() => {
+      consumed = backSpy!.pressBack();
+    });
+    expect(consumed).toBe(true);
+    expect(h.closeSidebar).not.toHaveBeenCalled();
+    expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-3" });
+    await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
 
-      // 3. Normal open sidebar (closingWorkspaceSidebar falsy): Back closes the sidebar.
-      act(() => {
-        usePanelStore.setState({ mobilePanel: { target: "agent-list", revision: 12 } });
-      });
-      consumed = false;
-      act(() => {
-        consumed = backSpy!.pressBack();
-      });
-      expect(consumed).toBe(true);
-      expect(closeSidebar).toHaveBeenCalledTimes(1);
-    } finally {
-      sidebarBackSub.remove();
-    }
+    // 3. Wait for drawer close to settle, then reopen normally: Back closes the sidebar.
+    await expect
+      .poll(() => usePanelStore.getState().mobilePanel.closingWorkspaceSidebar, { timeout: 2000 })
+      .toBeFalsy();
+    act(() => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    await expect.poll(() => h.getSettledPanel().target).toBe("agent-list");
+    consumed = false;
+    act(() => {
+      consumed = backSpy!.pressBack();
+    });
+    expect(consumed).toBe(true);
+    expect(h.closeSidebar).toHaveBeenCalledTimes(1);
   });
 });

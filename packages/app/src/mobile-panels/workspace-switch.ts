@@ -27,12 +27,9 @@ export interface SwitchDestination {
   relinquish(): void;
 }
 
-export type WorkspaceSwitchStage = "opening";
-
 export interface WorkspaceSwitchSnapshot {
   readonly id: number;
   readonly destination: ActiveWorkspaceSelection;
-  readonly stage: WorkspaceSwitchStage;
   readonly laidOut: boolean;
   readonly content: FirstContent;
 }
@@ -59,7 +56,6 @@ export interface WorkspaceSwitchController {
 interface ActiveSwitch {
   id: number;
   destination: ActiveWorkspaceSelection;
-  stage: WorkspaceSwitchStage;
   laidOut: boolean;
   content: FirstContent;
   release: (() => void) | null;
@@ -169,7 +165,6 @@ export function createWorkspaceSwitch(deps: {
       return {
         id: active.id,
         destination: active.destination,
-        stage: active.stage,
         laidOut: active.laidOut,
         content: active.content,
       };
@@ -216,7 +211,6 @@ export function createWorkspaceSwitch(deps: {
         const attempt: ActiveSwitch = {
           id,
           destination: next,
-          stage: "opening",
           laidOut: false,
           content: { kind: "waiting", reason: "workspace" },
           release,

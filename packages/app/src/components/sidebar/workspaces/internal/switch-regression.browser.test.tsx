@@ -835,7 +835,10 @@ describe("persistent centered spinner host continuity", () => {
     await expect
       .poll(() => container.textContent)
       .toContain(i18n.t("agentPanel.unavailable.reconnectingTo", { serverLabel: "Offline Host" }));
-    expect(getController()?.getSnapshot()?.stage).toBe("opening");
+    expect(getController()?.getSnapshot()?.destination).toEqual({
+      serverId: SERVER_A,
+      workspaceId: "ws-2",
+    });
 
     act(() => triggerLayout());
     await expect.poll(() => getController()?.getSnapshot()).toBeNull();

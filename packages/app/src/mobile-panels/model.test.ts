@@ -978,7 +978,6 @@ describe("mobile workspace switch", () => {
     // First begin emits once, replacing clears alpha and emits bravo.
     expect(notifications).toHaveLength(3);
     expect(controller.isCovering()).toBe(true);
-    expect(controller.getSnapshot()?.stage).toBe("opening");
     expect(controller.getSnapshot()?.destination).toEqual({
       serverId: "local",
       workspaceId: "bravo",
@@ -1082,7 +1081,10 @@ describe("mobile workspace switch", () => {
     const { begin, controller } = scenario();
     begin("bravo");
     controller.select({ target: "agent", revision: 2 });
-    expect(controller.getSnapshot()?.stage).toBe("opening");
+    expect(controller.getSnapshot()?.destination).toEqual({
+      serverId: "local",
+      workspaceId: "bravo",
+    });
     expect(controller.getPresentation()).toEqual({ mask: true, indicator: true });
   });
 
@@ -1103,7 +1105,10 @@ describe("mobile workspace switch", () => {
 
     // Own navigation during begin does NOT self-invalidate.
     controller.begin({ serverId: "local", workspaceId: "bravo" }, () => events.push("close"));
-    expect(controller.getSnapshot()?.stage).toBe("opening");
+    expect(controller.getSnapshot()?.destination).toEqual({
+      serverId: "local",
+      workspaceId: "bravo",
+    });
     expect(events).toContain("open bravo");
 
     // External direct navigation during opening cancels cleanly.
