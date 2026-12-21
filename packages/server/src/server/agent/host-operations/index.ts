@@ -1,5 +1,6 @@
 import {
   getAgentStreamEventTurnId,
+  isNextTurnPendingStreamEvent,
   isTerminalTurnStreamEvent,
   type AgentStreamEvent,
 } from "../agent-sdk-types.js";
@@ -925,11 +926,8 @@ function remoteObservation(client: DaemonClient): HostObservation {
           }
           if (isTerminalTurnStreamEvent(event)) {
             const eventTurnId = getAgentStreamEventTurnId(event);
-            const handingOff =
-              (event.type === "turn_completed" || event.type === "turn_canceled") &&
-              event.nextTurnPending === true;
             if (
-              handingOff ||
+              isNextTurnPendingStreamEvent(event) ||
               (lastAgentSnapshot !== null &&
                 eventTurnId !== undefined &&
                 lastAgentSnapshot.lastSettledTurnId === eventTurnId)

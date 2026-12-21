@@ -10,8 +10,8 @@ import {
   type ToolHosts,
 } from "../../host-operations/index.js";
 import type { AgentSubscription } from "../store.js";
-import { PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
-import { openSubscriptionObservation } from "./observation-stream.js";
+import { createObservationBuffer, PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
+import { createLegacyRemoteCompat, openSubscriptionObservation } from "./observation-stream.js";
 import { createReportTracker } from "./report-tracker.js";
 
 function makePayload(
@@ -60,7 +60,7 @@ class Host implements HostObservation {
     return this.replyByTurn.get(turnId) ?? this.replyByTurn.get(undefined) ?? null;
   }
 
-  legacyWaitForFinish(): Promise<WaitForFinishResult> {
+  async legacyWaitForFinish(): Promise<WaitForFinishResult> {
     this.legacyWaitCalls += 1;
     return this.legacyBaseline.promise;
   }
@@ -252,16 +252,29 @@ test("older remote daemon omitting lastSettledTurnId falls back via COMPAT witho
 
     const legacyPermFinal = makePayload("running");
     delete legacyPermFinal.lastSettledTurnId;
-    if (requestEvent.type !== "permission_requested") throw new Error("Expected permission");
-    legacyPermFinal.pendingPermissions = [requestEvent.request];
+    const stillPendingEvent = permission("still-pending");
+    if (
+      requestEvent.type !== "permission_requested" ||
+      stillPendingEvent.type !== "permission_requested"
+    ) {
+      throw new Error("Expected permission");
+    }
+    // Include both the already-resolved request and a still-pending request so awaiting the
+    // filtered permission event deterministically proves legacyBaseline was processed.
+    legacyPermFinal.pendingPermissions = [requestEvent.request, stillPendingEvent.request];
     host.legacyBaseline.resolve({
       status: "permission",
       final: legacyPermFinal,
       lastMessage: null,
       error: null,
     });
-    // Wait for the adapter's FIFO .then() handler registered on legacyBaseline.promise.
-    await host.legacyBaseline.promise.then(() => undefined);
+    const filteredPerm = await observation.next();
+    expect(filteredPerm.kind).toBe("permission");
+    if (filteredPerm.kind === "permission") {
+      expect(filteredPerm.snapshot.pendingPermissions.map((request) => request.id)).toEqual([
+        "still-pending",
+      ]);
+    }
 
     host.emit(
       "idle",
@@ -281,48 +294,46 @@ test("older remote daemon omitting lastSettledTurnId falls back via COMPAT witho
 test("older remote daemon COMPAT ignores late initial wait after a live turn already settled", async () => {
   const legacyInitial = makePayload("running");
   delete legacyInitial.lastSettledTurnId;
-
-  const { host, observation } = await scenario({
+  const host = new Host();
+  const controller = new AbortController();
+  const buffer = createObservationBuffer(controller.signal);
+  const legacy = createLegacyRemoteCompat({
+    host,
+    agentId: "child",
     initialSnapshot: legacyInitial,
-    consumeInitial: false,
+    buffer,
+    lifetime: controller.signal,
   });
   try {
-    host.emit(
-      "idle",
-      { type: "turn_completed", provider: "codex" },
-      { updatedAt: "2026-01-01T00:05:00.000Z", lastSettledTurnId: undefined },
-    );
-    const ended = await observation.next();
-    expect(ended).toMatchObject({
+    const turn1 = makePayload("idle", { updatedAt: "2026-01-01T00:05:00.000Z" });
+    delete turn1.lastSettledTurnId;
+    legacy.forward(turn1, { type: "turn_completed", provider: "codex" });
+    expect(await buffer.next()).toMatchObject({
       kind: "outcome",
       status: "idle",
       notificationKey: "remote:2026-01-01T00:05:00.000Z",
     });
 
-    const legacyFinal = makePayload("idle", { updatedAt: "2026-01-01T00:05:00.000Z" });
-    delete legacyFinal.lastSettledTurnId;
-    host.legacyBaseline.resolve({
+    // Apply the late initial wait synchronously so reconciliation is deterministically complete
+    // before the next live turn arrives.
+    legacy.applyInitialResult({
       status: "idle",
-      final: legacyFinal,
+      final: turn1,
       lastMessage: "Last response",
       error: null,
     });
-    // Wait for the adapter's FIFO .then() handler registered on legacyBaseline.promise.
-    await host.legacyBaseline.promise.then(() => undefined);
 
-    // Next live turn arrives cleanly without a duplicate from the late legacy initial wait.
-    host.emit(
-      "idle",
-      { type: "turn_completed", provider: "codex" },
-      { updatedAt: "2026-01-01T00:06:00.000Z", lastSettledTurnId: undefined },
-    );
-    expect(await observation.next()).toMatchObject({
+    const turn2 = makePayload("idle", { updatedAt: "2026-01-01T00:06:00.000Z" });
+    delete turn2.lastSettledTurnId;
+    legacy.forward(turn2, { type: "turn_completed", provider: "codex" });
+    expect(await buffer.next()).toMatchObject({
       kind: "outcome",
       status: "idle",
       notificationKey: "remote:2026-01-01T00:06:00.000Z",
     });
   } finally {
-    await observation.close();
+    controller.abort();
+    buffer.dispose();
   }
 });
 

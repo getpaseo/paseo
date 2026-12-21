@@ -2,7 +2,8 @@ import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { AgentPromptSource } from "../agent-messages/index.js";
-import { HostObservationError } from "../host-operations/index.js";
+import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import { HostObservationError, type HostObservation } from "../host-operations/index.js";
 import {
   createAgentSubscriptions,
   createMemoryAgentSubscriptionStore,
@@ -12,6 +13,7 @@ import {
   type SubscriptionObservationSession,
 } from "./index.js";
 import type { SubscriptionObservationEvent } from "./internal/observation-buffer.js";
+import { openSubscriptionObservation } from "./internal/observation-stream.js";
 import type { AgentSubscription } from "./store.js";
 
 function makeSnapshot(
@@ -64,6 +66,8 @@ class FakeObservationStream implements SubscriptionObservationSession {
     async () => null;
   canceledKeys = new Set<string>();
   isCanceled = (notificationKey: string) => this.canceledKeys.has(notificationKey);
+  resolvedPermissions = new Set<string>();
+  isPermissionResolved = (requestId: string) => this.resolvedPermissions.has(requestId);
 
   push(event: SubscriptionObservationEvent): void {
     if (this.waiter) {
@@ -117,7 +121,11 @@ function createHarness(options?: {
   serverId?: string;
   retryDelayMs?: number;
   readReplyRetryDelayMs?: number;
-  openHook?: (record: AgentSubscription, attempt: number) => FakeObservationStream | Error;
+  openHook?: (
+    record: AgentSubscription,
+    attempt: number,
+    signal: AbortSignal,
+  ) => SubscriptionObservationSession | Promise<SubscriptionObservationSession> | Error;
   beforeEnqueue?: () => void;
 }) {
   const store = createMemoryAgentSubscriptionStore();
@@ -182,14 +190,14 @@ function createHarness(options?: {
       maxRetryDelayMs: 50,
       messages: () => messages,
       callerIsActive: async (agentId) => activeCallers.has(agentId),
-      async open(record) {
+      async open(record, signal) {
         const key = `${record.subscriberAgentId}->${record.targetAgentId}@${record.targetServerId ?? ""}`;
         const attempt = (openAttempts.get(key) ?? 0) + 1;
         openAttempts.set(key, attempt);
         if (options?.openHook) {
-          const custom = options.openHook(record, attempt);
+          const custom = await options.openHook(record, attempt, signal);
           if (custom instanceof Error) throw custom;
-          streams.set(key, custom);
+          if (custom instanceof FakeObservationStream) streams.set(key, custom);
           return custom;
         }
         const stream = new FakeObservationStream();
@@ -1414,15 +1422,129 @@ describe("AgentSubscriptions durable lifecycle", () => {
     expect(persisted?.lastNotifiedTurnId).toBe("turn-after-upgrade-2");
   });
 
-  test("ordered remote idle upsert followed by turn_canceled delivers one cancellation instead of a successful finish", async () => {
+  test.each(["same-tick", "during-reply-read"] as const)(
+    "ordered remote idle upsert followed by turn_canceled (%s) delivers one cancellation through the real observation session",
+    async (timing) => {
+      let hostHandler:
+        | ((snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void)
+        | undefined;
+      const hostObserved = Promise.withResolvers<void>();
+      const replyRead = Promise.withResolvers<string | null>();
+      const replyReadStarted = Promise.withResolvers<void>();
+      let turnReplyHandler: (turnId: string | undefined) => Promise<string | null> = async () => {
+        replyReadStarted.resolve();
+        return replyRead.promise;
+      };
+      const host: HostObservation = {
+        async readSnapshot() {
+          return makeSnapshot("remote-child", { status: "running", lastSettledTurnId: null });
+        },
+        readTurnReply(_id, turnId) {
+          return turnReplyHandler(turnId);
+        },
+        async observe(_id, handler) {
+          hostHandler = handler;
+          hostObserved.resolve();
+          return async () => {};
+        },
+      };
+
+      const h = createHarness({
+        openHook: (record, _attempt, signal) =>
+          openSubscriptionObservation({
+            resolver: { use: async (_server, action) => action(host) },
+            record,
+            signal,
+          }),
+      });
+      const subs = h.makeSubscriptions();
+      activeInstances.push(subs);
+      await subs.start();
+
+      await subs.subscribe({
+        subscriberAgentId: "parent",
+        targetAgentId: "remote-child",
+        targetServerId: "srv_remote",
+        initiallyActive: true,
+      });
+      await hostObserved.promise;
+
+      const canceledSnap = makeSnapshot("remote-child", {
+        status: "idle",
+        lastSettledTurnId: "t-cancel",
+      });
+      if (timing === "same-tick") {
+        // Both frames arrive before the watch starts reading the reply; buffer upgrades idle -> canceled in-place.
+        turnReplyHandler = async () => null;
+        hostHandler!(canceledSnap, undefined);
+        hostHandler!(canceledSnap, {
+          type: "turn_canceled",
+          provider: "codex",
+          turnId: "t-cancel",
+        });
+      } else {
+        // agent_update arrives first and starts readTurnReply; turn_canceled arrives before readTurnReply resolves.
+        hostHandler!(canceledSnap, undefined);
+        await replyReadStarted.promise;
+        hostHandler!(canceledSnap, {
+          type: "turn_canceled",
+          provider: "codex",
+          turnId: "t-cancel",
+        });
+        replyRead.resolve(null);
+      }
+
+      await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+      expect(h.delivered[0]?.text).toContain("was canceled.");
+      expect(h.delivered[0]?.source).toMatchObject({
+        kind: "agent-notification",
+        event: "errored",
+      });
+
+      // Follow with a subsequent normal turn to confirm no duplicate delivery for t-cancel.
+      turnReplyHandler = async () => "Turn 2 finished";
+      hostHandler!(
+        makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "t-after" }),
+        undefined,
+      );
+      await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
+      expect(h.delivered[1]?.text).toContain("Turn 2 finished");
+    },
+  );
+
+  test("permission resolved while reply lookup is in flight never wakes the parent through the real observation session", async () => {
+    let hostHandler:
+      | ((snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void)
+      | undefined;
+    const hostObserved = Promise.withResolvers<void>();
     const replyRead = Promise.withResolvers<string | null>();
     const replyReadStarted = Promise.withResolvers<void>();
-    const stream = new FakeObservationStream();
-    stream.readTurnReply = async () => {
+    let turnReplyHandler: (turnId: string | undefined) => Promise<string | null> = async () => {
       replyReadStarted.resolve();
       return replyRead.promise;
     };
-    const h = createHarness({ openHook: () => stream });
+    const host: HostObservation = {
+      async readSnapshot() {
+        return makeSnapshot("remote-child", { status: "running", lastSettledTurnId: null });
+      },
+      readTurnReply(_id, turnId) {
+        return turnReplyHandler(turnId);
+      },
+      async observe(_id, handler) {
+        hostHandler = handler;
+        hostObserved.resolve();
+        return async () => {};
+      },
+    };
+
+    const h = createHarness({
+      openHook: (record, _attempt, signal) =>
+        openSubscriptionObservation({
+          resolver: { use: async (_server, action) => action(host) },
+          record,
+          signal,
+        }),
+    });
     const subs = h.makeSubscriptions();
     activeInstances.push(subs);
     await subs.start();
@@ -1433,54 +1555,40 @@ describe("AgentSubscriptions durable lifecycle", () => {
       targetServerId: "srv_remote",
       initiallyActive: true,
     });
-    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+    await hostObserved.promise;
 
-    // 1. agent_update (idle, lastSettledTurnId: "t-cancel") arrives first and begins enrichment read.
-    stream.push({
-      kind: "outcome",
-      status: "idle",
-      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "t-cancel" }),
-      lastMessage: null,
-      error: null,
-      notificationKey: "t-cancel",
-      turnId: "t-cancel",
+    // 1. Permission arrives and watch starts reading reply text before notifying parent.
+    hostHandler!(makeSnapshot("remote-child", { status: "running", lastSettledTurnId: null }), {
+      type: "permission_requested",
+      provider: "codex",
+      request: {
+        id: "perm-inflight-1",
+        provider: "codex",
+        name: "Bash",
+        kind: "tool",
+        input: { command: "ls" },
+      },
     });
     await replyReadStarted.promise;
 
-    // 2. turn_canceled arrives on the FIFO stream before the timeline response returns.
-    stream.canceledKeys.add("t-cancel");
-    stream.push({
-      kind: "outcome",
-      status: "idle",
-      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "t-cancel" }),
-      lastMessage: null,
-      error: null,
-      reason: "was canceled",
-      notificationKey: "t-cancel",
-      turnId: "t-cancel",
+    // 2. Permission is resolved while reply lookup is still pending.
+    hostHandler!(null, {
+      type: "permission_resolved",
+      provider: "codex",
+      requestId: "perm-inflight-1",
     });
+    replyRead.resolve("Prior assistant response");
 
-    replyRead.resolve(null);
+    // 3. Emit a sentinel finished turn to prove no permission notification was delivered ahead of it.
+    turnReplyHandler = async () => "Turn settled cleanly";
+    hostHandler!(
+      makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "t-after-perm" }),
+      undefined,
+    );
+
     await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
-    expect(h.delivered[0]?.text).toContain("was canceled.");
-    expect(h.delivered[0]?.source).toMatchObject({
-      kind: "agent-notification",
-      event: "errored",
-    });
-
-    // Follow with a subsequent normal turn to confirm no duplicate delivery for t-cancel.
-    stream.readTurnReply = async () => "Turn 2 finished";
-    stream.push({
-      kind: "outcome",
-      status: "idle",
-      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "t-after" }),
-      lastMessage: null,
-      error: null,
-      notificationKey: "t-after",
-      turnId: "t-after",
-    });
-    await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
-    expect(h.delivered[1]?.text).toContain("Turn 2 finished");
+    expect(h.delivered[0]?.text).toContain("Turn settled cleanly");
+    expect(h.delivered[0]?.text).not.toContain("needs permission");
   });
 
   test("retries the same event when notification delivery throws transiently instead of dropping it", async () => {

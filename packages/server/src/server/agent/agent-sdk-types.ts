@@ -593,6 +593,15 @@ export function isTerminalTurnStreamEvent(
   );
 }
 
+export function isNextTurnPendingStreamEvent(
+  event: AgentStreamEvent | undefined,
+): event is Extract<AgentStreamEvent, { type: "turn_completed" | "turn_canceled" }> {
+  return (
+    (event?.type === "turn_completed" || event?.type === "turn_canceled") &&
+    event.nextTurnPending === true
+  );
+}
+
 export type AgentPermissionRequestKind = "tool" | "plan" | "question" | "mode" | "other";
 
 export type AgentPermissionUpdate = AgentMetadata;

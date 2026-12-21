@@ -1,4 +1,5 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import { resolveOutcomeIdentity } from "./settlement-identity.js";
 
 export type SubscriptionObservationEvent =
   | {
@@ -24,10 +25,10 @@ export type SubscriptionObservationEvent =
       lastMessage: string | null;
       error: string | null;
       reason?: "was canceled";
-      /** Deduplication/persistence key for this settlement (real turn ID on modern hosts; legacy token only in COMPAT). */
-      notificationKey?: string;
+      /** Deduplication/persistence key for this settlement (`null` when no turn has settled). */
+      notificationKey?: string | null;
       /** Real provider turn ID for report-tracker attribution and turn-scoped reply lookup. */
-      turnId?: string;
+      turnId?: string | null;
       reportedToCaller?: boolean;
       fromInitial?: true;
     };
@@ -35,19 +36,32 @@ export type SubscriptionObservationEvent =
 /** How long a target's permission request is held back while a plugin may answer it. */
 export const PERMISSION_NOTICE_GRACE_MS = 20_000;
 
-const MAX_TRACKED_CANCELED_KEYS = 64;
+const MAX_TRACKED_KEYS = 64;
+
+function addBounded(set: Set<string>, key: string): void {
+  set.add(key);
+  if (set.size > MAX_TRACKED_KEYS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+}
 
 function outcomeKey(
   event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
-): string | undefined {
-  return event.notificationKey ?? event.turnId ?? event.final?.lastSettledTurnId ?? undefined;
+): string | null {
+  return resolveOutcomeIdentity({
+    notificationKey: event.notificationKey,
+    turnId: event.turnId,
+    snapshot: event.final,
+  }).notificationKey;
 }
 
 /**
  * Buffers live observation events and permission checkpoints while a durable subscription watch
  * delivers notifications. Preserves ordered turn transitions (`activity` / `outcome`), coalesces
  * redundant consecutive `state_change` frames, upgrades a queued idle outcome when its matching
- * cancellation arrives right behind it, and applies the plugin permission grace window.
+ * cancellation arrives right behind it, tracks resolved permissions across in-flight enrichment,
+ * and applies the plugin permission grace window.
  */
 export function createObservationBuffer(
   signal: AbortSignal,
@@ -55,6 +69,7 @@ export function createObservationBuffer(
 ) {
   const holdUntil = new Map<string, number>();
   const deliveredPermissions = new Set<string>();
+  const resolvedPermissions = new Set<string>();
   const permissions = new Map<
     string,
     Extract<SubscriptionObservationEvent, { kind: "permission" }>
@@ -69,14 +84,6 @@ export function createObservationBuffer(
     wake?.();
   };
   signal.addEventListener("abort", abort, { once: true });
-
-  function recordCanceledKey(key: string): void {
-    canceledKeys.add(key);
-    if (canceledKeys.size > MAX_TRACKED_CANCELED_KEYS) {
-      const oldest = canceledKeys.values().next().value;
-      if (oldest !== undefined) canceledKeys.delete(oldest);
-    }
-  }
 
   function tryUpgradeQueuedIdleOutcome(
     event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
@@ -103,6 +110,7 @@ export function createObservationBuffer(
     if (event.kind === "permission") {
       for (const request of event.snapshot.pendingPermissions) {
         if (deliveredPermissions.has(request.id)) continue;
+        resolvedPermissions.delete(request.id);
         permissions.set(request.id, event);
         if (!holdUntil.has(request.id)) {
           holdUntil.set(request.id, Date.now() + PERMISSION_NOTICE_GRACE_MS);
@@ -115,7 +123,7 @@ export function createObservationBuffer(
     if (event.kind === "outcome") {
       if (event.reason === "was canceled") {
         const key = outcomeKey(event);
-        if (key) recordCanceledKey(key);
+        if (key) addBounded(canceledKeys, key);
       }
       if (tryUpgradeQueuedIdleOutcome(event)) {
         wake?.();
@@ -138,10 +146,15 @@ export function createObservationBuffer(
     },
 
     resolved(requestId: string) {
+      addBounded(resolvedPermissions, requestId);
       deliveredPermissions.delete(requestId);
       permissions.delete(requestId);
       holdUntil.delete(requestId);
       wake?.();
+    },
+
+    isPermissionResolved(requestId: string): boolean {
+      return resolvedPermissions.has(requestId);
     },
 
     isCanceled(key: string): boolean {

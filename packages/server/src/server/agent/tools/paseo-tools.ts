@@ -1,7 +1,11 @@
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
-import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
+import {
+  INITIAL_IDLE_BASELINE,
+  resolveInitialIdleBaseline,
+  type AgentSubscriptions,
+} from "../agent-subscriptions/index.js";
 import { toQueuedSender, type AgentMessageDelivery } from "../agent-messages/index.js";
 import { SYSTEM_PLUGIN_CALLER, type DaemonCaller } from "../../authorization/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
@@ -2685,7 +2689,9 @@ function createToolCatalog(
       targetWaitingOn,
     );
     const settledTurnId = live?.lastSettledTurnId ?? stored?.lastSettledTurnId ?? null;
-    const initialSettledTurnId = initiallyActive ? undefined : (settledTurnId ?? "settled:initial");
+    const initialSettledTurnId = initiallyActive
+      ? undefined
+      : (settledTurnId ?? INITIAL_IDLE_BASELINE);
     return {
       resolvedAgentId,
       targetStatus,
@@ -2723,16 +2729,7 @@ function createToolCatalog(
     }
     const targetWaitingOn = remote.waitingOn ?? 0;
     const initiallyActive = isRemoteSnapshotActive(remote);
-    let initialSettledTurnId: string | undefined;
-    if (!initiallyActive) {
-      if (remote.lastSettledTurnId !== undefined) {
-        initialSettledTurnId = remote.lastSettledTurnId ?? "settled:initial";
-      } else {
-        // COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once
-        // connected-host floor projects `lastSettledTurnId` on snapshots.
-        initialSettledTurnId = remote.updatedAt ? `remote:${remote.updatedAt}` : "settled:initial";
-      }
-    }
+    const initialSettledTurnId = initiallyActive ? undefined : resolveInitialIdleBaseline(remote);
     return {
       resolvedAgentId: remote.id,
       targetStatus: remote.status,
