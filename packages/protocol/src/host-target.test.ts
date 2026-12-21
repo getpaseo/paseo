@@ -170,3 +170,16 @@ test("keeps HostTarget.description completely free of invite on tcp://, relay://
   expect(offerTarget.description).toBe("relay://relay.paseo.sh:443/srv_host");
   expect(offerTarget.description).not.toContain(invite);
 });
+
+test("SSH separates an invitation from the tunnel and target description", () => {
+  const address = "ssh://dev@build:2222?daemonPort=7111";
+  expect(parseHostTarget(address + "&invite=inv%2Bsecret")).toEqual({
+    kind: "ssh",
+    ssh: { host: "dev@build", sshPort: 2222, daemonPort: 7111 },
+    invite: "inv+secret",
+    description: "ssh://build:2222 (daemon port 7111)",
+  });
+  for (const query of ["&invite=", "&invite=one&invite=two", "&invite=one&password=pw"]) {
+    expect(() => parseHostTarget(address + query)).toThrow("Invalid host connection");
+  }
+});

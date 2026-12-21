@@ -38,7 +38,13 @@ daemon A 可以通过任意标准 Paseo daemon 端点连接到 daemon B：
 | `relay://`                 | `relay://...`（来自 `paseo daemon pair --json`） |
 | 配对 URL                   | `https://app.paseo.sh/#offer=...`                |
 
-连接 URI 中提供的凭据会保存在 `$PASEO_HOME/hosts.json` 中，读取 API 永远不会返回它们。备份 daemon 状态或收集诊断信息时，请保持 `$PASEO_HOME/hosts.json` 私密。
+### 使用邀请配对 {#pair-with-an-invitation}
+
+在 daemon B 上使用 [`paseo access invite`](/docs/server/access-and-permissions) 为 daemon A 选择账号和权限。在 A 上，将直连或中继邀请链接传给 `paseo host add` 或 `paseo.hosts.add`。如需使用 SSH 隧道，请使用 `ssh://dev@buildbox?daemonPort=6767&invite=<TOKEN>`，并对令牌进行 URL 编码。SSH 仍需单独验证隧道身份。请使用可信的加密连接，避免在日志和 shell 历史记录中留下链接。
+
+A 将设备密钥保存在 `$PASEO_HOME/host-keys/` 下，重连时使用该密钥。配对完成前，邀请仅保留在内存中。如果 A 在配对前重启，或 B 撤销了设备，请使用 `paseo host update hst_... --connection '<新链接>'`。移除主机会删除本地密钥。要使密钥副本失效，请在 B 上撤销设备。
+
+密码连接仍将密码保存在 `$PASEO_HOME/hosts.json` 中。备份或收集诊断信息时，请保护注册文件和密钥目录的隐私。
 
 ## 管理已保存的主机 {#manage-saved-hosts}
 

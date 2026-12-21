@@ -40,7 +40,13 @@ Daemon A connects to daemon B using any standard Paseo daemon endpoint:
 | `relay://`                 | `relay://...` (from `paseo daemon pair --json`) |
 | Pairing URL                | `https://app.paseo.sh/#offer=...`               |
 
-Credentials supplied in a connection URI are stored inside `$PASEO_HOME/hosts.json` and are never returned by read APIs. Keep `$PASEO_HOME/hosts.json` private when backing up daemon state or collecting diagnostics.
+### Pair with an invitation
+
+On daemon B, use [`paseo access invite`](/docs/server/access-and-permissions) for the account and permissions daemon A should have. On A, give `paseo host add` or `paseo.hosts.add` the direct or relay invitation link. For an SSH tunnel use `ssh://dev@buildbox?daemonPort=6767&invite=<TOKEN>` with a URL-encoded token. SSH still authenticates the tunnel separately. Use a trusted, encrypted connection and keep the link out of logs and shell history.
+
+A saves a device key under `$PASEO_HOME/host-keys/` and reconnects with that key. The invitation stays in memory until enrollment. If A restarts before pairing, or B revokes the device, use `paseo host update hst_... --connection '<fresh-link>'`. Removing the host deletes the local key. Revoke the device on B to invalidate copies.
+
+Password connections still store the password in `$PASEO_HOME/hosts.json`. Keep both the registry and key directory private when backing up or collecting diagnostics.
 
 ## Manage saved hosts
 
