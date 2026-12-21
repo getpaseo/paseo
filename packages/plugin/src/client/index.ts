@@ -173,6 +173,24 @@ export interface PluginHostSummary {
 }
 /** Live configured hosts. Supplied by the app's client bundle loader. */
 export declare function useHosts(): readonly PluginHostSummary[];
+export interface PluginAddHostInput {
+  /** A relay invitation URI or its #offer / #connect app link. Treat it as a secret. */
+  connection: string;
+  /** If known independently, reject an invitation for any other daemon before asking. */
+  expectedServerId?: string;
+}
+
+export type PluginAddHostResult =
+  | { status: "saved"; host: PluginHostSummary }
+  | { status: "cancelled" };
+
+/**
+ * Ask the user to pair this app with a host. Call from a user action. Approval
+ * enrolls this device and saves the host in the app, independently of daemon
+ * registrations. Invalid invitations and failed enrollment reject the promise.
+ */
+export declare function addHost(input: PluginAddHostInput): Promise<PluginAddHostResult>;
+
 /** Borrow an online host's API under this installation's lifetime. */
 export declare function getPaseoClient(serverId: string): import("@getpaseo/client").PaseoApi;
 /**

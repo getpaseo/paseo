@@ -564,11 +564,16 @@ function requirePendingConfirmation(store: HostRuntimeStore): HostConfirmationRe
   return pending;
 }
 
+async function waitForHostConfirmation(store: HostRuntimeStore) {
+  return vi.waitFor(() => requirePendingConfirmation(store));
+}
+
 function createPairingStore(
   input: {
     hostname?: string;
     password?: string;
     connectAttempts?: string[];
+    redeemedInvites?: string[];
     /** Every relay key the store dialed, with the password it sent. */
     relayDials?: Array<{ daemonPublicKeyB64: string; password: string | undefined }>;
     serverIdForHost?: (host: HostProfile) => string;
@@ -590,7 +595,7 @@ function createPairingStore(
         recordRelayDial(host, connection);
         return new FakeDaemonClient() as unknown as DaemonClient;
       },
-      connectToDaemon: async ({ host, connection }) => {
+      connectToDaemon: async ({ host, connection, invite }) => {
         input.connectAttempts?.push(connection.id);
         recordRelayDial(host, connection);
         if (input.password && host.password !== input.password) {
@@ -598,6 +603,15 @@ function createPairingStore(
         }
         const client = makeConnectedProbeClient(5);
         client.relaySecurityFloor = input.probeSecurityFloor;
+        if (invite && input.redeemedInvites) {
+          input.redeemedInvites.push(invite);
+          const info = client.getLastServerInfoMessage()!;
+          client.getLastServerInfoMessage = () => ({
+            ...info,
+            serverId: host.serverId,
+            currentAccount: { id: "acc_test", label: "Test", avatarRevision: null },
+          });
+        }
         return {
           client: client as unknown as DaemonClient,
           serverId: input.serverIdForHost?.(host) ?? host.serverId,
@@ -6200,6 +6214,97 @@ describe("HostRuntimeStore", () => {
         password: undefined,
       });
       store.syncHosts([]);
+    });
+  });
+
+  describe("plugin host invitations", () => {
+    const invite = "inv_one_time";
+    const relay = `relay://relay.paseo.sh:443/srv_offer?key=pk_test_offer&invite=${invite}`;
+    const link = encodeOfferUrl({ ...makeOffer(), invite });
+    const signal = new AbortController().signal;
+
+    it.each([link, relay, `https://app.paseo.sh/#connect=${encodeURIComponent(relay)}`])(
+      "waits for one approval, redeems the invitation and saves only the connection",
+      async (connection) => {
+        const redeemedInvites: string[] = [];
+        const storage = createMemoryHostRuntimeStorage();
+        const store = createPairingStore({ storage, redeemedInvites });
+        const pending = store.addInvitedHost({ connection, expectedServerId: "srv_offer" }, signal);
+        const request = await waitForHostConfirmation(store);
+        expect(request.kind).toBe("newHost");
+        expect(redeemedInvites).toEqual([]);
+        expect(store.getHosts()).toEqual([]);
+        expect(JSON.stringify(request)).not.toContain(invite);
+        store.answerHostConfirmation(request.id, true);
+        await expect(pending).resolves.toBe("srv_offer");
+        expect(redeemedInvites).toEqual([invite]);
+        const raw = await storage.getItem("@paseo:daemon-registry");
+        expect(raw).toContain("srv_offer");
+        expect(raw).not.toContain(invite);
+        expect(raw).not.toContain(link);
+        // A fresh invitation can change the account even when the route is identical.
+        const requests = answerHostConfirmations(store, false);
+        await expect(store.addInvitedHost({ connection }, signal)).resolves.toBeNull();
+        expect(requests).toHaveLength(1);
+        expect(redeemedInvites).toEqual([invite]);
+        expect(store.getHosts()).toHaveLength(1);
+        store.syncHosts([]);
+      },
+    );
+
+    it("cancels on plugin unload and ignores late approval without contacting the daemon", async () => {
+      const controller = new AbortController();
+      const connectAttempts: string[] = [];
+      const store = createPairingStore({ connectAttempts });
+      const pending = store.addInvitedHost({ connection: link }, controller.signal);
+      const request = await waitForHostConfirmation(store);
+      controller.abort();
+      await expect(pending).resolves.toBeNull();
+      expect(store.getPendingHostConfirmation()).toBeNull();
+      store.answerHostConfirmation(request.id, true);
+      expect(connectAttempts).toEqual([]);
+      expect(store.getHosts()).toEqual([]);
+    });
+
+    it("rejects direct, mixed, malformed and unexpected host links before consent or dialing", async () => {
+      const connectAttempts: string[] = [];
+      const store = createPairingStore({ connectAttempts });
+      const requests = answerHostConfirmations(store, true);
+      for (const input of [
+        { connection: `tcp://host:6767?invite=${invite}` },
+        { connection: relay + "&password=secret" },
+        { connection: encodeOfferUrl(makeOffer()) },
+        { connection: "#offer=" + invite },
+        { connection: link, expectedServerId: "wrong" },
+      ]) {
+        await expect(store.addInvitedHost(input, signal)).rejects.toThrow(/invitation/i);
+      }
+      expect(requests).toEqual([]);
+      expect(connectAttempts).toEqual([]);
+      expect(store.getHosts()).toEqual([]);
+    });
+
+    it("does not report success when saving the app registry fails", async () => {
+      const storage = createMemoryHostRuntimeStorage();
+      const store = createPairingStore({ storage, redeemedInvites: [] });
+      await store.boot();
+      vi.spyOn(storage, "setItem").mockRejectedValue(new Error("Storage full"));
+      answerHostConfirmations(store, true);
+      await expect(store.addInvitedHost({ connection: link }, signal)).rejects.toThrow(
+        "Storage full",
+      );
+      store.syncHosts([]);
+    });
+
+    it("does not save a daemon that ignored the invitation or returned a different identity", async () => {
+      for (const store of [
+        createPairingStore(),
+        createPairingStore({ redeemedInvites: [], serverIdForHost: () => "other" }),
+      ]) {
+        answerHostConfirmations(store, true);
+        await expect(store.addInvitedHost({ connection: link }, signal)).rejects.toThrow();
+        expect(store.getHosts()).toEqual([]);
+      }
     });
   });
 

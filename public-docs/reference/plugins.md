@@ -33,7 +33,8 @@ Plugin code is trusted and unsandboxed. Client surfaces run in the Paseo app. Ba
 
 `usePaseo().hosts` in a client surface and `context.paseo.hosts` in a server handler or lifecycle hook
 use the same [SDK host API](/docs/reference/sdk#clienthosts). They describe the selected daemon's saved
-connections. Existing `useHosts()` and `getPaseoClient(serverId)` keep describing app-known hosts.
+connections. Use [`addHost()`](#pair-this-app-with-a-host) to pair the current app, and
+`useHosts()` and `getPaseoClient(serverId)` to work with app-known hosts.
 
 ```ts
 const remote = await context.paseo.hosts.client("srv_build_box");
@@ -4960,6 +4961,34 @@ The returned API covers projects, workspaces, agents, terminals, providers, and 
 To run a helper the user shouldn't see, such as a classifier or summarizer, create it as a [background agent](/docs/sdk/agents-and-workspaces#run-a-helper-as-a-background-agent) in an existing workspace.
 
 To wake or message an agent without interrupting an active turn, call `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`. Without `activeTurnBehavior`, non-agent callers such as plugins default to `"interrupt"`. Older hosts without non-agent queue support reject `{ activeTurnBehavior: "queue" }` with an update-host error even when the agent is idle.
+
+### Pair this app with a host
+
+A deployment plugin can ask the user to pair the current app with a newly created daemon.
+Call `addHost` from a client action after obtaining a fresh relay invitation for this device.
+
+```ts
+import { addHost } from "@getpaseo/plugin/client";
+
+export async function pairDeployment(connection: string, serverId: string) {
+  const result = await addHost({ connection, expectedServerId: serverId });
+  if (result.status === "cancelled") return;
+  return result.host;
+}
+```
+
+Pass a `relay://` invitation or its `#offer` or `#connect` app link. Keep it out of logs, persistent
+plugin state and URLs used for navigation. If the deployment already knows the server ID,
+`expectedServerId` lets the app reject a mismatched offer before showing the prompt.
+
+Paseo asks for confirmation before contacting the host, even for an existing connection.
+Cancelling or unloading the plugin while the prompt is open leaves the invitation unused.
+After approval the app enrolls its own device key and saves the host. The `saved` result contains
+a `PluginHostSummary`. Wait for `useHosts()` to report `online` before borrowing the client.
+Invalid links, password links, failed enrollment and storage errors reject the promise.
+
+This only pairs the current app. To also give the deploying daemon access, issue a separate
+invitation for it. Each device needs its own invitation.
 
 ### Discover hosts and target another host
 

@@ -1086,7 +1086,7 @@ describe("evaluatePluginClientBundle", () => {
       if (typeof Markdown !== "function") throw new Error("Markdown");
       if (typeof ExternalLink !== "function") throw new Error("ExternalLink");
       if (typeof Loading !== "function") throw new Error("Loading");
-      for (const name of ["usePaseo", "useRpc", "useSettings", "useAgent", "useWorkspace", "openExternalUrl", "useFileText", "useFileBytes", "useFileUrl", "PluginFileConflictError", "PluginFileDeletedError"]) {
+      for (const name of ["usePaseo", "useRpc", "useSettings", "useAgent", "useWorkspace", "addHost", "openExternalUrl", "useFileText", "useFileBytes", "useFileUrl", "PluginFileConflictError", "PluginFileDeletedError"]) {
         if (name in shared || typeof client[name] !== "function") throw new Error(name);
       }
       if ("Icon" in shared || typeof shared.PluginAttachmentItemSchema.parse !== "function") throw new Error("shared exports");
@@ -1277,13 +1277,17 @@ describe("evaluatePluginClientBundle", () => {
   });
 });
 
-it("binds imported getters to each originating installation across delayed callbacks", async () => {
+it("binds imported host functions to each originating installation across delayed callbacks", async () => {
   const calls: string[] = [];
   const hostRuntime = (installation: string): PluginClientRuntime => ({
     ...runtime,
     hosts: {
       getSnapshot: () => [],
       subscribe: () => () => {},
+      async addHost({ connection }) {
+        calls.push(`${installation}/${connection}`);
+        return { status: "cancelled" };
+      },
       getPaseoClient(serverId) {
         calls.push(`${installation}/${serverId}`);
         return runtime.paseo;
@@ -1291,11 +1295,11 @@ it("binds imported getters to each originating installation across delayed callb
     },
   });
   const source = bundle(`
-    const { getPaseoClient } = require("@getpaseo/plugin/client");
+    const { addHost, getPaseoClient } = require("@getpaseo/plugin/client");
     getPaseoClient("entry-host");
     plugin.addCommandCenterItem({
       id: "read", title: "Read", icon: "Server", context: "global",
-      onSelect: async () => { await Promise.resolve(); getPaseoClient("target-host"); },
+      onSelect: async () => { await addHost({ connection: "invitation" }); getPaseoClient("target-host"); },
     });
   `);
   const first = runPluginClientBundle(
@@ -1314,7 +1318,9 @@ it("binds imported getters to each originating installation across delayed callb
   expect(calls).toEqual([
     "first/entry-host",
     "second/entry-host",
+    "first/invitation",
     "first/target-host",
+    "second/invitation",
     "second/target-host",
   ]);
   await first.cleanup();
