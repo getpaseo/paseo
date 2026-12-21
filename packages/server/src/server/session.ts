@@ -211,7 +211,11 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent/agent-projections.js";
+import {
+  AgentProjector,
+  projectStoredAttention,
+  toAgentPayload,
+} from "./agent/agent-projections.js";
 import {
   assertPluginTimelineDataSize,
   assertPluginTimelineKind,
@@ -1085,6 +1089,7 @@ export class Session {
   >();
   private readonly terminalManager: TerminalManager | null;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
+  private readonly agentProjector: AgentProjector;
   private readonly tunnelManager: TunnelManager | null;
   private readonly scriptRuntimeStore: WorkspaceScriptRuntimeStore | null;
   private readonly getDaemonTcpPort: (() => number | null) | null;
@@ -1728,6 +1733,10 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
+    this.agentProjector = new AgentProjector({
+      agentManager: this.agentManager,
+      providerSnapshotManager: this.providerSnapshotManager,
+    });
     this.tunnelManager = tunnelManager ?? null;
     this.scriptRuntimeStore = scriptRuntimeStore ?? null;
     this.workspaceSetupObservation = workspaceSetupObservation ?? new WorkspaceSetupObservation();
@@ -2817,6 +2826,11 @@ export class Session {
           return;
         }
 
+        if (event.type === "stored_agent_updated") {
+          this.handleStoredAgentUpdated(event.record);
+          return;
+        }
+
         if (event.type === "agent_state") {
           this.sessionLogger.trace(
             {
@@ -2927,6 +2941,22 @@ export class Session {
     );
   }
 
+  private handleStoredAgentUpdated(record: StoredAgentRecord): void {
+    const attention = projectStoredAttention(record);
+    this.workspaceObservation.onAgentState({
+      id: record.id,
+      workspaceId: record.workspaceId,
+      cwd: record.cwd,
+      internal: record.internal,
+      background: record.background,
+      lifecycle: record.archivedAt ? "closed" : record.lastStatus,
+      pendingPermissionCount: 0,
+      requiresAttention: attention.requiresAttention,
+      attentionReason: attention.attentionReason,
+    });
+    void this.agentUpdates.forwardStoredAgent(record);
+  }
+
   private forwardProviderSubagent(event: ProviderSubagentManagerEvent): void {
     const parentAgentId =
       event.type === "upsert" ? event.subagent.parentAgentId : event.parentAgentId;
@@ -3021,10 +3051,7 @@ export class Session {
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
       payload.backgroundWork = this.agentManager.getAgentBackgroundWorkSummary(payload.id);
       payload.waitingOn = this.agentManager.getAgentWaitingOn(payload.id);
-      payload.localWaitingOn =
-        typeof this.agentManager.getAgentLocalWaitingOn === "function"
-          ? this.agentManager.getAgentLocalWaitingOn(payload.id)
-          : payload.waitingOn;
+      payload.localWaitingOn = this.agentManager.getAgentLocalWaitingOn(payload.id);
     }
     return payload;
   }
@@ -3065,20 +3092,8 @@ export class Session {
     return this.withAgentRecord({ payload: toAgentPayload(source.agent), storedRecord: null });
   }
 
-  private buildStoredAgentPayload(
-    record: StoredAgentRecord,
-    registeredProviderIds = new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
-  ): AgentSnapshotPayload {
-    return buildStoredAgentPayload(
-      record,
-      registeredProviderIds,
-      (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
-      this.agentManager.getAgentBackgroundWorkSummary(record.id),
-      this.agentManager.getAgentWaitingOn(record.id),
-      typeof this.agentManager.getAgentLocalWaitingOn === "function"
-        ? this.agentManager.getAgentLocalWaitingOn(record.id)
-        : this.agentManager.getAgentWaitingOn(record.id),
-    );
+  private buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload {
+    return this.agentProjector.projectStored(record);
   }
 
   private isProviderVisibleToClient(provider: string): boolean {

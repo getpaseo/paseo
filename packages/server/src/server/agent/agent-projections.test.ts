@@ -2,13 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-manager.js";
 import {
-  buildStoredAgentPayload,
+  AgentProjector,
   toAgentPayload,
   toAgentListItemPayload,
   toRecentProviderSessionDescriptorPayload,
   toStoredAgentRecord,
   type ManagedAgent,
 } from "./agent-projections.js";
+import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import type { AgentSession } from "./agent-sdk-types.js";
 import type {
   AgentOptionControl,
@@ -17,9 +18,6 @@ import type {
   AgentPersistenceHandle,
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
-
-/** A provider with no defaults of its own: the effective options are the agent's own. */
-const ownOptionsOnly = (_provider: string, own: Record<string, unknown> | undefined) => own ?? {};
 
 type ManagedAgentOverrides = Omit<Partial<ManagedAgent>, "config" | "pendingPermissions"> & {
   config?: Partial<AgentSessionConfig>;
@@ -401,7 +399,9 @@ describe("toAgentPayload", () => {
       }),
     );
 
-    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly);
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+    });
 
     expect(record.persistence?.metadata).toEqual({
       conversationId: "conversation-stored",
@@ -444,7 +444,9 @@ describe("toAgentPayload", () => {
       }),
     );
 
-    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly);
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+    });
 
     expect(payload.status).toBe("closed");
     expect(payload.controls).toEqual(controls);
@@ -477,7 +479,10 @@ describe("toAgentPayload", () => {
       ...own,
     });
 
-    const payload = buildStoredAgentPayload(record, ["claude"], withConfigDefaults);
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["claude"],
+      effectiveOptionsFor: withConfigDefaults,
+    });
 
     expect(payload.options).toEqual({ fast_mode: true });
     expect(payload.features).toEqual([
@@ -490,9 +495,18 @@ describe("toAgentPayload", () => {
       createManagedAgent({ provider: "codex", config: { provider: "codex" }, lastError: "boom" }),
     );
 
-    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly).lastError).toBe("boom");
     expect(
-      buildStoredAgentPayload({ ...record, lastError: null }, ["codex"], ownOptionsOnly),
+      projectTestStoredAgent(record, {
+        validProviders: ["codex"],
+      }).lastError,
+    ).toBe("boom");
+    expect(
+      projectTestStoredAgent(
+        { ...record, lastError: null },
+        {
+          validProviders: ["codex"],
+        },
+      ),
     ).not.toHaveProperty("lastError");
   });
 
@@ -506,13 +520,16 @@ describe("toAgentPayload", () => {
     expect(toAgentPayload(settled).lastSettledTurnId).toBe("turn-settled-1");
     expect(settledRecord.lastSettledTurnId).toBe("turn-settled-1");
     expect(
-      buildStoredAgentPayload(settledRecord, ["codex"], ownOptionsOnly).lastSettledTurnId,
+      projectTestStoredAgent(settledRecord, {
+        validProviders: ["codex"],
+      }).lastSettledTurnId,
     ).toBe("turn-settled-1");
     expect(
-      buildStoredAgentPayload(
+      projectTestStoredAgent(
         { ...settledRecord, archivedAt: "2026-12-21T00:00:00.000Z" },
-        ["codex"],
-        ownOptionsOnly,
+        {
+          validProviders: ["codex"],
+        },
       ).lastSettledTurnId,
     ).toBe("turn-settled-1");
 
@@ -527,13 +544,16 @@ describe("toAgentPayload", () => {
       toAgentPayload(createManagedAgent({ lastSettledTurnId: undefined })).lastSettledTurnId,
     ).toBeNull();
     expect(
-      buildStoredAgentPayload(unsettledRecord, ["codex"], ownOptionsOnly).lastSettledTurnId,
+      projectTestStoredAgent(unsettledRecord, {
+        validProviders: ["codex"],
+      }).lastSettledTurnId,
     ).toBeNull();
     expect(
-      buildStoredAgentPayload(
+      projectTestStoredAgent(
         { ...unsettledRecord, lastSettledTurnId: null },
-        ["codex"],
-        ownOptionsOnly,
+        {
+          validProviders: ["codex"],
+        },
       ).lastSettledTurnId,
     ).toBeNull();
   });
@@ -553,9 +573,11 @@ describe("toAgentPayload", () => {
 
     expect(toAgentPayload(agent).sessionMetrics).toEqual(sessionMetrics);
     expect(record.sessionMetrics).toEqual(sessionMetrics);
-    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly).sessionMetrics).toEqual(
-      sessionMetrics,
-    );
+    expect(
+      projectTestStoredAgent(record, {
+        validProviders: ["codex"],
+      }).sessionMetrics,
+    ).toEqual(sessionMetrics);
   });
 
   it("omits session metrics for an agent whose provider reports none", () => {
@@ -564,9 +586,11 @@ describe("toAgentPayload", () => {
 
     expect(toAgentPayload(agent)).not.toHaveProperty("sessionMetrics");
     expect(record).not.toHaveProperty("sessionMetrics");
-    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly)).not.toHaveProperty(
-      "sessionMetrics",
-    );
+    expect(
+      projectTestStoredAgent(record, {
+        validProviders: ["codex"],
+      }),
+    ).not.toHaveProperty("sessionMetrics");
     expect(toAgentPayload({ ...agent, sessionMetrics: [] })).not.toHaveProperty("sessionMetrics");
   });
 
@@ -728,5 +752,65 @@ it("omits unknown background work and preserves known summary in list items", ()
   expect(toAgentListItemPayload(snapshot)).not.toHaveProperty("backgroundWork");
   expect(toAgentListItemPayload({ ...snapshot, backgroundWork: { count: 2 } })).toMatchObject({
     backgroundWork: { count: 2 },
+  });
+});
+
+describe("AgentProjector", () => {
+  it("resolves capabilities and peeked modes for available providers and falls back when unavailable", () => {
+    const record = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "claude",
+        cwd: "/tmp/project",
+        lifecycle: "closed",
+        config: { provider: "claude", cwd: "/tmp/project", providerOptions: { fast: true } },
+      }),
+    );
+    let registeredProviders = ["claude"];
+    const projector = new AgentProjector({
+      agentManager: {
+        effectiveOptionsFor: (_provider, own) => ({ base: true, ...own }),
+        resolveCapabilitiesFor: (provider, effectiveOptions) =>
+          provider === "claude" && effectiveOptions.base === true && effectiveOptions.fast === true
+            ? {
+                supportsStreaming: true,
+                supportsSessionPersistence: true,
+                supportsDynamicModes: true,
+                supportsMcpServers: true,
+                supportsReasoningStream: true,
+                supportsToolInvocations: true,
+                supportsRewindConversation: true,
+                supportsRewindFiles: true,
+                supportsRewindBoth: true,
+              }
+            : null,
+        getAgentBackgroundWorkSummary: () => ({ count: 1 }),
+        getAgentWaitingOn: () => 2,
+        getAgentLocalWaitingOn: () => 1,
+      },
+      providerSnapshotManager: {
+        listRegisteredProviderIds: () => registeredProviders,
+        peek: (cwd, provider) =>
+          cwd === "/tmp/project" && provider === "claude"
+            ? { modes: [{ id: "plan", label: "Plan" }] }
+            : { modes: [] },
+      },
+    });
+
+    const available = projector.projectStored(record);
+    expect(available.capabilities.supportsRewindConversation).toBe(true);
+    expect(available.capabilities.supportsRewindBoth).toBe(true);
+    expect(available.availableModes).toEqual([{ id: "plan", label: "Plan" }]);
+    expect(available.waitingOn).toBe(2);
+    expect(available.localWaitingOn).toBe(1);
+    expect(available.backgroundWork).toEqual({ count: 1 });
+    expect(available.providerUnavailable).toBeUndefined();
+
+    // Keep the same Claude record and positive resolver/peek responses so this fails
+    // if projectStored stops gating capabilities and modes on provider availability.
+    registeredProviders = [];
+    const unavailable = projector.projectStored(record);
+    expect(unavailable.providerUnavailable).toBe(true);
+    expect(unavailable.capabilities.supportsRewindConversation).toBe(false);
+    expect(unavailable.availableModes).toEqual([]);
   });
 });
