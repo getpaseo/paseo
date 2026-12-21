@@ -9,7 +9,7 @@ import {
   toWireDaemonConfig,
 } from "./daemon-config-store.js";
 import { loadConfig } from "./config.js";
-import { loadPersistedConfig } from "./persisted-config.js";
+import { editPersistedConfig, loadPersistedConfig } from "./persisted-config.js";
 import { readSpeechSettings } from "./speech/speech-settings.js";
 import type { PersistedConfig } from "./persisted-config.js";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
@@ -47,6 +47,7 @@ function reloadableConfig(
     enableTerminalAgentHooks: daemon.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: agents.idleRuntimeCleanup !== false,
     appendSystemPrompt: daemon.appendSystemPrompt ?? "",
+    childAgentSpeed: daemon.childAgentSpeed ?? "cheaper",
     terminalProfiles: daemon.terminalProfiles,
     agentProfiles: daemon.agentProfiles,
     cors: { allowedOrigins: [] },
@@ -1877,6 +1878,25 @@ describe("DaemonConfigStore reload", () => {
     writeConfig(paseoHome, { daemon: { browserTools: { enabled: "yes" } } });
     await expect(store.reload()).rejects.toThrow("Invalid config");
     expect(store.get().browserTools.enabled).toBe(false);
+  });
+
+  test("child speed defaults to cheaper and follows patches and local config edits", async () => {
+    const { paseoHome, store } = createReloadableStore();
+    expect(loadConfig(paseoHome, { env: {} }).childAgentSpeed).toBe("cheaper");
+
+    expect((await store.patch({ childAgentSpeed: "copy" })).childAgentSpeed).toBe("copy");
+    expect(loadConfig(paseoHome, { env: {} }).childAgentSpeed).toBe("copy");
+
+    editPersistedConfig(paseoHome, "daemon.childAgentSpeed", { value: "never" });
+    expect((await store.reload()).appliedPaths).toContain("daemon.childAgentSpeed");
+    expect(store.get().childAgentSpeed).toBe("never");
+
+    editPersistedConfig(paseoHome, "daemon.childAgentSpeed", { unset: true });
+    await store.reload();
+    expect(store.get().childAgentSpeed).toBe("cheaper");
+    expect(() =>
+      editPersistedConfig(paseoHome, "daemon.childAgentSpeed", { value: "fast" }),
+    ).toThrow();
   });
 
   test("removing providers and optional profiles clears live state", async () => {

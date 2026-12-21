@@ -729,6 +729,13 @@ function resolveTerminalKeyToken({ key, literal, preamble }: TerminalKeyTokenInp
   );
 }
 
+// Faster tiers can multiply usage. For each speed key, allow only values known
+// to cost no more than normal so new tiers require an explicit opt-in.
+const normalOrCheaper = new Map<string, (value: unknown) => boolean>([
+  ["service_tier", (value) => value === "default" || value === "flex"], // Codex
+  ["fast_mode", (value) => value === false], // Claude
+]);
+
 export function createPaseoToolCatalog(options: PaseoToolHostDependencies): PaseoToolCatalog {
   return createToolCatalog(options, options.callerAgentId ? "agent" : "top-level");
 }
@@ -1139,7 +1146,7 @@ function createToolCatalog(
     selectedProvider: string,
     rawSystemPrompt?: string,
   ): Partial<AgentSessionConfig> | undefined => {
-    const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
+    const inheritedConfig = resolveInheritedProviderConfig(resolveCallerAgent(), selectedProvider);
     const systemPrompt = rawSystemPrompt?.trim();
     if (!inheritedConfig && !systemPrompt) {
       return undefined;
@@ -1151,13 +1158,22 @@ function createToolCatalog(
   };
 
   const resolveInheritedProviderConfig = (
+    callerAgent: ReturnType<typeof resolveCallerAgent>,
     selectedProvider: string,
   ): Pick<AgentSessionConfig, "providerOptions"> | undefined => {
-    const callerAgent = resolveCallerAgent();
     if (callerAgent?.provider !== selectedProvider || !callerAgent.config?.providerOptions) {
       return undefined;
     }
-    return { providerOptions: callerAgent.config.providerOptions };
+    const speed = daemonConfigStore?.get().childAgentSpeed ?? "cheaper";
+    const providerOptions = { ...callerAgent.config.providerOptions };
+    if (speed !== "copy") {
+      for (const [key, isNormalOrCheaper] of normalOrCheaper) {
+        if (speed === "never" || !isNormalOrCheaper(providerOptions[key])) {
+          delete providerOptions[key];
+        }
+      }
+    }
+    return Object.keys(providerOptions).length > 0 ? { providerOptions } : undefined;
   };
 
   const resolveScopedCwd = (requestedCwd?: string, opts?: { required?: boolean }): string => {
@@ -1226,9 +1242,7 @@ function createToolCatalog(
       ...(callerAgent.config.thinkingOptionId
         ? { thinkingOptionId: callerAgent.config.thinkingOptionId }
         : {}),
-      ...(callerAgent.provider === resolvedProvider && callerAgent.config.providerOptions
-        ? { providerOptions: callerAgent.config.providerOptions }
-        : {}),
+      ...resolveInheritedProviderConfig(callerAgent, resolvedProvider),
       ...(callerAgent.config.systemPrompt ? { systemPrompt: callerAgent.config.systemPrompt } : {}),
       ...(callerAgent.config.mcpServers ? { mcpServers: callerAgent.config.mcpServers } : {}),
     };
