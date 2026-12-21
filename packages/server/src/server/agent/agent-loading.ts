@@ -17,12 +17,23 @@ export type AgentLoaderManager = Pick<
   AgentManager,
   "ensureAgentInitialized" | "getAgent" | "loadAgentFromRecord"
 > &
-  Partial<Pick<AgentManager, "reconcilePendingProviderSwitch" | "ensureInteractiveSession">>;
+  Partial<Pick<AgentManager, "reconcilePendingProviderSwitch">>;
+
+export type InteractiveAgentLoaderManager = AgentLoaderManager &
+  Pick<AgentManager, "ensureInteractiveSession">;
 
 export interface EnsureAgentLoadedDeps {
   agentManager: AgentLoaderManager;
   agentStorage: AgentStorage;
-  purpose?: "history" | "interactive";
+  purpose?: "history";
+  caller?: DaemonCaller;
+  logger: Logger;
+}
+
+export interface EnsureInteractiveAgentLoadedDeps {
+  agentManager: InteractiveAgentLoaderManager;
+  agentStorage: AgentStorage;
+  purpose: "interactive";
   caller?: DaemonCaller;
   logger: Logger;
 }
@@ -129,7 +140,7 @@ export async function loadAgentCommands(
 
 export async function ensureAgentLoaded(
   agentId: string,
-  deps: EnsureAgentLoadedDeps,
+  deps: EnsureAgentLoadedDeps | EnsureInteractiveAgentLoadedDeps,
 ): Promise<ManagedAgent> {
   const loaded = await deps.agentManager.ensureAgentInitialized(agentId, async () => {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
@@ -142,11 +153,7 @@ export async function ensureAgentLoaded(
 
     return deps.agentManager.getAgent(agentId) ?? snapshot;
   });
-  if (
-    deps.purpose === "interactive" &&
-    deps.agentManager.getAgent(agentId) &&
-    deps.agentManager.ensureInteractiveSession
-  ) {
+  if (deps.purpose === "interactive" && deps.agentManager.getAgent(agentId)) {
     return deps.agentManager.ensureInteractiveSession(agentId);
   }
   return loaded;

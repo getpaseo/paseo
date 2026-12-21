@@ -486,6 +486,11 @@ function hasConfigPatchChanges(
   );
 }
 
+function normalizeConfigIdentifier(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  return value.trim().length > 0 ? value : null;
+}
+
 function setOrDeleteConfigKey<K extends "model" | "modeId" | "thinkingOptionId">(
   config: NonNullable<StoredAgentRecord["config"]>,
   key: K,
@@ -504,9 +509,9 @@ function applyConfigModelField(input: {
   modelId: string | null;
 }): { nextRuntimeInfo: AgentRuntimeInfo | undefined; modelChanged: boolean } {
   const { nextConfig, runtimeInfo, modelId } = input;
-  const normalizedModelId = normalizeThinkingOptionId(modelId);
-  const previousModel = normalizeThinkingOptionId(nextConfig.model ?? runtimeInfo?.model);
-  const previousRuntimeModel = normalizeThinkingOptionId(runtimeInfo?.model);
+  const normalizedModelId = normalizeConfigIdentifier(modelId);
+  const previousModel = normalizeConfigIdentifier(nextConfig.model ?? runtimeInfo?.model);
+  const previousRuntimeModel = normalizeConfigIdentifier(runtimeInfo?.model);
   const modelChanged =
     previousModel !== normalizedModelId ||
     (runtimeInfo !== undefined && previousRuntimeModel !== normalizedModelId);
@@ -545,7 +550,7 @@ function applyConfigPatchToStoredRecord(input: {
   }
 
   if (patch.modeId !== undefined) {
-    const normalizedModeId = normalizeThinkingOptionId(patch.modeId);
+    const normalizedModeId = normalizeConfigIdentifier(patch.modeId);
     setOrDeleteConfigKey(nextConfig, "modeId", normalizedModeId);
     nextLastModeId = normalizedModeId;
     if (nextRuntimeInfo) {
@@ -4403,22 +4408,8 @@ export class AgentManager {
       },
       "agent.manager.close.start",
     );
-    await this.drainSessionEvents(agentId);
-    if (canClose && !canClose()) return null;
-    this.runtimeClosingSessions.add(agent.session);
-    // Retain ownership until shutdown succeeds. A failed close may still own a
-    // native writer, so publishing a resumable closed snapshot would orphan it.
-    try {
-      await agent.session.close();
-    } catch (error) {
-      this.runtimeClosingSessions.delete(agent.session);
-      throw error;
-    }
-    await this.drainSessionEvents(agentId);
-    await this.cancelRunningProviderSubagents(agentId);
-    // close() drops the session's subscribers before the provider could report an empty list.
-    this.clearProviderBackgroundWork(agentId);
-    const closedAgent = await this.prepareAgentForClosure(agent, "agent closed");
+    const closedAgent = await this.shutdownAgentRuntimeUnlocked(agentId, canClose);
+    if (!closedAgent) return null;
 
     let persistError: unknown;
     try {
@@ -4446,6 +4437,29 @@ export class AgentManager {
       throw persistError;
     }
     return closedAgent;
+  }
+
+  private async shutdownAgentRuntimeUnlocked(
+    agentId: string,
+    canClose?: () => boolean,
+  ): Promise<ManagedAgentClosed | null> {
+    const agent = this.requireAgent(agentId);
+    await this.drainSessionEvents(agentId);
+    if (canClose && !canClose()) return null;
+    this.runtimeClosingSessions.add(agent.session);
+    // Retain ownership until shutdown succeeds. A failed close may still own a
+    // native writer, so publishing a resumable closed snapshot would orphan it.
+    try {
+      await agent.session.close();
+    } catch (error) {
+      this.runtimeClosingSessions.delete(agent.session);
+      throw error;
+    }
+    await this.drainSessionEvents(agentId);
+    await this.cancelRunningProviderSubagents(agentId);
+    // close() drops the session's subscribers before the provider could report an empty list.
+    this.clearProviderBackgroundWork(agentId);
+    return this.prepareAgentForClosure(agent, "agent closed");
   }
 
   /**
@@ -4929,41 +4943,38 @@ export class AgentManager {
     let mutated = false;
     let primaryError: unknown;
     let hasPrimaryError = false;
+    const runStep = async (
+      step: (agent: ActiveManagedAgent) => Promise<AgentProviderNotice | null | void>,
+    ): Promise<void> => {
+      const stepNotice = await this.withStaleSessionRetryUnlocked(agentId, async (agent) => {
+        const result = (await step(agent)) ?? null;
+        this.touchUpdatedAt(agent);
+        // The awaited persistSnapshot below owns durability for the bundle.
+        this.emitState(agent, { persist: false });
+        mutated = true;
+        return result;
+      });
+      notice ??= stepNotice;
+    };
     try {
       // Order matches legacy bundle semantics: model -> mode -> thinking -> options.
       if (patch.modelId !== undefined) {
         const modelId = patch.modelId;
-        await this.withStaleSessionRetryUnlocked(agentId, async (agent) => {
-          await this.applyLiveModelStepUnlocked(agent, modelId);
-          mutated = true;
-        });
+        await runStep((agent) => this.applyLiveModelStepUnlocked(agent, modelId));
       }
       if (patch.modeId !== undefined) {
         if (patch.modeId === null) {
           throw new Error("Cannot clear mode on a running session");
         }
         const modeId = patch.modeId;
-        const modeNotice = await this.withStaleSessionRetryUnlocked(agentId, async (agent) => {
-          const nextNotice = await this.applyLiveModeStepUnlocked(agent, modeId);
-          mutated = true;
-          return nextNotice;
-        });
-        notice ??= modeNotice;
+        await runStep((agent) => this.applyLiveModeStepUnlocked(agent, modeId));
       }
       if (patch.thinkingOptionId !== undefined) {
         const thinkingOptionId = patch.thinkingOptionId;
-        const thinkingNotice = await this.withStaleSessionRetryUnlocked(agentId, async (agent) => {
-          const nextNotice = await this.applyLiveThinkingStepUnlocked(agent, thinkingOptionId);
-          mutated = true;
-          return nextNotice;
-        });
-        notice ??= thinkingNotice;
+        await runStep((agent) => this.applyLiveThinkingStepUnlocked(agent, thinkingOptionId));
       }
       if (Object.keys(definedOptions).length > 0) {
-        await this.withStaleSessionRetryUnlocked(agentId, async (agent) => {
-          await this.applyLiveOptionsStepUnlocked(agent, definedOptions);
-          mutated = true;
-        });
+        await runStep((agent) => this.applyLiveOptionsStepUnlocked(agent, definedOptions));
       }
     } catch (error) {
       primaryError = error;
@@ -5004,9 +5015,6 @@ export class AgentManager {
       agent.runtimeInfo = { ...agent.runtimeInfo, modeId: currentMode };
     }
     this.refreshSessionPersistence(agent);
-    this.touchUpdatedAt(agent);
-    // The awaited persistSnapshot in applyLiveAgentConfigUnlocked owns durability.
-    this.emitState(agent, { persist: false });
     return notice;
   }
 
@@ -5014,7 +5022,7 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     modelId: string | null,
   ): Promise<void> {
-    const normalizedModelId = normalizeThinkingOptionId(modelId);
+    const normalizedModelId = normalizeConfigIdentifier(modelId);
     const selection = await agent.session.setModel?.(normalizedModelId);
     await this.drainSessionEvents(agent.id);
 
@@ -5027,8 +5035,6 @@ export class AgentManager {
       agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
     }
     this.refreshSessionPersistence(agent);
-    this.touchUpdatedAt(agent);
-    this.emitState(agent, { persist: false });
   }
 
   private async applyLiveThinkingStepUnlocked(
@@ -5056,8 +5062,6 @@ export class AgentManager {
       };
     }
     this.refreshSessionPersistence(agent);
-    this.touchUpdatedAt(agent);
-    this.emitState(agent, { persist: false });
     return notice;
   }
 
@@ -5096,25 +5100,12 @@ export class AgentManager {
     }
     this.storeOptionsPatch({ agent, patch: { ...patch, ...ended } });
     this.updateEffectiveOptions({ agent, sent, reported: ended });
-    this.touchUpdatedAt(agent);
-    this.emitState(agent, { persist: false });
   }
 
   /** Closes a resident history-only session without persisting, emitting state, or firing `agent.close.after`. */
   private async evictHistorySessionUnlocked(agentId: string): Promise<void> {
-    const agent = this.requireAgent(agentId);
-    await this.drainSessionEvents(agentId);
-    this.runtimeClosingSessions.add(agent.session);
-    try {
-      await agent.session.close();
-    } catch (error) {
-      this.runtimeClosingSessions.delete(agent.session);
-      throw error;
-    }
-    await this.drainSessionEvents(agentId);
-    await this.cancelRunningProviderSubagents(agentId);
-    this.clearProviderBackgroundWork(agentId);
-    await this.prepareAgentForClosure(agent, "agent closed");
+    const closedAgent = await this.shutdownAgentRuntimeUnlocked(agentId);
+    if (!closedAgent) return;
     this.detachPluginTools(agentId);
     this.mcpTokenRegistry.revoke(agentId);
   }

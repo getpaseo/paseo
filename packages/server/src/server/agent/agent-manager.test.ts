@@ -65,6 +65,7 @@ import {
 } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
+import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
   AgentClient,
@@ -14552,15 +14553,18 @@ test("a stored-only archive closes a shared resume before applyAgentConfig rejec
     });
     await resumeStarted.promise;
     const archive = manager.archiveSnapshot(agent.id, new Date().toISOString());
+    const edit = manager.applyAgentConfig(agent.id, { modeId: "plan" });
+    const editAssertion = expect(edit).rejects.toThrow(`Agent is archived: ${agent.id}`);
     resumeAllowed.resolve();
     await archive;
-
     await sharedLoad;
-    await expect(manager.applyAgentConfig(agent.id, { modeId: "plan" })).rejects.toThrow(
-      `Agent is archived: ${agent.id}`,
-    );
+
+    await editAssertion;
     expect(manager.getAgent(agent.id)).toBeNull();
-    expect((await storage.get(agent.id))?.archivedAt).toEqual(expect.any(String));
+    const stored = await storage.get(agent.id);
+    expect(stored?.archivedAt).toEqual(expect.any(String));
+    expect(stored?.lastModeId).toBeNull();
+    expect(stored?.config?.modeId).toBeUndefined();
   } finally {
     resumeAllowed.resolve();
     await storage.flush().catch(() => undefined);
@@ -22447,17 +22451,18 @@ describe("AgentManager.applyAgentConfig", () => {
     onTestFinished(() => database.close());
     const timeline = createStoredAgentTimeline(database);
     const emittedLifecycleHooks: string[] = [];
+    const pluginLifecycle: PluginLifecycle = {
+      wait: async () => undefined,
+      before: async (_name, payload) => payload,
+      emit: (name) => {
+        emittedLifecycleHooks.push(name);
+      },
+    };
     const manager = new AgentManager({
       clients: { [provider]: client },
       registry: storage,
       timeline,
-      pluginLifecycle: {
-        before: async (_name: string, payload: unknown) => payload,
-        emit: (name: string) => {
-          emittedLifecycleHooks.push(name);
-        },
-        observe: () => undefined,
-      } as never,
+      pluginLifecycle,
       logger,
     });
     // Registered after rmSync above so Vitest LIFO teardown closes and flushes before deleting workdir.
@@ -22595,30 +22600,38 @@ describe("AgentManager.applyAgentConfig", () => {
     });
   });
 
-  test("asleep edit evicts resident history-only session without stale overwrite", async () => {
-    const fixture = createConfigFixture({
-      controls: [{ kind: "toggle", key: "keep_ctrl", label: "Keep", defaultValue: true }],
-    });
-    const agentCwd = join(fixture.workdir, "missing-later");
+  async function openHistoryOnlySession(
+    fixture: ReturnType<typeof createConfigFixture>,
+    label: string,
+    createOverrides: Partial<AgentSessionConfig> = { modeId: "default" },
+  ) {
+    const agentCwd = join(fixture.workdir, label);
     mkdirSync(agentCwd, { recursive: true });
     const created = await fixture.manager.createAgent(
-      {
-        provider: "claude",
-        cwd: agentCwd,
-        model: "claude-opus-4-5",
-        modeId: "default",
-        thinkingOptionId: "high",
-      },
+      { provider: fixture.provider, cwd: agentCwd, ...createOverrides },
       undefined,
       { workspaceId: undefined },
     );
     await fixture.manager.closeAgent(created.id);
     // Remove cwd so loadAgentFromRecord(..., "history") opens a true history-only session.
     rmSync(agentCwd, { recursive: true, force: true });
-
     await fixture.manager.loadAgentFromRecord(created.id, "history");
     expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).toBe("history");
     const historySession = fixture.createdSessions.at(-1)!;
+    return { created, agentCwd, historySession };
+  }
+
+  test("asleep edit evicts resident history-only session without stale overwrite", async () => {
+    const fixture = createConfigFixture({
+      controls: [{ kind: "toggle", key: "keep_ctrl", label: "Keep", defaultValue: true }],
+    });
+    const { created, historySession } = await openHistoryOnlySession(fixture, "missing-later", {
+      model: "claude-opus-4-5",
+      modeId: "default",
+      thinkingOptionId: "high",
+    });
+    // Confirm the ordinary close above is wired to the lifecycle recorder before asserting absence.
+    expect(fixture.emittedLifecycleHooks).toContain("agent.close.after");
     // Update the stored record after loading history so the resident managed agent
     // (keep_ctrl) and disk (newer_stored_ctrl) genuinely diverge. A persisted close
     // would overwrite newer_stored_ctrl back to keep_ctrl and fail this test.
@@ -22651,18 +22664,10 @@ describe("AgentManager.applyAgentConfig", () => {
 
   test("malformed legacy option rejects before evicting a resident history-only session", async () => {
     const fixture = createConfigFixture({ provider: "codex" });
-    const agentCwd = join(fixture.workdir, "missing-later-legacy");
-    mkdirSync(agentCwd, { recursive: true });
-    const created = await fixture.manager.createAgent(
-      { provider: "codex", cwd: agentCwd, modeId: "default" },
-      undefined,
-      { workspaceId: undefined },
+    const { created, historySession } = await openHistoryOnlySession(
+      fixture,
+      "missing-later-legacy",
     );
-    await fixture.manager.closeAgent(created.id);
-    rmSync(agentCwd, { recursive: true, force: true });
-
-    await fixture.manager.loadAgentFromRecord(created.id, "history");
-    const historySession = fixture.createdSessions.at(-1)!;
     await expect(
       fixture.manager.applyAgentConfig(created.id, { options: { fast_mode: "bogus" } }),
     ).rejects.toThrow(/fast_mode/);
@@ -22697,19 +22702,11 @@ describe("AgentManager.applyAgentConfig", () => {
 
   test("sendPreparedPromptToAgent upgrades a resident history-only session before validating sessionMode", async () => {
     const fixture = createConfigFixture();
-    const agentCwd = join(fixture.workdir, "missing-later-prompt");
-    mkdirSync(agentCwd, { recursive: true });
-    const created = await fixture.manager.createAgent(
-      { provider: "claude", cwd: agentCwd, modeId: "default" },
-      undefined,
-      { workspaceId: undefined },
+    const { created, agentCwd, historySession } = await openHistoryOnlySession(
+      fixture,
+      "missing-later-prompt",
     );
-    await fixture.manager.closeAgent(created.id);
-    rmSync(agentCwd, { recursive: true, force: true });
-
-    await fixture.manager.loadAgentFromRecord(created.id, "history");
-    expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).toBe("history");
-    const historyCloseCountBefore = fixture.createdSessions.at(-1)!.closeCalls;
+    const historyCloseCountBefore = historySession.closeCalls;
     // Recreate cwd so interactive upgrade succeeds.
     mkdirSync(agentCwd, { recursive: true });
 
