@@ -5,24 +5,22 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
-import {
-  AfterWorkspaceSwitch,
-  useWorkspaceSwitchControllerForTest,
-  WorkspaceSwitchProvider,
-} from "@/mobile-panels/switch-cover";
-import type { WorkspaceSwitchController } from "@/mobile-panels/workspace-switch";
+import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { ToastProvider } from "@/contexts/toast-context";
 import { queryClient } from "@/data/query-client";
-import { defaultHostAppearance } from "@/hosts/appearance";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
-import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
 import { WorkspaceSync } from "@/screens/workspace/sync";
 import { useWorkspaceScreenState } from "@/screens/workspace/use-workspace-screen-state";
 import { useSessionStore } from "@/stores/session-store";
 import { FOCUSED_PANE_PLACEMENT, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useSubagentsForParent } from "@/subagents/select";
-import { seedRuntimeWorkspaces } from "@/test/seed-session";
-import type { HostProfile } from "@/types/host-connection";
+import { createConnectedHostClient } from "@/test/connected-host";
+import {
+  seedRuntimeWorkspaces,
+  seedSessionHostClient,
+  seedSessionHosts,
+} from "@/test/seed-session";
+import { createSwitchDriver } from "@/test/workspace-switch";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
@@ -39,7 +37,7 @@ type HostReads = Pick<
 >;
 
 /** A connected host that records which of the reads under test it was asked. */
-function connectRecordingHost() {
+async function connectRecordingHost() {
   const asked: string[] = [];
   const reads: HostReads = {
     async getCheckoutStatus(cwd) {
@@ -74,45 +72,16 @@ function connectRecordingHost() {
       return { parentAgentId, subagents: [], error: null, requestId: "subagents" };
     },
   };
-  const client = {
-    ...reads,
-    isConnected: true,
-    getLastServerInfoMessage: () => null,
-    on: () => () => {},
-    subscribeRawMessages: () => () => {},
-    observeEvents: () => ({ subscribe: () => () => {}, release: async () => {} }),
-    subscribeTerminals: () => () => {},
-  } as unknown as DaemonClient;
-
-  const runtime = getHostRuntimeStore() as unknown as {
-    setHostsAndSync: (hosts: HostProfile[]) => void;
-    controllers: Map<string, HostRuntimeController>;
-  };
-  const now = "2026-12-21T00:00:00.000Z";
-  runtime.setHostsAndSync([
-    {
-      serverId: SERVER_ID,
-      label: "Host",
-      appearance: defaultHostAppearance(),
-      lifecycle: {},
-      connections: [],
-      preferredConnectionId: null,
-      createdAt: now,
-      updatedAt: now,
-    },
-  ]);
-  const controller = runtime.controllers.get(SERVER_ID) as unknown as {
-    updateSnapshot: (patch: Record<string, unknown>) => void;
-  };
-  controller.updateSnapshot({ connectionStatus: "online", client });
-
+  const features = { providersSnapshot: true, providerSubagents: true };
+  const client = createConnectedHostClient({ serverId: SERVER_ID, features, answers: reads });
+  await seedSessionHostClient(SERVER_ID, client);
   const session = useSessionStore.getState();
   session.initializeSession(SERVER_ID, client);
   session.updateSessionServerInfo(SERVER_ID, {
     serverId: SERVER_ID,
     hostname: null,
     version: null,
-    features: { providersSnapshot: true, providerSubagents: true },
+    features,
   });
   seedRuntimeWorkspaces(
     SERVER_ID,
@@ -190,8 +159,6 @@ function Subagents() {
   return null;
 }
 
-const noop = () => {};
-const SWITCH_OVERRIDES = { prepare: () => noop, navigate: noop };
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
@@ -205,22 +172,13 @@ afterEach(() => {
   container?.remove();
   root = null;
   container = null;
-  act(() => {
-    const runtime = getHostRuntimeStore() as unknown as {
-      setHostsAndSync: (hosts: HostProfile[]) => void;
-    };
-    runtime.setHostsAndSync([]);
-  });
+  act(() => seedSessionHosts([]));
   useSessionStore.getState().clearSession(SERVER_ID);
   queryClient.clear();
 });
 
 function mount() {
-  let controller: WorkspaceSwitchController | null = null;
-  function Probe() {
-    controller = useWorkspaceSwitchControllerForTest();
-    return null;
-  }
+  const driver = createSwitchDriver(WORKSPACE);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -229,34 +187,20 @@ function mount() {
       root?.render(
         <QueryClientProvider client={queryClient}>
           <I18nextProvider i18n={i18n}>
-            <WorkspaceSwitchProvider overrides={SWITCH_OVERRIDES} bindNavigation={false}>
-              <Probe />
-              {children}
-            </WorkspaceSwitchProvider>
+            <driver.Provider>{children}</driver.Provider>
           </I18nextProvider>
         </QueryClientProvider>,
       );
     });
-  const destination = () => {
-    const opening = controller?.getOpeningDestination(SERVER_ID, WORKSPACE.workspaceId);
-    if (!opening) throw new Error("no switch is in flight");
-    return opening;
-  };
   return {
     render,
     async startSwitch() {
-      if (!controller) await render(null);
-      act(() => {
-        controller?.begin(WORKSPACE, noop);
-      });
+      // The provider has to be up before a switch can begin.
+      if (!container?.hasChildNodes()) await render(null);
+      await driver.begin();
     },
-    reveal: () =>
-      act(async () => {
-        const opening = destination();
-        opening.laidOut();
-        opening.present({ kind: "fallthrough", view: "chat" });
-      }),
-    cancelSwitch: () => act(async () => controller?.cancel()),
+    reveal: driver.reveal,
+    cancelSwitch: driver.cancel,
   };
 }
 
@@ -305,7 +249,7 @@ describe("host reads during a switch", () => {
   const all = ["checkout", "providers", "terminals"];
 
   it("holds a chat's terminal and provider reads until the reveal", async () => {
-    const host = connectRecordingHost();
+    const host = await connectRecordingHost();
     openTab("agent");
     const view = mount();
     await view.startSwitch();
@@ -319,7 +263,7 @@ describe("host reads during a switch", () => {
   });
 
   it("holds the refresh of a checkout status the app already has", async () => {
-    const host = connectRecordingHost();
+    const host = await connectRecordingHost();
     openTab("agent");
     const view = mount();
     await view.render(<Workspace />);
@@ -336,7 +280,7 @@ describe("host reads during a switch", () => {
   });
 
   it("reads at once for a tab that draws from the answer", async () => {
-    const host = connectRecordingHost();
+    const host = await connectRecordingHost();
     openTab("terminal");
     const view = mount();
     await view.startSwitch();
@@ -346,7 +290,7 @@ describe("host reads during a switch", () => {
   });
 
   it("holds the subagent list until the reveal", async () => {
-    const host = connectRecordingHost();
+    const host = await connectRecordingHost();
     const view = mount();
     await view.startSwitch();
     await view.render(<Subagents />);

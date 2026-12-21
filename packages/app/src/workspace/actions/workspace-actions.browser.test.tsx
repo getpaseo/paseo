@@ -6,11 +6,6 @@ import { createCoreRegistries, type CoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
-import {
-  useWorkspaceSwitchControllerForTest,
-  WorkspaceSwitchProvider,
-} from "@/mobile-panels/switch-cover";
-import type { WorkspaceSwitchController } from "@/mobile-panels/workspace-switch";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
   collectAllPanes,
@@ -18,6 +13,7 @@ import {
   FOCUSED_PANE_PLACEMENT,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
+import { createSwitchDriver } from "@/test/workspace-switch";
 import { WorkspaceActions, type WorkspaceActionsProps } from "@/workspace/actions";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
@@ -35,8 +31,6 @@ const openSetupTab = () => {
   opened.push("setup");
 };
 const queryClient = new QueryClient();
-const noop = () => {};
-const SWITCH_OVERRIDES = { prepare: () => noop, navigate: noop };
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
@@ -59,11 +53,7 @@ type MountProps = Partial<WorkspaceActionsProps> & { mounted?: boolean };
 
 function mount(core: CoreRegistries, props: MountProps = {}) {
   const model = createTestWorkspaceScreenModel(WORKSPACE);
-  let controller: WorkspaceSwitchController | null = null;
-  function Probe() {
-    controller = useWorkspaceSwitchControllerForTest();
-    return null;
-  }
+  const driver = createSwitchDriver(WORKSPACE);
   function Tree({ mounted = true, ...actionProps }: MountProps) {
     return (
       <QueryClientProvider client={queryClient}>
@@ -71,8 +61,7 @@ function mount(core: CoreRegistries, props: MountProps = {}) {
           <CoreRegistriesProvider registries={core}>
             <WorkspaceProvider workspace={WORKSPACE}>
               <WorkspaceScreenModelProvider model={model}>
-                <WorkspaceSwitchProvider overrides={SWITCH_OVERRIDES} bindNavigation={false}>
-                  <Probe />
+                <driver.Provider>
                   {mounted ? (
                     <WorkspaceActions
                       enabled
@@ -83,7 +72,7 @@ function mount(core: CoreRegistries, props: MountProps = {}) {
                       {...actionProps}
                     />
                   ) : null}
-                </WorkspaceSwitchProvider>
+                </driver.Provider>
               </WorkspaceScreenModelProvider>
             </WorkspaceProvider>
           </CoreRegistriesProvider>
@@ -98,10 +87,7 @@ function mount(core: CoreRegistries, props: MountProps = {}) {
   return {
     model,
     rerender: (next: MountProps) => act(() => root?.render(<Tree {...next} />)),
-    switching(): WorkspaceSwitchController {
-      if (!controller) throw new Error("no switch controller");
-      return controller;
-    },
+    switching: driver,
   };
 }
 
@@ -181,21 +167,15 @@ describe("WorkspaceActions", () => {
     expect(readFocusedPane().activeTabId).toBe(second);
   });
 
-  it("binds after the reveal when mounted behind a switch cover", () => {
+  it("binds after the reveal when mounted behind a switch cover", async () => {
     const core = createCoreRegistries();
     const view = mount(core, { mounted: false });
-    act(() => view.switching().begin(WORKSPACE, noop));
+    await view.switching.begin();
 
     view.rerender({});
     expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(false);
 
-    act(() => {
-      const opening = view
-        .switching()
-        .getOpeningDestination(WORKSPACE.serverId, WORKSPACE.workspaceId);
-      opening?.laidOut();
-      opening?.present({ kind: "fallthrough", view: "chat" });
-    });
+    await view.switching.reveal();
     expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(true);
   });
 });

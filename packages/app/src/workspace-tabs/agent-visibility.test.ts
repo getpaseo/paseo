@@ -11,6 +11,7 @@ import {
   shouldPruneWorkspaceAgentTab,
   workspaceAgentVisibilityEqual,
 } from "@/workspace-tabs/agent-visibility";
+import { IterationCountingMap } from "@/test/iteration-counting-map";
 
 function makeAgent(input: {
   id: string;
@@ -639,22 +640,6 @@ describe("workspace agent visibility", () => {
 
   describe("createWorkspaceAgentVisibilitySelector", () => {
     const SERVER_ID = "srv";
-
-    class IterationCountingMap<K, V> extends Map<K, V> {
-      iterations = 0;
-      override values() {
-        this.iterations += 1;
-        return super.values();
-      }
-      override entries() {
-        this.iterations += 1;
-        return super.entries();
-      }
-      override [Symbol.iterator]() {
-        this.iterations += 1;
-        return super[Symbol.iterator]();
-      }
-    }
 
     function seedSession(agents: Map<string, Agent>): void {
       useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);

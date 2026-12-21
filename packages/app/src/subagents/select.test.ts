@@ -9,6 +9,7 @@ import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-v
 import { getProviderSubagentDescriptor } from "./provider-index";
 import { providerSubagentKey, useProviderSubagentStore } from "./provider-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { IterationCountingMap } from "@/test/iteration-counting-map";
 
 const SERVER_ID = "server-1";
 const AGENT_TIMESTAMP = new Date("2026-03-08T10:00:00.000Z");
@@ -599,22 +600,6 @@ describe("selectSubagentsForParent", () => {
 });
 
 describe("createSubagentsForParentSelector", () => {
-  class IterationCountingMap<K, V> extends Map<K, V> {
-    iterations = 0;
-    override values() {
-      this.iterations += 1;
-      return super.values();
-    }
-    override entries() {
-      this.iterations += 1;
-      return super.entries();
-    }
-    override [Symbol.iterator]() {
-      this.iterations += 1;
-      return super[Symbol.iterator]();
-    }
-  }
-
   const params = { serverId: SERVER_ID, parentAgentId: "parent" };
 
   function streamTick(text: string): void {

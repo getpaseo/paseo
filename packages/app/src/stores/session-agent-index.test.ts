@@ -12,7 +12,12 @@ import {
   createWorkspaceAgentVisibilitySelector,
   deriveWorkspaceAgentVisibility,
 } from "@/workspace-tabs/agent-visibility";
-import { selectSubagentBucket, selectWorkspaceBucket } from "./session-agent-index";
+import {
+  listChangedAgents,
+  selectSubagentBucket,
+  selectWorkspaceBucket,
+} from "./session-agent-index";
+import { IterationCountingMap } from "@/test/iteration-counting-map";
 
 const HOST = "host-a";
 const OTHER_HOST = "host-b";
@@ -275,6 +280,58 @@ describe("indexed selectors on a large account", () => {
     useSessionStore.getState().initializeSession(OTHER_HOST, null as unknown as DaemonClient);
     replaceAgents(largeAccount(HOST));
     replaceAgents(largeAccount(OTHER_HOST), OTHER_HOST);
+  });
+
+  /** Counts the fields read from here on of the agents `skip` does not name. */
+  function watchReads(skip: (agent: Agent) => boolean): () => number {
+    let reads = 0;
+    const agents = [...session().agents.values(), ...session(OTHER_HOST).agents.values()];
+    for (const agent of agents.filter((candidate) => !skip(candidate))) {
+      for (const [field, value] of Object.entries(agent)) {
+        const get = () => {
+          reads += 1;
+          return value;
+        };
+        Object.defineProperty(agent, field, { get, enumerable: true });
+      }
+    }
+    return () => reads;
+  }
+
+  const isSharedParent = (agent: Agent) => agent.serverId === HOST && agent.id === "agent-0-0";
+
+  it("derives a workspace's visibility without reading other workspaces' agents", () => {
+    // The shared parent decides whether a subagent counts as a root, so it is read.
+    const reads = watchReads((agent) => agent.workspaceId === "ws-7" || isSharedParent(agent));
+
+    deriveWorkspaceAgentVisibility({ session: session(), workspaceId: "ws-7" });
+
+    expect(reads()).toBe(0);
+  });
+
+  it("selects a parent's subagents without reading unrelated agents", () => {
+    const reads = watchReads(
+      (agent) => agent.labels[PARENT_AGENT_ID_LABEL] !== undefined || isSharedParent(agent),
+    );
+
+    selectSubagentsForParent(
+      useSessionStore.getState(),
+      { serverId: HOST, parentAgentId: "agent-0-0" },
+      new Set(),
+    );
+
+    expect(reads()).toBe(0);
+  });
+
+  it("lists what changed without walking the host's agents", () => {
+    const changed = { ...makeAgent({ id: "agent-7-0", workspaceId: "ws-7" }), status: "running" };
+    const agents = new IterationCountingMap(session().agents).set(changed.id, changed as Agent);
+    const before = session();
+    useSessionStore.getState().setAgents(HOST, agents);
+    const iterationsOfTheWrite = agents.iterations;
+
+    expect(listChangedAgents(session(), before).map((change) => change.agent)).toEqual([changed]);
+    expect(agents.iterations).toBe(iterationsOfTheWrite);
   });
 
   it("selects the visibility a full scan would", () => {
