@@ -371,6 +371,38 @@ interface SessionForTestOptions {
   messageReceipts?: SessionOptions["messageReceipts"];
 }
 
+function resolveTestAgentManager(
+  override: SessionForTestOptions["agentManager"],
+): SessionOptions["agentManager"] {
+  if (override && Object.getPrototypeOf(override) !== Object.prototype) {
+    return override as SessionOptions["agentManager"];
+  }
+  return asAgentManager({
+    listAgents: vi.fn(() => []),
+    listProviderAvailability: vi.fn(async () => []),
+    invalidateProviderAvailability: vi.fn(),
+    listProviderSubagentActivity: vi.fn(() => []),
+    getAgentBackgroundWorkSummary: () => undefined,
+    getAgentWaitingOn: () => 0,
+    getAgentLocalWaitingOn: () => 0,
+    subscribe: vi.fn(() => () => {}),
+    ...override,
+  });
+}
+
+function resolveTestAgentStorage(
+  override: SessionForTestOptions["agentStorage"],
+): SessionOptions["agentStorage"] {
+  if (override && Object.getPrototypeOf(override) !== Object.prototype) {
+    return override as SessionOptions["agentStorage"];
+  }
+  return asAgentStorage({
+    get: vi.fn().mockResolvedValue(undefined),
+    list: vi.fn().mockResolvedValue([]),
+    ...override,
+  });
+}
+
 function createSessionForTest(options: SessionForTestOptions = {}): Session {
   const logger = pino({ level: "silent" });
   const github = options.github ?? {
@@ -431,22 +463,8 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     projectIconStore: new ProjectIconStore({
       paseoHome: options.paseoHome ?? "/tmp/paseo-home",
     }),
-    agentManager: asAgentManager({
-      listAgents: vi.fn(() => []),
-      listProviderAvailability: vi.fn(async () => []),
-      invalidateProviderAvailability: vi.fn(),
-      listProviderSubagentActivity: vi.fn(() => []),
-      getAgentBackgroundWorkSummary: () => undefined,
-      getAgentWaitingOn: () => 0,
-      getAgentLocalWaitingOn: () => 0,
-      subscribe: vi.fn(() => () => {}),
-      ...options.agentManager,
-    }),
-    agentStorage: asAgentStorage({
-      get: vi.fn().mockResolvedValue(undefined),
-      list: vi.fn().mockResolvedValue([]),
-      ...options.agentStorage,
-    }),
+    agentManager: resolveTestAgentManager(options.agentManager),
+    agentStorage: resolveTestAgentStorage(options.agentStorage),
     projectRegistry: {
       list: vi.fn().mockResolvedValue([]),
       get: vi.fn(),
@@ -7303,62 +7321,239 @@ test("treats resident history-only session as asleep for list_commands_request",
   expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
 });
 
-test("legacy pre-upgrade record with undefined lastCommands wakes once, persists, and does not wake on subsequent request", async () => {
-  const commands = [
-    { name: "plan", description: "Plan", argumentHint: "", kind: "command" as const },
-  ];
-  let stored = createStoredAgentRecord({
-    id: "legacy-wake-once",
-    cwd: "/tmp/repo",
-    provider: "opencode",
-    persistence: { provider: "opencode", sessionId: "session-legacy" },
-  });
-  const resumeAgentFromPersistence = vi.fn(async () => ({
-    id: "legacy-wake-once",
-    session: { listCommands: async () => commands },
-  }));
-  const listAgentCommands = vi.fn(async () => {
-    stored = { ...stored, lastCommands: commands };
-    return commands;
-  });
-  const messages: SessionOutboundMessage[] = [];
-  const session = createSessionForTest({
-    messages,
-    agentManager: {
-      waitForAgentClose: async () => undefined,
-      getAgent: () => undefined,
-      getRegisteredProviderIds: () => ["opencode"],
-      reconcilePendingProviderSwitch: async () => undefined,
-      resumeAgentFromPersistence,
-      listAgentCommands,
-    },
-    agentStorage: { get: async () => stored },
-  });
+test("legacy pre-upgrade record wakes once through real manager and storage, persists commands or null, and reconciles committed switch before trusting stored commands", async () => {
+  const [
+    { randomUUID },
+    { createTestLogger },
+    { AgentManager },
+    { AgentStorage },
+    { AgentTimeline },
+    { createTestAgentClients },
+  ] = await Promise.all([
+    import("node:crypto"),
+    import("../test-utils/test-logger.js"),
+    import("./agent/agent-manager.js"),
+    import("./agent/agent-storage.js"),
+    import("./agent/timeline/index.js"),
+    import("./test-utils/fake-agent-client.js"),
+  ]);
 
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "legacy-wake-once",
-    requestId: "req-legacy-1",
-  });
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "legacy-wake-once",
-    requestId: "req-legacy-2",
-  });
+  const workdir = mkdtempSync(join(tmpdir(), "session-commands-e2e-"));
+  try {
+    const logger = createTestLogger();
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const timeline = new AgentTimeline();
+    const baseClients = createTestAgentClients();
+    const claudeBase = baseClients.claude!;
+    const codexBase = baseClients.codex!;
+    const claudeCommands = [
+      { name: "plan", description: "Plan", argumentHint: "", kind: "command" as const },
+    ];
+    const codexCommands = [
+      {
+        name: "codex-only",
+        description: "Codex command",
+        argumentHint: "",
+        kind: "command" as const,
+      },
+    ];
+    let claudeResumes = 0;
+    let codexResumes = 0;
+    let unsupportedResumes = 0;
 
-  const responses = messages.filter((m) => m.type === "list_commands_response");
-  expect(responses).toHaveLength(2);
-  expect(responses[0]?.payload).toMatchObject({
-    requestId: "req-legacy-1",
-    error: null,
-    commands,
-  });
-  expect(responses[1]?.payload).toMatchObject({
-    requestId: "req-legacy-2",
-    error: null,
-    commands,
-  });
-  expect(resumeAgentFromPersistence).toHaveBeenCalledTimes(1);
+    const claudeClient: typeof claudeBase = {
+      provider: "claude",
+      capabilities: claudeBase.capabilities,
+      isAvailable: () => claudeBase.isAvailable(),
+      createSession: async (config, context) => {
+        const session = await claudeBase.createSession(config, context);
+        session.listCommands = async () => claudeCommands;
+        return session;
+      },
+      resumeSession: async (handle, overrides, context, options) => {
+        claudeResumes += 1;
+        const session = await claudeBase.resumeSession(handle, overrides, context, options);
+        session.listCommands = async () => claudeCommands;
+        return session;
+      },
+    };
+    const codexClient: typeof codexBase = {
+      provider: "codex",
+      capabilities: codexBase.capabilities,
+      isAvailable: () => codexBase.isAvailable(),
+      createSession: async (config, context) => {
+        const session = await codexBase.createSession(config, context);
+        session.listCommands = async () => codexCommands;
+        return session;
+      },
+      resumeSession: async (handle, overrides, context, options) => {
+        codexResumes += 1;
+        const session = await codexBase.resumeSession(handle, overrides, context, options);
+        session.listCommands = async () => codexCommands;
+        return session;
+      },
+    };
+    const opencodeBase = baseClients.opencode!;
+    const opencodeClient: typeof opencodeBase = {
+      provider: "opencode",
+      capabilities: opencodeBase.capabilities,
+      isAvailable: () => opencodeBase.isAvailable(),
+      createSession: async (config, context) => {
+        const session = await opencodeBase.createSession(config, context);
+        session.listCommands = undefined;
+        return session;
+      },
+      resumeSession: async (handle, overrides, context, options) => {
+        unsupportedResumes += 1;
+        const session = await opencodeBase.resumeSession(handle, overrides, context, options);
+        session.listCommands = undefined;
+        return session;
+      },
+    };
+
+    const manager = new AgentManager({
+      clients: { claude: claudeClient, codex: codexClient, opencode: opencodeClient },
+      registry: storage,
+      timeline,
+      logger,
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: manager,
+      agentStorage: storage,
+    });
+
+    // 1. Legacy record with undefined lastCommands wakes once, persists array, and does not wake again.
+    const legacyId = randomUUID();
+    await storage.upsert(
+      createStoredAgentRecord({
+        id: legacyId,
+        cwd: workdir,
+        provider: "claude",
+        lastStatus: "closed",
+        persistence: { provider: "claude", sessionId: "session-legacy-real" },
+      }),
+    );
+    await session.handleMessage({
+      type: "list_commands_request",
+      agentId: legacyId,
+      requestId: "req-legacy-real-1",
+    });
+    expect(claudeResumes).toBe(1);
+    expect((await storage.get(legacyId))?.lastCommands).toEqual(claudeCommands);
+    await manager.closeAgent(legacyId);
+    await session.handleMessage({
+      type: "list_commands_request",
+      agentId: legacyId,
+      requestId: "req-legacy-real-2",
+    });
+    expect(claudeResumes).toBe(1);
+    expect(
+      messages.find(
+        (m) => m.type === "list_commands_response" && m.payload.requestId === "req-legacy-real-2",
+      ),
+    ).toMatchObject({ payload: { commands: claudeCommands, error: null } });
+
+    // 2. Unsupported provider persists null on first request and returns [] with zero wake afterwards.
+    const unsupportedId = randomUUID();
+    await storage.upsert(
+      createStoredAgentRecord({
+        id: unsupportedId,
+        cwd: workdir,
+        provider: "opencode",
+        lastStatus: "closed",
+        persistence: { provider: "opencode", sessionId: "session-unsupported-real" },
+      }),
+    );
+    await session.handleMessage({
+      type: "list_commands_request",
+      agentId: unsupportedId,
+      requestId: "req-unsup-1",
+    });
+    expect(unsupportedResumes).toBe(1);
+    expect((await storage.get(unsupportedId))?.lastCommands).toBeNull();
+    expect(
+      messages.find(
+        (m) => m.type === "list_commands_response" && m.payload.requestId === "req-unsup-1",
+      ),
+    ).toMatchObject({
+      payload: { commands: [], error: "Agent does not support listing commands" },
+    });
+    await manager.closeAgent(unsupportedId);
+    await session.handleMessage({
+      type: "list_commands_request",
+      agentId: unsupportedId,
+      requestId: "req-unsup-2",
+    });
+    expect(unsupportedResumes).toBe(1);
+    expect(
+      messages.find(
+        (m) => m.type === "list_commands_response" && m.payload.requestId === "req-unsup-2",
+      ),
+    ).toMatchObject({ payload: { commands: [], error: null } });
+
+    // 3. Committed provider switch crash: storage still holds old provider's lastCommands;
+    //    first list_commands_request reconciles before trusting storage and returns new provider's commands.
+    const switchedId = randomUUID();
+    await storage.upsert(
+      createStoredAgentRecord({
+        id: switchedId,
+        cwd: workdir,
+        provider: "claude",
+        lastStatus: "closed",
+        persistence: { provider: "claude", sessionId: "session-claude-old" },
+        lastCommands: claudeCommands,
+      }),
+    );
+    await timeline.create({ agentId: switchedId }, { timestamp: "2026-01-01T00:00:00.000Z" });
+    const intent = await timeline.beginProviderSwitch(
+      { agentId: switchedId },
+      {
+        messageId: "msg-switch-crash-cmd",
+        fromProvider: "claude",
+        fromPersistence: { provider: "claude", sessionId: "session-claude-old" },
+        fromModel: null,
+        toProvider: "codex",
+        toConfig: { modeId: "auto" },
+        targetPersistence: { provider: "codex", sessionId: "session-codex-new" },
+        context: "handoff",
+      },
+    );
+    await timeline.commitProviderSwitch({ agentId: switchedId }, intent.id, {
+      markerEntry: {
+        provider: "codex",
+        item: {
+          type: "provider_switch",
+          fromProvider: "claude",
+          toProvider: "codex",
+          fromModel: null,
+          toModel: null,
+          fromSessionId: "session-claude-old",
+          toSessionId: "session-codex-new",
+          context: "handoff",
+        },
+      },
+      targetPersistence: { provider: "codex", sessionId: "session-codex-new" },
+    });
+
+    await session.handleMessage({
+      type: "list_commands_request",
+      agentId: switchedId,
+      requestId: "req-switch-crash",
+    });
+    expect(codexResumes).toBe(1);
+    expect(
+      messages.find(
+        (m) => m.type === "list_commands_response" && m.payload.requestId === "req-switch-crash",
+      ),
+    ).toMatchObject({ payload: { commands: codexCommands, error: null } });
+    expect((await storage.get(switchedId))?.provider).toBe("codex");
+    expect((await storage.get(switchedId))?.lastCommands).toEqual(codexCommands);
+    await manager.closeAgent(switchedId);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("archived agent returns empty commands with zero wake even with lastCommands undefined", async () => {
@@ -7401,35 +7596,6 @@ test("archived agent returns empty commands with zero wake even with lastCommand
   });
   expect(sessionListCommands).not.toHaveBeenCalled();
   expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
-});
-
-test("list_commands_request on unsupported live interactive session persists null and returns error", async () => {
-  const listAgentCommands = vi.fn(async () => null);
-  const messages: SessionOutboundMessage[] = [];
-  const session = createSessionForTest({
-    messages,
-    agentManager: {
-      getAgent: () => ({ id: "live-no-cmd", session: {} }) as never,
-      listAgentCommands,
-    },
-    agentStorage: { get: async () => null },
-  });
-
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "live-no-cmd",
-    requestId: "req-no-cmd",
-  });
-
-  expect(findByType(messages, "list_commands_response")).toMatchObject({
-    payload: {
-      agentId: "live-no-cmd",
-      requestId: "req-no-cmd",
-      commands: [],
-      error: "Agent does not support listing commands",
-    },
-  });
-  expect(listAgentCommands).toHaveBeenCalledWith("live-no-cmd");
 });
 
 test("legacy resident history-only session with undefined lastCommands upgrades to interactive before listing commands", async () => {

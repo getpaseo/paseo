@@ -1,7 +1,8 @@
 import type { Logger } from "pino";
 
-import type { AgentProvider } from "./agent-sdk-types.js";
+import type { AgentProvider, AgentSlashCommand } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
+import { dedupeSlashCommands } from "./agent-projections.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import type { DaemonCaller } from "../authorization/index.js";
 import {
@@ -104,6 +105,69 @@ export async function ensureUnarchivedAgentLoaded(
   }
 
   return agent;
+}
+
+export type AgentCommandsResult =
+  | { kind: "commands"; commands: AgentSlashCommand[] }
+  | { kind: "unsupported" }
+  | { kind: "not_found" };
+
+export type AgentCommandsManager = AgentLoaderManager &
+  Pick<AgentManager, "isHistorySession" | "ensureInteractiveSession" | "listAgentCommands">;
+
+export interface LoadAgentCommandsDeps extends EnsureAgentLoadedDeps {
+  agentManager: AgentCommandsManager;
+}
+
+/**
+ * Resolves slash commands for an agent without waking asleep or history-only sessions
+ * when `lastCommands` is already persisted. Reconciles any committed provider switch
+ * before trusting stored commands.
+ */
+export async function loadAgentCommands(
+  agentId: string,
+  deps: LoadAgentCommandsDeps,
+): Promise<AgentCommandsResult> {
+  const existing = deps.agentManager.getAgent(agentId);
+  const isAwakeInteractive = Boolean(existing && !deps.agentManager.isHistorySession(existing));
+  // Check the record even when loaded: a timeline read loads an archived agent for history,
+  // and listing its commands would start the provider process.
+  const initialStored = await deps.agentStorage.get(agentId);
+  if (initialStored?.archivedAt) {
+    return { kind: "not_found" };
+  }
+
+  let stored = initialStored;
+  if (!isAwakeInteractive && (existing || initialStored)) {
+    await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
+    stored = await deps.agentStorage.get(agentId);
+    if (stored?.archivedAt) {
+      return { kind: "not_found" };
+    }
+  }
+
+  if (isAwakeInteractive) {
+    const commands = await deps.agentManager.listAgentCommands(agentId);
+    return commands === null ? { kind: "unsupported" } : { kind: "commands", commands };
+  }
+
+  if (stored && stored.lastCommands !== undefined) {
+    return {
+      kind: "commands",
+      commands: stored.lastCommands ? dedupeSlashCommands(stored.lastCommands) : [],
+    };
+  }
+
+  if (existing || stored) {
+    let agent = await ensureAgentLoaded(agentId, deps);
+    if (deps.agentManager.isHistorySession(agent)) {
+      agent = await deps.agentManager.ensureInteractiveSession(agentId);
+    }
+    const commands = await deps.agentManager.listAgentCommands(agent.id);
+    return commands === null ? { kind: "unsupported" } : { kind: "commands", commands };
+  }
+
+  return { kind: "not_found" };
 }
 
 export async function ensureAgentLoaded(

@@ -1427,7 +1427,7 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
-  private readonly closingSessions = new WeakSet<AgentSession>();
+  private readonly runtimeClosingSessions = new WeakSet<AgentSession>();
   private readonly commandsPopulationAttempted = new WeakSet<AgentSession>();
   private readonly commandsFetchInFlight = new WeakMap<
     AgentSession,
@@ -2430,7 +2430,8 @@ export class AgentManager {
       !this.historySessions.has(agent.session) &&
       !this.inFlightAgentCloses.has(agent.id) &&
       !this.collectingRuntimes.has(agent.id) &&
-      !this.closingSessions.has(agent.session)
+      !this.reloadedSessionCloses.has(agent.session) &&
+      !this.runtimeClosingSessions.has(agent.session)
     );
   }
 
@@ -3336,7 +3337,6 @@ export class AgentManager {
     agentId: string,
   ): Promise<void> {
     if (!existingLive) return;
-    this.closingSessions.add(existingLive.session);
     await this.closeReloadedSession(existingLive.session, agentId);
     await this.drainSessionEvents(agentId);
     await this.cancelRunningProviderSubagents(agentId);
@@ -3635,7 +3635,6 @@ export class AgentManager {
         targetPersistence,
       );
       committed = true;
-      await this.clearSessionTruthAfterSwitchCommit(agentId);
 
       const previousSessions = appendUniquePreviousSession(
         storedRecord?.previousSessions,
@@ -3687,14 +3686,6 @@ export class AgentManager {
           targetSession,
         });
       }
-    }
-  }
-
-  private async clearSessionTruthAfterSwitchCommit(agentId: string): Promise<void> {
-    if (!this.registry) return;
-    const current = await this.registry.get(agentId);
-    if (current) {
-      await this.registry.upsert(clearPersistedSessionTruth(current));
     }
   }
 
@@ -3831,7 +3822,6 @@ export class AgentManager {
     let handedToRegistration = false;
     try {
       // A persisted thread can have only one writer, even when its turn is idle.
-      this.closingSessions.add(existing.session);
       await this.closeReloadedSession(existing.session, agentId);
       await this.drainSessionEvents(agentId);
       await this.cancelRunningProviderSubagents(agentId);
@@ -4175,10 +4165,15 @@ export class AgentManager {
     );
     await this.drainSessionEvents(agentId);
     if (canClose && !canClose()) return null;
-    this.closingSessions.add(agent.session);
+    this.runtimeClosingSessions.add(agent.session);
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
-    await agent.session.close();
+    try {
+      await agent.session.close();
+    } catch (error) {
+      this.runtimeClosingSessions.delete(agent.session);
+      throw error;
+    }
     await this.drainSessionEvents(agentId);
     await this.cancelRunningProviderSubagents(agentId);
     // close() drops the session's subscribers before the provider could report an empty list.
