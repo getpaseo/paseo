@@ -127,6 +127,11 @@ const FAILED_CHECK_JOB_LIMIT = 5;
 export const GITHUB_POLL_FAST_INTERVAL_MS = 20_000;
 export const GITHUB_POLL_SLOW_INTERVAL_MS = 120_000;
 export const GITHUB_POLL_ERROR_BACKOFF_CAP_MS = 300_000;
+// Cadence for a branch whose last completed poll found no pull request.
+// "No PR" was 70% of all poll calls in #13915 while the answer stayed the
+// same at the slow cadence; 15 minutes matches the reporter's validated
+// local patch and still surfaces a PR opened elsewhere the same hour.
+export const GITHUB_POLL_NO_PULL_REQUEST_INTERVAL_MS = 900_000;
 // The PR status poller batches every due target into aliased GraphQL queries
 // instead of one `gh pr view` + facts query per workspace. Cost scales with the
 // GraphQL point budget (5,000/hour), so the batch size and the shared poll time
@@ -1118,6 +1123,11 @@ interface GitHubPollTarget extends CurrentPullRequestLookup {
    */
   pollCycleStartedAt: number | null;
   latestStatus: CurrentPullRequestStatus | null;
+  /**
+   * Whether the last completed poll found no pull request for this branch.
+   * Distinct from a null latestStatus before the first poll completes.
+   */
+  lastPollFoundNoPullRequest: boolean;
   consecutiveErrors: number;
   callbacks: Set<(status: CurrentPullRequestStatus | null) => void>;
   errorCallbacks: Set<(error: unknown) => void>;
@@ -1547,6 +1557,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     }
 
     target.latestStatus = update.status;
+    target.lastPollFoundNoPullRequest = update.status === null;
     target.consecutiveErrors = 0;
     if (update.notify) {
       for (const callback of target.callbacks) {
@@ -1557,6 +1568,15 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   }
 
   function scheduleGitHubPoll(target: GitHubPollTarget): void {
+    // A branch GitHub already said has no pull request is re-asked only at
+    // the no-PR cadence (#13915). A new head creates a fresh poll target and
+    // polls immediately, so a push is never delayed by this. Errors keep the
+    // regular interval/backoff: lastPollFoundNoPullRequest is only consulted
+    // after a successful poll.
+    if (target.consecutiveErrors === 0 && target.lastPollFoundNoPullRequest) {
+      scheduleGitHubPollAfter(target, GITHUB_POLL_NO_PULL_REQUEST_INTERVAL_MS);
+      return;
+    }
     scheduleGitHubPollAfter(
       target,
       computeGithubNextInterval(target.latestStatus, target.consecutiveErrors),
@@ -3303,6 +3323,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           nextDueAt: null,
           pollCycleStartedAt: null,
           latestStatus: null,
+          lastPollFoundNoPullRequest: false,
           consecutiveErrors: 0,
           callbacks: new Set(),
           errorCallbacks: new Set(),

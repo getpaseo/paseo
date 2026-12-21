@@ -23,6 +23,7 @@ import type { ChangeRequestSnapshot } from "./change-request-source.js";
 
 const EXPECTED_GITHUB_FAST_POLL_MS = 20_000;
 const EXPECTED_GITHUB_SLOW_POLL_MS = 120_000;
+const EXPECTED_GITHUB_NO_PULL_REQUEST_POLL_MS = 900_000;
 const EXPECTED_GITHUB_ERROR_BACKOFF_CAP_MS = 300_000;
 const CURRENT_PR_STATUS_BASE_FIELDS =
   "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,updatedAt,mergedAt,reviewDecision,mergeable,headRepositoryOwner";
@@ -1072,6 +1073,55 @@ describe("ForgeService", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(2);
     expect(reads.map((read) => read.reason)).toEqual([undefined, "self-heal-github"]);
+
+    subscription?.unsubscribe();
+    service.dispose?.();
+  });
+
+  it("polls a branch with no pull request at the no-PR cadence, not the slow cadence", async () => {
+    let now = 0;
+    const runner = createScriptedRunner([
+      batchPollStatusJson({ t0: batchPollRepositoryJson([]) }),
+      batchPollStatusJson({ t0: batchPollRepositoryJson([]) }),
+    ]);
+    const service = createGitHubService({
+      ttlMs: 0,
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "acme/widgets",
+      now: () => now,
+    });
+    const statuses: Array<CurrentPullRequestStatus | null> = [];
+
+    const subscription = service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/ws-a",
+      headRef: "feat-a",
+      headSha: "oid-a",
+      onStatus: (status) => statuses.push(status),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+
+    expect(runner.calls).toHaveLength(1);
+    expect(statuses).toEqual([null]);
+
+    // GitHub already answered "no pull request" for this branch: the slow
+    // cadence must not spend another GraphQL call re-asking (#13915).
+    now = EXPECTED_GITHUB_SLOW_POLL_MS;
+    await vi.advanceTimersByTimeAsync(EXPECTED_GITHUB_SLOW_POLL_MS);
+    await flushMicrotasks();
+    expect(runner.calls).toHaveLength(1);
+
+    // The branch is polled again once the no-PR interval has elapsed, so a
+    // pull request opened elsewhere still appears without a local event.
+    now = EXPECTED_GITHUB_NO_PULL_REQUEST_POLL_MS;
+    await vi.advanceTimersByTimeAsync(
+      EXPECTED_GITHUB_NO_PULL_REQUEST_POLL_MS - EXPECTED_GITHUB_SLOW_POLL_MS,
+    );
+    await flushMicrotasks();
+    expect(runner.calls).toHaveLength(2);
+    expect(statuses).toEqual([null, null]);
 
     subscription?.unsubscribe();
     service.dispose?.();
