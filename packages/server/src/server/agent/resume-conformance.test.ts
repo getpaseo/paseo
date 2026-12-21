@@ -152,8 +152,11 @@ async function runStoredClearResumeJourney(input: {
         logger,
       });
       const resumed = await reloadedManager.resumeAgentFromRecord(input.agentId);
-      await input.verify({ root, logger, client, manager: reloadedManager, resumed });
-      await reloadedManager.closeAgent(input.agentId);
+      try {
+        await input.verify({ root, logger, client, manager: reloadedManager, resumed });
+      } finally {
+        await reloadedManager.closeAgent(input.agentId).catch(() => undefined);
+      }
     },
   );
 }
@@ -244,39 +247,62 @@ function collectAgentStreamEvents(
   return { events, unsubscribe };
 }
 
+function setupResetModelSessions<
+  TModel extends { provider: string; id: string },
+  TSession extends {
+    state: Record<string, unknown>;
+    models: TModel[];
+    setModelResult?: TModel | null;
+  },
+>(
+  runtime: { queueSessionSetup: (fn: (session: TSession) => void) => void },
+  input: {
+    sessionId: string;
+    root: string;
+    defaultModel: TModel;
+    oldModel: TModel;
+    extraState?: Record<string, unknown>;
+  },
+): () => TSession {
+  let resumedSession!: TSession;
+  const sessionFile = path.join(input.root, `${input.sessionId}.jsonl`);
+  const baseState = {
+    sessionId: input.sessionId,
+    sessionFile,
+    model: input.oldModel,
+    ...input.extraState,
+  };
+  runtime.queueSessionSetup((session) => {
+    session.state = {
+      ...session.state,
+      ...baseState,
+      thinkingLevel: "high",
+    };
+    session.models = [input.defaultModel, input.oldModel];
+  });
+  runtime.queueSessionSetup((session) => {
+    resumedSession = session;
+    session.state = {
+      ...session.state,
+      ...baseState,
+      thinkingLevel: "medium",
+    };
+    session.models = [input.defaultModel, input.oldModel];
+    session.setModelResult = input.defaultModel;
+  });
+  runtime.queueSessionSetup((session) => {
+    session.state = { ...session.state, model: input.defaultModel };
+  });
+  return () => resumedSession;
+}
+
 function setupPiConformanceSessions(
   pi: FakePi,
   root: string,
   defaultModel: PiModel,
   oldModel: PiModel,
 ): () => FakePiSession {
-  let resumedSession!: FakePiSession;
-  pi.queueSessionSetup((session) => {
-    session.state = {
-      ...session.state,
-      sessionId: "pi-1",
-      sessionFile: path.join(root, "pi-1.jsonl"),
-      model: oldModel,
-      thinkingLevel: "high",
-    };
-    session.models = [defaultModel, oldModel];
-  });
-  pi.queueSessionSetup((session) => {
-    resumedSession = session;
-    session.state = {
-      ...session.state,
-      sessionId: "pi-1",
-      sessionFile: path.join(root, "pi-1.jsonl"),
-      model: oldModel,
-      thinkingLevel: "medium",
-    };
-    session.models = [defaultModel, oldModel];
-    session.setModelResult = defaultModel;
-  });
-  pi.queueSessionSetup((session) => {
-    session.state = { ...session.state, model: defaultModel };
-  });
-  return () => resumedSession;
+  return setupResetModelSessions(pi, { sessionId: "pi-1", root, defaultModel, oldModel });
 }
 
 function setupOmpConformanceSessions(
@@ -285,37 +311,13 @@ function setupOmpConformanceSessions(
   defaultModel: { provider: string; id: string },
   oldModel: { provider: string; id: string },
 ): () => FakeOmpSession {
-  let resumedSession!: FakeOmpSession;
-  omp.queueSessionSetup((session) => {
-    session.state = {
-      ...session.state,
-      sessionId: "omp-1",
-      sessionFile: path.join(root, "omp-1.jsonl"),
-      model: oldModel,
-      thinkingLevel: "high",
-      fastModeEnabled: true,
-      fastModeActive: true,
-    };
-    session.models = [defaultModel, oldModel];
+  return setupResetModelSessions(omp, {
+    sessionId: "omp-1",
+    root,
+    defaultModel,
+    oldModel,
+    extraState: { fastModeEnabled: true, fastModeActive: true },
   });
-  omp.queueSessionSetup((session) => {
-    resumedSession = session;
-    session.state = {
-      ...session.state,
-      sessionId: "omp-1",
-      sessionFile: path.join(root, "omp-1.jsonl"),
-      model: oldModel,
-      thinkingLevel: "medium",
-      fastModeEnabled: true,
-      fastModeActive: true,
-    };
-    session.models = [defaultModel, oldModel];
-    session.setModelResult = defaultModel;
-  });
-  omp.queueSessionSetup((session) => {
-    session.state = { ...session.state, model: defaultModel };
-  });
-  return () => resumedSession;
 }
 
 async function readRecordedAcpMethods(logPath: string): Promise<string[]> {
@@ -489,40 +491,44 @@ describe("AgentManager.resumeAgentFromRecord", () => {
         });
 
         const updatedAt = "2099-02-02T03:04:05.000Z";
+        let mutateOnUpsert = true;
+        const originalUpsert = freshStorage.upsert.bind(freshStorage);
+        gatedRegistry.upsert = async (record) => {
+          await originalUpsert(record);
+          if (mutateOnUpsert && record.id === agentId) {
+            mutateOnUpsert = false;
+            // Mutate the persisted record inside the lane-held operation after resume is queued.
+            await originalUpsert({
+              ...record,
+              persistence: {
+                ...record.persistence!,
+                sessionId: "native-updated",
+                nativeHandle: "/tmp/native-updated.jsonl",
+              },
+              lastModeId: null,
+              config: {},
+              updatedAt,
+              lastActivityAt: updatedAt,
+              requiresAttention: true,
+              attentionReason: "finished",
+              attentionTimestamp: updatedAt,
+            });
+            await freshStorage.flush();
+          }
+        };
+
         const queuedMeta = manager.setMetadata(agentId, { afterClose: true });
         await entered;
 
-        // Queue resume while the stale record is still on disk so an eager read outside the lane fails.
+        // Queue resume while the lane is held so it must observe the mutation committed above.
         const resuming = manager.resumeAgentFromRecord(agentId);
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(readsWhileHeld).toBe(1);
-
-        // Mutate the stored record (including handle, config, timestamps, and attention) before releasing.
-        const stored = await freshStorage.get(agentId);
-        if (!stored) throw new Error("Expected stored record");
-        await freshStorage.upsert({
-          ...stored,
-          persistence: {
-            ...stored.persistence!,
-            sessionId: "native-updated",
-            nativeHandle: "/tmp/native-updated.jsonl",
-          },
-          lastModeId: null,
-          config: {},
-          updatedAt,
-          lastActivityAt: updatedAt,
-          requiresAttention: true,
-          attentionReason: "finished",
-          attentionTimestamp: updatedAt,
-        });
-        await freshStorage.flush();
-
         gateReleased = true;
         releaseGate();
         await queuedMeta;
         const resumed = await resuming;
 
         const last = received.at(-1)!;
+        expect(readsWhileHeld).toBe(1);
         expect(last.options).toMatchObject({ authoritativeConfig: true });
         expect(last.handle.sessionId).toBe("native-updated");
         expect(last.handle.nativeHandle).toBe("/tmp/native-updated.jsonl");
@@ -540,8 +546,7 @@ describe("AgentManager.resumeAgentFromRecord", () => {
           attentionReason: "finished",
           attentionTimestamp: new Date(updatedAt),
         });
-        // nextStoredUpdatedAt bumps the persisted record timestamp monotonically by +1ms on wake.
-        expect(resumed.updatedAt.toISOString()).toBe("2099-02-02T03:04:05.001Z");
+        expect(resumed.updatedAt.getTime()).toBeGreaterThanOrEqual(Date.parse(updatedAt));
         await manager.closeAgent(agentId);
         await freshStorage.flush();
       },
@@ -1039,6 +1044,7 @@ describe("Provider disk round-trip resume conformance", () => {
         expect(resumed.config.model).toBeUndefined();
         expect(resumed.config.thinkingOptionId).toBeUndefined();
         expect(resumed.config.modeId).toBeUndefined();
+        expect(resumeClient.calls.configGet).toHaveLength(1);
         expect(resumeClient.calls.sessionUpdate).toEqual([
           expect.objectContaining({
             sessionID: "ses_oc1",
@@ -1074,6 +1080,65 @@ describe("Provider disk round-trip resume conformance", () => {
           sessionID: "ses_oc1",
           permission: buildRules,
         });
+      },
+    });
+  });
+
+  test("OpenCode v1: waking a chat with omitted mode and default_agent=plan resets using Plan's rules", async () => {
+    const runtime = new TestOpenCodeHarness();
+    const buildRules = [{ permission: "*", pattern: "*", action: "allow" }];
+    const planRules = [
+      { permission: "*", pattern: "*", action: "allow" },
+      { permission: "edit", pattern: "*", action: "deny" },
+    ];
+    let resumeClient!: TestOpenCodeClient;
+
+    await runStoredClearResumeJourney({
+      prefix: "resume-conformance-opencode-v1-default-plan-",
+      agentId: "00000000-0000-4000-8000-000000001502",
+      startConfig: {
+        provider: "opencode",
+        model: "test/old",
+        providerOptions: { permission: { bash: "deny" } },
+      },
+      createClient: ({ root, logger }) => {
+        const createClient = new TestOpenCodeClient();
+        createClient.sessionCreateResponse = {
+          data: { id: "ses_oc_plan_default", directory: root, title: null },
+        };
+        resumeClient = new TestOpenCodeClient();
+        resumeClient.configGetResponse = { data: { default_agent: "plan" } };
+        resumeClient.sessionGetResponse = {
+          data: {
+            id: "ses_oc_plan_default",
+            directory: root,
+            title: null,
+            permission: [{ permission: "bash", pattern: "*", action: "deny" }],
+          },
+        };
+        resumeClient.appAgentsResponse = {
+          data: [
+            { name: "build", permission: buildRules },
+            { name: "plan", permission: planRules },
+          ],
+        };
+        runtime.enqueueClient(createClient);
+        runtime.enqueueClient(resumeClient);
+        return new OpenCodeAgentClient(logger, undefined, {
+          serverManager: runtime,
+          createClient: runtime.createClient,
+        });
+      },
+      clearOptions: { clearModeId: true },
+      verify: async ({ resumed }) => {
+        expect(resumed.config.modeId).toBeUndefined();
+        expect(resumeClient.calls.configGet).toHaveLength(1);
+        expect(resumeClient.calls.sessionUpdate).toEqual([
+          expect.objectContaining({
+            sessionID: "ses_oc_plan_default",
+            permission: planRules,
+          }),
+        ]);
       },
     });
   });

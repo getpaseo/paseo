@@ -2785,31 +2785,39 @@ export class AgentManager {
       this.runLifecycleMutation(resolvedAgentId, async () => {
         const record = await this.requireRegistry().get(resolvedAgentId);
         if (!record) throw new AgentNotFoundError(resolvedAgentId);
-        const config = buildSessionConfig(record, {
-          validProviders: this.getRegisteredProviderIds(),
+        return this.createFromRecordUnlocked(record, {
+          caller: options?.caller,
+          publishWhenReady: purpose === "history",
         });
-        if (!config) {
-          throw new Error(
-            `Agent ${resolvedAgentId} references unavailable provider '${record.provider}'`,
-          );
-        }
-        return this.createAgentInternal(
-          config,
-          resolvedAgentId,
-          {
-            approveProjectResources: !record.archivedAt,
-            labels: record.labels,
-            metadata: record.metadata,
-            workspaceId: record.workspaceId,
-            owner: record.owner,
-            background: record.background,
-            env: record.launchEnv,
-            ...(options?.caller ? { caller: options.caller } : {}),
-          },
-          // The stored agent's history is still its own; registration keeps it.
-          { history: "keep", publishWhenReady: purpose === "history" },
-        );
       }),
+    );
+  }
+
+  private createFromRecordUnlocked(
+    record: StoredAgentRecord,
+    options?: { caller?: DaemonCaller; publishWhenReady?: boolean },
+  ): Promise<ManagedAgent> {
+    const config = buildSessionConfig(record, {
+      validProviders: this.getRegisteredProviderIds(),
+    });
+    if (!config) {
+      throw new Error(`Agent ${record.id} references unavailable provider '${record.provider}'`);
+    }
+    return this.createAgentInternal(
+      config,
+      record.id,
+      {
+        approveProjectResources: !record.archivedAt,
+        labels: record.labels,
+        metadata: record.metadata,
+        workspaceId: record.workspaceId,
+        owner: record.owner,
+        background: record.background,
+        env: record.launchEnv,
+        ...(options?.caller ? { caller: options.caller } : {}),
+      },
+      // The stored agent's history is still its own; registration keeps it.
+      { history: "keep", publishWhenReady: options?.publishWhenReady },
     );
   }
 
@@ -3460,28 +3468,7 @@ export class AgentManager {
     if (storedRecord.persistence) {
       return await this.resumeStoredRecordUnlocked(storedRecord);
     }
-    const config = buildSessionConfig(storedRecord, {
-      validProviders: this.getRegisteredProviderIds(),
-    });
-    if (!config) {
-      throw new Error(
-        `Agent ${agentId} references unavailable provider '${storedRecord.provider}'`,
-      );
-    }
-    return await this.createAgentInternal(
-      config,
-      agentId,
-      {
-        approveProjectResources: !storedRecord.archivedAt,
-        labels: storedRecord.labels,
-        metadata: storedRecord.metadata,
-        workspaceId: storedRecord.workspaceId,
-        owner: storedRecord.owner,
-        background: storedRecord.background,
-        env: storedRecord.launchEnv,
-      },
-      { history: "keep" },
-    );
+    return await this.createFromRecordUnlocked(storedRecord);
   }
 
   private async tryResumeCommittedEmptySegmentSwitch(

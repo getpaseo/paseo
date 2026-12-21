@@ -102,7 +102,7 @@ import {
   resolveAllowedExtensionUiAnswer,
 } from "./extension-ui-answer.js";
 import { resolveResumeProcessCwd } from "../resume-process-cwd.js";
-import { reconcileResumedModel } from "../resume-model.js";
+import { parseResumeModelReference, reconcileResumedModel } from "../resume-model.js";
 import { revertPiConversation } from "./rewind.js";
 import {
   copyPiSessionFileWithCwd,
@@ -257,11 +257,6 @@ const lookupLatestPiRelease: LatestReleaseLookup = ({ signal }) =>
 interface PiPromptPayload {
   text: string;
   images?: PiImageContent[];
-}
-
-interface PiModelReference {
-  provider?: string;
-  id: string;
 }
 
 interface PiPersistenceMetadata {
@@ -455,27 +450,6 @@ async function convertPromptInput(
     payload.images = images;
   }
   return payload;
-}
-
-function parseModelReference(modelId: string | null): PiModelReference | null {
-  if (!modelId) {
-    return null;
-  }
-  if (modelId.includes("/")) {
-    const [provider, ...rest] = modelId.split("/");
-    const id = rest.join("/");
-    if (provider && id) {
-      return { provider, id };
-    }
-  }
-  if (modelId.includes(":")) {
-    const [provider, ...rest] = modelId.split(":");
-    const id = rest.join(":");
-    if (provider && id) {
-      return { provider, id };
-    }
-  }
-  return { id: modelId };
 }
 
 function parsePersistenceMetadata(metadata: AgentMetadata | undefined): PiPersistenceMetadata {
@@ -1895,7 +1869,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   async setModel(modelId: string | null): Promise<{ model: string | null }> {
-    const parsedReference = parseModelReference(modelId);
+    const parsedReference = parseResumeModelReference(modelId);
     if (!parsedReference) {
       return { model: modelToId(this.state.model) };
     }

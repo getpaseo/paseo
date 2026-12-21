@@ -2179,6 +2179,34 @@ async function readOpenCodeSessionPermissions(
   return readOpenCodeRecord(current?.data)?.permission;
 }
 
+async function resolveOpenCodeTargetAgentName(
+  client: OpencodeClient,
+  cwd: string,
+  modeId: string | undefined,
+  agents: ReadonlyArray<{ name?: string; mode?: string; hidden?: boolean }>,
+): Promise<string> {
+  const explicit = normalizeOpenCodeModeId(modeId);
+  if (explicit) {
+    return explicit;
+  }
+  const configResponse = await client.config.get({ directory: cwd });
+  if (configResponse.error) {
+    throw new Error(
+      `Failed to read OpenCode config to resolve default agent: ${toDiagnosticErrorMessage(configResponse.error)}`,
+    );
+  }
+  const configuredDefault = readNonEmptyString(
+    readOpenCodeRecord(configResponse.data)?.default_agent,
+  );
+  if (configuredDefault) {
+    return configuredDefault;
+  }
+  if (agents.some((entry) => entry.name === OPENCODE_BUILD_MODE_ID)) {
+    return OPENCODE_BUILD_MODE_ID;
+  }
+  return agents.find((entry) => isSelectableOpenCodeAgent(entry))?.name ?? OPENCODE_BUILD_MODE_ID;
+}
+
 async function readOpenCodeDefaultAgentPermissionRules(
   client: OpencodeClient,
   cwd: string,
@@ -2192,7 +2220,7 @@ async function readOpenCodeDefaultAgentPermissionRules(
       }`,
     );
   }
-  const targetName = normalizeOpenCodeModeId(modeId) ?? OPENCODE_BUILD_MODE_ID;
+  const targetName = await resolveOpenCodeTargetAgentName(client, cwd, modeId, response.data);
   const agent =
     response.data.find((entry) => entry.name === targetName) ??
     response.data.find((entry) => entry.name === OPENCODE_BUILD_MODE_ID);

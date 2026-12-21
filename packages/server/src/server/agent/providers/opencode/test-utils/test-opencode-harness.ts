@@ -103,6 +103,7 @@ export class TestOpenCodeClient {
     appAgentsOptions: [] as unknown[],
     commandList: [] as unknown[],
     eventSubscribe: [] as unknown[],
+    configGet: [] as unknown[],
     experimentalSessionList: [] as unknown[],
     globalEvent: [] as unknown[],
     mcpAdd: [] as unknown[],
@@ -128,6 +129,7 @@ export class TestOpenCodeClient {
   };
 
   appAgentsResponse: OpenCodeResponse = { data: [] };
+  configGetResponse: OpenCodeResponse = { data: {} };
   appAgentsImplementation:
     | ((parameters: unknown, options: unknown) => Promise<OpenCodeResponse>)
     | null = null;
@@ -212,6 +214,12 @@ export class TestOpenCodeClient {
             return await this.appAgentsImplementation(parameters, options);
           }
           return this.appAgentsResponse;
+        },
+      },
+      config: {
+        get: async (parameters: unknown) => {
+          this.calls.configGet.push(parameters);
+          return this.configGetResponse;
         },
       },
       command: {

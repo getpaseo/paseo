@@ -1,5 +1,5 @@
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
-import { reconcileResumedModel } from "../resume-model.js";
+import { parseResumeModelReference, reconcileResumedModel } from "../resume-model.js";
 import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
@@ -215,11 +215,6 @@ interface OmpPromptPayload {
   images?: OmpImageContent[];
 }
 
-interface OmpModelReference {
-  provider?: string;
-  id: string;
-}
-
 interface OmpPersistenceMetadata {
   cwd?: string;
   model?: string;
@@ -407,27 +402,6 @@ async function convertPromptInput(
     payload.images = images;
   }
   return payload;
-}
-
-function parseModelReference(modelId: string | null): OmpModelReference | null {
-  if (!modelId) {
-    return null;
-  }
-  if (modelId.includes("/")) {
-    const [provider, ...rest] = modelId.split("/");
-    const id = rest.join("/");
-    if (provider && id) {
-      return { provider, id };
-    }
-  }
-  if (modelId.includes(":")) {
-    const [provider, ...rest] = modelId.split(":");
-    const id = rest.join(":");
-    if (provider && id) {
-      return { provider, id };
-    }
-  }
-  return { id: modelId };
 }
 
 function parsePersistenceMetadata(metadata: AgentMetadata | undefined): OmpPersistenceMetadata {
@@ -1580,7 +1554,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async setModel(modelId: string | null): Promise<{ model: string | null }> {
-    const parsedReference = parseModelReference(modelId);
+    const parsedReference = parseResumeModelReference(modelId);
     if (!parsedReference) {
       return { model: modelToId(this.state.model) };
     }
@@ -3098,7 +3072,7 @@ export class OmpAgentClient implements AgentClient {
         modeId: startInput.modeId,
         extraArgs: [...(startInput.extraArgs ?? []), "--no-skills", "--no-title"],
       });
-      const requested = parseModelReference(requestedModel ?? null);
+      const requested = parseResumeModelReference(requestedModel ?? null);
       const available = await probe.getAvailableModels();
       const requestedIsAvailable = available.some(
         (model) => model.provider === requested?.provider && model.id === requested.id,
