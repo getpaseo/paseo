@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import type * as React from "react";
 import { useTranslation } from "react-i18next";
+import { HOMEPAGE_PR } from "../homepage-pr";
 import { CodexIcon } from "../icons";
 
 // The conversation is the desktop mockup's: the "Paseo homepage" workspace on devbox.
@@ -99,11 +100,9 @@ function Transcript() {
         <ToolRow key={command} command={command} />
       ))}
       <div className="my-[14px] h-px bg-mock-border" />
-      <p className="text-[16.5px] leading-[24px] text-mock-fg">
-        PR opened: Rebuild the homepage around live Paseo workflows.
-      </p>
+      <p className="text-[16.5px] leading-[24px] text-mock-fg">PR opened: {HOMEPAGE_PR.title}.</p>
       <p className="mt-[6px] truncate text-[16.5px] leading-[24px] text-mock-accent-bright">
-        github.com/getpaseo/paseo/pull/3981
+        {HOMEPAGE_PR.url}
       </p>
       <div className="mt-[14px] space-y-[7px]">
         <Bullet>Ships the new hero and mockups</Bullet>

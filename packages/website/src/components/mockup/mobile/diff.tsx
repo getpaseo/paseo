@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Code } from "../atoms";
+import { HOMEPAGE_PR } from "../homepage-pr";
 import { ReactFileIcon } from "../icons";
 
 type MobileDiffMark = "add" | "remove" | "context";
@@ -87,7 +88,7 @@ function Tabs() {
       </span>
       <span className="flex items-center gap-[7px] rounded-[8px] px-[10px] py-[6px] text-[16px] text-mock-fg-muted tabular-nums">
         <GitPullRequest size={17} strokeWidth={1.8} />
-        3981
+        {HOMEPAGE_PR.number}
       </span>
       <span className="flex-1" />
       <X size={22} className="text-mock-fg-muted" strokeWidth={1.9} />

@@ -19,6 +19,7 @@ import { motion } from "framer-motion";
 import type * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Caret, DiffStat } from "./atoms";
+import { HOMEPAGE_PR } from "./homepage-pr";
 import { HostBadge } from "./hosts";
 import { PaseoMark } from "./icons";
 import { FADE_IN, FADE_OUT, ITEM_BELOW, ITEM_IN_PLACE } from "./motion";
@@ -131,9 +132,9 @@ export function AgentTranscript() {
       </div>
       <TurnFooter duration="31m 46s" />
       <UserBubble text="Create a PR" />
-      <Para>PR opened: Rebuild the homepage around live Paseo workflows.</Para>
+      <Para>PR opened: {HOMEPAGE_PR.title}.</Para>
       <span className="block text-[13.5px] text-mock-accent-bright">
-        https://github.com/getpaseo/paseo/pull/3981
+        {`https://${HOMEPAGE_PR.url}`}
       </span>
       <div>
         <Bullet>Ships the new product-led hero and interactive desktop mockup.</Bullet>

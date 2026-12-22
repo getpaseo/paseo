@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import { ChangesBranchRow, ChangesCommitsRow, ChangesScopeRow, ExplorerChangesTree } from "./diff";
 import { RIGHT_PANEL_W, RIGHT_PANEL_WIDE_W, TABBAR_H, TITLEBAR_H } from "./geometry";
 import { AnimatePresence, motion } from "framer-motion";
+import { HOMEPAGE_PR } from "./homepage-pr";
 import { useSceneClock } from "./player";
 import { failingCheckListed } from "./plugin-build";
 
@@ -98,7 +99,7 @@ function changesTabs(t: TFunction): PanelTab[] {
   return [
     { label: t("landing.mockup.app.files"), icon: FILES_TAB_GLYPH },
     { label: t("landing.mockup.app.changes"), icon: CHANGES_TAB_GLYPH },
-    { label: "3981", icon: PR_TAB_GLYPH },
+    { label: HOMEPAGE_PR.number, icon: PR_TAB_GLYPH },
   ];
 }
 
@@ -150,8 +151,7 @@ function ShipPanel() {
 
       <div className="px-[16px] pt-[13px] pb-[11px]">
         <div className="text-[13.5px] leading-[18px] text-mock-fg">
-          Lay the foundation for granular daemon permissions{" "}
-          <span className="text-mock-fg-muted">#3981</span>
+          {HOMEPAGE_PR.title} <span className="text-mock-fg-muted">#{HOMEPAGE_PR.number}</span>
         </div>
         <div className="flex items-center gap-[7px] pt-[6px] text-[11.5px]">
           <span className="flex items-center gap-[5px] text-mock-success">

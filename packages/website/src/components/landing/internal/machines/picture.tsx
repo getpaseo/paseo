@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { AGENT_ICONS } from "~/components/agent-icons";
 import { DRAWINGS, type Mark } from "./drawings";
-import { cables, type Machine, type Street } from "./street";
+import { cables, DEVICES, type Machine, SERVERS, type Street } from "./street";
 import "./machines.css";
 
 const PULSE_GAP_SECONDS = 1.7;
@@ -14,27 +14,30 @@ interface Drawn {
 
 /** Works out everything a street's picture needs, once. */
 export function drawStreet(street: Street): Drawn {
-  const { width, height, scale, servers, devices } = street;
+  const { width, height, scale, places } = street;
   return {
     street,
     cables: cables(street).map((path, i) => ({
       path,
       pulse: { animationDelay: `${-i * PULSE_GAP_SECONDS}s` },
     })),
-    machines: [...servers, ...devices].map((machine) => ({
-      machine,
-      transform: `translate(${machine.at[0]} ${machine.at[1]}) scale(${scale})`,
-      label: {
-        left: `${(machine.label[0] / width) * 100}%`,
-        top: `${(machine.label[1] / height) * 100}%`,
-      },
-    })),
+    machines: [...SERVERS, ...DEVICES].map((machine) => {
+      const { at, label } = places[machine.kind];
+      return {
+        machine,
+        transform: `translate(${at[0]} ${at[1]}) scale(${scale})`,
+        label: {
+          left: `${(label[0] / width) * 100}%`,
+          top: `${(label[1] / height) * 100}%`,
+        },
+      };
+    }),
   };
 }
 
 /** The drawing scales with its block. The names over it stay at reading size. */
 export function StreetPicture({ drawn, className }: { drawn: Drawn; className: string }) {
-  const { width, height } = drawn.street;
+  const { width, height, showsAgents } = drawn.street;
   return (
     <div className={`relative ${className}`}>
       <svg viewBox={`0 0 ${width} ${height}`} className="machines block w-full">
@@ -53,7 +56,12 @@ export function StreetPicture({ drawn, className }: { drawn: Drawn; className: s
         ))}
       </svg>
       {drawn.machines.map(({ machine, label }) => (
-        <MachineLabel key={machine.name} machine={machine} style={label} />
+        <MachineLabel
+          key={machine.name}
+          machine={machine}
+          showsAgents={showsAgents}
+          style={label}
+        />
       ))}
     </div>
   );
@@ -76,13 +84,21 @@ function MarkShape({ mark }: { mark: Mark }) {
   return <path d={mark.path} className={`machines-${mark.kind}`} />;
 }
 
-function MachineLabel({ machine, style }: { machine: Machine; style: CSSProperties }) {
+function MachineLabel({
+  machine,
+  showsAgents,
+  style,
+}: {
+  machine: Machine;
+  showsAgents: boolean;
+  style: CSSProperties;
+}) {
   return (
     <div style={style} className="absolute whitespace-nowrap">
       <p className="text-[13px] leading-5 font-medium text-foreground lg:text-[15px]">
         {machine.name}
       </p>
-      {machine.agents.length > 0 ? (
+      {showsAgents && machine.agents.length > 0 ? (
         <ul className="mt-1.5 text-sm leading-6 text-muted-foreground">
           {machine.agents.map(({ agent, task }) => {
             const Icon = AGENT_ICONS[agent];
