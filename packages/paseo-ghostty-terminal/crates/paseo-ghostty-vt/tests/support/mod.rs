@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use paseo_ghostty_vt::{CharacterWidths, Palette, RenderState, Terminal, TerminalOptions};
+use paseo_ghostty_vt::{CharacterWidths, Palette, Terminal, TerminalOptions};
 
 pub fn options(cols: u16, rows: u16) -> TerminalOptions {
     TerminalOptions {
@@ -18,8 +18,7 @@ pub fn terminal(cols: u16, rows: u16) -> Terminal {
 
 /// The viewport as text, without trailing blanks.
 pub fn screen(terminal: &mut Terminal) -> Vec<String> {
-    let mut state = RenderState::new().unwrap();
-    let mut frame = state.update(terminal).unwrap();
+    let mut frame = terminal.frame().unwrap();
     let mut lines = Vec::new();
     let mut rows = frame.rows();
     while let Some(mut row) = rows.next() {
@@ -38,8 +37,7 @@ pub fn screen(terminal: &mut Terminal) -> Vec<String> {
 }
 
 pub fn cursor_column(terminal: &mut Terminal) -> u16 {
-    let mut state = RenderState::new().unwrap();
-    let frame = state.update(terminal).unwrap();
+    let frame = terminal.frame().unwrap();
     frame.cursor().position.unwrap().column
 }
 

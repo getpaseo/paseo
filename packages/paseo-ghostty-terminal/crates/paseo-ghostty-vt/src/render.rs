@@ -7,7 +7,8 @@ use std::ptr;
 
 use crate::error::{check, expect, present, Error};
 use crate::ffi;
-use crate::terminal::{Rgb, Terminal};
+use crate::selectors::{CellsData, FrameData, RowData};
+use crate::terminal::Rgb;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dirty {
@@ -95,9 +96,8 @@ pub struct CellStyle {
     pub underline_color: Option<Rgb>,
 }
 
-/// Reusable paint data for one [`Terminal`]. Updating consumes the terminal's
-/// change tracking, so keep one `RenderState` per terminal.
-pub struct RenderState {
+/// The reusable paint data a terminal owns.
+pub(crate) struct RenderState {
     raw: ffi::GhosttyRenderState,
     rows: ffi::GhosttyRenderStateRowIterator,
     cells: ffi::GhosttyRenderStateRowCells,
@@ -105,7 +105,7 @@ pub struct RenderState {
 }
 
 impl RenderState {
-    pub fn new() -> Result<RenderState, Error> {
+    pub(crate) fn new() -> Result<RenderState, Error> {
         let mut state = RenderState {
             raw: ptr::null_mut(),
             rows: ptr::null_mut(),
@@ -132,15 +132,21 @@ impl RenderState {
         Ok(state)
     }
 
-    /// Takes a snapshot of the viewport. The terminal is free again on return.
-    pub fn update(&mut self, terminal: &mut Terminal) -> Result<Frame<'_>, Error> {
-        // SAFETY: both handles are live and exclusively borrowed.
-        check(unsafe { ffi::ghostty_render_state_update(self.raw, terminal.raw) })?;
+    /// # Safety
+    ///
+    /// `terminal` must be live, and always the same one: updating consumes its
+    /// change tracking.
+    pub(crate) unsafe fn update(
+        &mut self,
+        terminal: ffi::GhosttyTerminal,
+    ) -> Result<Frame<'_>, Error> {
+        // SAFETY: the caller vouches for the terminal.
+        check(unsafe { ffi::ghostty_render_state_update(self.raw, terminal) })?;
         let mut colors = ffi::GhosttyRenderStateColors {
             size: std::mem::size_of::<ffi::GhosttyRenderStateColors>(),
             ..Default::default()
         };
-        self.read(ffi::GHOSTTY_RENDER_STATE_DATA_COLORS, &mut colors);
+        self.read(FrameData::COLORS, &mut colors);
         self.colors = Colors {
             foreground: colors.foreground.into(),
             background: colors.background.into(),
@@ -150,9 +156,10 @@ impl RenderState {
         Ok(Frame { state: self })
     }
 
-    fn read<T>(&self, data: ffi::GhosttyRenderStateData, out: &mut T) {
-        // SAFETY: callers pass the output type the data kind documents.
-        expect(unsafe { ffi::ghostty_render_state_get(self.raw, data, ptr::from_mut(out).cast()) });
+    fn read<T>(&self, data: FrameData<T>, out: &mut T) {
+        let out = ptr::from_mut(out).cast();
+        // SAFETY: the selector fixes `T`.
+        expect(unsafe { ffi::ghostty_render_state_get(self.raw, data.raw(), out) });
     }
 }
 
@@ -174,8 +181,7 @@ pub struct Frame<'a> {
 impl Frame<'_> {
     pub fn dirty(&self) -> Dirty {
         let mut dirty: ffi::GhosttyRenderStateDirty = 0;
-        self.state
-            .read(ffi::GHOSTTY_RENDER_STATE_DATA_DIRTY, &mut dirty);
+        self.state.read(FrameData::DIRTY, &mut dirty);
         match dirty {
             ffi::GHOSTTY_RENDER_STATE_DIRTY_FALSE => Dirty::Clean,
             ffi::GHOSTTY_RENDER_STATE_DIRTY_PARTIAL => Dirty::Partial,
@@ -191,8 +197,7 @@ impl Frame<'_> {
 
     pub fn cols(&self) -> u16 {
         let mut cols = 0u16;
-        self.state
-            .read(ffi::GHOSTTY_RENDER_STATE_DATA_COLS, &mut cols);
+        self.state.read(FrameData::COLS, &mut cols);
         cols
     }
 
@@ -205,8 +210,7 @@ impl Frame<'_> {
             size: std::mem::size_of::<ffi::GhosttyRenderStateCursor>(),
             ..Default::default()
         };
-        self.state
-            .read(ffi::GHOSTTY_RENDER_STATE_DATA_CURSOR, &mut cursor);
+        self.state.read(FrameData::CURSOR, &mut cursor);
         Cursor {
             position: cursor.viewport_has_value.then_some(CursorPosition {
                 column: cursor.viewport_x,
@@ -228,8 +232,7 @@ impl Frame<'_> {
     /// The viewport's rows, top to bottom.
     pub fn rows(&mut self) -> Rows<'_> {
         let mut iterator = self.state.rows;
-        self.state
-            .read(ffi::GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &mut iterator);
+        self.state.read(FrameData::ROW_ITERATOR, &mut iterator);
         Rows {
             state: self.state,
             next: 0,
@@ -272,7 +275,7 @@ impl Row<'_> {
 
     pub fn is_dirty(&self) -> bool {
         let mut dirty = false;
-        self.read(ffi::GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &mut dirty);
+        self.read(RowData::DIRTY, &mut dirty);
         dirty
     }
 
@@ -290,14 +293,14 @@ impl Row<'_> {
 
     pub fn id(&self) -> RowId {
         let mut id = ffi::GhosttyRenderStateRowId::default();
-        self.read(ffi::GHOSTTY_RENDER_STATE_ROW_DATA_ID, &mut id);
+        self.read(RowData::ID, &mut id);
         RowId(id.bits)
     }
 
     /// The row's cells, left to right.
     pub fn cells(&mut self) -> Cells<'_> {
         let mut cells = self.state.cells;
-        self.read(ffi::GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &mut cells);
+        self.read(RowData::CELLS, &mut cells);
         Cells {
             cells,
             colors: &self.state.colors,
@@ -305,11 +308,10 @@ impl Row<'_> {
         }
     }
 
-    fn read<T>(&self, data: ffi::GhosttyRenderStateRowData, out: &mut T) {
-        // SAFETY: callers pass the output type the data kind documents.
-        expect(unsafe {
-            ffi::ghostty_render_state_row_get(self.state.rows, data, ptr::from_mut(out).cast())
-        });
+    fn read<T>(&self, data: RowData<T>, out: &mut T) {
+        let out = ptr::from_mut(out).cast();
+        // SAFETY: the selector fixes `T`.
+        expect(unsafe { ffi::ghostty_render_state_row_get(self.state.rows, data.raw(), out) });
     }
 }
 
@@ -348,7 +350,7 @@ impl Cell<'_> {
             let result = unsafe {
                 ffi::ghostty_render_state_row_cells_get(
                     self.cells,
-                    ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8,
+                    CellsData::GRAPHEMES_UTF8.raw(),
                     ptr::from_mut(&mut buffer).cast(),
                 )
             };
@@ -362,7 +364,7 @@ impl Cell<'_> {
 
     pub fn width(&self) -> CellWidth {
         let mut cell: ffi::GhosttyCell = 0;
-        self.read(ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &mut cell);
+        self.read(CellsData::RAW, &mut cell);
         let mut wide: ffi::GhosttyCellWide = 0;
         // SAFETY: the data kind takes a GhosttyCellWide.
         expect(unsafe {
@@ -382,26 +384,23 @@ impl Cell<'_> {
 
     /// The text color, before bold, faint or inverse are applied.
     pub fn foreground(&self) -> Rgb {
-        self.color(ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR)
+        self.color(CellsData::FG_COLOR)
             .unwrap_or(self.colors.foreground)
     }
 
     /// `None` when the cell has the terminal's own background.
     pub fn background(&self) -> Option<Rgb> {
-        self.color(ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR)
+        self.color(CellsData::BG_COLOR)
     }
 
     pub fn style(&self) -> CellStyle {
         let mut styled = false;
-        self.read(
-            ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_HAS_STYLING,
-            &mut styled,
-        );
+        self.read(CellsData::HAS_STYLING, &mut styled);
         if !styled {
             return CellStyle::default();
         }
         let mut style = ffi::GhosttyStyle::default();
-        self.read(ffi::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &mut style);
+        self.read(CellsData::STYLE, &mut style);
         let has = |flag| style.flags & flag != 0;
         let underline = (style.flags >> ffi::GHOSTTY_STYLE_UNDERLINE_SHIFT) & 0x7;
         CellStyle {
@@ -438,23 +437,18 @@ impl Cell<'_> {
         }
     }
 
-    fn color(&self, data: ffi::GhosttyRenderStateRowCellsData) -> Option<Rgb> {
+    fn color(&self, data: CellsData<ffi::GhosttyColorRgb>) -> Option<Rgb> {
         let mut color = ffi::GhosttyColorRgb::default();
-        // SAFETY: the color data kinds take a GhosttyColorRgb.
-        let result = unsafe {
-            ffi::ghostty_render_state_row_cells_get(
-                self.cells,
-                data,
-                ptr::from_mut(&mut color).cast(),
-            )
-        };
+        let out = ptr::from_mut(&mut color).cast();
+        // SAFETY: the selector fixes the output type.
+        let result =
+            unsafe { ffi::ghostty_render_state_row_cells_get(self.cells, data.raw(), out) };
         present(result).then(|| color.into())
     }
 
-    fn read<T>(&self, data: ffi::GhosttyRenderStateRowCellsData, out: &mut T) {
-        // SAFETY: callers pass the output type the data kind documents.
-        expect(unsafe {
-            ffi::ghostty_render_state_row_cells_get(self.cells, data, ptr::from_mut(out).cast())
-        });
+    fn read<T>(&self, data: CellsData<T>, out: &mut T) {
+        let out = ptr::from_mut(out).cast();
+        // SAFETY: the selector fixes `T`.
+        expect(unsafe { ffi::ghostty_render_state_row_cells_get(self.cells, data.raw(), out) });
     }
 }

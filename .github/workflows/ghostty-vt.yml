@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "packages/paseo-ghostty-terminal/**"
+      - "scripts/lib/minisign.mjs"
       - ".github/workflows/ghostty-vt.yml"
   workflow_dispatch:
 
@@ -41,7 +42,7 @@ jobs:
             ~/.cargo/registry
             ~/.cache/paseo-ghostty-vt
             packages/paseo-ghostty-terminal/crates/paseo-ghostty-vt/target
-          key: ghostty-vt-v1-${{ matrix.os }}-${{ hashFiles('packages/paseo-ghostty-terminal/VERSION', 'packages/paseo-ghostty-terminal/scripts/**', 'packages/paseo-ghostty-terminal/crates/paseo-ghostty-vt/Cargo.lock') }}
+          key: ghostty-vt-v1-${{ matrix.os }}-${{ hashFiles('packages/paseo-ghostty-terminal/VERSION', 'packages/paseo-ghostty-terminal/scripts/**', 'scripts/lib/minisign.mjs', 'packages/paseo-ghostty-terminal/crates/paseo-ghostty-vt/Cargo.lock') }}
 
       - name: Test
         working-directory: packages/paseo-ghostty-terminal/crates/paseo-ghostty-vt

@@ -3,6 +3,8 @@ use std::ptr;
 
 use crate::error::{check, expect, Error};
 use crate::ffi;
+use crate::render::{Frame, RenderState};
+use crate::selectors::{TerminalData, TerminalOption};
 use crate::working_directory::local_directory;
 
 /// Caps scrollback memory whatever the line limit is.
@@ -141,17 +143,20 @@ pub struct Scrollbar {
 }
 
 pub struct Terminal {
-    pub(crate) raw: ffi::GhosttyTerminal,
+    raw: ffi::GhosttyTerminal,
+    // Ghostty's change tracking has one consumer, so the terminal owns it.
+    render: RenderState,
 }
 
 impl Terminal {
     pub fn new(options: TerminalOptions) -> Result<Terminal, Error> {
+        let render = RenderState::new()?;
         let mut raw = ptr::null_mut();
         // SAFETY: a NULL allocator selects the default one.
         check(unsafe {
             ffi::ghostty_terminal_new(ptr::null(), &mut raw, options.cols, options.rows)
         })?;
-        let mut terminal = Terminal { raw };
+        let mut terminal = Terminal { raw, render };
 
         let line_limit = options.scrollback_lines;
         let byte_limit = if line_limit == 0 {
@@ -159,15 +164,15 @@ impl Terminal {
         } else {
             SCROLLBACK_BYTE_LIMIT
         };
-        terminal.set(ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &line_limit)?;
-        terminal.set(ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &byte_limit)?;
-        terminal.set(ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &0u64)?;
+        terminal.set(TerminalOption::SCROLLBACK_MAX_LINES, &line_limit)?;
+        terminal.set(TerminalOption::SCROLLBACK_MAX_BYTES, &byte_limit)?;
+        terminal.set(TerminalOption::KITTY_IMAGE_STORAGE_LIMIT, &0u64)?;
         // A mode default, so that it survives the program resetting the terminal.
         let graphemes = ffi::GhosttyTerminalModeConfig {
             mode: ffi::GHOSTTY_MODE_GRAPHEME_CLUSTER,
             value: options.character_widths == CharacterWidths::Graphemes,
         };
-        terminal.set(ffi::GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes)?;
+        terminal.set(TerminalOption::MODE_DEFAULT, &graphemes)?;
         terminal.set_palette(&options.palette)?;
         Ok(terminal)
     }
@@ -196,29 +201,30 @@ impl Terminal {
         for (slot, color) in colors.iter_mut().zip(palette.ansi) {
             *slot = color.into();
         }
-        self.set(ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, &colors)?;
+        self.set(TerminalOption::COLOR_PALETTE, &colors)?;
         for (option, color) in [
-            (
-                ffi::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
-                palette.foreground,
-            ),
-            (
-                ffi::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
-                palette.background,
-            ),
-            (ffi::GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, palette.cursor),
+            (TerminalOption::COLOR_FOREGROUND, palette.foreground),
+            (TerminalOption::COLOR_BACKGROUND, palette.background),
+            (TerminalOption::COLOR_CURSOR, palette.cursor),
         ] {
             self.set(option, &ffi::GhosttyColorRgb::from(color))?;
         }
         Ok(())
     }
 
+    /// Snapshots the viewport for painting. Changes stay marked dirty until a
+    /// frame clears them, however many frames are taken in between.
+    pub fn frame(&mut self) -> Result<Frame<'_>, Error> {
+        // SAFETY: the terminal is live and exclusively borrowed.
+        unsafe { self.render.update(self.raw) }
+    }
+
     pub fn cols(&self) -> u16 {
-        self.get(ffi::GHOSTTY_TERMINAL_DATA_COLS)
+        self.get(TerminalData::COLS)
     }
 
     pub fn rows(&self) -> u16 {
-        self.get(ffi::GHOSTTY_TERMINAL_DATA_ROWS)
+        self.get(TerminalData::ROWS)
     }
 
     pub fn input_modes(&self) -> InputModes {
@@ -237,7 +243,7 @@ impl Terminal {
             (ffi::GHOSTTY_MODE_MOUSE_FORMAT_URXVT, MouseFormat::Urxvt),
             (ffi::GHOSTTY_MODE_MOUSE_FORMAT_UTF8, MouseFormat::Utf8),
         ];
-        let screen: ffi::GhosttyTerminalScreen = self.get(ffi::GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN);
+        let screen: ffi::GhosttyTerminalScreen = self.get(TerminalData::ACTIVE_SCREEN);
         InputModes {
             bracketed_paste: self.mode(ffi::GHOSTTY_MODE_BRACKETED_PASTE),
             focus_reporting: self.mode(ffi::GHOSTTY_MODE_FOCUS_EVENT),
@@ -246,7 +252,7 @@ impl Terminal {
                 .unwrap_or(MouseTracking::None),
             mouse_format: self.first_enabled(&formats).unwrap_or(MouseFormat::X10),
             alternate_screen: screen == ffi::GHOSTTY_TERMINAL_SCREEN_ALTERNATE,
-            kitty_keyboard_flags: self.get(ffi::GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS),
+            kitty_keyboard_flags: self.get(TerminalData::KITTY_KEYBOARD_FLAGS),
             synchronized_output: self.mode(ffi::GHOSTTY_MODE_SYNCHRONIZED_OUTPUT),
         }
     }
@@ -268,12 +274,11 @@ impl Terminal {
 
     /// Whether the viewport follows new output.
     pub fn is_at_bottom(&self) -> bool {
-        self.get(ffi::GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE)
+        self.get(TerminalData::VIEWPORT_ACTIVE)
     }
 
     pub fn scrollbar(&self) -> Scrollbar {
-        let scrollbar: ffi::GhosttyTerminalScrollbar =
-            self.get(ffi::GHOSTTY_TERMINAL_DATA_SCROLLBAR);
+        let scrollbar: ffi::GhosttyTerminalScrollbar = self.get(TerminalData::SCROLLBAR);
         Scrollbar {
             total: scrollbar.total,
             offset: scrollbar.offset,
@@ -283,12 +288,12 @@ impl Terminal {
 
     /// The title the program set, or an empty string.
     pub fn title(&self) -> String {
-        String::from_utf8_lossy(&self.string(ffi::GHOSTTY_TERMINAL_DATA_TITLE)).into_owned()
+        String::from_utf8_lossy(&self.string(TerminalData::TITLE)).into_owned()
     }
 
     /// The directory the shell last reported (OSC 7), if it is on this host.
     pub fn working_directory(&self) -> Option<String> {
-        local_directory(&self.string(ffi::GHOSTTY_TERMINAL_DATA_PWD))
+        local_directory(&self.string(TerminalData::PWD))
     }
 
     /// The value of the first listed mode that is on.
@@ -301,14 +306,7 @@ impl Terminal {
 
     fn mode(&self, mode: u16) -> bool {
         let mut config = ffi::GhosttyTerminalModeConfig { mode, value: false };
-        // SAFETY: the data kind takes a GhosttyTerminalModeConfig.
-        expect(unsafe {
-            ffi::ghostty_terminal_get(
-                self.raw,
-                ffi::GHOSTTY_TERMINAL_DATA_MODE,
-                ptr::from_mut(&mut config).cast(),
-            )
-        });
+        self.read(TerminalData::MODE, &mut config);
         config.value
     }
 
@@ -322,32 +320,30 @@ impl Terminal {
         unsafe { ffi::ghostty_terminal_scroll_viewport(self.raw, behavior) };
     }
 
-    /// `T` must be the input type the option documents.
-    fn set<T>(&mut self, option: ffi::GhosttyTerminalOption, value: &T) -> Result<(), Error> {
+    fn set<T>(&mut self, option: TerminalOption<T>, value: &T) -> Result<(), Error> {
         let value = ptr::from_ref(value).cast::<c_void>();
-        // SAFETY: the library copies the value before returning.
-        check(unsafe { ffi::ghostty_terminal_set(self.raw, option, value) })
+        // SAFETY: the selector fixes `T`, and the library copies the value.
+        check(unsafe { ffi::ghostty_terminal_set(self.raw, option.raw(), value) })
     }
 
-    /// `T` must be the output type the data kind documents.
-    fn get<T: Default>(&self, data: ffi::GhosttyTerminalData) -> T {
+    fn read<T>(&self, data: TerminalData<T>, out: &mut T) {
+        let out = ptr::from_mut(out).cast();
+        // SAFETY: the selector fixes `T`.
+        expect(unsafe { ffi::ghostty_terminal_get(self.raw, data.raw(), out) });
+    }
+
+    fn get<T: Default>(&self, data: TerminalData<T>) -> T {
         let mut value = T::default();
-        // SAFETY: `value` is valid storage of the documented type.
-        expect(unsafe {
-            ffi::ghostty_terminal_get(self.raw, data, ptr::from_mut(&mut value).cast())
-        });
+        self.read(data, &mut value);
         value
     }
 
-    fn string(&self, data: ffi::GhosttyTerminalData) -> Vec<u8> {
+    fn string(&self, data: TerminalData<ffi::GhosttyString>) -> Vec<u8> {
         let mut string = ffi::GhosttyString {
             ptr: ptr::null(),
             len: 0,
         };
-        // SAFETY: the data kind takes a GhosttyString.
-        expect(unsafe {
-            ffi::ghostty_terminal_get(self.raw, data, ptr::from_mut(&mut string).cast())
-        });
+        self.read(data, &mut string);
         if string.len == 0 {
             return Vec::new();
         }

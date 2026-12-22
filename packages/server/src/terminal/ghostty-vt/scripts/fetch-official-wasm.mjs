@@ -7,30 +7,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { verifyMinisign } from "../../../../../../scripts/lib/minisign.mjs";
+
 const moduleDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pin = JSON.parse(await fs.readFile(path.join(moduleDir, "VERSION"), "utf8"));
 const target = path.join(moduleDir, "wasm", "ghostty-vt.wasm");
 
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
-}
-
-// minisign "ED" signatures are Ed25519 over the BLAKE2b-512 digest of the file.
-function verifyMinisign(bytes, signatureFile, publicKeyBase64) {
-  const publicKey = Buffer.from(publicKeyBase64, "base64");
-  const signature = Buffer.from(signatureFile.split("\n")[1], "base64");
-  const keyId = publicKey.subarray(2, 10);
-  if (signature.subarray(0, 2).toString() !== "ED" || !signature.subarray(2, 10).equals(keyId)) {
-    return false;
-  }
-  const spkiPrefix = Buffer.from("302a300506032b6570032100", "hex");
-  const key = crypto.createPublicKey({
-    key: Buffer.concat([spkiPrefix, publicKey.subarray(10)]),
-    format: "der",
-    type: "spki",
-  });
-  const digest = crypto.createHash("blake2b512").update(bytes).digest();
-  return crypto.verify(null, digest, key, signature.subarray(10));
 }
 
 async function download(url) {

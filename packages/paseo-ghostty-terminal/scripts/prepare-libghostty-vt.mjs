@@ -7,7 +7,7 @@
 // artifacts must also carry a valid minisign signature. Results are cached
 // outside the repository, keyed by everything that can change them.
 import { execFileSync } from "node:child_process";
-import { createHash, createPublicKey, verify } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   cpSync,
@@ -22,6 +22,8 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { verifyMinisign } from "../../../scripts/lib/minisign.mjs";
 
 const versionFile = readFileSync(new URL("../VERSION", import.meta.url));
 const pin = JSON.parse(versionFile);
@@ -88,41 +90,15 @@ async function download(url, expectedSha256, directory) {
   return file;
 }
 
-// Minisign's prehashed format: Ed25519 over the file's BLAKE2b-512 digest, plus
-// a second signature that covers the trusted comment.
-function verifyMinisign(file, signatureFile) {
-  const publicKey = Buffer.from(pin.minisignPublicKey, "base64");
-  const lines = signatureFile.toString("utf8").split("\n");
-  const signature = Buffer.from(lines[1] ?? "", "base64");
-  const comment = (lines[2] ?? "").replace(/^trusted comment: /, "");
-  const commentSignature = Buffer.from(lines[3] ?? "", "base64");
-  if (
-    signature.subarray(0, 2).toString() !== "ED" ||
-    !signature.subarray(2, 10).equals(publicKey.subarray(2, 10))
-  ) {
-    throw new Error(`${file} was not signed with the pinned minisign key`);
-  }
-  const key = createPublicKey({
-    key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), publicKey.subarray(10)]),
-    format: "der",
-    type: "spki",
-  });
-  const digest = createHash("blake2b512").update(readFileSync(file)).digest();
-  const signed = signature.subarray(10);
-  if (
-    !verify(null, digest, key, signed) ||
-    !verify(null, Buffer.concat([signed, Buffer.from(comment)]), key, commentSignature)
-  ) {
-    throw new Error(`Invalid minisign signature for ${file}`);
-  }
-}
-
 // Downloads, verifies and unpacks one Ghostty artifact into its own directory.
 async function unpackArtifact(name, scratch) {
   const artifact = pin.artifacts[name];
   const url = `${pin.releaseUrl}/${artifact.file}`;
   const archive = await download(url, artifact.sha256, scratch);
-  verifyMinisign(archive, await fetchBytes(`${url}.minisig`));
+  const signature = (await fetchBytes(`${url}.minisig`)).toString("utf8");
+  if (!verifyMinisign(readFileSync(archive), signature, pin.minisignPublicKey)) {
+    throw new Error(`Invalid minisign signature for ${archive}`);
+  }
   const directory = join(scratch, name);
   mkdirSync(directory);
   run("tar", ["-xf", archive, "-C", directory]);

@@ -1,7 +1,7 @@
 mod support;
 
 use paseo_ghostty_vt::{
-    CellWidth, CharacterWidths, MouseFormat, MouseTracking, RenderState, Terminal,
+    CellWidth, CharacterWidths, InputModes, MouseFormat, MouseTracking, Rgb, Terminal,
 };
 use support::{cursor_column, options, screen, terminal, write_lines};
 
@@ -51,8 +51,7 @@ fn a_cell_holds_its_whole_grapheme_cluster() {
     // Ghostty keeps 64 codepoints after the first and drops the rest.
     let kept = format!("a{}", "\u{301}".repeat(64));
 
-    let mut state = RenderState::new().unwrap();
-    let mut frame = state.update(&mut terminal).unwrap();
+    let mut frame = terminal.frame().unwrap();
     let mut rows = frame.rows();
     let mut row = rows.next().unwrap();
     let mut cells = row.cells();
@@ -76,10 +75,18 @@ fn a_cell_holds_its_whole_grapheme_cluster() {
 #[test]
 fn sequences_may_be_split_across_writes() {
     let mut terminal = terminal(20, 2);
-    for byte in "\x1b[31mé\x1b[0m!".bytes() {
+    for byte in "\x1b[38;2;1;2;3mé\x1b[0m!".bytes() {
         terminal.write(&[byte]);
     }
     assert_eq!(screen(&mut terminal)[0], "é!");
+
+    let mut frame = terminal.frame().unwrap();
+    let default = frame.colors().foreground;
+    let mut rows = frame.rows();
+    let mut row = rows.next().unwrap();
+    let mut cells = row.cells();
+    assert_eq!(cells.next().unwrap().foreground(), Rgb { r: 1, g: 2, b: 3 });
+    assert_eq!(cells.next().unwrap().foreground(), default);
 }
 
 #[test]
@@ -177,24 +184,66 @@ fn the_alternate_screen_leaves_the_primary_screen_alone() {
     assert_eq!(screen(&mut terminal)[0], "shell");
 }
 
+/// Each mode alone, so no two can be mistaken for each other.
 #[test]
 fn input_modes_follow_the_program() {
     let mut terminal = terminal(20, 3);
     let idle = terminal.input_modes();
-    assert!(!idle.bracketed_paste && !idle.focus_reporting && !idle.synchronized_output);
-    assert_eq!(idle.mouse_tracking, MouseTracking::None);
-    assert_eq!(idle.mouse_format, MouseFormat::X10);
-    assert_eq!(idle.kitty_keyboard_flags, 0);
-
-    terminal.write(b"\x1b[?2004h\x1b[?1004h\x1b[?1002h\x1b[?1006h\x1b[>5u\x1b[?2026h");
-    let busy = terminal.input_modes();
-    assert!(busy.bracketed_paste && busy.focus_reporting && busy.synchronized_output);
-    assert_eq!(busy.mouse_tracking, MouseTracking::Button);
-    assert_eq!(busy.mouse_format, MouseFormat::Sgr);
-    assert_eq!(busy.kitty_keyboard_flags, 5);
-
-    terminal.write(b"\x1b[?2004l\x1b[?1004l\x1b[?1002l\x1b[?1006l\x1b[<u\x1b[?2026l");
-    assert_eq!(terminal.input_modes(), idle);
+    assert_eq!(
+        idle,
+        InputModes {
+            bracketed_paste: false,
+            focus_reporting: false,
+            mouse_tracking: MouseTracking::None,
+            mouse_format: MouseFormat::X10,
+            alternate_screen: false,
+            kitty_keyboard_flags: 0,
+            synchronized_output: false,
+        }
+    );
+    let tracking = |mouse_tracking| InputModes {
+        mouse_tracking,
+        ..idle
+    };
+    let format = |mouse_format| InputModes {
+        mouse_format,
+        ..idle
+    };
+    let paste = InputModes {
+        bracketed_paste: true,
+        ..idle
+    };
+    let focus = InputModes {
+        focus_reporting: true,
+        ..idle
+    };
+    let synchronized = InputModes {
+        synchronized_output: true,
+        ..idle
+    };
+    let kitty = InputModes {
+        kitty_keyboard_flags: 5,
+        ..idle
+    };
+    for (enable, disable, modes) in [
+        ("?2004h", "?2004l", paste),
+        ("?1004h", "?1004l", focus),
+        ("?2026h", "?2026l", synchronized),
+        (">5u", "<u", kitty),
+        ("?9h", "?9l", tracking(MouseTracking::X10)),
+        ("?1000h", "?1000l", tracking(MouseTracking::Normal)),
+        ("?1002h", "?1002l", tracking(MouseTracking::Button)),
+        ("?1003h", "?1003l", tracking(MouseTracking::Any)),
+        ("?1005h", "?1005l", format(MouseFormat::Utf8)),
+        ("?1006h", "?1006l", format(MouseFormat::Sgr)),
+        ("?1015h", "?1015l", format(MouseFormat::Urxvt)),
+        ("?1016h", "?1016l", format(MouseFormat::SgrPixels)),
+    ] {
+        terminal.write(format!("\x1b[{enable}").as_bytes());
+        assert_eq!(terminal.input_modes(), modes, "{enable}");
+        terminal.write(format!("\x1b[{disable}").as_bytes());
+        assert_eq!(terminal.input_modes(), idle, "{disable}");
+    }
 }
 
 #[test]

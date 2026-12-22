@@ -11,10 +11,9 @@ let mut terminal = Terminal::new(TerminalOptions {
     scrollback_lines: 10_000,
     palette: Palette::default(),
 })?;
-let mut state = RenderState::new()?;
 
 terminal.write(pty_output);
-let mut frame = state.update(&mut terminal)?;
+let mut frame = terminal.frame()?;
 let mut rows = frame.rows();
 while let Some(mut row) = rows.next() {
     if row.is_dirty() {
@@ -59,7 +58,7 @@ than reading a wrong offset.
 ## Behavior to know about
 
 - A `Terminal` never answers queries. The pty's owner does that.
-- Use one `RenderState` per `Terminal`. Updating consumes the terminal's change tracking.
+- Dirty flags stay set until a frame clears them, so reading a frame without painting is safe.
 - The scrollback line limit is an estimate, because Ghostty frees whole pages. Scrollback is also
   capped at 16 MiB.
 - A cell keeps at most 64 codepoints after its first.

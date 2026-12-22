@@ -1,12 +1,10 @@
 mod support;
 
-use paseo_ghostty_vt::{
-    CellStyle, CursorStyle, Dirty, Palette, RenderState, Rgb, RowId, Terminal, Underline,
-};
-use support::{screen, terminal, write_lines};
+use paseo_ghostty_vt::{CellStyle, CursorStyle, Dirty, Palette, Rgb, RowId, Terminal, Underline};
+use support::{terminal, write_lines};
 
-fn dirty_rows(state: &mut RenderState, terminal: &mut Terminal) -> (Dirty, Vec<u16>) {
-    let mut frame = state.update(terminal).unwrap();
+fn dirty_rows(terminal: &mut Terminal) -> (Dirty, Vec<u16>) {
+    let mut frame = terminal.frame().unwrap();
     let dirty = frame.dirty();
     let mut changed = Vec::new();
     let mut rows = frame.rows();
@@ -18,8 +16,8 @@ fn dirty_rows(state: &mut RenderState, terminal: &mut Terminal) -> (Dirty, Vec<u
     (dirty, changed)
 }
 
-fn row_ids(state: &mut RenderState, terminal: &mut Terminal) -> Vec<RowId> {
-    let mut frame = state.update(terminal).unwrap();
+fn row_ids(terminal: &mut Terminal) -> Vec<RowId> {
+    let mut frame = terminal.frame().unwrap();
     let mut ids = Vec::new();
     let mut rows = frame.rows();
     while let Some(row) = rows.next() {
@@ -30,8 +28,7 @@ fn row_ids(state: &mut RenderState, terminal: &mut Terminal) -> Vec<RowId> {
 
 /// The colors and style of the first cell.
 fn first_cell(terminal: &mut Terminal) -> (Rgb, Option<Rgb>, CellStyle) {
-    let mut state = RenderState::new().unwrap();
-    let mut frame = state.update(terminal).unwrap();
+    let mut frame = terminal.frame().unwrap();
     let mut rows = frame.rows();
     let mut row = rows.next().unwrap();
     let mut cells = row.cells();
@@ -42,50 +39,36 @@ fn first_cell(terminal: &mut Terminal) -> (Rgb, Option<Rgb>, CellStyle) {
 #[test]
 fn dirty_flags_stay_until_cleared() {
     let mut terminal = terminal(20, 4);
-    let mut state = RenderState::new().unwrap();
     terminal.write(b"one\r\ntwo\r\nthree\x1b[H");
-    assert_eq!(
-        dirty_rows(&mut state, &mut terminal),
-        (Dirty::Full, vec![0, 1, 2, 3])
-    );
+    assert_eq!(dirty_rows(&mut terminal), (Dirty::Full, vec![0, 1, 2, 3]));
 
-    state.update(&mut terminal).unwrap().mark_clean();
-    assert_eq!(
-        dirty_rows(&mut state, &mut terminal),
-        (Dirty::Clean, vec![])
-    );
+    terminal.frame().unwrap().mark_clean();
+    assert_eq!(dirty_rows(&mut terminal), (Dirty::Clean, vec![]));
 
     // Changes accumulate across updates that nothing painted.
     terminal.write(b"\x1b[2;1HTWO");
-    assert_eq!(dirty_rows(&mut state, &mut terminal).0, Dirty::Partial);
+    assert_eq!(dirty_rows(&mut terminal).0, Dirty::Partial);
     terminal.write(b"\x1b[3;1HTHREE");
-    assert_eq!(
-        dirty_rows(&mut state, &mut terminal),
-        (Dirty::Partial, vec![0, 1, 2])
-    );
+    assert_eq!(dirty_rows(&mut terminal), (Dirty::Partial, vec![0, 1, 2]));
 
-    let mut frame = state.update(&mut terminal).unwrap();
+    let mut frame = terminal.frame().unwrap();
     let mut rows = frame.rows();
     while let Some(mut row) = rows.next() {
         if row.index() == 1 {
             row.clear_dirty();
         }
     }
-    assert_eq!(
-        dirty_rows(&mut state, &mut terminal),
-        (Dirty::Partial, vec![0, 2])
-    );
+    assert_eq!(dirty_rows(&mut terminal), (Dirty::Partial, vec![0, 2]));
 }
 
 #[test]
 fn a_row_keeps_its_id_when_it_scrolls() {
     let mut terminal = terminal(20, 4);
-    let mut state = RenderState::new().unwrap();
     write_lines(&mut terminal, 8);
-    let before = row_ids(&mut state, &mut terminal);
+    let before = row_ids(&mut terminal);
 
     terminal.write(b"\r\nnext");
-    let after = row_ids(&mut state, &mut terminal);
+    let after = row_ids(&mut terminal);
 
     assert_eq!(after[..3], before[1..]);
     assert!(!before.contains(&after[3]));
@@ -125,8 +108,7 @@ fn cells_resolve_colors_against_the_palette() {
     terminal.set_palette(&palette).unwrap();
     assert_eq!(first_cell(&mut terminal).1, Some(palette.ansi[1]));
 
-    let mut state = RenderState::new().unwrap();
-    let frame = state.update(&mut terminal).unwrap();
+    let frame = terminal.frame().unwrap();
     assert_eq!(frame.colors().background, palette.background);
     assert_eq!(frame.colors().cursor, Some(palette.cursor));
 }
@@ -134,41 +116,98 @@ fn cells_resolve_colors_against_the_palette() {
 #[test]
 fn cells_carry_their_style() {
     let mut terminal = terminal(20, 2);
-    terminal.write(b"\x1b[1;2;3;5;7;8;9;53;4:3;58;2;4;5;6ma");
-    assert_eq!(
-        first_cell(&mut terminal).2,
-        CellStyle {
-            bold: true,
-            italic: true,
-            faint: true,
-            blink: true,
-            inverse: true,
-            invisible: true,
-            strikethrough: true,
-            overline: true,
-            underline: Underline::Curly,
-            underline_color: Some(Rgb { r: 4, g: 5, b: 6 }),
-        }
-    );
-    assert_eq!(screen(&mut terminal)[0], "a");
+    let plain = CellStyle::default();
+    let underlined = |underline| CellStyle { underline, ..plain };
+    for (sequence, style) in [
+        (
+            "1",
+            CellStyle {
+                bold: true,
+                ..plain
+            },
+        ),
+        (
+            "2",
+            CellStyle {
+                faint: true,
+                ..plain
+            },
+        ),
+        (
+            "3",
+            CellStyle {
+                italic: true,
+                ..plain
+            },
+        ),
+        (
+            "5",
+            CellStyle {
+                blink: true,
+                ..plain
+            },
+        ),
+        (
+            "7",
+            CellStyle {
+                inverse: true,
+                ..plain
+            },
+        ),
+        (
+            "8",
+            CellStyle {
+                invisible: true,
+                ..plain
+            },
+        ),
+        (
+            "9",
+            CellStyle {
+                strikethrough: true,
+                ..plain
+            },
+        ),
+        (
+            "53",
+            CellStyle {
+                overline: true,
+                ..plain
+            },
+        ),
+        ("4", underlined(Underline::Single)),
+        ("4:2", underlined(Underline::Double)),
+        ("4:3", underlined(Underline::Curly)),
+        ("4:4", underlined(Underline::Dotted)),
+        ("4:5", underlined(Underline::Dashed)),
+        (
+            "58;2;4;5;6",
+            CellStyle {
+                underline_color: Some(Rgb { r: 4, g: 5, b: 6 }),
+                ..plain
+            },
+        ),
+    ] {
+        terminal.write(format!("\x1b[H\x1b[0;{sequence}ma").as_bytes());
+        assert_eq!(first_cell(&mut terminal).2, style, "SGR {sequence}");
+    }
 }
 
 #[test]
 fn the_cursor_takes_the_style_the_program_chose() {
     let mut terminal = terminal(20, 3);
-    let mut state = RenderState::new().unwrap();
     for (sequence, style, blinking) in [
         ("\x1b[1 q", CursorStyle::Block, true),
         ("\x1b[4 q", CursorStyle::Underline, false),
         ("\x1b[5 q", CursorStyle::Bar, true),
     ] {
         terminal.write(sequence.as_bytes());
-        let cursor = state.update(&mut terminal).unwrap().cursor();
+        let cursor = terminal.frame().unwrap().cursor();
         assert_eq!((cursor.style, cursor.blinking), (style, blinking));
     }
 
     terminal.write(b"ab\x1b[?25l");
-    let cursor = state.update(&mut terminal).unwrap().cursor();
+    let cursor = terminal.frame().unwrap().cursor();
     let position = cursor.position.unwrap();
     assert_eq!(
         (position.column, position.row, cursor.visible),
@@ -177,5 +216,5 @@ fn the_cursor_takes_the_style_the_program_chose() {
 
     write_lines(&mut terminal, 10);
     terminal.scroll_delta(-5);
-    assert_eq!(state.update(&mut terminal).unwrap().cursor().position, None);
+    assert_eq!(terminal.frame().unwrap().cursor().position, None);
 }

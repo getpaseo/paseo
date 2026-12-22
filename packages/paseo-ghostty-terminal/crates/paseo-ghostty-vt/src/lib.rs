@@ -1,7 +1,7 @@
 //! A safe terminal engine over the official `libghostty-vt`.
 //!
-//! [`Terminal`] owns the VT state and [`RenderState`] turns it into rows and
-//! cells to paint.
+//! [`Terminal`] owns the VT state, and [`Terminal::frame`] turns it into rows
+//! and cells to paint.
 //!
 //! This is a view of a terminal whose pty lives elsewhere, so it never replies to
 //! queries such as DA1, DSR or OSC 10: no reply channel is registered with
@@ -10,6 +10,7 @@
 mod error;
 mod ffi;
 mod render;
+mod selectors;
 mod terminal;
 mod working_directory;
 
@@ -19,7 +20,7 @@ mod abi_test;
 pub use error::Error;
 pub use render::{
     Cell, CellStyle, CellWidth, Cells, Colors, Cursor, CursorPosition, CursorStyle, Dirty, Frame,
-    RenderState, Row, RowId, Rows, Underline,
+    Row, RowId, Rows, Underline,
 };
 pub use terminal::{
     CharacterWidths, InputModes, MouseFormat, MouseTracking, Palette, Rgb, Scrollbar, Terminal,
