@@ -13,6 +13,30 @@ function effectiveBindings(overrides: ShortcutOverrides) {
 }
 
 describe("buildBrowserKeyboardPolicy", () => {
+  it.each(["Left", "Right", "Up", "Down"])(
+    "forwards desktop Cmd+Option+%s from guest text fields without claiming text selection",
+    (direction) => {
+      const policy = buildBrowserKeyboardPolicy({
+        bindings: effectiveBindings({}),
+        isMac: true,
+        usesDesktopBindings: true,
+      });
+      expect(policy.prefixes).toContainEqual({
+        code: `Arrow${direction}`,
+        alt: true,
+        control: false,
+        meta: true,
+        shift: false,
+      });
+      expect(
+        policy.prefixes.some(
+          (prefix) =>
+            prefix.code === `Arrow${direction}` && prefix.meta && prefix.shift && !prefix.alt,
+        ),
+      ).toBe(false);
+    },
+  );
+
   it("publishes only chord starts while no browser chord is pending", () => {
     const bindings = effectiveBindings({
       "workspace-tab-new-ctrl-t-non-mac": "Ctrl+Y",
@@ -197,11 +221,12 @@ describe("buildBrowserKeyboardPolicy", () => {
 
     expect(policy.prefixes).toContainEqual({
       alt: false,
-      code: "ArrowLeft",
+      code: "KeyZ",
+      key: "z",
       control: false,
       editable: false,
       meta: true,
-      shift: true,
+      shift: false,
     });
   });
 

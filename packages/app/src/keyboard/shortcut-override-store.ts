@@ -1,8 +1,11 @@
 /**
  * The stored value meaning "the user deliberately unassigned this shortcut".
- * Distinct from a missing key, which means "no override, use the default".
+ * Distinct from a missing key, which allows an inherited choice or the default.
  */
 export const UNASSIGNED_COMBO = null;
+
+/** Use the shipped default, without inheriting an older binding's override. */
+export const DEFAULT_COMBO = "__default__";
 
 /** User rebinds keyed by binding id. Storage is unvalidated JSON. */
 export type ShortcutOverrides = Record<string, string | null>;
@@ -28,7 +31,7 @@ export interface ShortcutOverrideStore {
   set(bindingId: string, comboString: string): Promise<void>;
   /** Unassign the shortcut: it keeps a row in Settings but matches nothing. */
   clear(bindingId: string): Promise<void>;
-  /** Drop the override entirely, restoring the binding's default combo. */
+  /** Drop this id's choice, allowing an inherited choice or the default. */
   remove(bindingId: string): Promise<void>;
   resetAll(): Promise<void>;
 }
@@ -105,7 +108,7 @@ export function createShortcutOverrideStore({
 }
 
 /**
- * `null` (unassigned) and absent (use the default) are distinct states, so
+ * `null` (unassigned) and absent (inherit or use the default) are distinct states, so
  * dropping an override cannot go through a spread.
  */
 export function withOverride(
