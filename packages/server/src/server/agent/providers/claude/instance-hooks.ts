@@ -4,10 +4,7 @@ import { z } from "zod";
 import type { ProviderConfigField, ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 
-import {
-  linkStaticEntries,
-  ProviderInstanceConfigurationError,
-} from "../../provider-instances/index.js";
+import { linkStaticEntries, resolveInstanceHome } from "../../provider-instances/index.js";
 import { claudeConfigDir } from "./project-dir.js";
 
 const SettingsSchema = z.object({
@@ -115,13 +112,9 @@ export function createClaudeInstanceHooks(
   return {
     instanceSettings: { fields: FIELDS, schema: SettingsSchema },
 
-    resolveInstance({ id, instanceDir, settings, secrets, env: instanceEnv }) {
-      // The instance's own env wins at launch, and an empty value reads as the main directory.
-      if (instanceDir && instanceEnv.CLAUDE_CONFIG_DIR === "") {
-        throw new ProviderInstanceConfigurationError(
-          `Provider "${id}" sets an empty CLAUDE_CONFIG_DIR in env, which would use your main Claude account. Remove it.`,
-        );
-      }
+    resolveInstance(context) {
+      const { instanceDir, settings, secrets } = context;
+      const home = resolveInstanceHome(context, "CLAUDE_CONFIG_DIR");
       const { authMode, baseUrl } = settings;
       const env: Record<string, string> = {};
       if (instanceDir) env.CLAUDE_CONFIG_DIR = instanceDir;
@@ -132,25 +125,24 @@ export function createClaudeInstanceHooks(
       if (authMode === "oauth_token" && secrets.oauthToken) {
         env.CLAUDE_CODE_OAUTH_TOKEN = secrets.oauthToken;
       }
-      const usesAmbientLogin = !instanceDir && authMode === "subscription";
+      const usesAmbientLogin = !home && authMode === "subscription";
       return { env, unsetEnv: usesAmbientLogin ? [] : AMBIENT_AUTH_ENV };
     },
 
-    async prepareInstance({ instanceDir, settings, env: instanceEnv }) {
-      // A directory the user chose in the instance's own env is theirs to set up.
-      if (!instanceDir || instanceEnv.CLAUDE_CONFIG_DIR || !settings.shareStaticConfig) return;
+    async prepareInstance(context) {
+      const home = resolveInstanceHome(context, "CLAUDE_CONFIG_DIR");
+      if (!home?.managed || !context.settings.shareStaticConfig) return;
       await linkStaticEntries({
         sourceDir: claudeConfigDir(userEnv),
-        targetDir: instanceDir,
+        targetDir: home.path,
         entries: STATIC_ENTRIES,
       });
     },
 
-    signInCommand({ instanceDir, settings, env: instanceEnv }) {
-      if (!instanceDir || settings.authMode !== "subscription") return undefined;
-      // The instance's own env wins at launch, so sign in to the directory it names.
-      const configDir = instanceEnv.CLAUDE_CONFIG_DIR || instanceDir;
-      return [`CLAUDE_CONFIG_DIR=${configDir}`, "claude", "auth", "login"];
+    signInCommand(context) {
+      const home = resolveInstanceHome(context, "CLAUDE_CONFIG_DIR");
+      if (!home || context.settings.authMode !== "subscription") return undefined;
+      return [`CLAUDE_CONFIG_DIR=${home.path}`, "claude", "auth", "login"];
     },
 
     async cleanupInstance({ instanceDir }) {

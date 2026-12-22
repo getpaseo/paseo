@@ -7,6 +7,7 @@ import { createTempDir } from "../../../../test-utils/temp-dir.js";
 import {
   createInProcessInstancePort,
   createProviderInstanceStorage,
+  type ProviderInstancePort,
   type ProviderInstanceStorage,
 } from "../../provider-instances/index.js";
 import { createCodexInstanceHooks } from "./instance-hooks.js";
@@ -41,6 +42,12 @@ function apiKeyProvider(baseUrl: string): Record<string, unknown> {
     [`${provider}.env_key`]: "OPENAI_API_KEY",
     [`${provider}.requires_openai_auth`]: false,
   };
+}
+
+/** What a launch gets. The order of the removed names means nothing. */
+async function launch(port: ProviderInstancePort) {
+  const runtime = await port.resolveRuntime();
+  return { ...runtime, unsetEnv: new Set(runtime.unsetEnv) };
 }
 
 describe("Codex instance hooks", () => {
@@ -82,9 +89,9 @@ describe("Codex instance hooks", () => {
   test("an instance the user configured nothing on launches with the ambient environment", async () => {
     const port = instance({ env: { OPENAI_API_KEY: "from-config" } });
 
-    await expect(port.resolveRuntime()).resolves.toEqual({
+    await expect(launch(port)).resolves.toEqual({
       env: { OPENAI_API_KEY: "from-config" },
-      unsetEnv: [],
+      unsetEnv: new Set(),
       args: [],
     });
     await expect(port.signInCommand()).resolves.toBeUndefined();
@@ -93,9 +100,9 @@ describe("Codex instance hooks", () => {
   test("an instance with its own directory is cut off from the ambient login", async () => {
     const port = instance({ instanceDir: true });
 
-    await expect(port.resolveRuntime()).resolves.toEqual({
+    await expect(launch(port)).resolves.toEqual({
       env: { CODEX_HOME: instanceDir },
-      unsetEnv: AMBIENT,
+      unsetEnv: new Set(AMBIENT),
       args: [],
     });
     const line = await port.signInCommand();
@@ -113,7 +120,7 @@ describe("Codex instance hooks", () => {
       env: { CODEX_HOME: chosen },
     });
 
-    const runtime = await port.resolveRuntime();
+    const runtime = await launch(port);
     const line = await port.signInCommand();
 
     expect(runtime.env.CODEX_HOME).toBe(chosen);
@@ -152,10 +159,10 @@ describe("Codex instance hooks", () => {
     const port = instance({ instanceSettings: { authMode: "api_key" } });
     await port.setSecrets({ apiKey: "sk-openai" });
 
-    const runtime = await port.resolveRuntime();
+    const runtime = await launch(port);
 
     expect(runtime.env).toEqual({ OPENAI_API_KEY: "sk-openai" });
-    expect(runtime.unsetEnv).toEqual(AMBIENT);
+    expect(runtime.unsetEnv).toEqual(new Set(AMBIENT));
     expect(overrides(runtime.args)).toEqual(apiKeyProvider("https://api.openai.com/v1"));
     await expect(port.signInCommand()).resolves.toBeUndefined();
   });
@@ -167,7 +174,7 @@ describe("Codex instance hooks", () => {
     });
     await port.setSecrets({ apiKey: "sk-gateway" });
 
-    const runtime = await port.resolveRuntime();
+    const runtime = await launch(port);
 
     expect(runtime.env).toEqual({
       CODEX_HOME: instanceDir,
@@ -186,7 +193,7 @@ describe("Codex instance hooks", () => {
     });
     await port.setSecrets({ apiKey: "sk" });
 
-    const runtime = await port.resolveRuntime();
+    const runtime = await launch(port);
 
     expect(overrides(runtime.args)).toEqual(apiKeyProvider("https://env.test/v1"));
   });

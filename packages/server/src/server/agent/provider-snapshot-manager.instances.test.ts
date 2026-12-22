@@ -11,7 +11,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { selectProviderUsageEnv } from "../plugins/usage-sources/provider-env.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
-import { claudeInstanceHooks } from "./providers/claude/instance-hooks.js";
+import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
 import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
 import { catalogConnection } from "./test-utils/catalog-connection.js";
 
@@ -662,7 +662,11 @@ describe("built-in Claude and Codex instances", () => {
     manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
       instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
-      builtinInstanceHooks: { claude: claudeInstanceHooks, codex: codexInstanceHooks },
+      builtinInstanceHooks: {
+        // Removing an instance on macOS would otherwise reach the developer's Keychain.
+        claude: createClaudeInstanceHooks({ runSecurity: async () => {} }),
+        codex: codexInstanceHooks,
+      },
     });
     manager.applyMutableProviderConfig(instances());
   });

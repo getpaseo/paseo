@@ -4,10 +4,7 @@ import { z } from "zod";
 import type { ProviderConfigField, ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 
 import { writeFileAtomic } from "../../../atomic-file.js";
-import {
-  linkStaticEntries,
-  ProviderInstanceConfigurationError,
-} from "../../provider-instances/index.js";
+import { linkStaticEntries, resolveInstanceHome } from "../../provider-instances/index.js";
 import { resolveCodexHomeDir } from "./home.js";
 import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./model-provider.js";
 
@@ -115,13 +112,9 @@ export function createCodexInstanceHooks(
   return {
     instanceSettings: { fields: FIELDS, schema: SettingsSchema },
 
-    resolveInstance({ id, instanceDir, settings, secrets, env: instanceEnv }) {
-      // The instance's own env wins at launch, and an empty value reads as the main home.
-      if (instanceDir && instanceEnv.CODEX_HOME === "") {
-        throw new ProviderInstanceConfigurationError(
-          `Provider "${id}" sets an empty CODEX_HOME in env, which would use your main Codex account. Remove it.`,
-        );
-      }
+    resolveInstance(context) {
+      const { id, instanceDir, settings, secrets, env: instanceEnv } = context;
+      const home = resolveInstanceHome(context, "CODEX_HOME");
       const { authMode, baseUrl } = settings;
       const env: Record<string, string> = {};
       if (instanceDir) env.CODEX_HOME = instanceDir;
@@ -135,26 +128,26 @@ export function createCodexInstanceHooks(
           normalizeOpenAICompatibleBaseUrl(endpoint) ?? OPENAI_BASE_URL,
         );
       }
-      const usesAmbientLogin = !instanceDir && authMode === "subscription";
+      const usesAmbientLogin = !home && authMode === "subscription";
       return { env, unsetEnv: usesAmbientLogin ? [] : AMBIENT_AUTH_ENV, args };
     },
 
-    async prepareInstance({ instanceDir, settings, env: instanceEnv }) {
-      // A home the user chose in the instance's own env is theirs to set up.
-      if (!instanceDir || instanceEnv.CODEX_HOME) return;
-      await keepLoginInFile(instanceDir);
-      if (!settings.shareStaticConfig) return;
+    async prepareInstance(context) {
+      const home = resolveInstanceHome(context, "CODEX_HOME");
+      if (!home?.managed) return;
+      await keepLoginInFile(home.path);
+      if (!context.settings.shareStaticConfig) return;
       await linkStaticEntries({
         sourceDir: resolveCodexHomeDir(userEnv),
-        targetDir: instanceDir,
+        targetDir: home.path,
         entries: STATIC_ENTRIES,
       });
     },
 
-    signInCommand({ instanceDir, settings, env: instanceEnv }) {
-      if (!instanceDir || settings.authMode !== "subscription") return undefined;
-      // The instance's own env wins at launch, so sign in to the home it names.
-      return [`CODEX_HOME=${instanceEnv.CODEX_HOME || instanceDir}`, "codex", "login"];
+    signInCommand(context) {
+      const home = resolveInstanceHome(context, "CODEX_HOME");
+      if (!home || context.settings.authMode !== "subscription") return undefined;
+      return [`CODEX_HOME=${home.path}`, "codex", "login"];
     },
   };
 }

@@ -7,6 +7,7 @@ import { createTempDir } from "../../../../test-utils/temp-dir.js";
 import {
   createInProcessInstancePort,
   createProviderInstanceStorage,
+  type ProviderInstancePort,
   type ProviderInstanceStorage,
 } from "../../provider-instances/index.js";
 import { createClaudeInstanceHooks, type ClaudeInstanceHookOptions } from "./instance-hooks.js";
@@ -27,6 +28,12 @@ const AMBIENT = [
   "CLAUDE_CODE_USE_ANTHROPIC_AWS",
   "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
 ];
+
+/** What a launch gets. The order of the removed names means nothing. */
+async function launch(port: ProviderInstancePort) {
+  const runtime = await port.resolveRuntime();
+  return { ...runtime, unsetEnv: new Set(runtime.unsetEnv) };
+}
 
 describe("Claude instance hooks", () => {
   let home: string;
@@ -61,9 +68,9 @@ describe("Claude instance hooks", () => {
   test("an instance the user configured nothing on launches with the ambient environment", async () => {
     const port = instance({ env: { ANTHROPIC_AUTH_TOKEN: "from-config" } });
 
-    await expect(port.resolveRuntime()).resolves.toEqual({
+    await expect(launch(port)).resolves.toEqual({
       env: { ANTHROPIC_AUTH_TOKEN: "from-config" },
-      unsetEnv: [],
+      unsetEnv: new Set(),
       args: [],
     });
     await expect(port.signInCommand()).resolves.toBeUndefined();
@@ -72,9 +79,9 @@ describe("Claude instance hooks", () => {
   test("an instance with its own directory is cut off from the ambient login", async () => {
     const port = instance({ instanceDir: true });
 
-    await expect(port.resolveRuntime()).resolves.toEqual({
+    await expect(launch(port)).resolves.toEqual({
       env: { CLAUDE_CONFIG_DIR: instanceDir },
-      unsetEnv: AMBIENT,
+      unsetEnv: new Set(AMBIENT),
       args: [],
     });
     const line = await port.signInCommand();
@@ -92,7 +99,7 @@ describe("Claude instance hooks", () => {
       env: { CLAUDE_CONFIG_DIR: chosen },
     });
 
-    const runtime = await port.resolveRuntime();
+    const runtime = await launch(port);
     const line = await port.signInCommand();
 
     expect(runtime.env.CLAUDE_CONFIG_DIR).toBe(chosen);
@@ -108,9 +115,9 @@ describe("Claude instance hooks", () => {
     });
     await port.setSecrets({ apiKey: "sk-zai" });
 
-    await expect(port.resolveRuntime()).resolves.toEqual({
+    await expect(launch(port)).resolves.toEqual({
       env: { ANTHROPIC_API_KEY: "sk-zai", ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic" },
-      unsetEnv: AMBIENT,
+      unsetEnv: new Set(AMBIENT),
       args: [],
     });
     await expect(port.signInCommand()).resolves.toBeUndefined();
@@ -120,10 +127,10 @@ describe("Claude instance hooks", () => {
     const port = instance({ instanceDir: true, instanceSettings: { authMode: "api_key" } });
     await port.setSecrets({ apiKey: "sk-ant" });
 
-    const runtime = await port.resolveRuntime();
+    const runtime = await launch(port);
 
     expect(runtime.env).toEqual({ CLAUDE_CONFIG_DIR: instanceDir, ANTHROPIC_API_KEY: "sk-ant" });
-    expect(runtime.unsetEnv).toEqual(AMBIENT);
+    expect(runtime.unsetEnv).toEqual(new Set(AMBIENT));
     await expect(port.signInCommand()).resolves.toBeUndefined();
   });
 
@@ -131,9 +138,9 @@ describe("Claude instance hooks", () => {
     const port = instance({ instanceSettings: { authMode: "oauth_token" } });
     await port.setSecrets({ oauthToken: "sk-oauth", apiKey: "sk-left-over" });
 
-    await expect(port.resolveRuntime()).resolves.toEqual({
+    await expect(launch(port)).resolves.toEqual({
       env: { CLAUDE_CODE_OAUTH_TOKEN: "sk-oauth" },
-      unsetEnv: AMBIENT,
+      unsetEnv: new Set(AMBIENT),
       args: [],
     });
     await expect(port.signInCommand()).resolves.toBeUndefined();
