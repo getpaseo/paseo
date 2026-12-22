@@ -442,7 +442,7 @@ export interface DaemonServerInfo {
   permissions?: ServerInfoStatusPayload["permissions"];
   /** The account this connection signed in as. A reconnect can sign in as another one. */
   currentAccount?: ServerInfoStatusPayload["currentAccount"];
-  /** The device credential this connection was admitted with. Absent on older hosts. */
+  /** The device credential this connection was admitted with: null for none, absent on older hosts. */
   currentCredentialId?: ServerInfoStatusPayload["currentCredentialId"];
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
@@ -468,7 +468,7 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
       : {}),
     ...(serverInfo.permissions ? { permissions: serverInfo.permissions } : {}),
     ...(serverInfo.currentAccount ? { currentAccount: serverInfo.currentAccount } : {}),
-    ...(serverInfo.currentCredentialId
+    ...(serverInfo.currentCredentialId !== undefined
       ? { currentCredentialId: serverInfo.currentCredentialId }
       : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),

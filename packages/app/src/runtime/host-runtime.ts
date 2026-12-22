@@ -882,7 +882,7 @@ function createDefaultDeps(
 }
 
 export class HostRuntimeController {
-  private readonly deviceKeys: DeviceKeyStore;
+  private readonly deviceKeys: AppDeviceKeyStore;
   private host: HostProfile;
   private deps: HostRuntimeControllerDeps;
   private onReconcileServerId: ((oldId: string, newId: string) => void) | null;
@@ -914,7 +914,7 @@ export class HostRuntimeController {
   constructor(input: {
     host: HostProfile;
     deps?: HostRuntimeControllerDeps;
-    deviceKeys?: DeviceKeyStore;
+    deviceKeys?: AppDeviceKeyStore;
     onReconcileServerId?: (oldId: string, newId: string) => void;
     onRelayProtectedSecurityNegotiated?: (input: RelaySecurityPin) => void;
   }) {
@@ -1106,7 +1106,11 @@ export class HostRuntimeController {
     const replaced = this.releaseActiveClient();
     await this.switchToConnection(enrolled);
     if (!replaced) return;
-    // This device no longer holds the replaced credential's key.
+    // Until the new key is stored, a relaunch still signs in with the replaced one.
+    if (!(await this.deviceKeys.isAdmittedKeyStored(this.host.serverId))) {
+      await replaced.close().catch(() => undefined);
+      return;
+    }
     await revokeCredentialAndClose(replaced, { replacedBy: enrolled.existingClient });
   }
 

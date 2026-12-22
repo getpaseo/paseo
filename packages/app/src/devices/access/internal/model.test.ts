@@ -117,7 +117,7 @@ function build(overrides: Partial<DevicesScreenInput> = {}): DevicesScreenModel 
     access: snapshot(),
     clients: { status: "ready", sessions: [] },
     deviceKey: { status: "ready", publicKeyB64: "key-mac" },
-    currentCredentialId: null,
+    currentCredentialId: undefined,
     nowMs: NOW,
     ...overrides,
   });
@@ -410,7 +410,18 @@ describe("this device", () => {
   });
 
   it("is found by the saved key when the host does not name the credential", () => {
-    expect(thisDevices({ currentCredentialId: null })).toEqual(["mac"]);
+    expect(thisDevices({ currentCredentialId: undefined })).toEqual(["mac"]);
+  });
+
+  it("is none of them when the host admitted this connection without a credential", () => {
+    const overrides = { currentCredentialId: null };
+
+    expect(thisDevices(overrides)).toEqual([]);
+    const { devices } = protectedModel({
+      access: snapshot({ accounts }),
+      ...overrides,
+    }).yourAccount;
+    expect(devices.map((device) => device.canRevoke)).toEqual([true, true]);
   });
 });
 

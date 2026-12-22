@@ -38,6 +38,8 @@ export interface AppDeviceKeyStore extends DeviceKeyStore {
   deleteKeypair(serverId: string): Promise<void>;
   /** This device's public key on a host, if it has one. Reading never creates one. */
   peekPublicKeyB64(serverId: string): Promise<string | null>;
+  /** False while a key the host admitted is held in memory only, so a relaunch would not have it. */
+  isAdmittedKeyStored(serverId: string): Promise<boolean>;
   /**
    * Gives every saved host its own copy of the shared key, once. A host saved later, or removed and
    * added again, never sees the shared key.
@@ -165,6 +167,9 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
     },
     async peekPublicKeyB64(serverId: string): Promise<string | null> {
       return (await getKeypair(serverId))?.publicKeyB64 ?? null;
+    },
+    isAdmittedKeyStored(serverId: string): Promise<boolean> {
+      return inOrder(async () => !unsaved.get(serverId)?.admitted);
     },
     migrateSharedKeypair(savedServerIds: readonly string[]): Promise<void> {
       return inOrder(() => copySharedKeypair(savedServerIds));
