@@ -45,7 +45,13 @@ describe("composer bottom placement", () => {
   });
 
   it("reserves the gap's extra rise out of the docked composer's capacity", () => {
-    const viewport = { height: 582, bottomInset: 0, safeAreaBottom: 34, centered: false };
+    const viewport = {
+      height: 582,
+      bottomInset: 0,
+      safeAreaBottom: 34,
+      bottomClearance: 0,
+      centered: false,
+    };
     const closed = resolveComposerCapacity({ ...viewport, keyboardShift: 0, keyboardGap: 16 });
     const open = resolveComposerCapacity({ ...viewport, keyboardShift: 230, keyboardGap: 16 });
     expect(closed).toBe(577);
@@ -71,6 +77,12 @@ describe("composer viewport", () => {
     });
     expect(partial.capacity).toBe(515);
     expect(updateComposerCapacity(partial, { ...pane, bottomClearance: 500 }).capacity).toBe(571);
+    const closed = updateComposerCapacity(partial, {
+      ...pane,
+      keyboardShift: 0,
+      bottomClearance: 0,
+    });
+    expect(closed.capacity).toBe(259);
   });
 
   it("caps the complete compact composer at sixty percent of keyboard-reserved space", () => {
@@ -79,6 +91,7 @@ describe("composer viewport", () => {
       bottomInset: 24,
       safeAreaBottom: 0,
       keyboardGap: 0,
+      bottomClearance: 0,
       centered: false,
       keyboardShift: 308,
     });
@@ -92,6 +105,7 @@ describe("composer viewport", () => {
       bottomInset: 24,
       safeAreaBottom: 0,
       keyboardGap: 0,
+      bottomClearance: 0,
       centered: false,
     };
     const open = updateComposerCapacity(undefined, { ...viewport, keyboardShift: 308 });
@@ -107,6 +121,7 @@ describe("composer viewport", () => {
       bottomInset: 24,
       safeAreaBottom: 0,
       keyboardGap: 0,
+      bottomClearance: 0,
       centered: false,
       keyboardShift: 308,
     });
@@ -116,6 +131,7 @@ describe("composer viewport", () => {
         bottomInset: 24,
         safeAreaBottom: 0,
         keyboardGap: 0,
+        bottomClearance: 0,
         centered: false,
         keyboardShift: 0,
       }).capacity,
@@ -126,6 +142,7 @@ describe("composer viewport", () => {
         bottomInset: 24,
         safeAreaBottom: 0,
         keyboardGap: 0,
+        bottomClearance: 0,
         centered: false,
         keyboardShift: 0,
       }),
@@ -138,6 +155,7 @@ describe("composer viewport", () => {
       safeAreaBottom: 0,
       keyboardShift: 308,
       keyboardGap: 0,
+      bottomClearance: 0,
       centered: false,
     });
     expect(height).toBe(245);
@@ -154,6 +172,7 @@ describe("composer viewport", () => {
       safeAreaBottom: 0,
       keyboardShift,
       keyboardGap: 0,
+      bottomClearance: 0,
       centered: true,
     });
     expect(height).toBe(695);
@@ -174,6 +193,7 @@ describe("composer viewport", () => {
         safeAreaBottom: 0,
         keyboardShift: 313,
         keyboardGap: 0,
+        bottomClearance: 0,
         centered: true,
       }),
     ).toBe(407);
@@ -187,6 +207,7 @@ describe("composer viewport", () => {
       safeAreaBottom: 32,
       keyboardShift: 288,
       keyboardGap: 0,
+      bottomClearance: 0,
       centered: true,
     };
     const height = resolveComposerCapacity(geometry);
@@ -211,6 +232,7 @@ describe("composer viewport", () => {
         safeAreaBottom: 0,
         keyboardShift: 0,
         keyboardGap: 0,
+        bottomClearance: 0,
         centered: false,
       }),
     ).toBe(553);
@@ -221,6 +243,7 @@ describe("composer viewport", () => {
         safeAreaBottom: 0,
         keyboardShift: 200,
         keyboardGap: 0,
+        bottomClearance: 0,
         centered: false,
       }),
     ).toBe(95);
