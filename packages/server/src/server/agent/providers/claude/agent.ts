@@ -2921,7 +2921,6 @@ class ClaudeAgentSession implements AgentSession {
   private unboundAppendHash: string | null = null;
   private recentStderr = "";
   private invalidModeId: string | null = null;
-  private reconciledResumeThinkingOptionId: string | null | undefined;
   private closed = false;
   readonly openOptionsPatch: Record<string, unknown> = {};
 
@@ -2958,14 +2957,6 @@ class ClaudeAgentSession implements AgentSession {
         handle.metadata?.claudePromptSnapshot,
         handle.sessionId,
       );
-      // A saved session can carry `off` from an older catalog/CLI where the model still
-      // supported disabled thinking (e.g. Haiku 5.5). Reconcile on resume so the next turn
-      // runs with the model's fallback effort instead of throwing.
-      const reconciledThinking = this.resolveReconciledThinkingOption(this.config.model ?? null);
-      if (reconciledThinking !== undefined) {
-        this.config.thinkingOptionId = reconciledThinking ?? undefined;
-        this.reconciledResumeThinkingOptionId = reconciledThinking;
-      }
     } else {
       this.claudeSessionId = null;
       this.persistence = null;
@@ -3023,9 +3014,6 @@ class ClaudeAgentSession implements AgentSession {
       sessionId: this.claudeSessionId,
       model: this.lastOptionsModel ?? this.config.model ?? null,
       modeId: this.currentMode ?? null,
-      ...(this.reconciledResumeThinkingOptionId !== undefined
-        ? { thinkingOptionId: this.reconciledResumeThinkingOptionId }
-        : {}),
       ...(this.independentUltracode &&
       this.config.thinkingOptionId === CLAUDE_ULTRACODE_THINKING_OPTION_ID
         ? { thinkingOptionId: "xhigh" }
@@ -3408,7 +3396,6 @@ class ClaudeAgentSession implements AgentSession {
     );
     this.lastOptionsModel = normalizedModelId;
     this.lastRuntimeModel = null;
-    this.reconciledResumeThinkingOptionId = undefined;
     this.cachedRuntimeInfo = null;
     // Model change affects persistence metadata, so invalidate cached handle.
     this.persistence = null;
@@ -3451,7 +3438,6 @@ class ClaudeAgentSession implements AgentSession {
     } else {
       throw new Error(`Unknown thinking option: ${normalizedThinkingOptionId}`);
     }
-    this.reconciledResumeThinkingOptionId = undefined;
     this.cachedRuntimeInfo = null;
     // Thinking option is part of persistence metadata, so invalidate cached handle.
     this.persistence = null;

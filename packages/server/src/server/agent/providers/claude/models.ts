@@ -27,6 +27,7 @@ import {
   parseClaudeFamilyVersion,
   registerClaudeCatalogModel,
   resolveClaudeManifestCatalog,
+  supportsClaudeUltracodeEffort,
   supportsIndependentClaudeUltracode,
 } from "./model-manifest.js";
 
@@ -387,7 +388,7 @@ export function resolveClaudeModelCapabilities(
     fallbackThinkingOptionId: undefined,
     supportsThinkingDisabled: false,
     supportsFastMode: false,
-    supportsUltracode: runtimeEntry?.effortLevels?.includes("xhigh") === true,
+    supportsUltracode: supportsClaudeUltracodeEffort(runtimeEntry?.effortLevels),
     contextWindowMaxTokens: resolveClaudeContextWindow(
       trimmed,
       runtimeEntry?.contextWindowMaxTokens,

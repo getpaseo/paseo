@@ -2409,46 +2409,7 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
-  test("reconciles stale Off thinking on resume for saved Haiku 5.5 sessions while still rejecting new Off selections", async () => {
-    const { queryFactory, launches } = createQueryMock();
-    const client = new ClaudeAgentClient({
-      logger,
-      queryFactory,
-      resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.resumeSession(
-      {
-        provider: "claude",
-        sessionId: "saved-haiku-off",
-        metadata: {
-          cwd: process.cwd(),
-          model: "claude-haiku-5-5",
-        },
-      },
-      { thinkingOptionId: "off" },
-    );
-    try {
-      expect(await session.getRuntimeInfo()).toMatchObject({
-        model: "claude-haiku-5-5",
-        thinkingOptionId: "medium",
-      });
-
-      await session.startTurn("hello");
-      expect(launches.at(-1)?.options.thinking).toEqual({
-        type: "adaptive",
-        display: "summarized",
-      });
-      expect(launches.at(-1)?.options.effort).toBe("medium");
-
-      await expect(session.setThinkingOption?.("off")).rejects.toThrow(
-        "Thinking option 'off' is not available for model 'claude-haiku-5-5'",
-      );
-    } finally {
-      await session.close();
-    }
-  });
-
-  test.each(["claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5"])(
+  test.each(["claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"])(
     "rejects disabled thinking on %s, which only runs with adaptive thinking",
     async (model) => {
       const { queryFactory } = createQueryMock();

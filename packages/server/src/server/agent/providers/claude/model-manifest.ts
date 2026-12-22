@@ -348,6 +348,12 @@ function resolveDefaultThinkingOptionId(
   return effortLevels[0];
 }
 
+export function supportsClaudeUltracodeEffort(
+  effortLevels?: readonly ClaudeEffortLevel[],
+): boolean {
+  return effortLevels?.includes("xhigh") === true;
+}
+
 export function createClaudeModelCapabilities(input: {
   effortLevels?: readonly ClaudeEffortLevel[];
   defaultThinkingOptionId?: ClaudeEffortLevel;
@@ -366,7 +372,7 @@ export function createClaudeModelCapabilities(input: {
     fallbackThinkingOptionId,
     supportsThinkingDisabled: input.supportsThinkingDisabled === true,
     supportsFastMode: input.supportsFastMode === true,
-    supportsUltracode: effortLevels?.includes("xhigh") === true,
+    supportsUltracode: supportsClaudeUltracodeEffort(effortLevels),
     contextWindowMaxTokens: input.contextWindowMaxTokens,
   };
 }
