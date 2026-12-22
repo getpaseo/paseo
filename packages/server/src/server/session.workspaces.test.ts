@@ -1,7 +1,7 @@
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import { normalizePathForIdentity } from "../utils/path.js";
 import { AgentDirectory } from "./agent/directory.js";
-import { buildStoredAgentPayload } from "./agent/agent-projections.js";
+import { projectTestStoredAgent } from "./agent/test-utils/agent-projector.js";
 import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,
@@ -2093,8 +2093,7 @@ test("workspace mark unread selects a finished cross-workspace child with scoped
     projectLive: async () => {
       throw new Error("No live agents");
     },
-    projectStored: (record) =>
-      buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+    projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
     isProviderVisible: () => true,
     isStoredProviderAvailable: () => true,
   });

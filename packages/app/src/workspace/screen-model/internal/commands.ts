@@ -8,15 +8,26 @@ import {
   findPaneById,
   findPaneContainingTab,
   paneLocalPlacement,
+  selectExplorerSidebarPaneId,
   selectFocusedPaneId,
   type WorkspaceLayout,
   type WorkspaceLayoutStore,
   type WorkspaceTabPlacement,
 } from "@/stores/workspace-layout-store";
 import { findAdjacentPane } from "@/utils/split-navigation";
-import type { BulkCloseScope } from "@/workspace-tabs/close";
+import type { OpenInSidePaneSource } from "@/workspace-tabs/open-beside";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceRef } from "@/workspace/ref";
+import { createWorkspaceCopyCommands, type WorkspaceCopyCommands } from "./copy-commands";
+import { createWorkspaceCreateCommands, type WorkspaceCreateCommands } from "./create-commands";
+import {
+  createWorkspaceExplorerCommands,
+  type WorkspaceExplorerCommands,
+} from "./explorer-commands";
+import { createWorkspaceFileCommands, type WorkspaceFileCommands } from "./files-commands";
+import type { WorkspaceHostPort, WorkspaceLayoutStoreSnapshot, WorkspaceScreenLive } from "./host";
+import type { MainPaneHistory } from "./main-pane-history";
+import { createTerminalCreateQueue, type TerminalCreateQueue } from "./terminal-create-queue";
 
 export type PaneDirection = "left" | "right" | "up" | "down";
 
@@ -35,56 +46,13 @@ export interface CreateTabOptions {
   state?: JsonValue;
 }
 
-/** Layout store slice consumed by workspace tab and pane commands. */
-export type WorkspaceLayoutStoreSnapshot = Pick<
-  WorkspaceLayoutStore,
-  | "layoutByWorkspace"
-  | "focusRestorationByWorkspace"
-  | "openTab"
-  | "replaceTab"
-  | "setTabState"
-  | "selectTabInPane"
-  | "focusPane"
-  | "splitPane"
-  | "splitPaneEmpty"
-  | "moveTabToPane"
-  | "resizeSplit"
-  | "reorderTabsInPane"
->;
-
-export interface WorkspaceLayoutStoreApi {
-  getState(): WorkspaceLayoutStoreSnapshot;
-}
-
-/** Tab and pane close/reopen capability supplied by the host environment. */
-export interface WorkspaceTabCloseHost {
-  closeTab(workspaceKey: string, tabId: string): Promise<boolean>;
-  closeTabs(
-    workspaceKey: string,
-    tabIds: readonly string[],
-    scope: BulkCloseScope,
-  ): Promise<boolean>;
-  closePane(workspaceKey: string, paneId: string): Promise<boolean>;
-  reopenClosedTab(workspaceKey: string): Promise<boolean> | boolean;
-}
-
-/** External capabilities required by a `WorkspaceScreenModel`. */
-export interface WorkspaceHostPort {
-  /** Layout store. Production passes `useWorkspaceLayoutStore`; tests pass `createWorkspaceLayoutStore(...)`. */
-  layout: WorkspaceLayoutStoreApi;
-  /** Reveals a tab in the workspace and synchronizes compact overlays when applicable. */
-  revealTab(workspaceKey: string, tabId: string): string | null;
-  /** Guarded tab/pane close and reopen operations. */
-  tabs: WorkspaceTabCloseHost;
-  /** Called on user-initiated commands to relinquish an in-flight workspace switch cover. */
-  onUserAction(): void;
-  /** Schedules a callback on the next animation frame and returns a cancellation function. */
-  scheduleNextFrame(callback: () => void): () => void;
-}
-
 export interface WorkspaceTabCommands {
   open(target: WorkspaceTabTarget, options?: OpenTabOptions): string | null;
   openInBackground(target: WorkspaceTabTarget, placement?: WorkspaceTabPlacement): string | null;
+  /** Opens a target a list or tree points at, reusing the destination pane's preview tab. */
+  openPreview(target: WorkspaceTabTarget, source: OpenInSidePaneSource): void;
+  /** Opens a target in the side pane, as a child of the tab that asked. */
+  openBeside(target: WorkspaceTabTarget, parentTabId: string): void;
   create(target: WorkspaceTabTarget, options?: CreateTabOptions): string | null;
   openNewTab(input?: { paneId?: string }): string | null;
   replace(tabId: string, target: WorkspaceTabTarget, state?: JsonValue): string | null;
@@ -113,12 +81,23 @@ export interface WorkspacePaneCommands {
 export interface WorkspaceCommands {
   readonly tabs: WorkspaceTabCommands;
   readonly panes: WorkspacePaneCommands;
+  readonly create: WorkspaceCreateCommands;
+  readonly files: WorkspaceFileCommands;
+  readonly explorer: WorkspaceExplorerCommands;
+  readonly copy: WorkspaceCopyCommands;
 }
 
 export function createWorkspaceCommands(
   workspace: WorkspaceRef,
   host: WorkspaceHostPort,
-): { commands: WorkspaceCommands; dispose: () => void } {
+  /** What the mounted screen last published, or null when none is bound. */
+  live: () => WorkspaceScreenLive | null,
+  mainPanes: Pick<MainPaneHistory, "lastPaneId">,
+): {
+  commands: WorkspaceCommands;
+  terminals: TerminalCreateQueue;
+  dispose: () => void;
+} {
   const workspaceKey = workspace.key;
   let paneFocusSuppressed = false;
   let cancelScheduledFocusUnsuppress: (() => void) | null = null;
@@ -187,6 +166,23 @@ export function createWorkspaceCommands(
         intent: "background",
         ...(placement ? { placement } : {}),
       });
+    },
+    openPreview(target, source) {
+      const screen = live();
+      if (!screen) {
+        return;
+      }
+      host.openTarget.preview({
+        workspaceKey,
+        target,
+        source,
+        preferences: screen.openInSidePane,
+        lastMainPaneId: mainPanes.lastPaneId(),
+        explorerSidebarPaneId: selectExplorerSidebarPaneId(host.layout.getState(), workspaceKey),
+      });
+    },
+    openBeside(target, parentTabId) {
+      host.openTarget.beside({ workspaceKey, target, parentTabId });
     },
     create(target, options) {
       return host.layout.getState().openTab({
@@ -325,14 +321,34 @@ export function createWorkspaceCommands(
     },
   };
 
+  const terminals = createTerminalCreateQueue(workspace, host, tabs);
+
+  const context = {
+    workspaceKey,
+    serverId: workspace.serverId,
+    host,
+    commands: { tabs, panes },
+    terminals,
+    live,
+  };
+
   function dispose(): void {
     cancelScheduledFocusUnsuppress?.();
     cancelScheduledFocusUnsuppress = null;
     paneFocusSuppressed = false;
+    terminals.dispose();
   }
 
   return {
-    commands: { tabs, panes },
+    commands: {
+      tabs,
+      panes,
+      create: createWorkspaceCreateCommands(context),
+      files: createWorkspaceFileCommands(context),
+      explorer: createWorkspaceExplorerCommands(context),
+      copy: createWorkspaceCopyCommands(context),
+    },
+    terminals,
     dispose,
   };
 }

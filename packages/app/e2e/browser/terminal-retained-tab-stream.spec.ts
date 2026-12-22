@@ -6,6 +6,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import {
   expectTerminalCursor,
+  getTerminalBufferSnapshot,
   getTerminalBufferText,
   waitForTerminalContent,
 } from "../support/helpers/terminal-perf";
@@ -42,6 +43,13 @@ async function terminalAttachOverlayWasSeen(page: Page): Promise<boolean> {
   });
 }
 
+const SCROLLBACK_LIMIT = 10_000;
+// libghostty-vt prunes scrollback a memory page at a time, so a full 10k buffer keeps >= 9,500 lines
+// (matching packages/server/src/terminal/headless-terminal.test.ts).
+const GHOSTTY_RETAINED_FLOOR = 9_500;
+const HISTORY_PAYLOAD_PATTERN =
+  /history-(\d{4,5})界🙂 payload-abcdefghijklmnopqrstuvwxyz0123456789/g;
+
 test.describe("retained terminal tab streams", () => {
   let harness: TerminalE2EHarness;
 
@@ -70,18 +78,22 @@ test.describe("retained terminal tab streams", () => {
     expect(await terminalAttachOverlayWasSeen(page)).toBe(false);
   });
 
-  for (const { count, retainedMarker } of [
-    { count: 3000, retainedMarker: "history-0001界🙂" },
-    { count: 12050, retainedMarker: "history-3000界🙂" },
+  for (const { count, retainedMarker, minLines } of [
+    { count: 3000, retainedMarker: "history-0001界🙂", minLines: 3000 },
+    {
+      count: 12050,
+      retainedMarker: "history-3000界🙂",
+      minLines: GHOSTTY_RETAINED_FLOOR,
+    },
   ]) {
     test(`reattach restores retained styled Unicode history from ${count} lines`, async ({
       page,
     }) => {
-      await page.addInitScript(() => {
+      await page.addInitScript((limit) => {
         const key = "@paseo:app-settings";
         const settings = JSON.parse(localStorage.getItem(key) ?? "{}");
-        localStorage.setItem(key, JSON.stringify({ ...settings, terminalScrollbackLines: 10000 }));
-      });
+        localStorage.setItem(key, JSON.stringify({ ...settings, terminalScrollbackLines: limit }));
+      }, SCROLLBACK_LIMIT);
       const terminal = await harness.createTerminal({
         name: `history-${count}`,
         command: "/bin/sh",
@@ -94,14 +106,27 @@ test.describe("retained terminal tab streams", () => {
       await harness.openTerminal(page, { terminalId: terminal.id });
       await waitForTerminalContent(page, (text) => text.includes(last), 10000);
       expect(await getTerminalBufferText(page)).toContain(retainedMarker);
+
       await page.reload();
       await waitForTerminalContent(page, (text) => text.includes(last), 10000);
-      const restored = await getTerminalBufferText(page);
-      expect(restored).toContain(retainedMarker);
-      expect(restored.match(/history-\d{4,5}/g)?.length).toBeGreaterThanOrEqual(
-        Math.min(count, 10000),
+
+      const restored = await getTerminalBufferSnapshot(page, [retainedMarker, last]);
+      const numbers = Array.from(restored.text.matchAll(HISTORY_PAYLOAD_PATTERN), (m) =>
+        Number(m[1]),
       );
-      if (count > 10000) expect(restored).not.toContain("history-0001界🙂");
+      const gaps = numbers.filter((value, index) => index > 0 && value !== numbers[index - 1]! + 1);
+
+      expect(restored.mounted).toBe(true);
+      expect(restored.text).toContain(retainedMarker);
+      expect(restored.text.includes("history-0001界🙂")).toBe(count <= SCROLLBACK_LIMIT);
+      expect(restored.lineStyles).toEqual([
+        { prefix: retainedMarker, isRedPalette: true },
+        { prefix: last, isRedPalette: true },
+      ]);
+      expect(gaps).toEqual([]);
+      expect(numbers.at(-1)).toBe(count);
+      expect(numbers.length).toBeGreaterThanOrEqual(minLines);
+      expect(numbers.length).toBeLessThanOrEqual(Math.min(count, SCROLLBACK_LIMIT + restored.rows));
     });
   }
   for (const input of [

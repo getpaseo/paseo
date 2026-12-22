@@ -5,7 +5,7 @@ import type {
   AudioPlaybackSource,
 } from "./audio-engine-types";
 
-import { AudioCaptureStartError } from "./audio-engine-types";
+import { microphonePermissionDenied } from "./audio-engine-types";
 import { createNativeEngineLease, type NativeEngineLease } from "./native-engine-lease";
 import { createPlaybackQueue } from "./playback";
 import { playPcm16 } from "./pcm";
@@ -22,8 +22,10 @@ interface MicrophonePermission {
 export interface TwoWayAudioModule {
   initialize(): Promise<boolean>;
   tearDown(): void;
-  toggleRecording(value: boolean): boolean;
-  startDictation(): boolean;
+  /** May return a promise: `true` settles once the device is open, `false` once it has closed. */
+  toggleRecording(value: boolean): boolean | Promise<boolean>;
+  /** Rejects when the device cannot be opened; a rejection that is an `AudioCaptureStartError` keeps its reason. */
+  startDictation(): boolean | Promise<boolean>;
   releaseAudioSession(): void;
   playPCMData(data: Uint8Array): void;
   getMicrophonePermissionsAsync(): Promise<MicrophonePermission>;
@@ -179,11 +181,7 @@ export function createNativeAudioEngine(
     } catch (error) {
       cause = error;
     }
-    throw new AudioCaptureStartError(
-      "permissionDenied",
-      "Allow microphone access in system settings and try again.",
-      { cause },
-    );
+    throw microphonePermissionDenied(cause);
   }
 
   function releaseNativeEngine(): void {
@@ -223,7 +221,7 @@ export function createNativeAudioEngine(
         playback.destroy();
         if (refs.captureActive) {
           refs.captureActive = false;
-          native.toggleRecording(false);
+          await native.toggleRecording(false);
         }
         refs.muted = false;
         callbacks.onVolumeLevel(0);
@@ -251,10 +249,14 @@ export function createNativeAudioEngine(
       if (refs.captureActive) {
         return;
       }
-      const isRecording =
-        options?.captureMode === "dictation"
-          ? native.startDictation()
-          : native.toggleRecording(true);
+      const isRecording = await (options?.captureMode === "dictation"
+        ? native.startDictation()
+        : native.toggleRecording(true));
+      if (refs.destroyed) {
+        // The device opened for an engine that no longer exists; give its capture back.
+        await native.toggleRecording(false);
+        throw new Error("Audio engine destroyed");
+      }
       if (!isRecording) {
         throw new Error("Microphone capture could not start.");
       }
@@ -262,13 +264,14 @@ export function createNativeAudioEngine(
     },
 
     async stopCapture() {
-      if (refs.captureActive) {
-        native.toggleRecording(false);
-      }
+      const wasCaptureActive = refs.captureActive;
       refs.captureActive = false;
       refs.muted = false;
       callbacks.onVolumeLevel(0);
       callbacks.onCaptureAvailabilityChange?.(true);
+      if (wasCaptureActive) {
+        await native.toggleRecording(false);
+      }
       releaseSessionIfIdle();
     },
 

@@ -1,6 +1,11 @@
 import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
-import { AUDIO_UPLOAD_MAX_BYTES, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { i18n } from "@/i18n/i18next";
+import {
+  createFileTooLargeError,
+  AUDIO_UPLOAD_MAX_BYTES,
+  FILE_UPLOAD_MAX_BYTES,
+} from "@/attachments/upload-limit";
 import { resolveAudioMimeType } from "@/attachments/file-types";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
@@ -36,7 +41,6 @@ import {
 } from "@/types/stream";
 import type { MessageSubmissionRejectionOutcome } from "@/composer/submission/model";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
-import { i18n } from "@/i18n/i18next";
 
 export interface AttachmentPersister {
   persistFromBlob: (input: {
@@ -163,13 +167,13 @@ export async function uploadFileAttachments(input: {
       throw new Error(i18n.t("composer.errors.notAudioFile", { fileName: file.fileName }));
     }
     const bytes = await file.readBytes();
-    if (bytes.byteLength > (isAudio ? AUDIO_UPLOAD_MAX_BYTES : FILE_UPLOAD_MAX_BYTES)) {
+    if (isAudio && bytes.byteLength > AUDIO_UPLOAD_MAX_BYTES) {
       throw new Error(
-        i18n.t("composer.errors.fileTooLarge", {
-          size: isAudio ? "25MB" : "50MB",
-          fileName: file.fileName,
-        }),
+        i18n.t("composer.errors.fileTooLarge", { size: "25MB", fileName: file.fileName }),
       );
+    }
+    if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
+      throw createFileTooLargeError(file.fileName);
     }
     prepared.push({ fileName: file.fileName, mimeType, bytes });
   }
