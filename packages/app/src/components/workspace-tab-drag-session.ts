@@ -15,13 +15,13 @@ import { resolveSplitDropPosition, type SplitDropZoneHover } from "./split-drop-
 import { computeTabDropPreview, type TabDropPreview } from "./split-layout-tab-drop-preview";
 import { acceptsWorkspaceTabDrop } from "./workspace-tab-drag-policy";
 
-interface WorkspaceTabDragData {
+export interface WorkspaceTabDragData {
   kind: "workspace-tab";
   paneId: string;
   tabId: string;
 }
 
-interface SplitPaneDropData {
+export interface SplitPaneDropData {
   kind: "split-pane-drop";
   paneId: string;
 }
@@ -62,14 +62,22 @@ export interface WorkspaceTabDragContextInput {
 const NO_PREVIEW: DropPreview = { pane: null, tab: null };
 const EMPTY_LAYOUT = createWorkspaceLayoutWithExplorerSidebar();
 
+/** Drag data arrives untyped from each platform's drag and drop. */
+function isDragData(data: unknown, kind: string, ids: string[]): boolean {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    Reflect.get(data, "kind") === kind &&
+    ids.every((id) => typeof Reflect.get(data, id) === "string")
+  );
+}
+
 function isWorkspaceTabDragData(data: unknown): data is WorkspaceTabDragData {
-  return typeof data === "object" && data !== null && Reflect.get(data, "kind") === "workspace-tab";
+  return isDragData(data, "workspace-tab", ["paneId", "tabId"]);
 }
 
 function isSplitPaneDropData(data: unknown): data is SplitPaneDropData {
-  return (
-    typeof data === "object" && data !== null && Reflect.get(data, "kind") === "split-pane-drop"
-  );
+  return isDragData(data, "split-pane-drop", ["paneId"]);
 }
 
 function asWorkspaceTabDragData(data: unknown): WorkspaceTabDragData | undefined {

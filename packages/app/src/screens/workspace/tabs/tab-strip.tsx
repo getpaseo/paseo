@@ -29,6 +29,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Animated from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
 import { SortableInlineList } from "@/components/sortable-inline-list";
+import type { WorkspaceTabDragData } from "@/components/workspace-tab-drag-session";
 import type {
   DraggableListDragHandleProps,
   DraggableRenderItemInfo,
@@ -753,11 +754,12 @@ export function TabStrip({
 
   const getTabDragData = useMemo(() => {
     if (!paneId) return undefined;
-    return (tab: TabStripItem) => ({
-      kind: "workspace-tab" as const,
-      paneId,
-      tabId: tab.tab.tabId,
-    });
+    return (tab: TabStripItem) =>
+      ({
+        kind: "workspace-tab",
+        paneId,
+        tabId: tab.tab.tabId,
+      }) satisfies WorkspaceTabDragData;
   }, [paneId]);
 
   const sortableItemStyle = useMemo(

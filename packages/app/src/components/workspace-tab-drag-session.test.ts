@@ -181,4 +181,22 @@ describe("dragging a workspace tab", () => {
 
     expect(calls).toEqual([{ move: "a", to: "right" }]);
   });
+
+  it("ignores a drag or a target that lacks the ids it needs", () => {
+    const { calls, session } = createDrag();
+    const tabWithoutId = { kind: "workspace-tab", paneId: "left" };
+
+    session.start(tabWithoutId);
+    expect(session.getSnapshot()).toEqual(IDLE);
+    session.release(rightPane, middle);
+
+    for (const target of [{ kind: "split-pane-drop" }, { kind: "workspace-tab", tabId: "d" }]) {
+      session.start(tabA);
+      session.hover(target, rightEdge);
+      expect(session.getSnapshot()).toEqual({ ...IDLE, activeDragTabId: "a" });
+      session.release(target, rightEdge);
+    }
+
+    expect(calls).toEqual([]);
+  });
 });

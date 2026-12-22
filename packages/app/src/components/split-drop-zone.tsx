@@ -4,6 +4,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { SplitDropZoneHover } from "./split-drop-position";
 import { SplitDropPreview } from "./split-drop-preview";
+import type { SplitPaneDropData } from "./workspace-tab-drag-session";
 
 export type { SplitDropZoneHover };
 
@@ -20,7 +21,7 @@ export function SplitDropZone({ paneId, active, preview }: SplitDropZoneProps) {
     data: {
       kind: "split-pane-drop",
       paneId,
-    },
+    } satisfies SplitPaneDropData,
   });
 
   const [anchor, setAnchor] = useState<unknown>(null);
