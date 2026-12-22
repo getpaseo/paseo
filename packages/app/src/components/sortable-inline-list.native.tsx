@@ -2,6 +2,7 @@ import { useCallback, useMemo, type ReactElement } from "react";
 import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import type {
+  SortableInlineItemBounds,
   SortableInlineItemStyle,
   SortableInlineListProps,
 } from "./sortable-inline-list.types";
@@ -48,10 +49,13 @@ function SortableInlineListItem<T>({
   index: number;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   itemStyle?: SortableInlineItemStyle;
-  onItemLayout?: (id: string, event: LayoutChangeEvent) => void;
+  onItemLayout?: (id: string, bounds: SortableInlineItemBounds) => void;
 }): ReactElement {
   const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => onItemLayout?.(id, event),
+    (event: LayoutChangeEvent) => {
+      const { x, width } = event.nativeEvent.layout;
+      onItemLayout?.(id, { x, width });
+    },
     [id, onItemLayout],
   );
   const info: DraggableRenderItemInfo<T> = {

@@ -1,10 +1,10 @@
 import { useDragHandleProps } from "./use-drag-handle.web";
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, type ReactElement } from "react";
-import type { LayoutChangeEvent } from "react-native";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { useCombinedRefs } from "@dnd-kit/utilities";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import type {
+  SortableInlineItemBounds,
   SortableInlineItemStyle,
   SortableInlineListProps,
 } from "./sortable-inline-list.types";
@@ -34,7 +34,7 @@ function SortableItem<T>({
   itemData?: Record<string, unknown>;
   externalDndContext: boolean;
   itemStyle?: SortableInlineItemStyle;
-  onItemLayout?: (id: string, event: LayoutChangeEvent) => void;
+  onItemLayout?: (id: string, bounds: SortableInlineItemBounds) => void;
 }): ReactElement {
   const data = useMemo(
     () => ({ sortable: { containerId, index, items: ids }, ...itemData }),
@@ -63,28 +63,26 @@ function SortableItem<T>({
     [nodeRef],
   );
 
+  // Re-measure when `index` changes so equal-width reorders still report updated `x`.
   useLayoutEffect(() => {
     if (!onItemLayout) return;
     const node = elementRef.current;
-    if (!node) return;
+    const parent = node?.parentElement;
+    if (!node || !parent) return;
     const report = () => {
+      const nodeRect = node.getBoundingClientRect();
+      const parentRect = parent.getBoundingClientRect();
       onItemLayout(id, {
-        nativeEvent: {
-          layout: {
-            x: node.offsetLeft,
-            y: node.offsetTop,
-            width: node.offsetWidth,
-            height: node.offsetHeight,
-          },
-        },
-      } as LayoutChangeEvent);
+        x: nodeRect.left - (parentRect.left + parent.clientLeft) + parent.scrollLeft,
+        width: nodeRect.width,
+      });
     };
     report();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(report);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [id, onItemLayout]);
+  }, [id, index, onItemLayout]);
 
   const drag = useCallback(() => {
     // dnd-kit handles drag initiation via listeners

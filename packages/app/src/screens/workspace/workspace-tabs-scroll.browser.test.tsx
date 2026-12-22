@@ -1,8 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ScrollView } from "react-native";
-import { describe, expect, expectTypeOf, it } from "vitest";
-import type { useWorkspaceTabsScroll as UseWorkspaceTabsScrollContract } from "@/screens/workspace/workspace-tabs-scroll";
-import * as nativeWheelScroll from "@/screens/workspace/workspace-tabs-scroll.native";
+import { describe, expect, it } from "vitest";
 import * as webWheelScroll from "@/screens/workspace/workspace-tabs-scroll.web";
 
 const { useWorkspaceTabsScroll } = webWheelScroll;
@@ -57,7 +55,7 @@ async function attachStripToHook(
   enabled = true,
   refValue: unknown = strip,
 ): Promise<{ rerender: (props: WheelHookProps) => void; unmount: () => void }> {
-  const hook = renderHook(({ enabled: isEnabled }) => useWorkspaceTabsScroll(isEnabled, null), {
+  const hook = renderHook(({ enabled: isEnabled }) => useWorkspaceTabsScroll(isEnabled, null, []), {
     initialProps: { enabled: false },
   });
   (hook.result.current.ref as { current: ScrollView | null }).current = refValue as ScrollView;
@@ -73,15 +71,6 @@ function wheel(deltaY: number, options: Partial<WheelEventInit> = {}): WheelEven
 }
 
 describe("useWorkspaceTabsScroll", () => {
-  it("conforms to the shared platform hook signature", () => {
-    expectTypeOf(webWheelScroll.useWorkspaceTabsScroll).toEqualTypeOf<
-      typeof UseWorkspaceTabsScrollContract
-    >();
-    expectTypeOf(nativeWheelScroll.useWorkspaceTabsScroll).toEqualTypeOf<
-      typeof UseWorkspaceTabsScrollContract
-    >();
-  });
-
   it("pans a vertical wheel and prevents the browser default", async () => {
     const strip = createScrollableStrip();
     const activeListeners = recordWheelListener(strip);

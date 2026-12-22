@@ -1,13 +1,9 @@
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
-import type { LayoutChangeEvent, ScrollView } from "react-native";
+import type { ScrollView } from "react-native";
+import type { SortableInlineItemBounds } from "@/components/sortable-inline-list.types";
 import type { HorizontalViewportRange } from "@/components/ui/horizontal-scroll-boundary";
 import type { WorkspaceTabsScrollHandle } from "./workspace-tabs-scroll";
 import { resolveWorkspaceTabRevealScrollDelta } from "./workspace-tabs-wheel-scroll-core";
-
-interface ItemFrame {
-  x: number;
-  width: number;
-}
 
 const SETTLE_EPSILON = 1;
 
@@ -19,14 +15,14 @@ const SETTLE_EPSILON = 1;
 export function useWorkspaceTabsScroll(
   enabled: boolean,
   activeTabKey: string | null,
-  itemKeys?: readonly string[],
+  itemKeys: readonly string[],
 ): WorkspaceTabsScrollHandle {
   const ref = useRef<ScrollView>(null);
   const enabledRef = useRef(enabled);
   const activeTabKeyRef = useRef(activeTabKey);
   const observedViewportRef = useRef<HorizontalViewportRange>({ x: 0, width: 0 });
   const pendingTargetRef = useRef<{ key: string; x: number } | null>(null);
-  const itemBoundsRef = useRef(new Map<string, ItemFrame>());
+  const itemBoundsRef = useRef(new Map<string, SortableInlineItemBounds>());
 
   const scrollActiveTabIntoView = useCallback(() => {
     const key = activeTabKeyRef.current;
@@ -62,12 +58,10 @@ export function useWorkspaceTabsScroll(
   }, []);
 
   useLayoutEffect(() => {
-    if (itemKeys) {
-      const liveKeys = new Set(itemKeys);
-      for (const storedKey of itemBoundsRef.current.keys()) {
-        if (!liveKeys.has(storedKey)) {
-          itemBoundsRef.current.delete(storedKey);
-        }
+    const liveKeys = new Set(itemKeys);
+    for (const storedKey of itemBoundsRef.current.keys()) {
+      if (!liveKeys.has(storedKey)) {
+        itemBoundsRef.current.delete(storedKey);
       }
     }
     enabledRef.current = enabled;
@@ -102,12 +96,11 @@ export function useWorkspaceTabsScroll(
   );
 
   const onItemLayout = useCallback(
-    (key: string, event: LayoutChangeEvent) => {
-      const { x, width } = event.nativeEvent.layout;
+    (key: string, bounds: SortableInlineItemBounds) => {
       const previous = itemBoundsRef.current.get(key);
-      itemBoundsRef.current.set(key, { x, width });
+      itemBoundsRef.current.set(key, bounds);
       if (key === activeTabKeyRef.current) {
-        if (!previous || previous.x !== x || previous.width !== width) {
+        if (!previous || previous.x !== bounds.x || previous.width !== bounds.width) {
           pendingTargetRef.current = null;
         }
         scrollActiveTabIntoView();

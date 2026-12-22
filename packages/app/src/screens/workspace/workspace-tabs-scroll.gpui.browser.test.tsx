@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import type { LayoutChangeEvent, ScrollView } from "react-native";
+import type { ScrollView } from "react-native";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import type { useWorkspaceTabsScroll as UseWorkspaceTabsScrollContract } from "@/screens/workspace/workspace-tabs-scroll";
 import * as gpuiScroll from "@/screens/workspace/workspace-tabs-scroll.gpui";
@@ -7,14 +7,6 @@ import * as nativeScroll from "@/screens/workspace/workspace-tabs-scroll.native"
 import * as webScroll from "@/screens/workspace/workspace-tabs-scroll.web";
 
 const { useWorkspaceTabsScroll } = gpuiScroll;
-
-function layoutEvent(x: number, width: number): LayoutChangeEvent {
-  return {
-    nativeEvent: {
-      layout: { x, y: 0, width, height: 32 },
-    },
-  } as LayoutChangeEvent;
-}
 
 function attachScroller(
   hookResult: { current: ReturnType<typeof useWorkspaceTabsScroll> },
@@ -59,7 +51,7 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
     expect(scrollTo).not.toHaveBeenCalled();
 
     act(() => {
-      hook.result.current.onItemLayout?.("tab-5", layoutEvent(620, 120));
+      hook.result.current.onItemLayout?.("tab-5", { x: 620, width: 120 });
     });
     expect(scrollTo).toHaveBeenCalledTimes(1);
     expect(scrollTo).toHaveBeenLastCalledWith({ x: 340, animated: true });
@@ -76,9 +68,9 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
 
     act(() => {
       hook.result.current.onViewportChange?.({ x: 0, width: 300 });
-      hook.result.current.onItemLayout?.("tab-1", layoutEvent(6, 120));
-      hook.result.current.onItemLayout?.("tab-2", layoutEvent(130, 120));
-      hook.result.current.onItemLayout?.("tab-4", layoutEvent(380, 120));
+      hook.result.current.onItemLayout?.("tab-1", { x: 6, width: 120 });
+      hook.result.current.onItemLayout?.("tab-2", { x: 130, width: 120 });
+      hook.result.current.onItemLayout?.("tab-4", { x: 380, width: 120 });
     });
     expect(scrollTo).not.toHaveBeenCalled();
 
@@ -96,7 +88,7 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
     // Switching to an already visible tab does not scroll.
     scrollTo.mockClear();
     act(() => {
-      hook.result.current.onItemLayout?.("tab-3", layoutEvent(254, 120));
+      hook.result.current.onItemLayout?.("tab-3", { x: 254, width: 120 });
       hook.rerender({ enabled: true, activeTabKey: "tab-3" });
     });
     expect(scrollTo).not.toHaveBeenCalled();
@@ -108,7 +100,7 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
     expect(scrollTo).toHaveBeenLastCalledWith({ x: 6, animated: true });
   });
 
-  it("keeps observed viewport separate from a pending scroll target", () => {
+  it("keeps observed viewport separate from a pending scroll target and retries after interruption", () => {
     const scrollTo = vi.fn();
     const itemKeys = ["tab-1", "tab-4"];
     const hook = renderHook(
@@ -119,7 +111,7 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
 
     act(() => {
       hook.result.current.onViewportChange?.({ x: 0, width: 300 });
-      hook.result.current.onItemLayout?.("tab-4", layoutEvent(380, 120));
+      hook.result.current.onItemLayout?.("tab-4", { x: 380, width: 120 });
     });
     expect(scrollTo).toHaveBeenCalledTimes(1);
     expect(scrollTo).toHaveBeenLastCalledWith({ x: 200, animated: true });
@@ -130,8 +122,8 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
     });
     expect(scrollTo).toHaveBeenCalledTimes(1);
 
-    // Switching away and back while observed x is still 0 (animation cancelled/interrupted)
-    // still computes against the observed viewport range, not the stale target.
+    // Clear history so the retry assertion proves a fresh scroll request is issued.
+    scrollTo.mockClear();
     act(() => {
       hook.result.current.onViewportChange?.({ x: 0, width: 300 });
       hook.rerender({ enabled: true, activeTabKey: "tab-1" });
@@ -139,6 +131,7 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
     act(() => {
       hook.rerender({ enabled: true, activeTabKey: "tab-4" });
     });
+    expect(scrollTo).toHaveBeenCalledTimes(1);
     expect(scrollTo).toHaveBeenLastCalledWith({ x: 200, animated: true });
   });
 
@@ -152,7 +145,7 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
 
     act(() => {
       hook.result.current.onViewportChange?.({ x: 0, width: 500 });
-      hook.result.current.onItemLayout?.("tab-3", layoutEvent(300, 120));
+      hook.result.current.onItemLayout?.("tab-3", { x: 300, width: 120 });
     });
     expect(scrollTo).not.toHaveBeenCalled();
 
@@ -186,12 +179,12 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
 
     act(() => {
       hook.result.current.onViewportChange?.({ x: 0, width: 200 });
-      hook.result.current.onItemLayout?.("tab-2", layoutEvent(300, 120));
+      hook.result.current.onItemLayout?.("tab-2", { x: 300, width: 120 });
     });
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
-  it("scrolls once the scroller ref attaches after layout measurement", () => {
+  it("scrolls on the next item layout after the scroller ref attaches", () => {
     const scrollTo = vi.fn();
     const hook = renderHook(
       ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey, ["tab-2"]),
@@ -200,13 +193,13 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
 
     act(() => {
       hook.result.current.onViewportChange?.({ x: 0, width: 200 });
-      hook.result.current.onItemLayout?.("tab-2", layoutEvent(300, 120));
+      hook.result.current.onItemLayout?.("tab-2", { x: 300, width: 120 });
     });
     expect(scrollTo).not.toHaveBeenCalled();
 
     attachScroller(hook.result, scrollTo);
     act(() => {
-      hook.result.current.onItemLayout?.("tab-2", layoutEvent(300, 120));
+      hook.result.current.onItemLayout?.("tab-2", { x: 300, width: 120 });
     });
     expect(scrollTo).toHaveBeenCalledWith({ x: 220, animated: true });
   });
@@ -228,8 +221,8 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
 
     act(() => {
       hook.result.current.onViewportChange?.({ x: 0, width: 200 });
-      hook.result.current.onItemLayout?.("tab-1", layoutEvent(6, 120));
-      hook.result.current.onItemLayout?.("tab-2", layoutEvent(300, 120));
+      hook.result.current.onItemLayout?.("tab-1", { x: 6, width: 120 });
+      hook.result.current.onItemLayout?.("tab-2", { x: 300, width: 120 });
     });
     // Closing tab-2 removes its cached frame.
     act(() => {
@@ -243,7 +236,7 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
     expect(scrollTo).not.toHaveBeenCalled();
 
     act(() => {
-      hook.result.current.onItemLayout?.("tab-2", layoutEvent(130, 120));
+      hook.result.current.onItemLayout?.("tab-2", { x: 130, width: 120 });
     });
     expect(scrollTo).toHaveBeenCalledWith({ x: 50, animated: true });
   });

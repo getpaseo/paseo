@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { useDragSource, useDropTarget } from "./gpui-tab-drag";
 import type {
+  SortableInlineItemBounds,
   SortableInlineItemStyle,
   SortableInlineListProps,
 } from "./sortable-inline-list.types";
@@ -61,13 +62,16 @@ function SortableInlineListItem<T>({
   isActive: boolean;
   getItemData?: (item: T, index: number) => Record<string, unknown>;
   itemStyle?: SortableInlineItemStyle;
-  onItemLayout?: (id: string, event: LayoutChangeEvent) => void;
+  onItemLayout?: (id: string, bounds: SortableInlineItemBounds) => void;
 }): ReactElement {
   const itemData = useMemo(() => getItemData?.(item, index), [getItemData, item, index]);
   const source = useDragSource(itemData);
   const target = useDropTarget(itemData);
   const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => onItemLayout?.(id, event),
+    (event: LayoutChangeEvent) => {
+      const { x, width } = event.nativeEvent.layout;
+      onItemLayout?.(id, { x, width });
+    },
     [id, onItemLayout],
   );
   const info: DraggableRenderItemInfo<T> = {

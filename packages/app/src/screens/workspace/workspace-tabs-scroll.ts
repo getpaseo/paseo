@@ -1,11 +1,12 @@
 import type { RefObject } from "react";
-import type { LayoutChangeEvent, ScrollView } from "react-native";
+import type { ScrollView } from "react-native";
+import type { SortableInlineItemBounds } from "@/components/sortable-inline-list.types";
 import type { HorizontalViewportRange } from "@/components/ui/horizontal-scroll-boundary";
 
 export interface WorkspaceTabsScrollHandle {
   ref: RefObject<ScrollView | null>;
   onViewportChange?: (range: HorizontalViewportRange) => void;
-  onItemLayout?: (key: string, event: LayoutChangeEvent) => void;
+  onItemLayout?: (key: string, bounds: SortableInlineItemBounds) => void;
 }
 
 // The platform files provide the runtime implementation; this declaration keeps the
@@ -13,5 +14,5 @@ export interface WorkspaceTabsScrollHandle {
 export declare function useWorkspaceTabsScroll(
   enabled: boolean,
   activeTabKey: string | null,
-  itemKeys?: readonly string[],
+  itemKeys: readonly string[],
 ): WorkspaceTabsScrollHandle;

@@ -11,7 +11,7 @@ import {
 export function useWorkspaceTabsScroll(
   enabled: boolean,
   activeTabKey: string | null,
-  _itemKeys?: readonly string[],
+  _itemKeys: readonly string[],
 ): WorkspaceTabsScrollHandle {
   const scrollRef = useRef<ScrollView>(null);
 
