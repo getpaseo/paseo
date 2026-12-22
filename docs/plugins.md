@@ -557,8 +557,11 @@ fails. The guarantee does not cover:
    lookup during create when no model is set.
 3. Host-side operations run unwrapped: availability and capability probes (the ACP connection's
    initialize probe included), catalog and session listing, version and update commands, usage
-   queries, and Codex native archive and unarchive.
-4. Optional plugins can fail or exit while the daemon keeps running, so a later open runs unwrapped
+   queries, and Codex native archive and unarchive. The version check Claude runs while opening a
+   session is the exception: it goes through the wrap.
+4. Daemon Git (`runGitCommand`) and forge CLIs (`gh`, `glab`, `tea`) run on the host, outside any
+   wrap.
+5. Optional plugins can fail or exit while the daemon keeps running, so a later open runs unwrapped
    unless you mark the wrap plugin as required (`required: true`). Required plugins block startup
    until they load and stop the daemon if they exit unexpectedly.
 
