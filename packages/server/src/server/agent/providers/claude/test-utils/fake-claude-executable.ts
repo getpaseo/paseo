@@ -25,7 +25,7 @@ export async function createFakeClaudeExecutable(
   const executable = path.join(dir, "claude");
   const probeLog = path.join(dir, "probes");
   const brokenFlag = path.join(dir, "broken");
-  let release = 0;
+  let installedSize = 0;
 
   async function install(releaseModels: string[]): Promise<void> {
     const response = {
@@ -41,10 +41,7 @@ export async function createFakeClaudeExecutable(
         supportsFastMode: true,
       })),
     };
-    release += 1;
-    await writeFile(
-      executable,
-      `#!${process.execPath}
+    const script = `#!${process.execPath}
 const fs = require("node:fs");
 if (process.argv.includes("--version")) {
   console.log("2.1.400 (Claude Code)");
@@ -64,10 +61,12 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     },
   }));
 });
-// release ${"+".repeat(release)}
-`,
-      { mode: 0o755 },
-    );
+`;
+    // Pad past the previous install, so shorter model names cannot keep the size.
+    const unpaddedSize = Buffer.byteLength(`${script}//\n`);
+    installedSize = Math.max(unpaddedSize, installedSize + 1);
+    const padding = "+".repeat(installedSize - unpaddedSize);
+    await writeFile(executable, `${script}//${padding}\n`, { mode: 0o755 });
   }
 
   await install(models);
