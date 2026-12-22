@@ -44,6 +44,11 @@ starts every configured, enabled plugin, while disabling tears them down without
 daemon unless an enabled plugin is marked `required: true`. Plugin source entries remain
 lifecycle-owned and do not reload from manual config edits.
 
+At daemon startup and on global enable, plugins start concurrently and publish in a fixed order:
+built-ins in their listed order, then configured plugins in `config.json` order. A duplicate
+provider, usage source, tunnel provider or authentication source ID goes to the plugin published
+first, so do not rely on another plugin's contributions existing while yours initializes.
+
 Setting `required: true` on an enabled plugin makes it a hard dependency of the daemon. During
 startup, `scheduleService.recover()` runs before plugins so downtime recovery keeps its cutoff,
 `pluginRuntime.start()` starts plugins before `scheduleService.start()`, `restartRecovery`, and

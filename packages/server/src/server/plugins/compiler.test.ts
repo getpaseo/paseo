@@ -1,4 +1,4 @@
-import { execFile, fork, type ForkOptions } from "node:child_process";
+import { type ChildProcess, execFile, fork, type ForkOptions } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -1208,9 +1208,11 @@ it("preserves filesystem error metadata for a missing entry", async () => {
 it("forks the compiler worker with windowsHide enabled", async () => {
   const entries = await createSplitPlugin();
   const observedOptions: Array<ForkOptions | undefined> = [];
-  const isolatedCompiler = new PluginCompiler((modulePath, args, options) => {
-    observedOptions.push(options);
-    return fork(modulePath, args, options);
+  const isolatedCompiler = new PluginCompiler({
+    forkWorker: (modulePath, args, options) => {
+      observedOptions.push(options);
+      return fork(modulePath, args, options);
+    },
   });
 
   const { clientBundle } = await isolatedCompiler.run({
@@ -1225,4 +1227,110 @@ it("forks the compiler worker with windowsHide enabled", async () => {
       windowsHide: true,
     }),
   ]);
+});
+
+describe("compiler worker pool", () => {
+  // Records every worker forked and the most tasks the workers ever held at once.
+  function observeCompiler(options: { poolSize?: number; onTask?: (worker: number) => void } = {}) {
+    const workers: ChildProcess[] = [];
+    let busy = 0;
+    let peak = 0;
+    const compiler = new PluginCompiler({
+      poolSize: options.poolSize,
+      forkWorker: (modulePath, args, forkOptions) => {
+        const worker = fork(modulePath, args, forkOptions);
+        const index = workers.push(worker) - 1;
+        const send = worker.send.bind(worker) as (...input: unknown[]) => boolean;
+        worker.send = ((...input: unknown[]) => {
+          busy += 1;
+          peak = Math.max(peak, busy);
+          const sent = send(...input);
+          options.onTask?.(index);
+          return sent;
+        }) as ChildProcess["send"];
+        worker.on("message", (reply: { kind: string }) => {
+          if (reply.kind !== "log") busy -= 1;
+        });
+        return worker;
+      },
+    });
+    return { compiler, workers, peak: () => peak };
+  }
+
+  async function clientTask() {
+    const entries = await createSplitPlugin();
+    return { kind: "entries" as const, entries: { client: entries.client, server: null } };
+  }
+
+  const compiled = expect.objectContaining({
+    clientBundle: expect.stringContaining("Client contribution"),
+  });
+
+  function hasExited(worker: ChildProcess): boolean {
+    return worker.exitCode !== null || worker.signalCode !== null;
+  }
+
+  it("runs two tasks in parallel by default and never forks more workers", async () => {
+    const observed = observeCompiler();
+    const task = await clientTask();
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () => observed.compiler.run(task)),
+      );
+
+      expect(results).toEqual(Array.from({ length: 5 }, () => compiled));
+      expect(observed.peak()).toBe(2);
+      expect(observed.workers).toHaveLength(2);
+    } finally {
+      await observed.compiler.close();
+    }
+  }, 30_000);
+
+  it("reuses one worker for tasks that do not overlap", async () => {
+    const observed = observeCompiler({ poolSize: 3 });
+    const task = await clientTask();
+    try {
+      await observed.compiler.run(task);
+      await observed.compiler.run(task);
+
+      expect(observed.workers).toHaveLength(1);
+    } finally {
+      await observed.compiler.close();
+    }
+  }, 30_000);
+
+  it("fails only the task of a worker that crashes and drains the rest", async () => {
+    const observed = observeCompiler({
+      onTask: (worker) => {
+        if (worker === 0) observed.workers[0]!.kill("SIGKILL");
+      },
+    });
+    const task = await clientTask();
+    try {
+      const results = await Promise.allSettled(
+        Array.from({ length: 4 }, () => observed.compiler.run(task)),
+      );
+
+      expect(results.map(({ status }) => status)).toEqual([
+        "rejected",
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+      ]);
+    } finally {
+      await observed.compiler.close();
+    }
+  }, 30_000);
+
+  it("finishes accepted tasks and leaves no worker running once closed", async () => {
+    const observed = observeCompiler();
+    const task = await clientTask();
+    const running = Array.from({ length: 3 }, () => observed.compiler.run(task));
+
+    await observed.compiler.close();
+
+    expect(await Promise.all(running)).toEqual([compiled, compiled, compiled]);
+    expect(observed.workers).toHaveLength(2);
+    expect(observed.workers.map(hasExited)).toEqual([true, true]);
+  }, 30_000);
 });

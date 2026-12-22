@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { startInPublishOrder } from "../publish-order.js";
+
 export const builtinPlugins = [
   "antigravity-provider",
   "claude-usage-source",
@@ -56,9 +58,12 @@ export class BuiltinPluginLoader {
     this.ids = new Set(list);
   }
 
-  async load(start: (plugin: BuiltinPlugin) => Promise<void>): Promise<void> {
-    for (const id of this.list) {
-      await start({ id, directory: path.join(this.root, id) });
-    }
+  async load(
+    start: (plugin: BuiltinPlugin, publishTurn: Promise<unknown>) => Promise<void>,
+  ): Promise<void> {
+    await startInPublishOrder({
+      items: this.list,
+      start: (id, publishTurn) => start({ id, directory: path.join(this.root, id) }, publishTurn),
+    });
   }
 }

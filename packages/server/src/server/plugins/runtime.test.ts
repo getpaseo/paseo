@@ -70,6 +70,8 @@ function createReloadChild(
   events: string[],
   methods: string[] = [],
   providers: Array<{ id: string; label: string }> = [],
+  // Extra fields of the ready message. Returning a promise holds the child in initialization.
+  ready: (pluginId: string) => object | Promise<object> = () => ({}),
 ) {
   const listeners = new Map<string, Array<(message: never) => void>>();
   const emit = (event: string, message: unknown) => {
@@ -80,11 +82,14 @@ function createReloadChild(
     stderr: new PassThrough(),
     connected: true,
     killed: false,
-    send(message: { type: string }, callback?: (error: Error | null) => void) {
+    send(message: { type: string; pluginId?: string }, callback?: (error: Error | null) => void) {
       callback?.(null);
       if (message.type === "initialize") {
         events.push(`start:${name}`);
-        queueMicrotask(() => emit("message", { type: "ready", methods, providers }));
+        queueMicrotask(async () => {
+          const extra = await ready(message.pluginId!);
+          emit("message", { type: "ready", methods, providers, ...extra });
+        });
       }
       if (message.type === "shutdown") {
         events.push(`shutdown:${name}`);
@@ -113,6 +118,10 @@ function createReloadChild(
     },
     emitMessage(message: unknown) {
       emit("message", message);
+    },
+    exit() {
+      this.connected = false;
+      emit("close", null);
     },
   };
 }
@@ -3040,4 +3049,182 @@ describe("worktree manager & tunnel output evolvability", () => {
       await runtime.stopAll();
     }
   });
+});
+
+describe("startup publication order", () => {
+  const source = "export default function contribute() { return () => {}; }";
+
+  function sharedLogin(pluginId: string) {
+    return {
+      id: "shared-login",
+      label: pluginId,
+      methods: [{ id: "token", label: "Token" }],
+      supportsRevoke: false,
+    };
+  }
+
+  // Children in spawn order, plus the plugin IDs that reached initialization.
+  function createChildren(ready: (pluginId: string) => object | Promise<object> = () => ({})) {
+    const events: string[] = [];
+    const launched: string[] = [];
+    const children: ReturnType<typeof createReloadChild>[] = [];
+    const spawnChild = () => {
+      const child = createReloadChild("child", events, [], [], (pluginId) => {
+        launched.push(pluginId);
+        return ready(pluginId);
+      });
+      children.push(child);
+      return child as never;
+    };
+    return { events, launched, children, spawnChild };
+  }
+
+  async function settled(starting: Promise<void>): Promise<void> {
+    await Promise.allSettled([starting]);
+  }
+
+  it("gives a duplicate authentication source to the plugin whose turn comes first", async () => {
+    const fake = createChildren((pluginId) => ({
+      authenticationSources: [sharedLogin(pluginId)],
+    }));
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const first = await createPlugin("turn-first", source);
+    const second = await createPlugin("turn-second", source);
+    const turn = Promise.withResolvers<void>();
+    const startingFirst = runtime.startPlugin("turn-first", first, () => true, turn.promise);
+    const startingSecond = runtime.startPlugin(
+      "turn-second",
+      second,
+      () => true,
+      settled(startingFirst),
+    );
+    const secondRejected = expect(startingSecond).rejects.toThrow(
+      "Duplicate authentication source: shared-login",
+    );
+    try {
+      await expect.poll(() => fake.launched.length, { timeout: 10_000 }).toBe(2);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(runtime.authentication.list()).toEqual([]);
+
+      turn.resolve();
+      await startingFirst;
+      await secondRejected;
+
+      expect(runtime.authentication.list()).toMatchObject([{ label: "turn-first" }]);
+      expect(runtime.catalog().map(({ id }) => id)).toEqual(["turn-first"]);
+    } finally {
+      turn.resolve();
+      await runtime.stopAll();
+    }
+  }, 20_000);
+
+  it("stops a ready plugin that is still waiting for its turn", async () => {
+    const fake = createChildren();
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const directory = await createPlugin("waiting", source);
+    const turn = Promise.withResolvers<void>();
+    const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
+    const rejected = expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
+
+    await expect.poll(() => runtime.stopPluginById("waiting"), { timeout: 10_000 }).toBe(true);
+    expect(fake.events).toEqual(["start:child", "shutdown:child", "exit:child"]);
+    turn.resolve();
+
+    await rejected;
+    expect(runtime.catalog()).toEqual([]);
+  }, 20_000);
+
+  it("stops plugins waiting for their turn when the runtime stops", async () => {
+    const fake = createChildren();
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const directory = await createPlugin("waiting", source);
+    const turn = Promise.withResolvers<void>();
+    const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
+    const rejected = expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
+    await expect.poll(() => fake.launched, { timeout: 10_000 }).toEqual(["waiting"]);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    await runtime.stopAll();
+    expect(fake.events).toEqual(["start:child", "shutdown:child", "exit:child"]);
+    turn.resolve();
+
+    await rejected;
+    expect(runtime.catalog()).toEqual([]);
+  }, 20_000);
+
+  it("fails a start whose process exits while it waits for its turn", async () => {
+    const fake = createChildren();
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const directory = await createPlugin("waiting", source);
+    const turn = Promise.withResolvers<void>();
+    const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
+    const rejected = expect(starting).rejects.toThrow("Plugin process exited: waiting");
+    await expect.poll(() => fake.launched, { timeout: 10_000 }).toEqual(["waiting"]);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    fake.children[0]!.exit();
+    turn.resolve();
+
+    await rejected;
+    expect(runtime.catalog()).toEqual([]);
+  }, 20_000);
+
+  it("initializes no more plugin processes at once than the launch limit", async () => {
+    const ids = ["one", "two", "three", "four"];
+    const gates = new Map(ids.map((id) => [id, Promise.withResolvers<object>()]));
+    const fake = createChildren((pluginId) => gates.get(pluginId)!.promise);
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchConcurrency: 2 });
+    const directories = await Promise.all(ids.map((id) => createPlugin(id, source)));
+    const compiled = new Set<string>();
+    const cancelled = new Set<string>();
+    const canPublish = (id: string) => () => {
+      compiled.add(id);
+      return !cancelled.has(id);
+    };
+    const starts = new Map(
+      ids.map((id, index) => [id, runtime.startPlugin(id, directories[index]!, canPublish(id))]),
+    );
+    const outcomes = Promise.allSettled(starts.values());
+    try {
+      await expect.poll(() => compiled.size, { timeout: 10_000 }).toBe(4);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(fake.launched).toHaveLength(2);
+
+      gates.get(fake.launched[0]!)!.resolve({});
+      await expect.poll(() => fake.launched.length).toBe(3);
+
+      const queued = ids.find((id) => !fake.launched.includes(id))!;
+      cancelled.add(queued);
+      for (const gate of gates.values()) gate.resolve({});
+      await outcomes;
+
+      expect(fake.launched).not.toContain(queued);
+      await expect(starts.get(queued)).rejects.toThrow(`Plugin start cancelled: ${queued}`);
+      expect(runtime.catalog()).toHaveLength(3);
+    } finally {
+      for (const gate of gates.values()) gate.resolve({});
+      await runtime.stopAll();
+    }
+  }, 30_000);
+
+  it("frees the launch slot while a ready plugin waits for its turn", async () => {
+    const fake = createChildren();
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchConcurrency: 1 });
+    const earlier = await createPlugin("earlier", source);
+    const later = await createPlugin("later", source);
+    const earlierSettled = Promise.withResolvers<void>();
+    const startingLater = runtime.startPlugin("later", later, () => true, earlierSettled.promise);
+    try {
+      await expect.poll(() => fake.launched, { timeout: 10_000 }).toEqual(["later"]);
+      const startingEarlier = runtime.startPlugin("earlier", earlier);
+      void settled(startingEarlier).then(earlierSettled.resolve);
+
+      await Promise.all([startingEarlier, startingLater]);
+
+      expect(runtime.catalog().map(({ id }) => id)).toEqual(["earlier", "later"]);
+    } finally {
+      earlierSettled.resolve();
+      await runtime.stopAll();
+    }
+  }, 20_000);
 });
