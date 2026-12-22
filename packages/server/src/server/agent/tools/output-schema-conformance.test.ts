@@ -397,9 +397,8 @@ function createConformanceDeps(options?: {
     ensureAgentInitialized: createTestEnsureAgentInitialized((agentId) => agents.get(agentId)),
     effectiveOptionsFor: (_provider, own) => own ?? {},
     resolveCapabilitiesFor: () => null,
-    assertSettingsMutationAllowedDuringSwitch: () => {},
     createAgent: async () => targetAgent,
-    setAgentMode: async () => null,
+    applyAgentConfig: async () => null,
     updateAgentMetadata: async () => {},
     getActiveCaller: () => null,
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
@@ -427,9 +426,8 @@ function createConformanceDeps(options?: {
     | "ensureAgentInitialized"
     | "effectiveOptionsFor"
     | "resolveCapabilitiesFor"
-    | "assertSettingsMutationAllowedDuringSwitch"
     | "createAgent"
-    | "setAgentMode"
+    | "applyAgentConfig"
     | "updateAgentMetadata"
     | "getActiveCaller"
     | "archiveAgentForClient"

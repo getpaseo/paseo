@@ -264,11 +264,7 @@ function buildAgentManagerSpies() {
       permission: null,
       lastMessage: null,
     }),
-    assertSettingsMutationAllowedDuringSwitch: vi.fn(),
-    setAgentMode: vi.fn().mockResolvedValue(undefined),
-    setAgentModel: vi.fn().mockResolvedValue(undefined),
-    setAgentThinkingOption: vi.fn().mockResolvedValue(undefined),
-    setAgentOptions: vi.fn().mockResolvedValue(undefined),
+    applyAgentConfig: vi.fn().mockResolvedValue(null),
     setLabels: vi.fn().mockResolvedValue(undefined),
     setTitle: vi.fn().mockResolvedValue(undefined),
     updateAgentMetadata: vi.fn().mockResolvedValue(undefined),
@@ -291,6 +287,7 @@ function buildAgentManagerSpies() {
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     resolveCapabilitiesFor: () => null,
     ensureAgentInitialized: createTestEnsureAgentInitialized(getAgent),
+    ensureInteractiveSession: vi.fn(async (agentId: string) => getAgent(agentId)),
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
     hasPendingTurnWork: vi.fn().mockReturnValue(false),
@@ -1758,6 +1755,54 @@ describe("create_agent MCP tool", () => {
     workspace: { kind: "existing" as const, workspaceId, ...(cwd ? { cwd } : {}) },
   });
   const ensureWorkspaceForCreate = async () => "workspace-created";
+
+  it("advertises the provider/model format without recommending a fixed model", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      ensureWorkspaceForCreate,
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+
+    try {
+      const { tools } = await client.listTools();
+      const createAgent = tools.find((tool) => tool.name === "create_agent");
+      expect(createAgent).toMatchObject({
+        description: expect.stringContaining("<provider>/<model>"),
+        inputSchema: {
+          properties: {
+            provider: { description: expect.stringContaining("<provider>/<model>") },
+          },
+          required: expect.arrayContaining(["provider"]),
+        },
+      });
+      expect(createAgent?.description).not.toContain("gpt-5.4");
+      expect(JSON.stringify(createAgent?.inputSchema.properties?.provider)).not.toContain(
+        "list_models",
+      );
+      expect(JSON.stringify(createAgent?.inputSchema.properties?.provider)).not.toContain(
+        "gpt-5.4",
+      );
+
+      for (const provider of ["codex", "codex/"]) {
+        const result = await client.callTool({
+          name: "create_agent",
+          arguments: { title: "Test worker", provider, initialPrompt: "Reply OK." },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.content).toEqual([
+          { type: "text", text: expect.stringContaining("<provider>/<model>") },
+        ]);
+        expect(JSON.stringify(result.content)).not.toContain("gpt-5.4");
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 
   it("requires a concise title no longer than 60 characters", async () => {
     const { agentManager, agentStorage } = createTestDeps();
@@ -6764,10 +6809,13 @@ describe("update_agent MCP tool", () => {
 
     const response = await tool.handler(input);
 
-    expect(spies.agentManager.setAgentMode).toHaveBeenCalledWith("agent-1", "full-access");
-    expect(spies.agentManager.setAgentModel).toHaveBeenCalledWith("agent-1", "gpt-5.4");
-    expect(spies.agentManager.setAgentThinkingOption).toHaveBeenCalledWith("agent-1", "high");
-    expect(spies.agentManager.setAgentOptions).toHaveBeenCalledWith("agent-1", { fast_mode: true });
+    expect(spies.agentManager.applyAgentConfig).toHaveBeenCalledTimes(1);
+    expect(spies.agentManager.applyAgentConfig).toHaveBeenCalledWith("agent-1", {
+      modelId: "gpt-5.4",
+      modeId: "full-access",
+      thinkingOptionId: "high",
+      options: { fast_mode: true },
+    });
     expect(spies.agentManager.updateAgentMetadata).toHaveBeenCalledWith("agent-1", {
       title: "Updated agent",
       labels: { role: "worker" },
@@ -6789,45 +6837,13 @@ describe("update_agent MCP tool", () => {
 
     expect(response.structuredContent).toEqual({ success: true });
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentModel).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentThinkingOption).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentOptions).not.toHaveBeenCalled();
-  });
-
-  it("rejects settings during a provider switch before resuming or applying them", async () => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.assertSettingsMutationAllowedDuringSwitch.mockImplementation(() => {
-      throw new Error("Cannot update settings while agent agent-1 is switching providers");
-    });
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      providerSnapshotManager: createOpenCodeManager().manager,
-      logger,
-    });
-
-    await expect(
-      registeredTool(server, "update_agent").handler({
-        agentId: "agent-1",
-        settings: { modeId: "full-access" },
-      }),
-    ).rejects.toThrow("switching providers");
-    await expect(
-      registeredTool(server, "set_agent_mode").handler({
-        agentId: "agent-1",
-        modeId: "full-access",
-      }),
-    ).rejects.toThrow("switching providers");
-
-    expect(spies.agentManager.loadAgentFromRecord).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
+    expect(spies.agentManager.applyAgentConfig).not.toHaveBeenCalled();
   });
 
   it("does not update metadata when runtime settings fail", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockReturnValue(createManagedAgent({ id: "agent-1" }));
-    spies.agentManager.setAgentOptions.mockRejectedValue(new Error("unsupported feature"));
+    spies.agentManager.applyAgentConfig.mockRejectedValue(new Error("unsupported feature"));
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,

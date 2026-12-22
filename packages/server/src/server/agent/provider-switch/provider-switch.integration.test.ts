@@ -880,10 +880,10 @@ describe("AgentManager provider switching", () => {
     expect(reloaded.profile).toEqual(created.profile);
 
     // Same-provider adopt ignores differing systemPrompt, adopts matching systemPrompt.
-    await manager.adoptAgentProfile(created.id, "developer");
+    await manager.applyAgentConfig(created.id, { profileId: "developer" });
     expect(manager.getAgent(created.id)?.profile?.id).toBe("team-lead");
 
-    await manager.adoptAgentProfile(created.id, "lead-codex");
+    await manager.applyAgentConfig(created.id, { profileId: "lead-codex" });
     expect(manager.getAgent(created.id)?.profile).toEqual({
       id: "lead-codex",
       name: "Lead Codex",

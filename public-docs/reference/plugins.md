@@ -3079,6 +3079,8 @@ Unknown providers render Paseo's standard provider fallback.
 | `agentId`                 | The conversation's agent ID.                                                    |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
 
+Footer items do not receive the plugin client as a prop. To play audio, pass `client.playAudio` from the contribution closure to the component. You can also play audio from a command or action handler that has access to the client.
+
 The host gives each item a raw bounded canvas at the chat column width with no imposed horizontal padding or card chrome. Supply your own spacing and styling, or return `null` when there is nothing to show (returning `null` keeps empty-chat prompts intact).
 
 Plugin footer items render in registration order before Paseo's turn status row, pending permission cards, and composer bottom clearance, so Paseo's own approvals stay closest to the composer. Each item renders in its own error boundary; a throw in one item does not break other plugins or the transcript. Interactive agent tabs, sheets, and `<AgentChat />` embeds render footer items, while read-only subagent views omit them.
@@ -3454,6 +3456,8 @@ export default function contribute(server: PluginServerContext) {
 | `version`                      | Required positive integer describing the schema, independent of the write revision.                                                                                                             |
 | `schema`                       | Zod schema for JSON values. Supply defaults so parsing `{}` produces a complete document.                                                                                                       |
 | `migrate(values, fromVersion)` | Optional synchronous or asynchronous conversion from an older stored version. Its output must pass the current schema.                                                                          |
+
+Pass the device definition directly to `useSettings` in a client component. No registration is needed. `server.registerSettings` accepts only host definitions. Passing a device definition prevents the plugin from loading.
 
 Call `useSettings(preferences)` in any contributed component. It returns a discriminated state:
 

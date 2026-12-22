@@ -1,3 +1,4 @@
+import { CompactSidebarTopChrome } from "./desktop/compact-sidebar-top-chrome";
 import { router } from "expo-router";
 import { SidebarViewSlot, useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
@@ -93,7 +94,7 @@ import {
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
-import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
+import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
 import { systemBackPress, type BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
@@ -539,7 +540,7 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   newWorkspaceLabel: string;
 }) {
   if (isCompact) {
-    return <WindowChromeSafeArea placement="below" />;
+    return <CompactSidebarTopChrome />;
   }
   return (
     <DesktopSidebarTopChrome

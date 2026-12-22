@@ -827,6 +827,8 @@ test("publishes the thinking level returned by live ACP mode and model switches"
   await withRestartedThinkingChat(
     { loadModel: "second-model", savedMode: "plan" },
     async (client, agentId) => {
+      // Config writes on an asleep chat no longer wake the provider session.
+      await client.refreshAgent(agentId);
       await client.setAgentThinkingOption(agentId, "low");
 
       await client.setAgentMode(agentId, "agent");

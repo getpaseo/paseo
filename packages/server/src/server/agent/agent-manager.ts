@@ -103,7 +103,11 @@ import type {
   UploadedImage,
   UserMessageAuthor,
 } from "@getpaseo/protocol/agent-types";
-import { dedupeSlashCommands, toStoredAgentRecord } from "./agent-projections.js";
+import {
+  dedupeSlashCommands,
+  normalizeThinkingOptionId,
+  toStoredAgentRecord,
+} from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -455,6 +459,157 @@ export type UsageObservedListener = (
   agentId: string,
   observation: Extract<AgentStreamEvent, { type: "usage_observed" }>,
 ) => void;
+
+/**
+ * Three-state config patch: `undefined` leaves the field alone, `null` clears back to default
+ * (for `modeId`, asleep sessions clear to default while running sessions reject `null`),
+ * and any concrete value sets the field. Empty/whitespace `modeId` strings are rejected on
+ * both awake and asleep sessions.
+ */
+export interface AgentConfigPatch {
+  modelId?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  options?: ProviderOptionsPatch;
+  /**
+   * Profile attribution only; it never changes launch settings. Applied last, and only when
+   * the agent's system prompt still matches the profile's, so a rejected step never claims it.
+   */
+  profileId?: string;
+}
+
+export interface ApplyAgentConfigOptions {
+  expectedProvider?: AgentProvider;
+}
+
+function pickDefinedOptions(patch: ProviderOptionsPatch | undefined): ProviderOptionsPatch {
+  if (!patch) return {};
+  return Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
+}
+
+function normalizeConfigPatch(patch: AgentConfigPatch): AgentConfigPatch {
+  const options = pickDefinedOptions(patch.options);
+  const entries = Object.entries({
+    ...patch,
+    options: Object.keys(options).length > 0 ? options : undefined,
+  }).filter(([, value]) => value !== undefined);
+  return Object.fromEntries(entries) as AgentConfigPatch;
+}
+
+function normalizeConfigIdentifier(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  return value.trim().length > 0 ? value : null;
+}
+
+function setOrDeleteConfigKey<K extends "model" | "modeId" | "thinkingOptionId">(
+  config: NonNullable<StoredAgentRecord["config"]>,
+  key: K,
+  value: string | null,
+): void {
+  if (value === null) {
+    delete config[key];
+    return;
+  }
+  config[key] = value;
+}
+
+function applyConfigModelField(input: {
+  nextConfig: NonNullable<StoredAgentRecord["config"]>;
+  runtimeInfo: AgentRuntimeInfo | undefined;
+  modelId: string | null;
+}): { nextRuntimeInfo: AgentRuntimeInfo | undefined; modelChanged: boolean } {
+  const { nextConfig, runtimeInfo, modelId } = input;
+  const normalizedModelId = normalizeConfigIdentifier(modelId);
+  const previousModel = normalizeConfigIdentifier(nextConfig.model ?? runtimeInfo?.model);
+  const previousRuntimeModel = normalizeConfigIdentifier(runtimeInfo?.model);
+  const modelChanged =
+    previousModel !== normalizedModelId ||
+    (runtimeInfo !== undefined && previousRuntimeModel !== normalizedModelId);
+  setOrDeleteConfigKey(nextConfig, "model", normalizedModelId);
+  if (!runtimeInfo) {
+    return { nextRuntimeInfo: undefined, modelChanged };
+  }
+  return {
+    nextRuntimeInfo: { ...runtimeInfo, model: normalizedModelId },
+    modelChanged,
+  };
+}
+
+function mergeOwnProviderOptions(input: {
+  options: ProviderOptions | undefined;
+  patch: ProviderOptionsPatch;
+}): ProviderOptions | undefined {
+  const merged = applyProviderOptionsPatch(input);
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+function applyConfigPatchToStoredRecord(input: {
+  record: StoredAgentRecord;
+  patch: AgentConfigPatch;
+  existingOptions: ProviderOptions | undefined;
+  /** Resolved profile attribution to store, when the patch adopts one. */
+  profile?: AgentProfileRef;
+  updatedAt: string;
+}): StoredAgentRecord {
+  const { record, patch, existingOptions, updatedAt } = input;
+  const nextConfig: NonNullable<StoredAgentRecord["config"]> = { ...record.config };
+  let nextRuntimeInfo = record.runtimeInfo ? { ...record.runtimeInfo } : undefined;
+  let nextLastModeId = record.lastModeId ?? null;
+  let modelChanged = false;
+
+  // Order matches live execution: model -> mode -> thinking -> options.
+  if (patch.modelId !== undefined) {
+    const applied = applyConfigModelField({
+      nextConfig,
+      runtimeInfo: nextRuntimeInfo,
+      modelId: patch.modelId,
+    });
+    nextRuntimeInfo = applied.nextRuntimeInfo;
+    modelChanged = applied.modelChanged;
+  }
+
+  if (patch.modeId !== undefined) {
+    const normalizedModeId = normalizeConfigIdentifier(patch.modeId);
+    setOrDeleteConfigKey(nextConfig, "modeId", normalizedModeId);
+    nextLastModeId = normalizedModeId;
+    if (nextRuntimeInfo) {
+      nextRuntimeInfo.modeId = normalizedModeId;
+    }
+  }
+
+  if (patch.thinkingOptionId !== undefined) {
+    const normalizedThinkingOptionId = normalizeThinkingOptionId(patch.thinkingOptionId);
+    setOrDeleteConfigKey(nextConfig, "thinkingOptionId", normalizedThinkingOptionId);
+    if (nextRuntimeInfo) {
+      nextRuntimeInfo.thinkingOptionId = normalizedThinkingOptionId;
+    }
+  }
+
+  if (patch.options) {
+    const mergedOptions = mergeOwnProviderOptions({
+      options: existingOptions,
+      patch: patch.options,
+    });
+    if (mergedOptions) {
+      nextConfig.providerOptions = mergedOptions;
+    } else {
+      delete nextConfig.providerOptions;
+    }
+  }
+
+  const nextRecord: StoredAgentRecord = {
+    ...record,
+    config: Object.keys(nextConfig).length > 0 ? nextConfig : null,
+    lastModeId: nextLastModeId,
+    ...(nextRuntimeInfo ? { runtimeInfo: nextRuntimeInfo } : {}),
+    ...(input.profile ? { profile: input.profile } : {}),
+    updatedAt,
+  };
+  if (modelChanged) {
+    delete nextRecord.controls;
+  }
+  return nextRecord;
+}
 
 export type AgentManagerEvent =
   | { type: "agent_state"; agent: ManagedAgent }
@@ -4292,31 +4447,18 @@ export class AgentManager {
       },
       "agent.manager.close.start",
     );
-    await this.drainSessionEvents(agentId);
-    if (canClose && !canClose()) return null;
-    this.runtimeClosingSessions.add(agent.session);
-    // Retain ownership until shutdown succeeds. A failed close may still own a
-    // native writer, so publishing a resumable closed snapshot would orphan it.
-    try {
-      await agent.session.close();
-    } catch (error) {
-      this.runtimeClosingSessions.delete(agent.session);
-      throw error;
-    }
-    await this.drainSessionEvents(agentId);
-    await this.cancelRunningProviderSubagents(agentId);
-    // close() drops the session's subscribers before the provider could report an empty list.
-    this.clearProviderBackgroundWork(agentId);
-    const closedAgent = await this.prepareAgentForClosure(agent, "agent closed");
-
     let persistError: unknown;
-    try {
-      await this.persistSnapshot(closedAgent);
-    } catch (error) {
-      persistError = error;
-    }
-    this.detachPluginTools(agentId);
-    this.mcpTokenRegistry.revoke(agentId);
+    const closedAgent = await this.shutdownAgentRuntimeUnlocked(agentId, {
+      canClose,
+      beforeRelease: async (closed) => {
+        try {
+          await this.persistSnapshot(closed);
+        } catch (error) {
+          persistError = error;
+        }
+      },
+    });
+    if (!closedAgent) return null;
     this.emitClosedAgent(closedAgent, {
       persist: false,
       emitState: persistError !== undefined ? true : options?.emitState,
@@ -4333,6 +4475,39 @@ export class AgentManager {
 
     if (persistError !== undefined) {
       throw persistError;
+    }
+    return closedAgent;
+  }
+
+  private async shutdownAgentRuntimeUnlocked(
+    agentId: string,
+    options?: {
+      canClose?: () => boolean;
+      beforeRelease?: (closedAgent: ManagedAgentClosed) => Promise<void>;
+    },
+  ): Promise<ManagedAgentClosed | null> {
+    const agent = this.requireAgent(agentId);
+    await this.drainSessionEvents(agentId);
+    if (options?.canClose && !options.canClose()) return null;
+    this.runtimeClosingSessions.add(agent.session);
+    // Retain ownership until shutdown succeeds. A failed close may still own a
+    // native writer, so publishing a resumable closed snapshot would orphan it.
+    try {
+      await agent.session.close();
+    } catch (error) {
+      this.runtimeClosingSessions.delete(agent.session);
+      throw error;
+    }
+    await this.drainSessionEvents(agentId);
+    await this.cancelRunningProviderSubagents(agentId);
+    // close() drops the session's subscribers before the provider could report an empty list.
+    this.clearProviderBackgroundWork(agentId);
+    const closedAgent = await this.prepareAgentForClosure(agent, "agent closed");
+    try {
+      await options?.beforeRelease?.(closedAgent);
+    } finally {
+      this.detachPluginTools(agentId);
+      this.mcpTokenRegistry.revoke(agentId);
     }
     return closedAgent;
   }
@@ -4719,7 +4894,7 @@ export class AgentManager {
    * Rejects a legacy settings mutation (no `expectedProvider`) that arrives while a provider
    * switch is in flight so edits for the departing provider cannot land on the target session.
    */
-  assertSettingsMutationAllowedDuringSwitch(
+  private assertSettingsMutationAllowedDuringSwitch(
     agentId: string,
     options?: { expectedProvider?: AgentProvider },
   ): void {
@@ -4736,63 +4911,186 @@ export class AgentManager {
     if (agent) assertModeListed(agent, modeId);
   }
 
-  async setAgentMode(
+  async applyAgentConfig(
     agentId: string,
-    modeId: string,
-    options?: { expectedProvider?: AgentProvider },
+    patch: AgentConfigPatch,
+    options?: ApplyAgentConfigOptions,
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    return this.runLifecycleMutation(agentId, () =>
-      this.withLiveInteractiveSessionUnlocked(
+    if (patch.modeId !== undefined && patch.modeId !== null && patch.modeId.trim().length === 0) {
+      throw new Error("Mode ID cannot be empty");
+    }
+    return this.runLifecycleMutation(agentId, async () => {
+      const target = await this.resolveConfigTargetUnlocked(agentId, options);
+      const normalizedPatch = normalizeConfigPatch(patch);
+      if (Object.keys(normalizedPatch).length === 0) {
+        return null;
+      }
+
+      if (target.kind === "live") {
+        return this.applyLiveAgentConfigUnlocked(agentId, normalizedPatch);
+      }
+
+      return this.applyAsleepAgentConfigUnlocked({
         agentId,
-        async (agent) => {
-          const notice = (await agent.session.setMode(modeId)) ?? null;
-          await this.drainSessionEvents(agentId);
-          const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
-          agent.config.modeId = currentMode ?? undefined;
-          agent.currentModeId = currentMode;
-          // Update runtimeInfo to reflect the new mode
-          if (agent.runtimeInfo) {
-            agent.runtimeInfo = { ...agent.runtimeInfo, modeId: currentMode };
-          }
-          this.refreshSessionPersistence(agent);
-          this.touchUpdatedAt(agent);
-          this.emitState(agent);
-          return notice;
-        },
-        options,
-      ),
-    );
+        target,
+        patch: normalizedPatch,
+      });
+    });
   }
 
-  async adoptAgentProfile(
+  private async resolveConfigTargetUnlocked(
     agentId: string,
-    profileId: string,
-    options?: { expectedProvider?: AgentProvider },
-  ): Promise<void> {
-    this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    const candidate = this.resolveAgentProfile(profileId);
-    if (!candidate) {
-      return;
+    options?: ApplyAgentConfigOptions,
+  ): Promise<
+    | { kind: "live"; provider: AgentProvider }
+    | { kind: "asleep"; hasResidentHistorySession: boolean; record: StoredAgentRecord }
+  > {
+    const pendingCancellation = this.pendingCancellations.get(agentId);
+    if (pendingCancellation) {
+      await this.waitWithTimeout({
+        operation: pendingCancellation.then(
+          () => undefined,
+          () => undefined,
+        ),
+        timeoutMs: this.rescueTimeouts.interruptSessionMs,
+      });
     }
-    return this.runLifecycleMutation(agentId, () =>
-      this.withLiveInteractiveSessionUnlocked(
-        agentId,
-        async (agent) => {
-          if (!canAdoptProfileForSystemPrompt(agent.config.systemPrompt, candidate)) {
-            return;
-          }
-          const nextProfile = toAgentProfileRef(candidate);
-          if (isSameAgentProfileRef(agent.profile, nextProfile)) {
-            return;
-          }
+    await this.reconcilePendingProviderSwitchUnlocked(agentId);
+
+    const liveAgent = this.agents.get(agentId);
+    const isHistorySession = liveAgent !== undefined && this.historySessions.has(liveAgent.session);
+    const record = this.registry ? await this.registry.get(agentId) : null;
+    if (record?.archivedAt) {
+      throw new Error(`Agent is archived: ${agentId}`);
+    }
+    let target:
+      | { kind: "live"; provider: AgentProvider }
+      | { kind: "asleep"; hasResidentHistorySession: boolean; record: StoredAgentRecord };
+    if (liveAgent && !isHistorySession) {
+      target = { kind: "live", provider: liveAgent.provider };
+    } else if (record) {
+      target = { kind: "asleep", hasResidentHistorySession: isHistorySession, record };
+    } else {
+      throw new AgentNotFoundError(agentId);
+    }
+    const currentProvider = target.kind === "live" ? target.provider : target.record.provider;
+    if (options?.expectedProvider && currentProvider !== options.expectedProvider) {
+      throw new Error(
+        `Cannot update settings for provider '${options.expectedProvider}' because agent ${agentId} is now using '${currentProvider}'`,
+      );
+    }
+    return target;
+  }
+
+  private async applyLiveAgentConfigUnlocked(
+    agentId: string,
+    patch: AgentConfigPatch,
+  ): Promise<AgentProviderNotice | null> {
+    let notice: AgentProviderNotice | null = null;
+    let mutated = false;
+    let primaryError: unknown;
+    let hasPrimaryError = false;
+    const runStep = async (
+      step: (agent: ActiveManagedAgent) => Promise<AgentProviderNotice | null | void>,
+    ): Promise<void> => {
+      const stepNotice = await this.withStaleSessionRetryUnlocked(agentId, async (agent) => {
+        const result = (await step(agent)) ?? null;
+        this.touchUpdatedAt(agent);
+        // The awaited persistSnapshot below owns durability for the bundle.
+        this.emitState(agent, { persist: false });
+        mutated = true;
+        return result;
+      });
+      notice ??= stepNotice;
+    };
+    try {
+      // Order matches legacy bundle semantics: model -> mode -> thinking -> options.
+      if (patch.modelId !== undefined) {
+        const modelId = patch.modelId;
+        await runStep((agent) => this.applyLiveModelStepUnlocked(agent, modelId));
+      }
+      if (patch.modeId !== undefined) {
+        if (patch.modeId === null) {
+          throw new Error("Cannot clear mode on a running session");
+        }
+        const modeId = patch.modeId;
+        await runStep((agent) => this.applyLiveModeStepUnlocked(agent, modeId));
+      }
+      if (patch.thinkingOptionId !== undefined) {
+        const thinkingOptionId = patch.thinkingOptionId;
+        await runStep((agent) => this.applyLiveThinkingStepUnlocked(agent, thinkingOptionId));
+      }
+      if (patch.options) {
+        const optionsPatch = patch.options;
+        await runStep((agent) => this.applyLiveOptionsStepUnlocked(agent, optionsPatch));
+      }
+      if (patch.profileId !== undefined) {
+        const profileId = patch.profileId;
+        await this.withStaleSessionRetryUnlocked(agentId, async (agent) => {
+          const nextProfile = this.resolveAdoptedProfile({
+            profileId,
+            systemPrompt: agent.config.systemPrompt,
+            current: agent.profile,
+          });
+          if (!nextProfile) return;
           agent.profile = nextProfile;
           this.touchUpdatedAt(agent);
-          this.emitState(agent);
-        },
-        options,
-      ),
-    );
+          this.emitState(agent, { persist: false });
+          mutated = true;
+        });
+      }
+    } catch (error) {
+      primaryError = error;
+      hasPrimaryError = true;
+    }
+    if (mutated) {
+      const settled = this.agents.get(agentId);
+      if (settled) {
+        try {
+          await this.persistSnapshot(settled);
+        } catch (persistError) {
+          if (!hasPrimaryError) {
+            throw persistError;
+          }
+          this.logger.error(
+            { err: persistError, agentId },
+            "Failed to persist agent snapshot after config error",
+          );
+        }
+      }
+    }
+    if (hasPrimaryError) {
+      throw primaryError;
+    }
+    return notice;
+  }
+
+  private async applyLiveModeStepUnlocked(
+    agent: ActiveManagedAgent,
+    modeId: string,
+  ): Promise<AgentProviderNotice | null> {
+    const notice = (await agent.session.setMode(modeId)) ?? null;
+    await this.drainSessionEvents(agent.id);
+    const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
+    agent.config.modeId = currentMode ?? undefined;
+    agent.currentModeId = currentMode;
+    if (agent.runtimeInfo) {
+      agent.runtimeInfo = { ...agent.runtimeInfo, modeId: currentMode };
+    }
+    this.refreshSessionPersistence(agent);
+    return notice;
+  }
+
+  /** The profile to attribute, or undefined when it is unknown, unchanged, or no longer matches. */
+  private resolveAdoptedProfile(input: {
+    profileId: string;
+    systemPrompt: string | null | undefined;
+    current: AgentProfileRef | undefined;
+  }): AgentProfileRef | undefined {
+    const next = this.resolveAgentProfileRef(input.profileId, input.systemPrompt);
+    if (!next || isSameAgentProfileRef(input.current, next)) return undefined;
+    return next;
   }
 
   private resolveSwitchedProfile(
@@ -4820,141 +5118,139 @@ export class AgentManager {
     return toAgentProfileRef(profile);
   }
 
-  async setAgentModel(
-    agentId: string,
+  private async applyLiveModelStepUnlocked(
+    agent: ActiveManagedAgent,
     modelId: string | null,
-    options?: { expectedProvider?: AgentProvider },
   ): Promise<void> {
-    this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    return this.runLifecycleMutation(agentId, () =>
-      this.withLiveInteractiveSessionUnlocked(
-        agentId,
-        async (agent) => {
-          const normalizedModelId =
-            typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
+    const normalizedModelId = normalizeConfigIdentifier(modelId);
+    const selection = await agent.session.setModel?.(normalizedModelId);
+    await this.drainSessionEvents(agent.id);
 
-          const selection = await agent.session.setModel?.(normalizedModelId);
-          await this.drainSessionEvents(agentId);
+    // A reset clears the preference even when the provider retains its active model.
+    let effectiveModelId = normalizedModelId;
+    if (normalizedModelId !== null && selection) effectiveModelId = selection.model;
 
-          // A reset clears the preference even when the provider retains its active model.
-          let effectiveModelId = normalizedModelId;
-          if (normalizedModelId !== null && selection) effectiveModelId = selection.model;
-
-          agent.config.model = effectiveModelId ?? undefined;
-          if (agent.runtimeInfo) {
-            agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
-          }
-          this.refreshSessionPersistence(agent);
-          this.touchUpdatedAt(agent);
-          this.emitState(agent);
-        },
-        options,
-      ),
-    );
+    agent.config.model = effectiveModelId ?? undefined;
+    if (agent.runtimeInfo) {
+      agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
+    }
+    this.refreshSessionPersistence(agent);
   }
 
-  async setAgentThinkingOption(
-    agentId: string,
+  private async applyLiveThinkingStepUnlocked(
+    agent: ActiveManagedAgent,
     thinkingOptionId: string | null,
-    options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
-    this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    return this.runLifecycleMutation(agentId, () =>
-      this.withLiveInteractiveSessionUnlocked(
-        agentId,
-        async (agent) => {
-          const normalizedThinkingOptionId =
-            typeof thinkingOptionId === "string" && thinkingOptionId.trim().length > 0
-              ? thinkingOptionId
-              : null;
+    const normalizedThinkingOptionId = normalizeThinkingOptionId(thinkingOptionId);
+    let notice: AgentProviderNotice | null = null;
+    if (agent.session.setThinkingOption) {
+      notice = (await agent.session.setThinkingOption(normalizedThinkingOptionId)) ?? null;
+    }
+    await this.drainSessionEvents(agent.id);
 
-          let notice: AgentProviderNotice | null = null;
-          if (agent.session.setThinkingOption) {
-            notice = (await agent.session.setThinkingOption(normalizedThinkingOptionId)) ?? null;
-          }
-          await this.drainSessionEvents(agentId);
+    let effectiveThinkingOptionId = normalizedThinkingOptionId;
+    const runtimeInfo = await agent.session.getRuntimeInfo();
+    if (runtimeInfo.thinkingOptionId !== undefined) {
+      effectiveThinkingOptionId = runtimeInfo.thinkingOptionId;
+    }
 
-          let effectiveThinkingOptionId = normalizedThinkingOptionId;
-          const runtimeInfo = await agent.session.getRuntimeInfo();
-          if (runtimeInfo.thinkingOptionId !== undefined) {
-            effectiveThinkingOptionId = runtimeInfo.thinkingOptionId;
-          }
-
-          agent.config.thinkingOptionId = effectiveThinkingOptionId ?? undefined;
-          if (agent.runtimeInfo) {
-            agent.runtimeInfo = {
-              ...agent.runtimeInfo,
-              thinkingOptionId: effectiveThinkingOptionId,
-            };
-          }
-          this.refreshSessionPersistence(agent);
-          this.touchUpdatedAt(agent);
-          this.emitState(agent);
-          return notice;
-        },
-        options,
-      ),
-    );
+    agent.config.thinkingOptionId = effectiveThinkingOptionId ?? undefined;
+    if (agent.runtimeInfo) {
+      agent.runtimeInfo = {
+        ...agent.runtimeInfo,
+        thinkingOptionId: effectiveThinkingOptionId,
+      };
+    }
+    this.refreshSessionPersistence(agent);
+    return notice;
   }
 
-  /**
-   * Applies an options patch to a running agent (see `AgentSession.applyOptions`). The provider
-   * gets each key the patch touches, resolved against the `config.json` defaults, with `null`
-   * where nothing is set. The patch and whatever the provider says it ended up with are stored in
-   * one step once the provider accepts. Patches to one agent run one at a time, in arrival order.
-   */
-  async setAgentOptions(
-    agentId: string,
+  private async applyLiveOptionsStepUnlocked(
+    agent: ActiveManagedAgent,
     requested: ProviderOptionsPatch,
-    options?: { expectedProvider?: AgentProvider },
   ): Promise<void> {
-    this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    return this.runLifecycleMutation(agentId, () =>
-      this.withLiveInteractiveSessionUnlocked(
-        agentId,
-        async (agent) => {
-          const patch = this.convertLegacyOptions(agent.provider, requested);
-          let ended: ProviderOptionsPatch = {};
-          let sent: ProviderOptionsPatch = {};
-          if (Object.keys(patch).length > 0) {
-            // A provider that cannot apply options to a running agent must not store them either.
-            if (!agent.session.applyOptions) {
-              throw new ProviderOptionsValidationError(
-                agent.provider,
-                Object.keys(patch).map((key) => ({
-                  path: [key],
-                  message:
-                    "cannot change on a running session; it applies when the agent is opened",
-                })),
-              );
-            }
-            const set = Object.fromEntries(
-              Object.entries(patch).filter(([, value]) => value != null),
-            );
-            const resolved = this.effectiveOptionsFor(agent.provider, set);
-            sent = Object.fromEntries(
-              Object.keys(patch).map((key) => [key, resolved[key] ?? null]),
-            );
-            const modelBefore = agent.runtimeInfo?.model;
-            ended = (await agent.session.applyOptions(sent)) ?? {};
-            // Changes the provider made on its own while applying are older than its final answer.
-            await this.drainSessionEvents(agentId);
-            await this.refreshRuntimeInfo(agent, { emit: false });
-            // An option can choose the model too, as an fx connection does. Reopening the agent on
-            // the earlier preference would send that model to the new connection.
-            const modelAfter = agent.runtimeInfo?.model;
-            if (agent.config.model && modelAfter && modelAfter !== modelBefore) {
-              agent.config.model = modelAfter;
-            }
-          }
-          this.storeOptionsPatch({ agent, patch: { ...patch, ...ended } });
-          this.updateEffectiveOptions({ agent, sent, reported: ended });
-          this.touchUpdatedAt(agent);
-          this.emitState(agent);
-        },
-        options,
-      ),
-    );
+    const patch = this.convertLegacyOptions(agent.provider, requested);
+    let ended: ProviderOptionsPatch = {};
+    let sent: ProviderOptionsPatch = {};
+    if (Object.keys(patch).length > 0) {
+      // A provider that cannot apply options to a running agent must not store them either.
+      if (!agent.session.applyOptions) {
+        throw new ProviderOptionsValidationError(
+          agent.provider,
+          Object.keys(patch).map((key) => ({
+            path: [key],
+            message: "cannot change on a running session; it applies when the agent is opened",
+          })),
+        );
+      }
+      const set = Object.fromEntries(Object.entries(patch).filter(([, value]) => value != null));
+      const resolved = this.effectiveOptionsFor(agent.provider, set);
+      sent = Object.fromEntries(Object.keys(patch).map((key) => [key, resolved[key] ?? null]));
+      const modelBefore = agent.runtimeInfo?.model;
+      ended = (await agent.session.applyOptions(sent)) ?? {};
+      // Changes the provider made on its own while applying are older than its final answer.
+      await this.drainSessionEvents(agent.id);
+      await this.refreshRuntimeInfo(agent, { emit: false });
+      // An option can choose the model too, as an fx connection does. Reopening the agent on
+      // the earlier preference would send that model to the new connection.
+      const modelAfter = agent.runtimeInfo?.model;
+      if (agent.config.model && modelAfter && modelAfter !== modelBefore) {
+        agent.config.model = modelAfter;
+      }
+    }
+    this.storeOptionsPatch({ agent, patch: { ...patch, ...ended } });
+    this.updateEffectiveOptions({ agent, sent, reported: ended });
+  }
+
+  private async applyAsleepAgentConfigUnlocked(input: {
+    agentId: string;
+    target: { hasResidentHistorySession: boolean; record: StoredAgentRecord };
+    patch: AgentConfigPatch;
+  }): Promise<null> {
+    const { agentId, target, patch } = input;
+    const registry = this.requireRegistry();
+    let record = target.record;
+    const optionsPatch = patch.options;
+    // Validate incoming options before evicting a resident history-only session.
+    const rawConverted = optionsPatch
+      ? this.convertLegacyOptions(record.provider, optionsPatch)
+      : undefined;
+    const convertedOptions =
+      rawConverted && Object.keys(rawConverted).length > 0 ? rawConverted : undefined;
+    if (target.hasResidentHistorySession) {
+      // Evict without persisting, emitting state, or firing `agent.close.after`.
+      await this.shutdownAgentRuntimeUnlocked(agentId);
+      const refreshed = await registry.get(agentId);
+      if (!refreshed) {
+        throw new AgentNotFoundError(agentId);
+      }
+      if (refreshed.archivedAt) {
+        throw new Error(`Agent is archived: ${agentId}`);
+      }
+      record = refreshed;
+    }
+    const existingOptions = convertedOptions
+      ? this.convertStoredOptions(record.provider, record.config?.providerOptions ?? undefined)
+      : undefined;
+    const nextRecord = applyConfigPatchToStoredRecord({
+      record,
+      patch: { ...patch, options: convertedOptions },
+      existingOptions,
+      profile:
+        patch.profileId === undefined
+          ? undefined
+          : this.resolveAdoptedProfile({
+              profileId: patch.profileId,
+              systemPrompt: record.config?.systemPrompt,
+              current: record.profile,
+            }),
+      updatedAt: this.nextStoredUpdatedAt(record),
+    });
+    await registry.upsert(nextRecord);
+    if (!nextRecord.internal) {
+      this.dispatchStoredAgentUpdated(nextRecord);
+    }
+    return null;
   }
 
   /** The config as the opened session left it: its own difference from the options it was given. */
@@ -4965,17 +5261,18 @@ export class AgentManager {
     const { config } = input;
     const opened = input.session.openOptionsPatch;
     if (!opened || Object.keys(opened).length === 0) return config;
-    const own = applyProviderOptionsPatch({ options: config.providerOptions, patch: opened });
-    return { ...config, providerOptions: Object.keys(own).length > 0 ? own : undefined };
+    return {
+      ...config,
+      providerOptions: mergeOwnProviderOptions({ options: config.providerOptions, patch: opened }),
+    };
   }
 
   private storeOptionsPatch(input: { agent: ManagedAgent; patch: ProviderOptionsPatch }): void {
     const { agent } = input;
-    const own = applyProviderOptionsPatch({
+    agent.config.providerOptions = mergeOwnProviderOptions({
       options: agent.config.providerOptions,
       patch: input.patch,
     });
-    agent.config.providerOptions = Object.keys(own).length > 0 ? own : undefined;
   }
 
   /**
@@ -5906,14 +6203,14 @@ export class AgentManager {
     }
   }
 
-  private async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
+  async ensureInteractiveSession(agentId: string): Promise<ManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       await this.runLifecycleMutation(agentId, () =>
         this.ensureInteractiveSessionUnlocked(agentId),
       );
     }
-    return this.requireSessionAgent(agentId);
+    return { ...this.requireSessionAgent(agentId) };
   }
 
   /** Inside the agent's lane: a history session is upgraded before anything is applied to it. */
@@ -5937,30 +6234,13 @@ export class AgentManager {
     return this.requireSessionAgent(agent.id);
   }
 
-  /** Inside the agent's lane: transparently reopens a retired plugin session before applying config. */
-  private async withLiveInteractiveSessionUnlocked<T>(
+  /** Inside the agent's lane: retries once after reloading a stale or retired live session. */
+  private async withStaleSessionRetryUnlocked<T>(
     agentId: string,
     operation: (agent: ActiveManagedAgent) => Promise<T>,
-    options?: { expectedProvider?: AgentProvider },
   ): Promise<T> {
-    const pendingCancellation = this.pendingCancellations.get(agentId);
-    if (pendingCancellation) {
-      await this.waitWithTimeout({
-        operation: pendingCancellation.then(
-          () => undefined,
-          () => undefined,
-        ),
-        timeoutMs: this.rescueTimeouts.interruptSessionMs,
-      });
-    }
-    const agent = await this.ensureInteractiveSessionUnlocked(agentId);
-    if (options?.expectedProvider && agent.provider !== options.expectedProvider) {
-      throw new Error(
-        `Cannot update settings for provider '${options.expectedProvider}' because agent ${agentId} is now using '${agent.provider}'`,
-      );
-    }
     try {
-      return await operation(agent);
+      return await operation(this.requireSessionAgent(agentId));
     } catch (error) {
       if (!isStaleProviderSessionError(error)) throw error;
       await this.runs.getPendingRun(agentId)?.settledPromise.catch(() => undefined);
@@ -7184,7 +7464,8 @@ export class AgentManager {
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
     let agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
-      agent = await this.ensureInteractiveSession(agentId);
+      await this.ensureInteractiveSession(agentId);
+      agent = this.requireSessionAgent(agentId);
     }
     // An interactive session acquires its rewind lock without yielding: without an active run,
     // the rewind holds the run from its call, so no prompt starts while it reads the history.

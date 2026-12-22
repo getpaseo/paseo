@@ -150,10 +150,15 @@ async function applySettings(
   agentId: string,
   { model, modeId, thinkingOptionId, providerOptions, profileId }: QueuedProviderSwitch,
 ): Promise<void> {
-  if (model) await agentManager.setAgentModel(agentId, model);
-  if (modeId) await agentManager.setAgentMode(agentId, modeId);
-  if (thinkingOptionId) await agentManager.setAgentThinkingOption(agentId, thinkingOptionId);
-  if (providerOptions && Object.keys(providerOptions).length > 0)
-    await agentManager.setAgentOptions(agentId, providerOptions);
-  if (profileId) await agentManager.adoptAgentProfile(agentId, profileId);
+  const patch = {
+    ...(model ? { modelId: model } : {}),
+    ...(modeId ? { modeId } : {}),
+    ...(thinkingOptionId ? { thinkingOptionId } : {}),
+    ...(providerOptions && Object.keys(providerOptions).length > 0
+      ? { options: providerOptions }
+      : {}),
+    ...(profileId ? { profileId } : {}),
+  };
+  if (Object.keys(patch).length === 0) return;
+  await agentManager.applyAgentConfig(agentId, patch);
 }
