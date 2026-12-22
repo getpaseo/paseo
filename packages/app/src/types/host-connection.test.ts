@@ -4,6 +4,7 @@ import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import {
   createRemoteSshHostConnection,
   hostConnectionUri,
+  hostHasConnection,
   normalizeStoredHostProfile,
   orderHostsLocalFirst,
   pinRelayProtectedSecurityInProfiles,
@@ -523,6 +524,18 @@ describe("relay daemon identity", () => {
     expect(profile.connections).toEqual([direct, savedRelay]);
     expect(profile.password).toBe("saved-secret");
   });
+
+  it("clears the saved password when clearPassword is true", () => {
+    const {
+      profiles: [profile],
+    } = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      clearPassword: true,
+      connection: savedRelay,
+    });
+    expect(profile.password).toBeUndefined();
+  });
 });
 
 describe("relay endpoint security pin", () => {
@@ -887,5 +900,112 @@ describe("upsertHostConnectionInProfiles identity replacement", () => {
       "direct:localhost:6767",
       "pipe:\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     ]);
+  });
+});
+
+describe("relay routeId support", () => {
+  const routeA = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+  const routeB = "rt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+  it("maps v: 3 offers with routeId while keeping connection id keyed by endpoint and TLS", () => {
+    const conn = relayConnectionFromOffer({
+      v: 3,
+      serverId: "srv_host",
+      daemonPublicKeyB64: "pk_a",
+      relay: { endpoint: "relay.example.com:443", useTls: true, routeId: routeA },
+      minimumSecurityMode: "protected",
+    });
+
+    expect(conn).toEqual({
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeA,
+      minimumSecurityMode: "protected",
+    });
+  });
+
+  it("distinguishes routeId in hostHasConnection / hostConnectionEquals", () => {
+    const connA: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeA,
+    };
+    const connB: HostConnection = { ...connA, routeId: routeB };
+    const connLegacy: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+    };
+    const host = { ...makeHost("srv_host"), connections: [connA], preferredConnectionId: connA.id };
+
+    expect(hostHasConnection(host, connA)).toBe(true);
+    expect(hostHasConnection(host, connB)).toBe(false);
+    expect(hostHasConnection(host, connLegacy)).toBe(false);
+  });
+
+  it("replaces routeId in place and preserves password and security pin on rotation", () => {
+    const connA: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeA,
+      minimumSecurityMode: "protected",
+    };
+    const connB: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeB,
+    };
+    const saved: HostProfile = {
+      ...makeHost("srv_host"),
+      password: "saved-password",
+      connections: [connA],
+      preferredConnectionId: connA.id,
+    };
+
+    const { profiles, identityReplaced } = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv_host",
+      connection: connB,
+    });
+
+    expect(identityReplaced).toBe(false);
+    expect(profiles[0].password).toBe("saved-password");
+    expect(profiles[0].connections).toEqual([
+      {
+        ...connB,
+        minimumSecurityMode: "protected",
+      },
+    ]);
+  });
+
+  it("persists routeId through host registry storage and serializes route= in hostConnectionUri", () => {
+    const connA: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeA,
+      minimumSecurityMode: "protected",
+    };
+    const profile = normalizeStoredHostProfile({ serverId: "srv_host", connections: [connA] });
+    expect(profile?.connections[0]).toEqual(connA);
+    expect(hostConnectionUri(connA, "srv_host")).toBe(
+      `relay://relay.example.com:443/srv_host?key=pk_a&route=${routeA}&ssl=true&security=protected`,
+    );
   });
 });

@@ -1,12 +1,21 @@
+import { appendFileSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+import { type AcpSessionObserverEvent, runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
-import { resolveAntigravityAppDataDir } from "./subagents.js";
+import { createAntigravitySubagentObserver, resolveAntigravityAppDataDir } from "./subagents.js";
+import {
+  invokeSubagentRecords,
+  killSubagentRecords,
+  lateNestedChildOfKilledOwner,
+  SAME_POLL_REPLY,
+  writeKilledOwnerHistory,
+  writeTranscript,
+} from "./test/transcript-fixtures.js";
 import { mapToolCall } from "./tool-calls.js";
 
 const directories: string[] = [];
@@ -1943,26 +1952,52 @@ it.each([
   },
 );
 
-async function writeTranscriptLines(
-  appDataDir: string,
-  conversationId: string,
-  lines: readonly Record<string, unknown>[],
-): Promise<string> {
-  const filePath = path.join(
-    appDataDir,
-    "brain",
-    conversationId,
-    ".system_generated",
-    "logs",
-    "transcript.jsonl",
-  );
-  await mkdir(path.dirname(filePath), { recursive: true });
-  await writeFile(
-    filePath,
-    lines.map((line) => JSON.stringify(line)).join("\n") + (lines.length > 0 ? "\n" : ""),
-    "utf8",
-  );
-  return filePath;
+const writeTranscriptLines = writeTranscript;
+
+const OBSERVER_ROOT_SESSION = "observer-root";
+
+/**
+ * Drives the subagent observer directly and records what it publishes. Whether the daemon
+ * accepts those events is covered by the PluginRuntime tests.
+ */
+function observeSubagents(options: {
+  appDataDir: string;
+  history: "skip" | "replay";
+  onEvent?: (event: AcpSessionObserverEvent) => void;
+}) {
+  const events: AcpSessionObserverEvent[] = [];
+  const observer = createAntigravitySubagentObserver({
+    sessionId: OBSERVER_ROOT_SESSION,
+    nativeSessionId: "agy-root",
+    cwd: "/repo",
+    history: options.history,
+    launch: { command: "agy", args: ["acp", "--app-data-dir", options.appDataDir], env: {} },
+    emit(event) {
+      events.push(event);
+      options.onEvent?.(event);
+    },
+  });
+  if (!observer) throw new Error("expected the Antigravity observer to start");
+  return {
+    events,
+    observer,
+  };
+}
+
+function openedSessionIds(events: readonly AcpSessionObserverEvent[]): string[] {
+  return events.flatMap((event) => (event.type === "session.opened" ? [event.sessionId] : []));
+}
+
+function completedSendMessage(id: string, recipient: string) {
+  return {
+    id,
+    name: "send_message",
+    title: "Send message",
+    status: "completed" as const,
+    input: { Recipient: recipient, Message: "Wake up" },
+    output: null,
+    locations: [],
+  };
 }
 
 describe("subagents", () => {
@@ -2293,7 +2328,7 @@ describe("subagents", () => {
         sessionId: "child-1",
         parentSessionId: "parent",
         toolCallId: "call_inv_1",
-        capabilities: [],
+        capabilities: ["session.subsession"],
         restoration: "parent",
         title: "Code Scout",
         description: "Check hello.txt",
@@ -2304,7 +2339,7 @@ describe("subagents", () => {
         sessionId: "grandchild-2",
         parentSessionId: "child-2",
         toolCallId: "child-2:call:0:0",
-        capabilities: [],
+        capabilities: ["session.subsession"],
         restoration: "parent",
         title: "Deep Helper",
         description: "Nested task",
@@ -4823,6 +4858,7 @@ describe("subagents", () => {
           type: "session.opened",
           sessionId: "nest-a",
           parentSessionId: "nested-baseline-parent",
+          capabilities: expect.arrayContaining(["session.subsession"]),
         }),
       );
       expect(events).toContainEqual(
@@ -5045,6 +5081,20 @@ describe("subagents", () => {
           events.some(toolCallWithStatus("depth-child-8", "depth-child-8:call:0:0", "completed")),
         )
         .toBe(true);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "depth-child-7",
+          capabilities: ["session.subsession"],
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "depth-child-8",
+          capabilities: [],
+        }),
+      );
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "timeline.item",
@@ -5944,6 +5994,112 @@ describe("subagents", () => {
     } finally {
       await connection.close();
     }
+  });
+
+  it("never opens a child beneath an owner that a kill closed earlier in the same poll", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "owner-a", []);
+    await writeTranscript(appDataDir, "sibling-s", []);
+    const harness = observeSubagents({
+      appDataDir,
+      history: "skip",
+      onEvent(event) {
+        // The nested child becomes readable right after the kill closes its owner, before the
+        // poll that started with the owner in its snapshot gets to that owner. The sibling's
+        // record is read after the owner in that same poll, so seeing it proves the owner's
+        // stale read already happened.
+        const late = lateNestedChildOfKilledOwner(appDataDir);
+        if (event.type === "session.closed" && event.sessionId === late.afterClosed) {
+          for (const { transcript, text } of late.appends) appendFileSync(transcript, text);
+        }
+      },
+    });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [...invokeSubagentRecords(0, "owner-a"), ...invokeSubagentRecords(2, "sibling-s")],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect.poll(() => openedSessionIds(harness.events)).toEqual(["owner-a", "sibling-s"]);
+
+      await writeTranscript(appDataDir, "agy-root", killSubagentRecords(4, "owner-a"), "append");
+      await expect
+        .poll(() => harness.events.some(timelineAssistantText("sibling-s", SAME_POLL_REPLY)))
+        .toBe(true);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+    expect(harness.events.some(sessionClosed("owner-a"))).toBe(true);
+    expect(openedSessionIds(harness.events)).toEqual(["owner-a", "sibling-s"]);
+  });
+
+  it("stops reading an owner's transcript once it kills itself", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "owner-a", []);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(appDataDir, "agy-root", invokeSubagentRecords(0, "owner-a"), "append");
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect.poll(() => harness.events.some(sessionOpenedFor("owner-a"))).toBe(true);
+
+      await writeTranscript(
+        appDataDir,
+        "owner-a",
+        [...killSubagentRecords(0, "owner-a"), ...invokeSubagentRecords(2, "nested-b")],
+        "append",
+      );
+      await expect.poll(() => harness.events.some(sessionClosed("owner-a"))).toBe(true);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+    expect(openedSessionIds(harness.events)).toEqual(["owner-a"]);
+  });
+
+  it("does not wake a historical child whose ancestor was already killed", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeKilledOwnerHistory(appDataDir, "agy-root");
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      harness.observer.onToolCall?.(completedSendMessage("call-wake-b", "nested-b"));
+      harness.observer.onToolCall?.(completedSendMessage("call-wake-c", "sibling-c"));
+      // Wakes run in order, so the sibling opening proves the nested wake already ran.
+      await expect.poll(() => harness.events.some(sessionOpenedFor("sibling-c"))).toBe(true);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+    expect(openedSessionIds(harness.events)).toEqual(["sibling-c"]);
+  });
+
+  it("keeps replaying transcript records after a planner step with a null tool call", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    const [invoke, created] = invokeSubagentRecords(0, "owner-a");
+    await writeTranscript(appDataDir, "agy-root", [
+      { ...invoke, tool_calls: [null, ...(invoke.tool_calls ?? [])] },
+      created,
+    ]);
+    await writeTranscript(appDataDir, "owner-a", []);
+    const harness = observeSubagents({ appDataDir, history: "replay" });
+    try {
+      await harness.observer.onReady?.();
+    } finally {
+      await harness.observer.onClose?.();
+    }
+    expect(openedSessionIds(harness.events)).toEqual(["owner-a"]);
   });
 
   it("keeps the manage_subagents list output in the native plain_text detail", () => {

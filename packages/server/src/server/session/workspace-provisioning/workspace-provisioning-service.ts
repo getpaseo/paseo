@@ -1,6 +1,7 @@
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
 import { mkdir, rm } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -58,6 +59,7 @@ interface CreateDirectoryWorkspaceContext {
   background?: boolean;
   callerWorkspaceId?: string;
   inheritWorktreeProject?: boolean;
+  caller?: DaemonCaller;
 }
 
 export interface CreateManagedDirectoryWorkspaceInput {
@@ -67,6 +69,7 @@ export interface CreateManagedDirectoryWorkspaceInput {
   expectsInitialAgent?: boolean;
   background?: boolean;
   callerWorkspaceId?: string;
+  caller?: DaemonCaller;
 }
 
 export { resolveManagedWorkspaceDirectory };
@@ -87,6 +90,7 @@ export interface CreateWorktreeWorkspaceInput {
   untrustedSource?: UntrustedWorkspaceSource;
   background?: boolean;
   callerWorkspaceId?: string;
+  caller?: DaemonCaller;
 }
 
 export interface WorkspaceProvisioningService {
@@ -204,22 +208,32 @@ export function createWorkspaceProvisioningService(deps: {
     const previousProject =
       projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
 
+    let value: T;
     try {
-      const value = await operation(workspace);
-      const finalCreatedWorkspace = await seedCreatedImportWorkspaceTitle(
-        createdWorkspace,
-        value,
-        options?.resolveTitle,
-      );
-      return {
-        value,
-        createdWorkspace: finalCreatedWorkspace,
-      };
+      value = await operation(workspace);
     } catch (error) {
       if (createdWorkspace) {
         await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
       }
       throw error;
+    }
+
+    // The imported agent already references this workspace. A missing title is recoverable.
+    try {
+      return {
+        value,
+        createdWorkspace: await seedCreatedImportWorkspaceTitle(
+          createdWorkspace,
+          value,
+          options?.resolveTitle,
+        ),
+      };
+    } catch (error) {
+      logger.warn(
+        { err: error, workspaceId: workspace.workspaceId },
+        "Failed to set workspace title after provider import",
+      );
+      return { value, createdWorkspace };
     }
   }
 
@@ -449,7 +463,7 @@ export function createWorkspaceProvisioningService(deps: {
       await workspaceRegistry.upsert(workspace, {
         expectsInitialAgent: context?.expectsInitialAgent,
       });
-      emitWorkspaceCreated(workspace);
+      emitWorkspaceCreated(workspace, context?.caller);
       return workspace;
     };
     return !isManagedProjectless &&
@@ -497,7 +511,7 @@ export function createWorkspaceProvisioningService(deps: {
       await workspaceRegistry.upsert(workspace, {
         expectsInitialAgent: input?.expectsInitialAgent,
       });
-      emitWorkspaceCreated(workspace);
+      emitWorkspaceCreated(workspace, input?.caller);
       return workspace;
     } catch (error) {
       if (!alreadyExists) {
@@ -542,14 +556,18 @@ export function createWorkspaceProvisioningService(deps: {
     await workspaceRegistry.upsert(workspace, {
       expectsInitialAgent: input.expectsInitialAgent,
     });
-    emitWorkspaceCreated(workspace);
+    emitWorkspaceCreated(workspace, input.caller);
     return workspace;
   }
 
-  function emitWorkspaceCreated(workspace: PersistedWorkspaceRecord): void {
-    deps.lifecycle?.emit("workspace.create.after", {
-      workspace: describeHookWorkspace(workspace),
-    });
+  function emitWorkspaceCreated(workspace: PersistedWorkspaceRecord, caller?: DaemonCaller): void {
+    deps.lifecycle?.emit(
+      "workspace.create.after",
+      {
+        workspace: describeHookWorkspace(workspace),
+      },
+      caller,
+    );
   }
 
   async function resolveSourceProjectForWorktree(input: {

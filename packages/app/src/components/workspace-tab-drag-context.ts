@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { TabDropPreview } from "./split-container-tab-drop-preview";
+import type { TabDropPreview } from "./split-layout-tab-drop-preview";
 import type { SplitDropZoneHover } from "./split-drop-zone";
 export const WorkspaceTabDragContext = createContext<{
   activeDragTabId: string | null;

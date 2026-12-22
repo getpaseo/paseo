@@ -12,7 +12,7 @@ export function normalizeWorkspaceOpaqueId(value: string | null | undefined): st
   return trimNonEmpty(value);
 }
 
-function isWindowsPath(value: string): boolean {
+export function isWindowsPath(value: string): boolean {
   return (
     /^[A-Za-z]:[\\/]/.test(value) ||
     /^[\\/]{2}\?[\\/]/.test(value) ||

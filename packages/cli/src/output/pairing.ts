@@ -39,6 +39,9 @@ function redactConnectionUri(uri: string): string {
     if (parsed.searchParams.has("password")) {
       parsed.searchParams.set("password", "[redacted]");
     }
+    if (parsed.searchParams.has("invite")) {
+      parsed.searchParams.set("invite", "[redacted]");
+    }
     return parsed.toString();
   } catch {
     return "Invalid connection URI";
