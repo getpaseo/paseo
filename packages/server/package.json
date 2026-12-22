@@ -54,6 +54,11 @@
       "source": "./src/server/config.ts",
       "default": "./dist/server/server/config.js"
     },
+    "./git-discovery": {
+      "types": "./dist/server/utils/git-repository-discovery.d.ts",
+      "source": "./src/utils/git-repository-discovery.ts",
+      "default": "./dist/server/utils/git-repository-discovery.js"
+    },
     "./process": {
       "types": "./dist/server/utils/spawn.d.ts",
       "source": "./src/utils/spawn.ts",

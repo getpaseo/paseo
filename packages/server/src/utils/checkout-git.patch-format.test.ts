@@ -424,12 +424,16 @@ describe("diff textconv drivers", () => {
     git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "edit");
     const sha = git(cwd, "rev-parse", "HEAD").trim();
     writeFileSync(join(cwd, "file.txt"), "again\n");
+    const marker = join(cwd, ".git", "textconv-ran");
+    git(cwd, "diff");
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
 
     await getCheckoutDiff(cwd, { mode: "uncommitted", includeStructured: true });
     await getCheckoutDiff(cwd, { mode: "base", baseRef: "main", includeStructured: true });
     await getCommitFileDiff({ cwd, sha, path: "file.txt" });
 
-    expect(existsSync(join(cwd, ".git", "textconv-ran"))).toBe(false);
+    expect(existsSync(marker)).toBe(false);
   });
 });
 

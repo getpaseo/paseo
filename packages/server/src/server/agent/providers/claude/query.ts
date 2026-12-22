@@ -69,11 +69,20 @@ function createClaudeSpawnEnvSpec(
   return spec;
 }
 
-export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
+/**
+ * What one session starts every Claude process with. The keys are required so that a launch
+ * cannot drop one by omission.
+ */
+export interface ClaudeSessionLaunch {
+  runtimeSettings: ProviderRuntimeSettings | undefined;
+  launchEnv: Record<string, string> | undefined;
+  wrap: AgentLaunchContext["wrap"];
+}
+
+export interface ClaudeLaunchVersionProbe extends ClaudeSessionLaunch {
   executable: string;
   cwd: string;
   env: SpawnOptions["env"];
-  wrap?: AgentLaunchContext["wrap"];
 }
 
 export function probeClaudeLaunchVersion(

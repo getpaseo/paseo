@@ -2,8 +2,6 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { detectDevWorktreeName } from "./dev-worktree";
 
-const SAFE_CONFIG = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"];
-
 function fakeGit(answers: { topLevel: string; commonDir: string }) {
   const calls: string[][] = [];
   const runGit = (args: string[]) => {
@@ -19,9 +17,13 @@ describe("detectDevWorktreeName", () => {
 
     detectDevWorktreeName(runGit);
 
-    expect(calls).toEqual([
-      [...SAFE_CONFIG, "rev-parse", "--show-toplevel"],
-      [...SAFE_CONFIG, "rev-parse", "--git-common-dir"],
+    const safeCall = (flag: string) =>
+      expect.stringMatching(
+        `-c core.fsmonitor=false -c safe.bareRepository=explicit rev-parse ${flag}$`,
+      );
+    expect(calls.map((args) => args.join(" "))).toEqual([
+      safeCall("--show-toplevel"),
+      safeCall("--git-common-dir"),
     ]);
   });
 
