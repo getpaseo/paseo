@@ -69,8 +69,7 @@ test.skipIf(!endpoint || appearanceFixture)(
   "real Paseo closes the active tab, not the window, on the close-tab shortcut",
   async () => {
     const [workspace] = await sidebarWorkspaceRows(1);
-    await driver.click(workspace!.tag);
-    await driver.nodeWithId("workspace-header-title");
+    await driver.openWorkspace(workspace!);
     const draftsBefore = await draftTabs();
 
     await driver.pressKey("secondary-t");
