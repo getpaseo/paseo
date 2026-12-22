@@ -111,6 +111,46 @@ export type PromptDispatchResult =
   | { disposition: "turn_started"; started: Promise<void> }
   | { disposition: Exclude<PromptDispatchDisposition, "turn_started"> };
 
+/**
+ * Providers read a command from the raw start of the prompt: a slash and a name with no
+ * second slash in it. A path such as `/tmp/build.log` is plain text.
+ */
+export function isCommand(prompt: AgentPromptInput): boolean {
+  const first = typeof prompt === "string" ? prompt : prompt[0];
+  if (typeof first !== "string" && first?.type !== "text") return false;
+  const text = typeof first === "string" ? first : first.text;
+  return /^\/[^\s/]+(\s|$)/.test(text.trim());
+}
+
+interface DispatchedPrompt {
+  prompt: AgentPromptInput;
+  result: PromptDispatchResult;
+  awaitStart?(started: Promise<void>): Promise<void>;
+  takeOver(): void;
+}
+
+/**
+ * Call `takeOver` once the provider has accepted a prompt that asks for a turn. A queued restart
+ * resume stays owed after a refused turn or a command.
+ */
+export async function takeOverOnceAccepted({
+  prompt,
+  result,
+  awaitStart = (started) => started,
+  takeOver,
+}: DispatchedPrompt): Promise<void> {
+  if (result.disposition === "out_of_band" || isCommand(prompt)) return;
+  if (result.disposition === "turn_started") {
+    try {
+      await awaitStart(result.started);
+    } catch {
+      // The sender reports the failed start.
+      return;
+    }
+  }
+  takeOver();
+}
+
 async function steerOrReplaceActiveRun(
   agentManager: AgentRunController,
   agentId: string,

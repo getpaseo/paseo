@@ -123,6 +123,9 @@ export function createSubscriptionObservation(input: {
       if (agentManager.hasPendingPermissions(agentId)) {
         return true;
       }
+      if (agentManager.hasPendingResume(agentId)) {
+        return true;
+      }
       if (
         input.messages().hasPending(agentId, {
           excludeNotificationFrom: excludedNotificationFrom,

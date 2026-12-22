@@ -1,6 +1,6 @@
 import pLimit from "p-limit";
 import type { Logger } from "pino";
-import type { AgentManager } from "../agent-manager.js";
+import type { AgentManager, PendingResumeCancellation } from "../agent-manager.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import { AgentTurnBusyError, sendPromptToAgent } from "../agent-prompt.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
@@ -14,7 +14,7 @@ interface Dependencies {
   storage: AgentStorage;
   settings(): { enabled: boolean; prompt: string };
   eligible(record: StoredAgentRecord): Promise<boolean>;
-  /** Start the resume turn. Rejects with `AgentTurnBusyError` if the agent already has a turn. */
+  /** Start the resume turn. Resolves without one if the agent already has a turn. */
   dispatch(agentId: string, prompt: string): Promise<unknown>;
   report(agentId: string, error: unknown): void;
   /** How many resumes start at once. */
@@ -38,7 +38,7 @@ function createPendingResume(): PendingResume {
   return { sent: false, settled, settle };
 }
 
-interface AgentDependencies extends Pick<Dependencies, "settings" | "eligible" | "concurrency"> {
+interface ResumeDispatchDependencies {
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   /** Undefined until the daemon accepts agent messages. */
@@ -46,21 +46,18 @@ interface AgentDependencies extends Pick<Dependencies, "settings" | "eligible" |
   logger: Logger;
 }
 
-/** Recovery of the daemon's agents: a resume is a prompt that never replaces a running turn. */
-export function createAgentRestartRecovery({
+/** A resume is a prompt that never replaces a running turn. */
+export function createResumeDispatch({
   agentManager,
   agentStorage,
   agentMessages,
   logger,
-  ...options
-}: AgentDependencies) {
-  const recovery = createRestartRecovery({
-    ...options,
-    storage: agentStorage,
-    dispatch: (agentId, prompt) => {
-      const delivery = agentMessages();
-      if (!delivery) throw new Error("Daemon is not accepting agent messages");
-      return sendPromptToAgent({
+}: ResumeDispatchDependencies) {
+  return async (agentId: string, prompt: string): Promise<void> => {
+    const delivery = agentMessages();
+    if (!delivery) throw new Error("Daemon is not accepting agent messages");
+    try {
+      await sendPromptToAgent({
         agentMessages: delivery,
         agentId,
         prompt,
@@ -71,16 +68,16 @@ export function createAgentRestartRecovery({
         resumesTurn: true,
         idleOnly: true,
       });
-    },
-    report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
-  });
-  agentManager.setPendingResumes(recovery);
-  return recovery;
+    } catch (error) {
+      // A turn that started in the meantime has taken the agent over.
+      if (!(error instanceof AgentTurnBusyError)) throw error;
+    }
+  };
 }
 
 export function createRestartRecovery(deps: Dependencies) {
   const slotLeaseMs = deps.slotLeaseMs ?? DEFAULT_SLOT_LEASE_MS;
-  if (!(slotLeaseMs > 0 && slotLeaseMs <= MAX_TIMER_MS)) {
+  if (!(slotLeaseMs >= 1 && slotLeaseMs <= MAX_TIMER_MS)) {
     throw new RangeError(`slotLeaseMs must be between 1 and ${MAX_TIMER_MS}`);
   }
   const slots = pLimit(deps.concurrency ?? DEFAULT_CONCURRENCY);
@@ -88,33 +85,21 @@ export function createRestartRecovery(deps: Dependencies) {
   // Candidates are chosen at startup. The intent is kept here because loading an agent that is
   // still waiting clears its flag on disk.
   const pending = new Map<string, PendingResume>();
-  // Cancellations still being stored, so a second Stop or archive waits for the same write.
-  const cancelling = new Map<string, Promise<void>>();
+  // Dropped resumes still being cleared, so a second Stop or archive waits for the same write.
+  const clearing = new Map<string, Promise<void>>();
   let closed = false;
 
   const eligible = async (record: StoredAgentRecord) =>
     !record.archivedAt && !record.internal && !record.owner && (await deps.eligible(record));
 
-  /** The record with queued writes applied, so writing it back does not undo them. */
-  async function storedRecord(agentId: string) {
-    await deps.storage.flush();
-    return deps.storage.get(agentId);
-  }
-
-  async function clearIntent(record: StoredAgentRecord | null) {
-    if (record?.resumeOnStartup) {
-      await deps.storage.upsert({ ...record, resumeOnStartup: false });
-    }
-  }
-
   async function send(agentId: string, resume: PendingResume) {
     // A shutdown or a takeover can arrive during any of these awaits.
     const dropped = () => closed || pending.get(agentId) !== resume;
-    const record = await storedRecord(agentId);
-    if (!record || dropped()) return;
+    if (dropped()) return;
     // Cleared only now that the resume has a slot, so a shutdown leaves queued agents marked.
-    await clearIntent(record);
-    if (!deps.settings().enabled || !(await eligible(record)) || dropped()) return;
+    await deps.storage.clearResumeOnStartup(agentId);
+    const record = await deps.storage.get(agentId);
+    if (!record || !deps.settings().enabled || !(await eligible(record)) || dropped()) return;
     resume.sent = true;
     await deps.dispatch(agentId, deps.settings().prompt);
   }
@@ -123,13 +108,14 @@ export function createRestartRecovery(deps: Dependencies) {
     try {
       await send(agentId, resume);
     } catch (error) {
-      // A turn that started in the meantime has taken the agent over.
-      if (!(error instanceof AgentTurnBusyError)) deps.report(agentId, error);
+      deps.report(agentId, error);
+    } finally {
+      // A resume that shutdown cut off before it was sent is still pending.
+      if (!closed || resume.sent) {
+        if (pending.get(agentId) === resume) pending.delete(agentId);
+        resume.settle();
+      }
     }
-    // A resume that shutdown cut off before it was sent is still pending.
-    if (closed && !resume.sent) return;
-    if (pending.get(agentId) === resume) pending.delete(agentId);
-    resume.settle();
   }
 
   /** Keep a slot until the resume settles or its lease runs out, whichever is first. */
@@ -137,6 +123,7 @@ export function createRestartRecovery(deps: Dependencies) {
     let lease!: NodeJS.Timeout;
     const expired = new Promise<void>((resolve) => {
       lease = setTimeout(resolve, slotLeaseMs);
+      lease.unref?.();
     });
     leases.add(lease);
     try {
@@ -153,10 +140,17 @@ export function createRestartRecovery(deps: Dependencies) {
     return closed || !resume || resume.sent ? null : resume;
   }
 
-  function drop(agentId: string): PendingResume | null {
+  /** Forget a queued resume and store that the record no longer asks for one. */
+  function drop(agentId: string) {
     const resume = queued(agentId);
-    if (resume) pending.delete(agentId);
-    return resume;
+    if (!resume) return null;
+    pending.delete(agentId);
+    const persisted = deps.storage
+      .clearResumeOnStartup(agentId)
+      .catch((error) => deps.report(agentId, error))
+      .finally(() => clearing.delete(agentId));
+    clearing.set(agentId, persisted);
+    return { resume, persisted };
   }
 
   return {
@@ -205,26 +199,18 @@ export function createRestartRecovery(deps: Dependencies) {
      * True when that replaced a queued resume.
      */
     supersedePending(agentId: string): boolean {
-      const resume = drop(agentId);
-      resume?.settle();
-      return resume !== null;
+      const dropped = drop(agentId);
+      dropped?.resume.settle();
+      return dropped !== null;
     },
-    /**
-     * The agent was stopped or put away, so its record must not ask for a resume either.
-     * Null when there is none to drop. Otherwise resolves once that is stored.
-     */
-    cancelPending(agentId: string): Promise<void> | null {
-      const resume = drop(agentId);
-      if (!resume) return cancelling.get(agentId) ?? null;
-      const stored = storedRecord(agentId)
-        .then(clearIntent)
-        .catch((error) => deps.report(agentId, error))
-        .finally(() => {
-          cancelling.delete(agentId);
-          resume.settle();
-        });
-      cancelling.set(agentId, stored);
-      return stored;
+    /** The agent was stopped or put away. Its waiters are released once that is stored. */
+    cancelPending(agentId: string): PendingResumeCancellation | null {
+      const dropped = drop(agentId);
+      if (dropped) {
+        return { dropped: true, persisted: dropped.persisted.finally(dropped.resume.settle) };
+      }
+      const persisted = clearing.get(agentId);
+      return persisted ? { dropped: false, persisted } : null;
     },
     /** Stop starting resumes. Those not sent stay pending, on disk and for their waiters. */
     close() {

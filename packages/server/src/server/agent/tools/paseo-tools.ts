@@ -2649,6 +2649,7 @@ function createToolCatalog(
       targetWaitingOn > 0 ||
       agentManager.hasPendingWakeup(agentId) ||
       agentManager.hasPendingPermissions(agentId) ||
+      agentManager.hasPendingResume(agentId) ||
       (options.agentMessages?.().hasPending(agentId) ?? false)
     );
   }

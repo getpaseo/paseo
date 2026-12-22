@@ -406,6 +406,7 @@ function createConformanceDeps(options?: {
     closeAgent: async () => {},
     stopPendingResume: async () => {},
     supersedePendingResume: () => false,
+    hasPendingResume: () => false,
     respondToPermission: async () => {},
     listDraftControls: async () => ({ controls: [], options: {} }),
     listProviderSubagentActivity: async () => [],
@@ -437,6 +438,7 @@ function createConformanceDeps(options?: {
     | "closeAgent"
     | "stopPendingResume"
     | "supersedePendingResume"
+    | "hasPendingResume"
     | "respondToPermission"
     | "listDraftControls"
     | "listProviderSubagentActivity"

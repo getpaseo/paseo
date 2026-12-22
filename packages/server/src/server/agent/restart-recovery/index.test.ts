@@ -18,7 +18,7 @@ import {
   closeAgentCommand,
 } from "../lifecycle-command.js";
 import { readPersistedConfig } from "../../persisted-config.js";
-import { createAgentRestartRecovery, createRestartRecovery } from "./index.js";
+import { createRestartRecovery, createResumeDispatch } from "./index.js";
 
 test("recovery saves intent before normalization, clears before dispatch, and resumes each agent independently", async () => {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
@@ -200,19 +200,33 @@ async function seedRunningAgents(ids: readonly string[]) {
 function heldDispatches() {
   const inFlight = new Map<string, () => void>();
   const started: string[] = [];
+  const waiters: Array<{ count: number; resolve(): void }> = [];
   let peak = 0;
   return {
     started,
     peak: () => peak,
+    /** Forget earlier overlap, so the peak covers only what follows. */
+    resetPeak() {
+      peak = inFlight.size;
+    },
+    /** Resolves once this many dispatches have started. */
+    waitForStarted(count: number): Promise<void> {
+      if (started.length >= count) return Promise.resolve();
+      return new Promise((resolve) => waiters.push({ count, resolve }));
+    },
     dispatch(agentId: string): Promise<void> {
       started.push(agentId);
-      return new Promise<void>((resolve) => {
+      const held = new Promise<void>((resolve) => {
         inFlight.set(agentId, () => {
           inFlight.delete(agentId);
           resolve();
         });
-        peak = Math.max(peak, inFlight.size);
       });
+      peak = Math.max(peak, inFlight.size);
+      for (const waiter of waiters) {
+        if (started.length >= waiter.count) waiter.resolve();
+      }
+      return held;
     },
     finish(agentId: string) {
       inFlight.get(agentId)!();
@@ -223,14 +237,38 @@ function heldDispatches() {
   };
 }
 
-/** Let everything already queued run, including any resume now starting on an in-memory store. */
-const drainQueued = () => new Promise<void>((resolve) => setImmediate(resolve));
+/** A point a write stops at until the test lets it through. */
+function gate() {
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    entered,
+    release,
+    async pass() {
+      enter();
+      await released;
+    },
+  };
+}
 
-/** Whether a promise is still unsettled once everything already queued has run. */
-async function isPending(promise: Promise<unknown>): Promise<boolean> {
-  const later = Symbol("later");
-  const first = await Promise.race([promise, drainQueued().then(() => later)]);
-  return first === later;
+/** A caller waiting on a resume that must not have settled by the time it gives up. */
+function waitingCaller(recovery: ReturnType<typeof createRecovery>, agentId: string) {
+  const caller = new AbortController();
+  const waiting = recovery.waitForResume(agentId, caller.signal);
+  void waiting.catch(() => undefined);
+  return {
+    async expectStillWaiting() {
+      caller.abort(new Error("still waiting"));
+      // A settled resume would win the race against the abort and resolve.
+      await expect(waiting).rejects.toThrow("still waiting");
+    },
+  };
 }
 
 const agentIds = (count: number) => Array.from({ length: count }, (_, index) => `agent-${index}`);
@@ -261,7 +299,7 @@ test("145 interrupted agents resume at most four at a time", async () => {
   recovery.resumePending();
   for (let finished = 0; finished < ids.length; ) {
     const wave = Math.min(4, ids.length - finished);
-    await vi.waitUntil(() => held.started.length === finished + wave, { interval: 1 });
+    await held.waitForStarted(finished + wave);
     held.finishAll();
     finished += wave;
   }
@@ -281,8 +319,8 @@ test("shutdown mid-recovery keeps every queued resume for the next start", async
   await recovery.prepareStartup();
   recovery.resumePending();
   const signal = new AbortController().signal;
-  const second = recovery.waitForResume("second", signal);
-  await vi.waitUntil(() => held.started.length === 1, { interval: 1 });
+  const second = waitingCaller(recovery, "second");
+  await held.waitForStarted(1);
 
   recovery.close();
 
@@ -290,7 +328,7 @@ test("shutdown mid-recovery keeps every queued resume for the next start", async
   held.finish("first");
   await recovery.waitForResume("first", signal);
   expect(held.started).toEqual(["first"]);
-  expect(await isPending(second)).toBe(true);
+  await second.expectStillWaiting();
   expect((await storage.get("second"))?.resumeOnStartup).toBe(true);
   expect((await storage.get("third"))?.resumeOnStartup).toBe(true);
 });
@@ -308,22 +346,24 @@ test("stuck providers give up their slots without giving them up twice", async (
   recovery.resumePending();
   const signal = new AbortController().signal;
   const stuck = recovery.waitForResume("agent-0", signal);
-  await vi.waitUntil(() => held.started.length === 4, { interval: 1 });
+  const early = waitingCaller(recovery, "agent-0");
+  await held.waitForStarted(4);
 
   await vi.advanceTimersByTimeAsync(1_000);
-  await vi.waitUntil(() => held.started.length === 8, { interval: 1 });
-  expect(await isPending(stuck)).toBe(true);
+  await held.waitForStarted(8);
+  await early.expectStillWaiting();
 
-  // The four stuck dispatches finally settle. Their slots are already in use, so nothing starts.
+  // The four stuck dispatches finally settle. Their slots are already in use, so from here on
+  // no more than four of the others are ever in flight.
   for (const id of ids.slice(0, 4)) held.finish(id);
   await stuck;
-  await drainQueued();
-  expect(held.started).toHaveLength(8);
+  held.resetPeak();
+  for (let index = 4; index < 8; index++) {
+    held.finish(ids[index]!);
+    await held.waitForStarted(index + 5);
+  }
 
-  held.finish("agent-4");
-  await vi.waitUntil(() => held.started.length === 9, { interval: 1 });
-  await drainQueued();
-  expect(held.started).toHaveLength(9);
+  expect(held.peak()).toBe(4);
   recovery.close();
 });
 
@@ -333,16 +373,15 @@ test("requests that arrive after shutdown began leave queued resumes for the nex
   const recovery = createRecovery(storage, held.dispatch, { concurrency: 1 });
   await recovery.prepareStartup();
   recovery.resumePending();
-  const signal = new AbortController().signal;
-  const second = recovery.waitForResume("second", signal);
-  const third = recovery.waitForResume("third", signal);
+  const second = waitingCaller(recovery, "second");
+  const third = waitingCaller(recovery, "third");
 
   recovery.close();
 
   expect(recovery.cancelPending("second")).toBeNull();
-  recovery.supersedePending("third");
-  expect(await isPending(second)).toBe(true);
-  expect(await isPending(third)).toBe(true);
+  expect(recovery.supersedePending("third")).toBe(false);
+  await second.expectStillWaiting();
+  await third.expectStillWaiting();
   expect((await storage.get("second"))?.resumeOnStartup).toBe(true);
 });
 
@@ -358,37 +397,22 @@ test("a daemon that is already closing starts no resumes", async () => {
 
   recovery.close();
   recovery.resumePending();
-  await drainQueued();
+  await waitingCaller(recovery, "first").expectStillWaiting();
 
   expect(held.started).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
   expect((await storage.get("first"))?.resumeOnStartup).toBe(true);
 });
 
-test("a second stop of a queued agent waits for the first to be stored", async () => {
-  const storage = await seedRunningAgents(["first", "second"]);
-  const recovery = createRecovery(storage, heldDispatches().dispatch, { concurrency: 1 });
-  await recovery.prepareStartup();
-
-  const first = recovery.cancelPending("second");
-  const again = recovery.cancelPending("second");
-
-  expect(again).not.toBeNull();
-  await again;
-  expect((await storage.get("second"))?.resumeOnStartup).toBe(false);
-  await first;
-});
-
-test("cancelling a queued resume keeps a change still being written to the record", async () => {
+test("stopping a queued agent twice waits for one write that keeps a change in flight", async () => {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
-  let finishWrite!: () => void;
-  const written = new Promise<void>((resolve) => {
-    finishWrite = resolve;
-  });
+  const rename = gate();
+  const clear = gate();
   const storage = new AgentStorage(root, createTestLogger(), {
     writeRecord: async (_path, record) => {
-      if (record.title === "Renamed") await written;
+      if (record.title !== "Renamed") return;
+      await (record.resumeOnStartup ? rename.pass() : clear.pass());
     },
   });
   await storage.upsert(
@@ -404,13 +428,22 @@ test("cancelling a queued resume keeps a change still being written to the recor
   const recovery = createRecovery(storage, heldDispatches().dispatch);
   await recovery.prepareStartup();
   const renamed = storage.setTitle("agent", "Renamed");
-  await drainQueued();
+  await rename.entered;
 
-  const cancelled = recovery.cancelPending("agent");
-  await drainQueued();
-  finishWrite();
-  await Promise.all([renamed, cancelled]);
+  const first = recovery.cancelPending("agent");
+  const again = recovery.cancelPending("agent");
+  let stored = false;
+  void again?.persisted.then(() => {
+    stored = true;
+    return undefined;
+  });
+  rename.release();
+  await clear.entered;
 
+  expect([first?.dropped, again?.dropped]).toEqual([true, false]);
+  expect(stored).toBe(false);
+  clear.release();
+  await Promise.all([renamed, first?.persisted, again?.persisted]);
   expect(await storage.get("agent")).toMatchObject({ title: "Renamed", resumeOnStartup: false });
 });
 
@@ -426,15 +459,17 @@ test("a caller can stop waiting on a queued resume", async () => {
   caller.abort(new Error("caller left"));
 
   await expect(waiting).rejects.toThrow("caller left");
-  await vi.waitFor(() => expect(held.started).toEqual(["first"]));
+  await held.waitForStarted(1);
   held.finish("first");
-  await vi.waitFor(() => expect(held.started).toEqual(["first", "second"]));
+  await held.waitForStarted(2);
+  expect(held.started).toEqual(["first", "second"]);
   held.finish("second");
 });
 
 test("rejects a slot lease a timer cannot honour", async () => {
   const storage = await seedRunningAgents([]);
   expect(() => createRecovery(storage, async () => {}, { slotLeaseMs: 0 })).toThrow(RangeError);
+  expect(() => createRecovery(storage, async () => {}, { slotLeaseMs: 0.5 })).toThrow(RangeError);
   expect(() => createRecovery(storage, async () => {}, { slotLeaseMs: Infinity })).toThrow(
     RangeError,
   );
@@ -475,6 +510,7 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
   const agentManager = new AgentManager({
     clients: createTestAgentClients({
       onStartTurn: (prompt, config) => {
+        if (prompt === "Refuse this") throw new Error("provider refused the turn");
         if (prompt !== "Resume working.") return;
         resumed.push(config.cwd === blocker.cwd ? blocker.id : queued.id);
       },
@@ -503,23 +539,35 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
   const blocked = new Promise<void>((resolve) => {
     releaseBlocker = resolve;
   });
-  const recovery = createAgentRestartRecovery({
-    agentManager,
-    agentStorage,
-    agentMessages: () => agentMessages,
-    logger,
+  let reportBlockerHeld!: () => void;
+  const blockerHeld = new Promise<void>((resolve) => {
+    reportBlockerHeld = resolve;
+  });
+  // Assembled as the daemon assembles it.
+  const recovery = createRestartRecovery({
+    storage: agentStorage,
+    dispatch: createResumeDispatch({
+      agentManager,
+      agentStorage,
+      agentMessages: () => agentMessages,
+      logger,
+    }),
+    report: (agentId, error) => logger.error({ agentId, err: error }, "Resume failed"),
     settings: () => ({ enabled: true, prompt: "Resume working." }),
     eligible: async ({ id }) => {
       // Only the resume itself waits; shutdown asks about eligibility again.
       if (holding && id === blocker.id) {
         holding = false;
+        reportBlockerHeld();
         await blocked;
       }
       return true;
     },
     concurrency: 1,
   });
+  agentManager.setPendingResumes(recovery);
   onTestFinished(async () => {
+    releaseBlocker();
     recovery.close();
     await agentMessages.close();
     for (const agent of agentManager.listAgents()) await agentManager.closeAgent(agent.id);
@@ -532,6 +580,7 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
   await recovery.prepareStartup();
   holding = true;
   recovery.resumePending();
+  await blockerHeld;
   const signal = new AbortController().signal;
   await agentMessages.start({
     waitForResume: (id) => recovery.waitForResume(id, signal),
@@ -677,6 +726,13 @@ test.each([
     act: (daemon: Awaited<ReturnType<typeof restartWithQueuedAgent>>) =>
       daemon.agentManager.archiveSnapshot(daemon.queuedId, new Date().toISOString()),
   },
+  {
+    action: "archiving the record of an opened agent",
+    act: async (daemon: Awaited<ReturnType<typeof restartWithQueuedAgent>>) => {
+      await daemon.load();
+      await daemon.agentManager.archiveSnapshot(daemon.queuedId, new Date().toISOString());
+    },
+  },
 ])("$action counts a queued resume as unfinished work", async ({ act }) => {
   const daemon = await restartWithQueuedAgent();
   const archivedWhileActive: boolean[] = [];
@@ -688,6 +744,80 @@ test.each([
 
   expect(archivedWhileActive).toEqual([true]);
   await daemon.drain();
+});
+
+test("overlapping stops of a queued agent announce one stop", async () => {
+  const daemon = await restartWithQueuedAgent();
+
+  await Promise.all([
+    daemon.agentManager.stopPendingResume(daemon.queuedId),
+    daemon.agentManager.stopPendingResume(daemon.queuedId),
+  ]);
+
+  expect(daemon.stopped).toEqual([daemon.queuedId]);
+  await daemon.drain();
+});
+
+test("a queued message stays the replacement across a restart before it is sent", async () => {
+  const daemon = await restartWithQueuedAgent();
+  // Another agent's message waits out a quiet window, so the daemon stops before sending it.
+  await daemon.agentMessages.enqueue({
+    recipientId: daemon.queuedId,
+    text: "Do something else",
+    source: { kind: "agent-message", agentId: daemon.blockerId },
+  });
+
+  daemon.recovery.close();
+  await daemon.agentMessages.close();
+  await daemon.recovery.captureRunningAgents();
+
+  expect((await daemon.agentStorage.get(daemon.queuedId))?.resumeOnStartup).toBeFalsy();
+});
+
+test.each([
+  {
+    prompt: "a turn the provider refuses",
+    act: async (daemon: Awaited<ReturnType<typeof restartWithQueuedAgent>>) => {
+      const result = await sendPromptToAgent({
+        ...daemon.dependencies,
+        agentMessages: daemon.agentMessages,
+        agentId: daemon.queuedId,
+        prompt: "Refuse this",
+      });
+      if (result.disposition !== "turn_started") throw new Error("Expected a turn");
+      await expect(result.started).rejects.toThrow("provider refused the turn");
+    },
+  },
+  {
+    prompt: "a slash command",
+    act: async (daemon: Awaited<ReturnType<typeof restartWithQueuedAgent>>) => {
+      await sendPromptToAgent({
+        ...daemon.dependencies,
+        agentMessages: daemon.agentMessages,
+        agentId: daemon.queuedId,
+        prompt: "/status",
+      });
+      await daemon.agentManager.waitForAgentEvent(daemon.queuedId, { waitForActive: true });
+    },
+  },
+  {
+    prompt: "a queued slash command",
+    act: async (daemon: Awaited<ReturnType<typeof restartWithQueuedAgent>>) => {
+      const receipt = await daemon.agentMessages.enqueue({
+        recipientId: daemon.queuedId,
+        text: "/status",
+      });
+      await receipt.dispatched;
+      await daemon.agentManager.waitForAgentEvent(daemon.queuedId, { waitForActive: true });
+    },
+  },
+])("$prompt keeps the queued resume", async ({ act }) => {
+  const daemon = await restartWithQueuedAgent();
+
+  await act(daemon);
+  await daemon.drain();
+
+  expect(daemon.resumed.sort()).toEqual([daemon.blockerId, daemon.queuedId].sort());
 });
 
 test("a daemon notice does not take a queued agent over from its resume", async () => {

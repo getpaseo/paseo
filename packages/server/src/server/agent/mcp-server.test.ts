@@ -303,6 +303,7 @@ function buildAgentManagerSpies() {
     subscribe: vi.fn().mockReturnValue(() => {}),
     onStop: () => () => {},
     supersedePendingResume: vi.fn().mockReturnValue(false),
+    hasPendingResume: () => false,
     stopPendingResume: async () => {},
     streamAgent: vi.fn(
       (agentId: string, _prompt: unknown, _options: unknown, start?: ForegroundPromptStart) => {

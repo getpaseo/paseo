@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } fro
 import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage } from "../agent/agent-storage.js";
+import { createRestartRecovery } from "../agent/restart-recovery/index.js";
 import { createAgentCommand } from "../agent/create-agent/create.js";
 import type {
   AgentCapabilityFlags,
@@ -994,7 +995,6 @@ describe("ScheduleService", () => {
   });
 
   test("delivers agent-target schedules through the steer-or-interrupt path", async () => {
-    const takenOver: string[] = [];
     const manager = new AgentManager({
       logger: createTestLogger(),
       clients: createTestAgentClients(),
@@ -1003,14 +1003,24 @@ describe("ScheduleService", () => {
     const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
       workspaceId: undefined,
     });
-    manager.setPendingResumes({
-      hasPending: () => true,
-      supersedePending(agentId) {
-        takenOver.push(agentId);
-        return true;
+    await agentStorage.flush();
+    const record = (await agentStorage.get(agent.id))!;
+    await agentStorage.upsert({ ...record, resumeOnStartup: true });
+    const resumed: string[] = [];
+    const recovery = createRestartRecovery({
+      storage: agentStorage,
+      settings: () => ({ enabled: true, prompt: "Resume working." }),
+      eligible: async () => true,
+      dispatch: async (agentId) => {
+        resumed.push(agentId);
       },
-      cancelPending: () => null,
+      report: (_agentId, error) => {
+        throw error;
+      },
     });
+    await recovery.prepareStartup();
+    manager.setPendingResumes(recovery);
+    onTestFinished(() => recovery.close());
     const steerOrReplace = vi.spyOn(manager, "steerOrReplaceActiveTurn");
     const service = createScheduleService({
       paseoHome: tempDir,
@@ -1030,7 +1040,9 @@ describe("ScheduleService", () => {
 
     await service.runOnce(schedule.id);
 
-    expect(takenOver).toEqual([agent.id]);
+    recovery.resumePending();
+    await recovery.waitForResume(agent.id, new AbortController().signal);
+    expect(resumed).toEqual([]);
     expect(steerOrReplace).toHaveBeenCalledTimes(1);
     expect(steerOrReplace.mock.calls[0]).toEqual([
       agent.id,

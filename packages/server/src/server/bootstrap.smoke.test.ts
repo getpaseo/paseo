@@ -11,7 +11,7 @@ import { createServer as createNetServer, type Server as NetServer } from "node:
 import path from "node:path";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import pino from "pino";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import { createPaseoDaemon, parseListenString, type PaseoDaemonConfig } from "./bootstrap.js";
@@ -22,13 +22,17 @@ import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
 } from "./workspace-registry.js";
-import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import {
+  AgentStorage,
+  parseStoredAgentRecord,
+  type StoredAgentRecord,
+} from "./agent/agent-storage.js";
 import { ensureAgentLoaded, loadAgentHistory } from "./agent/agent-loading.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
 import { ownerRequest } from "./test-utils/owner-request.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
-import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
+import { createTestAgentClient, createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { buildServiceTunnelExposureId } from "./tunnels/index.js";
@@ -38,14 +42,15 @@ import {
   snapshotGitCommandRuntimeMetrics,
 } from "../utils/run-git-command.js";
 import { DEFAULT_GIT_PROCESS_POLICY } from "../utils/git-process-scheduler.js";
-import type {
-  HubEnrollment,
-  HubEnrollmentResult,
-  HubRelationshipRemote,
-  HubRevocation,
-  HubSocketConnection,
-  HubSocketCredentials,
-  HubSocketEvents,
+import {
+  HubEnrollmentRejectedError,
+  type HubEnrollment,
+  type HubEnrollmentResult,
+  type HubRelationshipRemote,
+  type HubRevocation,
+  type HubSocketConnection,
+  type HubSocketCredentials,
+  type HubSocketEvents,
 } from "./hub/relationship-remote.js";
 
 interface HeldAgentClose {
@@ -1165,6 +1170,108 @@ describe("paseo daemon bootstrap", () => {
       await daemon.stop().catch(() => undefined);
       await rm(paseoHomeRoot, { recursive: true, force: true });
     }
+  });
+
+  test("a failed startup keeps the resumes it had not started for the next start", async () => {
+    const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-resume-rollback-"));
+    onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true }));
+    const paseoHome = path.join(paseoHomeRoot, ".paseo");
+    const agentStoragePath = path.join(paseoHome, "agents");
+    const seeded = new AgentStorage(agentStoragePath, pino({ level: "silent" }));
+    const createdAt = "2026-07-31T00:00:00.000Z";
+    for (let index = 0; index < 6; index++) {
+      await seeded.upsert(
+        parseStoredAgentRecord({
+          id: randomUUID(),
+          provider: "codex",
+          cwd: paseoHomeRoot,
+          lastStatus: "running",
+          createdAt,
+          updatedAt: createdAt,
+        }),
+      );
+    }
+    const relationshipPath = path.join(paseoHome, "hub-relationship.json");
+    await writeFile(
+      relationshipPath,
+      `${JSON.stringify({
+        version: 1,
+        state: "pending",
+        relationship: {
+          daemonId: "daemon-resume-rollback",
+          idempotencyKey: "enrollment-resume-rollback",
+          hubOrigin: "https://hub.test",
+          createdAt,
+          scopes: ["hub.execution.*"],
+        },
+        credential: { secret: "credential" },
+        enrollment: { token: "enrollment-token" },
+        identity: { serverId: "server-resume-rollback", daemonPublicKey: "public-key" },
+      })}\n`,
+      "utf-8",
+    );
+
+    let loading = 0;
+    let markSlotsFull!: () => void;
+    const slotsFull = new Promise<void>((resolve) => {
+      markSlotsFull = resolve;
+    });
+    let releaseLoads!: () => void;
+    const loadsReleased = new Promise<void>((resolve) => {
+      releaseLoads = resolve;
+    });
+    const codex = createTestAgentClient("codex", {
+      beforeCreateSession: async () => {
+        loading += 1;
+        if (loading === 4) markSlotsFull();
+        await loadsReleased;
+      },
+    });
+    // Rollback shuts providers down, which lets the resumes it interrupted finish.
+    codex.shutdown = async () => releaseLoads();
+    const daemon = await createPaseoDaemon(
+      {
+        listen: "127.0.0.1:0",
+        paseoHome,
+        corsAllowedOrigins: [],
+        mcpEnabled: false,
+        agentClients: { ...createTestAgentClients(), codex },
+        agentStoragePath,
+        relayEnabled: false,
+        appBaseUrl: "https://app.paseo.sh",
+        resumeOnStartup: true,
+      },
+      pino({ level: "silent" }),
+      {
+        builtinPlugins: new BuiltinPluginLoader(undefined, []),
+        lazyTerminalWorker: true,
+        hubRelationshipRemote: {
+          // Startup fails here, with every resume slot taken: the daemon cannot delete the
+          // record of the enrollment the Hub refused.
+          async enroll() {
+            await slotsFull;
+            await rm(relationshipPath);
+            await mkdir(relationshipPath);
+            throw new HubEnrollmentRejectedError(403);
+          },
+          async updatePermissions(input) {
+            return { permissions: input.permissions };
+          },
+          async revoke() {},
+          openSocket: () => ({ close: () => undefined }),
+        },
+      },
+    );
+    onTestFinished(async () => {
+      releaseLoads();
+      // The failed start has already torn most of this down.
+      await Promise.allSettled([daemon.stop()]);
+    });
+
+    await expect(daemon.start()).rejects.toThrow("directory");
+
+    const stored = await new AgentStorage(agentStoragePath, pino({ level: "silent" })).listAll();
+    expect(stored.filter((record) => record.resumeOnStartup)).toHaveLength(2);
   });
 
   test("stops new connections and agent registrations before closing agents", async () => {

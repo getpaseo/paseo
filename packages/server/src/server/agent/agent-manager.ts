@@ -724,14 +724,25 @@ export type AgentRemovedCallback = (
 
 export type AgentDetachedCallback = (agentId: string) => Promise<void> | void;
 
+export interface PreClosureActiveState {
+  wasActive: boolean;
+  hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
+}
+
+export interface PendingResumeCancellation {
+  /** This call dropped the resume. False when an earlier one did and is still storing that. */
+  dropped: boolean;
+  persisted: Promise<void>;
+}
+
 /** Turns a daemon restart still owes agents that have not been resumed yet. */
 export interface PendingResumes {
   /** The agent's resume has not been sent yet. */
   hasPending(agentId: string): boolean;
   /** A prompt reached the agent, so it no longer needs its resume. True if it still had one. */
   supersedePending(agentId: string): boolean;
-  /** Drop the agent's resume. Null when it has none left, else resolves once that is stored. */
-  cancelPending(agentId: string): Promise<void> | null;
+  /** Drop the agent's resume. Null when it has none left and nothing is being stored. */
+  cancelPending(agentId: string): PendingResumeCancellation | null;
 }
 
 export interface ArchivedQueueBoundary {
@@ -2227,6 +2238,11 @@ export class AgentManager {
     this.pendingResumes = pendingResumes;
   }
 
+  /** The agent still waits for its restart resume, so its work is unfinished. */
+  hasPendingResume(agentId: string): boolean {
+    return this.pendingResumes?.hasPending(agentId) ?? false;
+  }
+
   /** A prompt takes over an agent that still waits for its restart resume. */
   supersedePendingResume(agentId: string): boolean {
     return this.pendingResumes?.supersedePending(agentId) ?? false;
@@ -2237,10 +2253,12 @@ export class AgentManager {
    * writing the agent's record.
    */
   async stopPendingResume(agentId: string): Promise<void> {
-    const cancelled = this.pendingResumes?.cancelPending(agentId);
-    if (!cancelled) return;
-    for (const listener of this.stopListeners) listener(agentId);
-    await cancelled;
+    const cancellation = this.pendingResumes?.cancelPending(agentId);
+    if (!cancellation) return;
+    if (cancellation.dropped) {
+      for (const listener of this.stopListeners) listener(agentId);
+    }
+    await cancellation.persisted;
   }
 
   /**
@@ -4536,16 +4554,13 @@ export class AgentManager {
   }
 
   /** Captures whether an agent currently has active work before archive/delete tears it down. */
-  capturePreClosureActiveState(agentId: string): {
-    wasActive: boolean;
-    hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-  } {
+  capturePreClosureActiveState(agentId: string): PreClosureActiveState {
     const hasOwnNonQueueWork =
       this.hasInFlightRun(agentId) ||
       this.getAgentWaitingOn(agentId) > 0 ||
       this.hasPendingWakeup(agentId) ||
       this.hasPendingPermissions(agentId) ||
-      (this.pendingResumes?.hasPending(agentId) ?? false);
+      this.hasPendingResume(agentId);
     const pendingSources = this.archivedQueueBoundary?.pendingSources?.(agentId) ?? [];
     const pendingIdCount = this.archivedQueueBoundary?.pendingIds(agentId).length ?? 0;
     const hasAnyQueue = pendingSources.length > 0 || pendingIdCount > 0;
@@ -4560,6 +4575,16 @@ export class AgentManager {
       hasQueuedMessageFrom: (subscriberAgentId: string) =>
         queuedMessageSenders.has(subscriberAgentId),
     };
+  }
+
+  /**
+   * The first step of an archive. State is read before the queued resume is dropped, since that
+   * resume is unfinished work. An outer archive step passes the result down instead.
+   */
+  private async captureAndStopPendingResume(agentId: string): Promise<PreClosureActiveState> {
+    const preClosure = this.capturePreClosureActiveState(agentId);
+    await this.stopPendingResume(agentId);
+    return preClosure;
   }
 
   async archiveAgent(
@@ -4617,14 +4642,10 @@ export class AgentManager {
     options?: {
       actorAgentId?: string;
       caller?: DaemonCaller;
-      preClosure?: {
-        wasActive: boolean;
-        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-      };
+      preClosure?: PreClosureActiveState;
     },
   ): Promise<{ archivedAt: string }> {
-    const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
-    await this.stopPendingResume(agentId);
+    const preClosure = options?.preClosure ?? (await this.captureAndStopPendingResume(agentId));
     const agent = this.agents.get(agentId);
     if (!agent) {
       return this.archiveUnloadedAgentUnlocked(agentId, requestedArchivedAt, {
@@ -4686,10 +4707,7 @@ export class AgentManager {
     options: {
       actorAgentId?: string;
       caller?: DaemonCaller;
-      preClosure: {
-        wasActive: boolean;
-        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-      };
+      preClosure: PreClosureActiveState;
     },
   ): Promise<{ archivedAt: string }> {
     // A concurrent archive or runtime close may have retired or unloaded the live entry
@@ -4789,10 +4807,7 @@ export class AgentManager {
     options?: {
       actorAgentId?: string;
       caller?: DaemonCaller;
-      preClosure?: {
-        wasActive: boolean;
-        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-      };
+      preClosure?: PreClosureActiveState;
     },
   ): Promise<ArchivedStoredAgentRecord> {
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(record.id);
@@ -5538,19 +5553,15 @@ export class AgentManager {
     options?: {
       actorAgentId?: string;
       caller?: DaemonCaller;
-      preClosure?: {
-        wasActive: boolean;
-        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-      };
+      preClosure?: PreClosureActiveState;
     },
   ): Promise<StoredAgentRecord> {
-    const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
-    await this.stopPendingResume(agentId);
+    const preClosure = options?.preClosure ?? (await this.captureAndStopPendingResume(agentId));
     const registry = this.requireRegistry();
     // A stored-only archive can have waited behind a persisted resume. Reuse the
     // live archive transition so its newly acquired runtime is closed as well.
     if (this.agents.has(agentId)) {
-      await this.archiveAgentUnlocked(agentId, archivedAt, options);
+      await this.archiveAgentUnlocked(agentId, archivedAt, { ...options, preClosure });
       const archivedRecord = await registry.get(agentId);
       if (!archivedRecord) throw new Error(`Agent not found: ${agentId}`);
       return archivedRecord;

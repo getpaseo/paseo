@@ -2,6 +2,8 @@ import {
   AgentModeUnavailableError,
   AgentTurnBusyError,
   AgentTurnChangedError,
+  isCommand,
+  takeOverOnceAccepted,
   type PromptDispatchDisposition,
   type PromptDispatchResult,
 } from "../agent-prompt.js";
@@ -441,16 +443,11 @@ const isOfferable = (message: Admitted): boolean =>
   message.providerSwitch === undefined;
 const offerable = ({ message }: Ready): boolean => isOfferable(message);
 
-/**
- * Providers read a command from the raw start of the prompt: a slash and a name with no
- * second slash in it. A path such as `/tmp/build.log` is plain text.
- */
-function isCommand(prompt: AgentPromptInput): boolean {
-  const first = typeof prompt === "string" ? prompt : prompt[0];
-  if (typeof first !== "string" && first?.type !== "text") return false;
-  const text = typeof first === "string" ? first : first.text;
-  return /^\/[^\s/]+(\s|$)/.test(text.trim());
-}
+/** The provider reads a person's command itself, so queuing one asks for no turn. */
+const isOwnCommand = (message: {
+  source: AgentPromptSource | null | undefined;
+  text: string;
+}): boolean => message.source === null && isCommand(message.text);
 
 function combine(prompts: AgentPromptInput[]): AgentPromptInput {
   return prompts.every((entry) => typeof entry === "string")
@@ -1628,12 +1625,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     );
   }
 
-  /** The recipient's restart resume is over, so its restored queue may move. */
-  function releaseRestored(recipientId: string, inbox: Inbox): void {
+  /**
+   * The recipient's restart resume is over, so its restored queue may move. Only the first call
+   * moves it, and returns the step it reserved for an urgent message.
+   */
+  function releaseRestored(recipientId: string, inbox: Inbox): Promise<void> | null {
+    if (!inbox.restoring) return null;
     inbox.restoring = false;
-    if (closed || inboxes.get(recipientId) !== inbox) return;
-    if (inbox.messages.some(isUrgent)) lineUp(recipientId, inbox);
-    else attempt(recipientId);
+    if (closed || inboxes.get(recipientId) !== inbox) return null;
+    if (inbox.messages.some(isUrgent)) return lineUpAttempt(recipientId, inbox);
+    attempt(recipientId);
+    return null;
   }
 
   function restore(
@@ -1691,22 +1693,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   /**
    * The recipient takes a new turn's request. A queue restored for after its restart resume
-   * stops waiting when the request replaces that resume, which the caller then sees at once.
+   * stops waiting when the request replaces that resume.
    */
-  function takeOver(recipientId: string): boolean {
-    if (!dependencies.onPrompt?.(recipientId)) return false;
+  function takeOver(recipientId: string): Promise<void> | null {
+    if (!dependencies.onPrompt?.(recipientId)) return null;
     const inbox = inboxes.get(recipientId);
-    if (inbox) inbox.restoring = false;
-    return true;
+    return inbox ? releaseRestored(recipientId, inbox) : null;
   }
 
-  /** Restart resumes and the daemon's own notices do not take the recipient over. */
-  function announcePrompt(
-    recipientId: string,
-    source: AgentPromptSource | null | undefined,
-  ): boolean {
-    if (source && source.kind !== "agent-message") return false;
-    return takeOver(recipientId);
+  /** The daemon's own notices do not take the recipient over. */
+  function isRequest(source: AgentPromptSource | null | undefined): boolean {
+    return !source || source.kind === "agent-message";
   }
 
   /** Reserve the recipient's next queue step; resolves when that step is over. */
@@ -1881,15 +1878,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
     await item.saved;
     announceEnqueued(recipientId, id, item.source);
-    const replacedResume = announcePrompt(recipientId, item.source);
+    const asksForTurn = isRequest(item.source) && !isOwnCommand(item);
+    const released = asksForTurn ? takeOver(recipientId) : null;
     if (isDispatched(item)) {
       return item.receipt;
     }
-    const inbox = inboxes.get(recipientId);
-    if (admitted.kind === "restoring" && replacedResume && inbox) {
+    if (admitted.kind === "restoring" && released) {
       // It was held for the resume it has just replaced, so it goes now.
-      const done = lineUpAttempt(recipientId, inbox);
-      if (waitForImmediateAttempt) startImmediateAttempt(item, done);
+      if (waitForImmediateAttempt) startImmediateAttempt(item, released);
     } else if (admitted.kind === "restoring" && waitForImmediateAttempt) {
       const receipt = queuedReceiptFor(item, {
         reason: "restoring",
@@ -1979,6 +1975,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       send: (joined: JoinedPrompt) => Promise<Result>,
     ): Promise<DirectSendResult<Result>> {
       const { recipientId } = direct;
+      const awaitStart = (started: Promise<void>): Promise<void> =>
+        dependencies.awaitStart?.(recipientId, started) ?? started;
       // A retried direct send whose earlier attempt was queued must return that queued entry
       // rather than duplicating or interrupting the turn ahead of it.
       if (direct.messageId) {
@@ -2010,6 +2008,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       return new Promise<DirectSendResult<Result>>((resolve, reject) => {
         run(recipientId, async () => {
           let result: Result;
+          let joined: JoinedPrompt;
           try {
             const deferredBoundary = queuedBehindCurrentProvider();
             if (deferredBoundary) {
@@ -2020,17 +2019,26 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
               resolve(toDirectReceiptResult(receipt));
               return;
             }
-            result = await send(prepareDirectPrompt(direct));
+            joined = prepareDirectPrompt(direct);
+            result = await send(joined);
           } catch (error) {
             reject(error);
             return;
           }
-          if (!direct.resumesTurn) announcePrompt(recipientId, direct.source);
+          if (!direct.resumesTurn && isRequest(direct.source)) {
+            // Beside this step, so later operations do not wait for the turn to start.
+            void takeOverOnceAccepted({
+              prompt: joined.prompt,
+              result,
+              awaitStart,
+              takeOver: () => void takeOver(recipientId),
+            });
+          }
           resolve(result);
           const mayReopenHeld = !direct.resumesTurn && !isCommand(direct.prompt);
           if (mayReopenHeld && hasHeldMessages() && result.disposition === "turn_started") {
             try {
-              await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);
+              await awaitStart(result.started);
             } catch {
               return;
             }
@@ -2073,10 +2081,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const result = await store.promote(recipientId, messageId, urgency);
       if (result.status !== "promoted") return { status: result.status };
       // Send now is a person asking for the turn, whoever wrote the message.
-      takeOver(recipientId);
+      const asksForTurn = result.promoted.some((record) => !isOwnCommand(record));
       const inbox = inboxes.get(recipientId);
       // A Stop that arrived during the write holds the queue it just released.
       if (!inbox || stopped()) {
+        if (asksForTurn) void takeOver(recipientId);
         changed(recipientId);
         return { status: "promoted", dispatched: Promise.resolve([]) };
       }
@@ -2090,6 +2099,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       inbox.cancelTimer();
       clearCap(inbox);
       inbox.phase = "waiting";
+      // The step reserved below takes the restored queue, so none is reserved for the takeover.
+      if (asksForTurn && dependencies.onPrompt?.(recipientId)) inbox.restoring = false;
       let resolveDispatched!: (ids: readonly string[]) => void;
       const dispatched = new Promise<readonly string[]>((resolve) => {
         resolveDispatched = resolve;
