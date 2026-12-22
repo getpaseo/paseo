@@ -63,6 +63,29 @@ describe("SortablePager.normalizeSort", () => {
   });
 });
 
+for (const sort of [
+  [{ key: "updated_at", direction: "desc" }],
+  [
+    { key: "updated_at", direction: "desc" },
+    { key: "title", direction: "asc" },
+  ],
+] as const) {
+  it("keeps tied pages in direct comparison order for " + sort.length + " keys", () => {
+    const twin = { ...rowA, id: "z" };
+    const rows = [twin, rowB, rowC, rowA];
+    const expected = sort.length === 1 ? [rowA, rowC, twin, rowB] : [rowC, rowA, twin, rowB];
+    expect(rows.toSorted((a, b) => pager.compare(a, b, sort))).toEqual(expected);
+    const ordered = pager.sorted(rows, sort);
+    expect(ordered).toEqual(expected);
+    for (const [index, row] of expected.entries()) {
+      const cursor = pager.decode(pager.encode(row, sort), sort);
+      expect(ordered.filter((item) => pager.compareWithCursor(item, cursor, sort) > 0)).toEqual(
+        expected.slice(index + 1),
+      );
+    }
+  });
+}
+
 describe("SortablePager.sorted", () => {
   it("extracts each requested sort value once per row", () => {
     const reads: string[] = [];
@@ -99,7 +122,7 @@ describe("SortablePager.sorted", () => {
   it("breaks final ties with id", () => {
     const sort: SortSpec<Key>[] = [{ key: "updated_at", direction: "desc" }];
     const twin: Row = { id: "z", created_at: 99, title: "alpha", updated_at: 30 };
-    expect(pager.sorted([rowA, twin], sort)).toEqual([rowA, twin]);
+    expect(pager.sorted([twin, rowA], sort)).toEqual([rowA, twin]);
   });
 
   it("treats null as less than any value", () => {

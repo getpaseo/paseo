@@ -1,5 +1,7 @@
 import React, { act, useState } from "react";
+import { PortalProvider } from "@gorhom/portal";
 import { createRegistriesRoot } from "@/core-actions/testing";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
@@ -9,7 +11,8 @@ import { DiffDocument } from "@/git/diff-document";
 import { RetainedPanel } from "@/components/retained-panel";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-context";
-import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
+import { WorkspaceScreenModelProvider } from "@/workspace/context";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { ChangesSurface } from "@/git/diff-pane";
 import {
   checkoutCommitFileDiffQueryKey,
@@ -23,14 +26,20 @@ import {
 } from "@/git/working-diff-comparison";
 import { commitDiffPanelRegistration } from "@/panels/diff-panel";
 import { defaultChangesState, type ChangesState } from "@/panels/changes/state";
-import { PaneFocusProvider, PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
+import { workspaceRef } from "@/workspace/ref";
 import {
   addReviewDraftComment,
   buildReviewDraftKey,
   getReviewDraftComments,
   resetReviewDraftStore,
 } from "@/review";
+import {
+  parseWorkspaceFileDragPayload,
+  WORKSPACE_FILE_DRAG_MIME,
+} from "@/attachments/workspace-file-drag";
 import { useSessionStore } from "@/stores/session-store";
+import { testPane } from "@/test/pane";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -109,20 +118,11 @@ const SILENT_TOASTS: ToastApi = {
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const BOTTOM_CLEARANCE_INSETS = { top: 0, right: 0, bottom: 80, left: 0 };
 
-const COMMIT_PANE_CONTEXT: PaneContextValue = {
-  serverId: "srv-1",
-  workspaceId: "ws-1",
-  host: "main",
+const COMMIT_PANE = testPane({
+  workspace: workspaceRef("srv-1", "ws-1"),
   tabId: "commit-tab",
   target: { kind: "commit_diff", sha: "abc1234" },
-  openTab: () => {},
-  openPreferredTarget: () => {},
-  closeCurrentTab: () => {},
-  retargetCurrentTab: () => {},
-  setCurrentTabState: () => {},
-  openFileInWorkspace: () => {},
-  openImportSheet: () => {},
-};
+});
 
 const FOCUSED_PANE = {
   isWorkspaceFocused: true,
@@ -140,15 +140,20 @@ function TestProviders({
   withBottomClearance?: boolean;
   children: React.ReactNode;
 }) {
+  const [model] = useState(() => createTestWorkspaceScreenModel(workspaceRef("srv-1", "ws-1")));
   return (
     <SafeAreaInsetsContext.Provider
       value={withBottomClearance ? BOTTOM_CLEARANCE_INSETS : ZERO_INSETS}
     >
-      <QueryClientProvider client={queryClient}>
-        <ToastApiProvider api={SILENT_TOASTS}>
-          <DiffDocumentWorkspaceCacheProvider>{children}</DiffDocumentWorkspaceCacheProvider>
-        </ToastApiProvider>
-      </QueryClientProvider>
+      <ViewportProvider>
+        <QueryClientProvider client={queryClient}>
+          <ToastApiProvider api={SILENT_TOASTS}>
+            <PortalProvider>
+              <WorkspaceScreenModelProvider model={model}>{children}</WorkspaceScreenModelProvider>
+            </PortalProvider>
+          </ToastApiProvider>
+        </QueryClientProvider>
+      </ViewportProvider>
     </SafeAreaInsetsContext.Provider>
   );
 }
@@ -295,6 +300,8 @@ function TouchReviewOverlayHarness({
   );
 }
 
+const TEST_WORKSPACE = workspaceRef("srv-1", "ws-1");
+
 describe("inactive DiffDocument unmounting", () => {
   it("unmounts DiffDocument when its RetainedPanel becomes inactive while preserving collapse and review draft state", async () => {
     const queryClient = seedWorkingDiffQueryClient();
@@ -325,8 +332,7 @@ describe("inactive DiffDocument unmounting", () => {
         <TestProviders queryClient={queryClient}>
           <RetainedPanel active={active}>
             <ChangesSurface
-              serverId="srv-1"
-              workspaceId="ws-1"
+              workspace={TEST_WORKSPACE}
               cwd="/repo"
               presentation="diff"
               state={changesState}
@@ -434,7 +440,7 @@ describe("inactive DiffDocument unmounting", () => {
     function Host({ active }: { active: boolean }) {
       return (
         <TestProviders queryClient={queryClient}>
-          <PaneProvider value={COMMIT_PANE_CONTEXT}>
+          <PaneProvider {...COMMIT_PANE}>
             <PaneFocusProvider value={FOCUSED_PANE}>
               <RetainedPanel active={active}>
                 <CommitDiffPanel />
@@ -480,8 +486,7 @@ describe("inactive DiffDocument unmounting", () => {
         <TestProviders queryClient={queryClient} withBottomClearance>
           <RetainedPanel active={active}>
             <ChangesSurface
-              serverId="srv-1"
-              workspaceId="ws-1"
+              workspace={TEST_WORKSPACE}
               cwd="/repo"
               presentation="diff"
               focusPath="src/second.ts"
@@ -621,5 +626,203 @@ describe("inactive DiffDocument unmounting", () => {
     expect(touchLog.startedKeys).toHaveLength(1);
     expect(documentClicks).toBe(0);
     expect(touchLog.overlayClicks).toBe(0);
+  });
+});
+
+describe("ChangesSurface worktree path translation", () => {
+  function seedWorktreeSession(duplicateFileEntry: ReturnType<typeof vi.fn>) {
+    useSessionStore.setState((state) => ({
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "srv-1": {
+          serverInfo: {
+            features: {
+              fsEntryDuplicate: true,
+            },
+          },
+          client: {
+            duplicateFileEntry,
+          },
+          workspaces: new Map(),
+        } as unknown as (typeof state.sessions)[string],
+      },
+    }));
+  }
+
+  function seedSurfaceQueries(input: {
+    cwd: string;
+    repoRoot: string;
+    worktreeRelativeCwd: string | null;
+    files: ParsedDiffFile[];
+  }) {
+    selectWorkingDiffComparison({
+      serverId: "srv-1",
+      workspaceId: "ws-1",
+      cwd: input.cwd,
+      comparison: "uncommitted",
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(checkoutStatusQueryKey("srv-1", input.cwd), {
+      requestId: "status-1",
+      cwd: input.cwd,
+      isGit: true,
+      hasRemote: false,
+      repoRoot: input.repoRoot,
+      worktreeRelativeCwd: input.worktreeRelativeCwd,
+      currentBranch: "main",
+      baseRef: "origin/main",
+      comparisonBaseRef: "origin/main",
+      remoteUrl: null,
+      error: null,
+    });
+    queryClient.setQueryData(
+      checkoutDiffQueryKey("srv-1", input.cwd, "uncommitted", undefined, false),
+      {
+        requestId: "diff-1",
+        cwd: input.cwd,
+        files: input.files,
+        error: null,
+      },
+    );
+    return queryClient;
+  }
+
+  function readDragPayload(element: Element): ReturnType<typeof parseWorkspaceFileDragPayload> {
+    const dataTransfer = new DataTransfer();
+    element.dispatchEvent(
+      new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+    return parseWorkspaceFileDragPayload(dataTransfer.getData(WORKSPACE_FILE_DRAG_MIME));
+  }
+
+  function createRecorderCallbacks() {
+    const openedFiles: string[] = [];
+    const addedToChat: string[] = [];
+    const onOpenFile = vi.fn((target: string) => {
+      openedFiles.push(target);
+    });
+    const onAddToChat = vi.fn((target: string) => {
+      addedToChat.push(target);
+    });
+    return { openedFiles, addedToChat, onOpenFile, onAddToChat };
+  }
+
+  function renderChangesSurfaceTree(input: {
+    queryClient: QueryClient;
+    cwd: string;
+    onOpenFile: (target: string) => void;
+    onAddToChat: (target: string) => void;
+  }) {
+    act(() =>
+      root?.render(
+        <TestProviders queryClient={input.queryClient}>
+          <ChangesSurface
+            workspace={TEST_WORKSPACE}
+            cwd={input.cwd}
+            presentation="tree"
+            onOpenFile={input.onOpenFile}
+            onAddToChat={input.onAddToChat}
+          />
+        </TestProviders>,
+      ),
+    );
+  }
+
+  it("translates file, folder, and drag targets for a monorepo subdirectory workspace", async () => {
+    await page.viewport(1280, 800);
+    const duplicateFileEntry = vi.fn(async () => ({ success: true }));
+    seedWorktreeSession(duplicateFileEntry);
+
+    const cwd = "/symlink/repo/packages/app";
+    const repoRoot = "/real/repo";
+    const insideFile: ParsedDiffFile = {
+      ...SAMPLE_FILE,
+      path: "packages/app/src/app.ts",
+    };
+    const outsideFile: ParsedDiffFile = {
+      ...SAMPLE_FILE,
+      path: "README.md",
+    };
+    const queryClient = seedSurfaceQueries({
+      cwd,
+      repoRoot,
+      worktreeRelativeCwd: "packages/app",
+      files: [insideFile, outsideFile],
+    });
+    const { openedFiles, addedToChat, onOpenFile, onAddToChat } = createRecorderCallbacks();
+
+    renderChangesSurfaceTree({ queryClient, cwd, onOpenFile, onAddToChat });
+
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-tree-file-0"]') !== null)
+      .toBe(true);
+
+    const insideRow = container!.querySelector('[data-testid="diff-tree-file-0"]')!;
+    const outsideRow = container!.querySelector('[data-testid="diff-tree-file-1"]')!;
+    const insideDragNode = insideRow.querySelector('[draggable="true"]')!;
+    const outsideDragNode = outsideRow.querySelector('[draggable="true"]')!;
+
+    expect(readDragPayload(insideDragNode)?.attachment.path).toBe("src/app.ts");
+    expect(readDragPayload(outsideDragNode)?.attachment.path).toBe("/real/repo/README.md");
+
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-open-file").click();
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-add-to-chat").click();
+
+    await page.getByTestId("diff-tree-file-1-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-1-open-file").click();
+    await page.getByTestId("diff-tree-file-1-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-1-add-to-chat").click();
+
+    await page.getByTestId("diff-folder-packages/app/src-toggle").click({ button: "right" });
+    await page.getByTestId("diff-folder-packages/app/src-duplicate").click();
+
+    expect(openedFiles).toEqual(["src/app.ts", "/real/repo/README.md"]);
+    expect(addedToChat).toEqual(["src/app.ts", "/real/repo/README.md"]);
+    expect(duplicateFileEntry).toHaveBeenCalledWith({
+      cwd: "/real/repo",
+      path: "packages/app/src",
+    });
+  });
+
+  it("keeps relative file and drag targets when the repo root is opened through a symlink", async () => {
+    await page.viewport(1280, 800);
+    seedWorktreeSession(vi.fn(async () => ({ success: true })));
+
+    const cwd = "/symlink/repo";
+    const repoRoot = "/real/repo";
+    const noteFile: ParsedDiffFile = {
+      ...SAMPLE_FILE,
+      path: "note.txt",
+    };
+    const queryClient = seedSurfaceQueries({
+      cwd,
+      repoRoot,
+      worktreeRelativeCwd: "",
+      files: [noteFile],
+    });
+    const { openedFiles, addedToChat, onOpenFile, onAddToChat } = createRecorderCallbacks();
+
+    renderChangesSurfaceTree({ queryClient, cwd, onOpenFile, onAddToChat });
+
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-tree-file-0"]') !== null)
+      .toBe(true);
+
+    const noteRow = container!.querySelector('[data-testid="diff-tree-file-0"]')!;
+    const dragNode = noteRow.querySelector('[draggable="true"]')!;
+    expect(readDragPayload(dragNode)?.attachment.path).toBe("note.txt");
+
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-open-file").click();
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-add-to-chat").click();
+
+    expect(openedFiles).toEqual(["note.txt"]);
+    expect(addedToChat).toEqual(["note.txt"]);
   });
 });

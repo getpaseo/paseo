@@ -54,7 +54,7 @@ interface ProviderUpdateFailure {
   otherClient: ObserverClient;
 }
 
-export const test = base.extend<{ providerUpdateFailure: ProviderUpdateFailure }>({
+export const updateFailureTest = base.extend<{ providerUpdateFailure: ProviderUpdateFailure }>({
   providerUpdateFailure: async ({ page }, provide) => {
     const client = await connectDaemonClient<ObserverClient>({
       clientIdPrefix: "app-e2e-provider-update-failure",

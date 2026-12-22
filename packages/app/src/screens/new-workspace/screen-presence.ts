@@ -1,5 +1,5 @@
-import { usePathname } from "expo-router";
 import { useCallback, useEffect, useRef } from "react";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 
 const NEW_WORKSPACE_PATHNAME = "/new";
 
@@ -18,9 +18,7 @@ export function isNewWorkspaceScreenActive(input: NewWorkspaceScreenPresence): b
 }
 
 export function useNewWorkspaceScreenPresence(): () => boolean {
-  const pathname = usePathname();
-  const pathnameRef = useRef(pathname);
-  pathnameRef.current = pathname;
+  const getRouteLocation = useGetCurrentRouteLocation();
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -34,8 +32,8 @@ export function useNewWorkspaceScreenPresence(): () => boolean {
     () =>
       isNewWorkspaceScreenActive({
         isMounted: isMountedRef.current,
-        pathname: pathnameRef.current,
+        pathname: getRouteLocation().pathname,
       }),
-    [],
+    [getRouteLocation],
   );
 }

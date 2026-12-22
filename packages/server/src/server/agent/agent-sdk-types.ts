@@ -1,3 +1,5 @@
+import type { TimelineDelivery } from "./timeline-delivery.js";
+export type { TimelineDelivery } from "./timeline-delivery.js";
 import {
   AGENT_MODE_PERMISSION_TIERS,
   type AgentMetric,
@@ -15,6 +17,8 @@ import {
   type ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
@@ -40,6 +44,12 @@ export type {
 };
 
 export type AgentProvider = string;
+
+export interface ProviderInstanceIdentity {
+  id: string;
+  label: string;
+  extends: string | null;
+}
 
 export interface AgentMetadata {
   [key: string]: unknown;
@@ -147,10 +157,12 @@ export function filterSelectableAgentModels(
 }
 
 export interface ProviderSnapshotEntry {
+  authentication?: { sourceId: string; credentialType?: string };
   provider: AgentProvider;
   status: ProviderStatus;
   enabled: boolean;
   source?: "builtin" | "custom";
+  extends?: string;
   error?: string;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
@@ -164,6 +176,10 @@ export interface ProviderSnapshotEntry {
   launchWrap?: boolean;
   /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
   shownModels?: string[];
+  /** Settings schema, non-secret values and secret presence for provider instances. */
+  instanceSettings?: ProviderInstanceSettingsSnapshot;
+  /** A line to paste into a terminal on the host to sign this instance in. Holds no secret. */
+  signInCommand?: string;
 }
 
 export interface AgentCreateConfigParent {
@@ -437,7 +453,14 @@ export interface PluginTimelineItem {
 }
 
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      /** The account that sent it, stamped by the daemon and never taken from a client. */
+      author?: UserMessageAuthor;
+    }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
@@ -557,6 +580,19 @@ export type AgentStreamEvent =
 
 export function getAgentStreamEventTurnId(event: AgentStreamEvent): string | undefined {
   return "turnId" in event ? event.turnId : undefined;
+}
+
+export type TurnTerminalEvent = Extract<
+  AgentStreamEvent,
+  { type: "turn_completed" | "turn_canceled" | "turn_failed" }
+>;
+
+export function isTurnTerminalEvent(event: AgentStreamEvent): event is TurnTerminalEvent {
+  return (
+    event.type === "turn_completed" ||
+    event.type === "turn_canceled" ||
+    event.type === "turn_failed"
+  );
 }
 
 export type AgentPermissionRequestKind = "tool" | "plan" | "question" | "mode" | "other";
@@ -818,8 +854,49 @@ export type AgentResumePurpose = "interactive" | "history";
 export interface AgentResumeSessionOptions {
   /** Defaults to interactive. History loading may be read-only for archived native sessions. */
   purpose?: AgentResumePurpose;
+  /**
+   * When true, `overrides` is the complete desired config (omitted fields mean cleared back to
+   * provider defaults) rather than a partial patch over persistence metadata.
+   */
+  authoritativeConfig?: boolean;
   /** See AgentCreateSessionOptions.configuredModelIds. */
   configuredModelIds?: readonly string[];
+}
+
+/**
+ * Resolves the effective session config for a resume. When `authoritativeConfig` is true,
+ * `overrides` is required and treated as the complete desired config (only `cwd` may fall back
+ * to persistence metadata); otherwise `overrides` is a partial patch over `metadata`.
+ */
+export function resolveResumeSessionConfig(input: {
+  provider: AgentProvider;
+  metadata: Partial<AgentSessionConfig>;
+  overrides?: Partial<AgentSessionConfig>;
+  authoritativeConfig?: boolean;
+  fallbackCwd?: string;
+}): AgentSessionConfig {
+  const cwd = input.overrides?.cwd ?? input.metadata.cwd ?? input.fallbackCwd;
+  if (!cwd) {
+    throw new Error(`${input.provider} resume requires the original working directory`);
+  }
+  if (input.authoritativeConfig) {
+    if (!input.overrides) {
+      throw new Error(
+        `authoritativeConfig resume for provider '${input.provider}' requires a complete config`,
+      );
+    }
+    return {
+      ...input.overrides,
+      provider: input.provider,
+      cwd,
+    };
+  }
+  return {
+    ...input.metadata,
+    ...input.overrides,
+    provider: input.provider,
+    cwd,
+  };
 }
 
 /**
@@ -874,7 +951,11 @@ export interface AgentSession {
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void;
+  subscribe(
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    /** Only the timeline owner can decide and acknowledge delivery. */
+    options?: { timelineOwner: true },
+  ): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;
@@ -975,6 +1056,12 @@ export interface ProviderCatalog {
   defaultModeId?: string | null;
   /** Part of discovery failed, so the catalogue omits models the provider could not confirm. */
   incomplete?: boolean;
+  /**
+   * For a provider whose sessions read the catalogue back. A probe supplied with a
+   * ProviderRefreshContext changes nothing itself; the snapshot manager calls this once it
+   * accepts the result, so a superseded or rejected probe never reaches sessions or controls.
+   */
+  onPublished?: () => void;
 }
 
 export interface ResolveAgentDefaultModeInput {
@@ -1026,7 +1113,33 @@ export type AgentClientAvailability =
   | { status: "unavailable" }
   | { status: "error"; message: string };
 
+/**
+ * A client's availability by the one rule everything shares: its detailed check when it has one,
+ * otherwise its boolean answer, where false means the binary is missing.
+ */
+export async function checkClientAvailability(
+  client: Pick<AgentClient, "checkAvailability" | "isAvailable">,
+  signal?: AbortSignal,
+  options?: FetchCatalogOptions,
+): Promise<AgentClientAvailability> {
+  if (client.checkAvailability) return client.checkAvailability(signal, options);
+  return { status: (await client.isAvailable(signal, options)) ? "available" : "unavailable" };
+}
+
+/** A provider instance that has a directory of its own. */
+export interface NativeSessionStoreInstance {
+  directory: string;
+  /** What the user set in the instance's own `env`. */
+  env: Readonly<Record<string, string>>;
+}
+
 export interface AgentClient {
+  /**
+   * Internal identity of a native session store shared across provider profiles. Pass `instance`
+   * for one with its own directory: its launch is not resolved yet, so the settings do not show it.
+   */
+  nativeSessionStoreKey?(instance?: NativeSessionStoreInstance): string;
+
   resolveUsageLaunch?(): Promise<
     import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined
   >;
@@ -1060,8 +1173,9 @@ export interface AgentClient {
    * force must not affect identity. Resolve before every cache lookup. */
   getCatalogCacheKey?(options: FetchCatalogOptions): Promise<string | undefined>;
   /**
-   * Optional fingerprint (`mtimeMs:size`) of the resolved provider binary, used to invalidate
-   * on-disk cached catalogs for `"on_demand"` providers when the CLI changes on disk.
+   * Opaque token for the local files the catalogue was discovered from, such as the CLI binary.
+   * A change refreshes a cached catalogue on the next read. Runs on every such read, so it may
+   * stat files but must not start a process.
    */
   getCatalogBinaryFingerprint?(options: FetchCatalogOptions): Promise<string | undefined>;
   /**
@@ -1138,4 +1252,9 @@ export interface AgentClient {
    * shuts down. Must be idempotent.
    */
   shutdown?(): Promise<void>;
+  /**
+   * This client was replaced by one built from newer configuration. Release what it holds once no
+   * session runs on it. Unlike `shutdown`, it never ends a session or anything other clients share.
+   */
+  retire?(): void;
 }

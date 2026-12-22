@@ -414,3 +414,90 @@ describe.each(["diff.mnemonicPrefix=true", "color.diff=always"])(
     });
   },
 );
+
+describe("diff textconv drivers", () => {
+  it("does not run a repository's textconv command for uncommitted, base, and commit diffs", async () => {
+    const cwd = createChangedRepo("diff.shout.textconv=touch .git/textconv-ran && cat");
+    writeFileSync(join(cwd, ".git", "info", "attributes"), "*.txt diff=shout\n");
+    git(cwd, "checkout", "-b", "feature");
+    git(cwd, "add", "file.txt");
+    git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "edit");
+    const sha = git(cwd, "rev-parse", "HEAD").trim();
+    writeFileSync(join(cwd, "file.txt"), "again\n");
+    const marker = join(cwd, ".git", "textconv-ran");
+    git(cwd, "diff");
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+
+    await getCheckoutDiff(cwd, { mode: "uncommitted", includeStructured: true });
+    await getCheckoutDiff(cwd, { mode: "base", baseRef: "main", includeStructured: true });
+    await getCommitFileDiff({ cwd, sha, path: "file.txt" });
+
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
+describe("diff.suppressBlankEmpty=true", () => {
+  it("preserves blank context lines and highlighting in uncommitted, base, and commit diffs", async () => {
+    const cwd = createChangedRepo("diff.suppressBlankEmpty=true");
+    writeFileSync(join(cwd, "file.txt"), "before\n");
+    writeFileSync(join(cwd, "app.ts"), "const a = 1;\n\nconst b = 2;\nconst c = 3;\n");
+    git(cwd, "add", "app.ts");
+    git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "add app.ts");
+    git(cwd, "checkout", "-b", "feature");
+    writeFileSync(join(cwd, "app.ts"), "const a = 1;\n\nconst b = 10;\nconst c = 3;\n");
+    git(cwd, "add", "app.ts");
+    git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "update app.ts");
+    const commitSha = git(cwd, "rev-parse", "HEAD").trim();
+    writeFileSync(join(cwd, "app.ts"), "const a = 1;\n\nconst b = 99;\nconst c = 3;\n");
+
+    const uncommitted = await getCheckoutDiff(cwd, {
+      mode: "uncommitted",
+      includeStructured: true,
+    });
+    const uncommittedFile = uncommitted.structured?.find((file) => file.path === "app.ts");
+    expect(
+      uncommittedFile?.hunks[0]?.lines.map(({ type, content }) => ({ type, content })),
+    ).toEqual([
+      { type: "header", content: "@@ -1,4 +1,4 @@" },
+      { type: "context", content: "const a = 1;" },
+      { type: "context", content: "" },
+      { type: "remove", content: "const b = 10;" },
+      { type: "add", content: "const b = 99;" },
+      { type: "context", content: "const c = 3;" },
+    ]);
+    expect(
+      uncommittedFile?.hunks[0]?.lines.find((line) => line.type === "add")?.tokens?.length,
+    ).toBeGreaterThan(0);
+
+    const baseDiff = await getCheckoutDiff(cwd, {
+      mode: "base",
+      baseRef: "main",
+      includeStructured: true,
+    });
+    const baseFile = baseDiff.structured?.find((file) => file.path === "app.ts");
+    expect(baseFile?.hunks[0]?.lines.map(({ type, content }) => ({ type, content }))).toEqual([
+      { type: "header", content: "@@ -1,4 +1,4 @@" },
+      { type: "context", content: "const a = 1;" },
+      { type: "context", content: "" },
+      { type: "remove", content: "const b = 2;" },
+      { type: "add", content: "const b = 10;" },
+      { type: "context", content: "const c = 3;" },
+    ]);
+
+    expect(baseFile?.hunks[0]?.lines[4].tokens?.length).toBeGreaterThan(0);
+
+    const commitFile = await getCommitFileDiff({ cwd, sha: commitSha, path: "app.ts" });
+    expect(commitFile?.hunks[0]?.lines.map(({ type, content }) => ({ type, content }))).toEqual([
+      { type: "header", content: "@@ -1,4 +1,4 @@" },
+      { type: "context", content: "const a = 1;" },
+      { type: "context", content: "" },
+      { type: "remove", content: "const b = 2;" },
+      { type: "add", content: "const b = 10;" },
+      { type: "context", content: "const c = 3;" },
+    ]);
+    expect(
+      commitFile?.hunks[0]?.lines.find((line) => line.type === "add")?.tokens?.length,
+    ).toBeGreaterThan(0);
+  });
+});

@@ -25,6 +25,7 @@ import { createWorktree, getPaseoWorktreesRoot } from "../utils/worktree.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../utils/path.js";
 import { deriveProjectKey } from "./project-key.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 
 const cleanupPaths: string[] = [];
 
@@ -1230,7 +1231,8 @@ function createDeps(options?: {
   };
   const workspaceRegistry: WorkspaceRegistry = {
     initialize: async () => {},
-    existsOnDisk: async () => true,
+    hasPersistedState: async () => true,
+    ...workspaceReadsFromListAll,
     listAll: async () => Array.from(workspaces.values()),
     listActive: async () => Array.from(workspaces.values()).filter((record) => !record.archivedAt),
     get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
@@ -1388,6 +1390,10 @@ function createWorkspaceGitServiceStub(): WorkspaceGitService {
           mainRepoRoot: null,
         };
       }
+    },
+    getGitSnapshot: async (cwd) => {
+      const { cwd: snapshotCwd, git, forgeWeb } = createWorkspaceGitSnapshot(cwd);
+      return { cwd: snapshotCwd, git, ...(forgeWeb ? { forgeWeb } : {}) };
     },
     getSnapshot: async (cwd) => createWorkspaceGitSnapshot(cwd),
     resolveForge: async () => null,
