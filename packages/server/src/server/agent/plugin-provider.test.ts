@@ -4191,7 +4191,7 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     expect(promptCount).toBe(promptsBeforeStop);
 
     // Changing mode immediately after stopping a deferred turn must transparently reopen the session.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(currentMode).toBe("plan");
   } finally {
@@ -4280,7 +4280,7 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
     // Start Stop (takes 250ms to terminate the child on SIGTERM) and trigger a mode change mid-shutdown.
     const stopPromise = manager.cancelAgentRun(agent.id);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    const modePromise = manager.setAgentMode(agent.id, "plan");
+    const modePromise = manager.applyAgentConfig(agent.id, { modeId: "plan" });
     await Promise.all([stopPromise, modePromise]);
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
@@ -4400,7 +4400,7 @@ test("does not block mode changes after a plugin refuses Stop by ignoring sessio
     expect(cancelResult.status).toBe("refused");
 
     // Settings change must not hang behind the unacknowledged session.interrupt.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
   } finally {
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
@@ -4523,7 +4523,7 @@ test("bounds settings wait when Stop is queued behind an unanswered steer", asyn
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     // Mode change must complete within the bounded interrupt timeout even while Stop is queued.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
 
     releaseSteer?.();

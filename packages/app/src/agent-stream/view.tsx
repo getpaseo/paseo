@@ -87,6 +87,7 @@ import type { LiveTurnInfo } from "./turn-collapse/model";
 import { TurnSummaryLine } from "./turn-collapse/summary-line";
 import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./model";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
+import { getInitialEndPinMode } from "./native-end-pin";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
 import { renderStreamRow, type RenderStreamItem } from "./stream-row";
 import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
@@ -255,6 +256,14 @@ function renderListEmptyComponent(input: {
 export interface AgentStreamViewHandle {
   scrollToBottom(reason?: BottomAnchorLocalRequest["reason"]): void;
   prepareForViewportChange(): void;
+}
+
+/**
+ * True when the active stream viewport synchronously pins cached history to the end before Frame 1
+ * paints, so the host pane can render cached history visible on Commit 1 without a loading cover.
+ */
+export function hasSynchronousInitialStreamPlacement(): boolean {
+  return !isWeb && getInitialEndPinMode() === "synchronous";
 }
 
 export interface AgentStreamViewProps {

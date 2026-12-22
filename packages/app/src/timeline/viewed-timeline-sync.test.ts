@@ -213,6 +213,10 @@ class TimelineWorld {
     onCatchUpOwed: () => undefined,
     onCatchUpSettled: () => undefined,
     isArchived: () => false,
+    isInUse: () => false,
+    hiddenTimelineLimit: Number.POSITIVE_INFINITY,
+    residentAgentIds: [],
+    onMembershipPublished: () => undefined,
     prepare: async (agentId) => {
       this.cacheRequests.push(agentId);
       this.cacheRequestWaiters.shift()?.(agentId);

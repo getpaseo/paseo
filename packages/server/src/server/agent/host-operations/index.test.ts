@@ -1,8 +1,9 @@
 import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
+import { createRemoteHost } from "../test-utils/remote-host.js";
+import { remoteRoute } from "../test-utils/remote-route.js";
 
 import {
-  createHostObservationResolver,
   createHostResolver,
   createToolHosts,
   HostObservationError,
@@ -1472,144 +1473,6 @@ test.each([
   },
 );
 
-function remoteRoute(
-  features: Record<string, boolean>,
-  receive: (
-    msg: Record<string, unknown>,
-    reply: (message: object) => void,
-    disconnect: () => void,
-  ) => void,
-  onClose?: () => void,
-): Parameters<typeof createToolHosts>[0]["openRoute"] {
-  return async ({ frame, ended }) => {
-    let closed = false;
-    const reply = (message: object) => {
-      if (!closed) void frame(JSON.stringify({ type: "session", message }));
-    };
-    const disconnect = () => {
-      if (closed) return;
-      closed = true;
-      ended("host_offline", "Host srv_remote disconnected");
-    };
-    return {
-      send(data: string | Uint8Array) {
-        if (closed) return;
-        const envelope = JSON.parse(
-          typeof data === "string" ? data : new TextDecoder().decode(data),
-        ) as { type: string; message?: Record<string, unknown> };
-        if (envelope.type === "hello") {
-          reply(serverInfo("srv_remote", features));
-          return;
-        }
-        const msg = envelope.message;
-        if (!msg) return;
-        receive(msg, reply, disconnect);
-      },
-      close() {
-        closed = true;
-        onClose?.();
-      },
-    };
-  };
-}
-
-function remoteObservationHarness(holdTimelineSubscription = false) {
-  let directoryReads = 0;
-  const unexpectedLocal = () => {
-    throw new Error("Unexpected local observation");
-  };
-  let hostStatus: "online" | "offline" | "connecting" | "removed" = "online";
-  let dropRoute: () => void = () => {};
-  const timelineRequested = Promise.withResolvers<void>();
-  const agent = makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" });
-
-  const toolHosts = createToolHosts(
-    {
-      list: async () => {
-        directoryReads++;
-        return {
-          self: { serverId: "origin", label: "Origin" },
-          hosts:
-            hostStatus === "removed"
-              ? []
-              : [
-                  {
-                    registrationId: "remote",
-                    serverId: "srv_remote",
-                    status: hostStatus,
-                    label: null,
-                    source: { id: "manual", key: "remote" },
-                    metadata: {},
-                    enabled: true,
-                    targetDescription: "Remote",
-                    lastOnlineAt: null,
-                    nextRetryAt: null,
-                    error: null,
-                  },
-                ],
-        };
-      },
-      openRoute: remoteRoute(
-        { ownedSubscriptions: true, backgroundWorkspaces: true },
-        (msg, reply, disconnect) => {
-          dropRoute = disconnect;
-          if (msg.type === "agent.timeline.set_subscription.request") {
-            timelineRequested.resolve();
-            if (!holdTimelineSubscription) {
-              reply({
-                type: "agent.timeline.set_subscription.response",
-                payload: {
-                  requestId: msg.requestId,
-                  subscriptionId: "sub_timeline_1",
-                  agentIds: msg.agentIds,
-                },
-              });
-            }
-          } else if (msg.type === "fetch_agents_request") {
-            reply(agentsResponse(msg.requestId, [], "sub_agents_1"));
-          } else if (msg.type === "fetch_agent_request") {
-            reply({
-              type: "fetch_agent_response",
-              payload: { requestId: msg.requestId, agent, project: null, error: null },
-            });
-          } else if (msg.type === "wait_for_finish_request") {
-            reply({
-              type: "wait_for_finish_response",
-              payload: {
-                requestId: msg.requestId,
-                status: "idle",
-                final: agent,
-                error: null,
-                lastMessage: "Initial idle",
-              },
-            });
-          } else if (msg.type === "subscription.release.request") {
-            reply({
-              type: "subscription.release.response",
-              payload: { requestId: msg.requestId, subscriptionId: msg.subscriptionId },
-            });
-          }
-        },
-      ),
-    },
-    [],
-  );
-
-  return {
-    resolver: createHostObservationResolver({
-      serverId: "origin",
-      local: { wait: unexpectedLocal, observe: unexpectedLocal },
-      hosts: () => toolHosts,
-    }),
-    directoryReads: () => directoryReads,
-    timelineRequested: timelineRequested.promise,
-    setHostStatus: (next: typeof hostStatus) => {
-      hostStatus = next;
-    },
-    dropRoute: () => dropRoute(),
-  };
-}
-
 test.each([
   { status: "offline", reason: "unreachable" },
   { status: "connecting", reason: "connecting" },
@@ -1617,7 +1480,7 @@ test.each([
 ] as const)(
   "remote observation reports HostObservationError ($reason) when the routed connection drops after setup",
   async ({ status, reason }) => {
-    const h = remoteObservationHarness();
+    const h = createRemoteHost();
     const lifetime = new AbortController();
     const errors: unknown[] = [];
     const firstError = Promise.withResolvers<unknown>();
@@ -1625,7 +1488,7 @@ test.each([
     const error = await h.resolver.use(
       "srv_remote",
       async (host) => {
-        const release = await host.observe(
+        const { current, release } = await host.observe(
           "ag_remote_1",
           () => {},
           lifetime.signal,
@@ -1634,9 +1497,8 @@ test.each([
             firstError.resolve(observed);
           },
         );
-        expect((await host.wait("ag_remote_1", lifetime.signal)).status).toBe("idle");
-        h.setHostStatus(status);
-        h.dropRoute();
+        expect(current?.snapshot.status).toBe("idle");
+        h.disconnect(status);
         const result = await firstError.promise;
         await release();
         return result;
@@ -1651,7 +1513,8 @@ test.each([
 );
 
 test("remote observation rejects when the routed connection drops during subscription bootstrap", async () => {
-  const h = remoteObservationHarness(true);
+  const h = createRemoteHost();
+  const subscription = h.hold(["agent.timeline.set_subscription.request"]);
   const lifetime = new AbortController();
 
   const outcome = await h.resolver.use(
@@ -1663,9 +1526,8 @@ test("remote observation rejects when the routed connection drops during subscri
         lifetime.signal,
         () => {},
       );
-      await h.timelineRequested;
-      h.setHostStatus("offline");
-      h.dropRoute();
+      await subscription.requested;
+      h.disconnect();
       return observing.catch((error: unknown) => error);
     },
     lifetime.signal,
@@ -1676,7 +1538,7 @@ test("remote observation rejects when the routed connection drops during subscri
 });
 
 test("remote observation does not report an error when aborted cleanly", async () => {
-  const h = remoteObservationHarness();
+  const h = createRemoteHost();
   const lifetime = new AbortController();
   const errors: unknown[] = [];
 
@@ -1684,7 +1546,7 @@ test("remote observation does not report an error when aborted cleanly", async (
   await h.resolver.use(
     "srv_remote",
     async (host) => {
-      const release = await host.observe(
+      const { release } = await host.observe(
         "ag_remote_1",
         () => {},
         lifetime.signal,
@@ -1692,7 +1554,7 @@ test("remote observation does not report an error when aborted cleanly", async (
       );
       readsBeforeAbort = h.directoryReads();
       lifetime.abort();
-      h.dropRoute();
+      h.disconnect();
       await release();
     },
     lifetime.signal,
