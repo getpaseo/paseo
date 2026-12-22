@@ -19,9 +19,8 @@ async function selectHeroScene(page: Page, pill: string, expectedText: string) {
 
 async function translateDemoText(mockup: Locator, label: string, translation: string) {
   // A translator replaces text nodes, including short-lived placeholders added during playback.
-  return mockup.evaluateHandle(
+  await mockup.evaluate(
     (root, replacement) => {
-      const result = { count: 0 };
       function translate() {
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) {
@@ -30,13 +29,11 @@ async function translateDemoText(mockup: Locator, label: string, translation: st
           const font = document.createElement("font");
           font.textContent = replacement.translation;
           text.replaceWith(font);
-          result.count++;
           break;
         }
       }
       new MutationObserver(translate).observe(root, { childList: true, subtree: true });
       translate();
-      return result;
     },
     { label, translation },
   );
