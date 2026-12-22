@@ -13,8 +13,26 @@ export interface DeviceKeypair {
   readonly privateKeyBytes: Uint8Array;
 }
 
+/**
+ * Where a client keeps the key it proves itself with. A store that keeps one key for every daemon
+ * implements `getOrCreateKeypair` alone. A store that keeps one per daemon reads `serverId` and
+ * implements the other methods.
+ */
 export interface DeviceKeyStore {
-  getOrCreateKeypair(): Promise<DeviceKeypair>;
+  /**
+   * The key to send to `serverId`. A per-daemon store may return a new, unsaved key, and returns the
+   * same one to concurrent callers. `serverId` is absent when the client does not know it yet.
+   */
+  getOrCreateKeypair(serverId?: string): Promise<DeviceKeypair>;
+  /** The saved key for a daemon. Never creates one. */
+  getKeypair?(serverId: string): Promise<DeviceKeypair | null>;
+  /**
+   * Called each time a daemon admits the client. Implementations update what `getKeypair` returns
+   * before their first `await`, so an immediate reconnect finds the key.
+   */
+  saveKeypair?(serverId: string, keypair: DeviceKeypair): Promise<void>;
+  /** Forgets the key for a daemon. The client never calls this: a refusal keeps the key. */
+  deleteKeypair?(serverId: string): Promise<void>;
 }
 
 export function encodeBytesToBase64(bytes: Uint8Array): string {

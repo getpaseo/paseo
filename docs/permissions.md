@@ -17,6 +17,16 @@ Accounts are the principals that people and software sign in as, and they all ha
 
 A pairing invitation is neither. It is an expiring, single-use exchange that creates a principal and credential with the permissions selected by its issuer.
 
+## Device keys in the app
+
+The app keeps one device key per daemon, so hosts cannot correlate a device by its key and removing a host ends that host's login. Three rules keep that true:
+
+- Removing a host deletes its key.
+- A refused connection never deletes a key. The relay can refuse a key that a direct connection to the same daemon is using.
+- A host without a key gets a new one. Never fall back to `@paseo:device-keypair-v1`, the single key older builds shared: it is copied once onto the hosts saved at upgrade, and a fallback would sign a removed and re-added host back in.
+
+The CLI and SDK file store (`client-keypair.json`) still holds one key for every daemon.
+
 ## Permissions
 
 | Permission          | Authority                                                                  |

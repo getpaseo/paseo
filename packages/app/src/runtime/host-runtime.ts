@@ -48,6 +48,7 @@ import {
   type HostConnection,
   type HostProfile,
   type UnreadableHostEntries,
+  isPlaceholderServerId,
 } from "@/types/host-connection";
 import {
   defaultHostAppearance,
@@ -2187,10 +2188,6 @@ export function hasConfiguredLocalDaemonOverride(): boolean {
   return readConfiguredLocalDaemonOverride() !== null;
 }
 
-function isPlaceholderServerId(serverId: string): boolean {
-  return serverId.startsWith("local:");
-}
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -2395,6 +2392,12 @@ export class HostRuntimeStore {
       }
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
       await projectIconCache.restore();
+      // Before any host connects: a host without its copy of the key would mint a new one.
+      await getAppDeviceKeyStore()
+        .migrateSharedKeypair(profiles.map((profile) => profile.serverId))
+        .catch((error) =>
+          console.error("[HostRuntime] Failed to migrate the device keypair", error),
+        );
       this.setHostsAndSync(profiles);
     } catch (error) {
       console.error("[HostRuntime] Failed to load host registry from storage", error);
@@ -3009,6 +3012,8 @@ export class HostRuntimeStore {
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
+    // Last: if saving the registry fails, the host that comes back still has its key.
+    await getAppDeviceKeyStore().deleteKeypair(serverId);
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {

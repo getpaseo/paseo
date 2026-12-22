@@ -1606,6 +1606,13 @@ interface ConnectionAttempt {
   timeout: ReturnType<typeof setTimeout> | null;
 }
 
+/** What a device proof signs over. */
+interface DeviceProofChallenge {
+  serverId: string;
+  daemonPublicKeyB64: string;
+  nonce: string;
+}
+
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 1500;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30000;
 const FOREGROUND_STALE_CONNECT_MS = 3_000;
@@ -1951,7 +1958,15 @@ export class DaemonClientCore {
   private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
   private pendingInvite: string | undefined;
-  private activeDeviceKeypair: DeviceKeypair | null = null;
+  /**
+   * The key sent in this attempt's hello. `serverId` is the daemon the key belongs to, or null for a
+   * key made before the daemon said who it is.
+   */
+  private helloDeviceKey: { keypair: DeviceKeypair; serverId: string | null } | null = null;
+  /** The serverId the daemon at this URL last named in a challenge. */
+  private endpointServerId: string | null = null;
+  /** Set once a connect attempt has reopened to send a daemon's saved key. */
+  private retriedWithHostKey = false;
   private sentDeviceAuthHello = false;
   private sentInviteInHello = false;
   private signedChallengeServerId: string | null = null;
@@ -2128,8 +2143,9 @@ export class DaemonClientCore {
   }
 
   private async openConnectionAttempt(
-    trigger: "CONNECT_REQUEST" | "STALE_CONNECT_ON_FOREGROUND",
+    trigger: "CONNECT_REQUEST" | "STALE_CONNECT_ON_FOREGROUND" | "HOST_KEY_RETRY",
   ): Promise<void> {
+    if (trigger !== "HOST_KEY_RETRY") this.retriedWithHostKey = false;
     // This attempt supersedes any retry the last disconnect scheduled. Left
     // armed, that retry would tear down the connection this attempt opens.
     if (this.reconnectTimeout) {
@@ -2143,7 +2159,7 @@ export class DaemonClientCore {
     );
     this.lastServerInfoMessage = null;
     this.helloRejectionValue = null;
-    this.activeDeviceKeypair = null;
+    this.helloDeviceKey = null;
     this.sentDeviceAuthHello = false;
     this.sentInviteInHello = false;
     this.signedChallengeServerId = null;
@@ -9227,8 +9243,8 @@ export class DaemonClientCore {
     if (!this.sentDeviceAuthHello) {
       return;
     }
-    const keypair = this.activeDeviceKeypair;
-    if (!keypair) {
+    const deviceKey = this.helloDeviceKey;
+    if (!deviceKey) {
       this.failDeviceAuthHandshake(
         "Device keypair unavailable for challenge response",
         "DAEMON_CONNECTION_LOST",
@@ -9264,13 +9280,65 @@ export class DaemonClientCore {
       return;
     }
 
-    const signatureB64 = signDeviceAuthChallenge({
-      privateKeyBytes: keypair.privateKeyBytes,
+    this.endpointServerId = effectiveServerId;
+
+    const proof = {
       serverId: effectiveServerId,
       daemonPublicKeyB64: challenge.daemonPublicKeyB64,
       nonce: challenge.nonce,
+    };
+    const deviceKeyStore = this.resolveDeviceKeyStore();
+    // The hello already carried this daemon's key, or the store has one key for every daemon.
+    if (deviceKey.serverId === effectiveServerId || !deviceKeyStore?.getKeypair) {
+      this.sendDeviceProof(deviceKey.keypair, proof);
+      return;
+    }
+    void this.answerWithHostKey(deviceKeyStore.getKeypair(effectiveServerId), deviceKey, proof);
+  }
+
+  /**
+   * The hello went out before the client knew which daemon it was talking to. If that daemon calls
+   * for another key, reopen once and send it; otherwise the key sent becomes this daemon's key.
+   */
+  private async answerWithHostKey(
+    savedKeypair: Promise<DeviceKeypair | null>,
+    deviceKey: { keypair: DeviceKeypair; serverId: string | null },
+    proof: DeviceProofChallenge,
+  ): Promise<void> {
+    const transport = this.transport;
+    try {
+      const saved = await savedKeypair;
+      if (this.transport !== transport) return;
+      // Without a saved key, another daemon's key is still the wrong one to give this daemon.
+      const wrongKey = saved
+        ? saved.publicKeyB64 !== deviceKey.keypair.publicKeyB64
+        : deviceKey.serverId !== null;
+      if (wrongKey && !this.retriedWithHostKey) {
+        this.retriedWithHostKey = true;
+        void this.openConnectionAttempt("HOST_KEY_RETRY");
+        return;
+      }
+      if (!saved) deviceKey.serverId ??= proof.serverId;
+      this.sendDeviceProof(deviceKey.keypair, proof);
+    } catch (error) {
+      if (this.transport !== transport) return;
+      const reason = error instanceof Error ? error.message : "Failed to read the device keypair";
+      this.lastErrorValue = reason;
+      this.disposeTransport(1011, reason);
+      this.scheduleReconnect({
+        reason,
+        event: "HELLO_PROOF_SEND_FAILED",
+        reasonCode: "transport_error",
+      });
+    }
+  }
+
+  private sendDeviceProof(keypair: DeviceKeypair, challenge: DeviceProofChallenge): void {
+    const signatureB64 = signDeviceAuthChallenge({
+      privateKeyBytes: keypair.privateKeyBytes,
+      ...challenge,
     });
-    this.signedChallengeServerId = effectiveServerId;
+    this.signedChallengeServerId = challenge.serverId;
     this.sendHandshakeFrame("hello.proof", "HELLO_PROOF_SEND_FAILED", {
       type: "hello.proof",
       alg: "ed25519",
@@ -9347,9 +9415,12 @@ export class DaemonClientCore {
 
     try {
       const deviceKeyStore = this.resolveDeviceKeyStore();
-      const keypair = deviceKeyStore ? await deviceKeyStore.getOrCreateKeypair() : null;
+      const keyServerId = this.resolvePinnedServerId() ?? this.endpointServerId;
+      const keypair = deviceKeyStore
+        ? await deviceKeyStore.getOrCreateKeypair(keyServerId ?? undefined)
+        : null;
       if (this.transport !== transport) return;
-      this.activeDeviceKeypair = keypair;
+      this.helloDeviceKey = keypair ? { keypair, serverId: keyServerId } : null;
       const auth = this.helloAuth;
       const invite = this.pendingInvite;
       this.sentDeviceAuthHello = keypair !== null;
@@ -9382,7 +9453,7 @@ export class DaemonClientCore {
   }
 
   private disposeTransport(code = 1001, reason = "Reconnecting"): void {
-    this.activeDeviceKeypair = null;
+    this.helloDeviceKey = null;
     this.sentDeviceAuthHello = false;
     this.sentInviteInHello = false;
     this.signedChallengeServerId = null;
@@ -10075,6 +10146,16 @@ export class DaemonClientCore {
     );
   }
 
+  private saveAdmittedDeviceKey(serverId: string): void {
+    const deviceKey = this.helloDeviceKey;
+    if (deviceKey?.serverId !== serverId) return;
+    void this.resolveDeviceKeyStore()
+      ?.saveKeypair?.(serverId, deviceKey.keypair)
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error }, "Failed to save the device keypair");
+      });
+  }
+
   private applyServerInfo(serverInfo: ServerInfoStatusPayload): boolean {
     const expectedServerId = this.signedChallengeServerId ?? this.resolvePinnedServerId();
     if (expectedServerId !== null && serverInfo.serverId !== expectedServerId) {
@@ -10101,6 +10182,8 @@ export class DaemonClientCore {
     this.lastServerInfoMessage = serverInfo;
     this.destinationServerId = serverInfo.serverId;
     this.connectionFailure = undefined;
+    // Before anyone hears about the connection, so a reconnect they start finds the key.
+    this.saveAdmittedDeviceKey(serverInfo.serverId);
     if (this.connectionState.status === "connecting") {
       this.clearConnectionAttempt();
       this.reconnectAttempt = 0;
