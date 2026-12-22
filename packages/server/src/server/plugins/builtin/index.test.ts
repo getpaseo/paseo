@@ -8,6 +8,7 @@ import { afterEach, expect, onTestFinished, test } from "vitest";
 import { compileDirectoryPlugin, compilePlugin } from "../compiler.js";
 import { readPluginManifest } from "../manifest.js";
 import { PluginRuntime } from "../runtime.js";
+import { createTestSessionHost } from "../test-fixtures/test-session-host.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
 import {
@@ -68,31 +69,22 @@ export default function contribute(server) {
   return () => {};
 }`;
 
-async function contributingFixture(): Promise<{ id: string; directory: string }> {
+async function prebuiltFixture(client = false): Promise<{ id: string; directory: string }> {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-builtin-prebuilt-"));
   roots.push(root);
-  const directory = await fixture(root, "prebuilt", true);
+  return { id: "prebuilt", directory: await fixture(root, "prebuilt", client) };
+}
+
+async function contributingFixture(): Promise<{ id: string; directory: string }> {
+  const plugin = await prebuiltFixture(true);
+  const { directory } = plugin;
   await writeFile(path.join(directory, "index.server.ts"), CONTRIBUTING_SERVER_SOURCE);
   await writeFile(
     path.join(directory, "icon.svg"),
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>',
   );
-  return { id: "prebuilt", directory };
+  return plugin;
 }
-
-const SERVER_INFO_FRAME = JSON.stringify({
-  type: "session",
-  message: {
-    type: "status",
-    payload: {
-      status: "server_info",
-      serverId: "builtin-test",
-      hostname: "builtin-test",
-      version: "0.9.2",
-      features: {},
-    },
-  },
-});
 
 /** A runtime that counts how often a built-in is handed to the compiler. */
 function countingRuntime(plugin: { directory: string }) {
@@ -103,21 +95,7 @@ function countingRuntime(plugin: { directory: string }) {
       compiled.push(directory);
       return compileDirectoryPlugin(directory, version, builtinId);
     },
-    sessionHost: {
-      describeHost: () => ({ id: "builtin-test", label: "builtin-test" }),
-      async attachPluginSocket(_pluginId, socket) {
-        const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
-        // A plugin finishes starting once its SDK client has been greeted.
-        socket.on("message", (data) => {
-          if (typeof data !== "string" || JSON.parse(data).type !== "hello") return;
-          socket.send(SERVER_INFO_FRAME);
-        });
-        return { closed };
-      },
-      sendPluginNotification: () => {
-        throw new Error("unused");
-      },
-    },
+    sessionHost: createTestSessionHost("0.9.2"),
   });
   onTestFinished(() => runtime.stopAll());
   return { runtime, compiled };
@@ -162,7 +140,7 @@ test.each([
     error: SyntaxError,
   },
 ])("a $name prebuilt bundle fails instead of compiling the source", async (prebuilt) => {
-  const plugin = await contributingFixture();
+  const plugin = await prebuiltFixture();
   await writeFile(path.join(plugin.directory, "paseo-plugin.bundles.json"), prebuilt.contents);
   const { runtime, compiled } = countingRuntime(plugin);
 
@@ -183,7 +161,7 @@ test.each([
     error: /Built-in plugin prebuilt has manifest ID other/,
   },
 ])("a prebuilt built-in with $name is rejected like a compiled one", async (invalid) => {
-  const plugin = await contributingFixture();
+  const plugin = await prebuiltFixture();
   await prebuildBuiltinPlugin(plugin, "0.9.2");
   await writeFile(
     path.join(plugin.directory, "paseo-plugin.json"),
