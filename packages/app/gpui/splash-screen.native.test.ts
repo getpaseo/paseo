@@ -1,7 +1,12 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
+import {
+  captureNode,
+  connectGpuiDriver,
+  type ElementCapture,
+  type GpuiDriver,
+} from "./driver-client";
 
 const endpoint = process.env.PASEO_GPUI_TEST_URL;
 const token = process.env.PASEO_GPUI_TEST_TOKEN;
@@ -10,6 +15,13 @@ const screenshotDirectory = path.resolve(
   import.meta.dirname,
   "../../../.artifacts/gpui/splash-screen",
 );
+
+const CORNER_PROBES: ReadonlyArray<readonly [number, number]> = [
+  [0.02, 0.02],
+  [0.98, 0.02],
+  [0.02, 0.98],
+  [0.98, 0.98],
+];
 
 let driver: GpuiDriver;
 
@@ -21,49 +33,56 @@ beforeAll(async () => {
 
 afterAll(() => driver?.close());
 
-function rgbDistance(a: number[], b: number[]): number {
-  return Math.max(Math.abs(a[0]! - b[0]!), Math.abs(a[1]! - b[1]!), Math.abs(a[2]! - b[2]!));
+function rgbDistance(a: readonly [number, number, number], b: readonly [number, number, number]) {
+  return Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
 }
 
-async function capture(testID: string) {
-  const node = await driver.nodeWithId(testID, true);
-  const image = await driver.captureElement(node.tag);
-  const pixelAt = (x: number, y: number) => {
-    const column = Math.floor(x * (image.width - 1));
-    const row = Math.floor(y * (image.height - 1));
-    const offset = (row * image.width + column) * image.channels;
-    return [image.data[offset]!, image.data[offset + 1]!, image.data[offset + 2]!];
-  };
-  return { node, ...image, pixelAt };
-}
-
-function collectLogoMetrics(
-  image: { data: Buffer; width: number; height: number; channels: number },
-  bg: number[],
-) {
+function collectLogoMetrics(image: ElementCapture, bg: readonly [number, number, number]) {
   let glyphPixels = 0;
   let maxDist = 0;
-  let sumLuminance = 0;
   for (let i = 0; i < image.data.length; i += image.channels) {
-    const r = image.data[i]!;
-    const g = image.data[i + 1]!;
-    const b = image.data[i + 2]!;
-    const dist = rgbDistance([r, g, b], bg);
+    const dist = rgbDistance([image.data[i]!, image.data[i + 1]!, image.data[i + 2]!], bg);
     if (dist > 15) {
       glyphPixels += 1;
       maxDist = Math.max(maxDist, dist);
-      sumLuminance += 0.299 * r + 0.587 * g + 0.114 * b;
     }
   }
-  return {
-    glyphPixels,
-    maxDist,
-    meanLuminance: glyphPixels > 0 ? sumLuminance / glyphPixels : 0,
-  };
+  return { glyphPixels, maxDist };
 }
 
-async function waitMs(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
+/** Counts pixels belonging to the masked glyph whose color shifted visibly between captures. */
+function countModulatedGlyphPixels(
+  baseline: ElementCapture,
+  current: ElementCapture,
+  bg: readonly [number, number, number],
+): number {
+  let modulated = 0;
+  for (let i = 0; i < baseline.data.length; i += baseline.channels) {
+    const a: [number, number, number] = [
+      baseline.data[i]!,
+      baseline.data[i + 1]!,
+      baseline.data[i + 2]!,
+    ];
+    const b: [number, number, number] = [
+      current.data[i]!,
+      current.data[i + 1]!,
+      current.data[i + 2]!,
+    ];
+    if (rgbDistance(a, bg) <= 15 && rgbDistance(b, bg) <= 15) continue;
+    if (rgbDistance(a, b) > 20) {
+      modulated += 1;
+    }
+  }
+  return modulated;
+}
+
+function expectMaskedCornersMatch(
+  frame: Awaited<ReturnType<typeof captureNode>>,
+  bg: readonly [number, number, number],
+): void {
+  for (const [cx, cy] of CORNER_PROBES) {
+    expect(rgbDistance(frame.pixelAt(cx, cy), bg)).toBeLessThanOrEqual(3);
+  }
 }
 
 test.skipIf(!endpoint || !splashScene)(
@@ -88,51 +107,41 @@ test.skipIf(!endpoint || !splashScene)(
     expect(Math.abs(logoCenterY - splashCenterY)).toBeLessThanOrEqual(1.5);
 
     const verifyTheme = async (themeName: "dark" | "light") => {
-      const bg = (await capture("surface0-reference")).pixelAt(0.5, 0.5);
-      const sceneShot = await capture("scene");
+      const bg = (await captureNode(driver, "surface0-reference")).pixelAt(0.5, 0.5);
+      const sceneShot = await captureNode(driver, "scene");
       writeFileSync(path.join(screenshotDirectory, `splash-${themeName}.png`), sceneShot.bytes);
 
-      const frames: Array<Awaited<ReturnType<typeof capture>>> = [];
-      for (let i = 0; i < 6; i += 1) {
-        const frame = await capture("startup-splash-logo");
-        frames.push(frame);
+      const baseline = await captureNode(driver, "startup-splash-logo");
+      writeFileSync(path.join(screenshotDirectory, `logo-${themeName}-base.png`), baseline.bytes);
+      expectMaskedCornersMatch(baseline, bg);
+      const baseMetrics = collectLogoMetrics(baseline, bg);
+      expect(baseMetrics.glyphPixels).toBeGreaterThan(200);
+      expect(baseMetrics.maxDist).toBeGreaterThan(80);
+
+      // Poll until the sweeping shimmer visibly modulates a broad region of the masked glyph,
+      // while corners outside the butterfly stroke remain untouched at surface0.
+      let shiftedFrame: Awaited<ReturnType<typeof captureNode>> | null = null;
+      await expect
+        .poll(
+          async () => {
+            const current = await captureNode(driver, "startup-splash-logo");
+            expectMaskedCornersMatch(current, bg);
+            const metrics = collectLogoMetrics(current, bg);
+            expect(metrics.glyphPixels).toBeGreaterThan(200);
+            const modulated = countModulatedGlyphPixels(baseline, current, bg);
+            if (modulated >= 50) shiftedFrame = current;
+            return modulated;
+          },
+          { timeout: 5_000, interval: 100 },
+        )
+        .toBeGreaterThanOrEqual(50);
+
+      if (shiftedFrame) {
         writeFileSync(
-          path.join(screenshotDirectory, `logo-${themeName}-frame-${i}.png`),
-          frame.bytes,
+          path.join(screenshotDirectory, `logo-${themeName}-shifted.png`),
+          (shiftedFrame as Awaited<ReturnType<typeof captureNode>>).bytes,
         );
-        await waitMs(180);
       }
-
-      // Every frame must mask cleanly: corners outside the butterfly stroke stay at surface0.
-      for (const frame of frames) {
-        for (const [cx, cy] of [
-          [0.02, 0.02],
-          [0.98, 0.02],
-          [0.02, 0.98],
-          [0.98, 0.98],
-        ] as const) {
-          expect(rgbDistance(frame.pixelAt(cx, cy), bg)).toBeLessThanOrEqual(3);
-        }
-        const metrics = collectLogoMetrics(frame, bg);
-        expect(metrics.glyphPixels).toBeGreaterThan(200);
-        expect(metrics.maxDist).toBeGreaterThan(80);
-      }
-
-      // Across the 6 frames (~900ms of an 1800ms cycle), pixels inside the butterfly glyph must
-      // visibly modulate as the shimmer trough/peak sweeps across the logo.
-      let maxPixelDelta = 0;
-      const first = frames[0]!;
-      for (let f = 1; f < frames.length; f += 1) {
-        const current = frames[f]!;
-        for (let i = 0; i < first.data.length; i += first.channels) {
-          const delta = rgbDistance(
-            [first.data[i]!, first.data[i + 1]!, first.data[i + 2]!],
-            [current.data[i]!, current.data[i + 1]!, current.data[i + 2]!],
-          );
-          if (delta > maxPixelDelta) maxPixelDelta = delta;
-        }
-      }
-      expect(maxPixelDelta).toBeGreaterThan(20);
     };
 
     await verifyTheme("dark");
@@ -142,8 +151,8 @@ test.skipIf(!endpoint || !splashScene)(
     await driver.click(toggle.tag);
     await expect
       .poll(async () => {
-        const bg = (await capture("surface0-reference")).pixelAt(0.5, 0.5);
-        return bg[0]! > 240 && bg[1]! > 240 && bg[2]! > 240;
+        const bg = (await captureNode(driver, "surface0-reference")).pixelAt(0.5, 0.5);
+        return bg[0] > 240 && bg[1] > 240 && bg[2] > 240;
       })
       .toBe(true);
 

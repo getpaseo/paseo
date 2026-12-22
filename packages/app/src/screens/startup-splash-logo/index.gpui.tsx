@@ -78,7 +78,7 @@ function GpuiStartupSplashLogo({ color = "#fafafa" }: { color?: string }) {
     () => [
       styles.strip,
       {
-        experimental_backgroundImage: buildSplashShimmerGradient(color),
+        experimental_backgroundImage: buildSplashShimmerGradient(color, STRIP),
         transform: [{ translateX }],
       },
     ],

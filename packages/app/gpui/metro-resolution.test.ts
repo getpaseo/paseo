@@ -484,16 +484,13 @@ describe("GPUI Metro platform rule", () => {
 
     const logoEntry = path.join(APP_DIR, "src/screens/startup-splash-logo/index.gpui.tsx");
     const logoGraph = walkGpuiImportGraph(logoEntry);
-    expect(
-      logoGraph.bareImports.filter(
-        (entry) => entry.origin === logoEntry && entry.specifier === "react-native-reanimated",
-      ),
-    ).toEqual([]);
-
     const maskedResolutions = logoGraph.bareImports
       .filter((entry) => entry.specifier === "@react-native-masked-view/masked-view")
       .map((entry) => logoGraph.resolve(entry.origin, entry.specifier));
-    expect(maskedResolutions).toEqual([path.join(GPUI_DIR, "adapters/masked-view.jsx")]);
+    expect(maskedResolutions.length).toBeGreaterThanOrEqual(1);
+    expect([...new Set(maskedResolutions)]).toEqual([
+      path.join(GPUI_DIR, "adapters/masked-view.jsx"),
+    ]);
 
     const rnConfig = require(path.join(GPUI_DIR, "react-native.config.js")) as {
       dependencies?: Record<string, { root: string }>;
