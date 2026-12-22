@@ -2425,15 +2425,24 @@ export const ar: TranslationResources = {
     },
     inviteRequired: {
       title: "الدعوة مطلوبة",
-      description: "{{hostName}} يقبل الحسابات المدعوة فقط. اطلب دعوة من أحد المالكين.",
+      description: "لا يمكن إلا للحسابات المدعوة استخدام {{hostName}}. اطلب دعوة من أحد المالكين.",
     },
     accessRevoked: {
       title: "تم إلغاء الوصول",
       description: "أزال أحد المالكين وصولك إلى هذا المضيف. اطلب منه دعوة جديدة.",
     },
-    deviceNotRecognized: {
-      title: "الجهاز غير معروف",
-      description: "{{hostName}} لا يتعرف على هذا الجهاز. اطلب دعوة جديدة من أحد المالكين.",
+    deviceRevoked: {
+      title: "تم إلغاء وصول الجهاز",
+      description:
+        "لم يعد بإمكان هذا الجهاز الوصول إلى {{hostName}}. اطلب دعوة جديدة من أحد المالكين.",
+    },
+    deviceNotVerified: {
+      title: "فشل التحقق من الجهاز",
+      description: "تعذّر التحقق من هذا الجهاز على {{hostName}}. اطلب دعوة جديدة من أحد المالكين.",
+    },
+    inviteUsed: {
+      title: "الدعوة مستخدمة بالفعل",
+      description: "استُخدمت هذه الدعوة بالفعل أو أُلغيت. اطلب دعوة جديدة من أحد المالكين.",
     },
     inviteExpired: {
       title: "انتهت صلاحية الدعوة",
@@ -2473,6 +2482,7 @@ export const ar: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "هذا المضيف",
     hostPassword: {
       title: "كلمة المرور لـ {{host}}",
       label: "كلمة مرور المضيف",

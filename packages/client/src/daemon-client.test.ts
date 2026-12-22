@@ -10429,15 +10429,17 @@ describe("agent sender active-turn behaviors", () => {
       activeTurnBehavior: "steer",
     });
     const request = respond(transport, {
-      deliveryStatus: "queued",
+      disposition: "steered",
       activeTurnBehavior: "steer",
-      guidance: "Steering the running turn.",
+      guidance:
+        "Steered the running turn. The agent reads your message at its next step and keeps working.",
     });
     expect(request.activeTurnBehavior).toBe("steer");
     await expect(send).resolves.toEqual({
-      deliveryStatus: "queued",
+      disposition: "steered",
       activeTurnBehavior: "steer",
-      guidance: "Steering the running turn.",
+      guidance:
+        "Steered the running turn. The agent reads your message at its next step and keeps working.",
     });
   });
 
@@ -10496,6 +10498,69 @@ describe("agent sender active-turn behaviors", () => {
     );
     expect(transport.sent).toHaveLength(0);
   });
+});
+
+test.each([
+  [
+    "sendAgentMessage queue",
+    (client: DaemonClient) =>
+      client.sendAgentMessage("agent", "hi", { activeTurnBehavior: "queue" }),
+  ],
+  [
+    "sendAgentMessage provenance",
+    (client: DaemonClient) => client.sendAgentMessage("agent", "hi", { sourceAgentId: "source" }),
+  ],
+  [
+    "switchAgentProvider",
+    (client: DaemonClient) =>
+      client.switchAgentProvider("agent", { provider: "codex", text: "hi" }),
+  ],
+  ["unarchiveAgent", (client: DaemonClient) => client.unarchiveAgent("agent")],
+  ["listHosts", (client: DaemonClient) => client.listHosts()],
+  ["fetchAgents", (client: DaemonClient) => client.fetchAgents()],
+  ["listPluginRegistry", (client: DaemonClient) => client.listPluginRegistry()],
+  ["setPluginRequired", (client: DaemonClient) => client.setPluginRequired("plugin", true)],
+  ["listUsageReports", (client: DaemonClient) => client.listUsageReports()],
+  [
+    "createWorkspace with a workspace ID",
+    (client: DaemonClient) =>
+      client.createWorkspace({
+        source: { kind: "directory", path: "/tmp" },
+        workspaceId: "wks_chosen",
+      }),
+  ],
+  [
+    "createAgent with an agent ID",
+    (client: DaemonClient) =>
+      client.createAgent({ provider: "codex", cwd: "/tmp", agentId: "agent_chosen" }),
+  ],
+])("%s on a closed client reports the closed client", async (_name, call) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "closed_client_unit_test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { ownedSubscriptions: true } });
+  await connectPromise;
+  await client.close();
+
+  await expect(async () => call(client)).rejects.toThrow("Daemon client is disposed");
+});
+
+test("connecting a closed client raises its closed message", async () => {
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "closed_client_unit_test",
+    transportFactory: () => createMockTransport().transport,
+    reconnect: { enabled: false },
+    closedMessage: "The call that owned this client has ended.",
+  });
+  await client.close();
+
+  await expect(client.connect()).rejects.toThrow("The call that owned this client has ended.");
 });
 
 test("measures an outbound message in UTF-8 bytes against the daemon's message limit", async () => {

@@ -42,8 +42,10 @@ export interface ReplicaRowStore {
     ids?: readonly string[],
   ): Promise<ReplicaRow[]>;
   /**
-   * Synchronous read when the store is already open, supports synchronous reads, and has no
-   * active writes. Returns `undefined` when unavailable so callers fall back to `read()`.
+   * Synchronous read when the store is already open and can answer safely without waiting on an
+   * incompatible write. Returns `undefined` when unavailable (uninitialized, closed, cleared,
+   * host mutation in flight, non-WAL write in flight, or read error) so callers fall back to
+   * `read()`.
    */
   readSync?(
     serverId: string,
@@ -61,4 +63,5 @@ export interface ReplicaRowStore {
   deleteHost(serverId: string): Promise<void>;
   renameHost(oldServerId: string, newServerId: string): Promise<void>;
   clear(): Promise<void>;
+  close?(): Promise<void>;
 }

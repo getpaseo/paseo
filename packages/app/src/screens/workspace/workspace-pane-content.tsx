@@ -9,7 +9,7 @@ import { RenderErrorFallback } from "@/components/render-error-fallback";
 import {
   useSwitchDestination,
   useSwitchDestinationReport,
-  type FirstContent,
+  SWITCH_ERROR_CONTENT,
 } from "@/mobile-panels/switch-cover";
 import {
   createPaneFocusContextValue,
@@ -58,12 +58,10 @@ function renderPanelError(error: string, retry: () => void) {
   return <PanelRenderError error={error} onRetry={retry} />;
 }
 
-const PANEL_ERROR_CONTENT: FirstContent = { kind: "usable", view: "error" };
-
 function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
   const { t } = useTranslation();
   const switchDestination = useSwitchDestination();
-  useSwitchDestinationReport(switchDestination, PANEL_ERROR_CONTENT);
+  useSwitchDestinationReport(switchDestination, SWITCH_ERROR_CONTENT);
   return (
     <RenderErrorFallback
       title={t("panels.renderError.title")}

@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import pino from "pino";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
+import { countRecordWrites } from "../test-utils/record-writes.js";
 import {
   AgentManager,
   AgentManagerShuttingDownError,
@@ -57,31 +58,33 @@ import {
   createMemoryAgentMessageQueueStore,
 } from "./agent-messages/index.js";
 import {
+  AgentModeUnavailableError,
   AgentTurnBusyError,
   sendPreparedPromptToAgent,
   startAgentRun,
   startCreatedAgentInitialPrompt,
 } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
-import {
-  ensureAgentLoaded,
-  ensureUnarchivedAgentLoaded,
-  loadAgentHistory,
-} from "./agent-loading.js";
+import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
+import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
+  AgentCapabilityFlags,
   AgentClient,
   AgentCreateSessionOptions,
   AgentDraftControls,
+  AgentMode,
   AgentOptionControl,
   AgentLaunchContext,
   AgentMetric,
   AgentPromptInput,
   AgentProvider,
+  AgentProviderNotice,
   AgentPersistenceHandle,
   AgentRunOptions,
   AgentResumeSessionOptions,
   AgentRunResult,
+  AgentRuntimeInfo,
   AgentSession,
   AgentSessionConfig,
   AgentSlashCommand,
@@ -123,6 +126,25 @@ async function drainAsyncGenerator<T>(generator: AsyncGenerator<T>): Promise<voi
   for await (const _ of generator) {
     // Drain provider events while AgentManager subscribers observe them.
   }
+}
+
+function makeCaps(overrides: Partial<AgentCapabilityFlags> = {}): AgentCapabilityFlags {
+  return {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: true,
+    supportsMcpServers: true,
+    supportsReasoningStream: true,
+    supportsToolInvocations: true,
+    supportsRewindConversation: false,
+    supportsRewindFiles: false,
+    supportsRewindBoth: false,
+    ...overrides,
+  };
+}
+
+function disableLiveOptions(session: AgentSession): void {
+  Object.defineProperty(session, "applyOptions", { value: undefined });
 }
 
 function waitForAgentLifecycle(
@@ -177,7 +199,7 @@ function expectArchivedAgentRecord(
 
 class TestAgentClient implements AgentClient {
   readonly provider: AgentProvider;
-  readonly capabilities = TEST_CAPABILITIES;
+  readonly capabilities: AgentCapabilityFlags = TEST_CAPABILITIES;
   readonly createdConfigs: AgentSessionConfig[] = [];
   readonly resumeOverrides: Array<Partial<AgentSessionConfig> | undefined> = [];
 
@@ -763,7 +785,7 @@ test("a completed OpenCode model switch does not depend on another session read"
     metadata: { cwd: workdir },
   });
   try {
-    await manager.setAgentModel(agent.id, "provider/target");
+    await manager.applyAgentConfig(agent.id, { modelId: "provider/target" });
     await manager.flush();
     expect(harness.info.model?.id).toBe("target");
     expect(manager.getAgent(agent.id)?.config.model).toBe("provider/target");
@@ -3632,7 +3654,7 @@ test("setAgentMode persists the selected mode across session reload", async () =
     { workspaceId: undefined },
   );
 
-  await manager.setAgentMode(snapshot.id, "full-access");
+  await manager.applyAgentConfig(snapshot.id, { modeId: "full-access" });
 
   const beforeReload = manager.getAgent(snapshot.id);
   expect(beforeReload?.config.modeId).toBe("full-access");
@@ -4565,7 +4587,7 @@ test("gates project-resource approval by trusted workspaceId across session boun
   const firstSessionId = "00000000-0000-4000-8000-000000000495";
   const record = (await storage.get(trusted.id))!;
   await storage.upsert({ ...record, id: firstSessionId, persistence: null });
-  const firstSession = await manager.createAgentFromRecord(firstSessionId);
+  const firstSession = await manager.loadAgentFromRecord(firstSessionId);
   expect(client.launchContexts[5]?.approveProjectResources).toBe(true);
   await firstSession.session.close();
 
@@ -7526,9 +7548,9 @@ test("persists live mode, model, and thinking changes without an external snapsh
     { workspaceId: undefined },
   );
 
-  await manager.setAgentMode(snapshot.id, "build");
-  await manager.setAgentModel(snapshot.id, "gpt-5.4");
-  await manager.setAgentThinkingOption(snapshot.id, "high");
+  await manager.applyAgentConfig(snapshot.id, { modeId: "build" });
+  await manager.applyAgentConfig(snapshot.id, { modelId: "gpt-5.4" });
+  await manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "high" });
   await manager.flush();
 
   const persisted = await storage.get(snapshot.id);
@@ -7576,7 +7598,7 @@ test("model changes persist the resolved thinking and fresh provider handle befo
       undefined,
       { workspaceId: undefined },
     );
-    await manager.setAgentModel(agent.id, "target");
+    await manager.applyAgentConfig(agent.id, { modelId: "target" });
     await manager.flush();
     const stored = await storage.get(agent.id);
     expect(stored?.config?.model).toBe("target");
@@ -7630,8 +7652,8 @@ test("later explicit config mutations win over events emitted by earlier mutatio
     { workspaceId: undefined },
   );
 
-  await manager.setAgentModel(snapshot.id, "gpt-5.4");
-  await manager.setAgentThinkingOption(snapshot.id, "high");
+  await manager.applyAgentConfig(snapshot.id, { modelId: "gpt-5.4" });
+  await manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "high" });
   await manager.flush();
 
   expect(manager.getAgent(snapshot.id)?.config.thinkingOptionId).toBe("high");
@@ -7666,8 +7688,8 @@ test("a running agent's model and thinking option changes reach the session unch
     { workspaceId: undefined },
   );
 
-  await manager.setAgentModel(snapshot.id, "not-in-any-catalog");
-  await manager.setAgentThinkingOption(snapshot.id, "not-a-level");
+  await manager.applyAgentConfig(snapshot.id, { modelId: "not-in-any-catalog" });
+  await manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "not-a-level" });
 
   expect(received).toEqual([
     ["model", "not-in-any-catalog"],
@@ -7713,7 +7735,7 @@ test.each([
         undefined,
         { workspaceId: undefined },
       );
-      await manager.setAgentModel(snapshot.id, requested);
+      await manager.applyAgentConfig(snapshot.id, { modelId: requested });
       await manager.flush();
 
       expect(manager.getAgent(snapshot.id)?.config.model).toBe(effective ?? undefined);
@@ -7722,7 +7744,7 @@ test.each([
       expect(persisted?.config?.model).toBe(effective ?? undefined);
       expect(persisted?.runtimeInfo?.model).toBe(effective);
 
-      await manager.setAgentModel(snapshot.id, "target");
+      await manager.applyAgentConfig(snapshot.id, { modelId: "target" });
       expect(manager.getAgent(snapshot.id)?.config.model).toBe("target");
       expect(manager.getAgent(snapshot.id)?.runtimeInfo?.model).toBe("target");
     } finally {
@@ -7768,7 +7790,7 @@ test("setAgentThinkingOption adopts the session's effective clamped level", asyn
     { workspaceId: undefined },
   );
 
-  await manager.setAgentThinkingOption(snapshot.id, "medium");
+  await manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "medium" });
   await manager.flush();
 
   const agent = manager.getAgent(snapshot.id);
@@ -7810,9 +7832,9 @@ test("setAgentThinkingOption surfaces a failed state read and keeps the previous
     { workspaceId: undefined },
   );
 
-  await expect(manager.setAgentThinkingOption(snapshot.id, "medium")).rejects.toThrow(
-    "state unavailable",
-  );
+  await expect(
+    manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "medium" }),
+  ).rejects.toThrow("state unavailable");
   await manager.flush();
 
   expect(manager.getAgent(snapshot.id)?.config.thinkingOptionId).toBe("low");
@@ -14454,7 +14476,7 @@ test("archiving a closed parent still cascades to its managed children", async (
   }
 });
 
-test("ensureUnarchivedAgentLoaded does not resume an archived agent", async () => {
+test("applyAgentConfig rejects an archived agent without resuming it", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-archived-load-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const manager = new AgentManager({
@@ -14470,13 +14492,9 @@ test("ensureUnarchivedAgentLoaded does not resume an archived agent", async () =
     await manager.closeAgent(agent.id);
     await manager.archiveSnapshot(agent.id, new Date().toISOString());
 
-    await expect(
-      ensureUnarchivedAgentLoaded(agent.id, {
-        agentManager: manager,
-        agentStorage: storage,
-        logger,
-      }),
-    ).rejects.toThrow(`Agent is archived: ${agent.id}`);
+    await expect(manager.applyAgentConfig(agent.id, { modeId: "plan" })).rejects.toThrow(
+      `Agent is archived: ${agent.id}`,
+    );
     expect(manager.getAgent(agent.id)).toBeNull();
   } finally {
     await storage.flush().catch(() => undefined);
@@ -14528,7 +14546,7 @@ test("a stored-only archive waits for an in-flight resume and then closes it", a
   }
 });
 
-test("a stored-only archive closes a shared resume before a later protected load returns", async () => {
+test("a stored-only archive closes a shared resume before applyAgentConfig rejects", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-archived-shared-resume-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const resumeStarted = deferred<void>();
@@ -14558,19 +14576,19 @@ test("a stored-only archive closes a shared resume before a later protected load
       logger,
     });
     await resumeStarted.promise;
-    const protectedLoad = ensureUnarchivedAgentLoaded(agent.id, {
-      agentManager: manager,
-      agentStorage: storage,
-      logger,
-    });
     const archive = manager.archiveSnapshot(agent.id, new Date().toISOString());
+    const edit = manager.applyAgentConfig(agent.id, { modeId: "plan" });
+    const editAssertion = expect(edit).rejects.toThrow(`Agent is archived: ${agent.id}`);
     resumeAllowed.resolve();
     await archive;
-
     await sharedLoad;
-    await expect(protectedLoad).rejects.toThrow(`Agent is archived: ${agent.id}`);
+
+    await editAssertion;
     expect(manager.getAgent(agent.id)).toBeNull();
-    expect((await storage.get(agent.id))?.archivedAt).toEqual(expect.any(String));
+    const stored = await storage.get(agent.id);
+    expect(stored?.archivedAt).toEqual(expect.any(String));
+    expect(stored?.lastModeId).toBeNull();
+    expect(stored?.config?.modeId).toBeUndefined();
   } finally {
     resumeAllowed.resolve();
     await storage.flush().catch(() => undefined);
@@ -17968,7 +17986,7 @@ describe("agent options", () => {
   test("setAgentOptions hands the provider only the keys the patch sets", async () => {
     const { manager, client, storage, agentId } = await createOptionsAgent({ web_search: true });
 
-    await manager.setAgentOptions(agentId, { service_tier: "fast" });
+    await manager.applyAgentConfig(agentId, { options: { service_tier: "fast" } });
 
     expect(client.session?.applied).toEqual([{ service_tier: "fast" }]);
     const agent = manager.getAgent(agentId);
@@ -17989,7 +18007,7 @@ describe("agent options", () => {
     );
     client.session!.movesModelTo = "second-connection-model";
 
-    await manager.setAgentOptions(agentId, { web_search: true });
+    await manager.applyAgentConfig(agentId, { options: { web_search: true } });
 
     expect(manager.getAgent(agentId)?.config.model).toBe("second-connection-model");
     await manager.flush();
@@ -18003,7 +18021,7 @@ describe("agent options", () => {
       { model: "alias", runtimeModel: "canonical" },
     );
 
-    await manager.setAgentOptions(agentId, { web_search: true });
+    await manager.applyAgentConfig(agentId, { options: { web_search: true } });
 
     expect(manager.getAgent(agentId)?.config.model).toBe("alias");
   });
@@ -18022,8 +18040,10 @@ describe("agent options", () => {
       workspaceId: undefined,
     });
 
-    await manager.setAgentOptions(agent.id, {
-      sandbox: { network: { allowedDomains: ["a.test"] } },
+    await manager.applyAgentConfig(agent.id, {
+      options: {
+        sandbox: { network: { allowedDomains: ["a.test"] } },
+      },
     });
 
     expect(client.session?.applied).toEqual([
@@ -18052,7 +18072,7 @@ describe("agent options", () => {
   test("setAgentOptions sends a removal to the provider like any change, as the default it falls back to", async () => {
     const { manager, client, agentId } = await createOptionsAgent({ service_tier: "fast" });
 
-    await manager.setAgentOptions(agentId, { service_tier: null });
+    await manager.applyAgentConfig(agentId, { options: { service_tier: null } });
 
     expect(client.session?.applied).toEqual([{ service_tier: "default" }]);
     const agent = manager.getAgent(agentId);
@@ -18063,7 +18083,7 @@ describe("agent options", () => {
   test("a removal with no default is sent as null", async () => {
     const { manager, client, agentId } = await createOptionsAgent({ web_search: true });
 
-    await manager.setAgentOptions(agentId, { web_search: null });
+    await manager.applyAgentConfig(agentId, { options: { web_search: null } });
 
     expect(client.session?.applied).toEqual([{ web_search: null }]);
     expect(manager.getAgent(agentId)?.config.providerOptions).toBeUndefined();
@@ -18073,7 +18093,7 @@ describe("agent options", () => {
     const { manager, client, agentId } = await createOptionsAgent({ web_search: true });
     client.session!.ended = { web_search: true };
 
-    await manager.setAgentOptions(agentId, { web_search: null });
+    await manager.applyAgentConfig(agentId, { options: { web_search: null } });
 
     const agent = manager.getAgent(agentId);
     expect(agent?.config.providerOptions).toEqual({ web_search: true });
@@ -18084,7 +18104,7 @@ describe("agent options", () => {
     const { manager, client, agentId } = await createOptionsAgent();
     client.session!.ended = { service_tier: "slow" };
 
-    await manager.setAgentOptions(agentId, { service_tier: "fast", plan_mode: true });
+    await manager.applyAgentConfig(agentId, { options: { service_tier: "fast", plan_mode: true } });
 
     expect(manager.getAgent(agentId)?.config.providerOptions).toEqual({
       service_tier: "slow",
@@ -18154,7 +18174,7 @@ describe("agent options", () => {
   test("an option without a control is settable through the patch and readable in the snapshot", async () => {
     const { manager, client, storage, agentId } = await createOptionsAgent();
 
-    await manager.setAgentOptions(agentId, { sandbox_mode: "read-only" });
+    await manager.applyAgentConfig(agentId, { options: { sandbox_mode: "read-only" } });
 
     expect(client.session?.applied).toEqual([{ sandbox_mode: "read-only" }]);
     const agent = manager.getAgent(agentId);
@@ -18176,8 +18196,8 @@ describe("agent options", () => {
       release = resolve;
     });
 
-    const slow = manager.setAgentOptions(agentId, { sandbox_mode: "read-only" });
-    const next = manager.setAgentOptions(agentId, { web_search: true });
+    const slow = manager.applyAgentConfig(agentId, { options: { sandbox_mode: "read-only" } });
+    const next = manager.applyAgentConfig(agentId, { options: { web_search: true } });
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
     // The second patch waits for the first to be answered: the provider never sees two at once.
     expect(client.session?.applied).toEqual([]);
@@ -18238,9 +18258,9 @@ describe("agent options", () => {
     const { manager, client, agentId } = await createOptionsAgent({ web_search: false });
     client.session!.rejectWith = new Error("fast mode unavailable");
 
-    await expect(manager.setAgentOptions(agentId, { web_search: true })).rejects.toThrow(
-      "fast mode unavailable",
-    );
+    await expect(
+      manager.applyAgentConfig(agentId, { options: { web_search: true } }),
+    ).rejects.toThrow("fast mode unavailable");
 
     expect(manager.getAgent(agentId)?.config.providerOptions).toEqual({ web_search: false });
   });
@@ -18250,7 +18270,7 @@ describe("agent options", () => {
     class NoOptionsSession extends TestAgentSession {
       constructor(config: AgentSessionConfig) {
         super(config);
-        Object.defineProperty(this, "applyOptions", { value: undefined });
+        disableLiveOptions(this);
       }
     }
     class NoOptionsClient extends TestAgentClient {
@@ -18270,9 +18290,9 @@ describe("agent options", () => {
       { workspaceId: undefined },
     );
 
-    await expect(manager.setAgentOptions(agent.id, { web_search: true })).rejects.toThrow(
-      /web_search.*cannot change on a running session/,
-    );
+    await expect(
+      manager.applyAgentConfig(agent.id, { options: { web_search: true } }),
+    ).rejects.toThrow(/web_search.*cannot change on a running session/);
 
     expect(manager.getAgent(agent.id)?.config.providerOptions).toEqual({ web_search: false });
   });
@@ -19227,7 +19247,7 @@ test("an idle-only prompt waits for idle and checks admission before handoff", a
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
-  await manager.setAgentMode(agent.id, "plan");
+  await manager.applyAgentConfig(agent.id, { modeId: "plan" });
   session.applied.length = 0;
   const providerStarted = new Promise<void>((resolve) => {
     const unsubscribe = session.subscribe((event) => {
@@ -21857,21 +21877,6 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     return { client, sessions };
   }
 
-  function makeCaps(overrides: Partial<AgentCapabilityFlags> = {}): AgentCapabilityFlags {
-    return {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-      supportsRewindConversation: false,
-      supportsRewindFiles: false,
-      supportsRewindBoth: false,
-      ...overrides,
-    };
-  }
-
   function createSessionTruthFixture(
     prefix: string,
     clients: Partial<Record<AgentProvider, AgentClient>>,
@@ -22380,5 +22385,818 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     } finally {
       await manager.closeAgent(created.id).catch(() => undefined);
     }
+  });
+});
+
+describe("AgentManager.applyAgentConfig", () => {
+  function createConfigFixture(options?: {
+    provider?: AgentProvider;
+    controls?: AgentOptionControl[];
+    omitApplyOptions?: boolean;
+    extraProviders?: AgentProvider[];
+  }) {
+    const provider = options?.provider ?? "claude";
+    const workdir = mkdtempSync(join(tmpdir(), "agent-apply-config-"));
+    onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const resumeCalls: Array<{
+      handle: AgentPersistenceHandle;
+      config: AgentSessionConfig;
+      resumeOptions?: AgentResumeSessionOptions;
+    }> = [];
+    const createdSessions: ConfigTestSession[] = [];
+    const caps = makeCaps({ supportsRewindConversation: true });
+    const modes: AgentMode[] = [
+      { id: "default", label: "Default" },
+      { id: "plan", label: "Plan" },
+    ];
+    const commands: AgentSlashCommand[] = [
+      { name: "compact", description: "Compact", argumentHint: "", kind: "command" },
+    ];
+
+    class ConfigTestSession implements AgentSession {
+      readonly provider: AgentProvider;
+      readonly capabilities: AgentCapabilityFlags = caps;
+      readonly id: string;
+      readonly controls: AgentOptionControl[] | undefined = options?.controls;
+      callLog: string[] = [];
+      modeNotice: AgentProviderNotice | undefined = undefined;
+      thinkingNotice: AgentProviderNotice | undefined = undefined;
+      failOnMode: Error | null = null;
+      closeCalls = 0;
+      private currentModel: string | null;
+      private currentThinkingOptionId: string | null;
+      private currentMode: string | null;
+
+      constructor(
+        clientProvider: AgentProvider,
+        config: AgentSessionConfig,
+        private readonly sessionId: string,
+      ) {
+        this.provider = clientProvider;
+        this.id = sessionId;
+        this.currentModel = config.model ?? null;
+        this.currentThinkingOptionId = config.thinkingOptionId ?? null;
+        this.currentMode = config.modeId ?? null;
+        if (options?.omitApplyOptions) {
+          disableLiveOptions(this);
+        }
+      }
+
+      async run(): Promise<AgentRunResult> {
+        return { sessionId: this.sessionId, finalText: "", timeline: [] };
+      }
+
+      async startTurn(): Promise<{ turnId: string }> {
+        return { turnId: `turn-${this.sessionId}` };
+      }
+
+      subscribe(): () => void {
+        return () => {};
+      }
+
+      async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
+
+      describePersistence(): AgentPersistenceHandle {
+        return { provider: this.provider, sessionId: this.sessionId };
+      }
+
+      async getAvailableModes(): Promise<AgentMode[]> {
+        return modes;
+      }
+
+      async getCurrentMode(): Promise<string | null> {
+        return this.currentMode;
+      }
+
+      async listCommands(): Promise<AgentSlashCommand[]> {
+        return commands;
+      }
+
+      async setModel(modelId: string | null): Promise<{ model: string | null } | void> {
+        this.callLog.push("model");
+        this.currentModel = modelId;
+        return { model: modelId };
+      }
+
+      async setMode(modeId: string): Promise<AgentProviderNotice | void> {
+        this.callLog.push("mode");
+        if (this.failOnMode) throw this.failOnMode;
+        if (!modes.some((mode) => mode.id === modeId)) {
+          throw new Error(`Unsupported mode: ${modeId}`);
+        }
+        this.currentMode = modeId;
+        return this.modeNotice;
+      }
+
+      async setThinkingOption(
+        thinkingOptionId: string | null,
+      ): Promise<AgentProviderNotice | void> {
+        this.callLog.push("thinking");
+        this.currentThinkingOptionId = thinkingOptionId;
+        return this.thinkingNotice;
+      }
+
+      async applyOptions(_patch: Record<string, unknown>) {
+        this.callLog.push("options");
+        return undefined;
+      }
+
+      async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
+        return {
+          provider: this.provider,
+          sessionId: this.sessionId,
+          model: this.currentModel,
+          thinkingOptionId: this.currentThinkingOptionId,
+          modeId: this.currentMode,
+          extra: {
+            runtimeModel: this.currentModel ? `${this.currentModel}-resolved` : undefined,
+            keepMe: "yes",
+          },
+        };
+      }
+
+      getPendingPermissions() {
+        return [];
+      }
+
+      async respondToPermission(): Promise<void> {}
+
+      async interrupt(): Promise<void> {}
+
+      async close(): Promise<void> {
+        this.closeCalls += 1;
+      }
+    }
+
+    class ConfigTestClient extends TestAgentClient {
+      override readonly provider: AgentProvider;
+      override readonly capabilities: AgentCapabilityFlags = caps;
+
+      constructor(clientProvider: AgentProvider) {
+        super(clientProvider);
+        this.provider = clientProvider;
+      }
+
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        const session = new ConfigTestSession(this.provider, config, `${this.provider}-session-1`);
+        createdSessions.push(session);
+        return session;
+      }
+
+      override async resumeSession(
+        handle: AgentPersistenceHandle,
+        config: AgentSessionConfig,
+        _context?: AgentLaunchContext,
+        resumeOptions?: AgentResumeSessionOptions,
+      ): Promise<AgentSession> {
+        resumeCalls.push({ handle, config, resumeOptions });
+        const session = new ConfigTestSession(this.provider, config, handle.sessionId);
+        createdSessions.push(session);
+        return session;
+      }
+    }
+    const client: AgentClient = new ConfigTestClient(provider);
+    const clients: Partial<Record<AgentProvider, AgentClient>> = { [provider]: client };
+    for (const extraProvider of options?.extraProviders ?? []) {
+      clients[extraProvider] = new ConfigTestClient(extraProvider);
+    }
+
+    const database = openTestTimelineDatabase();
+    onTestFinished(() => database.close());
+    const timeline = createStoredAgentTimeline(database);
+    const emittedLifecycleHooks: string[] = [];
+    const pluginLifecycle: PluginLifecycle = {
+      wait: async () => undefined,
+      before: async (_name, payload) => payload,
+      emit: (name) => {
+        emittedLifecycleHooks.push(name);
+      },
+    };
+    const manager = new AgentManager({
+      clients,
+      registry: storage,
+      timeline,
+      pluginLifecycle,
+      logger,
+    });
+    // Registered after rmSync above so Vitest LIFO teardown closes and flushes before deleting workdir.
+    onTestFinished(async () => {
+      const errors: unknown[] = [];
+      for (const agent of manager.listAgents()) {
+        try {
+          await manager.closeAgent(agent.id);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      for (const flush of [() => manager.flush(), () => storage.flush()]) {
+        try {
+          await flush();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, "Config fixture cleanup failed");
+    });
+    const events: AgentManagerEvent[] = [];
+    manager.subscribe((event) => events.push(event), { replayState: false });
+
+    return {
+      provider,
+      workdir,
+      storage,
+      timeline,
+      manager,
+      client,
+      resumeCalls,
+      createdSessions,
+      events,
+      emittedLifecycleHooks,
+    };
+  }
+
+  test("asleep set and explicit null clear update config, lastModeId, runtimeInfo, preserve extra, clear controls, emit stored_agent_updated, preserve last* truth, and wake zero sessions", async () => {
+    const controls: AgentOptionControl[] = [
+      {
+        type: "toggle",
+        key: "fast_mode",
+        label: "Fast mode",
+        defaultValue: false,
+      },
+    ];
+    const fixture = createConfigFixture({ controls });
+    const created = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.workdir,
+        model: "claude-opus-4-5",
+        modeId: "default",
+        thinkingOptionId: "high",
+        providerOptions: { alpha: 1, beta: 2 },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.queryLiveAgentCommands(created.id);
+    await fixture.manager.closeAgent(created.id);
+    expect(fixture.manager.getAgent(created.id)).toBeNull();
+    fixture.events.length = 0;
+
+    // 1. Update model, mode, thinking, and options while asleep (preserving sibling beta).
+    const notice = await fixture.manager.applyAgentConfig(created.id, {
+      modelId: "claude-sonnet-4-5",
+      modeId: "plan",
+      thinkingOptionId: "low",
+      options: { alpha: null, gamma: "on", untouched: undefined },
+    });
+    expect(notice).toBeNull();
+    expect(fixture.resumeCalls).toHaveLength(0);
+    expect(fixture.manager.getAgent(created.id)).toBeNull();
+
+    const afterSet = await fixture.storage.get(created.id);
+    expect(afterSet).toMatchObject({
+      config: {
+        model: "claude-sonnet-4-5",
+        modeId: "plan",
+        thinkingOptionId: "low",
+        providerOptions: { beta: 2, gamma: "on" },
+      },
+      lastModeId: "plan",
+      runtimeInfo: {
+        model: "claude-sonnet-4-5",
+        modeId: "plan",
+        thinkingOptionId: "low",
+        extra: { runtimeModel: "claude-opus-4-5-resolved", keepMe: "yes" },
+      },
+    });
+    expect(afterSet?.runtimeInfo?.extra).toStrictEqual({
+      runtimeModel: "claude-opus-4-5-resolved",
+      keepMe: "yes",
+    });
+    expect(afterSet?.controls).toBeUndefined();
+    expect(afterSet?.lastCapabilities?.supportsRewindConversation).toBe(true);
+    expect(afterSet?.lastAvailableModes?.map((m) => m.id)).toEqual(["default", "plan"]);
+    expect(afterSet?.lastCommands?.map((c) => c.name)).toEqual(["compact"]);
+
+    const storedEvents = fixture.events.filter(
+      (e): e is Extract<AgentManagerEvent, { type: "stored_agent_updated" }> =>
+        e.type === "stored_agent_updated" && e.record.id === created.id,
+    );
+    expect(storedEvents.length).toBeGreaterThanOrEqual(1);
+    const projectedAfterSet = projectTestStoredAgent(storedEvents.at(-1)!.record);
+    expect(projectedAfterSet).toMatchObject({
+      model: "claude-sonnet-4-5",
+      currentModeId: "plan",
+      thinkingOptionId: "low",
+      runtimeInfo: {
+        model: "claude-sonnet-4-5",
+        modeId: "plan",
+        thinkingOptionId: "low",
+      },
+      capabilities: { supportsRewindConversation: true },
+    });
+    expect(projectedAfterSet.availableModes.map((m) => m.id)).toEqual(["default", "plan"]);
+
+    // 2. Explicitly clear model, mode, thinking, and remaining options while asleep.
+    await fixture.manager.applyAgentConfig(created.id, {
+      modelId: null,
+      modeId: null,
+      thinkingOptionId: null,
+      options: { beta: null, gamma: null },
+    });
+    expect(fixture.resumeCalls).toHaveLength(0);
+    const afterClear = await fixture.storage.get(created.id);
+    expect(afterClear).toMatchObject({
+      config: null,
+      lastModeId: null,
+      runtimeInfo: { model: null, modeId: null, thinkingOptionId: null },
+    });
+
+    // 3. Full round-trip wake verifies authoritative cleared fields reach resumeSession.
+    await fixture.manager.loadAgentFromRecord(created.id);
+    expect(fixture.resumeCalls).toHaveLength(1);
+    const wakeCall = fixture.resumeCalls[0]!;
+    expect(wakeCall.resumeOptions?.authoritativeConfig).toBe(true);
+    expect(wakeCall.config).toMatchObject({
+      model: undefined,
+      modeId: undefined,
+      thinkingOptionId: undefined,
+      providerOptions: undefined,
+    });
+  });
+
+  async function openHistoryOnlySession(
+    fixture: ReturnType<typeof createConfigFixture>,
+    label: string,
+    createOverrides: Partial<AgentSessionConfig> = { modeId: "default" },
+  ) {
+    const agentCwd = join(fixture.workdir, label);
+    mkdirSync(agentCwd, { recursive: true });
+    const created = await fixture.manager.createAgent(
+      { provider: fixture.provider, cwd: agentCwd, ...createOverrides },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+    // Remove cwd so loadAgentFromRecord(..., "history") opens a true history-only session.
+    rmSync(agentCwd, { recursive: true, force: true });
+    await fixture.manager.loadAgentFromRecord(created.id, "history");
+    expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).toBe("history");
+    const historySession = fixture.createdSessions.at(-1)!;
+    return { created, agentCwd, historySession };
+  }
+
+  test("asleep edit evicts resident history-only session without stale overwrite", async () => {
+    const fixture = createConfigFixture({
+      controls: [{ type: "toggle", key: "keep_ctrl", label: "Keep", defaultValue: true }],
+    });
+    const { created, historySession } = await openHistoryOnlySession(fixture, "missing-later", {
+      model: "claude-opus-4-5",
+      modeId: "default",
+      thinkingOptionId: "high",
+    });
+    // Confirm the ordinary close above is wired to the lifecycle recorder before asserting absence.
+    expect(fixture.emittedLifecycleHooks).toContain("agent.close.after");
+    // Update the stored record after loading history so the resident managed agent
+    // (keep_ctrl) and disk (newer_stored_ctrl) genuinely diverge. A persisted close
+    // would overwrite newer_stored_ctrl back to keep_ctrl and fail this test.
+    const existingStored = (await fixture.storage.get(created.id))!;
+    await fixture.storage.upsert({
+      ...existingStored,
+      controls: [{ type: "toggle", key: "newer_stored_ctrl", label: "Newer", defaultValue: false }],
+    });
+    expect(fixture.manager.getAgent(created.id)?.controls?.map((c) => c.key)).toEqual([
+      "keep_ctrl",
+    ]);
+    expect((await fixture.storage.get(created.id))?.controls?.map((c) => c.key)).toEqual([
+      "newer_stored_ctrl",
+    ]);
+    const resumesBefore = fixture.resumeCalls.length;
+    fixture.emittedLifecycleHooks.length = 0;
+
+    await fixture.manager.applyAgentConfig(created.id, { thinkingOptionId: "low" });
+
+    expect(historySession.closeCalls).toBe(1);
+    expect(fixture.emittedLifecycleHooks).not.toContain("agent.close.after");
+    expect(fixture.resumeCalls).toHaveLength(resumesBefore);
+    expect(fixture.manager.getAgent(created.id)).toBeNull();
+
+    const stored = await fixture.storage.get(created.id);
+    expect(stored?.config?.thinkingOptionId).toBe("low");
+    expect(stored?.runtimeInfo?.thinkingOptionId).toBe("low");
+    expect(stored?.controls?.map((c) => c.key)).toEqual(["newer_stored_ctrl"]);
+  });
+
+  test("malformed legacy option rejects before evicting a resident history-only session", async () => {
+    const fixture = createConfigFixture({ provider: "codex" });
+    const { created, historySession } = await openHistoryOnlySession(
+      fixture,
+      "missing-later-legacy",
+    );
+    await expect(
+      fixture.manager.applyAgentConfig(created.id, { options: { fast_mode: "bogus" } }),
+    ).rejects.toThrow(/fast_mode/);
+    expect(historySession.closeCalls).toBe(0);
+    expect(fixture.manager.getAgent(created.id)).not.toBeNull();
+  });
+
+  test("empty or whitespace modeId rejects identically on awake and asleep sessions", async () => {
+    const fixture = createConfigFixture();
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.workdir, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "" })).rejects.toThrow(
+      /Mode ID cannot be empty/,
+    );
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "   " })).rejects.toThrow(
+      /Mode ID cannot be empty/,
+    );
+    expect(fixture.manager.getAgent(created.id)?.currentModeId).toBe("default");
+
+    await fixture.manager.closeAgent(created.id);
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "" })).rejects.toThrow(
+      /Mode ID cannot be empty/,
+    );
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "   " })).rejects.toThrow(
+      /Mode ID cannot be empty/,
+    );
+    expect((await fixture.storage.get(created.id))?.lastModeId).toBe("default");
+  });
+
+  test("sendPreparedPromptToAgent upgrades a resident history-only session before validating sessionMode", async () => {
+    const fixture = createConfigFixture();
+    const { created, agentCwd, historySession } = await openHistoryOnlySession(
+      fixture,
+      "missing-later-prompt",
+    );
+    const historyCloseCountBefore = historySession.closeCalls;
+    // Recreate cwd so interactive upgrade succeeds.
+    mkdirSync(agentCwd, { recursive: true });
+
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager: fixture.manager,
+        agentStorage: fixture.storage,
+        agentId: created.id,
+        logger,
+        prompt: "hi",
+        sessionMode: "not-a-real-mode",
+      }),
+    ).rejects.toBeInstanceOf(AgentModeUnavailableError);
+    // Confirm the resident history session was upgraded before validation (not treated as asleep).
+    expect(historySession.closeCalls).toBe(historyCloseCountBefore + 1);
+    expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).not.toBe("history");
+    // ensureInteractiveSession returns a snapshot so mutating top-level fields cannot leak into manager state.
+    const snapshot = await fixture.manager.ensureInteractiveSession(created.id);
+    snapshot.currentModeId = "mutated-outside-manager";
+    expect(fixture.manager.getAgent(created.id)?.currentModeId).toBe("default");
+    // Stored record must not be poisoned by the rejected mode.
+    expect((await fixture.storage.get(created.id))?.lastModeId).toBe("default");
+    expect((await fixture.storage.get(created.id))?.config?.modeId).toBe("default");
+  });
+
+  test("clearing Codex service_tier while asleep removes legacy fast_mode while keeping sibling options", async () => {
+    const fixture = createConfigFixture({ provider: "codex" });
+    const created = await fixture.manager.createAgent(
+      { provider: "codex", cwd: fixture.workdir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+
+    const existing = (await fixture.storage.get(created.id))!;
+    await fixture.storage.upsert({
+      ...existing,
+      config: {
+        ...existing.config,
+        providerOptions: { fast_mode: true, web_search: true },
+      },
+    });
+
+    await fixture.manager.applyAgentConfig(created.id, {
+      options: { service_tier: null },
+    });
+
+    const updated = await fixture.storage.get(created.id);
+    expect(updated?.config?.providerOptions).toStrictEqual({ web_search: true });
+    expect(
+      fixture.manager.effectiveOptionsFor("codex", updated?.config?.providerOptions ?? undefined),
+    ).toStrictEqual({ web_search: true });
+  });
+
+  test("asleep edit advances updatedAt monotonically when clock rolls back", async () => {
+    const fixture = createConfigFixture();
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.workdir, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+
+    const futureIso = "2099-01-01T00:00:00.000Z";
+    const existing = (await fixture.storage.get(created.id))!;
+    await fixture.storage.upsert({ ...existing, updatedAt: futureIso });
+
+    await fixture.manager.applyAgentConfig(created.id, { modeId: "plan" });
+
+    const updated = await fixture.storage.get(created.id);
+    expect(updated?.updatedAt && updated.updatedAt > futureIso).toBe(true);
+  });
+
+  test("boot-only options (no session.applyOptions) save while asleep and apply on wake", async () => {
+    const fixture = createConfigFixture({ omitApplyOptions: true });
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.workdir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+
+    await fixture.manager.applyAgentConfig(created.id, {
+      options: { boot_only: "enabled" },
+    });
+    expect(fixture.resumeCalls).toHaveLength(0);
+    expect((await fixture.storage.get(created.id))?.config?.providerOptions).toEqual({
+      boot_only: "enabled",
+    });
+
+    await fixture.manager.loadAgentFromRecord(created.id);
+    expect(fixture.resumeCalls).toHaveLength(1);
+    expect(fixture.resumeCalls[0]!.config.providerOptions).toEqual({ boot_only: "enabled" });
+  });
+
+  test("awake interactive apply runs model -> mode -> thinking -> options, keeps first notice, stops on failure, and persists settled state", async () => {
+    const fixture = createConfigFixture();
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.workdir, model: "m1", modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const liveSession = fixture.createdSessions[0]!;
+    liveSession.modeNotice = { type: "info", message: "mode notice" };
+    liveSession.thinkingNotice = { type: "warning", message: "thinking notice" };
+
+    const notice = await fixture.manager.applyAgentConfig(created.id, {
+      modelId: "m2",
+      modeId: "plan",
+      thinkingOptionId: "medium",
+      options: { web_search: true },
+    });
+    expect(liveSession.callLog).toEqual(["model", "mode", "thinking", "options"]);
+    expect(notice).toEqual({ type: "info", message: "mode notice" });
+    expect(await fixture.storage.get(created.id)).toMatchObject({
+      lastModeId: "plan",
+      config: {
+        model: "m2",
+        modeId: "plan",
+        thinkingOptionId: "medium",
+        providerOptions: { web_search: true },
+      },
+    });
+
+    // Mid-bundle rejection keeps earlier steps applied and persisted.
+    liveSession.callLog = [];
+    liveSession.failOnMode = new Error("mode denied");
+    await expect(
+      fixture.manager.applyAgentConfig(created.id, {
+        modelId: "m3",
+        modeId: "default",
+        thinkingOptionId: "low",
+      }),
+    ).rejects.toThrow("mode denied");
+    expect(liveSession.callLog).toEqual(["model", "mode"]);
+    expect(fixture.manager.getAgent(created.id)?.config.model).toBe("m3");
+    expect((await fixture.storage.get(created.id))?.config?.model).toBe("m3");
+    expect((await fixture.storage.get(created.id))?.config?.modeId).toBe("plan");
+  });
+
+  test("guards reject missing agents, archived agents (unloaded and history-only), expectedProvider mismatch, and reconcile committed provider switch", async () => {
+    const fixture = createConfigFixture({
+      provider: "codex",
+      extraProviders: ["claude"],
+    });
+    const missingId = randomUUID();
+    await expect(fixture.manager.applyAgentConfig(missingId, { modeId: "plan" })).rejects.toThrow(
+      AgentNotFoundError,
+    );
+
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.workdir, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+
+    // expectedProvider mismatch on asleep agent.
+    await expect(
+      fixture.manager.applyAgentConfig(
+        created.id,
+        { modeId: "plan" },
+        { expectedProvider: "codex" },
+      ),
+    ).rejects.toThrow(/now using 'claude'/);
+
+    // Pending committed cross-provider switch (claude -> codex) is reconciled BEFORE checking expectedProvider.
+    const existingRecord = (await fixture.storage.get(created.id))!;
+    expect(existingRecord.persistence?.provider).toBe("claude");
+    await seedCommittedProviderSwitch({
+      timeline: fixture.timeline,
+      agentId: created.id,
+      messageId: "switch-msg-1",
+      fromProvider: "claude",
+      fromSessionId: existingRecord.persistence!.sessionId,
+      toProvider: "codex",
+      toSessionId: "switched-session-1",
+      toModeId: "default",
+    });
+    await expect(
+      fixture.manager.applyAgentConfig(
+        created.id,
+        { modelId: "stale-claude-model" },
+        { expectedProvider: "claude" },
+      ),
+    ).rejects.toThrow(/now using 'codex'/);
+    const repaired = await fixture.storage.get(created.id);
+    expect(repaired?.provider).toBe("codex");
+    expect(repaired?.persistence?.sessionId).toBe("switched-session-1");
+    expect(repaired?.config?.model).toBeUndefined();
+    expect(fixture.resumeCalls).toHaveLength(0);
+
+    // An edit targeting the new provider succeeds without resuming it.
+    await fixture.manager.applyAgentConfig(
+      created.id,
+      { modelId: "gpt-5.4-mini" },
+      { expectedProvider: "codex" },
+    );
+    const reconciled = await fixture.storage.get(created.id);
+    expect(reconciled?.provider).toBe("codex");
+    expect(reconciled?.persistence?.sessionId).toBe("switched-session-1");
+    expect(reconciled?.config?.model).toBe("gpt-5.4-mini");
+    expect(fixture.resumeCalls).toHaveLength(0);
+
+    // Archived agent (unloaded) rejects without mutating.
+    await fixture.manager.archiveAgent(created.id);
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "plan" })).rejects.toThrow(
+      /archived/i,
+    );
+
+    // Archived agent with resident history-only session rejects without evicting or mutating.
+    await fixture.manager.loadAgentFromRecord(created.id, "history");
+    const archivedHistorySession = fixture.createdSessions.at(-1)!;
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "plan" })).rejects.toThrow(
+      /archived/i,
+    );
+    expect(archivedHistorySession.closeCalls).toBe(0);
+  });
+});
+
+async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-persistence-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  class ControlsSession extends TestAgentSession {
+    controlKeys = ["web_search"];
+    pendingRequests: AgentPermissionRequest[] = [];
+
+    get controls(): AgentOptionControl[] {
+      return this.controlKeys.map((key) => createControl({ key, label: key }));
+    }
+
+    async setModel(modelId: string | null): Promise<void> {
+      this.controlKeys = [`fast_${modelId}`];
+    }
+
+    override getPendingPermissions() {
+      return this.pendingRequests;
+    }
+
+    // Like a real provider, reports the resolution while the answer is still being handled.
+    override async respondToPermission(): Promise<void> {
+      for (const request of this.pendingRequests.splice(0)) {
+        this.pushEvent({
+          type: "permission_resolved",
+          provider: this.provider,
+          requestId: request.id,
+          resolution: { behavior: "allow" },
+        });
+      }
+    }
+  }
+  const session = new ControlsSession({ provider: "codex", cwd: workdir });
+  class ControlsClient extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new ControlsClient() },
+    registry: storage,
+    timeline: options?.timeline,
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.flush();
+  await storage.flush();
+  onTestFinished(async () => {
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  return {
+    manager,
+    storage,
+    agentId: agent.id,
+    session,
+    writesDuring: countRecordWrites(manager, storage),
+  };
+}
+
+test("answering a permission stores the agent once", async () => {
+  const { manager, storage, agentId, session, writesDuring } = await createPersistenceHarness();
+  const request: AgentPermissionRequest = {
+    id: "permission-1",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  session.pendingRequests.push(request);
+  session.pushEvent({ type: "permission_requested", provider: "codex", request });
+  await expect.poll(() => manager.getAgent(agentId)?.pendingPermissions.size).toBe(1);
+  await manager.flush();
+  await storage.flush();
+
+  const writes = await writesDuring(() =>
+    manager.respondToPermission(agentId, request.id, { behavior: "allow" }),
+  );
+
+  const agent = manager.getAgent(agentId)!;
+  expect(writes).toBe(1);
+  expect(agent.pendingPermissions.size).toBe(0);
+  expect((await storage.get(agentId))?.updatedAt).toBe(agent.updatedAt.toISOString());
+});
+
+test("controls that follow a model change are stored with the config bundle's one write", async () => {
+  const { manager, storage, agentId, writesDuring } = await createPersistenceHarness();
+
+  const writes = await writesDuring(() =>
+    manager.applyAgentConfig(agentId, { modelId: "gpt-5.4-mini", thinkingOptionId: "high" }),
+  );
+
+  expect(writes).toBe(1);
+  await expect(storage.get(agentId)).resolves.toMatchObject({
+    controls: [{ key: "fast_gpt-5.4-mini" }],
+  });
+});
+
+test("controls the session changes while a rename is being written are still stored", async () => {
+  const { manager, storage, session, agentId, writesDuring } = await createPersistenceHarness();
+  // Runs after the rename's record is written and before the rename resumes.
+  const stop = storage.onRecordChange(() => {
+    stop();
+    session.controlKeys = ["plan_mode"];
+  });
+
+  await writesDuring(() => manager.setTitle(agentId, "Renamed"));
+
+  await expect(storage.get(agentId)).resolves.toMatchObject({
+    title: "Renamed",
+    controls: [{ key: "plan_mode" }],
+  });
+});
+
+test("error attention first raised by a rename's state update is stored", async () => {
+  const appendReleased = deferred<void>();
+  class HeldTimelineBackend extends DeferredTimelineBackend {
+    override async append(
+      ...args: Parameters<DeferredTimelineBackend["append"]>
+    ): ReturnType<DeferredTimelineBackend["append"]> {
+      await appendReleased.promise;
+      return super.append(...args);
+    }
+  }
+  const { manager, storage, session, agentId } = await createPersistenceHarness({
+    timeline: new AgentTimeline(new HeldTimelineBackend()),
+  });
+  onTestFinished(() => appendReleased.resolve());
+  // A turn the agent started itself fails. The agent is in "error", but the manager publishes that
+  // only after the error message is in history.
+  const running = waitForAgentLifecycle(manager, agentId, "running");
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "own-turn" });
+  await running;
+  session.pushEvent({ type: "turn_failed", provider: "codex", turnId: "own-turn", error: "boom" });
+  await vi.waitFor(() => expect(manager.getAgent(agentId)?.lifecycle).toBe("error"));
+
+  await manager.setTitle(agentId, "Renamed");
+  await storage.flush();
+
+  await expect(storage.get(agentId)).resolves.toMatchObject({
+    requiresAttention: true,
+    attentionReason: "error",
   });
 });

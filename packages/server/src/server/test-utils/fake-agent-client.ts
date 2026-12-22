@@ -560,8 +560,9 @@ class FakeAgentSession implements AgentSession {
     }
 
     const turnId = `fake-turn-${this.nextTurnOrdinal++}`;
-    this.activeForegroundTurnId = turnId;
+    // A hook that throws stands for a provider refusing the turn, which leaves none active.
     this.onStartTurn?.(prompt, this.config);
+    this.activeForegroundTurnId = turnId;
 
     void this.emitTurnEvents(prompt);
 

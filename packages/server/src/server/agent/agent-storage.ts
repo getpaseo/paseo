@@ -687,6 +687,13 @@ export class AgentStorage {
     });
   }
 
+  async clearResumeOnStartup(agentId: string): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(agentId, (existing) =>
+      existing?.resumeOnStartup ? { ...existing, resumeOnStartup: false } : null,
+    );
+  }
+
   async setTitle(agentId: string, title: string): Promise<void> {
     await this.load();
     await this.waitForPendingWrite(agentId);

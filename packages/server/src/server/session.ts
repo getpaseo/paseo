@@ -1,10 +1,19 @@
-import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
+import {
+  findCheckoutWorkspace,
+  listCheckoutCandidates,
+} from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import {
+  projectAgentMessageReceipt,
+  type AgentMessageBehavior,
+  type AgentMessageDelivery,
+  type AgentMessageReceipt,
+} from "./agent/agent-messages/index.js";
 import {
   AgentDirectory,
+  type AgentDirectoryCandidate,
   agentQueryMatchClass,
   createFetchAgentsPager,
   matchesAgentSnapshotFilters,
@@ -125,12 +134,12 @@ import {
 } from "./persistence-hooks.js";
 import {
   ensureAgentLoaded,
-  ensureUnarchivedAgentLoaded,
   loadAgentCommands,
   loadAgentHistory,
   type AgentHistorySource,
 } from "./agent/agent-loading.js";
 import {
+  resolveLocalSenderTitle,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
   unarchiveAgentState,
@@ -210,7 +219,6 @@ import {
   cancelAgentRunCommand,
   closeAgentCommand,
   detachAgentCommand,
-  setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
 import {
@@ -251,7 +259,7 @@ import { resolvePaseoWorktreesBaseRoot } from "../utils/worktree.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import { DaemonStateGuard } from "./daemon-state-guard.js";
 import { checkoutFromPersistedWorkspacePlacement } from "./workspace-registry-model.js";
-import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
+import { findWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
   resolveProjectDisplayName,
   resolveWorkspaceDisplayName,
@@ -386,6 +394,7 @@ import {
   SessionAuthorization,
   type DaemonPermission,
   type SessionScope,
+  type WorkspaceScopeTarget,
 } from "./authorization/index.js";
 import {
   allowsCreationSnapshot,
@@ -615,6 +624,14 @@ const nodeSessionFileSystem: SessionFileSystem = {
 // Stub types for features under development (modules not yet available)
 type AgentMcpTransportFactory = () => Promise<unknown>;
 
+function resolveAgentProjector({
+  agentProjector,
+  agentManager,
+  providerSnapshotManager,
+}: Pick<SessionOptions, "agentProjector" | "agentManager" | "providerSnapshotManager">) {
+  return agentProjector ?? new AgentProjector({ agentManager, providerSnapshotManager });
+}
+
 export interface SessionOptions {
   accessService?: AccessService;
   getAccessCallerContext?: () => Omit<AccessCallerContext, "permissions">;
@@ -661,6 +678,7 @@ export interface SessionOptions {
   paseoHome: string;
   worktreesRoot?: string;
   agentManager: AgentManager;
+  agentProjector?: Pick<AgentProjector, "projectStored">;
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   agentMessages: AgentMessageDelivery;
@@ -950,6 +968,15 @@ const pendingAgentRefreshes = new WeakMap<
   >
 >();
 
+function toScopeTarget(record: PersistedWorkspaceRecord): WorkspaceScopeTarget {
+  return {
+    id: record.workspaceId,
+    projectId: record.projectId,
+    cwd: record.cwd,
+    createdAt: record.createdAt,
+  };
+}
+
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
@@ -1092,7 +1119,7 @@ export class Session {
   >();
   private readonly terminalManager: TerminalManager | null;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
-  private readonly agentProjector: AgentProjector;
+  private readonly agentProjector: Pick<AgentProjector, "projectStored">;
   private readonly tunnelManager: TunnelManager | null;
   private readonly scriptRuntimeStore: WorkspaceScriptRuntimeStore | null;
   private readonly getDaemonTcpPort: (() => number | null) | null;
@@ -1350,9 +1377,11 @@ export class Session {
         excludeWorkspaceId,
       }) => {
         const matchesCheckout = createRealpathAwarePathMatcher(worktreeRoot);
-        const workspaces = await this.workspaceRegistry.listAll();
         const timestamp = new Date().toISOString();
-        for (const candidate of workspaces) {
+        for (const candidate of await listCheckoutCandidates(
+          this.workspaceRegistry,
+          worktreeRoot,
+        )) {
           if (candidate.workspaceId === excludeWorkspaceId) continue;
           if (!matchesCheckout(candidate.worktreeRoot ?? candidate.cwd)) continue;
           if ((candidate.worktreeManagerPluginId ?? null) === worktreeManagerPluginId) continue;
@@ -1563,27 +1592,8 @@ export class Session {
           }),
       },
       operations: {
-        ensureLoaded: async (agentId, mutationOptions) => {
-          agentManager.assertSettingsMutationAllowedDuringSwitch(agentId, mutationOptions);
-          await ensureUnarchivedAgentLoaded(agentId, {
-            agentManager,
-            agentStorage,
-            logger: this.sessionLogger,
-          });
-        },
-        setMode: async (agentId, modeId, mutationOptions) =>
-          (
-            await setAgentModeCommand(
-              { agentManager },
-              { agentId, modeId, expectedProvider: mutationOptions?.expectedProvider },
-            )
-          ).notice,
-        setModel: (agentId, modelId, mutationOptions) =>
-          agentManager.setAgentModel(agentId, modelId, mutationOptions),
-        setOptions: (agentId, patch, mutationOptions) =>
-          agentManager.setAgentOptions(agentId, patch, mutationOptions),
-        setThinking: (agentId, thinkingOptionId, mutationOptions) =>
-          agentManager.setAgentThinkingOption(agentId, thinkingOptionId, mutationOptions),
+        applyConfig: (agentId, patch, mutationOptions) =>
+          agentManager.applyAgentConfig(agentId, patch, mutationOptions),
       },
       logger: this.sessionLogger,
     });
@@ -1635,8 +1645,8 @@ export class Session {
       getTerminalsUnavailable: () => terminalManager?.getUnavailableError?.()?.message ?? null,
       listAgents: () => this.agentManager.listAgents(),
       listProjects: () => this.projectRegistry.list(),
-      // Diagnostics report both the active count and total archived history.
-      listWorkspaces: () => this.workspaceRegistry.listAll(),
+      countWorkspaces: () => this.workspaceRegistry.countAll(),
+      listActiveWorkspaces: () => this.workspaceRegistry.listActive(),
       logger: this.sessionLogger,
       getPermissions: () => this.getPermissions(),
       hubRelationships: options.hubRelationships,
@@ -1680,13 +1690,9 @@ export class Session {
       resolveProjectPlacement: (workspaceId) =>
         this.buildProjectPlacementForWorkspaceId(workspaceId),
       projectLive: (agent) => this.buildAgentPayload(agent),
-      projectStored: (record) => this.buildStoredAgentPayload(record),
+      projectStored: (record, providers) => this.buildStoredAgentPayload(record, providers),
       isProviderVisible: (provider) => this.isProviderVisibleToClient(provider),
-      isStoredProviderAvailable: (record) =>
-        isStoredAgentProviderAvailable(
-          record,
-          new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
-        ),
+      registeredProviders: () => this.providerSnapshotManager.listRegisteredProviderIds(),
     });
     this.agentUpdates = createAgentUpdatesService({
       includesWorkspace: (agent, backgroundVisibility) =>
@@ -1736,10 +1742,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
-    this.agentProjector = new AgentProjector({
-      agentManager: this.agentManager,
-      providerSnapshotManager: this.providerSnapshotManager,
-    });
+    this.agentProjector = resolveAgentProjector(options);
     this.tunnelManager = tunnelManager ?? null;
     this.scriptRuntimeStore = scriptRuntimeStore ?? null;
     this.workspaceSetupObservation = workspaceSetupObservation ?? new WorkspaceSetupObservation();
@@ -1778,6 +1781,7 @@ export class Session {
       assertAutomationAllowed: (workspaceId) =>
         assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
       getGlobalServicePorts: () => this.daemonConfigStore.readServicePorts(),
+      lifecycle: this.commandLifecycle,
     });
     this.workspaceDirectory = new WorkspaceDirectory({
       getArchivingAt: (workspaceId) => this.workspaceArchiveOperations.getArchivingAt(workspaceId),
@@ -2563,7 +2567,9 @@ export class Session {
       if (this.isCleanedUp) {
         return;
       }
-      await this.workspaceObservation.reconcileNow();
+      // Not awaited: the registry write resolves only after every session's listener, and clients
+      // already have the update. An observation pass can take as long as its slowest read.
+      this.workspaceObservation.scheduleReconcile({ immediate: true });
     } catch (error) {
       this.sessionLogger.warn(
         { err: error, workspaceId: mutation.workspaceId, mutationKind: mutation.kind },
@@ -3095,8 +3101,11 @@ export class Session {
     return this.withAgentRecord({ payload: toAgentPayload(source.agent), storedRecord: null });
   }
 
-  private buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload {
-    return this.agentProjector.projectStored(record);
+  private buildStoredAgentPayload(
+    record: StoredAgentRecord,
+    registeredProviders?: ReadonlySet<string>,
+  ): AgentSnapshotPayload {
+    return this.agentProjector.projectStored(record, { registeredProviders });
   }
 
   private isProviderVisibleToClient(provider: string): boolean {
@@ -3392,18 +3401,20 @@ export class Session {
           id: project.projectId,
           path: project.rootPath,
         })),
-      listWorkspaces: async () =>
-        (await this.workspaceRegistry.listAll()).map((ws) => ({
-          id: ws.workspaceId,
-          projectId: ws.projectId,
-          cwd: ws.cwd,
-        })),
+      listWorkspaces: async () => {
+        const granted = this.authorization.getScope()?.workspaceIds ?? [];
+        const [active, named] = await Promise.all([
+          this.workspaceRegistry.listActive(),
+          Promise.all(granted.map((id) => this.workspaceRegistry.get(id))),
+        ]);
+        return [...active, ...named.filter((record) => record !== null)].map(toScopeTarget);
+      },
       peekWorkspaceSync: (workspaceId) => {
         const live = this.workspaceRegistry.peekSync?.(workspaceId);
-        return live
-          ? { id: live.workspaceId, projectId: live.projectId, cwd: live.cwd }
-          : undefined;
+        return live ? toScopeTarget(live) : undefined;
       },
+      peekWorkspacesAtSync: (directories) =>
+        this.workspaceRegistry.peekNearDirectories(directories)?.map(toScopeTarget),
       getAgentSync: (agentId) => {
         const live = this.agentManager.getAgent(agentId);
         return live ? { workspaceId: live.workspaceId, cwd: live.cwd } : undefined;
@@ -5718,8 +5729,6 @@ export class Session {
           error: null,
         },
       });
-
-      await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
     } catch (error) {
       this.sessionLogger.error(
         { err: error, workspaceId, requestId },
@@ -5906,7 +5915,7 @@ export class Session {
   ): Promise<void> {
     const listed = await listArchivedWorkspaces({
       dependencies: {
-        listWorkspaces: () => this.workspaceRegistry.listAll(),
+        workspaceRegistry: this.workspaceRegistry,
         listProjects: () => this.projectRegistry.list(),
         agentStorage: this.agentStorage,
       },
@@ -7630,7 +7639,7 @@ export class Session {
   }
 
   private async collectFetchAgentsEntries(params: {
-    candidates: AgentSnapshotPayload[];
+    candidates: AgentDirectoryCandidate[];
     limit: number;
     getPlacement: (workspaceId: string | undefined) => Promise<{
       project: ProjectPlacementPayload | null;
@@ -7653,9 +7662,10 @@ export class Session {
     ) {
       const batch = candidates.slice(start, start + batchSize);
       const batchEntries = await Promise.all(
-        batch.map(async (agent) => {
-          const resolved = await getPlacement(agent.workspaceId);
+        batch.map(async (candidate) => {
+          const resolved = await getPlacement(candidate.workspaceId);
           if (!resolved || (!includeProjectless && !resolved.project)) return null;
+          const agent = candidate.snapshot();
           const workspace = search ? await this.workspaceForAgentSearch(agent, resolved) : null;
           return { entry: { agent, project: resolved.project }, workspace };
         }),
@@ -7848,7 +7858,7 @@ export class Session {
   }
 
   private async filterSortedAgentCandidates(input: {
-    candidates: AgentSnapshotPayload[];
+    candidates: AgentDirectoryCandidate[];
     filter: AgentUpdatesFilter | undefined;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
     includeProjectless: boolean;
@@ -7856,11 +7866,11 @@ export class Session {
       project: ProjectPlacementPayload | null;
       workspace: PersistedWorkspaceRecord | null;
     } | null>;
-  }): Promise<AgentSnapshotPayload[]> {
+  }): Promise<AgentDirectoryCandidate[]> {
     const { candidates, filter, activePlacementsByWorkspaceId, includeProjectless, getPlacement } =
       input;
     const prefiltered = filter
-      ? candidates.filter((agent) => matchesAgentSnapshotFilters(agent, filter))
+      ? candidates.filter((agent) => matchesAgentSnapshotFilters(agent.snapshot(), filter))
       : candidates;
 
     const projectKeys =
@@ -7890,11 +7900,11 @@ export class Session {
       );
     }
 
-    const matched: AgentSnapshotPayload[] = [];
+    const matched: AgentDirectoryCandidate[] = [];
     for (const agent of prefiltered) {
       if (
         await this.matchesSortedAgentCandidate({
-          agent,
+          agent: agent.snapshot(),
           projectKeys,
           queryText,
           includeProjectless,
@@ -7950,10 +7960,10 @@ export class Session {
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
     sort: SortSpec<FetchAgentsRequestSort["key"]>[];
-  }): Promise<AgentSnapshotPayload[]> {
+  }): Promise<AgentDirectoryCandidate[]> {
     const { request, filter, backgroundVisibility, activePlacementsByWorkspaceId, sort } = input;
     const workspaceIdFilter = filter?.workspaceId?.trim();
-    let agents = await this.listAgentPayloads({
+    let agents = await this.agentDirectory.listCandidates({
       workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : undefined,
       labels: filter?.labels,
       includeArchived: filter?.includeArchived,
@@ -7971,7 +7981,7 @@ export class Session {
           activePlacementsByWorkspaceId.has(agent.workspaceId),
       );
     }
-    return [...agents].sort((left, right) => this.agentsPager.compare(left, right, sort));
+    return this.agentsPager.sorted(agents, sort);
   }
 
   private async listSortedFetchAgentsEntries(input: {
@@ -8208,8 +8218,7 @@ export class Session {
   // status/ownership attribution.
   private async findWorkspaceIdForCwd(cwd: string): Promise<string | null> {
     // Explicit archive administration must prefer an archived exact match to an active ancestor.
-    const workspaces = await this.workspaceRegistry.listAll();
-    return resolveWorkspaceIdForPath(cwd, workspaces);
+    return findWorkspaceIdForPath(this.workspaceRegistry, cwd);
   }
 
   private matchesWorkspaceFilter(input: {
@@ -8431,10 +8440,7 @@ export class Session {
 
   private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
     const normalizedCwd = resolve(cwd);
-    const matchingWorkspace = await findCheckoutMatchingWorkspace({
-      normalizedCwd,
-      workspaces: await this.workspaceRegistry.listAll(),
-    });
+    const matchingWorkspace = await findCheckoutWorkspace(this.workspaceRegistry, normalizedCwd);
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {
       checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {
@@ -10188,7 +10194,7 @@ export class Session {
   }
 
   private handleStartWorkspaceScriptRequest(request: StartWorkspaceScriptRequest): Promise<void> {
-    return this.workspaceScripts.start(request);
+    return this.workspaceScripts.start(request, this.currentCaller());
   }
 
   private async handleWorkspaceScriptListRequest(
@@ -10222,7 +10228,11 @@ export class Session {
     request: WorkspaceScriptStartRequest,
   ): Promise<void> {
     try {
-      const script = await this.workspaceScripts.launch(request);
+      const script = await this.workspaceScripts.launch({
+        workspaceId: request.workspaceId,
+        scriptName: request.scriptName,
+        caller: this.currentCaller(),
+      });
       this.emit({
         type: "workspace.script.start.response",
         payload: {
@@ -11912,6 +11922,9 @@ export class Session {
           await this.agentQueue.flush({ agentId });
           return "queued";
         }
+        if (switched.disposition === "dispatched") {
+          return;
+        }
         const stored = await this.agentStorage.get(agentId);
         if (stored && !stored.title && !stored.lastUserMessageAt) {
           const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: msg.text });
@@ -12090,9 +12103,7 @@ export class Session {
       const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
       const identity = this.promptIdentity(author, msg.sourceAgentId);
       const sender = toQueuedSenderFromIdentity(identity);
-      let queuedReceipt:
-        | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
-        | undefined;
+      let messageReceipt: AgentMessageReceipt | undefined;
       const enqueue = async () => {
         await this.enforceAgentMessagePolicy({
           agentId,
@@ -12117,7 +12128,11 @@ export class Session {
                   agentId: msg.sourceAgentId,
                   serverId: msg.sourceAgentServerId,
                   title: !msg.sourceAgentServerId
-                    ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
+                    ? await resolveLocalSenderTitle(
+                        msg.sourceAgentId,
+                        this.agentManager,
+                        this.agentStorage,
+                      )
                     : undefined,
                 },
               }
@@ -12126,7 +12141,7 @@ export class Session {
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         });
-        queuedReceipt = receipt;
+        messageReceipt = receipt;
         void receipt.dispatched.catch((error) => {
           if (error instanceof Error && error.name === "AbortError") return;
           this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
@@ -12161,13 +12176,17 @@ export class Session {
           logger: this.sessionLogger,
         });
         if (result.disposition === "queued") {
-          queuedReceipt = result.receipt;
+          messageReceipt = result.receipt;
           void result.receipt.dispatched.catch((error) => {
             if (error instanceof Error && error.name === "AbortError") return;
             this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
           });
           await this.agentQueue.flush({ agentId });
           return "queued";
+        }
+        if (result.disposition === "dispatched") {
+          messageReceipt = result.receipt;
+          return;
         }
         if (result.disposition === "turn_started") {
           await waitForAgentRunStartWithTimeout(
@@ -12201,14 +12220,7 @@ export class Session {
           requestId: msg.requestId,
           agentId,
           accepted: true,
-          ...(queuedReceipt
-            ? {
-                deliveryStatus: "queued" as const,
-                messageId: queuedReceipt.messageId,
-                activeTurnBehavior: queuedReceipt.activeTurnBehavior,
-                guidance: queuedReceipt.guidance,
-              }
-            : {}),
+          ...(messageReceipt ? projectAgentMessageReceipt(messageReceipt) : {}),
           error: null,
         },
       });

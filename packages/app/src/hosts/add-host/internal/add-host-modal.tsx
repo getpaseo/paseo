@@ -46,7 +46,8 @@ import {
   promptForPassword,
   resolveConnection,
   switchMode,
-  uriHostLabel,
+  resolveFriendlyHostName,
+  changesTarget,
   type DirectConnectionForm,
   type DirectConnectionInput,
   type DirectConnectionLabels,
@@ -219,21 +220,28 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     (onCancel ?? onClose)();
   }, [isSaving, onCancel, onClose]);
 
+  const hostName = useCallback(
+    (link: string) => resolveFriendlyHostName(link, daemons) ?? t("pairing.unknownHost"),
+    [daemons, t],
+  );
+
   const commitInput = useCallback(
     (next: DirectConnectionInput) => {
-      if (next.mode !== input.mode) {
-        setFocusModeBody(keyboardPresent || fieldFocused.current);
+      const switchedMode = next.mode !== input.mode;
+      if (switchedMode) setFocusModeBody(keyboardPresent || fieldFocused.current);
+      // What was said about the last mode or link does not apply to another one.
+      if (switchedMode || changesTarget(input, next)) {
         setErrorMessage("");
         setRefusalPresentation(null);
       }
       setInput(next);
     },
-    [input.mode, keyboardPresent],
+    [input, keyboardPresent],
   );
 
   const connect = useCallback(
     async (connection: ResolvedDirectConnection) => {
-      // A connection that redeems an invite goes through the pairing flow, which remembers a refused invite.
+      // A connection that redeems an invite goes through the pairing flow.
       const outcome = (result: LinkPairingResult) =>
         result.status === "cancelled" ? null : result;
       if (connection.kind === "relay") {
@@ -304,14 +312,11 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     } catch (error) {
       const rejection = getConnectionHelloRejection(error);
       if (rejection) {
-        const targetHostName =
-          connection.kind === "relay"
-            ? (uriHostLabel(connection.link) ?? "host")
-            : connection.endpoint;
+        const link = connection.kind === "relay" ? connection.link : connection.uri;
         setRefusalPresentation(
           resolveHostRefusal({
             rejection,
-            hostName: targetHostName,
+            hostName: hostName(link),
             t,
             canUpdateApp: getIsElectron(),
             canScanQr: !isWeb,
@@ -337,6 +342,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     describeFailure,
     directConnectionLabels,
     handleClose,
+    hostName,
     input,
     isMobile,
     isSaving,
@@ -436,6 +442,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
         <View key="uri" style={uriBodyStyle}>
           <DirectUriFields
             input={input}
+            promptHostName={hostName(input.uri)}
             isSaving={isSaving}
             fieldEvents={fieldEvents}
             onChange={commitInput}
@@ -787,11 +794,14 @@ function DirectFormFields({
 
 function DirectUriFields({
   input,
+  promptHostName,
   isSaving,
   fieldEvents,
   onChange,
 }: {
   input: DirectConnectionUri;
+  /** Names the host in the password prompt. */
+  promptHostName: string;
   isSaving: boolean;
   fieldEvents: FieldEvents;
   onChange: (next: DirectConnectionInput) => void;
@@ -829,7 +839,7 @@ function DirectUriFields({
       </Field>
 
       {input.prompt ? (
-        <Field label={t("pairing.hostPassword.title", { host: input.prompt.host })}>
+        <Field label={t("pairing.hostPassword.title", { host: promptHostName })}>
           <FormTextInput
             testID="direct-uri-password-input"
             accessibilityLabel={t("pairing.hostPassword.label")}

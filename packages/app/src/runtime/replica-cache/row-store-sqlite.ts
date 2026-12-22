@@ -1,3 +1,4 @@
+import { createHostMutationTracker, createScopedCounter } from "./host-mutation-tracker";
 import type {
   ReplicaHostIndex,
   ReplicaRow,
@@ -8,12 +9,18 @@ import type {
 
 export type SqliteValue = string | number | null;
 
-export interface ReplicaSqliteConnection {
+export interface ReplicaSqliteTransaction {
   exec(sql: string): Promise<void>;
   run(sql: string, params?: readonly SqliteValue[]): Promise<void>;
   all<Row>(sql: string, params?: readonly SqliteValue[]): Promise<Row[]>;
+}
+
+export interface ReplicaSqliteConnection extends ReplicaSqliteTransaction {
   allSync?<Row>(sql: string, params?: readonly SqliteValue[]): Row[];
-  transaction(operation: (connection: ReplicaSqliteConnection) => Promise<void>): Promise<void>;
+  /** True when `allSync` runs on a WAL reader safe alongside non-destructive async writes. */
+  supportsConcurrentReads?: boolean;
+  transaction(operation: (connection: ReplicaSqliteTransaction) => Promise<void>): Promise<void>;
+  close?(): Promise<void>;
 }
 
 export interface ReplicaSqliteDriver {
@@ -85,7 +92,9 @@ export function createSqliteReplicaRowStore(
 ): ReplicaRowStore {
   let connection: ReplicaSqliteConnection | null = null;
   let opening: Promise<void> | null = null;
-  let activeWriteCount = 0;
+  const activeApplies = createScopedCounter();
+  const activeClears = createScopedCounter();
+  const hostMutations = createHostMutationTracker();
 
   function getConnection(): ReplicaSqliteConnection {
     if (!connection) {
@@ -94,36 +103,32 @@ export function createSqliteReplicaRowStore(
     return connection;
   }
 
-  async function withWrite<Result>(operation: () => Promise<Result>): Promise<Result> {
-    activeWriteCount += 1;
-    try {
-      return await operation();
-    } finally {
-      activeWriteCount -= 1;
-    }
-  }
-
   async function open(): Promise<void> {
     opening ??= (async () => {
       const openedConnection = await driver.open();
-      await openedConnection.exec(CREATE_META_SQL);
-      const storedMeta = await openedConnection.all<StoredMeta>(
-        "SELECT value FROM meta WHERE key = ?",
-        ["schema_version"],
-      );
+      try {
+        await openedConnection.exec(CREATE_META_SQL);
+        const storedMeta = await openedConnection.all<StoredMeta>(
+          "SELECT value FROM meta WHERE key = ?",
+          ["schema_version"],
+        );
 
-      if (storedMeta[0]?.value !== String(schemaVersion)) {
-        await openedConnection.transaction(async (transaction) => {
-          await transaction.exec("DROP TABLE IF EXISTS rows");
-          await transaction.exec(CREATE_ROWS_SQL);
-          await transaction.run("DELETE FROM meta");
-          await transaction.run("INSERT INTO meta (key, value) VALUES (?, ?)", [
-            "schema_version",
-            String(schemaVersion),
-          ]);
-        });
-      } else {
-        await openedConnection.exec(CREATE_ROWS_SQL);
+        if (storedMeta[0]?.value !== String(schemaVersion)) {
+          await openedConnection.transaction(async (transaction) => {
+            await transaction.exec("DROP TABLE IF EXISTS rows");
+            await transaction.exec(CREATE_ROWS_SQL);
+            await transaction.run("DELETE FROM meta");
+            await transaction.run("INSERT INTO meta (key, value) VALUES (?, ?)", [
+              "schema_version",
+              String(schemaVersion),
+            ]);
+          });
+        } else {
+          await openedConnection.exec(CREATE_ROWS_SQL);
+        }
+      } catch (error) {
+        await openedConnection.close?.().catch(() => undefined);
+        throw error;
       }
 
       connection = openedConnection;
@@ -135,6 +140,17 @@ export function createSqliteReplicaRowStore(
       opening = null;
       throw error;
     }
+  }
+
+  async function close(): Promise<void> {
+    const pendingOpen = opening;
+    opening = null;
+    if (pendingOpen) {
+      await pendingOpen.catch(() => undefined);
+    }
+    const active = connection;
+    connection = null;
+    await active?.close?.();
   }
 
   async function readIndex(): Promise<ReplicaHostIndex[]> {
@@ -173,7 +189,14 @@ export function createSqliteReplicaRowStore(
     kinds: readonly ReplicaRow["kind"][],
     ids?: readonly string[],
   ): ReplicaRow[] | undefined {
-    if (!connection?.allSync || activeWriteCount > 0) return undefined;
+    if (
+      !connection?.allSync ||
+      activeClears.isActive() ||
+      hostMutations.has(serverId) ||
+      (!connection.supportsConcurrentReads && activeApplies.isActive())
+    ) {
+      return undefined;
+    }
     if (kinds.length === 0 || ids?.length === 0) return [];
     const { sql, params } = buildReadQuery(serverId, kinds, ids);
     try {
@@ -184,7 +207,7 @@ export function createSqliteReplicaRowStore(
   }
 
   async function apply(changes: ReplicaRowChanges): Promise<void> {
-    await withWrite(() =>
+    await activeApplies.track(() =>
       getConnection().transaction(async (transaction) => {
         for (const key of changes.deletes) {
           await transaction.run("DELETE FROM rows WHERE server_id = ? AND kind = ? AND id = ?", [
@@ -205,12 +228,14 @@ export function createSqliteReplicaRowStore(
   }
 
   async function deleteHost(serverId: string): Promise<void> {
-    await withWrite(() => getConnection().run("DELETE FROM rows WHERE server_id = ?", [serverId]));
+    await hostMutations.track([serverId], () =>
+      getConnection().run("DELETE FROM rows WHERE server_id = ?", [serverId]),
+    );
   }
 
   async function renameHost(oldServerId: string, newServerId: string): Promise<void> {
     if (oldServerId === newServerId) return;
-    await withWrite(() =>
+    await hostMutations.track([oldServerId, newServerId], () =>
       getConnection().transaction(async (transaction) => {
         await transaction.run(
           `INSERT INTO rows (server_id, kind, id, payload)
@@ -224,8 +249,8 @@ export function createSqliteReplicaRowStore(
   }
 
   async function clear(): Promise<void> {
-    await withWrite(() => getConnection().run("DELETE FROM rows"));
+    await activeClears.track(() => getConnection().run("DELETE FROM rows"));
   }
 
-  return { open, read, readSync, readIndex, apply, deleteHost, renameHost, clear };
+  return { open, read, readSync, readIndex, apply, deleteHost, renameHost, clear, close };
 }

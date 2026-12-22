@@ -6,8 +6,6 @@ import { resolveTerminalRendererSelection } from "../terminal/native-renderer/te
 import NativeGridTerminalEmulator from "./terminal-emulator-native-grid.native";
 import type { TerminalEmulatorProps } from "./terminal-emulator-contract";
 
-export type { TerminalEmulatorHandle } from "./terminal-emulator-contract";
-
 function UnsupportedNativeTerminal({ streamKey, onRendererReadyChange }: TerminalEmulatorProps) {
   const { t } = useTranslation();
 

@@ -312,7 +312,7 @@ test("a replaced instance client keeps running its sessions and is shut down whe
   });
   const closedBefore = harness.closeCount();
 
-  definition.retireClient!(replaced);
+  replaced.retire!();
   expect(harness.closeCount()).toBe(closedBefore);
 
   await session.close();
@@ -329,7 +329,7 @@ test("a replaced instance client with no sessions is shut down at once", async (
   await replaced.isAvailable();
   const closedBefore = harness.closeCount();
 
-  definition.retireClient!(replaced);
+  replaced.retire!();
 
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
 });
@@ -349,13 +349,44 @@ test("a replaced instance client is shut down when its only session fails to ope
   const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
   await replaced.isAvailable();
   const closedBefore = harness.closeCount();
-  retireWhileOpening = () => definition.retireClient!(replaced);
+  retireWhileOpening = () => replaced.retire!();
 
   await expect(
     replaced.createSession({ provider: harness.registration.id, cwd: tmpdir() }),
   ).rejects.toThrow("open failed");
 
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client is released once, however often it is retired", async () => {
+  let retireWhileOpening: () => void = () => {};
+  const harness = createProviderHarness({
+    async handleInput(input) {
+      if (input.type === "session.open") retireWhileOpening();
+      return false;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const shutdown = replaced.shutdown!.bind(replaced);
+  let stops = 0;
+  replaced.shutdown = () => {
+    stops += 1;
+    return shutdown();
+  };
+  retireWhileOpening = () => replaced.retire!();
+
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  expect(stops).toBe(0);
+  await session.close();
+  replaced.retire!();
+
+  expect(stops).toBe(1);
 });
 
 test("an instance of a plugin provider reports the capabilities its launching client negotiated", async () => {
@@ -1210,7 +1241,7 @@ test("a replaced instance client keeps its connection while a rewind of its only
     const rewind = session.revertConversation!({ messageId: "user-B" });
     await replayStarted.promise;
     // A key change replaces the client while the rewound session is between native bindings.
-    definition.retireClient!(client);
+    client.retire!();
     replayAllowed.resolve();
     await rewind;
 
@@ -4191,7 +4222,7 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     expect(promptCount).toBe(promptsBeforeStop);
 
     // Changing mode immediately after stopping a deferred turn must transparently reopen the session.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(currentMode).toBe("plan");
   } finally {
@@ -4280,7 +4311,7 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
     // Start Stop (takes 250ms to terminate the child on SIGTERM) and trigger a mode change mid-shutdown.
     const stopPromise = manager.cancelAgentRun(agent.id);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    const modePromise = manager.setAgentMode(agent.id, "plan");
+    const modePromise = manager.applyAgentConfig(agent.id, { modeId: "plan" });
     await Promise.all([stopPromise, modePromise]);
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
@@ -4400,7 +4431,7 @@ test("does not block mode changes after a plugin refuses Stop by ignoring sessio
     expect(cancelResult.status).toBe("refused");
 
     // Settings change must not hang behind the unacknowledged session.interrupt.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
   } finally {
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
@@ -4523,7 +4554,7 @@ test("bounds settings wait when Stop is queued behind an unanswered steer", asyn
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     // Mode change must complete within the bounded interrupt timeout even while Stop is queued.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
 
     releaseSteer?.();
