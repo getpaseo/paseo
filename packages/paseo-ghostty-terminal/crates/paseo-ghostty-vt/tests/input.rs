@@ -2,7 +2,7 @@ mod support;
 
 use paseo_ghostty_vt::{
     Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseButton, MouseEncoder, MouseEvent,
-    MouseGeometry, Terminal,
+    Pointer, SurfaceGeometry, Terminal,
 };
 use support::terminal;
 
@@ -142,16 +142,18 @@ fn kitty_disambiguate_gives_ambiguous_keys_their_own_sequence() {
 }
 
 #[test]
-fn kitty_keys_return_to_legacy_when_the_program_pops_its_flags() {
+fn one_key_encoder_follows_the_program_pushing_and_popping_flags() {
     let mut terminal = terminal(20, 3);
+    let mut encoder = KeyEncoder::new().unwrap();
     let shift_enter = key(Key::ENTER, Mods::SHIFT, "");
-    let legacy = encode_key(&terminal, shift_enter);
+    let legacy = encoder.encode(&terminal, &shift_enter).unwrap();
 
     terminal.write(b"\x1b[>1u");
-    assert_eq!(encode_key(&terminal, shift_enter), "\x1b[13;2u");
+    let kitty = encoder.encode(&terminal, &shift_enter).unwrap();
+    assert_eq!(kitty, b"\x1b[13;2u");
 
     terminal.write(b"\x1b[<u");
-    assert_eq!(encode_key(&terminal, shift_enter), legacy);
+    assert_eq!(encoder.encode(&terminal, &shift_enter).unwrap(), legacy);
 }
 
 #[test]
@@ -210,7 +212,7 @@ fn text_longer_than_the_first_buffer_is_sent_whole() {
     );
 }
 
-const GEOMETRY: MouseGeometry = MouseGeometry {
+const GEOMETRY: SurfaceGeometry = SurfaceGeometry {
     screen_width: 200,
     screen_height: 60,
     cell_width: 10,
@@ -221,14 +223,18 @@ const GEOMETRY: MouseGeometry = MouseGeometry {
     padding_right: 0,
 };
 
+/// A position in the second row.
+fn at(x: f32) -> Pointer {
+    Pointer { x, y: 30.0 }
+}
+
 /// A mouse event over the third column of the second row.
 fn mouse(action: MouseAction, button: Option<MouseButton>) -> MouseEvent {
     MouseEvent {
         action,
         button,
         mods: Mods::default(),
-        x: 25.0,
-        y: 30.0,
+        pointer: at(25.0),
         any_button_pressed: button.is_some(),
     }
 }
@@ -243,7 +249,7 @@ fn mouse_session(modes: &str) -> Vec<String> {
     terminal.write(modes.as_bytes());
     let mut encoder = MouseEncoder::new().unwrap();
     let drag = MouseEvent {
-        x: 35.0,
+        pointer: at(35.0),
         ..left(MouseAction::Motion)
     };
     let events = [
@@ -259,7 +265,8 @@ fn mouse_session(modes: &str) -> Vec<String> {
         .iter()
         .map(|event| {
             let bytes = encoder.encode(&terminal, &GEOMETRY, event).unwrap();
-            String::from_utf8(bytes).unwrap()
+            // The old format sends a coordinate as one byte, not as UTF-8.
+            bytes.into_iter().map(char::from).collect()
         })
         .collect()
 }
@@ -313,7 +320,7 @@ fn motion_within_one_cell_is_reported_once() {
     let mut encoder = MouseEncoder::new().unwrap();
     let mut send = |x| {
         let motion = MouseEvent {
-            x,
+            pointer: at(x),
             ..mouse(MouseAction::Motion, None)
         };
         encoder.encode(&terminal, &GEOMETRY, &motion).unwrap()
@@ -322,6 +329,21 @@ fn motion_within_one_cell_is_reported_once() {
     assert_eq!(send(25.0), b"");
     assert_eq!(send(29.0), b"");
     assert_eq!(send(35.0), b"\x1b[<35;4;2M");
+}
+
+#[test]
+fn one_mouse_encoder_follows_the_program_changing_modes() {
+    let mut terminal = terminal(20, 3);
+    let mut encoder = MouseEncoder::new().unwrap();
+    let mut press = |modes: &str| {
+        terminal.write(modes.as_bytes());
+        let event = left(MouseAction::Press);
+        encoder.encode(&terminal, &GEOMETRY, &event).unwrap()
+    };
+    assert_eq!(press(""), b"");
+    assert_eq!(press("\x1b[?1000h\x1b[?1006h"), b"\x1b[<0;3;2M");
+    assert_eq!(press("\x1b[?1006l"), b"\x1b[M #\"");
+    assert_eq!(press("\x1b[?1000l"), b"");
 }
 
 #[test]

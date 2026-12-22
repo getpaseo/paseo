@@ -1,28 +1,31 @@
 mod support;
 
-use paseo_ghostty_vt::{Autoscroll, Click, Dirty, Pointer, SelectionGeometry, Terminal};
+use paseo_ghostty_vt::{Autoscroll, Click, Dirty, Pointer, SurfaceGeometry, Terminal};
 use support::{screen, terminal, write_lines};
 
-const GEOMETRY: SelectionGeometry = SelectionGeometry {
-    cell_width: 10,
-    padding_left: 0,
+const GEOMETRY: SurfaceGeometry = SurfaceGeometry {
+    screen_width: 200,
     screen_height: 80,
+    cell_width: 10,
+    cell_height: 20,
+    padding_top: 0,
+    padding_bottom: 0,
+    padding_left: 0,
+    padding_right: 0,
 };
 
 /// The middle of a viewport cell, in 10 by 20 pixel cells.
 fn at(column: u16, row: u16) -> Pointer {
     Pointer {
-        column,
-        row,
-        x: f64::from(column) * 10.0 + 5.0,
-        y: f64::from(row) * 20.0 + 10.0,
+        x: f32::from(column) * 10.0 + 5.0,
+        y: f32::from(row) * 20.0 + 10.0,
     }
 }
 
 /// The right edge of a cell, where a drag takes the cell in.
 fn past(column: u16, row: u16) -> Pointer {
     Pointer {
-        x: f64::from(column) * 10.0 + 9.0,
+        x: f32::from(column) * 10.0 + 9.0,
         ..at(column, row)
     }
 }
@@ -32,14 +35,14 @@ fn selected(terminal: &mut Terminal) -> Option<String> {
 }
 
 fn click(terminal: &mut Terminal, pointer: Pointer, click: Click) -> Option<String> {
-    terminal.selection().press(pointer, click);
+    terminal.selection().press(pointer, &GEOMETRY, click);
     terminal.selection().release();
     selected(terminal)
 }
 
 fn drag(terminal: &mut Terminal, from: Pointer, to: Pointer, rectangle: bool) -> Option<String> {
-    terminal.selection().press(from, Click::Single);
-    terminal.selection().drag(to, GEOMETRY, rectangle);
+    terminal.selection().press(from, &GEOMETRY, Click::Single);
+    terminal.selection().drag(to, &GEOMETRY, rectangle);
     terminal.selection().release();
     selected(terminal)
 }
@@ -95,8 +98,10 @@ fn dragging_extends_the_selection_by_what_was_clicked() {
     let text = drag(&mut terminal, past(5, 1), at(6, 0), false);
     assert_eq!(text.as_deref(), Some("world\nsecond"));
 
-    terminal.selection().press(at(1, 0), Click::Double);
-    terminal.selection().drag(at(8, 1), GEOMETRY, false);
+    terminal
+        .selection()
+        .press(at(1, 0), &GEOMETRY, Click::Double);
+    terminal.selection().drag(at(8, 1), &GEOMETRY, false);
     assert_eq!(
         selected(&mut terminal).as_deref(),
         Some("hello world\nsecond line")
@@ -163,15 +168,16 @@ fn a_selection_follows_its_text_until_cleared() {
 fn dragging_past_the_edge_scrolls() {
     let mut terminal = terminal(20, 4);
     write_lines(&mut terminal, 20);
-    terminal.selection().press(at(3, 3), Click::Single);
-    let above = Pointer {
-        y: -5.0,
-        ..at(0, 0)
-    };
-    terminal.selection().drag(above, GEOMETRY, false);
+    terminal
+        .selection()
+        .press(at(3, 3), &GEOMETRY, Click::Single);
+    let above = Pointer { x: 5.0, y: -5.0 };
+    terminal.selection().drag(above, &GEOMETRY, false);
     assert_eq!(terminal.selection().autoscroll(), Some(Autoscroll::Up));
 
-    terminal.selection().autoscroll_tick(above, GEOMETRY, false);
+    terminal
+        .selection()
+        .autoscroll_tick(above, &GEOMETRY, false);
     assert_eq!(terminal.scrollbar().offset, 15);
     let text = selected(&mut terminal).unwrap();
     assert!(text.starts_with("line 15\nline 16\n"), "{text:?}");
@@ -184,14 +190,13 @@ fn dragging_past_the_edge_scrolls() {
 fn a_rectangle_stays_a_block_while_it_scrolls() {
     let mut terminal = terminal(20, 4);
     write_lines(&mut terminal, 20);
-    terminal.selection().press(at(3, 3), Click::Single);
-    let above = Pointer {
-        y: -5.0,
-        ..at(0, 0)
-    };
-    terminal.selection().drag(above, GEOMETRY, true);
+    terminal
+        .selection()
+        .press(at(3, 3), &GEOMETRY, Click::Single);
+    let above = Pointer { x: 5.0, y: -5.0 };
+    terminal.selection().drag(above, &GEOMETRY, true);
 
-    terminal.selection().autoscroll_tick(above, GEOMETRY, true);
+    terminal.selection().autoscroll_tick(above, &GEOMETRY, true);
 
     assert_eq!(
         selected(&mut terminal).as_deref(),
@@ -200,17 +205,38 @@ fn a_rectangle_stays_a_block_while_it_scrolls() {
 }
 
 #[test]
+fn padding_shifts_the_cells_and_the_edges_take_what_lies_outside() {
+    let mut terminal = terminal(20, 3);
+    terminal.write(b"abc\r\ndef");
+    let padded = SurfaceGeometry {
+        padding_left: 4,
+        padding_top: 30,
+        ..GEOMETRY
+    };
+    let mut double = |x, y| {
+        let pointer = Pointer { x, y };
+        terminal.selection().press(pointer, &padded, Click::Double);
+        terminal.selection().text()
+    };
+
+    assert_eq!(double(20.0, 55.0).as_deref(), Some("def"));
+    assert_eq!(double(-50.0, -50.0).as_deref(), Some("abc"));
+}
+
+#[test]
 fn reset_drops_the_selection() {
     let mut terminal = terminal(20, 3);
     terminal.write(b"text");
-    terminal.selection().press(at(0, 0), Click::Double);
+    terminal
+        .selection()
+        .press(at(0, 0), &GEOMETRY, Click::Double);
 
     terminal.reset();
 
     assert_eq!(screen(&mut terminal), ["", "", ""]);
     assert_eq!(selected(&mut terminal), None);
     // The gesture forgot its press, so a late drag selects nothing.
-    terminal.selection().drag(past(5, 0), GEOMETRY, false);
+    terminal.selection().drag(past(5, 0), &GEOMETRY, false);
     assert_eq!(selected(&mut terminal), None);
 }
 
@@ -220,6 +246,8 @@ fn a_terminal_with_a_live_selection_and_search_drops_cleanly() {
     terminal.write(b"needle");
     terminal.search().set_query("needle").unwrap();
     terminal.search().select_older();
-    terminal.selection().press(at(0, 0), Click::Double);
+    terminal
+        .selection()
+        .press(at(0, 0), &GEOMETRY, Click::Double);
     drop(terminal);
 }

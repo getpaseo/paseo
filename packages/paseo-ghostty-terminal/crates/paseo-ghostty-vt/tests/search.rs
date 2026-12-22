@@ -111,13 +111,15 @@ fn later_output_and_wrapped_matches_are_found() {
 }
 
 #[test]
-fn reset_drops_the_matches() {
+fn reset_drops_the_matches_and_keeps_the_query() {
     let mut terminal = terminal(20, 3);
     terminal.write(b"needle");
     assert_eq!(find(&mut terminal, "needle").total, 1);
     terminal.search().select_older();
 
     terminal.reset();
-
     assert_eq!(results(&mut terminal), SearchResults::default());
+
+    terminal.write(b"needle again");
+    assert_eq!(results(&mut terminal).total, 1);
 }

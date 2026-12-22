@@ -68,10 +68,7 @@ impl Search<'_> {
             ptr: query.as_ptr(),
             len: query.len(),
         };
-        let option = SearchOption::NEEDLE.raw();
-        let value = ptr::from_ref(&needle).cast();
-        // SAFETY: the selector takes a GhosttyString, whose bytes are copied.
-        check(unsafe { ffi::ghostty_search_set(self.handle(), option, value) })
+        self.set(SearchOption::NEEDLE, &needle)
     }
 
     /// Selects the next match up, wrapping around, and scrolls it into view.
@@ -177,6 +174,12 @@ impl Search<'_> {
 
     fn handle(&self) -> ffi::GhosttySearch {
         self.terminal.search.0
+    }
+
+    fn set<T>(&mut self, option: SearchOption<T>, value: &T) -> Result<(), Error> {
+        let value = ptr::from_ref(value).cast();
+        // SAFETY: the selector fixes `T`, and the library copies what it holds.
+        check(unsafe { ffi::ghostty_search_set(self.handle(), option.raw(), value) })
     }
 
     /// Returns false when there is no value.

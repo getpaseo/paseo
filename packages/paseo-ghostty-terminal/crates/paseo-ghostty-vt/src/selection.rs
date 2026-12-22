@@ -7,6 +7,7 @@ use std::ptr;
 use crate::error::{check, encode, expect, present, Error};
 use crate::ffi;
 use crate::selectors::{FormatterOption, GestureData, GestureOption};
+use crate::surface::{Pointer, SurfaceGeometry};
 use crate::terminal::Terminal;
 
 /// What a press selects, and the unit a following drag extends by.
@@ -17,23 +18,6 @@ pub enum Click {
     Double,
     /// Selects lines.
     Triple,
-}
-
-/// The pointer, as a viewport cell and in surface pixels. During a drag outside
-/// the surface, pass the nearest cell and the real pixels.
-#[derive(Clone, Copy, Debug)]
-pub struct Pointer {
-    pub column: u16,
-    pub row: u16,
-    pub x: f64,
-    pub y: f64,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct SelectionGeometry {
-    pub cell_width: u32,
-    pub padding_left: u32,
-    pub screen_height: u32,
 }
 
 /// Which way a drag wants the viewport to move.
@@ -108,7 +92,7 @@ pub struct Selection<'a> {
 
 impl Selection<'_> {
     /// Starts a selection. A single click only clears the previous one.
-    pub fn press(&mut self, pointer: Pointer, click: Click) {
+    pub fn press(&mut self, pointer: Pointer, geometry: &SurfaceGeometry, click: Click) {
         let behavior = match click {
             Click::Single => ffi::GHOSTTY_SELECTION_GESTURE_BEHAVIOR_CELL,
             Click::Double => ffi::GHOSTTY_SELECTION_GESTURE_BEHAVIOR_WORD,
@@ -123,15 +107,15 @@ impl Selection<'_> {
         };
         let event = self.terminal.gesture.press;
         set(event, GestureOption::BEHAVIORS, &behaviors);
-        self.point_at(event, pointer);
+        self.point_at(event, pointer, geometry);
         let selection = self.apply(event);
         self.terminal.select(selection.as_ref());
     }
 
     /// Extends the selection to the pointer. A rectangle selects a block.
-    pub fn drag(&mut self, pointer: Pointer, geometry: SelectionGeometry, rectangle: bool) {
+    pub fn drag(&mut self, pointer: Pointer, geometry: &SurfaceGeometry, rectangle: bool) {
         let event = self.terminal.gesture.drag;
-        self.point_at(event, pointer);
+        self.point_at(event, pointer, geometry);
         self.shape(event, geometry, rectangle);
         let selection = self.apply(event);
         self.terminal.select(selection.as_ref());
@@ -145,18 +129,8 @@ impl Selection<'_> {
     /// Set while a drag is beyond the top or bottom edge. Until it clears, call
     /// [`autoscroll_tick`](Self::autoscroll_tick) on a timer.
     pub fn autoscroll(&self) -> Option<Autoscroll> {
-        let mut direction: ffi::GhosttySelectionGestureAutoscroll = 0;
-        let data = GestureData::AUTOSCROLL.raw();
-        let out = ptr::from_mut(&mut direction).cast();
-        // SAFETY: the selector fixes the output type.
-        present(unsafe {
-            ffi::ghostty_selection_gesture_get(
-                self.terminal.gesture.gesture,
-                self.terminal.raw(),
-                data,
-                out,
-            )
-        });
+        let mut direction = 0;
+        self.get(GestureData::AUTOSCROLL, &mut direction);
         match direction {
             ffi::GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_UP => Some(Autoscroll::Up),
             ffi::GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_DOWN => Some(Autoscroll::Down),
@@ -168,11 +142,11 @@ impl Selection<'_> {
     pub fn autoscroll_tick(
         &mut self,
         pointer: Pointer,
-        geometry: SelectionGeometry,
+        geometry: &SurfaceGeometry,
         rectangle: bool,
     ) {
         let event = self.terminal.gesture.tick;
-        let cell = self.cell(pointer);
+        let cell = self.cell(pointer, geometry);
         set(event, GestureOption::VIEWPORT, &cell);
         self.position(event, pointer);
         self.shape(event, geometry, rectangle);
@@ -206,19 +180,33 @@ impl Selection<'_> {
         Some(format(self.terminal.raw(), &selection))
     }
 
-    /// The viewport cell under the pointer, kept inside the grid.
-    fn cell(&self, pointer: Pointer) -> ffi::GhosttyPointCoordinate {
-        ffi::GhosttyPointCoordinate {
-            x: pointer.column.min(self.terminal.cols() - 1),
-            y: u32::from(pointer.row.min(self.terminal.rows() - 1)),
-        }
+    fn get<T>(&self, data: GestureData<T>, out: &mut T) {
+        let out = ptr::from_mut(out).cast();
+        // SAFETY: the selector fixes `T`.
+        present(unsafe {
+            ffi::ghostty_selection_gesture_get(
+                self.terminal.gesture.gesture,
+                self.terminal.raw(),
+                data.raw(),
+                out,
+            )
+        });
     }
 
-    fn point_at(&self, event: ffi::GhosttySelectionGestureEvent, pointer: Pointer) {
+    fn cell(&self, pointer: Pointer, geometry: &SurfaceGeometry) -> ffi::GhosttyPointCoordinate {
+        geometry.cell(pointer, self.terminal.cols(), self.terminal.rows())
+    }
+
+    fn point_at(
+        &self,
+        event: ffi::GhosttySelectionGestureEvent,
+        pointer: Pointer,
+        geometry: &SurfaceGeometry,
+    ) {
         let point = ffi::GhosttyPoint {
             tag: ffi::GHOSTTY_POINT_TAG_VIEWPORT,
             value: ffi::GhosttyPointValue {
-                coordinate: self.cell(pointer),
+                coordinate: self.cell(pointer, geometry),
             },
         };
         let mut reference = ffi::GhosttyGridRef::default();
@@ -232,8 +220,8 @@ impl Selection<'_> {
 
     fn position(&self, event: ffi::GhosttySelectionGestureEvent, pointer: Pointer) {
         let position = ffi::GhosttySurfacePosition {
-            x: pointer.x,
-            y: pointer.y,
+            x: f64::from(pointer.x),
+            y: f64::from(pointer.y),
         };
         set(event, GestureOption::POSITION, &position);
     }
@@ -242,7 +230,7 @@ impl Selection<'_> {
     fn shape(
         &self,
         event: ffi::GhosttySelectionGestureEvent,
-        geometry: SelectionGeometry,
+        geometry: &SurfaceGeometry,
         rectangle: bool,
     ) {
         let geometry = ffi::GhosttySelectionGestureGeometry {

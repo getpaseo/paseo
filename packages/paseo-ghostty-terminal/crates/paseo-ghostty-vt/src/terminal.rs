@@ -256,10 +256,12 @@ impl Terminal {
 
     /// `selection` must come from the terminal as it is now. `None` clears it.
     pub(crate) fn select(&mut self, selection: Option<&ffi::GhosttySelection>) {
-        let option = TerminalOption::SELECTION.raw();
-        let value = selection.map_or(ptr::null(), ptr::from_ref).cast();
-        // SAFETY: the selector takes a GhosttySelection, which is copied.
-        expect(unsafe { ffi::ghostty_terminal_set(self.raw, option, value) });
+        let option = TerminalOption::SELECTION;
+        match selection {
+            Some(selection) => self.set(option, selection),
+            None => self.unset(option),
+        }
+        .expect("setting the selection");
     }
 
     pub fn cols(&self) -> u16 {
@@ -367,6 +369,11 @@ impl Terminal {
         let value = ptr::from_ref(value).cast::<c_void>();
         // SAFETY: the selector fixes `T`, and the library copies the value.
         check(unsafe { ffi::ghostty_terminal_set(self.raw, option.raw(), value) })
+    }
+
+    fn unset<T>(&mut self, option: TerminalOption<T>) -> Result<(), Error> {
+        // SAFETY: NULL clears an option.
+        check(unsafe { ffi::ghostty_terminal_set(self.raw, option.raw(), ptr::null()) })
     }
 
     fn read<T>(&self, data: TerminalData<T>, out: &mut T) {

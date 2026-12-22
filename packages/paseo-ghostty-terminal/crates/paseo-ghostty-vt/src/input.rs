@@ -7,6 +7,7 @@ use std::ptr;
 use crate::error::{check, encode, expect, Error};
 use crate::ffi;
 use crate::selectors::{KeyEncoderOption, MouseEncoderOption};
+use crate::surface::{Pointer, SurfaceGeometry};
 use crate::terminal::Terminal;
 
 /// A physical key, named as in the W3C `KeyboardEvent.code` list.
@@ -253,28 +254,13 @@ pub enum MouseButton {
     WheelRight,
 }
 
-/// Where the grid sits on screen, in pixels. Cells must not be zero-sized.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MouseGeometry {
-    pub screen_width: u32,
-    pub screen_height: u32,
-    pub cell_width: u32,
-    pub cell_height: u32,
-    pub padding_top: u32,
-    pub padding_bottom: u32,
-    pub padding_left: u32,
-    pub padding_right: u32,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct MouseEvent {
     pub action: MouseAction,
     /// `None` for motion with no button held.
     pub button: Option<MouseButton>,
     pub mods: Mods,
-    /// Pixels from the top left of the surface.
-    pub x: f32,
-    pub y: f32,
+    pub pointer: Pointer,
     /// Whether any button is held, which lets a drag continue outside the grid.
     pub any_button_pressed: bool,
 }
@@ -309,7 +295,7 @@ impl MouseEncoder {
     pub fn encode(
         &mut self,
         terminal: &Terminal,
-        geometry: &MouseGeometry,
+        geometry: &SurfaceGeometry,
         event: &MouseEvent,
     ) -> Result<Vec<u8>, Error> {
         // SAFETY: both handles are live.
@@ -348,8 +334,8 @@ impl MouseEncoder {
             MouseButton::WheelRight => ffi::GHOSTTY_MOUSE_BUTTON_SEVEN,
         });
         let position = ffi::GhosttyMousePosition {
-            x: event.x,
-            y: event.y,
+            x: event.pointer.x,
+            y: event.pointer.y,
         };
         // SAFETY: the event is live.
         unsafe {
