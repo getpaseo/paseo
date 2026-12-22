@@ -76,6 +76,8 @@ import {
   AccessAccountAvatarSetResponseSchema,
   AccessAccountRevokeRequestSchema,
   AccessAccountRevokeResponseSchema,
+  AccessAccountUpsertExternalRequestSchema,
+  AccessAccountUpsertExternalResponseSchema,
   AccessAccountsChangedSchema,
   AccessAccountsListRequestSchema,
   AccessAccountsListResponseSchema,
@@ -91,8 +93,14 @@ import {
   AccessInvitationRevokeResponseSchema,
   AccessPolicySetRequestSchema,
   AccessPolicySetResponseSchema,
+  AccessSessionEvictRequestSchema,
+  AccessSessionEvictResponseSchema,
+  AccessSessionSetScopeRequestSchema,
+  AccessSessionSetScopeResponseSchema,
   AccessStatusGetRequestSchema,
   AccessStatusGetResponseSchema,
+  HelloRejectedActionSchema,
+  type HelloRejectedAction,
 } from "./access.js";
 export * from "./access.js";
 import {
@@ -163,6 +171,7 @@ import {
 } from "./provider-config.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
+import { EntityMetadataSchema } from "./entity-metadata.js";
 import {
   ChatCreateRequestSchema,
   ChatListRequestSchema,
@@ -462,12 +471,9 @@ import type {
   AgentUsage,
 } from "./agent-types.js";
 
-/** Plugin-owned data on an agent or workspace. Paseo stores it and never reads a key. */
-const EntityMetadataSchema = z.record(z.string(), JsonWireValueSchema);
-
 export const AgentStatusSchema = z.enum(AGENT_LIFECYCLE_STATUSES);
 
-const AgentModeSchema: z.ZodType<AgentMode> = z.object({
+export const AgentModeSchema: z.ZodType<AgentMode> = z.object({
   id: z.string(),
   label: z.string(),
   description: z.string().optional(),
@@ -677,7 +683,7 @@ const McpServerConfigSchema = z.discriminatedUnion("type", [
   McpSseServerConfigSchema,
 ]);
 
-const ProviderOptionsSchema = z.record(z.string(), z.unknown());
+export const ProviderOptionsSchema = z.record(z.string(), z.unknown());
 
 const McpToolRefSchema = z.object({
   kind: z.literal("mcp"),
@@ -1102,7 +1108,7 @@ const AgentPersistenceHandleSchema: z.ZodType<AgentPersistenceHandle | null> = z
   })
   .nullable();
 
-const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
+export const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
   provider: AgentProviderSchema,
   sessionId: z.string().nullable(),
   model: z.string().nullable().optional(),
@@ -1160,6 +1166,12 @@ export const AgentSnapshotPayloadSchema = z.object({
   localWaitingOn: z.number().int().nonnegative().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   nextTurnPending: z.boolean().optional(),
+  /**
+   * Opaque identifier for the most recent settlement (a completed turn ID, or a synthetic ID
+   * generated when a turn has no ID or on an error outside a turn). `null` means no recorded
+   * identifier; absent from daemons that predate this field.
+   */
+  lastSettledTurnId: z.string().nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
   availableModes: z.array(AgentModeSchema),
@@ -4259,10 +4271,13 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AccessAccountAvatarSetRequestSchema,
   AccessAccountAvatarGetRequestSchema,
   AccessAccountRevokeRequestSchema,
+  AccessAccountUpsertExternalRequestSchema,
   AccessCredentialRevokeRequestSchema,
   AccessInvitationCreateRequestSchema,
   AccessInvitationListRequestSchema,
   AccessInvitationRevokeRequestSchema,
+  AccessSessionEvictRequestSchema,
+  AccessSessionSetScopeRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
   AuthenticationListSourcesRequestSchema,
   AuthenticationStartRequestSchema,
@@ -8838,10 +8853,13 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AccessAccountAvatarSetResponseSchema,
   AccessAccountAvatarGetResponseSchema,
   AccessAccountRevokeResponseSchema,
+  AccessAccountUpsertExternalResponseSchema,
   AccessCredentialRevokeResponseSchema,
   AccessInvitationCreateResponseSchema,
   AccessInvitationListResponseSchema,
   AccessInvitationRevokeResponseSchema,
+  AccessSessionEvictResponseSchema,
+  AccessSessionSetScopeResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
   AuthenticationListSourcesResponseSchema,
   AuthenticationStartResponseSchema,
@@ -9691,6 +9709,11 @@ export const WSHelloMessageSchema = z.object({
     .discriminatedUnion("kind", [
       z.object({ kind: z.literal("password"), password: z.string() }),
       z.object({ kind: z.literal("localCredential"), token: z.string() }),
+      z.object({
+        kind: z.literal("plugin"),
+        pluginId: z.string().min(1).max(128).optional(),
+        payload: z.record(z.string(), z.unknown()).optional(),
+      }),
     ])
     .optional(),
   device: z
@@ -9785,8 +9808,10 @@ export const WSHelloRejectedMessageSchema = z.object({
   reason: z.string().min(1),
   accepts: z.array(z.string().min(1)).optional(),
   message: z.string().optional(),
+  action: HelloRejectedActionSchema.optional(),
 });
 export type WSHelloRejectedMessage = z.infer<typeof WSHelloRejectedMessageSchema>;
+export type { HelloRejectedAction };
 
 export const WSTunnelHelloMessageSchema = z.object({
   type: z.literal("tunnel_hello"),

@@ -1,3 +1,4 @@
+import { appendFileChunk, type FileReadBuffer } from "./file-read-buffer.js";
 import {
   DiffStreamRouter,
   DiffSubscriptionError,
@@ -18,8 +19,10 @@ import {
 } from "@getpaseo/protocol/binary-frames/host-route";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
+import { parseHelloRejectedAction } from "@getpaseo/protocol/hello-rejected-action";
 import type {
   DaemonPermission,
+  HelloRejectedAction,
   McpServerAccess,
   McpServerConfigureAuthPatch,
   McpServerCredential,
@@ -186,6 +189,9 @@ import type {
   AccessAccountAvatarSetResponse,
   AccessAccountEntry,
   AccessAccountRevokeResponse,
+  AccessAccountUpsertExternalInput,
+  AccessAccountUpsertExternalResponse,
+  AccessAccountUpdateRequest,
   AccessAccountUpdateResponse,
   AccessAvatarSource,
   AccessCredentialRevokeResponse,
@@ -196,7 +202,10 @@ import type {
   AccessInvitationRequest,
   AccessMode,
   AccessPolicySetResponse,
+  AccessSessionEvictResponse,
+  AccessSessionSetScopeResponse,
   AccessStatusGetResponse,
+  SessionScope,
   WSHelloChallengeMessage,
 } from "@getpaseo/protocol/messages";
 import { signDeviceAuthChallenge, type DeviceKeypair, type DeviceKeyStore } from "./device-auth.js";
@@ -211,6 +220,7 @@ export {
   signDeviceAuthChallenge,
   type DeviceKeypair,
   type DeviceKeyStore,
+  type PerDaemonDeviceKeys,
 } from "./device-auth.js";
 import type {
   AgentOptionControl,
@@ -336,12 +346,14 @@ type HelloAuth =
   | { kind: "password"; password: string }
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   | { kind: "localCredential"; token: string }
+  | { kind: "plugin"; pluginId?: string; payload?: Record<string, unknown> }
   | undefined;
 
 export interface DaemonHelloRejection {
   readonly reason: string;
   readonly accepts: readonly string[];
   readonly message?: string;
+  readonly action?: HelloRejectedAction;
 }
 
 export type DaemonAuthFailureReason = "password_required" | "incorrect_password";
@@ -425,6 +437,7 @@ export function normalizeHelloRejection(raw: {
   reason: string;
   accepts?: readonly string[];
   message?: string;
+  action?: unknown;
 }): DaemonHelloRejection {
   const reason = sanitizeHelloRejectionToken(raw.reason) || "connection_refused";
   const accepts: string[] = [];
@@ -440,7 +453,13 @@ export function normalizeHelloRejection(raw: {
     }
   }
   const message = sanitizeHelloRejectionMessage(raw.message);
-  return message !== undefined ? { reason, accepts, message } : { reason, accepts };
+  const action = parseHelloRejectedAction(raw.action);
+  return {
+    reason,
+    accepts,
+    ...(message !== undefined ? { message } : {}),
+    ...(action !== undefined ? { action } : {}),
+  };
 }
 
 function describeHelloRejection(rejection: DaemonHelloRejection): string {
@@ -562,6 +581,12 @@ function chooseConnectionAuth(config: DaemonClientConfig): {
   if (password) helloAuth = { kind: "password", password };
   else if (legacyLocalCredential)
     helloAuth = { kind: "localCredential", token: legacyLocalCredential };
+  else if (config.pluginAuth)
+    helloAuth = {
+      kind: "plugin",
+      ...(config.pluginAuth.pluginId ? { pluginId: config.pluginAuth.pluginId } : {}),
+      ...(config.pluginAuth.payload ? { payload: config.pluginAuth.payload } : {}),
+    };
   const headers: Record<string, string> = {};
   const compatibleBearer = compatibleBearerPassword(password);
   // COMPAT(headerAuth): added in v0.9.1, remove after 2027-03-24.
@@ -722,6 +747,8 @@ export interface DaemonClientConfig {
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   // Client-only upgrade auth for already-running pre-IPC password-protected daemons.
   legacyLocalCredential?: string;
+  /** Optional plugin-defined credential payload sent as `hello.auth` with `kind: "plugin"`. */
+  pluginAuth?: { pluginId?: string; payload?: Record<string, unknown> };
   authHeader?: string;
   suppressSendErrors?: boolean;
   transportFactory?: DaemonTransportFactory;
@@ -770,6 +797,23 @@ export interface AccessAccountsSnapshot {
   invitations?: AccessInvitationSummary[];
 }
 
+export function attachAccessAccountsListener(
+  subscription: Pick<
+    OwnedSubscription<CorrelatedResponsePayload<"access.accounts.list.response">>,
+    "subscribe"
+  >,
+  listener: (snapshot: AccessAccountsSnapshot) => void,
+): () => void {
+  return subscription.subscribe({
+    snapshot: (snap) => listener(toAccessAccountsSnapshot(snap)),
+    update: (message) => {
+      if (message.type === "access.accounts.changed") {
+        listener(toAccessAccountsSnapshot(message.payload));
+      }
+    },
+  });
+}
+
 function toAccessAccountsSnapshot(payload: AccessAccountsSnapshot): AccessAccountsSnapshot {
   return {
     accounts: payload.accounts,
@@ -781,12 +825,16 @@ export type AccessStatusResult = AccessStatusGetResponse["payload"];
 export type AccessPolicySetResult = AccessPolicySetResponse["payload"];
 export type AccessAccountUpdateResult = AccessAccountUpdateResponse["payload"];
 export type AccessAccountRevokeResult = AccessAccountRevokeResponse["payload"];
+export type AccessAccountUpsertExternalResult = AccessAccountUpsertExternalResponse["payload"];
 export type AccessCredentialRevokeResult = AccessCredentialRevokeResponse["payload"];
 export type AccessAccountAvatarSetResult = AccessAccountAvatarSetResponse["payload"];
 export type AccessAccountAvatarGetResult = AccessAccountAvatarGetResponse["payload"];
 export type AccessInvitationCreateResult = AccessInvitationCreateResponse["payload"];
 export type AccessInvitationListResult = AccessInvitationListResponse["payload"];
 export type AccessInvitationRevokeResult = AccessInvitationRevokeResponse["payload"];
+export type AccessSessionEvictTarget = { sessionId: string } | { accountId: string };
+export type AccessSessionEvictResult = AccessSessionEvictResponse["payload"];
+export type AccessSessionSetScopeResult = AccessSessionSetScopeResponse["payload"];
 
 export interface DaemonClientTrace {
   isEnabled(): boolean;
@@ -1420,16 +1468,14 @@ interface PendingBinaryFileRead {
   maxBytes?: number;
 }
 
-interface BinaryFileTransferState extends PendingBinaryFileRead {
+interface BinaryFileTransferState extends PendingBinaryFileRead, FileReadBuffer {
   mime: string;
-  size: number;
   encoding: Extract<
     FileTransferFrame,
     { opcode: typeof FileTransferOpcode.FileBegin }
   >["metadata"]["encoding"];
   modifiedAt: string;
   revision?: string;
-  chunks: Uint8Array[];
 }
 
 type RpcWaitResult<T> = { kind: "ok"; value: T } | { kind: "error"; error: DaemonRpcError };
@@ -1560,6 +1606,13 @@ function toTimeoutError(error: unknown, label: string, timeoutMs: number): Error
 interface ConnectionAttempt {
   startedAt: number;
   timeout: ReturnType<typeof setTimeout> | null;
+}
+
+/** What a device proof signs over. */
+interface DeviceProofChallenge {
+  serverId: string;
+  daemonPublicKeyB64: string;
+  nonce: string;
 }
 
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 1500;
@@ -1907,7 +1960,15 @@ export class DaemonClientCore {
   private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
   private pendingInvite: string | undefined;
-  private activeDeviceKeypair: DeviceKeypair | null = null;
+  /**
+   * The key sent in this attempt's hello. `serverId` is the daemon the key belongs to, or null for a
+   * key made before the daemon said who it is.
+   */
+  private helloDeviceKey: { keypair: DeviceKeypair; serverId: string | null } | null = null;
+  /** The serverId the daemon at this URL last named in a challenge. */
+  private endpointServerId: string | null = null;
+  /** Set once a connect attempt has reopened to send a daemon's saved key. */
+  private retriedWithHostKey = false;
   private sentDeviceAuthHello = false;
   private sentInviteInHello = false;
   private signedChallengeServerId: string | null = null;
@@ -2084,8 +2145,9 @@ export class DaemonClientCore {
   }
 
   private async openConnectionAttempt(
-    trigger: "CONNECT_REQUEST" | "STALE_CONNECT_ON_FOREGROUND",
+    trigger: "CONNECT_REQUEST" | "STALE_CONNECT_ON_FOREGROUND" | "HOST_KEY_RETRY",
   ): Promise<void> {
+    if (trigger !== "HOST_KEY_RETRY") this.retriedWithHostKey = false;
     // This attempt supersedes any retry the last disconnect scheduled. Left
     // armed, that retry would tear down the connection this attempt opens.
     if (this.reconnectTimeout) {
@@ -2099,7 +2161,7 @@ export class DaemonClientCore {
     );
     this.lastServerInfoMessage = null;
     this.helloRejectionValue = null;
-    this.activeDeviceKeypair = null;
+    this.helloDeviceKey = null;
     this.sentDeviceAuthHello = false;
     this.sentInviteInHello = false;
     this.signedChallengeServerId = null;
@@ -6702,10 +6764,11 @@ export class DaemonClientCore {
     },
   ): Promise<ConditionalFileReadResult> {
     const resolvedRequestId = this.createRequestId(options?.requestId);
+    const maxBytes = options?.maxBytes || undefined;
     this.pendingBinaryFileReads.set(resolvedRequestId, {
       cwd,
       path,
-      maxBytes: options?.maxBytes,
+      maxBytes,
     });
     try {
       const payload = await this.requestFileExplorer(
@@ -6714,7 +6777,7 @@ export class DaemonClientCore {
         "file",
         resolvedRequestId,
         true,
-        options?.maxBytes,
+        maxBytes,
         options?.timeout,
         options?.ifRevision,
       );
@@ -6920,6 +6983,10 @@ export class DaemonClientCore {
   }
 
   async uploadFile(input: FileUploadInput): Promise<FileUploadResult> {
+    const chunkSize = input.chunkSize ?? 128 * 1024;
+    if (!Number.isInteger(chunkSize) || chunkSize <= 0) {
+      throw new Error("Invalid chunkSize: expected a positive integer.");
+    }
     const bytes = asUint8Array(input.bytes);
     if (!bytes) {
       throw new Error("File bytes are required.");
@@ -6978,7 +7045,7 @@ export class DaemonClientCore {
       if (settled) return await responsePromise;
       const settledDuringChunks = await this.streamUploadFileChunks({
         bytes,
-        chunkSize: input.chunkSize ?? 128 * 1024,
+        chunkSize,
         requestId: resolvedRequestId,
         uploadTransport,
         isSettled: () => settled,
@@ -7510,31 +7577,19 @@ export class DaemonClientCore {
       observe: true,
     });
     if (listener) {
-      subscription.subscribe({
-        snapshot: (snap) => listener(toAccessAccountsSnapshot(snap)),
-        update: (message) => {
-          if (message.type === "access.accounts.changed") {
-            listener(toAccessAccountsSnapshot(message.payload));
-          }
-        },
-      });
+      attachAccessAccountsListener(subscription, listener);
     }
     return subscription;
   }
 
   async updateAccessAccount(
-    input: { accountId?: string; label?: string; permissions?: DaemonPermission[] },
+    patch: Omit<AccessAccountUpdateRequest, "type" | "requestId">,
     requestId?: string,
   ): Promise<AccessAccountUpdateResult> {
     this.requireDaemonAccounts();
     return this.sendNamespacedCorrelatedSessionRequest<"access.account.update.response">({
       requestId,
-      message: {
-        type: "access.account.update.request",
-        ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
-        ...(input.label !== undefined ? { label: input.label } : {}),
-        ...(input.permissions !== undefined ? { permissions: input.permissions } : {}),
-      },
+      message: { ...patch, type: "access.account.update.request" },
     });
   }
 
@@ -7622,6 +7677,53 @@ export class DaemonClientCore {
     return this.sendNamespacedCorrelatedSessionRequest<"access.invitation.revoke.response">({
       requestId,
       message: { type: "access.invitation.revoke.request", invitationId },
+    });
+  }
+
+  async upsertExternalAccessAccount(
+    input: AccessAccountUpsertExternalInput,
+    requestId?: string,
+  ): Promise<AccessAccountUpsertExternalResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.account.upsert_external.response">({
+      requestId,
+      message: {
+        ...input,
+        permissions: [...input.permissions],
+        type: "access.account.upsert_external.request",
+      },
+    });
+  }
+
+  async evictAccessSessions(
+    target: AccessSessionEvictTarget,
+    requestId?: string,
+  ): Promise<AccessSessionEvictResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.session.evict.response">({
+      requestId,
+      message: {
+        type: "access.session.evict.request",
+        ...("sessionId" in target
+          ? { sessionId: target.sessionId }
+          : { accountId: target.accountId }),
+      },
+    });
+  }
+
+  async setAccessSessionScope(
+    sessionId: string,
+    scope: SessionScope | null,
+    requestId?: string,
+  ): Promise<AccessSessionSetScopeResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.session.set_scope.response">({
+      requestId,
+      message: {
+        type: "access.session.set_scope.request",
+        sessionId,
+        scope,
+      },
     });
   }
 
@@ -9145,8 +9247,8 @@ export class DaemonClientCore {
     if (!this.sentDeviceAuthHello) {
       return;
     }
-    const keypair = this.activeDeviceKeypair;
-    if (!keypair) {
+    const deviceKey = this.helloDeviceKey;
+    if (!deviceKey) {
       this.failDeviceAuthHandshake(
         "Device keypair unavailable for challenge response",
         "DAEMON_CONNECTION_LOST",
@@ -9182,13 +9284,60 @@ export class DaemonClientCore {
       return;
     }
 
-    const signatureB64 = signDeviceAuthChallenge({
-      privateKeyBytes: keypair.privateKeyBytes,
+    this.endpointServerId = effectiveServerId;
+
+    const proof = {
       serverId: effectiveServerId,
       daemonPublicKeyB64: challenge.daemonPublicKeyB64,
       nonce: challenge.nonce,
+    };
+    const perDaemon = this.resolveDeviceKeyStore()?.perDaemon;
+    // The hello already carried this daemon's key, or the store has one key for every daemon.
+    if (deviceKey.serverId === effectiveServerId || !perDaemon) {
+      this.sendDeviceProof(deviceKey.keypair, proof);
+      return;
+    }
+    void this.answerWithHostKey(perDaemon.getKeypair(effectiveServerId), deviceKey, proof);
+  }
+
+  /**
+   * The hello went out before the client knew which daemon it was talking to. If that daemon calls
+   * for another key, reopen once and send it; otherwise the key sent becomes this daemon's key.
+   */
+  private async answerWithHostKey(
+    savedKeypair: Promise<DeviceKeypair | null>,
+    deviceKey: { keypair: DeviceKeypair; serverId: string | null },
+    proof: DeviceProofChallenge,
+  ): Promise<void> {
+    const transport = this.transport;
+    try {
+      const saved = await savedKeypair;
+      if (this.transport !== transport) return;
+      // Without a saved key, another daemon's key is still the wrong one to give this daemon.
+      const wrongKey = saved
+        ? saved.publicKeyB64 !== deviceKey.keypair.publicKeyB64
+        : deviceKey.serverId !== null;
+      if (wrongKey && !this.retriedWithHostKey) {
+        this.retriedWithHostKey = true;
+        void this.openConnectionAttempt("HOST_KEY_RETRY");
+        return;
+      }
+      if (!saved) deviceKey.serverId ??= proof.serverId;
+      this.sendDeviceProof(deviceKey.keypair, proof);
+    } catch (error) {
+      this.abandonHandshake(transport, error, {
+        event: "DEVICE_KEY_READ_FAILED",
+        fallbackReason: "Failed to read the device keypair",
+      });
+    }
+  }
+
+  private sendDeviceProof(keypair: DeviceKeypair, challenge: DeviceProofChallenge): void {
+    const signatureB64 = signDeviceAuthChallenge({
+      privateKeyBytes: keypair.privateKeyBytes,
+      ...challenge,
     });
-    this.signedChallengeServerId = effectiveServerId;
+    this.signedChallengeServerId = challenge.serverId;
     this.sendHandshakeFrame("hello.proof", "HELLO_PROOF_SEND_FAILED", {
       type: "hello.proof",
       alg: "ed25519",
@@ -9203,19 +9352,30 @@ export class DaemonClientCore {
     message: unknown,
   ): void {
     const transport = this.transport;
-    const failed = (error: unknown) => {
-      if (this.transport !== transport) return;
-      const reason = error instanceof Error ? error.message : `Failed to send ${type}`;
-      this.lastErrorValue = reason;
-      // A write failure leaves the socket open; close it before retrying or reporting failure.
-      this.disposeTransport(1011, reason);
-      this.scheduleReconnect({ reason, event: failureEvent, reasonCode: "transport_error" });
-    };
+    const failed = (error: unknown) =>
+      this.abandonHandshake(transport, error, {
+        event: failureEvent,
+        fallbackReason: `Failed to send ${type}`,
+      });
     try {
       this.sendJsonMessage(type, type, message).catch(failed);
     } catch (error) {
       failed(error);
     }
+  }
+
+  /** A handshake step that cannot finish ends the attempt through the normal reconnect path. */
+  private abandonHandshake(
+    transport: DaemonTransport | null,
+    error: unknown,
+    failure: { event: string; fallbackReason: string },
+  ): void {
+    if (this.transport !== transport) return;
+    const reason = error instanceof Error ? error.message : failure.fallbackReason;
+    this.lastErrorValue = reason;
+    // The socket is still open; close it before retrying or reporting the failure.
+    this.disposeTransport(1011, reason);
+    this.scheduleReconnect({ reason, event: failure.event, reasonCode: "transport_error" });
   }
 
   private buildHelloCapabilities(hasDeviceKey: boolean): Record<string, unknown> {
@@ -9265,9 +9425,12 @@ export class DaemonClientCore {
 
     try {
       const deviceKeyStore = this.resolveDeviceKeyStore();
-      const keypair = deviceKeyStore ? await deviceKeyStore.getOrCreateKeypair() : null;
+      const keyServerId = this.resolvePinnedServerId() ?? this.endpointServerId;
+      const keypair = deviceKeyStore
+        ? await deviceKeyStore.getOrCreateKeypair(keyServerId ?? undefined)
+        : null;
       if (this.transport !== transport) return;
-      this.activeDeviceKeypair = keypair;
+      this.helloDeviceKey = keypair ? { keypair, serverId: keyServerId } : null;
       const auth = this.helloAuth;
       const invite = this.pendingInvite;
       this.sentDeviceAuthHello = keypair !== null;
@@ -9300,7 +9463,7 @@ export class DaemonClientCore {
   }
 
   private disposeTransport(code = 1001, reason = "Reconnecting"): void {
-    this.activeDeviceKeypair = null;
+    this.helloDeviceKey = null;
     this.sentDeviceAuthHello = false;
     this.sentInviteInHello = false;
     this.signedChallengeServerId = null;
@@ -9475,7 +9638,7 @@ export class DaemonClientCore {
       this.traceInstant("paseo.connection.rejected", { reason: rejection.reason });
       this.helloRejectionValue = rejection;
       this.lastErrorValue = describeHelloRejection(rejection);
-      if (NON_RETRYABLE_HELLO_REJECTION_REASONS.has(rejection.reason)) {
+      if (NON_RETRYABLE_HELLO_REJECTION_REASONS.has(rejection.reason) || rejection.action) {
         this.setReconnectEnabled(false);
       }
       return;
@@ -9486,17 +9649,55 @@ export class DaemonClientCore {
       return;
     }
 
-    const dispatchTrace = this.beginSessionDispatchTrace(parsed.data.message);
+    this.dispatchSessionMessage(parsed.data.message, bytes, startMs);
+  }
+
+  private dispatchSessionMessage(
+    message: Extract<WSOutboundMessage, { type: "session" }>["message"],
+    bytes?: number,
+    startMs?: number,
+  ): void {
+    const dispatchTrace = this.beginSessionDispatchTrace(message);
+    let durationMs: number | undefined;
     try {
-      this.handleSessionMessage(parsed.data.message);
+      this.handleSessionMessage(message);
+      durationMs = startMs === undefined ? undefined : perfNow() - startMs;
     } finally {
       this.endTraceSection(dispatchTrace);
     }
-    const msgType = parsed.data.message.type;
-    this.runtimeMetrics?.recordMessage(msgType, bytes, perfNow() - startMs);
-    if (parsed.data.message.type === "agent_stream") {
-      this.runtimeMetrics?.recordAgentStream(parsed.data.message.payload);
+    if (bytes === undefined || durationMs === undefined) {
+      return;
     }
+    // Metrics run outside the dispatch guard: the message was already delivered,
+    // so a metrics failure must not be reported as a discarded frame.
+    try {
+      this.runtimeMetrics?.recordMessage(message.type, bytes, durationMs);
+      if (message.type === "agent_stream") {
+        this.runtimeMetrics?.recordAgentStream(message.payload);
+      }
+    } catch {
+      // no-op
+    }
+  }
+
+  /**
+   * Logs and drops a session message whose pre-delivery normalization/mapping hit a
+   * shape violation (TypeError/RangeError reading fields of missing payload parts).
+   * Returns false for other errors so callers rethrow them: application listener
+   * invocation stays outside this guard and keeps its propagation contract.
+   */
+  private discardMalformedSessionMessage(message: SessionOutboundMessage, error: unknown): boolean {
+    if (!(error instanceof TypeError) && !(error instanceof RangeError)) {
+      return false;
+    }
+    this.logger.warn(
+      {
+        msgType: message.type,
+        error: error instanceof Error ? error.message : String(error),
+      },
+      "Discarding session message that failed dispatch",
+    );
+    return true;
   }
 
   private handlePluginFrame(rawBytes: Uint8Array): void {
@@ -9592,6 +9793,7 @@ export class DaemonClientCore {
         modifiedAt: frame.metadata.modifiedAt,
         revision: frame.metadata.revision,
         chunks: [],
+        receivedBytes: 0,
       });
       return;
     }
@@ -9607,14 +9809,34 @@ export class DaemonClientCore {
       if (transfer.maxBytes && transfer.size > transfer.maxBytes) {
         return;
       }
-      transfer.chunks.push(frame.payload);
+      if (!appendFileChunk(transfer, frame.payload)) {
+        const receivedBytes = transfer.receivedBytes + frame.payload.byteLength;
+        this.activeBinaryFileTransfers.delete(frame.requestId);
+        transfer.chunks.length = 0;
+        this.logger.warn(
+          {
+            requestId: frame.requestId,
+            expectedBytes: transfer.size,
+            receivedBytes,
+            maxBytes: transfer.maxBytes,
+          },
+          "Discarding file transfer that exceeds its announced size",
+        );
+        this.rejectWaitersForRequestId(
+          frame.requestId,
+          new Error(
+            `File transfer exceeds announced size: expected ${transfer.size} bytes, received ${receivedBytes}.`,
+          ),
+        );
+        return;
+      }
       return;
     }
 
     // COMPAT(fileReadByteBudget): added in v0.5.0, remove after 2027-02-21 once daemon floor >= v0.5.0.
     if (transfer.maxBytes && transfer.size > transfer.maxBytes) {
       this.activeBinaryFileTransfers.delete(frame.requestId);
-      this.handleSessionMessage({
+      this.dispatchSessionMessage({
         type: "file_explorer_response",
         payload: {
           cwd: transfer.cwd,
@@ -9629,7 +9851,7 @@ export class DaemonClientCore {
       return;
     }
 
-    const received = transfer.chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    const received = transfer.receivedBytes;
     if (received !== transfer.size) {
       this.activeBinaryFileTransfers.delete(frame.requestId);
       this.rejectWaitersForRequestId(
@@ -9652,7 +9874,7 @@ export class DaemonClientCore {
       modifiedAt: transfer.modifiedAt,
       revision: transfer.revision,
     });
-    this.handleSessionMessage({
+    this.dispatchSessionMessage({
       type: "file_explorer_response",
       payload: {
         cwd: transfer.cwd,
@@ -9879,15 +10101,24 @@ export class DaemonClientCore {
   }
 
   private handleSessionMessage(msg: SessionOutboundMessage): void {
-    msg = this.owned.normalize(msg);
-    msg = this.legacyProviderOptions()?.normalize(msg) ?? msg;
-    if (
-      msg.type === "providers_snapshot_update" &&
-      this.config.providerSnapshots !== "wire" &&
-      msg.payload.snapshotHash &&
-      !msg.payload.compactSnapshot
-    ) {
-      if (this.owned.owns(msg)) this.providerSnapshotUpdates.receive(msg);
+    try {
+      msg = this.owned.normalize(msg);
+      msg = this.legacyProviderOptions()?.normalize(msg) ?? msg;
+      if (
+        msg.type === "providers_snapshot_update" &&
+        this.config.providerSnapshots !== "wire" &&
+        msg.payload.snapshotHash &&
+        !msg.payload.compactSnapshot
+      ) {
+        if (this.owned.owns(msg)) this.providerSnapshotUpdates.receive(msg);
+        return;
+      }
+    } catch (error) {
+      // Only pre-delivery normalization is guarded here, before any listener,
+      // waiter, or owned-store delivery in deliverSessionMessage.
+      if (!this.discardMalformedSessionMessage(msg, error)) {
+        throw error;
+      }
       return;
     }
     this.deliverSessionMessage(msg);
@@ -9925,6 +10156,16 @@ export class DaemonClientCore {
     );
   }
 
+  private saveAdmittedDeviceKey(serverId: string): void {
+    const deviceKey = this.helloDeviceKey;
+    if (deviceKey?.serverId !== serverId) return;
+    void this.resolveDeviceKeyStore()
+      ?.perDaemon?.saveKeypair(serverId, deviceKey.keypair)
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error }, "Failed to save the device keypair");
+      });
+  }
+
   private applyServerInfo(serverInfo: ServerInfoStatusPayload): boolean {
     const expectedServerId = this.signedChallengeServerId ?? this.resolvePinnedServerId();
     if (expectedServerId !== null && serverInfo.serverId !== expectedServerId) {
@@ -9952,6 +10193,9 @@ export class DaemonClientCore {
     this.destinationServerId = serverInfo.serverId;
     this.connectionFailure = undefined;
     if (this.connectionState.status === "connecting") {
+      // Only on admission: a later server_info must not write back a key removed since. Saved before
+      // anyone hears about the connection, so a reconnect they start finds it.
+      this.saveAdmittedDeviceKey(serverInfo.serverId);
       this.clearConnectionAttempt();
       this.reconnectAttempt = 0;
       this.updateConnectionState({ status: "connected" }, { event: "HELLO_SERVER_INFO" });
@@ -9970,16 +10214,38 @@ export class DaemonClientCore {
   }
 
   private deliverSessionMessage(msg: SessionOutboundMessage): void {
-    const consumerMessage = normalizeProviderSnapshotUpdateMessage(
-      msg,
-      this.config.providerSnapshots !== "wire",
-    );
+    let consumerMessage: SessionOutboundMessage;
+    try {
+      consumerMessage = normalizeProviderSnapshotUpdateMessage(
+        msg,
+        this.config.providerSnapshots !== "wire",
+      );
+    } catch (error) {
+      // Snapshot normalization is pre-delivery mapping, guarded like toEvent below.
+      // This also covers the synthesized emit path, which enters here directly.
+      if (!this.discardMalformedSessionMessage(msg, error)) {
+        throw error;
+      }
+      return;
+    }
 
     if (consumerMessage.type === "status") {
       const serverInfo = this.codec.parseServerInfo(consumerMessage.payload);
       if (serverInfo && !this.applyServerInfo(serverInfo)) {
         return;
       }
+    }
+
+    let event: DaemonEvent | null;
+    try {
+      event = this.toEvent(consumerMessage);
+    } catch (error) {
+      // Event mapping is pre-delivery: a malformed payload drops the frame here
+      // instead of crashing before listeners/waiters below.
+      if (!this.discardMalformedSessionMessage(consumerMessage, error)) {
+        throw error;
+      }
+      return;
     }
 
     if (this.rawMessageListeners.size > 0) {
@@ -10003,12 +10269,10 @@ export class DaemonClientCore {
       }
     }
 
-    const event = this.toEvent(consumerMessage);
-    if (event) {
-      for (const handler of this.eventListeners) {
-        handler(event);
-      }
-    }
+    // Application listeners stay outside the dispatch guard: every listener runs,
+    // waiters and owned stores still receive the message, and only then does the
+    // first listener error propagate (existing listener-error contract).
+    const listenerFailure = event ? this.invokeEventListeners(event) : null;
 
     if (
       consumerMessage.type === "workspace.create.update" ||
@@ -10018,6 +10282,26 @@ export class DaemonClientCore {
     }
     this.resolveWaiters(consumerMessage);
     this.owned.receive(consumerMessage);
+
+    if (listenerFailure?.failed) {
+      throw listenerFailure.failure;
+    }
+  }
+
+  private invokeEventListeners(event: DaemonEvent): { failed: boolean; failure: unknown } {
+    let firstFailure: unknown;
+    let failed = false;
+    for (const handler of this.eventListeners) {
+      try {
+        handler(event);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstFailure = error;
+        }
+      }
+    }
+    return { failed, failure: firstFailure };
   }
 
   private resolveWaiters(msg: SessionOutboundMessage): void {

@@ -517,6 +517,10 @@ it.each([
   ["src/a.ts:12에는", ["src/a.ts:12"]],
   ["src/a.ts입니다", ["src/a.ts"]],
   ["src/a.ts이다", ["src/a.ts"]],
+  ["src/a.ts에서도입니다", ["src/a.ts"]],
+  ["docs/요약.md에는이다", ["docs/요약.md"]],
+  ["src/a.ts:12입니다", ["src/a.ts:12"]],
+  ["src/a.ts:12이다", ["src/a.ts:12"]],
   ["설명서.md를수정", []],
   ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
   ["改了 src/a/b/c，然后", ["src/a/b/c"]],
@@ -810,24 +814,9 @@ describe("shared Markdown theme colours", () => {
       [id, "light", lightTheme],
       [id, "dark", darkTheme],
     ]) as [SyntaxThemeId, string, Theme][],
-  )("maps the %s syntax theme onto all 14 code block roles in %s mode", (id, _mode, baseTheme) => {
+  )("paints every code block role from the %s syntax theme in %s mode", (id, _mode, baseTheme) => {
     const { syntax } = themedWith(baseTheme, id).colors;
-    expect(codeBlockSyntaxColors(themedWith(baseTheme, id))).toEqual({
-      keyword: syntax.keyword,
-      operator: syntax.operator,
-      punctuation: syntax.punctuation,
-      string: syntax.string,
-      number: syntax.number,
-      constant: syntax.literal,
-      comment: syntax.comment,
-      function: syntax.function,
-      type: syntax.type,
-      variable: syntax.variable,
-      property: syntax.property,
-      tag: syntax.tag,
-      attribute: syntax.attribute,
-      embedded: syntax.variable,
-    });
+    expect(codeBlockSyntaxColors(themedWith(baseTheme, id))).toEqual(syntax);
   });
 
   it("repaints code blocks when the mode or the syntax theme changes", () => {

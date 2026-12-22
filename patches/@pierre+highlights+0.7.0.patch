@@ -1,0 +1,14 @@
+diff --git a/node_modules/@pierre/highlights/dist/highlighter.js b/node_modules/@pierre/highlights/dist/highlighter.js
+index f2f0e67..9e174cf 100644
+--- a/node_modules/@pierre/highlights/dist/highlighter.js
++++ b/node_modules/@pierre/highlights/dist/highlighter.js
+@@ -766,7 +766,8 @@ function codeToTokens(input, options) {
+ * An isolated Wasm instance scans each completed chunk once and keeps
+ * lexer state between chunks.
+ */
+-var StreamTokenizer = class extends TransformStream {
++// Paseo: a runtime without streams, such as GPUI, still imports the engine and pushes code into it.
++var StreamTokenizer = class extends (globalThis.TransformStream ?? Object) {
+ 	#hl;
+ 	#langId;
+ 	#ansi;

@@ -27,6 +27,7 @@ export type {
   WorkspaceTerminalNotice,
   WorkspaceTerminalTarget,
 } from "./internal/host";
+export type { MountedTabs, MountedTabSet, MountedTabsInput } from "./internal/mounted-tabs";
 export type { Readable } from "./internal/readable";
 export type {
   ScriptObservation,

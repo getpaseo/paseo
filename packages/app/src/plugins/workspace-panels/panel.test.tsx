@@ -19,6 +19,7 @@ import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { pluginWorkspaceLayoutSource } from "../workspace-layout";
 import { pluginPanelRegistration } from "./panel";
+import { testPane } from "@/test/pane";
 
 const SERVER_ID = "server-panel-test";
 const WORKSPACE_ID = "workspace-panel-test";
@@ -164,34 +165,29 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
         ? collectAllTabs(layout.root).find((candidate) => candidate.tabId === activeTabId)
         : undefined;
       const PanelComponent = pluginPanelRegistration.component;
-      const paneValue = useMemo(
+      const pane = useMemo(
         () =>
           tab
-            ? {
+            ? testPane({
                 workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
-                host: "main" as const,
                 tabId: tab.tabId,
                 target: tab.target,
                 state: tab.state,
                 panelRevision: revision,
-                openTab: () => {},
-                openPreferredTarget: () => {},
-                closeCurrentTab: () => {},
-                retargetCurrentTab: () => {},
-                setCurrentTabState: (nextState: unknown) =>
-                  useWorkspaceLayoutStore
-                    .getState()
-                    .setTabState(WORKSPACE_KEY, tab.tabId, nextState as never),
-                openFileInWorkspace: () => {},
-                openImportSheet: () => {},
-              }
+                commands: {
+                  setCurrentTabState: (nextState) =>
+                    useWorkspaceLayoutStore
+                      .getState()
+                      .setTabState(WORKSPACE_KEY, tab.tabId, nextState),
+                },
+              })
             : null,
         [tab, revision],
       );
-      if (!paneValue) return null;
+      if (!pane) return null;
       return (
         <CoreRegistriesProvider>
-          <PaneProvider value={paneValue}>
+          <PaneProvider {...pane}>
             <PaneFocusProvider
               value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
             >

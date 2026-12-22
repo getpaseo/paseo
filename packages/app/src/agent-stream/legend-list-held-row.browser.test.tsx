@@ -1,7 +1,21 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import React, { act, useSyncExternalStore } from "react";
+import React, {
+  act,
+  createElement,
+  forwardRef,
+  useCallback,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { View } from "react-native";
+import {
+  Platform,
+  ScrollView,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewProps,
+} from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { disclosureAnchor } from "./native-disclosure-hold";
 
@@ -37,6 +51,10 @@ afterEach(() => {
 
 function wait(ms: number): Promise<void> {
   return act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+}
+
+function nextScrollEvent(element: HTMLElement): Promise<Event> {
+  return new Promise((resolve) => element.addEventListener("scroll", resolve, { once: true }));
 }
 
 const LIST_STYLE = { flex: 1 };
@@ -122,11 +140,25 @@ function mountList(heldRowId: string) {
   };
   // Small steps: a large jump suspends LegendList's anchoring until the rows re-measure.
   const scrollTo = async (offset: number) => {
-    for (let step = 20; step <= offset; step += 20) {
-      scrollElement().scrollTop = step;
-      await expect
-        .poll(() => Math.abs((listRef.current?.getState().scroll ?? -1) - step))
-        .toBeLessThanOrEqual(1);
+    // react-native-web reports the offset again from a timer after a scroll event. That report
+    // carries the DOM's offset, so one that arrives after a row grows overwrites LegendList's
+    // adjustment. Each step fires the timer itself, so none is pending when this returns.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (let step = 20; step <= offset; step += 20) {
+        const scroller = scrollElement();
+        const scrolled = nextScrollEvent(scroller);
+        scroller.scrollTop = step;
+        await scrolled;
+        act(() => {
+          vi.runOnlyPendingTimers();
+        });
+        await expect
+          .poll(() => Math.abs((listRef.current?.getState().scroll ?? -1) - step))
+          .toBeLessThanOrEqual(1);
+      }
+    } finally {
+      vi.useRealTimers();
     }
     await expect.poll(() => listRef.current?.getState().scrollVelocity ?? 1).toBe(0);
   };
@@ -582,4 +614,512 @@ it("keeps detached scroll anchored when projectWindowToEnd is false and data gro
 
   expect(list.heldRowTop()).toBe(topBefore);
   expect(host.querySelector('[data-testid="row-row-69"]')).toBeNull();
+});
+
+let mismatchedReadyCapture: (() => void) | null = null;
+let footerReadyCapture: (() => void) | null = null;
+let initialFooterLayoutCapture: ((height: number) => void) | null = null;
+function handleMismatchedReady() {
+  mismatchedReadyCapture?.();
+}
+function handleFooterReady() {
+  footerReadyCapture?.();
+}
+function handleInitialFooterLayout(event: { nativeEvent: { layout: { height: number } } }) {
+  initialFooterLayoutCapture?.(event.nativeEvent.layout.height);
+}
+
+function NativeFooterInitial() {
+  return <View testID="async-footer" style={rowStyle(0)} onLayout={handleInitialFooterLayout} />;
+}
+function NativeFooterGrown() {
+  return <View testID="async-footer" style={rowStyle(120)} />;
+}
+
+function readScrollTop(listRef: React.RefObject<LegendListRef | null>): number {
+  const scroller = listRef.current?.getScrollableNode() as HTMLElement | null;
+  if (!scroller) {
+    throw new Error("Expected LegendList scroll element to be mounted");
+  }
+  return scroller.scrollTop;
+}
+
+it("settles Android initialScrollAtEnd at the true end when observed offset mismatches or a footer grows", async () => {
+  const originalOS = Platform.OS;
+  (Platform as { OS: string }).OS = "android";
+  try {
+    const rows: Row[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `native-${index}`,
+      height: 40,
+    }));
+    const listRef = React.createRef<LegendListRef>();
+    let scrollTopAtReady: number | null = null;
+    mismatchedReadyCapture = () => {
+      scrollTopAtReady = readScrollTop(listRef);
+    };
+
+    // 1. Mismatched native scroll offset (0 vs 300): assert actual DOM scrollTop inside onReady
+    // so finishing early with state.scroll set to target while the viewport stays at 0 fails.
+    act(() => {
+      root.render(
+        <LegendList
+          ref={listRef}
+          data={rows}
+          renderItem={renderRow}
+          keyExtractor={keyExtractor}
+          estimatedListSize={ESTIMATED_LIST_SIZE}
+          estimatedItemSize={40}
+          alignItemsAtEnd
+          initialScrollAtEnd
+          onReady={handleMismatchedReady}
+          style={LIST_STYLE}
+        />,
+      );
+    });
+    const scroller = listRef.current?.getScrollableNode() as HTMLElement;
+    scroller.scrollTop = 0;
+    scroller.dispatchEvent(new Event("scroll"));
+
+    await expect.poll(() => scrollTopAtReady).not.toBeNull();
+    const expectedRowEnd = rows.length * 40 - VIEWPORT_HEIGHT;
+    expect(Math.abs((scrollTopAtReady ?? -1) - expectedRowEnd)).toBeLessThanOrEqual(1);
+
+    // 2. Footer growing after an observed 0 px layout changes the target offset: check the actual
+    // DOM scrollTop at reveal (inside onReady), not after post-reveal polling.
+    const footerRows: Row[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `footer-native-${index}`,
+      height: 40,
+    }));
+    const footerListRef = React.createRef<LegendListRef>();
+    const footerHost = document.createElement("div");
+    footerHost.style.cssText = `display:flex;flex-direction:column;width:300px;height:${VIEWPORT_HEIGHT}px`;
+    document.body.appendChild(footerHost);
+    const footerRoot = createRoot(footerHost);
+    let initialFooterHeight: number | null = null;
+    let footerScrollAtZeroLayout: number | null = null;
+    let footerScrollTopAtReady: number | null = null;
+    const renderWithFooter = (Footer: React.ComponentType) => {
+      act(() => {
+        footerRoot.render(
+          <LegendList
+            ref={footerListRef}
+            data={footerRows}
+            renderItem={renderRow}
+            keyExtractor={keyExtractor}
+            estimatedListSize={ESTIMATED_LIST_SIZE}
+            estimatedItemSize={40}
+            alignItemsAtEnd
+            initialScrollAtEnd
+            ListFooterComponent={Footer}
+            onReady={handleFooterReady}
+            style={LIST_STYLE}
+          />,
+        );
+      });
+    };
+    initialFooterLayoutCapture = (height) => {
+      if (height === 0 && initialFooterHeight === null) {
+        initialFooterHeight = height;
+        footerScrollAtZeroLayout = footerScrollTopAtReady;
+        queueMicrotask(() => renderWithFooter(NativeFooterGrown));
+      }
+    };
+    footerReadyCapture = () => {
+      footerScrollTopAtReady = readScrollTop(footerListRef);
+    };
+    try {
+      renderWithFooter(NativeFooterInitial);
+      await expect.poll(() => initialFooterHeight).toBe(0);
+      expect(footerScrollAtZeroLayout).toBeNull();
+
+      await expect.poll(() => footerScrollTopAtReady).not.toBeNull();
+      const expectedFooterEnd = footerRows.length * 40 + 120 - VIEWPORT_HEIGHT;
+      expect(Math.abs((footerScrollTopAtReady ?? -1) - expectedFooterEnd)).toBeLessThanOrEqual(1);
+    } finally {
+      act(() => footerRoot.unmount());
+      footerHost.remove();
+    }
+  } finally {
+    mismatchedReadyCapture = null;
+    footerReadyCapture = null;
+    initialFooterLayoutCapture = null;
+    (Platform as { OS: string }).OS = originalOS;
+  }
+});
+
+// Stands in for a native scroll view that takes scroll commands before it has mounted the content
+// that could hold them: until `mountContent`, it drops them and reports no content size. It comes to
+// rest at `restingOffset` as soon as its content fits, unannounced, as a native initial content
+// offset does. A command to the offset it already sits at moves nothing and emits no scroll event.
+function createNativeScroller(input: { isContentMounted: boolean; restingOffset: number }) {
+  let isContentMounted = input.isContentMounted;
+  let offset = 0;
+  let isRestingEventPending = false;
+  let isResting = false;
+  let contentSize: [number, number] = [0, 0];
+  let moveTo: ScrollView["scrollTo"] | null = null;
+  let reportContentSize: ((width: number, height: number) => void) | undefined;
+  const commands: number[] = [];
+  const contentHeights: number[] = [];
+
+  const Scroller = forwardRef<ScrollView, ScrollViewProps>(function Scroller(
+    { onContentSizeChange, onScroll, ...props },
+    ref,
+  ) {
+    reportContentSize = onContentSizeChange;
+    const attach = useCallback(
+      (node: ScrollView | null) => {
+        if (node) {
+          const scrollTo = node.scrollTo.bind(node);
+          moveTo = scrollTo;
+          node.scrollTo = (to) => {
+            const { y } = to as { y: number };
+            commands.push(y);
+            if (!isContentMounted || y === offset) return;
+            offset = y;
+            scrollTo(to);
+          };
+        }
+        if (typeof ref === "function") ref(node);
+        else if (ref) ref.current = node;
+      },
+      [ref],
+    );
+    const handleContentSizeChange = useCallback((width: number, height: number) => {
+      contentSize = [width, height];
+      contentHeights.push(height);
+      if (!isContentMounted) return;
+      const fits = height - VIEWPORT_HEIGHT >= input.restingOffset;
+      if (!isResting && fits && input.restingOffset > 0) {
+        isResting = true;
+        isRestingEventPending = true;
+        offset = input.restingOffset;
+        moveTo?.({ y: offset, animated: false });
+      }
+      reportContentSize?.(width, height);
+    }, []);
+    const handleScroll = useCallback(
+      (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        if (isRestingEventPending) isRestingEventPending = false;
+        else onScroll?.(event);
+      },
+      [onScroll],
+    );
+    return (
+      <ScrollView
+        {...props}
+        ref={attach}
+        onScroll={handleScroll}
+        // Unthrottled, react-native-web drops every event after the first until a timer ends the
+        // scroll, and these tests hold timers.
+        scrollEventThrottle={1}
+        onContentSizeChange={handleContentSizeChange}
+      />
+    );
+  });
+
+  return {
+    commands,
+    contentHeights,
+    renderScrollComponent: (props: ScrollViewProps) => <Scroller {...props} />,
+    contentHeight: () => contentSize[1],
+    // The browser still owes the event of coming to rest, which would merge with a later move.
+    isComingToRest: () => isRestingEventPending,
+    mountContent: (overrideHeight?: number) => {
+      isContentMounted = true;
+      reportContentSize?.(contentSize[0], overrideHeight ?? contentSize[1]);
+    },
+    reportHeight: (height: number) => {
+      reportContentSize?.(contentSize[0], height);
+    },
+  };
+}
+
+const INITIAL_END_ROWS: Row[] = Array.from({ length: 10 }, (_, index) => ({
+  id: `late-${index}`,
+  height: 40,
+}));
+const INITIAL_END_CONTENT_HEIGHT = INITIAL_END_ROWS.length * 40;
+const INITIAL_END_OFFSET = INITIAL_END_CONTENT_HEIGHT - VIEWPORT_HEIGHT;
+
+function InitialEndList(props: {
+  listRef: React.RefObject<LegendListRef | null>;
+  data?: Row[];
+  estimatedItemSize: number;
+  nativeInitialEndPin?: boolean;
+  renderScrollComponent?: (props: ScrollViewProps) => React.ReactElement<ScrollViewProps>;
+  footer?: React.ReactElement;
+  onFooterLayout?: () => void;
+  onReady: () => void;
+}) {
+  const { onFooterLayout, footer: customFooter } = props;
+  const footer = useMemo(
+    () =>
+      customFooter ??
+      (onFooterLayout ? <View style={rowStyle(20)} onLayout={onFooterLayout} /> : undefined),
+    [customFooter, onFooterLayout],
+  );
+  return (
+    <LegendList
+      ref={props.listRef}
+      data={props.data ?? INITIAL_END_ROWS}
+      renderItem={renderRow}
+      keyExtractor={keyExtractor}
+      renderScrollComponent={props.renderScrollComponent}
+      estimatedListSize={ESTIMATED_LIST_SIZE}
+      estimatedItemSize={props.estimatedItemSize}
+      initialScrollAtEnd
+      nativeInitialEndPin={props.nativeInitialEndPin}
+      ListFooterComponent={footer}
+      onReady={props.onReady}
+      style={LIST_STYLE}
+    />
+  );
+}
+
+async function onPlatform(os: "ios" | "android", run: () => Promise<void>) {
+  const originalOS = Platform.OS;
+  (Platform as { OS: string }).OS = os;
+  // LegendList's fallback checks run on timers; a test that never advances them proves that
+  // something else moved the list.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await run();
+  } finally {
+    vi.useRealTimers();
+    (Platform as { OS: string }).OS = originalOS;
+  }
+}
+
+async function onIos(run: () => Promise<void>) {
+  return onPlatform("ios", run);
+}
+
+let frameCount = 0;
+
+// react-native-web measures layout from 0 ms timers, so each frame runs those and no later ones.
+function browserFrame() {
+  frameCount += 1;
+  return act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    vi.advanceTimersByTime(0);
+  });
+}
+
+// Runs frames until the list gets there. The bound only ends a failing run.
+async function framesUntil(isDone: () => boolean) {
+  for (let frame = 0; frame < 120 && !isDone(); frame += 1) await browserFrame();
+  expect(isDone()).toBe(true);
+}
+
+function mountInitialEndList(scroller: ReturnType<typeof createNativeScroller>) {
+  const listRef = React.createRef<LegendListRef>();
+  const ready: number[] = [];
+  act(() => {
+    root.render(
+      createElement(InitialEndList, {
+        listRef,
+        estimatedItemSize: 20,
+        renderScrollComponent: scroller.renderScrollComponent,
+        onReady: () => ready.push(readScrollTop(listRef)),
+      }),
+    );
+  });
+  // Every row is measured, the view is still and the list has asked for its end.
+  const isScrollRequested = () =>
+    scroller.contentHeight() === INITIAL_END_CONTENT_HEIGHT &&
+    !scroller.isComingToRest() &&
+    scroller.commands.at(-1) === INITIAL_END_OFFSET;
+  return { ready, isScrollRequested };
+}
+
+it("sends a clamped initial end scroll again as soon as native reports the content", async () => {
+  await onIos(async () => {
+    const scroller = createNativeScroller({ isContentMounted: false, restingOffset: 0 });
+    const list = mountInitialEndList(scroller);
+    await framesUntil(list.isScrollRequested);
+    expect(list.ready).toEqual([]);
+
+    act(() => scroller.mountContent());
+    await framesUntil(() => list.ready.length > 0);
+
+    expect(list.ready).toEqual([INITIAL_END_OFFSET]);
+  });
+});
+
+it("finishes an iOS initial scroll that emits no scroll event after one nudge", async () => {
+  await onIos(async () => {
+    const scroller = createNativeScroller({
+      isContentMounted: true,
+      restingOffset: INITIAL_END_OFFSET,
+    });
+    const list = mountInitialEndList(scroller);
+    await framesUntil(list.isScrollRequested);
+    expect(list.ready).toEqual([]);
+    const requestedCommands = scroller.commands.length;
+
+    await act(async () => {
+      vi.advanceTimersByTime(16);
+    });
+    await framesUntil(() => list.ready.length > 0);
+
+    // One move off the end and one back to it.
+    const nudge = scroller.commands.slice(requestedCommands);
+    expect(nudge).toHaveLength(2);
+    expect(nudge[0]).not.toBe(INITIAL_END_OFFSET);
+    expect(nudge[1]).toBe(INITIAL_END_OFFSET);
+    expect(list.ready).toEqual([INITIAL_END_OFFSET]);
+  });
+});
+
+it("settles an initial end one frame after its footer reports", async () => {
+  await onIos(async () => {
+    const listRef = React.createRef<LegendListRef>();
+    const footerFrames: number[] = [];
+    const ready: { frame: number; scrollTop: number }[] = [];
+    act(() => {
+      root.render(
+        createElement(InitialEndList, {
+          listRef,
+          estimatedItemSize: 40,
+          onFooterLayout: () => footerFrames.push(frameCount),
+          onReady: () => ready.push({ frame: frameCount, scrollTop: readScrollTop(listRef) }),
+        }),
+      );
+    });
+    await framesUntil(() => ready.length > 0);
+
+    expect(ready).toEqual([{ frame: footerFrames[0] + 1, scrollTop: INITIAL_END_OFFSET + 20 }]);
+  });
+});
+
+function mountNativeInitialEndList(options: {
+  data?: Row[];
+  estimatedItemSize: number;
+  restingOffset: number;
+  isContentMounted?: boolean;
+  footer?: React.ReactElement;
+}) {
+  const scroller = createNativeScroller({
+    isContentMounted: options.isContentMounted ?? false,
+    restingOffset: options.restingOffset,
+  });
+  const listRef = React.createRef<LegendListRef>();
+  const ready: number[] = [];
+  act(() => {
+    root.render(
+      createElement(InitialEndList, {
+        listRef,
+        data: options.data,
+        estimatedItemSize: options.estimatedItemSize,
+        nativeInitialEndPin: true,
+        renderScrollComponent: scroller.renderScrollComponent,
+        footer: options.footer,
+        onReady: () => ready.push(listRef.current?.getState().scroll ?? -1),
+      }),
+    );
+  });
+  return { scroller, listRef, ready };
+}
+
+it.each(["android", "ios"] as const)(
+  "settles nativeInitialEndPin synchronously on onContentSizeChange with zero scrollTo commands on %s",
+  async (os) => {
+    await onPlatform(os, async () => {
+      const { scroller, ready } = mountNativeInitialEndList({
+        estimatedItemSize: 20,
+        restingOffset: INITIAL_END_OFFSET,
+      });
+      await framesUntil(() => scroller.contentHeight() === INITIAL_END_CONTENT_HEIGHT);
+      expect(ready).toEqual([]);
+      expect(scroller.commands).toEqual([]);
+
+      // Reporting native contentSize settles synchronously without waiting for timers or scrollTo.
+      act(() => scroller.mountContent());
+
+      expect(ready).toEqual([INITIAL_END_OFFSET]);
+      expect(scroller.commands).toEqual([]);
+    });
+  },
+);
+
+it("settles short nativeInitialEndPin chats at offset 0 with zero scrollTo commands", async () => {
+  await onPlatform("android", async () => {
+    const shortRows: Row[] = [{ id: "short-0", height: 40 }];
+    const { scroller, ready } = mountNativeInitialEndList({
+      data: shortRows,
+      estimatedItemSize: 40,
+      restingOffset: 0,
+    });
+    await framesUntil(() => scroller.contentHeight() >= 40);
+    expect(ready).toEqual([]);
+    expect(scroller.commands).toEqual([]);
+
+    act(() => scroller.mountContent());
+
+    expect(ready).toEqual([0]);
+    expect(scroller.commands).toEqual([]);
+  });
+});
+
+it("settles empty nativeInitialEndPin chats cleanly at offset 0 with zero scrollTo commands", async () => {
+  await onPlatform("android", async () => {
+    const { scroller, ready } = mountNativeInitialEndList({
+      data: [],
+      estimatedItemSize: 40,
+      isContentMounted: true,
+      restingOffset: 0,
+    });
+    await framesUntil(() => ready.length > 0);
+
+    expect(ready).toEqual([0]);
+    expect(scroller.commands).toEqual([]);
+  });
+});
+
+it("settles nativeInitialEndPin at the smaller measured offset when an estimate shrinks", async () => {
+  await onPlatform("android", async () => {
+    const ESTIMATED_HEIGHT = 80;
+    const INITIAL_ESTIMATED_HEIGHT = INITIAL_END_ROWS.length * ESTIMATED_HEIGHT;
+    const { scroller, listRef, ready } = mountNativeInitialEndList({
+      estimatedItemSize: ESTIMATED_HEIGHT,
+      restingOffset: INITIAL_END_OFFSET,
+    });
+    const areAllRowsMeasured = () => {
+      const sizes = listRef.current?.getState().sizes;
+      return sizes !== undefined && INITIAL_END_ROWS.every((row) => sizes.has(row.id));
+    };
+    await framesUntil(
+      () => scroller.contentHeights.includes(INITIAL_ESTIMATED_HEIGHT) && areAllRowsMeasured(),
+    );
+    expect(ready).toEqual([]);
+
+    // Native reports the stale 800px overestimate; LegendList settles at the shrunk 400px end (300).
+    act(() => scroller.mountContent(INITIAL_ESTIMATED_HEIGHT));
+
+    expect(ready).toEqual([INITIAL_END_OFFSET]);
+    expect(scroller.commands).toEqual([]);
+  });
+});
+
+it("waits for a tall footer and updated contentSize before settling nativeInitialEndPin", async () => {
+  await onPlatform("android", async () => {
+    const FOOTER_HEIGHT = 120;
+    const WITH_FOOTER_HEIGHT = INITIAL_END_CONTENT_HEIGHT + FOOTER_HEIGHT;
+    const { scroller, ready } = mountNativeInitialEndList({
+      estimatedItemSize: 40,
+      restingOffset: INITIAL_END_OFFSET + FOOTER_HEIGHT,
+      footer: <View style={rowStyle(FOOTER_HEIGHT)} />,
+    });
+    await framesUntil(() => scroller.contentHeight() === WITH_FOOTER_HEIGHT);
+    // Explicitly deliver the stale rows-only height first; readiness must remain pending.
+    act(() => scroller.reportHeight(INITIAL_END_CONTENT_HEIGHT));
+    expect(ready).toEqual([]);
+    expect(scroller.commands).toEqual([]);
+
+    // Once native reports the full height including the tall footer, settle synchronously.
+    act(() => scroller.reportHeight(WITH_FOOTER_HEIGHT));
+    expect(ready).toEqual([INITIAL_END_OFFSET + FOOTER_HEIGHT]);
+    expect(scroller.commands).toEqual([]);
+  });
 });

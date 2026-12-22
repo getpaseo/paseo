@@ -212,8 +212,13 @@ function collectSourceFiles(dir: string): string[] {
 describe("packaged dependency closure", () => {
   const closure = collectClosure();
 
-  it("resolves every declared dependency", () => {
-    expect(closure.size).toBeGreaterThan(0);
+  // Every platform's highlighting and the daemon reach this package, so what it installs, they
+  // all install.
+  it("installs the Pierre engine and nothing else", () => {
+    const { dependencies } = readManifest(packageRoot);
+
+    expect(Object.keys(dependencies ?? {})).toEqual(["@pierre/highlights"]);
+    expect([...closure.keys()]).toEqual(["@pierre/highlights"]);
   });
 
   it("imports nothing this package does not declare", () => {
@@ -245,7 +250,7 @@ describe("packaged dependency closure", () => {
   });
 });
 
-describe("@getpaseo/highlight/themes boundary", () => {
+describe("@getpaseo/highlight entry points", () => {
   beforeAll(() => {
     const tscBin = require.resolve("typescript/bin/tsc", { paths: [packageRoot, repoRoot] });
     execFileSync(process.execPath, [tscBin, "-p", "tsconfig.json", "--incremental", "false"], {
@@ -281,27 +286,27 @@ describe("@getpaseo/highlight/themes boundary", () => {
     ]);
   });
 
-  // The web editor brings its own CodeMirror. Reaching it from here would put the editor's DOM
-  // runtime (`@codemirror/view`, `style-mod`'s `new Function`) into the daemon, the CLI and the
-  // mobile and desktop-native bundles.
-  it.each(["dist/index.js", "dist/themes.js", "dist/grammars.js"])(
-    "reaches no CodeMirror editor runtime from %s",
-    (entry) => {
-      const reached = walkImports([path.join(packageRoot, entry)], true);
+  it("publishes three entry points", () => {
+    const { exports } = readManifest(packageRoot);
 
-      expect(
-        ["@codemirror/language", "@codemirror/view", "@codemirror/state", "style-mod"].filter(
-          (name) => reached.has(name),
-        ),
-      ).toEqual([]);
-    },
-  );
+    expect(Object.keys(exports as Record<string, unknown>).sort()).toEqual([
+      ".",
+      "./rules",
+      "./themes",
+    ]);
+  });
 
-  it("walks into dependencies, so the check above can fail", () => {
-    const reached = walkImports([path.join(packageRoot, "dist/index.js")], true);
+  // `./rules` is what a highlighter needs besides its grammars, for one that brings its own.
+  it.each<[string, string[]]>([
+    [".", ["@pierre/highlights"]],
+    ["./rules", []],
+    ["./themes", []],
+  ])("reaches only its own engine from %s", (subpath, packages) => {
+    const exports = readManifest(packageRoot).exports as Record<string, { default: string }>;
 
-    expect(reached.has("@lezer/javascript")).toBe(true);
-    expect(reached.has("@codemirror/legacy-modes")).toBe(true);
+    const reached = walkImports([path.join(packageRoot, exports[subpath].default)], true);
+
+    expect([...reached.keys()]).toEqual(packages);
   });
 });
 

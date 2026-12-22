@@ -52,9 +52,7 @@ test("long workspace history scrolls without crowding out changed files", async 
   await page.screenshot({ path: test.info().outputPath("commits-and-changed-files.png") });
 
   const sidebarWidth = await panel.evaluate((element) => element.getBoundingClientRect().width);
-  const resizeHandle = page
-    .getByTestId("workspace-explorer-sidebar-resize-handle")
-    .getByRole("separator");
+  const resizeHandle = page.getByTestId("workspace-explorer-sidebar-resize-handle");
   const handleBox = await resizeHandle.boundingBox();
   if (!handleBox) throw new Error("Explorer sidebar resize handle has no bounds");
   const handleX = handleBox.x + handleBox.width / 2;

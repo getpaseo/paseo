@@ -1,7 +1,13 @@
+import {
+  createDiffDocumentWorkspaceCache,
+  type DiffDocumentWorkspaceCache,
+} from "@/git/diff-document/workspace-cache";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceCommands, type WorkspaceCommands } from "./commands";
 import { createWorkspaceDialogs, type WorkspaceDialogs } from "./dialogs";
 import type { WorkspaceHostPort, WorkspaceScreenLive } from "./host";
+import { createMainPaneHistory } from "./main-pane-history";
+import { createMountedTabs, type MountedTabs } from "./mounted-tabs";
 import { createScriptOperations, type ScriptOperations } from "./script-operations";
 import type { TerminalCreateView } from "./terminal-create-queue";
 
@@ -14,6 +20,10 @@ export interface WorkspaceScreenModel {
   readonly dialogs: WorkspaceDialogs;
   /** Script, tunnel and restart operations. Their state lives and dies with this workspace. */
   readonly scripts: ScriptOperations;
+  /** Which panels each pane host keeps mounted. Tab ids repeat across workspaces; these do not. */
+  readonly mountedTabs: MountedTabs;
+  /** Parsed diff documents and typography resources. File paths repeat across workspaces. */
+  readonly diffDocuments: DiffDocumentWorkspaceCache;
   /**
    * Publishes what the mounted screen's hooks know. Commands read it when they run. Returns the
    * unbind function, which only unbinds the same `live` object.
@@ -28,9 +38,17 @@ export function createWorkspaceScreenModel(
 ): WorkspaceScreenModel {
   let screenLive: WorkspaceScreenLive | null = null;
   const live = () => screenLive;
-  const { commands, terminals, dispose } = createWorkspaceCommands(workspace, host, live);
+  const mainPanes = createMainPaneHistory(workspace.key, host.layout);
+  const { commands, terminals, dispose } = createWorkspaceCommands(
+    workspace,
+    host,
+    live,
+    mainPanes,
+  );
   const dialogs = createWorkspaceDialogs(workspace, host, () => screenLive?.directory ?? null);
   const scripts = createScriptOperations(workspace, host, commands.tabs);
+  const mountedTabs = createMountedTabs();
+  const diffDocuments = createDiffDocumentWorkspaceCache();
   return {
     workspace,
     commands,
@@ -59,9 +77,16 @@ export function createWorkspaceScreenModel(
       closeTunnel: scripts.closeTunnel,
       viewTerminal: scripts.viewTerminal,
     },
+    mountedTabs: { open: mountedTabs.open },
+    diffDocuments: {
+      buildModel: diffDocuments.buildModel,
+      typography: diffDocuments.typography,
+    },
     bindScreen(next) {
       screenLive = next;
+      const unfollowPanes = mainPanes.follow();
       return () => {
+        unfollowPanes();
         if (screenLive === next) {
           screenLive = null;
         }
@@ -71,6 +96,8 @@ export function createWorkspaceScreenModel(
       screenLive = null;
       dialogs.dispose();
       scripts.dispose();
+      mountedTabs.dispose();
+      diffDocuments.clear();
       dispose();
     },
   };

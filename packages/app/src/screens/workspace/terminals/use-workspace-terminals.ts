@@ -22,9 +22,27 @@ interface UseWorkspaceTerminalsInput {
   workspaceScripts: WorkspaceDescriptor["scripts"];
   /** Terminals that script starts created and the terminal list has not listed yet. */
   pendingScriptTerminalIds: ReadonlySet<string>;
+  /** The list is read once this resolves. Left out, it is read at once. */
+  beforeRead?: () => Promise<void>;
 }
 
-export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
+/** What a workspace knows about its terminals. */
+export interface WorkspaceTerminals {
+  canCreateNow: boolean;
+  /** The host has answered, with the list or with a failure. */
+  hasSettled: boolean;
+  /** The list arrived. */
+  isListed: boolean;
+  /** When the list last arrived, in milliseconds since the epoch. Zero until it does. */
+  listedAt: number;
+  liveTerminalIds: string[];
+  /** Listed terminals, and those a script start created that are not listed yet. */
+  knownTerminalIds: string[];
+  /** Listed terminals that no script runs in. */
+  standaloneTerminalIds: string[];
+}
+
+export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): WorkspaceTerminals {
   const {
     client,
     isConnected,
@@ -34,6 +52,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
     workspaceDirectory,
     workspaceScripts,
     pendingScriptTerminalIds,
+    beforeRead,
   } = input;
   const { t } = useTranslation();
   const canCreateNow = useMemo(
@@ -58,6 +77,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
       ...(paneWorkspaceId ? { workspaceId: paneWorkspaceId } : {}),
     }),
     queryFn: async () => {
+      await beforeRead?.();
       if (!client || !workspaceDirectory) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
@@ -88,11 +108,10 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
   return {
     canCreateNow,
     hasSettled: query.isSuccess || query.isError,
+    isListed: query.isSuccess,
+    listedAt: query.dataUpdatedAt,
     knownTerminalIds,
     liveTerminalIds,
-    query,
-    queryKey,
     standaloneTerminalIds,
-    terminals,
   };
 }

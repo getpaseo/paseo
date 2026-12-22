@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ensureHighlightEngineLoaded, tokenizeToLines } from "@/utils/highlight-cache";
+import { highlightEngineLoader, tokenizeToLines } from "@/utils/highlight-cache";
 import { fenceLanguageToExtension } from "./highlighted-code-block";
 
 describe("fenceLanguageToExtension", () => {
@@ -32,7 +32,7 @@ describe("fenceLanguageToExtension", () => {
   });
 
   it("produces syntax tokens for every mapped fence alias", async () => {
-    await ensureHighlightEngineLoaded();
+    await highlightEngineLoader.ensureLoaded();
     const samples: Array<[string, string]> = [
       ["shell", 'export FOO="bar"'],
       ["ruby", 'def hi\n  "ok"\nend'],

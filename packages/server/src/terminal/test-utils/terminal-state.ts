@@ -1,3 +1,4 @@
+import { expect } from "vitest";
 import type { TerminalState } from "@getpaseo/protocol/messages";
 import type { LocalTerminalSession } from "../terminal.js";
 import { readXtermScreen, replayIntoXterm } from "./xterm-receiver.js";
@@ -23,4 +24,15 @@ export async function readTerminalState(session: LocalTerminalSession): Promise<
   } finally {
     terminal.dispose();
   }
+}
+
+type TerminalCell = TerminalState["grid"][number][number];
+
+/**
+ * The cell's color is palette entry `index`. Replay writes it as one of the 16 ANSI colors
+ * (mode 1) or as the same entry in 256-color form (mode 2); both paint the same color.
+ */
+export function expectPaletteColor(cell: TerminalCell, channel: "fg" | "bg", index: number): void {
+  expect(cell[channel]).toBe(index);
+  expect([1, 2]).toContain(cell[channel === "fg" ? "fgMode" : "bgMode"]);
 }

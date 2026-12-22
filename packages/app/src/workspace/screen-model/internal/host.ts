@@ -9,6 +9,7 @@ import type {
   ExplorerSidebarQuery,
 } from "@/workspace-tabs/explorer-sidebar";
 import type {
+  OpenPreferredWorkspacePreviewInput,
   OpenPreferredWorkspaceTargetInput,
   OpenWorkspaceTargetInput,
 } from "@/workspace-tabs/open-beside";
@@ -20,6 +21,7 @@ import type { TerminalCreateQueue } from "./terminal-create-queue";
 export type WorkspaceLayoutStoreSnapshot = Pick<
   WorkspaceLayoutStore,
   | "layoutByWorkspace"
+  | "explorerSidebarPaneIdByWorkspace"
   | "focusRestorationByWorkspace"
   | "openTab"
   | "replaceTab"
@@ -35,6 +37,7 @@ export type WorkspaceLayoutStoreSnapshot = Pick<
 
 export interface WorkspaceLayoutStoreApi {
   getState(): WorkspaceLayoutStoreSnapshot;
+  subscribe(listener: () => void): () => void;
 }
 
 /** Tab and pane close/reopen capability supplied by the host environment. */
@@ -192,6 +195,8 @@ export interface WorkspaceHostPort {
   openTarget: {
     preferred(input: OpenPreferredWorkspaceTargetInput): string | null;
     beside(input: OpenWorkspaceTargetInput): string | null;
+    /** Like `preferred`, reusing the destination pane's unmodified preview tab. */
+    preview(input: OpenPreferredWorkspacePreviewInput): string | null;
   };
 }
 

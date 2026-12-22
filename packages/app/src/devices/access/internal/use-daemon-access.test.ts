@@ -9,7 +9,7 @@ function status(accountId: string): StatusData {
     policy: { mode: "protected", relayRequiresAuth: false, updatedAt: "2026-12-19T00:00:00Z" },
     currentAccount: {
       id: accountId,
-      kind: "user",
+      service: false,
       label: accountId,
       avatarRevision: null,
       permissions: [],
