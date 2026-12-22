@@ -639,7 +639,14 @@ function resolveScheduleUpdateExpiresAt(input: ScheduleUpdateToolInput): string 
   return undefined;
 }
 
-function buildScheduleUpdateInput(input: ScheduleUpdateToolInput): UpdateScheduleInput {
+function resolveScheduleCwd(baseCwd: string, cwd: string): string {
+  return resolvePathFromBase(baseCwd, cwd.trim());
+}
+
+function buildScheduleUpdateInput(
+  input: ScheduleUpdateToolInput,
+  getBaseCwd: () => string,
+): UpdateScheduleInput {
   const cadence = resolveScheduleUpdateCadence(input);
   const expiresAt = resolveScheduleUpdateExpiresAt(input);
   const providerModelPatch = resolveScheduleUpdateProviderAndModel({
@@ -650,7 +657,7 @@ function buildScheduleUpdateInput(input: ScheduleUpdateToolInput): UpdateSchedul
     ...(providerModelPatch.provider !== undefined ? { provider: providerModelPatch.provider } : {}),
     ...(providerModelPatch.model !== undefined ? { model: providerModelPatch.model } : {}),
     ...(input.mode !== undefined ? { modeId: input.mode } : {}),
-    ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+    ...(input.cwd !== undefined ? { cwd: resolveScheduleCwd(getBaseCwd(), input.cwd) } : {}),
     ...(input.archiveOnFinish !== undefined ? { archiveOnFinish: input.archiveOnFinish } : {}),
   };
 
@@ -1226,7 +1233,7 @@ function createToolCatalog(
     }
     return {
       provider: resolvedProvider,
-      cwd: params?.cwd?.trim() ? expandUserPath(params.cwd) : callerAgent.cwd,
+      cwd: params?.cwd?.trim() ? resolveScheduleCwd(callerAgent.cwd, params.cwd) : callerAgent.cwd,
       ...(callerAgent.currentModeId && callerAgent.provider === resolvedProvider
         ? {
             modeId: callerAgent.currentModeId,
@@ -3949,7 +3956,9 @@ function createToolCatalog(
       }
 
       await requireScheduleTarget(input.id, "new-agent");
-      const schedule = await scheduleService.update(buildScheduleUpdateInput(input));
+      const schedule = await scheduleService.update(
+        buildScheduleUpdateInput(input, () => resolveCallerAgent()?.cwd ?? process.cwd()),
+      );
 
       return {
         content: [],
