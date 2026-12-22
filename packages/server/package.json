@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/server",
-  "version": "0.22.1",
+  "version": "0.22.3",
   "description": "Paseo backend server",
   "license": "Apache-2.0",
   "repository": {
@@ -54,6 +54,11 @@
       "source": "./src/server/config.ts",
       "default": "./dist/server/server/config.js"
     },
+    "./git-launch-args": {
+      "types": "./dist/server/server/git-launch-args.d.ts",
+      "source": "./src/server/git-launch-args.ts",
+      "default": "./dist/server/server/git-launch-args.js"
+    },
     "./process": {
       "types": "./dist/server/utils/spawn.d.ts",
       "source": "./src/utils/spawn.ts",
@@ -98,7 +103,7 @@
     "build:scripts": "tsc -p tsconfig.scripts.json --incremental false && node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/scripts',{recursive:true}); fs.copyFileSync('scripts/mcp-stdio-socket-bridge-cli.mjs','dist/scripts/mcp-stdio-socket-bridge-cli.mjs');\"",
     "prepack": "npm run build:clean && npm --prefix ../.. run build:daemon-web-ui",
     "start": "node dist/scripts/supervisor-entrypoint.js",
-    "typecheck": "tsgo -p tsconfig.server.typecheck.json --noEmit",
+    "typecheck": "tsgo -p tsconfig.server.typecheck.json --noEmit && tsgo -p tsconfig.server.schema-tests.json --noEmit",
     "generate:config-schema": "tsx scripts/generate-config-schema.ts",
     "measure:agent-tools": "tsx scripts/measure-agent-tools-context.ts",
     "measure:git-observation": "tsx scripts/measure-git-observation.ts",
@@ -128,13 +133,13 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "0.17.1",
-    "@anthropic-ai/claude-agent-sdk": "0.3.326",
+    "@anthropic-ai/claude-agent-sdk": "0.3.354",
     "@anthropic-ai/sdk": "0.104.2",
-    "@getpaseo/client": "0.22.1",
-    "@getpaseo/highlight": "0.22.1",
-    "@getpaseo/plugin": "0.22.1",
-    "@getpaseo/protocol": "0.22.1",
-    "@getpaseo/relay": "0.22.1",
+    "@getpaseo/client": "0.22.3",
+    "@getpaseo/highlight": "0.22.3",
+    "@getpaseo/plugin": "0.22.3",
+    "@getpaseo/protocol": "0.22.3",
+    "@getpaseo/relay": "0.22.3",
     "@isaacs/ttlcache": "2.1.4",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/sdk": "1.32.2",

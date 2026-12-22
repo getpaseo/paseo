@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import {
+  FILE_UPLOAD_MAX_BYTES,
+  FileUploadTooLargeError,
+  formatFileTooLargeMessage,
+} from "@/attachments/upload-limit";
 import { TerminalFilePasteQueue, type TerminalFile, type TerminalFilePasteTarget } from "./index";
 
 function deferred<T>() {
@@ -42,7 +46,7 @@ class FakeHost implements TerminalFilePasteTarget {
 }
 
 function createQueue() {
-  const events = { uploading: [] as boolean[], uploaded: 0, failures: [] as string[] };
+  const events = { uploading: [] as boolean[], uploaded: 0, failures: [] as unknown[] };
   const queue = new TerminalFilePasteQueue({
     onUploadingChange: (uploading) => {
       events.uploading.push(uploading);
@@ -51,7 +55,7 @@ function createQueue() {
       events.uploaded += 1;
     },
     onFailure: (error) => {
-      events.failures.push(error instanceof Error ? error.message : String(error));
+      events.failures.push(error);
     },
   });
   return { queue, events, host: new FakeHost() };
@@ -113,13 +117,14 @@ describe("terminal file paste queue", () => {
 
   it("reports a failed upload and keeps pasting later files", async () => {
     const { queue, host, events } = createQueue();
-    host.holdUpload("a.png").reject(new Error("disk full"));
+    const diskFull = new Error("disk full");
+    host.holdUpload("a.png").reject(diskFull);
 
     queue.add(Promise.resolve(file("a.png")), host);
     queue.add(Promise.resolve(file("b.png")), host);
     await settle();
 
-    expect(events.failures).toEqual(["disk full"]);
+    expect(events.failures).toEqual([diskFull]);
     expect(events.uploaded).toBe(1);
     expect(host.pasted).toEqual(["'/host/uploads/b.png' "]);
   });
@@ -131,11 +136,18 @@ describe("terminal file paste queue", () => {
       bytes: new Uint8Array(FILE_UPLOAD_MAX_BYTES + 1),
     };
 
-    queue.add(Promise.reject(new Error("unreadable")), host);
+    const unreadable = new Error("unreadable");
+    queue.add(Promise.reject(unreadable), host);
     queue.add(Promise.resolve(oversized), host);
     await settle();
 
-    expect(events.failures).toEqual(["unreadable", "big.png exceeds the upload limit"]);
+    expect(events.failures).toHaveLength(2);
+    expect(events.failures[0]).toBe(unreadable);
+    expect(events.failures[1]).toBeInstanceOf(FileUploadTooLargeError);
+    expect((events.failures[1] as FileUploadTooLargeError).fileName).toBe("big.png");
+    expect((events.failures[1] as FileUploadTooLargeError).message).toBe(
+      formatFileTooLargeMessage("big.png"),
+    );
     expect(host.uploads).toEqual([]);
   });
 

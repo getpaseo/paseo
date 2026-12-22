@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HighlightToken } from "@getpaseo/highlight/themes";
 import { loadHighlightEngine } from "./highlight-engine";
+import { LRUCache } from "./lru-cache";
 
 // Shared, theme-independent tokenization + lazy engine loader for syntax highlighting.
 // Used by markdown code blocks and tool-call detail blocks (Edit diff / Write / Read).
@@ -54,28 +55,6 @@ function canHighlightText(code: string, filename: string | null | undefined): fi
   const hasCode = code.length > 0;
   const fitsHighlightLimit = code.length <= MAX_HIGHLIGHT_CHARS;
   return hasFilename && hasCode && fitsHighlightLimit;
-}
-
-class LRUCache<K, V> {
-  private readonly map = new Map<K, V>();
-  constructor(private readonly max: number) {}
-
-  get(key: K): V | undefined {
-    const value = this.map.get(key);
-    if (value === undefined) return undefined;
-    this.map.delete(key);
-    this.map.set(key, value);
-    return value;
-  }
-
-  set(key: K, value: V): void {
-    if (this.map.has(key)) this.map.delete(key);
-    else if (this.map.size >= this.max) {
-      const oldest = this.map.keys().next().value;
-      if (oldest !== undefined) this.map.delete(oldest);
-    }
-    this.map.set(key, value);
-  }
 }
 
 function toKeyedLine(tokens: HighlightToken[], lineIndex: number): KeyedLine {

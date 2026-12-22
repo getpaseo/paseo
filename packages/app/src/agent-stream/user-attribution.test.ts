@@ -35,7 +35,7 @@ function attribute(input: UserAttributionInput) {
 }
 
 function account(id: string, label: string, avatarRevision: string | null = null) {
-  return { id, label, avatarRevision } satisfies AttributionAccount;
+  return { id, service: false, label, avatarRevision } satisfies AttributionAccount;
 }
 
 /** The line each prompt draws, reading the thread top to bottom the way the stream does. */
@@ -58,6 +58,17 @@ describe("a thread on a host with one account", () => {
       { author: null, startsRun: false, endsRun: false },
       { author: null, startsRun: false, endsRun: false },
     ]);
+  });
+
+  it("draws no author on a solo host that also has service accounts", () => {
+    const messages = [prompt(MO), prompt(MO)];
+    const attribution = attribute({
+      messages,
+      accounts: [account("owner", "Mo"), { ...account("ci", "CI"), service: true }],
+      self: MO,
+    });
+
+    expect(lines(attribution, messages).map((line) => line.author)).toEqual([null, null]);
   });
 
   it("draws no author when the host has no account list at all", () => {
@@ -194,6 +205,24 @@ describe("handing out authors", () => {
     expect(again.describe(messages[0], null, null).author).toBe(
       first.describe(messages[0], null, null).author,
     );
+  });
+
+  it("keeps the attribution of a shared thread while it grows", () => {
+    const thread = createThreadAttribution();
+    const messages = [prompt(ALEX)];
+    const first = thread.read({ messages, accounts, self: { ...MO } });
+    const grown = thread.read({ messages: [...messages, prompt(MO)], accounts, self: { ...MO } });
+
+    expect(grown).toBe(first);
+  });
+
+  it("keeps the attribution of a solo thread when the account list arrives", () => {
+    const thread = createThreadAttribution();
+    const messages = [prompt(MO)];
+    const before = thread.read({ messages, accounts: null, self: MO });
+    const after = thread.read({ messages, accounts: [account("owner", "Mo")], self: MO });
+
+    expect(after).toBe(before);
   });
 
   it("gives a new object once the author's name changes", () => {

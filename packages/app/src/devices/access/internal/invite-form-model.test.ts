@@ -238,14 +238,14 @@ describe("a collaborator link over a route that is open", () => {
   }
 
   it.each(["relay", "direct", "tailscale"] as const)(
-    "warns over %s while Protection is off",
+    "warns over %s while access control is off",
     (connection) => {
       expect(warned(OPEN, connection)).toBe(true);
     },
   );
 
   it.each([
-    ["Protection is on", { ...OPEN, protectionOff: false }, "direct"],
+    ["access control is on", { ...OPEN, protectionOff: false }, "direct"],
     ["a password is set", { ...OPEN, passwordConfigured: true }, "direct"],
     ["the relay asks for an invite, over relay", { ...OPEN, relayRequiresAuth: true }, "relay"],
     ["the host did not say", null, "direct"],

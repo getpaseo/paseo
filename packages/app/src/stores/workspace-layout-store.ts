@@ -30,6 +30,7 @@ import {
   EXPLORER_SIDEBAR_PANE_ID,
   findPaneById,
   findPaneContainingTab,
+  findPaneTabs,
   findTabById,
   findTabMatching,
   findTabWithPane,
@@ -579,6 +580,18 @@ export function selectSheetTab(
     parentTabId: resolveOpenParentTabId(state, workspaceKey, input.parentTabId),
     state: undefined,
   });
+}
+
+const NO_TABS: readonly WorkspaceTab[] = [];
+
+/** A pane's tabs, stable enough to subscribe to. Empty for a pane the layout does not hold. */
+export function selectPaneTabs(
+  state: Pick<WorkspaceLayoutStore, "layoutByWorkspace">,
+  workspaceKey: string,
+  paneId: string,
+): readonly WorkspaceTab[] {
+  const layout = state.layoutByWorkspace[workspaceKey];
+  return layout ? findPaneTabs(layout.root, paneId) : NO_TABS;
 }
 
 /** Focused pane id, falling back to the parked restoration pane while focus is suspended. */
