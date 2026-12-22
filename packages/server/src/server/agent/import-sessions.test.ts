@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import {
   type ManagedImportableProviderSession,
 } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createStoredAgentTimeline } from "./timeline/index.js";
 import { openTestTimelineDatabase } from "./timeline/testing.js";
@@ -26,7 +28,6 @@ import type {
 import {
   createPersistedWorkspaceRecord,
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
   resolveWorkspaceDisplayName,
 } from "../workspace-registry.js";
 import {
@@ -37,11 +38,13 @@ import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-servi
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   type ImportSessionAgentManager,
+  type ListImportableProviderSessionsInput,
   ImportSessionsRequestError,
   importProviderSession,
   listImportableProviderSessions,
   normalizeImportAgentRequest,
 } from "./import-sessions.js";
+import { createTestWorkspaceRegistry } from "../test-utils/workspace-registry.js";
 
 const directorySymlinkType = process.platform === "win32" ? "junction" : "dir";
 const importTestDirectories: string[] = [];
@@ -296,6 +299,42 @@ test("listImportableProviderSessions filters, sorts, limits, and projects import
       },
     ],
   });
+});
+
+test("listImportableProviderSessions applies allowsCwd before sorting and pagination when cwd is omitted", async () => {
+  const dirA = await createTempDir("paseo-import-scope-a-");
+  const dirB = await createTempDir("paseo-import-scope-b-");
+  const agentManager: ListImportableProviderSessionsInput["agentManager"] = {
+    listAgents: () => [],
+    listImportableSessions: async () => ({
+      sessions: [
+        makeImportableSession({
+          provider: "codex",
+          sessionId: "out-of-scope-newer",
+          cwd: dirB,
+          title: "Secret B",
+          lastActivityAt: "2026-05-01T12:05:00.000Z",
+        }),
+        makeImportableSession({
+          provider: "codex",
+          sessionId: "in-scope-a",
+          cwd: dirA,
+          title: "Allowed A",
+          lastActivityAt: "2026-05-01T12:00:00.000Z",
+        }),
+      ],
+      errors: [],
+    }),
+  };
+  const result = await listImportableProviderSessions({
+    request: makeRequest({ cwd: undefined, providers: ["codex"], limit: 1 }),
+    agentManager,
+    agentStorage: { listAll: async () => [] },
+    providerSnapshotManager: { getProviderLabel: () => "Codex" },
+    allowsCwd: (candidate) => candidate === dirA,
+  });
+
+  expect(result.entries.map((entry) => entry.providerHandleId)).toEqual(["in-scope-a"]);
 });
 
 test("listImportableProviderSessions excludes sessions recorded in active previousSessions", async () => {
@@ -882,16 +921,9 @@ class ProviderImportHarness {
       },
       notifyAgentState: () => {},
       getAgent: () => this.activeAgent,
+      ensureAgentInitialized: createTestEnsureAgentInitialized(() => this.activeAgent),
       getRegisteredProviderIds: () => ["codex"],
-      createAgentFromRecord: async () => {
-        throw new Error("Stored provider imports must resume their persisted session");
-      },
-      resumeAgentFromPersistence: async (
-        _handle: unknown,
-        _overrides: unknown,
-        _agentId?: string,
-        _options?: unknown,
-      ) => {
+      loadAgentFromRecord: async () => {
         this.resumeAttempts += 1;
         if (this.resumeError) {
           this.activeAgent = this.snapshot;
@@ -1770,10 +1802,7 @@ async function createRealWorkspaceImportEnv(
   mkdirSync(cwd, { recursive: true });
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
-  const workspaceRegistry = new FileBackedWorkspaceRegistry(
-    path.join(root, "projects", "workspaces.json"),
-    logger,
-  );
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root, logger });
   const projectRegistry = new FileBackedProjectRegistry(
     path.join(root, "projects", "projects.json"),
     logger,

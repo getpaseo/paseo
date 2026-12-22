@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -15,14 +16,17 @@ import {
   Text,
   useWindowDimensions,
   View,
-  type Animated,
   type LayoutChangeEvent,
   type PressableStateCallbackType,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SidebarRowLabel } from "@/components/sidebar/sidebar-header-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import {
+  SkeletonPulse,
+  type SkeletonPulseHandle,
+  useSkeletonPulse,
+} from "@/components/ui/skeleton";
 import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -175,6 +179,83 @@ interface SummaryLine {
   layout: PinnedUsageLayout;
 }
 
+type MeasuredCopy = "labels" | "compact" | "values";
+
+/** What the widths are measured for: they count only while they carry the current `measureKey`. */
+interface MeasuredContent {
+  measureKey: string;
+  meterCount: number;
+}
+
+interface SummaryMeasures {
+  /**
+   * The row's width as of the last time it changed the layout, not its width now: it moves with the
+   * layout, so a resize that stays within one layout (every pixel of a sidebar drag) leaves the
+   * state, and so the render, alone.
+   */
+  available: number | null;
+  labels: MeasuredWidth | null;
+  compact: MeasuredWidth | null;
+  values: MeasuredWidth | null;
+}
+
+type SummaryMeasuresAction =
+  | { type: "available"; width: number; content: MeasuredContent }
+  | { type: "copy"; copy: MeasuredCopy; measured: MeasuredWidth; available: number | null };
+
+const UNMEASURED_SUMMARY: SummaryMeasures = {
+  available: null,
+  labels: null,
+  compact: null,
+  values: null,
+};
+
+function currentWidth(measured: MeasuredWidth | null, measureKey: string): number | null {
+  return measured?.key === measureKey ? measured.width : null;
+}
+
+function isMeasured(measures: SummaryMeasures, measureKey: string): boolean {
+  return [measures.labels, measures.compact, measures.values].every(
+    (measured) => measured?.key === measureKey,
+  );
+}
+
+function chooseMeasuredLayout(
+  measures: SummaryMeasures,
+  { measureKey, meterCount }: MeasuredContent,
+): PinnedUsageLayout | null {
+  return choosePinnedUsageLayout({
+    available: measures.available,
+    labelsWidth: currentWidth(measures.labels, measureKey),
+    compactWidth: currentWidth(measures.compact, measureKey),
+    valuesWidth: currentWidth(measures.values, measureKey),
+    meterCount,
+  });
+}
+
+function reduceSummaryMeasures(
+  state: SummaryMeasures,
+  action: SummaryMeasuresAction,
+): SummaryMeasures {
+  if (action.type === "available") {
+    if (state.available === action.width) return state;
+    const next = { ...state, available: action.width };
+    return chooseMeasuredLayout(next, action.content) ===
+      chooseMeasuredLayout(state, action.content)
+      ? state
+      : next;
+  }
+  const current = state[action.copy];
+  const sameCopy = current?.key === action.measured.key && current.width === action.measured.width;
+  const sameAvailable = action.available === null || action.available === state.available;
+  if (sameCopy && sameAvailable) return state;
+  return {
+    ...state,
+    available: action.available ?? state.available,
+    [action.copy]: action.measured,
+  };
+}
+
 interface MeasuredSummary {
   /** Changes with the content measured; the copies remount on it so each reports again. */
   measureKey: string;
@@ -192,6 +273,10 @@ interface MeasuredSummary {
  * The summary's layout for `sources`, from the row's available width and the widths of three
  * off-screen copies. Each copy's width is tagged with the content it measured, so a layout is
  * chosen only once all three report for the current content, never from the previous content's.
+ *
+ * The row reports its width at every step of a sidebar resize. Only a width that changes the
+ * layout reaches state; the latest width is kept aside, and a copy's report brings state up to it,
+ * so the layout never rests on a width the row has left.
  */
 function useMeasuredSummary(
   sources: readonly PinnedUsageSource[],
@@ -199,62 +284,56 @@ function useMeasuredSummary(
 ): MeasuredSummary {
   const { fontScale } = useWindowDimensions();
   const measureKey = `${fontScale}:${typographyKey}:${pinnedUsageMeasureKey(sources)}`;
-  const [available, setAvailable] = useState<number | null>(null);
-  const [labelsWidth, setLabelsWidth] = useState<MeasuredWidth | null>(null);
-  const [compactWidth, setCompactWidth] = useState<MeasuredWidth | null>(null);
-  const [valuesWidth, setValuesWidth] = useState<MeasuredWidth | null>(null);
-  const onAvailableLayout = useCallback((event: LayoutChangeEvent) => {
-    const width = layoutWidth(event);
-    setAvailable((current) => (current === width ? current : width));
-  }, []);
-  const onLabelsLayout = useCallback(
+  const meterCount = useMemo(
+    () =>
+      sources.reduce(
+        (count, source) => count + source.values.filter((value) => value.meter).length,
+        0,
+      ),
+    [sources],
+  );
+  const [measures, setMeasures] = useState(UNMEASURED_SUMMARY);
+  const latestAvailable = useRef<number | null>(null);
+  const onAvailableLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const width = layoutWidth(event);
-      setLabelsWidth((current) =>
-        current?.key === measureKey && current.width === width
-          ? current
-          : { key: measureKey, width },
+      latestAvailable.current = width;
+      setMeasures((current) =>
+        reduceSummaryMeasures(current, {
+          type: "available",
+          width,
+          content: { measureKey, meterCount },
+        }),
+      );
+    },
+    [measureKey, meterCount],
+  );
+  const onCopyLayout = useCallback(
+    (copy: MeasuredCopy, event: LayoutChangeEvent) => {
+      const measured = { key: measureKey, width: layoutWidth(event) };
+      const available = latestAvailable.current;
+      setMeasures((current) =>
+        reduceSummaryMeasures(current, { type: "copy", copy, measured, available }),
       );
     },
     [measureKey],
+  );
+  const onLabelsLayout = useCallback(
+    (event: LayoutChangeEvent) => onCopyLayout("labels", event),
+    [onCopyLayout],
   );
   const onCompactLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const width = layoutWidth(event);
-      setCompactWidth((current) =>
-        current?.key === measureKey && current.width === width
-          ? current
-          : { key: measureKey, width },
-      );
-    },
-    [measureKey],
+    (event: LayoutChangeEvent) => onCopyLayout("compact", event),
+    [onCopyLayout],
   );
   const onValuesLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const width = layoutWidth(event);
-      setValuesWidth((current) =>
-        current?.key === measureKey && current.width === width
-          ? current
-          : { key: measureKey, width },
-      );
-    },
-    [measureKey],
+    (event: LayoutChangeEvent) => onCopyLayout("values", event),
+    [onCopyLayout],
   );
-  const measured = [labelsWidth, compactWidth, valuesWidth].every(
-    (width) => width?.key === measureKey,
-  );
+  const measured = isMeasured(measures, measureKey);
   const layout =
     sources.length > 0 && measured
-      ? choosePinnedUsageLayout({
-          available,
-          labelsWidth: labelsWidth?.width ?? null,
-          compactWidth: compactWidth?.width ?? null,
-          valuesWidth: valuesWidth?.width ?? null,
-          meterCount: sources.reduce(
-            (count, source) => count + source.values.filter((value) => value.meter).length,
-            0,
-          ),
-        })
+      ? chooseMeasuredLayout(measures, { measureKey, meterCount })
       : null;
   return {
     measureKey,
@@ -338,7 +417,7 @@ function UsageSummarySkeleton({ lines }: { lines: UsageSummaryLines }) {
   );
 }
 
-function UsageSummarySkeletonLine({ pulse }: { pulse: Animated.Value }) {
+function UsageSummarySkeletonLine({ pulse }: { pulse: SkeletonPulseHandle }) {
   return (
     <View style={styles.group}>
       <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />
@@ -365,6 +444,7 @@ function UsageSummaryMeasureCopies({
       // content and font scale (container resizes reuse those cached widths).
       key={measure.measureKey}
       style={styles.measure}
+      testID="sidebar-usage-measure"
       pointerEvents="none"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
@@ -496,7 +576,10 @@ const PinnedUsageLine = memo(function PinnedUsageLine({
               return (
                 <Fragment key={value.key}>
                   {meter ? (
-                    <View style={[styles.meterSlot, leadStyle]}>
+                    <View
+                      style={[styles.meterSlot, leadStyle]}
+                      testID={measuring ? undefined : "sidebar-usage-meter"}
+                    >
                       <UsageMeter percent={meter.percent} tone={meter.tone} quiet />
                     </View>
                   ) : null}

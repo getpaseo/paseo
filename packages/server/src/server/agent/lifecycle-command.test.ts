@@ -7,7 +7,6 @@ import {
   archiveAgentCommand,
   cancelAgentRunCommand,
   detachAgentCommand,
-  setAgentModeCommand,
   updateAgentCommand,
   type LifecycleAgentSnapshot,
   type LifecycleAgentManager,
@@ -39,7 +38,6 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
   }> = [];
   readonly labelUpdates: Array<{ agentId: string; labels: Record<string, string> }> = [];
   readonly notifiedAgentIds: string[] = [];
-  readonly modeUpdates: Array<{ agentId: string; modeId: string }> = [];
   readonly detachedAgentIds: string[] = [];
   inFlightAgentIds = new Set<string>();
   readonly settledDuringCancellationAgentIds = new Set<string>();
@@ -118,11 +116,6 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
     this.notifiedAgentIds.push(agentId);
   }
 
-  async setAgentMode(agentId: string, modeId: string) {
-    this.modeUpdates.push({ agentId, modeId });
-    return null;
-  }
-
   async updateAgentMetadata(
     agentId: string,
     updates: {
@@ -143,10 +136,12 @@ describe("agent lifecycle commands", () => {
     manager.liveAgents.set("agent-1", managedAgent("agent-1", "running"));
     manager.inFlightAgentIds.add("agent-1");
 
-    const result = await cancelAgentRunCommand({ agentManager: manager, logger }, "agent-1");
+    const result = await cancelAgentRunCommand(
+      { agentManager: manager, agentStorage: storage, logger },
+      "agent-1",
+    );
 
     expect(result).toEqual({
-      agent: manager.liveAgents.get("agent-1"),
       cancelled: true,
     });
     expect(manager.cancelledAgentIds).toEqual(["agent-1"]);
@@ -160,11 +155,43 @@ describe("agent lifecycle commands", () => {
     manager.settledDuringCancellationAgentIds.add("agent-1");
 
     await expect(
-      cancelAgentRunCommand({ agentManager: manager, logger }, "agent-1"),
+      cancelAgentRunCommand({ agentManager: manager, agentStorage: storage, logger }, "agent-1"),
     ).resolves.toEqual({
-      agent: manager.liveAgents.get("agent-1"),
       cancelled: false,
     });
+  });
+
+  test.each(["closed", "idle", "error", "running", "initializing"] as const)(
+    "accepts Stop on a stored %s agent without modifying its record",
+    async (lastStatus) => {
+      const storage = new FakeLifecycleAgentStorage();
+      const manager = new FakeLifecycleAgentManager(storage);
+      const record = { ...storedAgent("agent-1"), lastStatus };
+      storage.records.set("agent-1", record);
+      const beforeStop = structuredClone(record);
+
+      await expect(
+        cancelAgentRunCommand({ agentManager: manager, agentStorage: storage, logger }, "agent-1"),
+      ).resolves.toEqual({
+        cancelled: false,
+      });
+      expect(manager.cancelledAgentIds).toEqual([]);
+      expect(storage.upserts).toEqual([]);
+      expect(storage.records.get("agent-1")).toEqual(beforeStop);
+    },
+  );
+
+  test("still reports not found when no stored record exists", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+
+    await expect(
+      cancelAgentRunCommand(
+        { agentManager: manager, agentStorage: storage, logger },
+        "missing-agent",
+      ),
+    ).rejects.toThrow("Agent missing-agent not found");
+    expect(storage.upserts).toEqual([]);
   });
 
   test("returns the stored record after archiving an agent", async () => {
@@ -254,17 +281,6 @@ describe("agent lifecycle commands", () => {
       previousParentAgentId: null,
       record: storedAgent("agent-1"),
     });
-  });
-
-  test("sets an agent mode and returns the accepted mode", async () => {
-    const storage = new FakeLifecycleAgentStorage();
-    const manager = new FakeLifecycleAgentManager(storage);
-
-    await expect(
-      setAgentModeCommand({ agentManager: manager }, { agentId: "agent-1", modeId: "plan" }),
-    ).resolves.toEqual({ modeId: "plan", notice: null });
-
-    expect(manager.modeUpdates).toEqual([{ agentId: "agent-1", modeId: "plan" }]);
   });
 });
 

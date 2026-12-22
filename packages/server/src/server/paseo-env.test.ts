@@ -1,10 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   applyWindowsNoDefaultCurrentDirectoryInExePath,
   buildSelfNodeCommand,
   createExternalCommandProcessEnv,
   createExternalProcessEnv,
   createPaseoInternalEnv,
+  mergeProcessEnv,
   resolvePaseoNodeEnv,
   stripAppImageRuntimeEnv,
 } from "./paseo-env.js";
@@ -115,6 +116,20 @@ describe("paseo env contract", () => {
     expect(command.env.PASEO_SUPERVISED).toBeUndefined();
   });
 
+  test("builds self node command env from the given env, not the daemon env", () => {
+    vi.stubEnv("PASEO_TEST_DAEMON_ONLY", "daemon");
+    try {
+      const command = buildSelfNodeCommand(["script.js"], { CUSTOM: "value", REMOVED: undefined });
+
+      expect(command.env.PASEO_TEST_DAEMON_ONLY).toBeUndefined();
+      expect(command.env.REMOVED).toBeUndefined();
+      expect(command.env.CUSTOM).toBe("value");
+      expect(command.env[ELECTRON_RUN_AS_NODE]).toBe("1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("does not add Electron node mode for non-execPath commands", () => {
     const env = createExternalCommandProcessEnv("node", baseEnv, {
       ELECTRON_RUN_AS_NODE: "1",
@@ -146,6 +161,15 @@ describe("paseo env contract", () => {
     const linuxEnv: Record<string, string | undefined> = { PATH: "/usr/bin" };
     applyWindowsNoDefaultCurrentDirectoryInExePath(linuxEnv, { platform: "linux" });
     expect(linuxEnv.NoDefaultCurrentDirectoryInExePath).toBeUndefined();
+  });
+
+  test("merges Windows PATH overlays case-insensitively so later overlays win", () => {
+    expect(
+      mergeProcessEnv({ Path: "C:\\daemon-bin" }, [{ PATH: "C:\\profile-bin" }], "win32"),
+    ).toEqual({ PATH: "C:\\profile-bin" });
+    expect(
+      mergeProcessEnv({ PATH: "C:\\daemon-bin" }, [{ Path: "C:\\profile-bin" }], "win32"),
+    ).toEqual({ Path: "C:\\profile-bin" });
   });
 
   test("does not use user NODE_ENV as Paseo runtime mode", () => {

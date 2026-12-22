@@ -29,6 +29,7 @@ import {
   type PersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 
 interface Harness {
   session: Session;
@@ -168,7 +169,8 @@ function createHarness(input: {
       isBroadcastDeferred: () => false,
       waitForDeferredPublication: async () => false,
       initialize: async () => {},
-      existsOnDisk: async () => true,
+      hasPersistedState: async () => true,
+      ...workspaceReadsFromListAll,
       listAll: async () => Array.from(workspaces.values()),
       listActive: async () =>
         Array.from(workspaces.values()).filter((record) => !record.archivedAt),

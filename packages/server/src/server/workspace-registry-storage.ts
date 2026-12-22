@@ -1,52 +1,77 @@
 import fs from "node:fs/promises";
-import { join } from "node:path";
-import type { Logger } from "pino";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 
+import { renameWithWindowsRetry, writeJsonFileAtomic } from "./atomic-file.js";
+
 /**
- * The workspace registry's records on disk.
+ * The JSON files the workspace registry lived in before `paseo.db`.
  *
- * `workspaces.v2.json` holds every workspace, with or without a project, and is the only file
- * this daemon writes. The first start after an upgrade copies `workspaces.json` into it once.
- * From then on `workspaces.json` is never read or written, even when `workspaces.v2.json` holds
- * no records. A daemon from before the upgrade keeps using `workspaces.json`, so after a
- * downgrade the two files diverge and the next upgrade keeps the v2 side.
- *
- * Why a new file instead of adding projectless records to `workspaces.json`: an older daemon
- * parses `projectId` as a required string. One `projectId: null` record makes it drop the whole
- * file and overwrite it on its next write. The cost is that a downgrade does not see changes
- * made after the upgrade, and changes it makes are not seen after the next upgrade.
+ * The first start with `paseo.db` imports `workspaces.v2.json`, or `workspaces.json` when a home
+ * has no v2 file, renames what it read to `*.migrated`, and leaves a tombstone object at
+ * `workspaces.v2.json`. A home with no file to import gets the tombstone too. A daemon from before
+ * the move expects a list there, so it refuses to start instead of showing an empty host and
+ * writing a second registry beside this one.
  */
 
-export function workspaceRegistryFiles(paseoHome: string): {
+export interface WorkspaceRegistryFiles {
   filePath: string;
   legacyFilePath: string;
-} {
+}
+
+export function workspaceRegistryFiles(paseoHome: string): WorkspaceRegistryFiles {
   return {
     filePath: join(paseoHome, "projects", "workspaces.v2.json"),
     legacyFilePath: join(paseoHome, "projects", "workspaces.json"),
   };
 }
 
+export type WorkspaceRegistryStorageProblem =
+  | "unreadable"
+  | "migration_failed"
+  | "write_failed"
+  | "already_migrated";
+
 export class WorkspaceRegistryStorageError extends Error {
   constructor(
     readonly filePath: string,
-    readonly problem: "unreadable" | "migration_failed",
-    options: { cause: unknown },
+    readonly problem: WorkspaceRegistryStorageProblem,
+    options: { cause?: unknown; backupFile?: string | null } = {},
   ) {
-    super(
-      problem === "unreadable"
-        ? `Workspace registry ${filePath} cannot be read. No records were changed. Fix or remove the file, then restart the daemon.`
-        : `Workspace registry ${filePath} could not be created from the previous registry. No records were changed. Restart the daemon to retry.`,
-      options,
-    );
+    super(describeStorageProblem(filePath, problem, options.backupFile ?? null), options);
     this.name = "WorkspaceRegistryStorageError";
   }
 }
 
+function describeStorageProblem(
+  filePath: string,
+  problem: WorkspaceRegistryStorageProblem,
+  backupFile: string | null,
+): string {
+  if (problem === "unreadable") {
+    return `Workspace registry ${filePath} cannot be read. No records were changed. Fix or remove the file, then restart the daemon.`;
+  }
+  if (problem === "migration_failed") {
+    return `Workspace registry ${filePath} could not be imported into paseo.db. No records were changed. Fix or remove the file, then restart the daemon.`;
+  }
+  if (problem === "write_failed") {
+    return `The workspace registry could not be written to paseo.db. The JSON files in ${dirname(filePath)} were not changed and still hold the workspaces. Keep them, fix the storage problem, then restart the daemon.`;
+  }
+  const restore = `Workspace registry ${filePath} was already moved into paseo.db, but this paseo.db does not hold it. Restore the paseo.db that goes with this home`;
+  if (backupFile === null) return `${restore}, then restart the daemon.`;
+  const backup = join(dirname(filePath), backupFile);
+  return `${restore}, or copy ${backup} over ${filePath} to import the records as they were before the move, then restart the daemon.`;
+}
+
 type StoredFile<TRecord> = { found: false } | { found: true; records: TRecord[] };
 
-async function readRecordsFile<TRecord>(
+/**
+ * The one strict single-file reader both registries share. A missing file is
+ * `found: false` (callers decide empty vs legacy fallback); any other read,
+ * parse, or schema failure throws instead of loading empty, because the next
+ * write would replace what is on disk.
+ */
+export async function readRegistryRecordsFile<TRecord>(
   filePath: string,
   schema: z.ZodType<TRecord, unknown>,
 ): Promise<StoredFile<TRecord>> {
@@ -64,50 +89,107 @@ async function readRecordsFile<TRecord>(
   }
 }
 
-export async function existsWorkspaceRegistryOnDisk(input: {
-  filePath: string;
-  legacyFilePath: string | null;
-}): Promise<boolean> {
-  for (const filePath of [input.filePath, input.legacyFilePath]) {
-    if (!filePath) continue;
-    try {
-      await fs.access(filePath);
-      return true;
-    } catch {
-      // Not there.
-    }
-  }
-  return false;
+export async function existsLegacyWorkspaceRegistry(
+  files: WorkspaceRegistryFiles,
+): Promise<boolean> {
+  return (await exists(files.filePath)) || (await exists(files.legacyFilePath));
 }
 
 /**
- * The authoritative records. An unreadable `workspaces.v2.json` or `workspaces.json` throws
- * instead of loading empty, because the next write would replace what is on disk.
+ * The records to import. An unreadable file throws instead of importing nothing, and a v2 file
+ * that exists is authoritative even when it holds no records.
  */
-export async function loadWorkspaceRecords<TRecord>(input: {
-  filePath: string;
-  legacyFilePath: string | null;
-  schema: z.ZodType<TRecord, unknown>;
-  writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
-  logger: Logger;
-}): Promise<TRecord[]> {
-  const current = await readRecordsFile(input.filePath, input.schema);
-  if (current.found) return current.records;
+export async function loadWorkspaceRecords<TRecord>(
+  input: WorkspaceRegistryFiles & { schema: z.ZodType<TRecord, unknown> },
+): Promise<StoredFile<TRecord>> {
+  const current = await readRegistryRecordsFile(input.filePath, input.schema);
+  if (current.found) return current;
 
   // COMPAT(workspaceRegistryV2): added in v0.22.0, remove after 2027-06-10 once no host
   // upgrades from a daemon older than v0.22.0.
-  const legacy = input.legacyFilePath
-    ? await readRecordsFile(input.legacyFilePath, input.schema)
-    : ({ found: false } as const);
-  if (!legacy.found) return [];
   try {
-    await input.writeRecords(input.filePath, legacy.records);
+    return await readRegistryRecordsFile(input.legacyFilePath, input.schema);
   } catch (error) {
-    throw new WorkspaceRegistryStorageError(input.filePath, "migration_failed", { cause: error });
+    throw new WorkspaceRegistryStorageError(input.legacyFilePath, "migration_failed", {
+      cause: error,
+    });
   }
-  input.logger.info(
-    { from: input.legacyFilePath, to: input.filePath, records: legacy.records.length },
-    "Migrated the workspace registry to its v2 file",
-  );
-  return legacy.records;
+}
+
+const TombstoneSchema = z.object({
+  migratedToSqlite: z.literal(true),
+  /** The file the records were imported from, or null when there was none. */
+  backupFile: z.string().nullable(),
+});
+
+export type WorkspaceRegistryTombstone = z.infer<typeof TombstoneSchema>;
+
+/** The tombstone at `filePath`, or null when the file is missing or holds something else. */
+export async function readWorkspaceRegistryTombstone(
+  filePath: string,
+): Promise<WorkspaceRegistryTombstone | null> {
+  try {
+    const raw = await fs.readFile(filePath, "utf8");
+    // A registry is a list, so only an object is worth parsing.
+    if (!raw.trimStart().startsWith("{")) return null;
+    return TombstoneSchema.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Renames the imported files to backups and writes the tombstone. Safe to repeat after a crash at
+ * any step. A backup is never overwritten: a later one gets a number.
+ */
+export async function retireLegacyWorkspaceRegistry(files: WorkspaceRegistryFiles): Promise<void> {
+  if (await readWorkspaceRegistryTombstone(files.filePath)) {
+    await moveToBackup(files.legacyFilePath);
+    return;
+  }
+  await moveToBackup(files.filePath);
+  await moveToBackup(files.legacyFilePath);
+
+  const backup =
+    (await findBackups(files.filePath)).latest ?? (await findBackups(files.legacyFilePath)).latest;
+  await writeJsonFileAtomic(files.filePath, describeTombstone(backup && basename(backup)));
+}
+
+function describeTombstone(backupFile: string | null) {
+  const moved = "Workspaces are stored in paseo.db. Update Paseo to open this home.";
+  const rollback = backupFile
+    ? ` An older version starts only after ${backupFile} is copied over this file. It shows workspaces as they were at the move, and updating again returns to paseo.db, ignoring changes made in between.`
+    : "";
+  return {
+    migratedToSqlite: true,
+    database: "paseo.db",
+    backupFile,
+    migratedAt: new Date().toISOString(),
+    message: `${moved}${rollback}`,
+  };
+}
+
+/** `*.migrated`, then `*.migrated-2` and so on. */
+async function findBackups(filePath: string): Promise<{ latest: string | null; next: string }> {
+  let latest: string | null = null;
+  let next = `${filePath}.migrated`;
+  for (let number = 2; await exists(next); number += 1) {
+    latest = next;
+    next = `${filePath}.migrated-${number}`;
+  }
+  return { latest, next };
+}
+
+async function moveToBackup(filePath: string): Promise<void> {
+  if (!(await exists(filePath))) return;
+  await renameWithWindowsRetry(filePath, (await findBackups(filePath)).next);
+}
+
+async function exists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
 }

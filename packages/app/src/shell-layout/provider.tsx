@@ -15,7 +15,6 @@ import {
   useSafeAreaInsets,
   type EdgeInsets,
 } from "react-native-safe-area-context";
-import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
 import { isWeb } from "@/constants/platform";
 import {
   DEFAULT_SIDEBAR_WIDTH,
@@ -74,8 +73,6 @@ const FrozenCenterRegionContext = createContext<CenterRegionGeometry | null>(nul
 const FrozenCenterChromeContext = createContext<CenterChromeGeometry | null>(null);
 const FrozenTrailingRegionContext = createContext<TrailingRegionGeometry | null>(null);
 const FrozenShellChromeCornersContext = createContext<ShellChromeCornersLayout | null>(null);
-
-const EMPTY_FOOTER_ACTIONS: readonly SidebarFooterAction[] = Object.freeze([]);
 
 interface LeadingResizeStore {
   subscribe: (listener: () => void) => () => void;
@@ -158,21 +155,18 @@ function useMemoizedInsets(insets: Readonly<EdgeInsets>): Readonly<EdgeInsets> {
   return useMemo(() => ({ top, right, bottom, left }), [top, right, bottom, left]);
 }
 
-function useMemoizedFooterActions(
-  actions: readonly SidebarFooterAction[],
-): readonly SidebarFooterAction[] {
-  const key = actions.join(",");
-  return useMemo(
-    () => (key ? (key.split(",") as SidebarFooterAction[]) : EMPTY_FOOTER_ACTIONS),
-    [key],
-  );
-}
-
 function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionGeometry {
   const insets = useMemoizedInsets(solved.insets);
-  const footerInlineActions = useMemoizedFooterActions(solved.footerInlineActions);
-  const footerOverflowActions = useMemoizedFooterActions(solved.footerOverflowActions);
-  const { placement, visible, interactive, width, height, resizable, footerRowWidth } = solved;
+  const {
+    placement,
+    visible,
+    interactive,
+    width,
+    height,
+    resizable,
+    footerRowWidth,
+    footerControlSize,
+  } = solved;
   return useMemo<LeadingRegionGeometry>(
     () => ({
       placement,
@@ -183,8 +177,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       insets,
       resizable,
       footerRowWidth,
-      footerInlineActions,
-      footerOverflowActions,
+      footerControlSize,
     }),
     [
       placement,
@@ -195,8 +188,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       insets,
       resizable,
       footerRowWidth,
-      footerInlineActions,
-      footerOverflowActions,
+      footerControlSize,
     ],
   );
 }

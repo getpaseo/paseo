@@ -6,26 +6,16 @@ import {
 } from "@getpaseo/protocol/workspace-labels";
 import { WorkspaceLabelDefinitionSchema } from "@getpaseo/protocol/messages";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
-import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
-
-interface WorkspaceLabelCompoundRegistry {
-  blockAllMutationsUntilRestart(): void;
-  commitWorkspaceLabelMutation<TResult>(input: {
-    stage: (records: ReadonlyMap<string, PersistedWorkspaceRecord>) => {
-      updates: readonly PersistedWorkspaceRecord[];
-      result: TResult;
-      forcePersist: boolean;
-    };
-    beforeWorkspaceWrite: (records: readonly PersistedWorkspaceRecord[]) => Promise<void>;
-    afterWorkspaceWrite: () => Promise<void>;
-    afterCommit: () => void;
-    publish?: boolean;
-  }): Promise<TResult>;
-}
+import type {
+  PersistedWorkspaceRecord,
+  WorkspaceLabelRecords,
+  WorkspaceLabelRegistry,
+  WorkspaceLabelUpdate,
+} from "../../workspace-registry.js";
 
 interface WorkspaceLabelMutation<TResult> {
   labels: readonly WorkspaceLabelDefinition[];
-  workspaceUpdates: PersistedWorkspaceRecord[];
+  workspaceUpdates: WorkspaceLabelUpdate[];
   result: TResult;
 }
 
@@ -77,7 +67,7 @@ export class WorkspaceLabelCatalogStore {
   constructor(
     private readonly filePath: string,
     private readonly transactionPath: string,
-    private readonly workspaces: WorkspaceLabelCompoundRegistry,
+    private readonly workspaces: WorkspaceLabelRegistry,
     private readonly writeCatalog: (
       filePath: string,
       labels: readonly WorkspaceLabelDefinition[],
@@ -107,7 +97,7 @@ export class WorkspaceLabelCatalogStore {
   async commit<TResult>(
     planner: (
       labels: readonly WorkspaceLabelDefinition[],
-      workspaces: ReadonlyMap<string, PersistedWorkspaceRecord>,
+      workspaces: WorkspaceLabelRecords,
     ) => WorkspaceLabelMutation<TResult>,
   ): Promise<TResult> {
     await this.initialize();
@@ -226,11 +216,12 @@ export class WorkspaceLabelCatalogStore {
     const labels = beforeLabels ?? (await this.readCatalog());
     const workspaceStates = transaction.beforeWorkspaces;
     await this.workspaces.commitWorkspaceLabelMutation({
-      stage: (workspaces) => ({
-        updates: workspaceStates.flatMap((state) => {
-          const current = workspaces.get(state.workspaceId);
-          return current ? [{ ...current, labels: state.labels, updatedAt: state.updatedAt }] : [];
-        }),
+      stage: () => ({
+        updates: workspaceStates.map((state) => ({
+          workspaceId: state.workspaceId,
+          labels: state.labels,
+          updatedAt: state.updatedAt,
+        })),
         result: undefined,
         forcePersist: true,
       }),
@@ -249,7 +240,7 @@ export class WorkspaceLabelCatalogStore {
 function transactionFor<TResult>(
   currentLabels: readonly WorkspaceLabelDefinition[],
   mutation: WorkspaceLabelMutation<TResult>,
-  workspaces: ReadonlyMap<string, PersistedWorkspaceRecord>,
+  workspaces: WorkspaceLabelRecords,
   catalogChanged: boolean,
 ): WorkspaceLabelTransaction {
   const beforeWorkspaces = mutation.workspaceUpdates.flatMap((workspace) => {
@@ -270,7 +261,9 @@ function transactionFor<TResult>(
     : { ...workspaceStateImages, beforeLabels: null, afterLabels: null };
 }
 
-function workspaceState(workspace: PersistedWorkspaceRecord) {
+function workspaceState(
+  workspace: Pick<PersistedWorkspaceRecord, "workspaceId" | "labels" | "updatedAt">,
+) {
   return {
     workspaceId: workspace.workspaceId,
     ...(workspace.labels ? { labels: [...workspace.labels] } : {}),

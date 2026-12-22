@@ -5,7 +5,13 @@ import type { AgentClient } from "../agent/agent-sdk-types.js";
 import { validateProviderOptions } from "../agent/provider-options.js";
 import { CodexProviderOptionsSchema } from "../agent/providers/codex/options.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { afterEach, expect, test } from "vitest";
+import { AgentManager } from "../agent/agent-manager.js";
+import { AgentProjector } from "../agent/agent-projections.js";
+import { AgentStorage } from "../agent/agent-storage.js";
+import { DaemonExecutions, type OwnedAgentEvent } from "./daemon-executions.js";
 import { HubRelationshipHarness } from "./test-utils/relationship-harness.js";
 
 let relationship: HubRelationshipHarness | null = null;
@@ -474,4 +480,89 @@ test("Hub-dispatched root executions and MCP-spawned subagents auto-deny unexpec
       await permissionObservation.release();
     }
   });
+});
+
+test("DaemonExecutions updates owned execution snapshots on stored_agent_updated via AgentProjector", async () => {
+  const root = await createTempDir("daemon-executions-stored-update-");
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const codexClient = createTestAgentClients({
+    capabilities: {
+      supportsRewindConversation: true,
+      supportsRewindBoth: true,
+    },
+    availableModes: [{ id: "plan", label: "Plan" }],
+  }).codex!;
+  const agentManager = new AgentManager({
+    clients: { codex: codexClient },
+    registry: storage,
+    logger,
+  });
+  const executions = new DaemonExecutions({
+    daemonId: "daemon-1",
+    agentManager,
+    agentStorage: storage,
+    agentProjector: new AgentProjector({
+      agentManager,
+      providerSnapshotManager: {
+        listRegisteredProviderIds: () => ["codex"],
+        peek: () => ({ modes: [{ id: "plan", label: "Plan" }] }),
+      },
+    }),
+    createAgent: async () => {
+      throw new Error("unexpected create");
+    },
+    interruptAgent: async () => undefined,
+    archiveWorkspace: async () => undefined,
+  });
+
+  try {
+    const owned = await agentManager.createAgent(
+      { provider: "codex", cwd: root, title: "Initial" },
+      undefined,
+      {
+        workspaceId: "ws-1",
+        owner: { kind: "daemon", daemonId: "daemon-1", executionId: "exec-1" },
+      },
+    );
+    const foreign = await agentManager.createAgent(
+      { provider: "codex", cwd: root, title: "Foreign" },
+      undefined,
+      {
+        workspaceId: "ws-2",
+        owner: { kind: "daemon", daemonId: "other", executionId: "exec-2" },
+      },
+    );
+    await agentManager.closeAgent(owned.id);
+    await agentManager.closeAgent(foreign.id);
+
+    const received: OwnedAgentEvent[] = [];
+    const unsubscribe = executions.subscribe((event) => received.push(event));
+    try {
+      await agentManager.updateAgentMetadata(owned.id, { title: "Renamed" });
+      await agentManager.updateAgentMetadata(foreign.id, { title: "Foreign renamed" });
+    } finally {
+      unsubscribe();
+    }
+
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      type: "update",
+      executionId: "exec-1",
+      agent: {
+        id: owned.id,
+        title: "Renamed",
+        status: "closed",
+        availableModes: [{ id: "plan", label: "Plan" }],
+        capabilities: {
+          supportsRewindConversation: true,
+          supportsRewindBoth: true,
+        },
+      },
+    });
+  } finally {
+    await agentManager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await removeTempDir(root);
+  }
 });
