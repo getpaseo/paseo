@@ -14,7 +14,7 @@ import { usePanelStore } from "@/stores/panel-store";
 import { WindowLayoutActionsHost, type WindowLayout } from "@/window-layout";
 import { WindowLayoutContext } from "@/window-layout/context";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
-import { workspaceRef } from "@/workspace/ref";
+import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import type { WorkspaceHeaderFields } from "./header-fields";
 import { WorkspaceCompactHeader } from ".";
@@ -23,6 +23,7 @@ void i18n;
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const WORKSPACE = workspaceRef("srv-header", "ws-header");
+const NEXT_WORKSPACE = workspaceRef("srv-header", "ws-next");
 let headerRenders = 0;
 const FIELDS: WorkspaceHeaderFields = {
   isLoading: false,
@@ -65,7 +66,9 @@ function noop() {}
 
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
-const model = createTestWorkspaceScreenModel(WORKSPACE);
+const models = new Map(
+  [WORKSPACE, NEXT_WORKSPACE].map((ref) => [ref, createTestWorkspaceScreenModel(ref)]),
+);
 const container = document.createElement("div");
 document.body.appendChild(container);
 const root = createRoot(container);
@@ -80,7 +83,15 @@ afterEach(async () => {
 });
 
 /** Mirrors the app: the window action host sits above the workspace providers. */
-function App({ layout, children }: { layout: WindowLayout; children: ReactNode }) {
+function App({
+  layout,
+  workspace,
+  children,
+}: {
+  layout: WindowLayout;
+  workspace: WorkspaceRef;
+  children: ReactNode;
+}) {
   return (
     <QueryClientProvider client={queryClient}>
       <CoreRegistriesProvider registries={core}>
@@ -88,7 +99,7 @@ function App({ layout, children }: { layout: WindowLayout; children: ReactNode }
           <PortalProvider>
             <WindowLayoutContext.Provider value={layout}>
               <WindowLayoutActionsHost />
-              <Workspace>{children}</Workspace>
+              <Workspace workspace={workspace}>{children}</Workspace>
             </WindowLayoutContext.Provider>
           </PortalProvider>
         </ToastProvider>
@@ -97,10 +108,12 @@ function App({ layout, children }: { layout: WindowLayout; children: ReactNode }
   );
 }
 
-function Workspace({ children }: { children: ReactNode }) {
+function Workspace({ workspace, children }: { workspace: WorkspaceRef; children: ReactNode }) {
   return (
-    <WorkspaceProvider workspace={WORKSPACE}>
-      <WorkspaceScreenModelProvider model={model}>{children}</WorkspaceScreenModelProvider>
+    <WorkspaceProvider workspace={workspace}>
+      <WorkspaceScreenModelProvider model={models.get(workspace)!}>
+        {children}
+      </WorkspaceScreenModelProvider>
     </WorkspaceProvider>
   );
 }
@@ -110,11 +123,12 @@ async function renderHeader({
   headerVariant = "compact" as "compact" | "full",
   paneTabs = null as WorkspaceCompactHeaderTabs | null,
   layout = PHONE_WINDOW,
+  workspace = WORKSPACE,
 } = {}) {
   ensurePanelsRegistered();
   await act(async () =>
     root.render(
-      <App layout={layout}>
+      <App layout={layout} workspace={workspace}>
         <WorkspaceCompactHeader
           headerVariant={headerVariant}
           isFocused={isFocused}
@@ -170,4 +184,30 @@ it("updates window actions on panel changes without rendering the header", async
   await expect.element(menu).not.toBeVisible();
   // The counter moves when the header does render, so the equality above measured something.
   expect(headerRenders).toBeGreaterThan(rendersBeforeFocusChange);
+});
+
+it("closes its tab switcher when rebound to another workspace", async () => {
+  // A wide window opens the switcher as a popover, which needs no sheet host.
+  await page.viewport(WIDE.width, WIDE.height);
+  await showPanel("showMobileAgent");
+  await renderHeader({ paneTabs: PANE_TABS, layout: WIDE_WINDOW });
+  const switcherAction = page.getByTestId("workspace-tab-switcher-new-agent");
+  // The harness has no app layout, so the header overlaps the window bar: click the node.
+  const trigger = page.getByTestId("workspace-tab-switcher-trigger");
+  await act(async () => (trigger.element() as HTMLElement).click());
+  await expect.element(switcherAction).toBeInTheDocument();
+
+  await renderHeader({ paneTabs: PANE_TABS, layout: WIDE_WINDOW, workspace: NEXT_WORKSPACE });
+  await expect.element(switcherAction).not.toBeInTheDocument();
+});
+
+it("closes its menu when rebound to another workspace", async () => {
+  await showPanel("showMobileAgent");
+  await renderHeader({ paneTabs: PANE_TABS });
+  const menu = page.getByTestId("workspace-header-menu-trigger");
+  await act(async () => menu.click());
+  await expect.element(menu).toHaveAttribute("aria-expanded", "true");
+
+  await renderHeader({ paneTabs: PANE_TABS, workspace: NEXT_WORKSPACE });
+  await expect.element(menu).toHaveAttribute("aria-expanded", "false");
 });

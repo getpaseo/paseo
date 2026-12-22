@@ -31,32 +31,36 @@ export function createPluginTestStore(
  * Binds an in-memory Paseo session host responder onto `service` for plugin tests.
  */
 export function bindTestSessionHost(service: PluginService): PluginService {
+  const attachPluginSocket: Parameters<
+    PluginService["bindPaseoSessionHost"]
+  >[0]["attachPluginSocket"] = async (_pluginId, socket) => {
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    socket.on("message", (data) => {
+      if (typeof data !== "string") return;
+      const message = JSON.parse(data);
+      if (message.type !== "hello") return;
+      socket.send(
+        JSON.stringify({
+          type: "session",
+          message: {
+            type: "status",
+            payload: {
+              status: "server_info",
+              serverId: "plugin-service-test",
+              hostname: "plugin-service-test",
+              version: "0.4.0",
+              features: {},
+            },
+          },
+        }),
+      );
+    });
+    return { closed };
+  };
   service.bindPaseoSessionHost({
     sendPluginNotification: () => ({ status: "delivered" }),
-    async attachPluginSocket(_pluginId, socket) {
-      const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
-      socket.on("message", (data) => {
-        if (typeof data !== "string") return;
-        const message = JSON.parse(data);
-        if (message.type !== "hello") return;
-        socket.send(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "status",
-              payload: {
-                status: "server_info",
-                serverId: "plugin-service-test",
-                hostname: "plugin-service-test",
-                version: "0.4.0",
-                features: {},
-              },
-            },
-          }),
-        );
-      });
-      return { closed };
-    },
+    attachPluginSocket,
+    attachPluginScopedSocket: (pluginId, _caller, socket) => attachPluginSocket(pluginId, socket),
   });
   return service;
 }

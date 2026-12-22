@@ -105,11 +105,14 @@ function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent
     workspaceId: overrides.workspaceId,
     session: core.session,
     capabilities: overrides.capabilities ?? buildDefaultCapabilities(),
+    capabilitiesLoaded: overrides.capabilitiesLoaded,
     config: core.config,
     lifecycle: core.lifecycle,
     createdAt: overrides.createdAt ?? core.now,
     updatedAt: overrides.updatedAt ?? core.now,
     availableModes: overrides.availableModes ?? [],
+    availableModesLoaded: overrides.availableModesLoaded,
+    commands: overrides.commands,
     currentModeId: overrides.currentModeId ?? core.config.modeId ?? null,
     pendingPermissions: overrides.pendingPermissions ?? new Map<string, AgentPermissionRequest>(),
     activeForegroundTurnId: core.activeForegroundTurnId,
@@ -987,5 +990,196 @@ describe("AgentStorage", () => {
     const afterReload = new AgentStorage(storagePath, createTestLogger());
     const after = await afterReload.listAll();
     expect(after.some((r) => r.id === agentId)).toBe(false);
+  });
+
+  test("round-trips lastCapabilities, lastAvailableModes, and lastCommands and parses legacy records", async () => {
+    const legacyDir = path.join(storagePath, "tmp-legacy");
+    await fs.mkdir(legacyDir, { recursive: true });
+    await fs.writeFile(
+      path.join(legacyDir, "legacy-agent.json"),
+      JSON.stringify({
+        id: "legacy-agent",
+        provider: "claude",
+        cwd: "/tmp/legacy",
+        createdAt: "2025-01-01T00:00:00.000Z",
+        updatedAt: "2025-01-01T00:00:00.000Z",
+        labels: {},
+        metadata: {},
+      }),
+      "utf8",
+    );
+
+    const caps = {
+      ...buildDefaultCapabilities(),
+      supportsRewindConversation: true,
+      supportsRewindFiles: true,
+      supportsRewindBoth: true,
+    };
+    const modes = [{ id: "architect", label: "Architect" }];
+    const commands = [
+      { name: "plan", description: "Plan carefully", argumentHint: "", kind: "command" as const },
+    ];
+
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "session-truth-agent",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: caps,
+        capabilitiesLoaded: true,
+        availableModes: modes,
+        availableModesLoaded: true,
+        commands,
+      }),
+    );
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "zero-modes-unsupported-agent",
+        provider: "codex",
+        cwd: "/tmp/project",
+        capabilities: buildDefaultCapabilities(),
+        capabilitiesLoaded: true,
+        availableModes: [],
+        availableModesLoaded: true,
+        commands: null,
+      }),
+    );
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    const legacy = await reloaded.get("legacy-agent");
+    expect(legacy).not.toBeNull();
+    expect(legacy?.lastCapabilities).toBeUndefined();
+    expect(legacy?.lastAvailableModes).toBeUndefined();
+    expect(legacy?.lastCommands).toBeUndefined();
+
+    const truth = await reloaded.get("session-truth-agent");
+    expect(truth?.lastCapabilities).toEqual(caps);
+    expect(truth?.lastAvailableModes).toEqual(modes);
+    expect(truth?.lastCommands).toEqual(commands);
+
+    const zero = await reloaded.get("zero-modes-unsupported-agent");
+    expect(zero?.lastAvailableModes).toEqual([]);
+    expect(zero?.lastCommands).toBeNull();
+  });
+
+  test("mergeStoredAgentSnapshot preserves session truth only for the same provider and never clobbers with unloaded state", async () => {
+    const caps = {
+      ...buildDefaultCapabilities(),
+      supportsRewindConversation: true,
+      supportsRewindBoth: true,
+    };
+    const modes = [{ id: "custom", label: "Custom" }];
+    const commands = [{ name: "review", description: "Review", argumentHint: "" }];
+
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: caps,
+        capabilitiesLoaded: true,
+        availableModes: modes,
+        availableModesLoaded: true,
+        commands,
+      }),
+    );
+
+    // Same provider with unloaded flags preserves existing last* fields.
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: { ...buildDefaultCapabilities(), supportsRewindConversation: false },
+        capabilitiesLoaded: false,
+        availableModes: [],
+        availableModesLoaded: false,
+        commands: undefined,
+      }),
+    );
+    const preserved = await storage.get("agent-merge-truth");
+    expect(preserved?.lastCapabilities).toEqual(caps);
+    expect(preserved?.lastAvailableModes).toEqual(modes);
+    expect(preserved?.lastCommands).toEqual(commands);
+
+    // Same provider with loaded [] / null overwrites existing last* fields.
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: caps,
+        capabilitiesLoaded: true,
+        availableModes: [],
+        availableModesLoaded: true,
+        commands: null,
+      }),
+    );
+    const overwritten = await storage.get("agent-merge-truth");
+    expect(overwritten?.lastAvailableModes).toEqual([]);
+    expect(overwritten?.lastCommands).toBeNull();
+
+    // Restore populated values, then switch provider with unloaded flags: must NOT carry over.
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: caps,
+        capabilitiesLoaded: true,
+        availableModes: modes,
+        availableModesLoaded: true,
+        commands,
+      }),
+    );
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "codex",
+        cwd: "/tmp/project",
+        capabilities: buildDefaultCapabilities(),
+        capabilitiesLoaded: false,
+        availableModes: [],
+        availableModesLoaded: false,
+        commands: undefined,
+      }),
+    );
+    const switched = await storage.get("agent-merge-truth");
+    expect(switched?.lastCapabilities).toBeUndefined();
+    expect(switched?.lastAvailableModes).toBeUndefined();
+    expect(switched?.lastCommands).toBeUndefined();
+  });
+
+  test("degrades malformed or future-version session truth caches without hiding the chat record", async () => {
+    const dir = path.join(storagePath, "tmp-future");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "future-agent.json"),
+      JSON.stringify({
+        id: "future-agent",
+        provider: "claude",
+        cwd: "/tmp/future",
+        createdAt: "2025-01-01T00:00:00.000Z",
+        updatedAt: "2025-01-01T00:00:00.000Z",
+        labels: {},
+        metadata: {},
+        lastCapabilities: { supportsStreaming: "yes" },
+        lastAvailableModes: [{ id: "auto", label: "Auto", permissionTier: "future-tier" }],
+        lastCommands: [
+          { name: "future", description: "Future cmd", argumentHint: "", kind: "workflow" },
+        ],
+      }),
+      "utf8",
+    );
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    const record = await reloaded.get("future-agent");
+    expect(record).not.toBeNull();
+    expect(record?.id).toBe("future-agent");
+    expect(record?.lastCapabilities).toBeUndefined();
+    expect(record?.lastAvailableModes).toBeUndefined();
+    expect(record?.lastCommands).toEqual([
+      { name: "future", description: "Future cmd", argumentHint: "", kind: "command" },
+    ]);
   });
 });

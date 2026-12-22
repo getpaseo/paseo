@@ -69,15 +69,15 @@ function compareCodeUnits(a: string, b: string): number {
 
 async function stampLooseRefEntry(input: {
   readonly item: PendingLooseRefEntry;
-  readonly now: () => number;
+  readonly stampedAtMs: number;
   readonly racyAnchorMs: number | undefined;
   readonly state: LooseWalkState;
 }): Promise<LooseWalkOutcome> {
-  const { item, now, racyAnchorMs, state } = input;
+  const { item, stampedAtMs, racyAnchorMs, state } = input;
   const { fullPath, relPath, isSymlink, slotIndex } = item;
   const [target, stamped] = await Promise.all([
     isSymlink ? readlink(fullPath).catch(() => null) : Promise.resolve(""),
-    stampFile(fullPath, { now, racyAnchorMs }),
+    stampFile(fullPath, { now: () => stampedAtMs, racyAnchorMs }),
   ]);
   if (target === null || stamped.kind === "unsignable" || stamped.kind === "directory") {
     return "unsignable";
@@ -92,11 +92,11 @@ async function stampLooseRefEntry(input: {
 }
 
 async function stampPendingLooseRefEntries(input: {
-  readonly now: () => number;
+  readonly stampedAtMs: number;
   readonly racyAnchorMs: number | undefined;
   readonly state: LooseWalkState;
 }): Promise<LooseWalkOutcome> {
-  const { now, racyAnchorMs, state } = input;
+  const { stampedAtMs, racyAnchorMs, state } = input;
   const pending = state.pendingFiles;
   if (pending.length === 0) {
     return "ok";
@@ -115,7 +115,7 @@ async function stampPendingLooseRefEntries(input: {
       nextIndex = index + 1;
       const entryOutcome = await stampLooseRefEntry({
         item: pending[index]!,
-        now,
+        stampedAtMs,
         racyAnchorMs,
         state,
       });
@@ -216,11 +216,11 @@ interface OptionalMetadataFileStamp {
 
 async function stampOptionalMetadataFile(input: {
   readonly filePath: string;
-  readonly now: () => number;
+  readonly stampedAtMs: number;
   readonly racyAnchorMs: number | undefined;
 }): Promise<OptionalMetadataFileStamp | null> {
   const stamped = await stampFile(input.filePath, {
-    now: input.now,
+    now: () => input.stampedAtMs,
     racyAnchorMs: input.racyAnchorMs,
   });
   if (stamped.kind === "file") {
@@ -243,41 +243,41 @@ interface RepoMetadataFileStamps {
 
 async function stampRepoRefsMetadataFiles(input: {
   readonly dirs: ValidatedGitDirs;
-  readonly now: () => number;
+  readonly stampedAtMs: number;
   readonly racyAnchorMs: number | undefined;
 }): Promise<
   | { readonly kind: "ok"; readonly stamps: RepoMetadataFileStamps }
   | { readonly kind: "unsignable"; readonly hasWorktreeReftable: boolean }
 > {
-  const { dirs, now, racyAnchorMs } = input;
+  const { dirs, stampedAtMs, racyAnchorMs } = input;
   const [hasLegacyRemotes, packedRefs, commonReftable, worktreeReftable, shallow, grafts] =
     await Promise.all([
       hasLegacyGitRemotesDir(dirs.commonDir),
       stampOptionalMetadataFile({
         filePath: join(dirs.commonDir, "packed-refs"),
-        now,
+        stampedAtMs,
         racyAnchorMs,
       }),
       stampOptionalMetadataFile({
         filePath: join(dirs.commonDir, "reftable", "tables.list"),
-        now,
+        stampedAtMs,
         racyAnchorMs,
       }),
       areEquivalentPaths(dirs.gitDir, dirs.commonDir)
         ? Promise.resolve<OptionalMetadataFileStamp>({ stamp: "missing", racyHashed: false })
         : stampOptionalMetadataFile({
             filePath: join(dirs.gitDir, "reftable", "tables.list"),
-            now,
+            stampedAtMs,
             racyAnchorMs,
           }),
       stampOptionalMetadataFile({
         filePath: join(dirs.commonDir, "shallow"),
-        now,
+        stampedAtMs,
         racyAnchorMs,
       }),
       stampOptionalMetadataFile({
         filePath: join(dirs.commonDir, "info", "grafts"),
-        now,
+        stampedAtMs,
         racyAnchorMs,
       }),
     ]);
@@ -327,15 +327,19 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
 
       const stampedAtMs = now();
       const racyAnchorMs = computeOptions?.racyAnchorMs;
-      const configSig = await configSigner.computeSignature(
-        dirs,
-        racyAnchorMs !== undefined ? { racyAnchorMs } : undefined,
-      );
+      const configSig = await configSigner.computeSignature(dirs, {
+        stampedAtMs,
+        ...(racyAnchorMs !== undefined ? { racyAnchorMs } : {}),
+      });
       if (configSig === null) {
         return { kind: "unsigned", reason: "other", scope: "worktree" };
       }
 
-      const metadataResult = await stampRepoRefsMetadataFiles({ dirs, now, racyAnchorMs });
+      const metadataResult = await stampRepoRefsMetadataFiles({
+        dirs,
+        stampedAtMs,
+        racyAnchorMs,
+      });
       if (metadataResult.kind === "unsignable") {
         const scope: ConfigSignatureScope =
           configSig.scope === "worktree" || metadataResult.hasWorktreeReftable
@@ -364,7 +368,7 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
       });
       const headsOutcome =
         headsWalkOutcome === "ok"
-          ? await stampPendingLooseRefEntries({ now, racyAnchorMs, state: walkState })
+          ? await stampPendingLooseRefEntries({ stampedAtMs, racyAnchorMs, state: walkState })
           : headsWalkOutcome;
       const remotesWalkOutcome =
         headsOutcome === "ok"
@@ -377,7 +381,7 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
           : headsOutcome;
       const looseOutcome =
         remotesWalkOutcome === "ok"
-          ? await stampPendingLooseRefEntries({ now, racyAnchorMs, state: walkState })
+          ? await stampPendingLooseRefEntries({ stampedAtMs, racyAnchorMs, state: walkState })
           : remotesWalkOutcome;
       if (looseOutcome !== "ok") {
         return {
