@@ -213,6 +213,10 @@ class TimelineWorld {
     onCatchUpOwed: () => undefined,
     onCatchUpSettled: () => undefined,
     isArchived: () => false,
+    isInUse: () => false,
+    hiddenTimelineLimit: Number.POSITIVE_INFINITY,
+    residentAgentIds: [],
+    onMembershipPublished: () => undefined,
     prepare: async (agentId) => {
       this.cacheRequests.push(agentId);
       this.cacheRequestWaiters.shift()?.(agentId);
@@ -1980,11 +1984,9 @@ test("large visible/desired/acknowledged sets drain visible first then hidden tw
   world.expectNoPendingFetch();
 
   for (const agentId of [...leftVisible, ...rightVisible]) {
-    expect(world.sync.isVisible(agentId)).toBe(true);
     expect(world.sync.getAgentTimelineStatus(agentId)).toBe("pending");
   }
   for (const agentId of hidden) {
-    expect(world.sync.isVisible(agentId)).toBe(false);
     expect(world.sync.getAgentTimelineStatus(agentId)).toBe("pending");
   }
 
@@ -2034,8 +2036,6 @@ test("promoting an in-flight hidden chat to visible frees a hidden slot once bac
 
   // Making hidden-a visible keeps hidden-c parked while active (hidden-a is a running visible chat).
   world.show("pane", ["hidden-a"]);
-  expect(world.sync.isVisible("hidden-a")).toBe(true);
-  expect(world.sync.isVisible("visible")).toBe(false);
   world.expectNoPendingFetch();
 
   // Backgrounding lifts the visible-priority wait; because hidden-a is visible, only hidden-b
@@ -2076,6 +2076,10 @@ test("multi-source visibility cache, archiving, and tab closing stay consistent 
   const sync = createViewedTimelineSync({
     prepare: async () => undefined,
     isArchived: (agentId) => archived.has(agentId),
+    isInUse: () => false,
+    hiddenTimelineLimit: Number.POSITIVE_INFINITY,
+    residentAgentIds: [],
+    onMembershipPublished: () => undefined,
     replaceDemandedAgentIds: (agentIds) => {
       demandedHistory.push([...agentIds]);
     },
@@ -2117,13 +2121,9 @@ test("multi-source visibility cache, archiving, and tab closing stay consistent 
   // Open all 120 agents across two overlapping sources, then hide most of them.
   sync.replaceVisibleAgentIds("src-a", ids.slice(0, 80));
   sync.replaceVisibleAgentIds("src-b", ids.slice(40, 120));
-  expect(ids.every((id) => sync.isVisible(id))).toBe(true);
 
   sync.replaceVisibleAgentIds("src-a", ids.slice(0, 10));
   sync.replaceVisibleAgentIds("src-b", ids.slice(5, 15));
-  for (let i = 0; i < ids.length; i += 1) {
-    expect(sync.isVisible(ids[i]!)).toBe(i < 15);
-  }
 
   sync.setConnected(true);
   await vi.waitFor(() => expect(observeHistory).toHaveLength(1));
@@ -2152,7 +2152,7 @@ test("multi-source visibility cache, archiving, and tab closing stay consistent 
   const expectedAfterArchive = ids.filter((id, i) => i < 15 || !archived.has(id));
   expect(demandedHistory.at(-1)).toEqual(expectedAfterArchive);
   for (let i = 0; i < ids.length; i += 1) {
-    expect(sync.isVisible(ids[i]!)).toBe(i < 15);
+    expect(sync.isResident(ids[i]!)).toBe(i < 15 || !archived.has(ids[i]!));
   }
 
   // Close all tabs except the first 20; visible agents (< 15) remain demanded.
@@ -2160,10 +2160,9 @@ test("multi-source visibility cache, archiving, and tab closing stay consistent 
   const expectedAfterTabClose = ids.slice(0, 20).filter((id, i) => i < 15 || !archived.has(id));
   expect(demandedHistory.at(-1)).toEqual(expectedAfterTabClose);
 
-  // Dispose clears visibility and demanded state cleanly.
+  // Dispose clears demanded state cleanly.
   sync.dispose();
   expect(demandedHistory.at(-1)).toEqual([]);
-  expect(ids.some((id) => sync.isVisible(id))).toBe(false);
   expect(owed.length).toBeGreaterThan(0);
   expect(ended.length).toBeGreaterThan(0);
 });

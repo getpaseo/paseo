@@ -5,7 +5,7 @@ import {
   type Server as TcpServer,
 } from "node:net";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { WebSocket, type RawData } from "ws";
 import { createMemoryDeviceKeyStore } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
@@ -22,6 +22,7 @@ import {
   type Transport as RelayClientTransport,
 } from "@getpaseo/relay/e2ee";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
+import { startLocalRelayBridge, type LocalRelayBridge } from "./test-utils/local-relay.js";
 import {
   WSOutboundMessageSchema,
   WSTunnelHandshakeResponseSchema,
@@ -46,7 +47,7 @@ interface TunnelClientHandle {
 let daemon: TestPaseoDaemon | undefined;
 const httpServers: HttpServer[] = [];
 const tcpServers: TcpServer[] = [];
-const wsServers: WebSocketServer[] = [];
+const relays: LocalRelayBridge[] = [];
 const openWebSockets: WebSocket[] = [];
 const daemonClients: DaemonClient[] = [];
 
@@ -77,12 +78,7 @@ afterEach(async () => {
           server.close(() => resolve());
         }),
     ),
-    ...wsServers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-    ),
+    ...relays.splice(0).map((relay) => relay.close()),
   ]);
 });
 
@@ -123,101 +119,6 @@ async function startLocalHalfCloseTcpTarget(): Promise<{ port: number }> {
     server.listen(0, "127.0.0.1", () => resolve());
   });
   return { port: (server.address() as AddressInfo).port };
-}
-
-async function startLocalRelayBridge(): Promise<{
-  port: number;
-  waitForServerControl: () => Promise<void>;
-}> {
-  const server = createHttpServer();
-  const wss = new WebSocketServer({ server, path: "/ws" });
-  httpServers.push(server);
-  wsServers.push(wss);
-
-  let controlSocket: WebSocket | null = null;
-  let resolveControlReady!: () => void;
-  const controlReady = new Promise<void>((resolve) => {
-    resolveControlReady = resolve;
-  });
-
-  let nextConnectionSeq = 0;
-  const clientSockets = new Map<string, WebSocket>();
-  const pendingClientMessages = new Map<string, Array<{ data: RawData; isBinary: boolean }>>();
-
-  wss.on("connection", (ws, req) => {
-    openWebSockets.push(ws);
-    const url = new URL(req.url ?? "/ws", "http://127.0.0.1");
-    const role = url.searchParams.get("role");
-    const connectionId = url.searchParams.get("connectionId");
-
-    if (role === "server" && !connectionId) {
-      controlSocket = ws;
-      ws.send(JSON.stringify({ type: "sync", connectionIds: [] }));
-      resolveControlReady();
-      return;
-    }
-
-    if (role === "client") {
-      const id = `conn-${++nextConnectionSeq}`;
-      clientSockets.set(id, ws);
-      const buffered: Array<{ data: RawData; isBinary: boolean }> = [];
-      pendingClientMessages.set(id, buffered);
-      ws.on("message", (data, isBinary) => {
-        const queue = pendingClientMessages.get(id);
-        if (queue) {
-          queue.push({ data, isBinary });
-        }
-      });
-      controlSocket?.send(JSON.stringify({ type: "connected", connectionId: id }));
-      return;
-    }
-
-    if (role === "server" && connectionId) {
-      const clientWs = clientSockets.get(connectionId);
-      if (!clientWs) {
-        ws.close(1008, "Unknown connectionId");
-        return;
-      }
-      const queued = pendingClientMessages.get(connectionId) ?? [];
-      pendingClientMessages.delete(connectionId);
-
-      // Forward queued client messages to server data socket.
-      for (const item of queued) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(item.data, { binary: item.isBinary });
-        }
-      }
-
-      // Bridge live traffic transparently without decrypting (untrusted relay).
-      clientWs.removeAllListeners("message");
-      clientWs.on("message", (data, isBinary) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(data, { binary: isBinary });
-        }
-      });
-      ws.on("message", (data, isBinary) => {
-        if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(data, { binary: isBinary });
-        }
-      });
-      clientWs.on("close", (code, reason) => {
-        if (ws.readyState === WebSocket.OPEN) ws.close(code, reason.toString());
-      });
-      ws.on("close", (code, reason) => {
-        if (clientWs.readyState === WebSocket.OPEN) clientWs.close(code, reason.toString());
-      });
-    }
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-
-  return {
-    port: (server.address() as AddressInfo).port,
-    waitForServerControl: () => controlReady,
-  };
 }
 
 async function connectDirectDaemonClient(
@@ -711,6 +612,7 @@ describe("WebSocketServer network tunnel E2E", () => {
     "a tunnel ticket issued without authentication is refused over the relay once the relay requires it",
     async () => {
       const relay = await startLocalRelayBridge();
+      relays.push(relay);
       daemon = await createTestPaseoDaemon({
         relayEnabled: true,
         relayEndpoint: `127.0.0.1:${relay.port}`,
@@ -905,6 +807,7 @@ describe("WebSocketServer network tunnel E2E", () => {
       const httpTarget = await startLocalHttpTarget();
       const tcpTarget = await startLocalHalfCloseTcpTarget();
       const relay = await startLocalRelayBridge();
+      relays.push(relay);
 
       daemon = await createTestPaseoDaemon({
         relayEnabled: true,

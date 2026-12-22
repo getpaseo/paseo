@@ -28,7 +28,6 @@ import type {
 import {
   createPersistedWorkspaceRecord,
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
   resolveWorkspaceDisplayName,
 } from "../workspace-registry.js";
 import {
@@ -45,6 +44,7 @@ import {
   listImportableProviderSessions,
   normalizeImportAgentRequest,
 } from "./import-sessions.js";
+import { createTestWorkspaceRegistry } from "../test-utils/workspace-registry.js";
 
 const directorySymlinkType = process.platform === "win32" ? "junction" : "dir";
 const importTestDirectories: string[] = [];
@@ -1802,10 +1802,7 @@ async function createRealWorkspaceImportEnv(
   mkdirSync(cwd, { recursive: true });
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
-  const workspaceRegistry = new FileBackedWorkspaceRegistry(
-    path.join(root, "projects", "workspaces.json"),
-    logger,
-  );
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root, logger });
   const projectRegistry = new FileBackedProjectRegistry(
     path.join(root, "projects", "projects.json"),
     logger,

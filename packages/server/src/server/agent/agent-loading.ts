@@ -19,10 +19,21 @@ export type AgentLoaderManager = Pick<
 > &
   Partial<Pick<AgentManager, "reconcilePendingProviderSwitch">>;
 
+export type InteractiveAgentLoaderManager = AgentLoaderManager &
+  Pick<AgentManager, "ensureInteractiveSession">;
+
 export interface EnsureAgentLoadedDeps {
   agentManager: AgentLoaderManager;
   agentStorage: AgentStorage;
-  purpose?: "history" | "interactive";
+  purpose?: "history";
+  caller?: DaemonCaller;
+  logger: Logger;
+}
+
+export interface EnsureInteractiveAgentLoadedDeps {
+  agentManager: InteractiveAgentLoaderManager;
+  agentStorage: AgentStorage;
+  purpose: "interactive";
   caller?: DaemonCaller;
   logger: Logger;
 }
@@ -55,29 +66,6 @@ export async function loadAgentHistory(
     return { kind: "stored", record };
   }
   return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
-}
-
-export async function ensureUnarchivedAgentLoaded(
-  agentId: string,
-  deps: EnsureAgentLoadedDeps & {
-    agentManager: AgentLoaderManager & Pick<AgentManager, "closeAgent">;
-  },
-): Promise<ManagedAgent> {
-  const record = await deps.agentStorage.get(agentId);
-  if (record?.archivedAt) {
-    throw new Error(`Agent is archived: ${agentId}`);
-  }
-
-  const agent = await ensureAgentLoaded(agentId, deps);
-  const latestRecord = await deps.agentStorage.get(agentId);
-  if (latestRecord?.archivedAt) {
-    await deps.agentManager.closeAgent(agentId).catch((error: unknown) => {
-      deps.logger.warn({ err: error, agentId }, "Failed to close concurrently archived agent");
-    });
-    throw new Error(`Agent is archived: ${agentId}`);
-  }
-
-  return agent;
 }
 
 export type AgentCommandsResult =
@@ -152,9 +140,9 @@ export async function loadAgentCommands(
 
 export async function ensureAgentLoaded(
   agentId: string,
-  deps: EnsureAgentLoadedDeps,
+  deps: EnsureAgentLoadedDeps | EnsureInteractiveAgentLoadedDeps,
 ): Promise<ManagedAgent> {
-  return deps.agentManager.ensureAgentInitialized(agentId, async () => {
+  const loaded = await deps.agentManager.ensureAgentInitialized(agentId, async () => {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
     const snapshot = await deps.agentManager.loadAgentFromRecord(
       agentId,
@@ -165,4 +153,8 @@ export async function ensureAgentLoaded(
 
     return deps.agentManager.getAgent(agentId) ?? snapshot;
   });
+  if (deps.purpose === "interactive" && deps.agentManager.getAgent(agentId)) {
+    return deps.agentManager.ensureInteractiveSession(agentId);
+  }
+  return loaded;
 }

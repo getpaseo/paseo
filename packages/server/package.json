@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/server",
-  "version": "0.22.2",
+  "version": "0.22.3",
   "description": "Paseo backend server",
   "license": "Apache-2.0",
   "repository": {
@@ -53,6 +53,11 @@
       "types": "./dist/server/server/config.d.ts",
       "source": "./src/server/config.ts",
       "default": "./dist/server/server/config.js"
+    },
+    "./git-launch-args": {
+      "types": "./dist/server/server/git-launch-args.d.ts",
+      "source": "./src/server/git-launch-args.ts",
+      "default": "./dist/server/server/git-launch-args.js"
     },
     "./process": {
       "types": "./dist/server/utils/spawn.d.ts",
@@ -128,13 +133,13 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "0.17.1",
-    "@anthropic-ai/claude-agent-sdk": "0.3.326",
+    "@anthropic-ai/claude-agent-sdk": "0.3.354",
     "@anthropic-ai/sdk": "0.104.2",
-    "@getpaseo/client": "0.22.2",
-    "@getpaseo/highlight": "0.22.2",
-    "@getpaseo/plugin": "0.22.2",
-    "@getpaseo/protocol": "0.22.2",
-    "@getpaseo/relay": "0.22.2",
+    "@getpaseo/client": "0.22.3",
+    "@getpaseo/highlight": "0.22.3",
+    "@getpaseo/plugin": "0.22.3",
+    "@getpaseo/protocol": "0.22.3",
+    "@getpaseo/relay": "0.22.3",
     "@isaacs/ttlcache": "2.1.4",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/sdk": "1.32.2",

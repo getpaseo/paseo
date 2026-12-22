@@ -1,5 +1,5 @@
 import { bySizing, controlSizingForLayout, TOUCH_TARGET } from "@/components/ui/control-sizing";
-import { isWeb } from "@/constants/platform";
+import { supportsDesktopPaneSplits as presentationSupportsDesktopPaneSplits } from "@/constants/presentation";
 import { useIsCompactViewport } from "@/shell-layout/viewport-context";
 
 export const FOOTER_HEIGHT = 75;
@@ -61,9 +61,8 @@ export function useIsCompactFormFactor(): boolean {
   return useIsCompactViewport();
 }
 
-// Split panes rely on dnd-kit and DOM-backed accessibility helpers.
-// Keep that capability distinct from desktop-width layout so touch tablets
-// can use the desktop shell without entering web-only code paths.
+// Keep splitting distinct from desktop-width layout: touch tablets use the desktop shell
+// without split panes.
 export function supportsDesktopPaneSplits(): boolean {
-  return isWeb;
+  return presentationSupportsDesktopPaneSplits;
 }
