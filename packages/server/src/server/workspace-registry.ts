@@ -1,3 +1,12 @@
+import {
+  WorkspaceTabLayoutStateSchema,
+  applyWorkspaceTabLayoutOperations,
+  isValidWorkspaceSharedSplit,
+  type WorkspaceTabLayout,
+  type WorkspaceTabLayoutOperation,
+  type WorkspaceTabLayoutState,
+} from "@getpaseo/protocol/workspace-tab-layout";
+
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { promises as fs } from "node:fs";
 
@@ -112,6 +121,7 @@ const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  tabLayout: WorkspaceTabLayoutStateSchema.optional(),
   labels: z.array(z.string()).optional(),
   // Plugin-owned data. Paseo stores it and never reads a key.
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
@@ -172,6 +182,13 @@ export interface ProjectRegistry {
   subscribeToMutations?(listener: (mutation: ProjectMutation) => void | Promise<void>): () => void;
 }
 
+interface ApplyWorkspaceTabLayoutInput {
+  workspaceId: string;
+  seed?: WorkspaceTabLayout;
+  operations: WorkspaceTabLayoutOperation[];
+  syncSplits: () => boolean;
+}
+
 export interface WorkspaceRegistry {
   initialize(): Promise<void>;
   existsOnDisk(): Promise<boolean>;
@@ -184,6 +201,7 @@ export interface WorkspaceRegistry {
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
   ): Promise<PersistedWorkspaceRecord | null>;
   upsert(record: PersistedWorkspaceRecord, context?: WorkspaceMutationContext): Promise<void>;
+  applyTabLayout(input: ApplyWorkspaceTabLayoutInput): Promise<WorkspaceTabLayoutState>;
   /**
    * Hold `workspace_update` broadcasts for an already-active workspace until `publishUpsert`
    * releases `token`, without hiding the workspace from `WorkspaceDirectory` reads.
@@ -566,6 +584,20 @@ export class FileBackedProjectRegistry
   }
 }
 
+function seedWorkspaceTabLayout(
+  seed: WorkspaceTabLayout | undefined,
+  syncSplits: boolean,
+): WorkspaceTabLayout {
+  if (!seed) throw new Error("Workspace tab layout has not been seeded");
+  const split = syncSplits ? seed.split : undefined;
+  if (split && !isValidWorkspaceSharedSplit(split)) throw new Error("Invalid workspace split tree");
+  return {
+    ...seed,
+    tabs: [...new Map(seed.tabs.map((tab) => [tab.tabId, tab])).values()],
+    split,
+  };
+}
+
 export class FileBackedWorkspaceRegistry
   extends FileBackedRegistry<PersistedWorkspaceRecord>
   implements WorkspaceRegistry
@@ -734,18 +766,27 @@ export class FileBackedWorkspaceRegistry
     record: PersistedWorkspaceRecord,
     context?: WorkspaceMutationContext,
   ): Promise<void> {
+    const persist = () =>
+      this.mutateCache((records) => {
+        const workspace = PersistedWorkspaceRecordSchema.parse({
+          ...record,
+          tabLayout: records.get(record.workspaceId)?.tabLayout ?? record.tabLayout,
+        });
+        records.set(workspace.workspaceId, workspace);
+        return workspace;
+      });
     if (context?.publish === false) {
       const token = context.deferToken ?? Symbol("workspace-defer");
       this.acquireDeferredPublication(record.workspaceId, token);
       try {
-        await super.upsert(record);
+        await persist();
       } catch (error) {
         this.releaseDeferredPublication(record.workspaceId, token);
         throw error;
       }
       return;
     }
-    await super.upsert(record);
+    const workspace = await persist();
     if (record.archivedAt) {
       this.clearAllDeferredHolds(record.workspaceId);
     }
@@ -756,7 +797,7 @@ export class FileBackedWorkspaceRegistry
       await this.notifyMutation({
         kind: "upsert",
         workspaceId: record.workspaceId,
-        workspace: record,
+        workspace,
         ...(context?.expectsInitialAgent ? { expectsInitialAgent: true } : {}),
       });
     } finally {
@@ -887,6 +928,37 @@ export class FileBackedWorkspaceRegistry
     } finally {
       this.resolveDeferredWaitersIfSettled(workspaceId);
     }
+  }
+
+  async applyTabLayout(input: ApplyWorkspaceTabLayoutInput): Promise<WorkspaceTabLayoutState> {
+    const { workspaceId, seed, operations } = input;
+    let state: WorkspaceTabLayoutState | undefined;
+    const [workspace] = await this.mutateMany((records) => {
+      const existing = records.get(workspaceId);
+      if (!existing || existing.archivedAt) throw new Error("Workspace not found");
+      const current = existing.tabLayout;
+      const syncSplits = input.syncSplits();
+      const base = current ?? seedWorkspaceTabLayout(seed, syncSplits);
+      if (
+        syncSplits &&
+        operations.some((op) => op.kind === "split" && !isValidWorkspaceSharedSplit(op.split))
+      ) {
+        throw new Error("Invalid workspace split tree");
+      }
+      const next = applyWorkspaceTabLayoutOperations(base, operations, syncSplits);
+      const revision = current?.revision ?? 0;
+      state = WorkspaceTabLayoutStateSchema.parse({ ...next, revision });
+      if (current && JSON.stringify(current) === JSON.stringify(state)) {
+        return [];
+      }
+      state = { ...next, revision: revision + 1 };
+      return [{ ...existing, tabLayout: state }];
+    });
+    if (workspace && !this.isBroadcastDeferred(workspaceId)) {
+      await this.notifyMutation({ kind: "upsert", workspaceId, workspace });
+    }
+    if (!state) throw new Error("Workspace tab layout unavailable");
+    return state;
   }
 
   async commitWorkspaceLabelMutation<TResult>(input: {

@@ -549,6 +549,7 @@ test("uses one workspace snapshot when reopening an archived workspace", async (
     listActive: () => workspaceRegistry.listActive(),
     get: (workspaceId) => workspaceRegistry.get(workspaceId),
     upsert: (workspace) => workspaceRegistry.upsert(workspace),
+    applyTabLayout: (input) => workspaceRegistry.applyTabLayout(input),
     archive: (workspaceId, archivedAt) => workspaceRegistry.archive(workspaceId, archivedAt),
     remove: (workspaceId) => workspaceRegistry.remove(workspaceId),
   };

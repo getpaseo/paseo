@@ -64,7 +64,8 @@ export interface WorkspaceTabCommands {
   closeToLeft(tabId: string, paneId?: string): Promise<void>;
   closeToRight(tabId: string, paneId?: string): Promise<void>;
   reopenClosed(): Promise<void>;
-  reorder(paneId: string, tabIds: string[]): void;
+  /** `movedTabId` names the dragged tab, so tab sync can send one move with its drop anchors. */
+  reorder(paneId: string, tabIds: string[], movedTabId?: string): void;
 }
 
 export interface WorkspacePaneCommands {
@@ -259,8 +260,8 @@ export function createWorkspaceCommands(
     async reopenClosed() {
       await host.tabs.reopenClosedTab(workspaceKey);
     },
-    reorder(paneId, tabIds) {
-      host.layout.getState().reorderTabsInPane(workspaceKey, paneId, tabIds);
+    reorder(paneId, tabIds, movedTabId) {
+      host.layout.getState().reorderTabsInPane(workspaceKey, paneId, tabIds, movedTabId);
     },
   };
 

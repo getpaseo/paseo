@@ -46,6 +46,7 @@ interface SupportedMutableConfigPatch {
   usage?: { enabled: boolean };
   // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
   browserTools?: { enabled?: boolean };
+  workspaceSplitSync?: MutableDaemonConfig["workspaceSplitSync"];
   providers?: MutableDaemonConfig["providers"];
   removeProviders?: string[];
   metadataGeneration?: Partial<MutableDaemonConfig["metadataGeneration"]>;
@@ -309,6 +310,7 @@ const RELOADABLE_PATHS = [
   "daemon.tools.groups.browser",
   "daemon.usage.enabled",
   "daemon.browserTools.enabled",
+  "daemon.workspaceSplitSync",
   "daemon.hostnames",
   "daemon.cors.allowedOrigins",
   "daemon.trustedProxies",
@@ -342,6 +344,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.tools.groups.browser", "tools.groups.browser"],
   ["daemon.usage.enabled", "usage.enabled"],
   ["daemon.browserTools.enabled", "browserTools.enabled"],
+  ["daemon.workspaceSplitSync", "workspaceSplitSync"],
   ["daemon.hostnames", "hostnames"],
   ["daemon.cors.allowedOrigins", "cors.allowedOrigins"],
   ["daemon.trustedProxies", "trustedProxies"],
@@ -525,6 +528,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...pickRelayPatch(patch.relay),
     ...pickToolsPatch(patch.tools),
     usage: patch.usage,
+    workspaceSplitSync: patch.workspaceSplitSync,
     ...(patch.mcp?.injectIntoAgents !== undefined
       ? { mcp: { injectIntoAgents: patch.mcp.injectIntoAgents } }
       : {}),
@@ -1243,6 +1247,7 @@ function mergeMutableDaemonPatch(
   }
   mergeToolsDaemonPatch(next, patch);
   if (patch.usage) next.usage = patch.usage;
+  if (patch.workspaceSplitSync !== undefined) next.workspaceSplitSync = patch.workspaceSplitSync;
   if (patch.autoArchiveAfterMerge !== undefined) {
     next.autoArchiveAfterMerge = patch.autoArchiveAfterMerge;
   }

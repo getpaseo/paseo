@@ -15,9 +15,7 @@ import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outb
 import type { DaemonProtocolCodec } from "./daemon-protocol-codec.js";
 
 export const strictProtocolCodec: DaemonProtocolCodec = {
-  validateOutbound(input) {
-    return validateWSOutboundMessage(input);
-  },
+  validateOutbound: validateWSOutboundMessage,
   parseInbound(message) {
     return SessionInboundMessageSchema.parse(message);
   },

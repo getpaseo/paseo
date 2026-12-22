@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo } from "react";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { useWorkspaceTabSync } from "@/hooks/use-workspace-tab-sync";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -26,15 +28,27 @@ import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { useWorkspaceScreenModel } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 
-export function useOpenPendingWorkspaceTab({ serverId, workspaceId, key }: WorkspaceRef): void {
+export function useOpenPendingWorkspaceTab({ serverId, workspaceId, key }: WorkspaceRef) {
   const descriptor = useWorkspace(serverId, workspaceId);
   const hasHydratedWorkspaces = useHasHydratedWorkspaces(serverId);
+  const sync = useWorkspaceTabSync({
+    serverId,
+    workspaceId,
+    workspaceKey: key,
+    client: useHostRuntimeClient(serverId),
+    connected: useHostRuntimeIsConnected(serverId),
+    hydrated: useWorkspaceLayoutStoreHydrated(),
+    compact: useIsCompactFormFactor(),
+    workspace: descriptor,
+  });
   useConsumePendingWorkspaceOpen({
+    tabSyncReady: sync.ready,
     onOpened: revealWorkspaceTab,
     workspaceKey: key,
     hasHydratedWorkspaces,
     workspaceExists: descriptor !== null,
   });
+  return sync;
 }
 
 export function useLabelOpenAgentTabs(
@@ -61,6 +75,7 @@ export function useReconcileWorkspaceTabs(
     uiTabs: WorkspaceTab[];
     terminals: WorkspaceTerminals;
     isTerminalCreateActive: boolean;
+    tabSync: ReturnType<typeof useWorkspaceTabSync>;
     agentVisibility: WorkspaceAgentVisibility;
     agentsHydrated: boolean;
   },
@@ -68,6 +83,7 @@ export function useReconcileWorkspaceTabs(
   const { serverId, key } = workspace;
   const { isFocused, uiTabs, terminals, isTerminalCreateActive } = input;
   const { agentVisibility, agentsHydrated } = input;
+  const { ready, allowsAutoOpenTerminal } = input.tabSync;
   const {
     hasSettled,
     isListed: terminalsHydrated,
@@ -82,7 +98,7 @@ export function useReconcileWorkspaceTabs(
     if (!isFocused) {
       return;
     }
-    if (!hasHydratedLayoutStore) {
+    if (!hasHydratedLayoutStore || !ready) {
       return;
     }
 
@@ -102,13 +118,15 @@ export function useReconcileWorkspaceTabs(
         terminalsHydrated,
         terminalsSettled: hasSettled,
         knownTerminalIds,
-        standaloneTerminalIds,
+        standaloneTerminalIds: [...standaloneTerminalIds].filter(allowsAutoOpenTerminal),
         hasActivePendingTerminalCreate: isTerminalCreateActive,
         hasActivePendingDraftCreate,
       }),
     );
   }, [
     agentsHydrated,
+    ready,
+    allowsAutoOpenTerminal,
     hasHydratedLayoutStore,
     isTerminalCreateActive,
     isFocused,

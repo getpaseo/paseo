@@ -12,8 +12,10 @@ import { FilePanelView } from "@/file-panels/view";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
+import { usePaneContext } from "@/panels/pane-context";
 import { getComponentMountKey } from "@/panels/panel-instance-attributes";
 import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { formatFileSize } from "@/utils/format-file-size";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
@@ -55,6 +57,11 @@ export function FilePane({
       downloadFile({ fileName: path.split(/[\\/]/).pop() ?? path, path: target.path });
     }
   }, [downloadFile, path, target]);
+  // Saving a file another client closed while it had unsaved changes finishes that close.
+  const { workspace, tabId } = usePaneContext();
+  const handleSaved = useCallback(() => {
+    useWorkspaceLayoutStore.getState().closeSavedRetainedFile(workspace.key, tabId);
+  }, [tabId, workspace.key]);
   const absolutePath = useMemo(
     () => buildAbsoluteExplorerPath({ workspaceRoot: root, entryPath: path }),
     [path, root],
@@ -131,6 +138,7 @@ export function FilePane({
           params={panelLocation}
           revision={navigationRevision}
           suspendPendingSave={handle.holdWrites}
+          onSaved={handleSaved}
         />
       </View>
     );

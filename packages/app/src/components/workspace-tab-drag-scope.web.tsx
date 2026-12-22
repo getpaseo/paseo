@@ -177,8 +177,8 @@ interface WorkspaceTabDragScopeProps {
   allowCrossPane: boolean;
   workspace: WorkspaceRef;
   uiTabs: WorkspaceTab[];
-  onMoveTabToPane: (tabId: string, paneId: string) => void;
-  onReorderTabsInPane: (paneId: string, tabIds: string[]) => void;
+  onMoveTabToPane: (tabId: string, paneId: string, tabIds?: string[]) => void;
+  onReorderTabsInPane: (paneId: string, tabIds: string[], movedTabId: string) => void;
   onSplitPane: (input: {
     tabId: string;
     targetPaneId: string;
@@ -326,6 +326,7 @@ export function WorkspaceTabDragScope({
           onReorderTabsInPane(
             activeData.paneId,
             nextTabs.map((tab) => tab.tabId),
+            activeData.tabId,
           );
         }
         return;
@@ -333,8 +334,7 @@ export function WorkspaceTabDragScope({
 
       const nextTargetTabIds = targetTabs.map((tab) => tab.tabId);
       nextTargetTabIds.splice(resolvedTabDropPreview.insertionIndex, 0, activeData.tabId);
-      onMoveTabToPane(activeData.tabId, overData.paneId);
-      onReorderTabsInPane(overData.paneId, nextTargetTabIds);
+      onMoveTabToPane(activeData.tabId, overData.paneId, nextTargetTabIds);
     },
     [onMoveTabToPane, onReorderTabsInPane, panesById, tabDropPreview, uiTabs],
   );

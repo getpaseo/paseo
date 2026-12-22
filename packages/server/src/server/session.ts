@@ -1,3 +1,4 @@
+import { syncsWorkspaceSplits } from "@getpaseo/protocol/workspace-tab-layout";
 import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
@@ -3748,6 +3749,8 @@ export class Session {
   }
 
   private dispatchWorkspaceLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    if (msg.type === "workspace.tabs.apply.request")
+      return this.handleWorkspaceTabLayoutApplyRequest(msg);
     return (
       this.dispatchWorkspaceStateMessage(msg) ??
       this.dispatchWorkspaceLabelMessage(msg) ??
@@ -5853,6 +5856,31 @@ export class Session {
         },
       });
       emitResponse(false, null, getErrorMessageOr(error, "Failed to pin workspace"));
+    }
+  }
+
+  private async handleWorkspaceTabLayoutApplyRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.tabs.apply.request" }>,
+  ): Promise<void> {
+    const { requestId, workspaceId, seed, operations, desktop } = request;
+    try {
+      const state = await this.workspaceRegistry.applyTabLayout({
+        workspaceId,
+        seed,
+        operations,
+        syncSplits: () =>
+          syncsWorkspaceSplits(this.daemonConfigStore.get().workspaceSplitSync ?? "off", desktop),
+      });
+      this.emit({
+        type: "workspace.tabs.apply.response",
+        payload: { requestId, state, error: null },
+      });
+    } catch (cause) {
+      const error = getErrorMessageOr(cause, "Failed to update workspace tabs");
+      this.emit({
+        type: "workspace.tabs.apply.response",
+        payload: { requestId, state: null, error },
+      });
     }
   }
 
@@ -8091,6 +8119,7 @@ export class Session {
       }),
       title: result.workspace.title,
       pinnedAt: result.workspace.pinnedAt,
+      tabLayout: result.workspace.tabLayout,
       ...(result.workspace.labels && result.workspace.labels.length > 0
         ? { labels: result.workspace.labels }
         : {}),

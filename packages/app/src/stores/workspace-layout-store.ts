@@ -4,6 +4,11 @@ import { create } from "zustand";
 import { persist, type StateStorage } from "zustand/middleware";
 import type { z } from "zod";
 import { WorkspaceLayoutPersistedStateSchema } from "./workspace-layout-storage";
+import { mergeWorkspaceTabLayout, projectWorkspaceTabLayout } from "./workspace-tab-sync-layout";
+import type {
+  WorkspaceTabLayout,
+  WorkspaceTabLayoutOperation,
+} from "@getpaseo/protocol/workspace-tab-layout";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
 import {
@@ -73,6 +78,7 @@ import {
   buildDeterministicWorkspaceTabId,
   normalizeWorkspaceTabTarget,
 } from "@/workspace-tabs/identity";
+import { getWorkspacePanelAttributes } from "@/panels/panel-instance-attributes";
 import { isSheetTabModified, resolveCompactSheetPolicy } from "@/workspace-tabs/compact-sheet";
 import { panelResourceKey, type CompactSheetPolicy } from "@/panels/panel-manifest";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
@@ -156,12 +162,19 @@ export type WorkspaceTabDestination =
   | { kind: "sheet"; tabId: string };
 
 export interface WorkspaceLayoutStore {
+  /** Identity of the tab moved in a single layout mutation, for the sync observer. */
+  tabMove: { workspaceKey: string; tabId: string } | null;
+  retainedFileClose: { workspaceKey: string } | null;
   /** Deliberate focus, including reselecting the current tab. Never persisted. */
   focusRequest: { workspaceKey: string; tabId: string } | null;
   panelRevisionByWorkspace: Record<string, Record<string, number>>;
   /** Published once by the app shell; callers never pass a form factor to open a tab. */
   layoutMode: WorkspaceLayoutMode;
   pendingOpenByWorkspace: Record<string, OpenWorkspaceTabInput>;
+  pendingSharedTabEditsByWorkspace: Record<string, WorkspaceTabLayoutOperation[]>;
+  setPendingSharedTabEdits: (workspaceKey: string, edits: WorkspaceTabLayoutOperation[]) => void;
+  localSharedTabEditsByWorkspace: Record<string, WorkspaceTabLayoutOperation[]>;
+  setLocalSharedTabEdits: (workspaceKey: string, edits: WorkspaceTabLayoutOperation[]) => void;
   deferOpenTab: (input: OpenWorkspaceTabInput) => null;
   consumePendingOpen: (workspaceKey: string) => string | null;
   /**
@@ -205,6 +218,7 @@ export interface WorkspaceLayoutStore {
   /** Returns the ordinary right-side workspace pane, creating it when absent. */
   ensureSidePane: (workspaceKey: string, options?: { focus: boolean }) => string | null;
   closeTab: (workspaceKey: string, tabId: string) => void;
+  closeSavedRetainedFile: (workspaceKey: string, tabId: string) => void;
   closeTabs: (workspaceKey: string, targets: readonly CloseWorkspaceTabTarget[]) => void;
   getTabDestination: (workspaceKey: string, tabId: string) => WorkspaceTabDestination | null;
   focusTab: (workspaceKey: string, tabId: string) => void;
@@ -218,6 +232,16 @@ export interface WorkspaceLayoutStore {
   setTabState: (workspaceKey: string, tabId: string, state: JsonValue | undefined) => void;
   convertDraftToAgent: (workspaceKey: string, tabId: string, agentId: string) => string | null;
   reconcileTabs: (workspaceKey: string, snapshot: WorkspaceTabSnapshot) => void;
+  projectSharedTabLayout: (
+    workspaceKey: string,
+    syncSplits: boolean,
+    source?: WorkspaceLayoutStore,
+  ) => WorkspaceTabLayout;
+  mergeSharedTabLayout: (
+    workspaceKey: string,
+    remote: WorkspaceTabLayout,
+    syncSplits: boolean,
+  ) => void;
   reorderTabs: (workspaceKey: string, tabIds: string[]) => void;
   getWorkspaceTabs: (workspaceKey: string) => WorkspaceTab[];
   splitPane: (
@@ -241,7 +265,7 @@ export interface WorkspaceLayoutStore {
       focus?: boolean;
     },
   ) => string | null;
-  moveTabToPane: (workspaceKey: string, tabId: string, toPaneId: string) => void;
+  moveTabToPane: (workspaceKey: string, tabId: string, toPaneId: string, tabIds?: string[]) => void;
   /**
    * Dismisses the pane along with whatever it still holds. The Explorer hides so the
    * user can bring it back; every ordinary pane is removed. Callers own tab teardown
@@ -254,7 +278,12 @@ export interface WorkspaceLayoutStore {
   restorePaneFocus: (workspaceKey: string, token: string) => void;
   resizeSplit: (workspaceKey: string, groupId: string, sizes: number[]) => void;
   resizeExplorerSidebar: (workspaceKey: string, width: number) => void;
-  reorderTabsInPane: (workspaceKey: string, paneId: string, tabIds: string[]) => void;
+  reorderTabsInPane: (
+    workspaceKey: string,
+    paneId: string,
+    tabIds: string[],
+    movedTabId?: string,
+  ) => void;
   unpinAgent: (workspaceKey: string, agentId: string) => void;
   hideAgent: (workspaceKey: string, agentId: string) => void;
   unhideAgent: (workspaceKey: string, agentId: string) => void;
@@ -1167,6 +1196,7 @@ function createExplorerSidebarPane(
 
 const PERSISTED_SLICES = [
   "layoutByWorkspace",
+  "pendingSharedTabEditsByWorkspace",
   "pinnedAgentIdsByWorkspace",
   "splitSizesByWorkspace",
   "explorerSidebarWidthByWorkspace",
@@ -1196,6 +1226,9 @@ function createPersistedStateProjection() {
     }
     const state: WorkspaceLayoutPersistedState = {
       layoutByWorkspace,
+      pendingSharedTabEditsByWorkspace: Object.keys(source.pendingSharedTabEditsByWorkspace).length
+        ? source.pendingSharedTabEditsByWorkspace
+        : undefined,
       pinnedAgentIdsByWorkspace: Object.fromEntries(
         Object.entries(source.pinnedAgentIdsByWorkspace).map(([key, agentIds]) => [
           key,
@@ -1229,6 +1262,17 @@ function advancePanelRevision(
   };
 }
 
+function withSharedTabEdits(
+  byWorkspace: Record<string, WorkspaceTabLayoutOperation[]>,
+  workspaceKey: string,
+  edits: WorkspaceTabLayoutOperation[],
+) {
+  const next = { ...byWorkspace };
+  if (edits.length) next[workspaceKey] = edits;
+  else delete next[workspaceKey];
+  return next;
+}
+
 export function createWorkspaceLayoutStore(
   ids: WorkspaceLayoutIdSource = defaultWorkspaceLayoutIds,
   storage: StateStorage = AsyncStorage,
@@ -1257,6 +1301,26 @@ export function createWorkspaceLayoutStore(
         },
         panelRevisionByWorkspace: {},
         pendingOpenByWorkspace: {},
+        pendingSharedTabEditsByWorkspace: {},
+        setPendingSharedTabEdits: (workspaceKey, edits) => {
+          set((state) => ({
+            pendingSharedTabEditsByWorkspace: withSharedTabEdits(
+              state.pendingSharedTabEditsByWorkspace,
+              workspaceKey,
+              edits,
+            ),
+          }));
+        },
+        localSharedTabEditsByWorkspace: {},
+        setLocalSharedTabEdits: (workspaceKey, edits) => {
+          set((state) => ({
+            localSharedTabEditsByWorkspace: withSharedTabEdits(
+              state.localSharedTabEditsByWorkspace,
+              workspaceKey,
+              edits,
+            ),
+          }));
+        },
         deferOpenTab: (input) => {
           set((state) => ({
             pendingOpenByWorkspace: {
@@ -1279,6 +1343,8 @@ export function createWorkspaceLayoutStore(
         layoutMode: resolveInitialWorkspaceLayoutMode(),
         sheetsByWorkspace: {},
         focusRequest: null,
+        tabMove: null,
+        retainedFileClose: null,
         layoutByWorkspace: {},
         splitSizesByWorkspace: {},
         explorerSidebarWidthByWorkspace: {},
@@ -1572,6 +1638,12 @@ export function createWorkspaceLayoutStore(
           }));
           return result.paneId;
         },
+        closeSavedRetainedFile: (workspaceKey, tabId) => {
+          const tab = get()
+            .getWorkspaceTabs(workspaceKey)
+            .find((candidate) => candidate.tabId === tabId);
+          if (tab?.retainedAfterRemoteClose) get().closeTab(workspaceKey, tabId);
+        },
         closeTab: (workspaceKey, tabId) => {
           const normalizedWorkspaceKey = trimNonEmpty(workspaceKey);
           const normalizedTabId = trimNonEmpty(tabId);
@@ -1600,6 +1672,9 @@ export function createWorkspaceLayoutStore(
             }
 
             return {
+              retainedFileClose: match.tab.retainedAfterRemoteClose
+                ? { workspaceKey: normalizedWorkspaceKey }
+                : null,
               ...withoutFocusRestoration(state, normalizedWorkspaceKey),
               ...reconcileRememberedSidePane(state, normalizedWorkspaceKey, nextLayout),
               ...withUpdatedWorkspaceLayout(state, normalizedWorkspaceKey, nextLayout),
@@ -1945,6 +2020,52 @@ export function createWorkspaceLayoutStore(
 
           return result.tabId;
         },
+        projectSharedTabLayout: (workspaceKey, syncSplits, source = get()) => {
+          const layout = getWorkspaceLayout(source.layoutByWorkspace, workspaceKey);
+          return projectWorkspaceTabLayout({
+            layout,
+            explorerId: resolveExplorerSidebarPaneId(
+              layout,
+              source.explorerSidebarPaneIdByWorkspace[workspaceKey],
+            ),
+            hidden: source.hiddenAgentIdsByWorkspace[workspaceKey],
+            pinned: source.pinnedAgentIdsByWorkspace[workspaceKey],
+            sizes: source.splitSizesByWorkspace[workspaceKey],
+            syncSplits,
+          });
+        },
+        mergeSharedTabLayout: (workspaceKey, remote, syncSplits) => {
+          set((state) => {
+            const current = getWorkspaceLayout(state.layoutByWorkspace, workspaceKey);
+            const explorerId = resolveExplorerSidebarPaneId(
+              current,
+              state.explorerSidebarPaneIdByWorkspace[workspaceKey],
+            );
+            const { layout, sizes } = mergeWorkspaceTabLayout({
+              layout: current,
+              explorerId,
+              sizes: state.splitSizesByWorkspace[workspaceKey],
+              remote,
+              syncSplits,
+              isFileModified: (tabId) => getWorkspacePanelAttributes(workspaceKey, tabId).modified,
+            });
+            return {
+              ...reconcileRememberedSidePane(state, workspaceKey, layout),
+              layoutByWorkspace: { ...state.layoutByWorkspace, [workspaceKey]: layout },
+              splitSizesByWorkspace: sizes
+                ? { ...state.splitSizesByWorkspace, [workspaceKey]: sizes }
+                : state.splitSizesByWorkspace,
+              hiddenAgentIdsByWorkspace: {
+                ...state.hiddenAgentIdsByWorkspace,
+                [workspaceKey]: new Set(remote.hiddenAgentIds),
+              },
+              pinnedAgentIdsByWorkspace: {
+                ...state.pinnedAgentIdsByWorkspace,
+                [workspaceKey]: new Set(remote.pinnedAgentIds),
+              },
+            };
+          });
+        },
         reconcileTabs: (workspaceKey, snapshot) => {
           const normalizedWorkspaceKey = trimNonEmpty(workspaceKey);
           if (!normalizedWorkspaceKey) {
@@ -2085,6 +2206,7 @@ export function createWorkspaceLayoutStore(
           }
 
           set((state) => ({
+            tabMove: { workspaceKey: normalizedWorkspaceKey, tabId: normalizedTabId },
             ...withoutFocusRestoration(state, normalizedWorkspaceKey),
             ...withUpdatedWorkspaceLayout(state, normalizedWorkspaceKey, result.layout),
             ...withRequestedSplitSizes(state, normalizedWorkspaceKey, {
@@ -2145,7 +2267,7 @@ export function createWorkspaceLayoutStore(
 
           return result.paneId;
         },
-        moveTabToPane: (workspaceKey, tabId, toPaneId) => {
+        moveTabToPane: (workspaceKey, tabId, toPaneId, tabIds) => {
           const normalizedWorkspaceKey = trimNonEmpty(workspaceKey);
           const normalizedTabId = trimNonEmpty(tabId);
           const normalizedToPaneId = trimNonEmpty(toPaneId);
@@ -2182,10 +2304,17 @@ export function createWorkspaceLayoutStore(
             if (!nextLayout) {
               return state;
             }
+            const orderedLayout = tabIds
+              ? (reorderPaneTabsInLayout({
+                  layout: nextLayout,
+                  paneId: normalizedToPaneId,
+                  tabIds,
+                }) ?? nextLayout)
+              : nextLayout;
             const restoredLayout =
               normalizedToPaneId === explorerSidebarPaneId
-                ? restoreWorkspaceLayout(nextLayout, explorerSidebarPaneId)
-                : nextLayout;
+                ? restoreWorkspaceLayout(orderedLayout, explorerSidebarPaneId)
+                : orderedLayout;
             const normalizedNextLayout = keepWorkspaceFocusOutOfExplorerSidebar(
               restoredLayout,
               explorerSidebarPaneId,
@@ -2194,6 +2323,7 @@ export function createWorkspaceLayoutStore(
             const rememberedSidePaneId = state.sidePaneIdByWorkspace[normalizedWorkspaceKey];
 
             return {
+              tabMove: { workspaceKey: normalizedWorkspaceKey, tabId: normalizedTabId },
               ...withoutFocusRestoration(state, normalizedWorkspaceKey),
               ...withUpdatedWorkspaceLayout(state, normalizedWorkspaceKey, normalizedNextLayout),
               sidePaneIdByWorkspace:
@@ -2397,7 +2527,7 @@ export function createWorkspaceLayoutStore(
             },
           }));
         },
-        reorderTabsInPane: (workspaceKey, paneId, tabIds) => {
+        reorderTabsInPane: (workspaceKey, paneId, tabIds, movedTabId) => {
           const normalizedWorkspaceKey = trimNonEmpty(workspaceKey);
           const normalizedPaneId = trimNonEmpty(paneId);
           if (!normalizedWorkspaceKey || !normalizedPaneId) {
@@ -2415,6 +2545,9 @@ export function createWorkspaceLayoutStore(
             }
 
             return {
+              tabMove: movedTabId
+                ? { workspaceKey: normalizedWorkspaceKey, tabId: movedTabId }
+                : null,
               ...withoutFocusRestoration(state, normalizedWorkspaceKey),
               ...withUpdatedWorkspaceLayout(state, normalizedWorkspaceKey, nextLayout),
             };
@@ -2508,6 +2641,8 @@ export function createWorkspaceLayoutStore(
           set((state) => {
             const hasAny =
               normalizedWorkspaceKey in state.pendingOpenByWorkspace ||
+              normalizedWorkspaceKey in state.pendingSharedTabEditsByWorkspace ||
+              normalizedWorkspaceKey in state.localSharedTabEditsByWorkspace ||
               normalizedWorkspaceKey in state.layoutByWorkspace ||
               normalizedWorkspaceKey in state.splitSizesByWorkspace ||
               normalizedWorkspaceKey in state.explorerSidebarWidthByWorkspace ||
@@ -2553,6 +2688,16 @@ export function createWorkspaceLayoutStore(
             return {
               ...withSheets(state, normalizedWorkspaceKey, NO_SHEETS),
               pendingOpenByWorkspace,
+              pendingSharedTabEditsByWorkspace: withSharedTabEdits(
+                state.pendingSharedTabEditsByWorkspace,
+                normalizedWorkspaceKey,
+                [],
+              ),
+              localSharedTabEditsByWorkspace: withSharedTabEdits(
+                state.localSharedTabEditsByWorkspace,
+                normalizedWorkspaceKey,
+                [],
+              ),
               pullRequestTabAutoOpenedByWorkspace,
               layoutByWorkspace,
               splitSizesByWorkspace,
@@ -2610,6 +2755,7 @@ export function createWorkspaceLayoutStore(
           return {
             ...currentState,
             layoutByWorkspace,
+            pendingSharedTabEditsByWorkspace: result.data.pendingSharedTabEditsByWorkspace ?? {},
             pinnedAgentIdsByWorkspace: Object.fromEntries(
               Object.entries(result.data.pinnedAgentIdsByWorkspace ?? {}).map(([key, agentIds]) => [
                 key,
@@ -2708,6 +2854,7 @@ interface PendingWorkspaceOpenReadiness {
   workspaceKey: string;
   hasHydratedWorkspaces: boolean;
   workspaceExists: boolean;
+  tabSyncReady: boolean;
   onOpened: (workspaceKey: string, tabId: string | null) => void;
 }
 
@@ -2723,9 +2870,10 @@ export function useConsumePendingWorkspaceOpen({
   workspaceKey,
   hasHydratedWorkspaces,
   workspaceExists,
+  tabSyncReady,
   onOpened,
 }: PendingWorkspaceOpenReadiness): void {
-  const workspaceReady = hasHydratedWorkspaces && workspaceExists;
+  const workspaceReady = hasHydratedWorkspaces && workspaceExists && tabSyncReady;
   const pending = useWorkspaceLayoutStore((state) => state.pendingOpenByWorkspace[workspaceKey]);
   const layoutHydrated = useWorkspaceLayoutStoreHydrated();
   useLayoutEffect(() => {

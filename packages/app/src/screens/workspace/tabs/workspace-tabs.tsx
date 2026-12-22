@@ -105,9 +105,9 @@ export function WorkspaceTabs({
     [commands, host, paneId],
   );
   const handleReorder = useCallback(
-    (tabIds: string[]) => {
+    (tabIds: string[], movedTabId: string) => {
       if (paneId) {
-        commands.tabs.reorder(paneId, tabIds);
+        commands.tabs.reorder(paneId, tabIds, movedTabId);
       }
     },
     [commands, paneId],

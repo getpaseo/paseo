@@ -704,6 +704,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "agent.metadata.update.request": loc,
   "workspace.metadata.update.request": loc,
   "workspace.pin.set.request": loc,
+  "workspace.tabs.apply.request": loc,
   "workspace.base_branch.set.request": loc,
   "workspace.recovery.inspect.request": loc,
   "workspace.archive.inspect.request": (msg, ctx) =>
@@ -1230,6 +1231,7 @@ const OUTBOUND_FILTERS: {
   "workspace.mark_unread.response": "unrestricted",
   "workspace.metadata.update.response": "unrestricted",
   "workspace.pin.set.response": "unrestricted",
+  "workspace.tabs.apply.response": "unrestricted",
   "workspace.recovery.inspect.response": "unrestricted",
   "workspace.recovery.restore.response": "unrestricted",
   "workspace.script.list.response": "unrestricted",

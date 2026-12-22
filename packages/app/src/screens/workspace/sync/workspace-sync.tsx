@@ -81,7 +81,7 @@ export function WorkspaceSync({
   usePrepareWorkspaceRoute(workspace);
   useScriptStatusDemand(workspace, isFocused);
   usePrefetchWorkspaceProviders(workspace, isFocused, showsChat(focusedPane));
-  useOpenPendingWorkspaceTab(workspace);
+  const tabSync = useOpenPendingWorkspaceTab(workspace);
   useObserveTerminalCreateConditions(workspace, terminals.canCreateNow);
   useObserveWorkspaceScripts(workspace, terminals);
   useDismissExplorerOnHardwareBack(workspace, isFocused);
@@ -95,6 +95,7 @@ export function WorkspaceSync({
     target: activeTab?.target ?? null,
   });
   useReconcileWorkspaceTabs(workspace, {
+    tabSync,
     isFocused,
     uiTabs,
     terminals,

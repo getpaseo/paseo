@@ -20,6 +20,7 @@ export interface NavigateToWorkspaceInput {
 export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   getSessionWorkspaces: (serverId: string) => Map<string, WorkspaceDescriptor> | null | undefined;
   isWorkspaceLayoutHydrated: () => boolean;
+  shouldWaitForTabSync: (serverId: string) => boolean;
   deferOpenTab: (input: OpenWorkspaceTabInput) => null;
   navigateToRoute: (route: string) => void;
   revealTab: (workspaceKey: string, tabId: string | null) => void;
@@ -45,7 +46,10 @@ export function navigateToWorkspace(
     workspaces,
     workspaceId: input.workspaceId,
   });
-  const shouldDeferOpen = !resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated();
+  const shouldDeferOpen =
+    !resolvedWorkspaceId ||
+    !deps.isWorkspaceLayoutHydrated() ||
+    deps.shouldWaitForTabSync(input.serverId);
   const openTab: NavigateToWorkspaceDeps["openTab"] = (request) => {
     if (shouldDeferOpen) return deps.deferOpenTab(request);
     const tabId = deps.openTab(request);
