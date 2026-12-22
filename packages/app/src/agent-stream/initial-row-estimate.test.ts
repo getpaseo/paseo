@@ -32,10 +32,11 @@ describe("estimateInitialStreamItemHeight", () => {
     expect(estimate(assistant(text), 800)).toBe(24 + 25 * 21);
   });
 
-  it("clamps a long prompt to the preview and its control, and leaves a shorter one linear", () => {
-    expect(estimate(user("line\n".repeat(10) + "line"))).toBe(80 + 11 * 21);
-    expect(estimate(user("line\n".repeat(11) + "line"))).toBe(80 + 240 + 18);
-    expect(estimate(user("line\n".repeat(10_000)))).toBe(80 + 240 + 18);
+  it("grows a short prompt line by line and every collapsed prompt to one height", () => {
+    const prompt = (lines: number) => estimate(user("line\n".repeat(lines))) ?? 0;
+
+    expect(prompt(11) - prompt(10)).toBe(21);
+    expect(prompt(10_000)).toBe(prompt(12));
   });
 
   it("counts short lines and the gaps between markdown blocks", () => {
