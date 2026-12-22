@@ -17,6 +17,20 @@ export type HarnessSessionInfo = SessionInfo & {
 };
 
 export class V2Harness {
+  holdNextSessionRead() {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const read = this.api.session.get;
+    this.api.session.get = async (...args) => {
+      this.api.session.get = read;
+      const snapshot = await read(...args);
+      started.resolve();
+      await release.promise;
+      return snapshot;
+    };
+    return { started: started.promise, release: release.resolve };
+  }
+
   readonly info: HarnessSessionInfo = {
     id: "session",
     projectID: "project",
@@ -204,11 +218,11 @@ export class V2Harness {
       form: { list: async () => [], reply: unexpected, cancel: unexpected },
       create: async (input = {}) => {
         this.creates.push(input);
-        return this.info;
+        return structuredClone(this.info);
       },
       get: async () => {
         if (this.sessionGetError) throw this.sessionGetError;
-        return this.info;
+        return structuredClone(this.info);
       },
       update: async (input) => {
         this.updates.push(input);
@@ -219,8 +233,12 @@ export class V2Harness {
         return this.active ? { [this.info.id]: { type: "running" as const } } : {};
       },
       remove: async () => undefined,
-      switchAgent: unexpected,
-      switchModel: unexpected,
+      switchAgent: async ({ agent }) => {
+        this.info.agent = agent;
+      },
+      switchModel: async ({ model }) => {
+        this.info.model = model;
+      },
       environment: async (input) => {
         this.environments.push(input);
       },
