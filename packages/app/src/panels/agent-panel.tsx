@@ -1420,6 +1420,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
 
   // Empty space stays box-none so a tap there reaches the dock background, which closes the
   // keyboard. A new agent's draft has no list to claim it.
+  // ChatHistoryLoadingOverlay lives inside this container so cold history fetches cover only the
+  // chat stream and keep the composer visible and interactive.
   const dockContent = (
     <View style={styles.contentContainer} pointerEvents="box-none">
       {streamContent}
@@ -1427,24 +1429,22 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       {showHistorySyncError ? (
         <TimelineSyncErrorCallout isRetrying={isRetryingHistorySync} onRetry={retryTimelineSync} />
       ) : null}
-    </View>
-  );
 
-  const dockOverlay = (
-    <>
       <ChatHistoryLoadingOverlay
         serverId={serverId}
         agentId={agentId}
         showHistorySyncOverlay={showHistorySyncOverlay}
         showInitialHistoryOverlay={historyPresentation.showInitialHistoryOverlay}
       />
+    </View>
+  );
 
-      <TimelineSyncStatus
-        sync={historyPresentation.showsSyncStatus ? timelineSync : null}
-        toast={toast}
-        onDismiss={dismiss}
-      />
-    </>
+  const dockOverlay = (
+    <TimelineSyncStatus
+      sync={historyPresentation.showsSyncStatus ? timelineSync : null}
+      toast={toast}
+      onDismiss={dismiss}
+    />
   );
 
   const dock = (
