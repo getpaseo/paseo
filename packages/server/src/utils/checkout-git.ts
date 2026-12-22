@@ -731,12 +731,14 @@ async function tryResolveMergeBase(cwd: string, baseRef: string): Promise<string
 type FileStat = { additions: number; deletions: number; isBinary: boolean } | null;
 
 // Parsed patches need a stable wire format regardless of terminal presentation settings.
+// Both `--no-ext-diff` and `--no-textconv` also keep repository config from launching commands.
 export function buildGitPatchArgs(command: "diff" | "show", extra: string[]): string[] {
   return [
     "-c",
     "diff.suppressBlankEmpty=false",
     command,
     "--no-ext-diff",
+    "--no-textconv",
     "--no-color",
     "--src-prefix=a/",
     "--dst-prefix=b/",

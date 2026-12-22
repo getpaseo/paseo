@@ -232,7 +232,8 @@
                 "statSync"
               ],
               // TODO: legacy realpath helpers still serve install-origin validation and other synchronous consumers; migrate remaining callers before removing them.
-              "utils/path.ts": ["realpathSync"]
+              // existsSync: synchronous ownership checks identify every saved workspace path once, and a probe is far cheaper than a thrown realpath error per missing one.
+              "utils/path.ts": ["existsSync", "realpathSync"]
             }
           }
         ]
