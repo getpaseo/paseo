@@ -700,10 +700,10 @@ describe("built-in Claude and Codex instances", () => {
     await entries();
     await expect
       .poll(async () => (await entries())["claude-work"].signInCommand, settles)
-      .toContain(path.join(home, "providers", "claude-work"));
+      .toContain(createProviderInstanceStorage({ paseoHome: home }).directoryPath("claude-work"));
     await expect
       .poll(async () => (await entries())["codex-work"].signInCommand, settles)
-      .toContain(path.join(home, "providers", "codex-work"));
+      .toContain(createProviderInstanceStorage({ paseoHome: home }).directoryPath("codex-work"));
 
     const { clients } = manager.getAgentManagerProviderState();
     const workStore = clients["codex-work"].nativeSessionStoreKey?.();
@@ -733,14 +733,17 @@ describe("built-in Claude and Codex instances", () => {
     await manager.setInstanceSecrets("claude-zai", { apiKey: SECRET });
     const { clients } = manager.getAgentManagerProviderState();
     await clients["codex-work"].resolveUsageLaunch?.();
-    const codexHome = path.join(home, "providers", "codex-work");
-    expect(existsSync(path.join(codexHome, "config.toml"))).toBe(true);
+    await clients["claude-work"].resolveUsageLaunch?.();
+    const storage = createProviderInstanceStorage({ paseoHome: home });
+    const directories = ["claude-work", "codex-work"].map((id) => storage.directoryPath(id));
+    const existing = () => directories.filter((directory) => existsSync(directory));
+    expect(existing()).toEqual(directories);
 
     manager.applyMutableProviderConfig(configured(), {
       removeProviders: ["claude-work", "claude-zai", "codex-work"],
     });
 
-    await expect.poll(() => existsSync(codexHome), settles).toBe(false);
+    await expect.poll(existing, settles).toEqual([]);
     await expect.poll(filesHoldingSecret, settles).toEqual([]);
   });
 });

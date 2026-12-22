@@ -36,9 +36,9 @@ describe("Claude instance hooks", () => {
 
   beforeEach(async () => {
     home = await createTempDir("claude-instance-");
-    instanceDir = path.join(home, "providers", ID);
     userConfigDir = path.join(home, "user-claude");
     storage = createProviderInstanceStorage({ paseoHome: home });
+    instanceDir = storage.directoryPath(ID);
   });
 
   function instance(
@@ -146,6 +146,14 @@ describe("Claude instance hooks", () => {
     const port = instance({ instanceSettings: { authMode } });
 
     await expect(port.resolveRuntime()).rejects.toThrow(secret);
+  });
+
+  // Claude Code reads an empty value as unset, which is the user's main account.
+  test("an instance with its own directory does not launch with a blank CLAUDE_CONFIG_DIR", async () => {
+    const port = instance({ instanceDir: true, env: { CLAUDE_CONFIG_DIR: "" } });
+
+    await expect(port.resolveRuntime()).rejects.toThrow("CLAUDE_CONFIG_DIR");
+    await expect(port.signInCommand()).rejects.toThrow("CLAUDE_CONFIG_DIR");
   });
 
   async function writeUserConfig(): Promise<void> {

@@ -51,9 +51,9 @@ describe("Codex instance hooks", () => {
 
   beforeEach(async () => {
     home = await createTempDir("codex-instance-");
-    instanceDir = path.join(home, "providers", ID);
     userHome = path.join(home, "user-codex");
     storage = createProviderInstanceStorage({ paseoHome: home });
+    instanceDir = storage.directoryPath(ID);
   });
 
   function instance(
@@ -129,7 +129,7 @@ describe("Codex instance hooks", () => {
     await expect(config()).resolves.toBe(FILE_STORE);
   });
 
-  test("the user's config.toml is kept, and written only once", async () => {
+  test("the user's config.toml keeps its content and gets the setting once", async () => {
     const written = '# mine\nmodel = "gpt-5"\n\n[projects."/work"]\ntrust_level = "trusted"\n';
     await writeConfig(`\uFEFF${written}`);
 
@@ -195,6 +195,14 @@ describe("Codex instance hooks", () => {
     const port = instance({ instanceSettings: { authMode: "api_key" } });
 
     await expect(port.resolveRuntime()).rejects.toThrow("apiKey");
+  });
+
+  // Codex reads an empty value as unset, which is the user's main account.
+  test("an instance with its own directory does not launch with a blank CODEX_HOME", async () => {
+    const port = instance({ instanceDir: true, env: { CODEX_HOME: "" } });
+
+    await expect(port.resolveRuntime()).rejects.toThrow("CODEX_HOME");
+    await expect(port.signInCommand()).rejects.toThrow("CODEX_HOME");
   });
 
   async function writeUserHome(): Promise<void> {

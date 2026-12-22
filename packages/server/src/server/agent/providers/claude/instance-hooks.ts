@@ -4,7 +4,10 @@ import { z } from "zod";
 import type { ProviderConfigField, ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 
-import { linkStaticEntries } from "../../provider-instances/index.js";
+import {
+  linkStaticEntries,
+  ProviderInstanceConfigurationError,
+} from "../../provider-instances/index.js";
 import { claudeConfigDir } from "./project-dir.js";
 
 const SettingsSchema = z.object({
@@ -112,7 +115,13 @@ export function createClaudeInstanceHooks(
   return {
     instanceSettings: { fields: FIELDS, schema: SettingsSchema },
 
-    resolveInstance({ instanceDir, settings, secrets }) {
+    resolveInstance({ id, instanceDir, settings, secrets, env: instanceEnv }) {
+      // The instance's own env wins at launch, and an empty value reads as the main directory.
+      if (instanceDir && instanceEnv.CLAUDE_CONFIG_DIR === "") {
+        throw new ProviderInstanceConfigurationError(
+          `Provider "${id}" sets an empty CLAUDE_CONFIG_DIR in env, which would use your main Claude account. Remove it.`,
+        );
+      }
       const { authMode, baseUrl } = settings;
       const env: Record<string, string> = {};
       if (instanceDir) env.CLAUDE_CONFIG_DIR = instanceDir;

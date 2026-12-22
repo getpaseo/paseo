@@ -4,7 +4,10 @@ import { z } from "zod";
 import type { ProviderConfigField, ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 
 import { writeFileAtomic } from "../../../atomic-file.js";
-import { linkStaticEntries } from "../../provider-instances/index.js";
+import {
+  linkStaticEntries,
+  ProviderInstanceConfigurationError,
+} from "../../provider-instances/index.js";
 import { resolveCodexHomeDir } from "./home.js";
 import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./model-provider.js";
 
@@ -113,6 +116,12 @@ export function createCodexInstanceHooks(
     instanceSettings: { fields: FIELDS, schema: SettingsSchema },
 
     resolveInstance({ id, instanceDir, settings, secrets, env: instanceEnv }) {
+      // The instance's own env wins at launch, and an empty value reads as the main home.
+      if (instanceDir && instanceEnv.CODEX_HOME === "") {
+        throw new ProviderInstanceConfigurationError(
+          `Provider "${id}" sets an empty CODEX_HOME in env, which would use your main Codex account. Remove it.`,
+        );
+      }
       const { authMode, baseUrl } = settings;
       const env: Record<string, string> = {};
       if (instanceDir) env.CODEX_HOME = instanceDir;
