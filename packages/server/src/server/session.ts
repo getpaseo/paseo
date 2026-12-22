@@ -1686,6 +1686,7 @@ export class Session {
       assertAutomationAllowed: (workspaceId) =>
         assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
       getGlobalServicePorts: () => this.daemonConfigStore.readServicePorts(),
+      lifecycle: this.commandLifecycle,
     });
     this.workspaceDirectory = new WorkspaceDirectory({
       getArchivingAt: (workspaceId) => this.workspaceArchiveOperations.getArchivingAt(workspaceId),

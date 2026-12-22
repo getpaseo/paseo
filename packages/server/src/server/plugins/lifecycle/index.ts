@@ -174,7 +174,7 @@ const beforeSchemas = {
     .object({
       workspaceId: z.string().nullable(),
       cwd: z.string(),
-      purpose: z.enum(["setup", "teardown"]),
+      purpose: z.enum(["setup", "teardown", "port"]),
       command: z.string(),
       env: z.record(z.string(), z.string()),
       wrap: launchWrapSchema,

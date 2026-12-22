@@ -173,16 +173,25 @@ export type PrepareWorktreeLifecycleCommand = (
   command: WorktreeLifecycleCommand,
 ) => Promise<PreparedWorktreeLifecycleCommand>;
 
+interface PrepareLifecycleCommandOptions {
+  prepare: PrepareWorktreeLifecycleCommand | undefined;
+  command: WorktreeLifecycleCommand;
+  fail: (message: string) => Error;
+}
+
 /**
  * Asks the hooks how to run `command`. Resolves to `null` when `signal` aborts first, such as at the
  * teardown deadline or when archive cancels setup; the command must then not start.
  */
-async function prepareLifecycleCommand(options: {
-  prepare: PrepareWorktreeLifecycleCommand | undefined;
-  command: WorktreeLifecycleCommand;
-  signal: AbortSignal | undefined;
-  fail: (message: string) => Error;
-}): Promise<PreparedWorktreeLifecycleCommand | null> {
+export async function prepareLifecycleCommand(
+  options: PrepareLifecycleCommandOptions & { signal?: never },
+): Promise<PreparedWorktreeLifecycleCommand>;
+export async function prepareLifecycleCommand(
+  options: PrepareLifecycleCommandOptions & { signal: AbortSignal | undefined },
+): Promise<PreparedWorktreeLifecycleCommand | null>;
+export async function prepareLifecycleCommand(
+  options: PrepareLifecycleCommandOptions & { signal?: AbortSignal },
+): Promise<PreparedWorktreeLifecycleCommand | null> {
   const { prepare, command, signal } = options;
   if (signal?.aborted) return null;
   if (!prepare) return { env: command.env };

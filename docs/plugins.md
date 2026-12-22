@@ -580,7 +580,7 @@ change requests; `remove` and `restore` fall back to built-in Git when the plugi
 [worktree managers reference](../public-docs/reference/plugins.md#worktree-managers) and
 `plugin-examples/worktrunk`.
 
-`terminal.create.before` runs in `withTerminalCreateHook`, which wraps the daemon's one terminal manager, so every creation path is covered and adopted terminals are not; callers pass an `origin` to name the source. `command.run.before` runs inside the setup and teardown runners through `commandRunHook`. Setup and archive dependencies take `lifecycle` as a required field so a new caller cannot skip the hook by omission; pass `null` only where no plugins run.
+`terminal.create.before` runs in `withTerminalCreateHook`, which wraps the daemon's one terminal manager, so every creation path is covered and adopted terminals are not; callers pass an `origin` to name the source. `command.run.before` runs inside the setup and teardown runners and the service port allocator through `commandRunHook`. Setup, archive, and workspace script dependencies take `lifecycle` as a required field so a new caller cannot skip the hook by omission; pass `null` only where no plugins run.
 
 Both hooks change only `env` and a [launch wrap](#launch-wrap); `keepSelectedWrap` in the lifecycle
 module applies the one-wrap rule to all three wrap hooks. The terminal wrap becomes the terminal's

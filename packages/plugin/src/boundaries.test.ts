@@ -798,7 +798,8 @@ describe("lifecycle hook SDK types", () => {
         });
         server.addHook("command.run.before", async ({ request }) => {
           const workspace: string | null = request.workspaceId;
-          const purpose: "setup" | "teardown" = request.purpose;
+          const purpose: "setup" | "teardown" | "port" = request.purpose;
+          const runsPortScript: boolean = request.purpose === "port";
           // @ts-expect-error A command's purpose is read-only.
           request.purpose = "setup";
           // @ts-expect-error The configured command is read-only; return a wrap instead.
