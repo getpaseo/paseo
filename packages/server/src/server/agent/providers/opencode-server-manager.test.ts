@@ -234,26 +234,12 @@ describe("OpenCodeServerManager generations", () => {
   });
 
   test("shutdown stops a startup still allocating its port before it spawns", async () => {
-    const { runtime } = createTestManager([4478, 4479]);
-    let releasePort!: () => void;
-    const portHeld = new Promise<void>((resolve) => {
-      releasePort = resolve;
-    });
-    const manager = new OpenCodeServerManager({
-      logger: createTestLogger(),
-      managedProcesses: runtime.managedProcesses,
-      portAllocator: async () => {
-        await portHeld;
-        return runtime.allocatePort();
-      },
-      resolveCommandPrefix: runtime.resolveCommandPrefix,
-      spawnServerProcess: runtime.spawnServerProcess,
-      terminateProcess: runtime.terminateProcess,
-    });
+    const portAllocation = createGate();
+    const { manager, runtime } = createTestManager([4478, 4479], { portAllocation });
 
     const acquisition = manager.acquireCurrent();
     const shutdown = manager.shutdown();
-    releasePort();
+    portAllocation.open();
     await shutdown;
 
     await expect(acquisition).rejects.toThrow("OpenCode server manager shut down");
@@ -266,21 +252,10 @@ describe("OpenCodeServerManager generations", () => {
   });
 
   test("shutdown stops a rotation that has not started its server yet", async () => {
-    const { runtime } = createTestManager([4490, 4491], { autoAnnounce: false });
-    let releaseStop!: () => void;
-    const stopHeld = new Promise<void>((resolve) => {
-      releaseStop = resolve;
-    });
-    const manager = new OpenCodeServerManager({
-      logger: createTestLogger(),
-      managedProcesses: runtime.managedProcesses,
-      portAllocator: runtime.allocatePort,
-      resolveCommandPrefix: runtime.resolveCommandPrefix,
-      spawnServerProcess: runtime.spawnServerProcess,
-      terminateProcess: async (target, options) => {
-        await stopHeld;
-        return runtime.terminateProcess(target, options);
-      },
+    const termination = createGate();
+    const { manager, runtime } = createTestManager([4490, 4491], {
+      autoAnnounce: false,
+      termination,
     });
 
     const first = manager.acquireCurrent();
@@ -288,7 +263,7 @@ describe("OpenCodeServerManager generations", () => {
     const rotation = manager.acquireNew();
     await runtime.settle();
     const shutdown = manager.shutdown();
-    releaseStop();
+    termination.open();
     await shutdown;
 
     await expect(first).rejects.toThrow();
@@ -462,7 +437,7 @@ describe("OpenCodeServerManager idle grace period", () => {
 
   test("a lease released while shutdown terminates its server starts no grace period", async () => {
     vi.useFakeTimers();
-    const termination = createTerminationGate();
+    const termination = createGate();
     const { manager } = createTestManager([4746], { termination });
     const lease = await manager.acquireCurrent();
 
@@ -475,27 +450,37 @@ describe("OpenCodeServerManager idle grace period", () => {
     await Promise.all([shutdown, released]);
   });
 
-  test.each([
-    { stop: "idle expiry", begin: async () => void (await vi.advanceTimersByTimeAsync(60_000)) },
-    {
-      stop: "a forced refresh",
-      begin: async (manager: OpenCodeServerManager) => {
-        manager.acquireNew().catch(() => undefined);
-      },
-    },
-  ])("shutdown waits for an idle server that $stop is still terminating", async ({ begin }) => {
+  test("shutdown waits for an expired server that is still terminating", async () => {
     vi.useFakeTimers();
-    const termination = createTerminationGate();
-    const { manager, runtime } = createTestManager([4751, 4752], { termination });
+    const termination = createGate();
+    const { manager, runtime } = createTestManager([4751], { termination });
     await probeOnce(manager);
-    await begin(manager);
-    await termination.entered;
+    await vi.advanceTimersByTimeAsync(60_000);
 
     const terminatedAtShutdown = manager.shutdown().then(() => [...runtime.terminatedPorts]);
     await vi.advanceTimersByTimeAsync(0);
     termination.open();
 
     expect(await terminatedAtShutdown).toEqual([4751]);
+  });
+
+  test("shutdown waits for the idle server a forced refresh is still stopping", async () => {
+    vi.useFakeTimers();
+    const termination = createGate();
+    const { manager, runtime } = createTestManager([4756, 4757], { termination });
+    await probeOnce(manager);
+    const refresh = expect(manager.acquireNew()).rejects.toThrow(
+      "OpenCode server manager shut down",
+    );
+    await termination.entered;
+
+    const terminatedAtShutdown = manager.shutdown().then(() => [...runtime.terminatedPorts]);
+    await vi.advanceTimersByTimeAsync(0);
+    termination.open();
+
+    expect(await terminatedAtShutdown).toEqual([4756]);
+    await refresh;
+    expect(runtime.launchedPorts).toEqual([4756]);
   });
 
   test("an idle server that exits on its own is replaced on the next probe", async () => {
@@ -640,7 +625,8 @@ function createTestManager(
     opencodeHomeDir?: string;
     logger?: Logger;
     idleGraceMs?: number;
-    termination?: TerminationGate;
+    termination?: Gate;
+    portAllocation?: Gate;
   } = {},
 ): {
   manager: OpenCodeServerManager;
@@ -650,12 +636,17 @@ function createTestManager(
   const runtime = new FakeOpenCodeServerRuntime(ports, {
     autoAnnounce: options.autoAnnounce ?? true,
   });
+  const { portAllocation } = options;
+  const heldPortAllocator: OpenCodePortAllocator = async () => {
+    await portAllocation?.hold();
+    return runtime.allocatePort();
+  };
   const manager = new OpenCodeServerManager({
     logger: options.logger ?? createTestLogger(),
     baseEnv: options.baseEnv,
     idleGraceMs: options.idleGraceMs,
     managedProcesses: runtime.managedProcesses,
-    portAllocator: runtime.allocatePort,
+    portAllocator: portAllocation ? heldPortAllocator : runtime.allocatePort,
     resolveCommandPrefix: runtime.resolveCommandPrefix,
     ...(opencodeHomeDir ? { resolveHomeDir: () => opencodeHomeDir } : {}),
     spawnServerProcess: runtime.spawnServerProcess,
@@ -665,6 +656,7 @@ function createTestManager(
     },
   });
   cleanups.push(() => {
+    portAllocation?.open();
     options.termination?.open();
     return manager.shutdown();
   });
@@ -676,14 +668,14 @@ async function probeOnce(manager: OpenCodeServerManager): Promise<void> {
   await lease.release();
 }
 
-interface TerminationGate {
-  /** Resolves once a termination is waiting on the gate. */
+interface Gate {
+  /** Resolves once a caller is waiting on the gate. */
   entered: Promise<void>;
   hold: () => Promise<void>;
   open: () => void;
 }
 
-function createTerminationGate(): TerminationGate {
+function createGate(): Gate {
   let enter!: () => void;
   const entered = new Promise<void>((resolve) => {
     enter = resolve;
