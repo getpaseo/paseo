@@ -36,11 +36,11 @@ import {
   listPaseoWorktrees,
   UnknownBranchError,
 } from "../utils/worktree.js";
-import { buildForkLocalBranchName } from "../utils/change-request-checkout.js";
 import { MissingCheckoutTargetError } from "./resolve-worktree-creation-intent.js";
 import { createWorktreeCore as createCoreWorktree } from "./worktree-core.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { createWithWorktrunk } from "../../../../plugin-examples/worktrunk/server/wt.js";
+import { withUntrustedPullRefHead } from "./test-utils/untrusted-pull-ref-forge.js";
 
 function createGitHubServiceStub(): ForgeService {
   return {
@@ -90,27 +90,6 @@ function createGitHubServiceStub(): ForgeService {
     mergePullRequest: async () => ({ success: true }),
     isAuthenticated: async () => true,
     invalidate: () => {},
-  };
-}
-
-// A head the forge serves only as a pull ref of the base repository: nothing about its checkout
-// is cross-repository, and the forge still does not trust it.
-function createUntrustedPullRefForge(): ForgeService {
-  return {
-    ...createGitHubServiceStub(),
-    buildPrLocalBranchName: ({ headRef, checkoutTarget }) =>
-      buildForkLocalBranchName({ headRef, ...checkoutTarget }),
-    getPullRequestCheckoutTarget: async ({ number }) => ({
-      number,
-      baseRefName: "main",
-      headRefName: `refs/pull/${number}/head`,
-      headOwnerLogin: null,
-      headRepositorySshUrl: null,
-      headRepositoryUrl: null,
-      isCrossRepository: false,
-      headRefKind: "pull-ref",
-      headTrust: { trusted: false, headRepository: "owner/repo" },
-    }),
   };
 }
 
@@ -3063,7 +3042,7 @@ exit 1
       const { tempDir, repoDir, paseoHome } = createGitHubPrRemoteRepo();
       cleanupPaths.push(tempDir);
       const deps = createCoreDeps({
-        forge: { forge: "gitea", service: createUntrustedPullRefForge() },
+        forge: { forge: "gitea", service: withUntrustedPullRefHead(createGitHubServiceStub()) },
       });
       const checkoutSource = { kind: "change_request" as const, forge: "gitea", number: 123 };
       const expectedSource = { ...checkoutSource, headRepository: "owner/repo" };
@@ -3132,7 +3111,7 @@ exit 1
         { cwd: repoDir, action: "checkout", githubPrNumber: 123, paseoHome },
         {
           ...createCoreDeps({
-            forge: { forge: "gitea", service: createUntrustedPullRefForge() },
+            forge: { forge: "gitea", service: withUntrustedPullRefHead(createGitHubServiceStub()) },
           }),
           lifecycle: {
             before: async (name, request) => {

@@ -50,6 +50,7 @@ import { createWorkspaceScriptsService } from "./session/workspace-scripts/works
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
+import { withUntrustedPullRefHead } from "./test-utils/untrusted-pull-ref-forge.js";
 
 interface LegacyCreateWorktreeTestOptions {
   branchName: string;
@@ -495,21 +496,7 @@ describe("create-agent worktree setup boundary", () => {
       stdio: "pipe",
     });
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir, stdio: "pipe" });
-    const github: ForgeService = {
-      ...createGitHubServiceStub(),
-      getPullRequestCheckoutTarget: async ({ number }) => ({
-        number,
-        baseRefName: "main",
-        headRefName: `refs/pull/${number}/head`,
-        headOwnerLogin: null,
-        headRepositorySshUrl: null,
-        headRepositoryUrl: null,
-        isCrossRepository: false,
-        headRefKind: "pull-ref",
-        headTrust: { trusted: false, headRepository: "owner/repo" },
-      }),
-      buildPrLocalBranchName: ({ checkoutTarget }) => `pr-${checkoutTarget.number}`,
-    };
+    const github = withUntrustedPullRefHead(createGitHubServiceStub());
     const workspaces = new Map<string, PersistedWorkspaceRecord>();
     const assertAutomationAllowed = (workspaceId: string) =>
       assertWorkspaceAutomationAllowedForWorkspace(
@@ -517,6 +504,7 @@ describe("create-agent worktree setup boundary", () => {
         workspaceId,
       );
     const setupPromises: Promise<void>[] = [];
+    const emitted: SessionOutboundMessage[] = [];
     const terminals = createTerminalManagerStub();
 
     const checkout = await createPaseoWorktreeWorkflow(
@@ -531,7 +519,7 @@ describe("create-agent worktree setup boundary", () => {
         },
         emitWorkspaceUpdateForWorkspaceId: async () => {},
         cacheWorkspaceSetupSnapshot: () => {},
-        emit: () => {},
+        emit: (message) => emitted.push(message),
         sessionLogger: createLogger(),
         terminalManager: terminals.manager,
         scriptRuntimeStore: null,
@@ -542,9 +530,20 @@ describe("create-agent worktree setup boundary", () => {
       },
       { cwd: repoDir, action: "checkout", githubPrNumber: 123, paseoHome },
     );
-    // The workflow starts setup from a zero-delay timer; let it fire, then drain what it started.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await Promise.all(setupPromises);
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        type: "workspace_setup_progress",
+        payload: expect.objectContaining({
+          status: "blocked",
+          blockedSource: {
+            kind: "change_request",
+            forge: "github",
+            number: 123,
+            headRepository: "owner/repo",
+          },
+        }),
+      }),
+    );
     expect(setupPromises).toHaveLength(0);
     expect(existsSync(path.join(repoDir, setupMarker))).toBe(false);
 

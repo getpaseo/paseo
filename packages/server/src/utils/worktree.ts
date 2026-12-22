@@ -310,7 +310,7 @@ export type WorktreeSource =
       localBranchName?: string;
       pushRemoteUrl?: string;
       trackOriginHead?: boolean;
-      /** Set when the forge does not trust the head to run workspace automation. */
+      /** Set for a head the forge does not trust; marks the push remote added for it. */
       untrustedSource?: PaseoWorktreeUntrustedSource;
     }
   | {
@@ -2090,7 +2090,6 @@ async function createWorktreeAtRepositoryRoot({
     if (sourcePlan.branchName) {
       await applyWorktreeRemotePlan(cwd, sourcePlan.branchName, sourcePlan);
     }
-    const untrustedSource = await recordUntrustedBranch(cwd, source, sourcePlan.branchName);
 
     await writePaseoWorktreeMetadata(worktreePath, {
       baseRefName: sourcePlan.metadataBaseRefName,
@@ -2098,7 +2097,6 @@ async function createWorktreeAtRepositoryRoot({
       ...(sourcePlan.changeRequestLookupTarget
         ? { changeRequestLookupTarget: sourcePlan.changeRequestLookupTarget }
         : {}),
-      ...(untrustedSource ? { untrustedSource } : {}),
     });
 
     await seedPaseoConfigFile({ sourceCwd: cwd, targetCwd: worktreePath });
@@ -2430,14 +2428,12 @@ async function adoptPluginWorktree(
   }
 
   const metadata = await resolveWorktreeMetadata({ cwd, source, branchName, resolvedBaseRef });
-  const untrustedSource = await recordUntrustedBranch(cwd, source, branchName);
   await writePaseoWorktreeMetadata(normalizedPath, {
     baseRefName: metadata.metadataBaseRefName,
     ...(metadata.metadataBaseRef ? { baseRef: metadata.metadataBaseRef } : {}),
     ...(metadata.changeRequestLookupTarget
       ? { changeRequestLookupTarget: metadata.changeRequestLookupTarget }
       : {}),
-    ...(untrustedSource ? { untrustedSource } : {}),
     worktreeManagerPluginId,
   });
   await seedPaseoConfigFile({ sourceCwd: cwd, targetCwd: normalizedPath });
@@ -3184,18 +3180,6 @@ function hasControlChars(value: string): boolean {
 
 function encodeUntrustedSourceConfigValue(untrustedSource: PaseoWorktreeUntrustedSource): string {
   return JSON.stringify(UntrustedWorktreeSourceSchema.parse(untrustedSource));
-}
-
-/** Marks the branch of an untrusted change-request checkout, and returns that provenance. */
-async function recordUntrustedBranch(
-  cwd: string,
-  source: WorktreeSource,
-  branchName: string | null,
-): Promise<PaseoWorktreeUntrustedSource | undefined> {
-  if (source.kind !== "checkout-change-request" || !source.untrustedSource) return undefined;
-  const { untrustedSource } = source;
-  if (branchName) await setBranchUntrustedSource({ cwd, branchName, untrustedSource });
-  return untrustedSource;
 }
 
 /** Records change-request untrusted provenance on a local branch in git config. */
