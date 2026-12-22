@@ -981,7 +981,7 @@ export default function contribute(client: PluginClientContext) {
 
 ### 服务端入口 {#server-entry}
 
-`server.dataDir`、`server.host` 和异步服务端入口**需要高于 0.22.3 的 Paseo 版本**。使用它们时，请把 `requirements.paseo` 设为 `>0.22.3`。
+**尚未发布的 API。** 发布插件前，请将 `requirements.paseo` 设置为首次包含 `server.dataDir`、`server.host` 和异步服务端入口的版本。
 
 服务端入口可以是 `async` 函数。请在注册处理函数之前，在这里加载已保存的状态或打开数据库：
 

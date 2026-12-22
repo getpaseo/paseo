@@ -251,18 +251,42 @@ export default function contribute(server: PluginServerContext) {
   }
 }, 60_000);
 
-test("a server plugin reads its host and keeps its data directory across its lifecycle", async () => {
-  const pluginDirectory = await createTempDir("data-dir-plugin-");
+/** Installs a server-only plugin on a fresh daemon. `close` shuts down the client and daemon. */
+async function installServerPlugin({ id, source }: { id: string; source: string }) {
+  const pluginDirectory = await createTempDir(`${id}-plugin-`);
   await writeFile(
     path.join(pluginDirectory, "paseo-plugin.json"),
     JSON.stringify({
-      id: "data-dir",
+      id,
       requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
     }),
   );
-  await writeFile(
-    path.join(pluginDirectory, "index.server.ts"),
-    `import { appendFile, readFile, writeFile } from "node:fs/promises";
+  await writeFile(path.join(pluginDirectory, "index.server.ts"), source);
+
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.4.0",
+  });
+  const close = async () => {
+    await client.close();
+    await daemon.close();
+  };
+  try {
+    await client.connect();
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await expect(client.installDirectoryPlugin(pluginDirectory)).resolves.toMatchObject({
+      status: "running",
+    });
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return { pluginDirectory, daemon, client, close };
+}
+
+test("a server plugin reads its host and keeps its data directory across its lifecycle", async () => {
+  const source = `import { appendFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
@@ -288,22 +312,15 @@ export default async function contribute(server) {
     stops: (await read("stops.txt")).split("\\n").filter(Boolean).length,
   }));
   return () => appendFile(path.join(server.dataDir, "stops.txt"), "stop\\n");
-}`,
-  );
+}`;
 
-  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
-    appVersion: "0.4.0",
+  const { pluginDirectory, daemon, client, close } = await installServerPlugin({
+    id: "data-dir",
+    source,
   });
   const inspect = () => client.invokePluginRpc("data-dir", "inspect", {});
 
   try {
-    await client.connect();
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await expect(client.installDirectoryPlugin(pluginDirectory)).resolves.toMatchObject({
-      status: "running",
-    });
     const host = {
       id: client.getLastServerInfoMessage()?.serverId,
       label: getHostName(),
@@ -330,23 +347,12 @@ export default async function contribute(server) {
     await client.installDirectoryPlugin(pluginDirectory);
     await expect(inspect()).resolves.toMatchObject({ startedWith: "kept", starts: 4, stops: 3 });
   } finally {
-    await client.close();
-    await daemon.close();
+    await close();
   }
 }, 60_000);
 
 test("a call-scoped context.paseo kept after its handler returns says so", async () => {
-  const pluginDirectory = await createTempDir("retained-paseo-plugin-");
-  await writeFile(
-    path.join(pluginDirectory, "paseo-plugin.json"),
-    JSON.stringify({
-      id: "retained-paseo",
-      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
-    }),
-  );
-  await writeFile(
-    path.join(pluginDirectory, "index.server.ts"),
-    `import { defineRpc } from "@getpaseo/plugin";
+  const source = `import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 const retain = defineRpc({ name: "retain", input: z.object({}), output: z.object({}) });
@@ -393,19 +399,11 @@ export default function contribute(server) {
     return failures;
   });
   return () => {};
-}`,
-  );
+}`;
 
-  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
-    appVersion: "0.4.0",
-  });
+  const { client, close } = await installServerPlugin({ id: "retained-paseo", source });
 
   try {
-    await client.connect();
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(pluginDirectory);
     await client.invokePluginRpc("retained-paseo", "retain", {});
 
     const disposed =
@@ -428,8 +426,7 @@ export default function contribute(server) {
       derivedConfig: disposed,
     });
   } finally {
-    await client.close();
-    await daemon.close();
+    await close();
   }
 }, 60_000);
 

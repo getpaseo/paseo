@@ -1353,8 +1353,8 @@ Cleanup can be async. Release timers, watchers, sockets, and other resources cre
 
 ### Server entry {#server-entry}
 
-**Requires a Paseo release newer than 0.22.3** for `server.dataDir`, `server.host`, and an async
-server entry. Set `requirements.paseo` to `>0.22.3` when you use them.
+**Unreleased API.** Set `requirements.paseo` to the release that introduces `server.dataDir`,
+`server.host`, and async server entries before publishing your plugin.
 
 The server entry can be `async`. Load saved state or open a database there, before you register
 handlers:
