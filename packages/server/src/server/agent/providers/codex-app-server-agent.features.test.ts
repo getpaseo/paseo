@@ -538,6 +538,54 @@ describe("Codex app-server provider controls", () => {
     }
   });
 
+  test.each([
+    { planModel: "gpt-5.4", tier: "priority", expected: "priority" },
+    { planModel: "gpt-5.4", tier: "fast", expected: "fast" },
+    { planModel: "other-model", tier: "priority", expected: "default" },
+  ])(
+    "sends $expected on Plan model $planModel without catalog data",
+    async ({ planModel, tier, expected }) => {
+      const appServer = createFakeCodexAppServer({
+        "model/list": () => ({ data: [] }),
+        "collaborationMode/list": () => ({
+          data: [
+            { name: "Code", mode: "code", model: "gpt-5.4" },
+            { name: "Plan", mode: "plan", model: planModel },
+          ],
+        }),
+      });
+      const session = new CodexAppServerAgentSession(
+        createConfig({
+          model: "gpt-5.4",
+          thinkingOptionId: "high",
+          providerOptions: { service_tier: tier },
+        }),
+        { sessionId: "thread-1" },
+        createTestLogger(),
+        async () => appServer.child,
+      );
+      try {
+        await session.connect();
+        await session.setModel(null);
+        const patch = await session.applyOptions({ plan_mode: true });
+        await session.startTurn("plan");
+        await expect(appServer.waitForTurnStart()).resolves.toMatchObject({
+          serviceTier: expected,
+          collaborationMode: { settings: { model: planModel } },
+        });
+        if (expected === "default") expect(patch).toEqual({ service_tier: "default" });
+        else {
+          expect(patch).toEqual({});
+          await expect(
+            session.applyOptions({ plan_mode: false, service_tier: tier }),
+          ).resolves.toEqual({});
+        }
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("restores Fast on Astra and preserves it when switching supported models", async () => {
     const { session, appServer } = await createConnectedSession({
       model: "gpt-6-astra",

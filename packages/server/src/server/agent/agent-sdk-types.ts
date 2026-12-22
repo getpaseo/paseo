@@ -1106,6 +1106,8 @@ export async function checkClientAvailability(
 }
 
 export interface AgentClient {
+  /** Leave omitted models unset so the session can apply workspace defaults. */
+  readonly resolvesModelAtSessionStart?: boolean;
   /** Internal identity of a native session store shared across provider profiles. */
   nativeSessionStoreKey?(): string;
 
