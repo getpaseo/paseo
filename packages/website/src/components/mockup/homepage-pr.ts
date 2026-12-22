@@ -5,4 +5,5 @@ export const HOMEPAGE_PR = {
   number: NUMBER,
   title: "Rebuild the homepage around live Paseo workflows",
   url: `github.com/getpaseo/paseo/pull/${NUMBER}`,
+  changes: { add: "1.9k", remove: "684" },
 };

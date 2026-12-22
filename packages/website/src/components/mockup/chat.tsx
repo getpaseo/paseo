@@ -276,7 +276,7 @@ export function ProgressTrack() {
         </ComposerPill>
         <SubagentsPill count={DELEGATED_TASKS.length} />
         <ComposerPill>
-          <DiffStat add="1.9k" remove="684" />
+          <DiffStat {...HOMEPAGE_PR.changes} />
         </ComposerPill>
       </div>
     </ComposerTrack>

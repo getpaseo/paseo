@@ -125,8 +125,8 @@ function Composer() {
     <div className="shrink-0 px-[18px] pt-[10px] pb-[30px]">
       <div className="mb-[16px]">
         <span className="inline-flex items-center gap-[6px] rounded-full border border-mock-border-accent px-[13px] py-[6px] text-[15px] tabular-nums">
-          <span className="text-mock-success">+1.9k</span>
-          <span className="text-mock-danger">-684</span>
+          <span className="text-mock-success">+{HOMEPAGE_PR.changes.add}</span>
+          <span className="text-mock-danger">-{HOMEPAGE_PR.changes.remove}</span>
         </span>
       </div>
       <div className="rounded-[22px] border border-mock-border-accent bg-mock-surface1 px-[17px] pt-[15px] pb-[13px]">
