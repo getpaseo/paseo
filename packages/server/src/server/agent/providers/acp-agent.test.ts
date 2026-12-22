@@ -2853,6 +2853,8 @@ describe("ACPAgentClient catalog discovery with probeModelThinking", () => {
   async function fetchProbedCatalog(input: {
     providerOptions?: Record<string, unknown>;
     rejectModel?: string;
+    /** The agent accepts the switch to this model but reports that it stayed where it was. */
+    ignoreModel?: string;
     extraModels?: NonNullable<NewSessionResponse["models"]>["availableModels"];
   }) {
     const requests: string[] = [];
@@ -2892,6 +2894,9 @@ describe("ACPAgentClient catalog discovery with probeModelThinking", () => {
         }
         if (value === input.rejectModel) {
           throw new RequestError(-32602, `unknown model ${value}`);
+        }
+        if (value === input.ignoreModel) {
+          return { configOptions: modelConfigOptions(currentModel, currentLevel) };
         }
         currentModel = value;
         currentLevel = BASE_LEVELS[value] ? currentLevel : undefined;
@@ -3011,6 +3016,25 @@ describe("ACPAgentClient catalog discovery with probeModelThinking", () => {
       defaultThinkingOptionId: "high",
       markedDefault: "high",
     });
+    expect(models.find(({ id }) => id === "large-xhigh")).toMatchObject({
+      thinking: ["low", "medium", "high"],
+      defaultThinkingOptionId: "medium",
+      markedDefault: "medium",
+    });
+    expect(requests).toEqual([
+      "session/new",
+      "set:model-option=base",
+      "set:model-option=large",
+      "close",
+    ]);
+  });
+
+  test("stops at a switch the agent does not confirm", async () => {
+    const { models, requests } = await fetchProbedCatalog({
+      providerOptions: { probeModelThinking: true },
+      ignoreModel: "large",
+    });
+
     expect(models.find(({ id }) => id === "large-xhigh")).toMatchObject({
       thinking: ["low", "medium", "high"],
       defaultThinkingOptionId: "medium",

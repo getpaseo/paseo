@@ -1053,9 +1053,10 @@ export async function resolveACPModelThinkingByProbe({
       if (deriveCurrentConfigValue(options, "model") !== value) {
         logger.warn(
           { model: value },
-          `${provider} catalog probe could not confirm the switch to model "${value}"; leaving its thinking options unknown`,
+          `${provider} catalog probe could not confirm the switch to model "${value}"; stopping the probe`,
         );
-        continue;
+        // The session may still be on another model, so later reads could describe the wrong one.
+        break;
       }
       probed.set(value, deriveSelectorOptions(options, "thought_level"));
     } catch (error) {
