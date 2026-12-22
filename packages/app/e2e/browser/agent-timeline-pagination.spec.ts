@@ -1,5 +1,5 @@
 import { expect, test } from "../support/fixtures";
-import { openAgentChat } from "../support/helpers/mock-agent";
+import { openAgentChat, openAgentRoute } from "../support/helpers/mock-agent";
 import {
   withSpokenTimeline,
   captureSpokenTimeline,
@@ -221,7 +221,8 @@ test.describe("Agent timeline pagination", () => {
     try {
       await makeLoadedTimelineFitViewport(page);
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentChat(page, agent);
+      // The chat stays covered until its history fills the viewport.
+      await openAgentRoute(page, agent);
       await scrollTimelineToOldestLoadedEdge(page);
       await history.expectRequestedPages(1);
       await expect(page.getByTestId("load-older-history-spinner")).toBeVisible();
