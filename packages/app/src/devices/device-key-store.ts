@@ -4,7 +4,8 @@ import {
   parseDeviceKeypairJson,
   serializeDeviceKeypairJson,
   type DeviceKeypair,
-  type PerDaemonDeviceKeyStore,
+  type DeviceKeyStore,
+  type PerDaemonDeviceKeys,
 } from "@getpaseo/client";
 import { isPlaceholderServerId } from "@/types/host-connection";
 
@@ -27,7 +28,8 @@ export interface AppDeviceKeyStoreDeps {
 }
 
 /** One key per host. A placeholder serverId names no host, so nothing is ever stored under one. */
-export interface AppDeviceKeyStore extends PerDaemonDeviceKeyStore {
+export interface AppDeviceKeyStore extends DeviceKeyStore {
+  perDaemon: PerDaemonDeviceKeys;
   /** Forgets this device's key on a host, for good. */
   deleteKeypair(serverId: string): Promise<void>;
   /** This device's public key on a host, if it has one. Reading never creates one. */
@@ -49,19 +51,24 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
   const { storage } = deps;
   // Only what storage lacks, so a key another tab removed is not used again from memory.
   const unsaved = new Map<string, UnsavedKey>();
-  // A connection still in flight when its host is removed must not write the key back.
-  const forgotten = new Set<string>();
+  // Keys made here and not yet written. Admissions write no others, so none can bring back a key
+  // that was removed, in this tab or another.
+  const unwritten = new WeakSet<DeviceKeypair>();
   let pending: Promise<unknown> = Promise.resolve();
 
   const storageKey = (serverId: string) => `${HOST_KEYPAIR_STORAGE_PREFIX}${serverId}`;
-  const forgottenEntry = (serverId: string, keypair: DeviceKeypair) =>
-    `${serverId} ${keypair.publicKeyB64}`;
 
   /** Operations run in call order, so a read never misses a save or delete made before it. */
   function inOrder<T>(operation: () => Promise<T>): Promise<T> {
     const result = pending.then(operation);
     pending = result.catch(() => {});
     return result;
+  }
+
+  function mintKeypair(): DeviceKeypair {
+    const keypair = generateDeviceKeypair();
+    unwritten.add(keypair);
+    return keypair;
   }
 
   async function readAdmitted(serverId: string): Promise<DeviceKeypair | null> {
@@ -71,43 +78,43 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
     return raw === null ? null : parseDeviceKeypairJson(raw);
   }
 
+  async function write(serverId: string, keypair: DeviceKeypair): Promise<void> {
+    // Held until the write succeeds: the host has this key, so it must not be lost.
+    unsaved.set(serverId, { keypair, admitted: true });
+    await storage.setItem(storageKey(serverId), serializeDeviceKeypairJson(keypair));
+    unsaved.delete(serverId);
+    unwritten.delete(keypair);
+  }
+
   function getKeypair(serverId: string): Promise<DeviceKeypair | null> {
     return inOrder(() => readAdmitted(serverId));
   }
 
-  function saveKeypair(serverId: string, keypair: DeviceKeypair): Promise<void> {
-    return inOrder(async () => {
-      if (isPlaceholderServerId(serverId)) return;
-      if (forgotten.has(forgottenEntry(serverId, keypair))) return;
-      // Held until the write succeeds: the host has admitted this key, so it must not be lost.
-      unsaved.set(serverId, { keypair, admitted: true });
-      await storage.setItem(storageKey(serverId), serializeDeviceKeypairJson(keypair));
-      unsaved.delete(serverId);
-    });
-  }
-
   return {
-    getKeypair,
-    saveKeypair,
+    perDaemon: {
+      getKeypair,
+      saveKeypair(serverId: string, keypair: DeviceKeypair): Promise<void> {
+        return inOrder(async () => {
+          if (isPlaceholderServerId(serverId) || !unwritten.has(keypair)) return;
+          await write(serverId, keypair);
+        });
+      },
+    },
     getOrCreateKeypair(serverId?: string): Promise<DeviceKeypair> {
       return inOrder(async () => {
-        if (serverId === undefined || isPlaceholderServerId(serverId)) {
-          return generateDeviceKeypair();
-        }
+        if (serverId === undefined || isPlaceholderServerId(serverId)) return mintKeypair();
         const existing = (await readAdmitted(serverId)) ?? unsaved.get(serverId)?.keypair;
         if (existing) return existing;
-        const keypair = generateDeviceKeypair();
+        const keypair = mintKeypair();
         unsaved.set(serverId, { keypair, admitted: false });
         return keypair;
       });
     },
     deleteKeypair(serverId: string): Promise<void> {
       return inOrder(async () => {
-        const held = unsaved.get(serverId)?.keypair;
-        const stored = await readAdmitted(serverId);
-        for (const keypair of [held, stored]) {
-          if (keypair) forgotten.add(forgottenEntry(serverId, keypair));
-        }
+        const held = unsaved.get(serverId);
+        // A connection still in flight may yet be admitted with the key being removed.
+        if (held) unwritten.delete(held.keypair);
         unsaved.delete(serverId);
         await storage.removeItem(storageKey(serverId));
       });
@@ -121,7 +128,10 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
       const shared = raw === null ? null : parseDeviceKeypairJson(raw);
       if (shared) {
         for (const serverId of savedServerIds) {
-          if (!(await getKeypair(serverId))) await saveKeypair(serverId, shared);
+          if (isPlaceholderServerId(serverId)) continue;
+          await inOrder(async () => {
+            if (!(await readAdmitted(serverId))) await write(serverId, shared);
+          });
         }
       }
       // Written last: an interrupted migration runs again on the next launch.

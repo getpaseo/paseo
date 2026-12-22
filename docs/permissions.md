@@ -23,7 +23,7 @@ The app keeps one device key per daemon, so hosts cannot correlate a device by i
 
 - Removing a host deletes its key.
 - A refused connection never deletes a key. The relay can refuse a key that a direct connection to the same daemon is using.
-- Storage is the source of truth. Memory holds only keys not yet written, so a key removed in another browser tab is not used again.
+- Storage is the source of truth. Memory holds only keys not yet written, so a key removed in another browser tab is not used again. Each new key is written once, so signing in cannot bring a removed key back.
 - A host without a key gets a new one. Never fall back to `@paseo:device-keypair-v1`, the single key older builds shared: it is copied once onto the hosts saved at upgrade, and a fallback would sign a removed and re-added host back in.
 
 The CLI and SDK file store (`client-keypair.json`) still holds one key for every daemon.

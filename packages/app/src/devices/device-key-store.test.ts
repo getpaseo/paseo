@@ -46,7 +46,7 @@ describe("createAppDeviceKeyStore", () => {
     expect(await store.peekPublicKeyB64("srv_a")).toBeNull();
     expect(items.size).toBe(0);
 
-    await store.saveKeypair("srv_a", first);
+    await store.perDaemon.saveKeypair("srv_a", first);
 
     const reloaded = createAppDeviceKeyStore({ storage });
     expect((await reloaded.getOrCreateKeypair("srv_a")).privateKeyBytes).toEqual(
@@ -66,9 +66,9 @@ describe("createAppDeviceKeyStore", () => {
         },
       },
     });
-    const keypair = generateDeviceKeypair();
+    const keypair = await store.getOrCreateKeypair();
 
-    const save = store.saveKeypair("srv_a", keypair);
+    const save = store.perDaemon.saveKeypair("srv_a", keypair);
     const reconnect = store.getOrCreateKeypair("srv_a");
     written.resolve();
     await save;
@@ -76,26 +76,43 @@ describe("createAppDeviceKeyStore", () => {
     expect((await reconnect).publicKeyB64).toBe(keypair.publicKeyB64);
   });
 
-  it("keeps a key whose write failed, and writes it at the next admission", async () => {
+  it("writes a new key once, trying again at the next admission if the write fails", async () => {
     const { storage } = inMemoryStorage();
-    let failures = 1;
+    let attempts = 0;
     const store = createAppDeviceKeyStore({
       storage: {
         ...storage,
         setItem: async (key, value) => {
-          if (failures-- > 0) throw new Error("disk full");
+          attempts += 1;
+          if (attempts === 1) throw new Error("disk full");
           await storage.setItem(key, value);
         },
       },
     });
-    const keypair = generateDeviceKeypair();
+    const keypair = await store.getOrCreateKeypair("srv_a");
 
-    await expect(store.saveKeypair("srv_a", keypair)).rejects.toThrow("disk full");
+    await expect(store.perDaemon.saveKeypair("srv_a", keypair)).rejects.toThrow("disk full");
     expect((await store.getOrCreateKeypair("srv_a")).publicKeyB64).toBe(keypair.publicKeyB64);
-    await store.saveKeypair("srv_a", keypair);
+    await store.perDaemon.saveKeypair("srv_a", keypair);
+    await store.perDaemon.saveKeypair("srv_a", keypair);
 
+    expect(attempts).toBe(2);
     const reloaded = createAppDeviceKeyStore({ storage });
     expect(await reloaded.peekPublicKeyB64("srv_a")).toBe(keypair.publicKeyB64);
+  });
+
+  it("does not write back a key another tab removed while this one was signing in", async () => {
+    const { items, storage } = inMemoryStorage();
+    const thisTab = createAppDeviceKeyStore({ storage });
+    const otherTab = createAppDeviceKeyStore({ storage });
+    const enrolled = await thisTab.getOrCreateKeypair("srv_a");
+    await thisTab.perDaemon.saveKeypair("srv_a", enrolled);
+    const inFlight = await thisTab.getOrCreateKeypair("srv_a");
+
+    await otherTab.deleteKeypair("srv_a");
+    await thisTab.perDaemon.saveKeypair("srv_a", inFlight);
+
+    expect(items.size).toBe(0);
   });
 
   it("stops using a key that another tab removed", async () => {
@@ -103,11 +120,11 @@ describe("createAppDeviceKeyStore", () => {
     const thisTab = createAppDeviceKeyStore({ storage });
     const otherTab = createAppDeviceKeyStore({ storage });
     const removed = await thisTab.getOrCreateKeypair("srv_a");
-    await thisTab.saveKeypair("srv_a", removed);
+    await thisTab.perDaemon.saveKeypair("srv_a", removed);
 
     await otherTab.deleteKeypair("srv_a");
 
-    expect(await thisTab.getKeypair("srv_a")).toBeNull();
+    expect(await thisTab.perDaemon.getKeypair("srv_a")).toBeNull();
     expect((await thisTab.getOrCreateKeypair("srv_a")).publicKeyB64).not.toBe(removed.publicKeyB64);
   });
 
@@ -117,7 +134,7 @@ describe("createAppDeviceKeyStore", () => {
 
     const unknown = await store.getOrCreateKeypair();
     const placeholder = await store.getOrCreateKeypair("local:direct:localhost:6767");
-    await store.saveKeypair("local:direct:localhost:6767", placeholder);
+    await store.perDaemon.saveKeypair("local:direct:localhost:6767", placeholder);
 
     expect(placeholder.publicKeyB64).not.toBe(unknown.publicKeyB64);
     expect(items.size).toBe(0);
@@ -127,10 +144,9 @@ describe("createAppDeviceKeyStore", () => {
     const { items, storage } = inMemoryStorage();
     const store = createAppDeviceKeyStore({ storage });
     const removed = await store.getOrCreateKeypair("srv_a");
-    await store.saveKeypair("srv_a", removed);
 
     await store.deleteKeypair("srv_a");
-    await store.saveKeypair("srv_a", removed);
+    await store.perDaemon.saveKeypair("srv_a", removed);
 
     expect(items.size).toBe(0);
     expect((await store.getOrCreateKeypair("srv_a")).publicKeyB64).not.toBe(removed.publicKeyB64);
@@ -148,9 +164,9 @@ describe("createAppDeviceKeyStore", () => {
   it("copies the shared key onto saved hosts once, keeping a key a host already has", async () => {
     const { items, storage } = inMemoryStorage();
     const shared = storeSharedKey(items);
-    const own = generateDeviceKeypair();
     const store = createAppDeviceKeyStore({ storage });
-    await store.saveKeypair("srv_own", own);
+    const own = await store.getOrCreateKeypair("srv_own");
+    await store.perDaemon.saveKeypair("srv_own", own);
 
     await store.migrateSharedKeypair(["srv_saved", "srv_own", "local:placeholder"]);
     await createAppDeviceKeyStore({ storage }).migrateSharedKeypair(["srv_saved_later"]);

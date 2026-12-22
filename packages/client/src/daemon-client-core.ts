@@ -220,7 +220,7 @@ export {
   signDeviceAuthChallenge,
   type DeviceKeypair,
   type DeviceKeyStore,
-  type PerDaemonDeviceKeyStore,
+  type PerDaemonDeviceKeys,
 } from "./device-auth.js";
 import type {
   AgentOptionControl,
@@ -9288,13 +9288,13 @@ export class DaemonClientCore {
       daemonPublicKeyB64: challenge.daemonPublicKeyB64,
       nonce: challenge.nonce,
     };
-    const deviceKeyStore = this.resolveDeviceKeyStore();
+    const perDaemon = this.resolveDeviceKeyStore()?.perDaemon;
     // The hello already carried this daemon's key, or the store has one key for every daemon.
-    if (deviceKey.serverId === effectiveServerId || !deviceKeyStore?.getKeypair) {
+    if (deviceKey.serverId === effectiveServerId || !perDaemon) {
       this.sendDeviceProof(deviceKey.keypair, proof);
       return;
     }
-    void this.answerWithHostKey(deviceKeyStore.getKeypair(effectiveServerId), deviceKey, proof);
+    void this.answerWithHostKey(perDaemon.getKeypair(effectiveServerId), deviceKey, proof);
   }
 
   /**
@@ -10157,7 +10157,7 @@ export class DaemonClientCore {
     const deviceKey = this.helloDeviceKey;
     if (deviceKey?.serverId !== serverId) return;
     void this.resolveDeviceKeyStore()
-      ?.saveKeypair?.(serverId, deviceKey.keypair)
+      ?.perDaemon?.saveKeypair(serverId, deviceKey.keypair)
       .catch((error: unknown) => {
         this.logger.warn({ err: error }, "Failed to save the device keypair");
       });

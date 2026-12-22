@@ -13,6 +13,11 @@ import {
 } from "@getpaseo/client";
 import { DaemonClient, type DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
 import {
+  daemonProcessReadySchema,
+  type DaemonProcessOptions,
+  type DaemonProcessReady,
+} from "../../../server/src/server/test-utils/daemon-process-contract";
+import {
   startLocalRelayBridge,
   type LocalRelayBridge,
 } from "../../../server/src/server/test-utils/local-relay";
@@ -78,14 +83,9 @@ function quit(app: HostRuntimeStore): void {
   app.dispose();
 }
 
-interface TestDaemon {
-  port: number;
-  serverId: string;
-  daemonPublicKeyB64: string;
-  endpoint: string;
-}
+type TestDaemon = DaemonProcessReady & { endpoint: string };
 
-async function bootDaemon(options: Record<string, unknown> = {}): Promise<TestDaemon> {
+async function bootDaemon(options: DaemonProcessOptions = {}): Promise<TestDaemon> {
   const child = spawnTsx(DAEMON_ENTRYPOINT, [JSON.stringify(options)], {
     stdio: ["ignore", "ignore", "pipe", "ipc"],
   });
@@ -94,13 +94,14 @@ async function bootDaemon(options: Record<string, unknown> = {}): Promise<TestDa
   child.stderr?.on("data", (chunk: Buffer) => {
     stderr += chunk.toString("utf8");
   });
-  const ready = await new Promise<Omit<TestDaemon, "endpoint">>((resolve, reject) => {
-    child.once("message", (message) => resolve(message as Omit<TestDaemon, "endpoint">));
+  const message = await new Promise<unknown>((resolve, reject) => {
+    child.once("message", resolve);
     child.once("error", reject);
     child.once("exit", () =>
       reject(new Error(`Test daemon exited before it was ready:\n${stderr}`)),
     );
   });
+  const ready = daemonProcessReadySchema.parse(message);
   return { ...ready, endpoint: `127.0.0.1:${ready.port}` };
 }
 
@@ -295,12 +296,15 @@ describe("per-host device credentials", () => {
         targetLabel: "Alice",
         targetPermissions: ["daemon.read", "workspace.read"],
       });
-      let failures = 1;
+      let rejectedWrites = 0;
       const app = await launchApp({
         getItem: (key) => AsyncStorage.getItem(key),
         removeItem: (key) => AsyncStorage.removeItem(key),
         setItem: async (key, value) => {
-          if (key.startsWith(HOST_KEY_PREFIX) && failures-- > 0) throw new Error("disk full");
+          if (key.startsWith(HOST_KEY_PREFIX) && rejectedWrites === 0) {
+            rejectedWrites += 1;
+            throw new Error("disk full");
+          }
           await AsyncStorage.setItem(key, value);
         },
       });
@@ -309,6 +313,7 @@ describe("per-host device credentials", () => {
         endpoint: daemon.endpoint,
         invite: invitation.token,
       });
+      await vi.waitFor(() => expect(rejectedWrites).toBe(1));
       await app.probeAndUpsertDirectConnection({ endpoint: daemon.endpoint });
 
       const client = await onlineClient(app, daemon.serverId);
