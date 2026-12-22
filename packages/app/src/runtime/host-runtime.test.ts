@@ -158,6 +158,11 @@ class FakeDaemonClient {
   }
 
   public ownedSubscriptions = true;
+  public currentCredentialId: string | undefined;
+  public revokedCredentials: string[] = [];
+  async revokeAccessCredential(credentialId: string): Promise<void> {
+    this.revokedCredentials.push(credentialId);
+  }
   private daemonVersion: string | null = "0.8.0";
 
   getLastServerInfoMessage(): ReturnType<DaemonClient["getLastServerInfoMessage"]> {
@@ -167,6 +172,7 @@ class FakeDaemonClient {
       serverId: "srv_test",
       hostname: "test",
       version: this.daemonVersion,
+      ...(this.currentCredentialId ? { currentCredentialId: this.currentCredentialId } : {}),
       features: {
         ownedSubscriptions: this.ownedSubscriptions,
         connectedHosts: this.connectedHosts,
@@ -8237,8 +8243,59 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     restarted.syncHosts([]);
   });
 
+  it.each([
+    { daemon: "redeems the invitation", redeemedInvite: true, revoked: ["cred_saved"] },
+    { daemon: "admits without redeeming it", redeemedInvite: false, revoked: [] },
+  ])(
+    "pairing an online host by invitation, a daemon that $daemon leaves $revoked revoked",
+    async ({ redeemedInvite, revoked }) => {
+      const offer = makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_online" });
+      const relay = relayConnectionFromOffer(offer);
+      const saved = makeConnectedProbeClient(0);
+      saved.currentCredentialId = "cred_saved";
+      const invited = makeConnectedProbeClient(0);
+      invited.currentCredentialId = "cred_invited";
+      const store = new HostRuntimeStore({
+        storage: createMemoryHostRuntimeStorage({
+          "@paseo:daemon-registry": JSON.stringify([
+            makeHost({
+              serverId: "srv_offer",
+              label: "Saved Host",
+              connections: [relay],
+              preferredConnectionId: relay.id,
+            }),
+          ]),
+          "@paseo:e2e": "1",
+        }),
+        deps: {
+          createClient: () => saved as unknown as DaemonClient,
+          connectToDaemon: async ({ invite }) => ({
+            client: (invite ? invited : saved) as unknown as DaemonClient,
+            serverId: "srv_offer",
+            hostname: "Saved Host",
+            redeemedInvite: Boolean(invite) && redeemedInvite,
+          }),
+          getClientId: async () => "cid_online_invite",
+        },
+      });
+      invitedStores.push(store);
+      store.boot();
+      await waitForHostOnline(store, "srv_offer");
+
+      await store
+        .beginLinkPairing()
+        .submit(encodeOfferUrl({ ...offer, invite: "inv_online_host" }));
+      await vi.waitFor(() => expect(store.getClient("srv_offer")).toBe(invited));
+      // The replaced client closes after any revocation it was due.
+      await vi.waitFor(() => expect(saved.getConnectionState().status).toBe("disconnected"));
+
+      expect(saved.revokedCredentials).toEqual(revoked);
+    },
+  );
+
   it("pairing a new host by invitation connects with the client that redeemed it", async () => {
     let connectAttempts = 0;
+    const invitedClient = makeConnectedProbeClient(0) as unknown as DaemonClient;
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
       deps: {
@@ -8246,9 +8303,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         connectToDaemon: async ({ host }) => {
           connectAttempts += 1;
           return {
-            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            client: invitedClient,
             serverId: host.serverId || "srv_new_invited",
             hostname: "New Host",
+            redeemedInvite: true,
           };
         },
         getClientId: async () => "cid_new_invited",
@@ -8264,6 +8322,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     await store.beginLinkPairing().submit(invitedUrl);
     await waitForHostOnline(store, "srv_new_invited");
 
+    expect(store.getClient("srv_new_invited")).toBe(invitedClient);
     expect(connectAttempts).toBe(1);
 
     store.dispose();
@@ -8297,6 +8356,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     >();
     const directProbeStarted = createDeferred<void>();
     let paired = false;
+    const invitedClient = makeConnectedProbeClient(0) as unknown as DaemonClient;
     const store = new HostRuntimeStore({
       storage,
       deps: {
@@ -8305,9 +8365,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           if (invite) {
             paired = true;
             return {
-              client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+              client: invitedClient,
               serverId: host.serverId || "srv_offer",
               hostname: "Saved Host",
+              redeemedInvite: true,
             };
           }
           if (!paired) {
@@ -8341,6 +8402,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       await store.runProbeCycleNow("srv_offer");
 
       expect(store.getSnapshot("srv_offer")?.activeConnectionId).toBe(newRelay.id);
+      expect(store.getClient("srv_offer")).toBe(invitedClient);
       expect(Object.fromEntries(attemptsByRoute)).toEqual({ [savedDirect.id]: 1 });
     } finally {
       store.dispose();
@@ -8508,6 +8570,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
               client: enrolledClient as unknown as DaemonClient,
               serverId: host.serverId || "srv_offer",
               hostname: "Saved Host",
+              redeemedInvite: true,
             };
           }
           preEnrollmentStarted.resolve();

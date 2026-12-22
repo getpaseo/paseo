@@ -9,7 +9,11 @@ import {
   type DirectConnectionHostLabels,
 } from "@/components/direct-connection-host";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
-import { connectionLinkTarget } from "@/components/pair-link-credentials";
+import {
+  connectionLinkTarget,
+  leavesTarget,
+  targetAfterEdit,
+} from "@/components/pair-link-credentials";
 import {
   directEndpoint,
   parseConnectionUri,
@@ -79,7 +83,7 @@ export function changesTarget(
   next: DirectConnectionInput,
 ): boolean {
   if (previous.mode !== "uri" || next.mode !== "uri") return false;
-  return previous.target !== null && previous.target !== next.target;
+  return leavesTarget(previous.target, next.target);
 }
 
 function isUriOnlyConnection(input: string): boolean {
@@ -198,7 +202,7 @@ export function editPort(
  */
 export function editUri(input: DirectConnectionInput, text: string): DirectConnectionInput {
   if (input.mode !== "uri") return input;
-  const target = connectionLinkTarget(text) ?? input.target;
+  const target = targetAfterEdit(input.target, text);
   const next: DirectConnectionUri = { ...input, uri: text, target };
   return changesTarget(input, next) ? { ...next, prompt: null } : next;
 }

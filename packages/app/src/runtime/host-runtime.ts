@@ -279,6 +279,7 @@ export interface HostRuntimeControllerDeps {
     client: DaemonClient;
     serverId: string;
     hostname: string | null;
+    redeemedInvite?: boolean;
   }>;
   getClientId: () => Promise<string>;
   readInitialConnectionHint?: () => InitialDaemonConnectionHint | null;
@@ -2688,7 +2689,7 @@ export class HostRuntimeStore {
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
     };
-    const { client, serverId, hostname } = await this.deps.connectToDaemon({
+    const { client, serverId, hostname, redeemedInvite } = await this.deps.connectToDaemon({
       host: probeHost,
       connection: input.connection,
       ...(input.invite ? { invite: input.invite } : {}),
@@ -2701,7 +2702,7 @@ export class HostRuntimeStore {
       password: input.password,
       clearPassword: Boolean(input.invite && !input.password),
       connection: input.connection,
-      adopt: { client, redeemedInvite: Boolean(input.invite) },
+      adopt: { client, redeemedInvite },
     });
     return { profile, serverId, hostname };
   }
@@ -2884,21 +2885,21 @@ export class HostRuntimeStore {
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
     };
-    const { client, hostname } = await this.deps.connectToDaemon({
+    const { client, hostname, redeemedInvite } = await this.deps.connectToDaemon({
       host: probeHost,
       connection,
       ...(offer.invite ? { invite: offer.invite } : {}),
       deviceKeys: this.deviceKeys,
     });
-    // The probe is already signed in, so it becomes the host's connection: it is the only client
-    // that redeemed the invitation.
+    // The probe is already signed in, so it becomes the host's connection. After it redeems an
+    // invitation it is the only client signed in to the new account.
     const profile = await this.upsertHostConnection({
       serverId: offer.serverId,
       label: hostname ?? undefined,
       password,
       clearPassword: Boolean(offer.invite && !password),
       connection,
-      adopt: { client, redeemedInvite: Boolean(offer.invite) },
+      adopt: { client, redeemedInvite },
     });
     return { profile, serverId: offer.serverId, hostname };
   }
@@ -3099,7 +3100,7 @@ export class HostRuntimeStore {
     connection: HostConnection;
     preferConnection?: boolean;
     /** A signed-in probe to keep as this connection's client. */
-    adopt?: { client: DaemonClient; redeemedInvite: boolean };
+    adopt?: { client: DaemonClient; redeemedInvite?: boolean };
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
     const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({

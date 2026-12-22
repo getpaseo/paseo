@@ -452,9 +452,11 @@ function createAccessControlFakeTransport() {
 }
 
 describe("DaemonClient device authentication and access SDK", () => {
+  const RETRY_DELAY_MS = 5;
   const clients: DaemonClient[] = [];
 
   afterEach(async () => {
+    vi.useRealTimers();
     while (clients.length > 0) {
       await clients.pop()?.close();
     }
@@ -521,6 +523,7 @@ describe("DaemonClient device authentication and access SDK", () => {
   });
 
   it("refuses to sign and closes cleanly when pinned daemonPublicKeyB64 mismatches hello.challenge", async () => {
+    vi.useFakeTimers();
     const keyStore = createMemoryDeviceKeyStore();
     const pinnedDaemonPublicKeyB64 = Buffer.from(ed25519.keygen().publicKey).toString("base64");
     const fake = createFakeDeviceAuthTransport({});
@@ -531,13 +534,13 @@ describe("DaemonClient device authentication and access SDK", () => {
       deviceKeyStore: keyStore,
       pinnedDaemonPublicKeyB64,
       transportFactory: fake.factory,
-      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+      reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
     });
     clients.push(client);
 
     await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
     expect(fake.sent.some((frame) => frame.type === "hello.proof")).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 10);
     expect(fake.getAttempts()).toBe(1);
   });
 
@@ -552,6 +555,7 @@ describe("DaemonClient device authentication and access SDK", () => {
     "invite_used",
     "a_reason_from_a_newer_daemon",
   ])("stops reconnect loops on non-retryable hello.rejected reason=%s", async (reason) => {
+    vi.useFakeTimers();
     const keyStore = createMemoryDeviceKeyStore();
     const fake = createFakeDeviceAuthTransport({
       rejectWith: { reason, accepts: ["device_auth", "invite"] },
@@ -561,12 +565,12 @@ describe("DaemonClient device authentication and access SDK", () => {
       clientId: "cid_rejected",
       deviceKeyStore: keyStore,
       transportFactory: fake.factory,
-      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+      reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
     });
     clients.push(client);
 
     const error = await client.connect().catch((err: unknown) => err);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 10);
 
     expect(error).toBeInstanceOf(DaemonHelloRejectedError);
     expect((error as DaemonHelloRejectedError).reason).toBe(reason);
@@ -675,6 +679,7 @@ describe("DaemonClient device authentication and access SDK", () => {
   });
 
   it("refuses to sign when pinned serverId mismatches hello.challenge", async () => {
+    vi.useFakeTimers();
     const keyStore = createMemoryDeviceKeyStore();
     const fake = createFakeDeviceAuthTransport({ serverId: "srv_actual" });
 
@@ -684,13 +689,13 @@ describe("DaemonClient device authentication and access SDK", () => {
       deviceKeyStore: keyStore,
       serverId: "srv_expected",
       transportFactory: fake.factory,
-      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+      reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
     });
     clients.push(client);
 
     await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
     expect(fake.sent.some((frame) => frame.type === "hello.proof")).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 10);
     expect(fake.getAttempts()).toBe(1);
   });
 

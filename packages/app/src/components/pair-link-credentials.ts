@@ -37,6 +37,16 @@ export function connectionLinkTarget(url: string): string | null {
   }
 }
 
+/** The target after typing `url`. An incomplete URL keeps the last one. */
+export function targetAfterEdit(current: string | null, url: string): string | null {
+  return connectionLinkTarget(url) ?? current;
+}
+
+/** Whether what was typed or said for `previous` no longer applies. */
+export function leavesTarget(previous: string | null, next: string | null): boolean {
+  return previous !== null && previous !== next;
+}
+
 /** Tracks the last valid target so harmless edits never clear what was typed for it. */
 export class PairingTargetTracker {
   private currentTarget: string | null;
@@ -46,10 +56,8 @@ export class PairingTargetTracker {
   }
 
   changeUrl(nextUrl: string): boolean {
-    const nextTarget = connectionLinkTarget(nextUrl);
-    if (!nextTarget) return false;
-    const changed = this.currentTarget !== null && this.currentTarget !== nextTarget;
-    this.currentTarget = nextTarget;
-    return changed;
+    const previous = this.currentTarget;
+    this.currentTarget = targetAfterEdit(previous, nextUrl);
+    return leavesTarget(previous, this.currentTarget);
   }
 }

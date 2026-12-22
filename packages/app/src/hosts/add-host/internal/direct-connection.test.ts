@@ -670,11 +670,13 @@ describe("password prompt", () => {
     });
   });
 
-  it("keeps the prompt while the URI is incomplete", () => {
-    const prompted = promptForPassword(uri("tcp://h:7000"));
-    expect(editUri(prompted, "tcp://")).toMatchObject({
-      target: "direct:h:7000:plain:",
-    });
+  it("keeps the typed password through an incomplete URI, until another address is complete", () => {
+    const prompted = editPromptPassword(promptForPassword(uri("tcp://h:7000")), "pw");
+    const incomplete = editUri(prompted, "tcp://");
+
+    expect(incomplete).toMatchObject({ prompt: { password: "pw" } });
+    expect(editUri(incomplete, "tcp://h:7000")).toMatchObject({ prompt: { password: "pw" } });
+    expect(editUri(incomplete, "tcp://other:7000")).toMatchObject({ prompt: null });
   });
 
   it("keeps a typed password when the host asks again", () => {
