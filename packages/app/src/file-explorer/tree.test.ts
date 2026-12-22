@@ -380,14 +380,26 @@ describe("revealing a file in the tree", () => {
       {
         ".": [makeDirectoryEntry("src", "src")],
         src: [],
-        "src/data": [{ ...makeDirectoryEntry("old.csv", "src/data/old.csv"), kind: "file" }],
       },
     );
 
     await expect(tree.reveal("src/data/report.csv")).resolves.toBe(true);
     expect(tree.listed).toEqual(["src", "src/data"]);
     expect(tree.expanded).toEqual([".", "src", "src/data"]);
+  });
+
+  it("refreshes the parent of a cached file that was deleted", async () => {
+    const tree = createTree(
+      { "src/data": ["src/data/report.csv"] },
+      {
+        ".": [makeDirectoryEntry("src", "src")],
+        src: [makeDirectoryEntry("data", "src/data")],
+        "src/data": [{ ...makeDirectoryEntry("old.csv", "src/data/old.csv"), kind: "file" }],
+      },
+    );
+
     await expect(tree.reveal("src/data/old.csv")).resolves.toBe(false);
+    expect(tree.listed).toEqual(["src/data"]);
   });
 
   it("refreshes an ancestor when the cached path matches a file", async () => {
