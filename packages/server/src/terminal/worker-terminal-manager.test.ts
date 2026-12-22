@@ -16,6 +16,7 @@ import { afterEach, expect, it } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import { EventEmitter } from "node:events";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   openSync,
@@ -23,6 +24,9 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, delimiter, join } from "node:path";
@@ -3293,6 +3297,8 @@ it("force closes a worker from cleanup without a grace period", async () => {
   }
 }, 30000);
 
+// The tests below run real process inspections. On Windows each is a PowerShell query capped at
+// 15s, a cleanup runs two, and a worker launch allows 20s more.
 it("launches past stale records without signaling an unrelated live pid", async () => {
   const paseoHome = createTemporaryHome();
   // One worker died; another died and its pid now runs an unrelated process, so nothing
@@ -3337,7 +3343,7 @@ it("launches past stale records without signaling an unrelated live pid", async 
       ).catch(() => {});
     }
   }
-}, 30000);
+}, 90000);
 
 it("does not reach a newer worker through a stale record with its reused pid", async () => {
   const paseoHome = createTemporaryHome();
@@ -3365,7 +3371,7 @@ it("does not reach a newer worker through a stale record with its reused pid", a
     signaled: [],
   });
   await expectEcho(session, "alive:", "untouched");
-}, 30000);
+}, 90000);
 
 it("reaps a stranded worker on startup and launches a fresh worker without leaking a slot", async () => {
   const paseoHome = createTemporaryHome();
@@ -3415,7 +3421,7 @@ it("reaps a stranded worker on startup and launches a fresh worker without leaki
       ).catch(() => {});
     }
   }
-}, 30000);
+}, 90000);
 
 async function spawnStrandableWorker(input: { socketPath: string; recordId: string }): Promise<{
   pid: number;
@@ -3514,7 +3520,7 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
     fakeWorker.strand();
     await waitForProcessExit(
       { kind: "child-process", child: fakeWorker.child },
-      { timeoutMs: 5_000 },
+      { timeoutMs: 40_000 },
     );
 
     const session = trackTerminal(
@@ -3536,7 +3542,127 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
       { timeoutMs: 5_000 },
     ).catch(() => {});
   }
-}, 30000);
+}, 90000);
+
+// A draining worker with no terminals is let go as soon as it is adopted. `onReleased` runs
+// before the daemon first looks for the worker's record.
+async function releaseDrainedWorker(input: {
+  paseoHome: string;
+  onReleased: (recordPath: string) => void;
+}): Promise<{ warnings: string[]; stop: () => void }> {
+  const { paseoHome } = input;
+  const recordId = "drained-worker";
+  const socketPath = join(paseoHome, "drained.sock");
+  const fakeWorker = await spawnStrandableWorker({ socketPath, recordId });
+  writeTerminalWorkerRecord(paseoHome, {
+    recordId,
+    pid: fakeWorker.pid,
+    bootId: currentBootId(),
+    createdAt: new Date().toISOString(),
+    protocolVersion: TERMINAL_WORKER_PROTOCOL_VERSION - 1,
+    paseoVersion: "0.0.0-test",
+    socketPath,
+    secret: "drained-worker-secret",
+    terminals: [],
+  });
+  const warnings: string[] = [];
+  const logger = pino(
+    { level: "info" },
+    {
+      write(line: string) {
+        const entry = JSON.parse(line) as { level: number; msg: string };
+        if (entry.level === pino.levels.values.warn) warnings.push(entry.msg);
+        if (entry.msg === "Released drained terminal worker") {
+          input.onReleased(terminalWorkerRecordPath(paseoHome, fakeWorker.pid));
+        }
+      },
+    },
+  );
+  manager = await startWorkerTerminalManager({
+    paseoHome,
+    paseoVersion: "0.0.0-test",
+    logger,
+    eagerLaunch: false,
+  });
+  return { warnings, stop: fakeWorker.kill };
+}
+
+function collectUnhandledRejections(): { reasons: unknown[]; stop: () => void } {
+  const reasons: unknown[] = [];
+  const collect = (reason: unknown) => reasons.push(reason);
+  process.on("unhandledRejection", collect);
+  return { reasons, stop: () => process.off("unhandledRejection", collect) };
+}
+
+// Windows ignores these permissions and root bypasses them.
+it.skipIf(isPlatform("win32") || process.getuid?.() === 0)(
+  "keeps waiting on a drained worker record it cannot access, then prunes once it is gone",
+  async () => {
+    const paseoHome = createTemporaryHome();
+    const unusedCopy = join(terminalWorkerDirectory(paseoHome), ".tmp-unused-copy");
+    const locked = join(paseoHome, "locked");
+    let recordPath = "";
+    const rejections = collectUnhandledRejections();
+    let worker: Awaited<ReturnType<typeof releaseDrainedWorker>> | undefined;
+    try {
+      worker = await releaseDrainedWorker({
+        paseoHome,
+        onReleased: (path) => {
+          recordPath = path;
+          mkdirSync(unusedCopy);
+          mkdirSync(locked);
+          renameSync(recordPath, join(locked, "record.json"));
+          symlinkSync(join(locked, "record.json"), recordPath);
+          chmodSync(locked, 0o000);
+        },
+      });
+      await waitForCondition(() => recordPath !== "", 5000);
+      // Several polls of the record.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      expect(rejections.reasons).toEqual([]);
+      expect(existsSync(unusedCopy)).toBe(true);
+
+      chmodSync(locked, 0o700);
+      rmSync(recordPath);
+      await waitForCondition(() => !existsSync(unusedCopy), 5000);
+    } finally {
+      if (existsSync(locked)) chmodSync(locked, 0o700);
+      rejections.stop();
+      worker?.stop();
+    }
+  },
+);
+
+it.skipIf(isPlatform("win32"))(
+  "logs a failed cleanup after a drained worker instead of rejecting",
+  async () => {
+    const paseoHome = createTemporaryHome();
+    let recordPath = "";
+    const rejections = collectUnhandledRejections();
+    let worker: Awaited<ReturnType<typeof releaseDrainedWorker>> | undefined;
+    try {
+      worker = await releaseDrainedWorker({
+        paseoHome,
+        onReleased: (path) => {
+          recordPath = path;
+          // A symlink to itself: access() fails with ELOOP, which never clears.
+          rmSync(recordPath);
+          symlinkSync(recordPath, recordPath);
+        },
+      });
+      const { warnings } = worker;
+      await waitForCondition(() => warnings.length > 0 || rejections.reasons.length > 0, 5000);
+
+      expect(rejections.reasons).toEqual([]);
+      expect(warnings).toEqual(["Cannot clean up after a drained terminal worker"]);
+    } finally {
+      if (recordPath) rmSync(recordPath, { force: true });
+      rejections.stop();
+      worker?.stop();
+    }
+  },
+);
 
 it.skipIf(!isPlatform("win32"))(
   "observes terminal program survival after a worker hard crash",
