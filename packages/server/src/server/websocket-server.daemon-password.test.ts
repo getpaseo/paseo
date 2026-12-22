@@ -80,13 +80,18 @@ function clientHoldingProof(input: {
     reconnect: { enabled: false },
     webSocketFactory: (url) => {
       const ws = new WebSocket(url);
-      const send = ws.send.bind(ws);
-      ws.send = ((data: string) => {
-        if (!data.includes('"hello.proof"')) return send(data);
+      const forward: WebSocketLike["send"] = ws.send.bind(ws);
+      const holdProof: WebSocketLike["send"] = (data) => {
+        if (typeof data !== "string" || JSON.parse(data).type !== "hello.proof") {
+          forward(data);
+          return;
+        }
         proof.enter();
-        void proof.released.then(() => send(data));
-      }) as typeof ws.send;
-      return ws as unknown as WebSocketLike;
+        void proof.released.then(() => forward(data));
+      };
+      const socket = ws as unknown as WebSocketLike;
+      socket.send = holdProof;
+      return socket;
     },
   });
   return { client, proof };
