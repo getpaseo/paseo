@@ -587,6 +587,19 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
   };
 }
 
+/** Whether an admitted login rests on something other than the daemon password. */
+function loginSurvivesPasswordChange(login: {
+  authMethod?: SessionAuthMethod;
+  credentialId?: string | null;
+}): boolean {
+  return (
+    login.authMethod === "local_credential" ||
+    login.authMethod === "hub" ||
+    // An enrolled device signed in with its key, so the password is not what admitted it.
+    Boolean(login.credentialId)
+  );
+}
+
 function toServerCapabilityState(params: {
   state: SpeechReadinessSnapshot["dictation"];
   reason: string;
@@ -4358,9 +4371,7 @@ export class VoiceAssistantWebSocketServer {
       // A device sign-in that nothing has admitted yet is judged against the new policy once its
       // proof arrives.
       (pending.challengeState !== undefined && pending.admission === null) ||
-      Boolean(pending.admission?.credentialId) ||
-      pending.admission?.authMethod === "local_credential" ||
-      pending.admission?.authMethod === "hub" ||
+      (pending.admission !== null && loginSurvivesPasswordChange(pending.admission)) ||
       this.pluginSockets.get(ws)?.kind === "service"
     );
   }
@@ -4534,11 +4545,8 @@ export class VoiceAssistantWebSocketServer {
   ): boolean {
     return (
       connection.session.getSessionId() === exceptSessionId ||
-      connection.authMethod === "local_credential" ||
-      connection.authMethod === "hub" ||
       connection.authMethod === "plugin" ||
-      // An enrolled device signed in with its key, so the password is not what admitted it.
-      Boolean(connection.credentialId)
+      loginSurvivesPasswordChange(connection)
     );
   }
 

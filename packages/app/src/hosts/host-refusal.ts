@@ -338,6 +338,14 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
   return { ...base, ...resolveActions(lead, facts, { canUpdateApp, canScanQr }) };
 }
 
+/** Why a password sign-in was refused, as the line under the password field. */
+export function describePasswordRejection(
+  options: Pick<ResolveHostRefusalOptions, "rejection" | "hostName" | "t">,
+): string {
+  const refusal = resolveHostRefusal(options);
+  return refusal.hostMessage ?? refusal.title;
+}
+
 export function getHostRefusalActionLabel(action: HostRefusalAction, t: TFunction): string {
   switch (action.kind) {
     case "enter_password":

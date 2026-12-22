@@ -80,6 +80,7 @@ import {
   probeClient,
 } from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
+import { keepsSavedPassword } from "@/hosts/saved-password";
 import { revokeCredentialAndClose } from "./revoke-credential";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
@@ -2218,11 +2219,11 @@ export class HostRuntimeController {
     });
   }
 
-  /** A host with accounts that admitted this device's key needs no password from it again. */
+  /** A host that keeps no password, having admitted this device's key, needs none from it again. */
   private learnKeyAdmission(client: DaemonClient): void {
     if (!this.host.password) return;
     const serverInfo = client.getLastServerInfoMessage();
-    if (serverInfo?.features?.daemonAccounts !== true || !serverInfo.currentCredentialId) return;
+    if (keepsSavedPassword(serverInfo) || !serverInfo?.currentCredentialId) return;
     this.onAdmittedByKey?.(this.host.serverId);
   }
 
@@ -2313,12 +2314,9 @@ function withPassword(host: HostProfile, password: string): HostProfile {
   return password ? { ...rest, password } : rest;
 }
 
-/**
- * What a host keeps of a password it admitted. One with accounts keeps this device signed in by its
- * key, so it keeps none; an older one needs it to connect again.
- */
+/** What this device saves of a password the host admitted. */
 function passwordToKeep(client: DaemonClient, admitted: string): string {
-  return client.getLastServerInfoMessage()?.features?.daemonAccounts === true ? "" : admitted;
+  return keepsSavedPassword(client.getLastServerInfoMessage()) ? admitted : "";
 }
 
 async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
@@ -2931,11 +2929,12 @@ export class HostRuntimeStore {
     if (target === "openProject") {
       const { offer, password } = parseOfferConnectionUrl(url);
       if (!(await this.confirmLink(offer))) return { status: "cancelled" };
-      if (offer.invite) {
+      // A credential is checked with the host before anything is saved.
+      if (offer.invite || password) {
         const result = await this.probeAndUpsertOffer(offer, password);
         return { status: "connected", serverId: result.serverId };
       }
-      const profile = await this.upsertConnectionFromOffer(offer, undefined, password);
+      const profile = await this.upsertConnectionFromOffer(offer);
       return { status: "connected", serverId: profile.serverId };
     }
     const pairing = this.beginLinkPairing();
@@ -2950,25 +2949,12 @@ export class HostRuntimeStore {
     }
   }
 
-  private async upsertConnectionFromOffer(
-    offer: ConnectionOffer,
-    label?: string,
-    password?: string,
-  ): Promise<HostProfile> {
+  private async upsertConnectionFromOffer(offer: ConnectionOffer): Promise<HostProfile> {
     const connection = relayConnectionFromOffer(offer);
     if (!connection.daemonPublicKeyB64) {
       throw new Error("daemonPublicKeyB64 is required");
     }
-    const profile = await this.upsertHostConnection({
-      serverId: offer.serverId,
-      label,
-      connection,
-    });
-    if (password) {
-      await this.setHostPassword(profile.serverId, password);
-      return this.hosts.find((host) => host.serverId === profile.serverId) ?? profile;
-    }
-    return profile;
+    return this.upsertHostConnection({ serverId: offer.serverId, connection });
   }
 
   private async probeAndUpsertOffer(

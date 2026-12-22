@@ -907,12 +907,7 @@ export class AccessStore {
     publicKeyB64: string;
     label: string;
     clientType: string;
-  }): {
-    account: ResolvedAccountRecord;
-    credential: AccessCredentialSummary;
-    /** A working credential of another account that this key held, and no longer does. */
-    replaced: ReplacedCredential | null;
-  } {
+  }): UpsertedCredential & { account: ResolvedAccountRecord } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
       const ownerRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = 'owner'`);

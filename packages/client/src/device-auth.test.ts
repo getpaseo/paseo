@@ -638,8 +638,10 @@ describe("DaemonClient device authentication and access SDK", () => {
     expect(saved).toBe(previous);
   });
 
-  async function signInWithPasswordThenReconnect(
+  /** A device that already has a key on this daemon, signing in with the password. */
+  function createPasswordSignIn(
     daemon: Parameters<typeof createFakeDeviceAuthTransport>[0],
+    reconnect: { enabled: boolean; baseDelayMs?: number; maxDelayMs?: number },
   ) {
     const previous = generateDeviceKeypair();
     const saved = new Map([["srv_test_123", previous]]);
@@ -660,13 +662,20 @@ describe("DaemonClient device authentication and access SDK", () => {
         dialed.push(options);
         return fake.factory();
       },
-      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+      reconnect,
     });
     clients.push(client);
-    await client.connect();
-    fake.dropConnection();
-    await vi.waitFor(() => expect(hellos).toHaveLength(2));
-    return { previous: previous.publicKeyB64, saved, hellos, dialed, client };
+    return { previous: previous.publicKeyB64, saved, hellos, dialed, fake, client };
+  }
+
+  async function signInWithPasswordThenReconnect(
+    daemon: Parameters<typeof createFakeDeviceAuthTransport>[0],
+  ) {
+    const signIn = createPasswordSignIn(daemon, { enabled: true, baseDelayMs: 5, maxDelayMs: 5 });
+    await signIn.client.connect();
+    signIn.fake.dropConnection();
+    await vi.waitFor(() => expect(signIn.hellos).toHaveLength(2));
+    return signIn;
   }
 
   it("signs in with the password once, then reconnects with the new key alone", async () => {
@@ -683,31 +692,17 @@ describe("DaemonClient device authentication and access SDK", () => {
   });
 
   it("keeps the saved key when the host is open and takes no password", async () => {
-    const previous = generateDeviceKeypair();
-    const saved = new Map([["srv_test_123", previous]]);
-    const hellos: { auth?: unknown; device: { publicKeyB64: string } }[] = [];
-    const fake = createFakeDeviceAuthTransport({
-      openHost: true,
-      onHello: (hello) => hellos.push(hello as (typeof hellos)[number]),
-    });
-    const client = new DaemonClient({
-      url: "ws://127.0.0.1:6767/ws",
-      clientId: "cid_open",
-      serverId: "srv_test_123",
-      deviceKeyStore: createPerDaemonStore(saved),
-      deviceAuthMode: "enroll",
-      password: "owner-password",
-      transportFactory: fake.factory,
-      reconnect: { enabled: false },
-    });
-    clients.push(client);
+    const { previous, saved, hellos, client } = createPasswordSignIn(
+      { openHost: true },
+      { enabled: false },
+    );
 
     await client.connect();
 
-    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous.publicKeyB64);
+    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous);
     expect(hellos).toHaveLength(2);
     expect(hellos[1].auth).toBeUndefined();
-    expect(hellos[1].device.publicKeyB64).toBe(previous.publicKeyB64);
+    expect(hellos[1].device.publicKeyB64).toBe(previous);
     expect(client.signedInAnew).toBe(false);
   });
 

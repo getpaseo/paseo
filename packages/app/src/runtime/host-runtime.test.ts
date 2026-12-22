@@ -163,6 +163,8 @@ class FakeDaemonClient {
 
   public ownedSubscriptions = true;
   public currentCredentialId: string | undefined;
+  /** The host has accounts. */
+  public daemonAccounts = false;
   public revokedCredentials: string[] = [];
   async revokeAccessCredential(credentialId: string): Promise<void> {
     this.revokedCredentials.push(credentialId);
@@ -180,6 +182,7 @@ class FakeDaemonClient {
       features: {
         ownedSubscriptions: this.ownedSubscriptions,
         connectedHosts: this.connectedHosts,
+        ...(this.daemonAccounts ? { daemonAccounts: true } : {}),
       },
     };
   }
@@ -7124,6 +7127,83 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
     expect(attempted).toHaveLength(1);
     store.syncHosts([]);
+  });
+
+  it("submitHostPassword saves nothing and closes the new login when the host is gone by then", async () => {
+    const signedIn = new FakeDaemonClient();
+    const { store, serverId } = await bootHostWantingPasswordOnBothConnections(() => signedIn);
+    const serverInfo = signedIn.getLastServerInfoMessage();
+    // Read once the host has admitted the password, which is when the host goes away.
+    signedIn.getLastServerInfoMessage = () => {
+      store.syncHosts([]);
+      return serverInfo;
+    };
+
+    await expect(store.submitHostPassword(serverId, "owner-password")).resolves.toEqual({
+      status: "failed",
+      message: "Host not found",
+    });
+
+    expect(signedIn.getConnectionState()).toEqual({
+      status: "disconnected",
+      reason: "client_closed",
+    });
+    expect(store.getHosts().map((host) => host.password)).toEqual([undefined]);
+  });
+
+  /** A connect link that carries its password, opened from outside the app. */
+  async function openPasswordLink(connect: (client: FakeDaemonClient) => void) {
+    const probes: Array<{ password: string | undefined; enrollNewKey: boolean | undefined }> = [];
+    const storage = createMemoryHostRuntimeStorage();
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, enrollNewKey }) => {
+          probes.push({ password: host.password, enrollNewKey });
+          const client = makeConnectedProbeClient(0);
+          connect(client);
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: null,
+          };
+        },
+        getClientId: async () => "cid_password_link",
+      },
+    });
+    answerHostConfirmations(store, true);
+    const opened = store.importConnectionLink(
+      "relay://relay.example:443/srv_link_pw?key=AAAA&ssl=true&password=link-secret",
+      "openProject",
+    );
+    return { store, storage, probes, opened };
+  }
+
+  it.each([
+    ["saves none on a host with accounts", true, undefined],
+    ["saves it for a host from before accounts", false, "link-secret"],
+  ])("signs in with a connect link's password and %s", async (_name, daemonAccounts, saved) => {
+    const { store, probes, opened } = await openPasswordLink((client) => {
+      client.daemonAccounts = daemonAccounts;
+    });
+
+    await expect(opened).resolves.toEqual({ status: "connected", serverId: "srv_link_pw" });
+
+    expect(probes).toContainEqual({ password: "link-secret", enrollNewKey: true });
+    expect(store.getHosts().map((host) => host.password)).toEqual([saved]);
+    store.syncHosts([]);
+  });
+
+  it("saves nothing from a connect link whose password the host refuses", async () => {
+    const { store, storage, opened } = await openPasswordLink(() => {
+      throw new DaemonAuthenticationError("incorrect_password");
+    });
+
+    await expect(opened).rejects.toThrow(DaemonAuthenticationError);
+
+    expect(store.getHosts()).toEqual([]);
+    expect(await readRegistry(storage)).toBeNull();
   });
 
   it("removing an active connection closes a hanging update attempt and switches to the remaining route", async () => {

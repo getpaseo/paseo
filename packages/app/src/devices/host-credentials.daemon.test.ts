@@ -754,4 +754,33 @@ describe("the daemon password as an Owner login", () => {
     },
     TIMEOUT_MS,
   );
+
+  it(
+    "keeps a saved password while the key the host admitted is not stored",
+    async () => {
+      const daemon = await bootPasswordDaemon("first");
+      await saveHost(daemon.serverId, [directConnection(daemon.endpoint)]);
+      await seedSavedPassword(daemon.serverId, "first");
+      const deviceKeys = createAppDeviceKeyStore({
+        storage: {
+          getItem: (key) => AsyncStorage.getItem(key),
+          removeItem: (key) => AsyncStorage.removeItem(key),
+          setItem: async (key, value) => {
+            if (key.startsWith(HOST_KEY_PREFIX)) throw new Error("Storage is full");
+            await AsyncStorage.setItem(key, value);
+          },
+        },
+      });
+
+      const app = await launchApp(deviceKeys);
+      const client = await onlineClient(app, daemon.serverId);
+
+      expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeTruthy();
+      // Store operations run in order, so this answers after the app has asked the same.
+      expect(await deviceKeys.isAdmittedKeyStored(daemon.serverId)).toBe(false);
+      expect(await persistedPassword(daemon.serverId)).toBe("first");
+      expect(app.getHosts()[0]?.password).toBe("first");
+    },
+    TIMEOUT_MS,
+  );
 });
