@@ -1,6 +1,7 @@
 import { type ChildProcess, fork } from "node:child_process";
 import pLimit, { type LimitFunction } from "p-limit";
 import { ZodError } from "zod";
+import { terminateWithTreeKill } from "../../utils/tree-kill.js";
 import type * as build from "./compiler-build.js";
 import type { PluginManifest } from "./manifest.js";
 import type { CompilerReply } from "./compiler-worker.js";
@@ -28,8 +29,68 @@ interface TaskResult {
 }
 
 const IDLE_TIMEOUT_MS = 1_000;
+const COMPILE_TIMEOUT_MS = 30_000;
+const STOP_TIMEOUT_MS = 5_000;
+const MAX_CONSECUTIVE_COMPILE_TIMEOUTS = 2;
 // Each worker holds a TypeScript heap and daemons run under a memory cap: do not scale with CPUs.
 const DEFAULT_POOL_SIZE = 2;
+
+export class PluginCompileTimeoutError extends Error {
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs = COMPILE_TIMEOUT_MS) {
+    super(`Plugin compilation timed out after ${timeoutMs / 1_000} seconds`);
+    this.name = "PluginCompileTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+export class PluginCompileSkippedError extends Error {
+  constructor() {
+    super(
+      `Plugin skipped after ${MAX_CONSECUTIVE_COMPILE_TIMEOUTS} consecutive plugin compilation timeouts`,
+    );
+    this.name = "PluginCompileSkippedError";
+  }
+}
+
+/** Stops a batch of compiles once the shared compiler has stalled. */
+export class CompileStallBreaker {
+  constructor(
+    private readonly timeouts = { consecutive: 0 },
+    private readonly skipsWhenStalled = true,
+  ) {}
+
+  // Required plugins must always be attempted; their outcomes still count for everyone else.
+  neverSkipping(): CompileStallBreaker {
+    return new CompileStallBreaker(this.timeouts, false);
+  }
+
+  get skipsCompiles(): boolean {
+    return this.skipsWhenStalled && this.timeouts.consecutive >= MAX_CONSECUTIVE_COMPILE_TIMEOUTS;
+  }
+
+  // Call inside the compile queue: compiles queued before the stall was known must see it.
+  async guard<T>(compile: () => Promise<T>): Promise<T> {
+    if (this.skipsCompiles) throw new PluginCompileSkippedError();
+    try {
+      const result = await compile();
+      this.timeouts.consecutive = 0;
+      return result;
+    } catch (error) {
+      this.timeouts.consecutive =
+        error instanceof PluginCompileTimeoutError ? this.timeouts.consecutive + 1 : 0;
+      throw error;
+    }
+  }
+}
+
+export interface PluginCompilerOptions {
+  forkWorker?: typeof fork;
+  poolSize?: number;
+  compileTimeoutMs?: number;
+  stopTimeoutMs?: number;
+}
 const source = import.meta.url.endsWith(".ts");
 const workerUrl = new URL(
   source ? "./compiler-worker.ts" : "./compiler-worker.js",
@@ -63,24 +124,36 @@ export class PluginCompiler {
   private readonly freeSlots: CompilerSlot[];
   private readonly accepted = new Set<Promise<unknown>>();
 
-  constructor(options: { forkWorker?: typeof fork; poolSize?: number } = {}) {
+  constructor(options: PluginCompilerOptions = {}) {
     const poolSize = options.poolSize ?? DEFAULT_POOL_SIZE;
     this.limit = pLimit(poolSize);
     this.slots = Array.from(
       { length: poolSize },
-      () => new CompilerSlot(options.forkWorker ?? fork),
+      () =>
+        new CompilerSlot({
+          forkWorker: options.forkWorker ?? fork,
+          compileTimeoutMs: options.compileTimeoutMs ?? COMPILE_TIMEOUT_MS,
+          stopTimeoutMs: options.stopTimeoutMs ?? STOP_TIMEOUT_MS,
+        }),
     );
     this.freeSlots = [...this.slots];
   }
 
-  run<T extends CompilerTask>(task: T, onLog?: CompilerLog): Promise<TaskResult[T["kind"]]> {
-    const result = this.limit(async () => {
-      const slot = this.freeSlots.pop()!;
-      try {
-        return await slot.run(task, onLog);
-      } finally {
-        this.freeSlots.push(slot);
-      }
+  run<T extends CompilerTask>(
+    task: T,
+    onLog?: CompilerLog,
+    breaker?: CompileStallBreaker,
+  ): Promise<TaskResult[T["kind"]]> {
+    const result = this.limit(() => {
+      const execute = async () => {
+        const slot = this.freeSlots.pop()!;
+        try {
+          return await slot.run(task, onLog);
+        } finally {
+          this.freeSlots.push(slot);
+        }
+      };
+      return breaker ? breaker.guard(execute) : execute();
     });
     this.accepted.add(result);
     const forget = () => this.accepted.delete(result);
@@ -102,8 +175,20 @@ class CompilerSlot {
   private worker: CompilerProcess | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping: Promise<unknown> = Promise.resolve();
+  private readonly forceKilling = new Set<Promise<void>>();
+  private readonly forkWorker: typeof fork;
+  private readonly compileTimeoutMs: number;
+  private readonly stopTimeoutMs: number;
 
-  constructor(private readonly forkWorker: typeof fork) {}
+  constructor(options: {
+    forkWorker: typeof fork;
+    compileTimeoutMs: number;
+    stopTimeoutMs: number;
+  }) {
+    this.forkWorker = options.forkWorker;
+    this.compileTimeoutMs = options.compileTimeoutMs;
+    this.stopTimeoutMs = options.stopTimeoutMs;
+  }
 
   async run<T extends CompilerTask>(task: T, onLog?: CompilerLog): Promise<TaskResult[T["kind"]]> {
     if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -133,6 +218,7 @@ class CompilerSlot {
       this.stopWorker(this.worker);
     }
     await this.stopping;
+    await Promise.all(this.forceKilling);
   }
 
   private startWorker(): CompilerProcess {
@@ -155,15 +241,50 @@ class CompilerSlot {
     return worker;
   }
 
-  private stopWorker(worker: CompilerProcess): void {
+  private forceKill(worker: CompilerProcess): void {
+    worker.child.unref();
+    worker.child.channel?.unref();
+    const killing = terminateWithTreeKill(worker.child, {
+      gracefulSignal: "SIGKILL",
+      gracefulTimeoutMs: 200,
+    })
+      .then(() => undefined)
+      .finally(() => {
+        this.forceKilling.delete(killing);
+      });
+    this.forceKilling.add(killing);
+  }
+
+  private stopWorker(worker: CompilerProcess, options: { force?: boolean } = {}): void {
     if (this.worker !== worker) return;
     this.worker = null;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
-    this.stopping = worker.exited;
+    if (options.force) {
+      // A stalled process must not hold the compile slot open during cleanup.
+      this.forceKill(worker);
+      return;
+    }
+    this.stopping = this.awaitWorkerStop(worker);
     // Close IPC so the compiler can finish any in-flight work and exit. Its
     // pipes close with it, ending esbuild's service.
     if (worker.child.connected) worker.child.disconnect();
+  }
+
+  private async awaitWorkerStop(worker: CompilerProcess): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const exited = await Promise.race([
+        worker.exited.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), this.stopTimeoutMs);
+          timer.unref();
+        }),
+      ]);
+      if (!exited) this.forceKill(worker);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async request<T extends CompilerTask>(
@@ -175,6 +296,7 @@ class CompilerSlot {
     let onError: (error: Error) => void;
     let onExit: (code: number) => void;
     let onDisconnect: () => void;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const { child } = worker;
     try {
       return await new Promise<TaskResult[T["kind"]]>((resolve, reject) => {
@@ -198,6 +320,12 @@ class CompilerSlot {
         child.on("exit", onExit);
         child.on("disconnect", onDisconnect);
         child.on("message", onMessage);
+        if (task.kind !== "prepare") {
+          deadline = setTimeout(() => {
+            reject(new PluginCompileTimeoutError(this.compileTimeoutMs));
+            this.stopWorker(worker, { force: true });
+          }, this.compileTimeoutMs);
+        }
         child.send(task, (error) => {
           if (!error) return;
           this.stopWorker(worker);
@@ -205,6 +333,7 @@ class CompilerSlot {
         });
       });
     } finally {
+      clearTimeout(deadline);
       child.off("message", onMessage!);
       child.off("error", onError!);
       child.off("exit", onExit!);
@@ -218,14 +347,20 @@ const compiler = new PluginCompiler();
 export function runCompilerTask<T extends CompilerTask>(
   task: T,
   onLog?: CompilerLog,
+  breaker?: CompileStallBreaker,
 ): Promise<TaskResult[T["kind"]]> {
-  return compiler.run(task, onLog);
+  return compiler.run(task, onLog, breaker);
 }
 
 export function compilePlugin(entries: Parameters<typeof build.compilePlugin>[0]) {
   return runCompilerTask({ kind: "entries", entries });
 }
 
-export function compileDirectoryPlugin(directory: string, version: string, builtinId?: string) {
-  return runCompilerTask({ kind: "directory", directory, version, builtinId });
+export function compileDirectoryPlugin(
+  directory: string,
+  version: string,
+  builtinId?: string,
+  breaker?: CompileStallBreaker,
+) {
+  return runCompilerTask({ kind: "directory", directory, version, builtinId }, undefined, breaker);
 }
