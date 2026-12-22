@@ -1,6 +1,7 @@
 import type { TerminalCell } from "@getpaseo/protocol/messages";
 import { PASEO_TERMINAL_STYLE_FLAGS } from "../../../modules/paseo-terminal/contract";
 import type { TerminalTheme } from "../../components/terminal-emulator-contract";
+import { parseTerminalColor } from "../parse-terminal-color";
 
 const ANSI_THEME_KEYS = [
   "black",
@@ -75,50 +76,6 @@ function build256Palette(theme: TerminalTheme): number[] {
 
 function rgbColor(value: number): number {
   return (OPAQUE_BLACK | (value & 0xffffff)) >>> 0;
-}
-
-function argb(input: { alpha: number; red: number; green: number; blue: number }): number {
-  const channel = (value: number) => Math.max(0, Math.min(255, Math.round(value)));
-  return (
-    ((channel(input.alpha) << 24) |
-      (channel(input.red) << 16) |
-      (channel(input.green) << 8) |
-      channel(input.blue)) >>>
-    0
-  );
-}
-
-/** Parses the CSS color forms terminal themes use: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`. */
-export function parseTerminalColor(value: string | undefined, fallback: number): number {
-  if (!value) return fallback;
-  const color = value.trim().toLowerCase();
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(color)?.[1];
-  if (hex) {
-    const digits = hex.length === 3 ? [...hex].map((digit) => digit + digit).join("") : hex;
-    const channel = (offset: number) => Number.parseInt(digits.slice(offset, offset + 2), 16);
-    return argb({
-      alpha: digits.length === 8 ? channel(6) : 255,
-      red: channel(0),
-      green: channel(2),
-      blue: channel(4),
-    });
-  }
-  const functional = /^rgba?\(([^)]*)\)$/.exec(color)?.[1];
-  if (functional) {
-    const parts = functional
-      .split(/[\s,/]+/)
-      .filter(Boolean)
-      .map(Number);
-    if (parts.length >= 3 && parts.every((part) => Number.isFinite(part))) {
-      return argb({
-        alpha: parts.length >= 4 ? parts[3] * 255 : 255,
-        red: parts[0],
-        green: parts[1],
-        blue: parts[2],
-      });
-    }
-  }
-  return fallback;
 }
 
 function withDimAlpha(color: number): number {

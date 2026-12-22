@@ -135,6 +135,10 @@ pub struct Viewer {
 }
 
 impl Viewer {
+    pub fn session(&self) -> &Arc<TerminalSession> {
+        &self.session
+    }
+
     /// What to paint, or `None` without a terminal. See [`TerminalSession::screen`].
     pub fn screen(&self) -> Option<Arc<Screen>> {
         self.session.screen()
@@ -287,6 +291,39 @@ impl TerminalSession {
         state.publish()
     }
 
+    /// Reads the terminal, for encoding input against its modes. `read` must
+    /// not change what is on screen: no view is told to repaint.
+    pub fn read<T>(&self, read: impl FnOnce(&mut Terminal) -> T) -> Option<T> {
+        lock(&self.state).terminal.as_mut().map(read)
+    }
+
+    /// Scrolls the viewport; negative is up, into the scrollback.
+    pub fn scroll(&self, rows: isize) {
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_mut() else {
+            return;
+        };
+        terminal.scroll_delta(rows);
+        if !state.replaying {
+            state.repaint();
+        }
+    }
+
+    /// Returns the viewport to where output appears, if it was scrolled away.
+    pub fn scroll_to_bottom(&self) {
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_mut() else {
+            return;
+        };
+        if terminal.is_at_bottom() {
+            return;
+        }
+        terminal.scroll_to_bottom();
+        if !state.replaying {
+            state.repaint();
+        }
+    }
+
     /// The viewport to paint, or `None` without a terminal.
     ///
     /// A replay holds back the previous screen. A program inside synchronized
@@ -392,7 +429,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use paseo_ghostty_vt::{CharacterWidths, Rgb};
+    use paseo_ghostty_vt::{CharacterWidths, CursorStyle, Rgb};
 
     use super::*;
 
@@ -403,6 +440,8 @@ pub(crate) mod tests {
             character_widths: CharacterWidths::Graphemes,
             scrollback_lines: 100,
             palette: Palette::default(),
+            cursor_style: CursorStyle::Bar,
+            cursor_blink: true,
         }
     }
 

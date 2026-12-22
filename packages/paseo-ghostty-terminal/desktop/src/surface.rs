@@ -1,16 +1,22 @@
-//! The GPUI view of one session: when to repaint it. The painter decides how.
+//! The GPUI view of one session: when to repaint it, and what happens to it. The
+//! painter decides how it looks.
 
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, Context, FocusHandle, IntoElement, ParentElement, Render, Styled, Subscription,
-    Task, Window,
+    canvas, div, size, Bounds, Context, EntityInputHandler, EventEmitter, FocusHandle,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent, Styled,
+    Subscription, Task, UTF16Selection, Window,
 };
 use paseo_ghostty_vt::CursorPosition;
 
+use crate::input::Wheel;
 use crate::painter::{cursor_mark, FontSpec, Painter, Prepared};
-use crate::session::{HoldId, SessionRegistry, Viewer};
+use crate::session::{HoldId, SessionRegistry, TerminalSession, Viewer};
 
 /// The shortest time between two repaints of a view, however fast output arrives.
 pub const WAKE_INTERVAL: Duration = Duration::from_millis(4);
@@ -20,16 +26,30 @@ pub const SYNC_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long the cursor stays on, and then off.
 pub const BLINK_INTERVAL: Duration = Duration::from_millis(600);
 
+#[derive(Clone, Debug)]
+pub enum SurfaceEvent {
+    /// Whether the terminal now has the keyboard: its node has focus in the
+    /// active window.
+    Focused(bool),
+    Wheel(Wheel),
+    /// Typed through the platform's input method, not as a key press.
+    Text(String),
+}
+
 pub struct TerminalSurface {
     viewer: Viewer,
     presented: bool,
     painter: Painter,
     /// The last frame laid out, painted again while the view is hidden.
     frame: Option<Prepared>,
+    /// Where the grid was last painted.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The timeout on the unfinished frame the view is waiting for.
     hold: Option<Hold>,
     blink: Blink,
     focus: Option<Focus>,
+    /// The last [`SurfaceEvent::Focused`] sent.
+    focused: bool,
     _wakeups: Task<()>,
 }
 
@@ -48,8 +68,10 @@ struct Blink {
 
 struct Focus {
     handle: FocusHandle,
-    _changes: [Subscription; 2],
+    _changes: [Subscription; 3],
 }
+
+impl EventEmitter<SurfaceEvent> for TerminalSurface {}
 
 impl TerminalSurface {
     pub fn new(
@@ -74,6 +96,7 @@ impl TerminalSurface {
             presented,
             painter: Painter::default(),
             frame: None,
+            bounds: Rc::default(),
             hold: None,
             blink: Blink {
                 on: true,
@@ -81,12 +104,17 @@ impl TerminalSurface {
                 timer: None,
             },
             focus: None,
+            focused: false,
             _wakeups: task,
         }
     }
 
     pub fn session_id(&self) -> &str {
         self.viewer.session_id()
+    }
+
+    pub fn session(&self) -> &Arc<TerminalSession> {
+        self.viewer.session()
     }
 
     pub fn set_presented(&mut self, presented: bool) {
@@ -104,7 +132,18 @@ impl TerminalSurface {
         }
     }
 
-    /// Draws the cursor as focused while `handle` has the keyboard.
+    /// The columns and rows that fit whole in `bounds`, or `None` if not one
+    /// cell does.
+    pub fn grid(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Option<(u16, u16)> {
+        let metrics = self.painter.metrics(window);
+        // A box sized to an exact number of cells must not lose one to rounding.
+        let count = |length: Pixels, cell: Pixels| (length / cell + 0.001) as u16;
+        let cols = count(bounds.size.width, metrics.cell_width);
+        let rows = count(bounds.size.height, metrics.line_height);
+        (cols > 0 && rows > 0).then_some((cols, rows))
+    }
+
+    /// Follows `handle`: the terminal has the keyboard while it does.
     pub fn track_focus(
         &mut self,
         handle: &FocusHandle,
@@ -119,15 +158,54 @@ impl TerminalSurface {
             return;
         }
         let changes = [
-            cx.on_focus(handle, window, |_, _, cx| cx.notify()),
-            cx.on_blur(handle, window, |_, _, cx| cx.notify()),
+            cx.on_focus(handle, window, Self::focus_changed),
+            cx.on_blur(handle, window, Self::focus_changed),
+            cx.observe_window_activation(window, Self::focus_changed),
         ];
         self.focus = Some(Focus {
             handle: handle.clone(),
             _changes: changes,
         });
         // This is called while painting, when a view cannot mark itself dirty.
-        cx.defer_in(window, |_, _, cx| cx.notify());
+        // The handle may already have focus, which no subscription will report.
+        cx.defer_in(window, Self::focus_changed);
+    }
+
+    fn has_keyboard(&self, window: &Window) -> bool {
+        window.is_window_active()
+            && self
+                .focus
+                .as_ref()
+                .is_some_and(|focus| focus.handle.is_focused(window))
+    }
+
+    fn focus_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.has_keyboard(window);
+        if focused != self.focused {
+            self.focused = focused;
+            cx.emit(SurfaceEvent::Focused(focused));
+        }
+        cx.notify();
+    }
+
+    fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(frame) = &self.frame else {
+            return;
+        };
+        let metrics = frame.metrics();
+        let origin = self.bounds.get().origin;
+        cx.emit(SurfaceEvent::Wheel(Wheel {
+            delta: event.delta,
+            modifiers: event.modifiers,
+            position: Point {
+                x: event.position.x - origin.x,
+                y: event.position.y - origin.y,
+            },
+            cell: size(metrics.cell_width, metrics.line_height),
+            scale: window.scale_factor(),
+        }));
+        // Nothing around the terminal scrolls with it.
+        cx.stop_propagation();
     }
 
     fn wake(&mut self, cx: &mut Context<Self>) {
@@ -141,6 +219,81 @@ impl TerminalSurface {
         }
         self.hold = held.map(|id| Hold::time(id, cx));
         cx.notify();
+    }
+}
+
+/// The input method's view of the terminal: somewhere to type, with nothing to
+/// read back. Text being composed is not shown.
+impl EntityInputHandler for TerminalSurface {
+    fn text_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _adjusted: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(SurfaceEvent::Text(text.to_string()));
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        _text: &str,
+        _selected: Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
     }
 }
 
@@ -194,29 +347,29 @@ impl Render for TerminalSurface {
                 .screen()
                 .map(|screen| self.painter.prepare(&screen, window));
         }
+        let surface = div().size_full().on_scroll(cx.listener(Self::scrolled));
         let Some(frame) = self.frame.clone() else {
             self.blink.stop();
-            return div().size_full();
+            return surface;
         };
 
-        let focused = window.is_window_active()
-            && self
-                .focus
-                .as_ref()
-                .is_some_and(|focus| focus.handle.is_focused(window));
         let cursor = frame.cursor();
-        let mark = cursor_mark(&cursor, focused);
+        let mark = cursor_mark(&cursor, self.has_keyboard(window));
         if self.presented && mark.is_some_and(|mark| mark.blinks) {
             self.blink.run(cursor.position, cx);
         } else {
             self.blink.stop();
         }
         let mark = mark.filter(|mark| !mark.blinks || self.blink.on);
+        let bounds = self.bounds.clone();
 
-        div().size_full().child(
+        surface.child(
             canvas(
                 |_, _, _| (),
-                move |bounds, _, window, cx| frame.paint(bounds, mark, window, cx),
+                move |painted, _, window, cx| {
+                    bounds.set(painted);
+                    frame.paint(painted, mark, window, cx);
+                },
             )
             .size_full(),
         )

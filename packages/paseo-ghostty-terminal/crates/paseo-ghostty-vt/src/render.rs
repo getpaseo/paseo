@@ -36,6 +36,17 @@ pub enum CursorStyle {
     HollowBlock,
 }
 
+impl CursorStyle {
+    pub(crate) fn raw(self) -> ffi::GhosttyCursorStyle {
+        match self {
+            CursorStyle::Bar => ffi::GHOSTTY_CURSOR_STYLE_BAR,
+            CursorStyle::Block => ffi::GHOSTTY_CURSOR_STYLE_BLOCK,
+            CursorStyle::Underline => ffi::GHOSTTY_CURSOR_STYLE_UNDERLINE,
+            CursorStyle::HollowBlock => ffi::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CursorPosition {
     pub column: u16,

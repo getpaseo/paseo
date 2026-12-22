@@ -1,0 +1,254 @@
+use paseo_ghostty_vt::Terminal;
+
+use super::keys::Platform::{Linux, Mac, Windows};
+use super::*;
+use crate::session::tests::options;
+
+/// A press as the platform delivers it, such as `ctrl-shift-c` or `A`.
+fn keystroke(source: &'static str) -> Keystroke {
+    Keystroke::parse(source).unwrap().with_simulated_ime()
+}
+
+/// A press that typed `text`.
+fn typed(source: &'static str, text: &str) -> Keystroke {
+    Keystroke {
+        key_char: Some(text.to_string()),
+        ..keystroke(source)
+    }
+}
+
+fn shortcut(code: &str, modifiers: &str) -> AppShortcut {
+    AppShortcut {
+        code: code.to_string(),
+        shift: modifiers.contains("shift"),
+        alt: modifiers.contains("alt"),
+        ctrl: modifiers.contains("ctrl"),
+        meta: modifiers.contains("meta"),
+    }
+}
+
+fn terminal(output: &str) -> Terminal {
+    let mut terminal = Terminal::new(options()).unwrap();
+    terminal.write(output.as_bytes());
+    terminal
+}
+
+/// What the program is sent for `source` on `platform`.
+fn sent(platform: Platform, output: &str, source: &'static str) -> String {
+    let mut input = TerminalInput::new(platform);
+    let terminal = terminal(output);
+    let keystroke = keystroke(source);
+    let bytes = match input.intent(&keystroke) {
+        Some(Intent::Encode) => input.press(&terminal, &keystroke, false),
+        Some(Intent::Send(bytes)) => bytes.to_vec(),
+        other => panic!("{source} is {other:?}"),
+    };
+    String::from_utf8(bytes).unwrap()
+}
+
+#[test]
+fn keys_reach_the_program_in_the_legacy_encoding() {
+    for (source, bytes) in [
+        ("a", "a"),
+        ("shift-a", "A"),
+        ("!", "!"),
+        ("space", " "),
+        ("enter", "\r"),
+        ("shift-enter", "\r"),
+        ("ctrl-enter", "\r"),
+        ("tab", "\t"),
+        ("shift-tab", "\x1b[Z"),
+        ("backspace", "\x7f"),
+        ("escape", "\x1b"),
+        ("up", "\x1b[A"),
+        ("ctrl-up", "\x1b[1;5A"),
+        ("home", "\x1b[H"),
+        ("delete", "\x1b[3~"),
+        ("pageup", "\x1b[5~"),
+        ("f1", "\x1bOP"),
+        ("f5", "\x1b[15~"),
+        ("ctrl-w", "\x17"),
+        ("ctrl-d", "\x04"),
+        ("ctrl-[", "\x1b"),
+        ("ctrl-_", "\x1f"),
+        ("ctrl-space", "\0"),
+        ("alt-b", "\x1bb"),
+        ("alt-shift-b", "\x1bB"),
+        ("alt-left", "\x1b[1;3D"),
+    ] {
+        assert_eq!(sent(Linux, "", source), bytes, "{source}");
+    }
+}
+
+#[test]
+fn keys_follow_the_programs_keyboard_modes() {
+    assert_eq!(sent(Linux, "\x1b[?1h", "up"), "\x1bOA");
+    assert_eq!(sent(Linux, "\x1b[>1u", "escape"), "\x1b[27u");
+    assert_eq!(sent(Linux, "\x1b[>1u", "ctrl-w"), "\x1b[119;5u");
+    assert_eq!(sent(Linux, "\x1b[>1u", "ctrl-["), "\x1b[91;5u");
+    assert_eq!(sent(Linux, "\x1b[>1u", "shift-enter"), "\x1b[13;2u");
+}
+
+#[test]
+fn a_mac_keeps_its_line_editing_keys() {
+    for (source, bytes) in [
+        ("cmd-left", "\x01"),
+        ("cmd-right", "\x05"),
+        ("cmd-backspace", "\x15"),
+        ("alt-left", "\x1bb"),
+        ("alt-right", "\x1bf"),
+        ("ctrl-w", "\x17"),
+    ] {
+        assert_eq!(sent(Mac, "", source), bytes, "{source}");
+    }
+}
+
+#[test]
+fn option_is_alt_whatever_the_layout_typed_with_it() {
+    let mut input = TerminalInput::new(Mac);
+    let terminal = terminal("");
+
+    let bytes = input.press(&terminal, &typed("alt-b", "∫"), false);
+
+    assert_eq!(bytes, b"\x1bb");
+}
+
+#[test]
+fn a_layout_types_its_own_characters() {
+    let mut input = TerminalInput::new(Linux);
+    let terminal = terminal("");
+
+    assert_eq!(
+        input.press(&terminal, &typed("a", "ф"), false),
+        "ф".as_bytes()
+    );
+}
+
+#[test]
+fn control_c_stays_the_interrupt_byte_under_the_kitty_protocol() {
+    for platform in [Linux, Mac, Windows] {
+        let mut input = TerminalInput::new(platform);
+        let interrupt = keystroke("ctrl-c");
+
+        let intent = input.intent(&interrupt);
+
+        let expected = match platform {
+            Mac => Intent::Send(b"\x03"),
+            _ => Intent::CopyOrInterrupt,
+        };
+        assert_eq!(intent, Some(expected));
+        // Nothing was pressed as far as the program knows, so nothing lifts.
+        assert_eq!(input.release(&terminal("\x1b[>31u"), &interrupt), None);
+    }
+}
+
+#[test]
+fn releases_are_reported_only_for_keys_the_program_saw_pressed() {
+    let mut input = TerminalInput::new(Linux);
+    let terminal = terminal("\x1b[>11u");
+    let pressed = keystroke("a");
+
+    assert!(!input.press(&terminal, &pressed, false).is_empty());
+    let repeat = input.press(&terminal, &pressed, true);
+    assert_eq!(repeat, b"\x1b[97;1:2u");
+
+    // Shift came down before the key came up.
+    let release = input.release(&terminal, &keystroke("shift-a"));
+    assert_eq!(release, Some(b"\x1b[97;2:3u".to_vec()));
+    assert_eq!(input.release(&terminal, &pressed), None);
+}
+
+#[test]
+fn a_legacy_program_hears_no_release() {
+    let mut input = TerminalInput::new(Linux);
+    let terminal = terminal("");
+    input.press(&terminal, &keystroke("a"), false);
+
+    assert_eq!(input.release(&terminal, &keystroke("a")), Some(Vec::new()));
+}
+
+#[test]
+fn the_apps_shortcuts_are_left_to_the_app() {
+    let mut input = TerminalInput::new(Linux);
+    input.set_shortcuts(vec![
+        shortcut("Backquote", "ctrl shift"),
+        shortcut("Digit1", "alt"),
+        shortcut("Tab", "ctrl"),
+    ]);
+
+    // Linux names a shifted symbol by itself, without Shift.
+    for source in ["ctrl-shift-`", "ctrl-~", "alt-1", "ctrl-tab"] {
+        assert_eq!(input.intent(&keystroke(source)), None, "{source}");
+    }
+    for source in ["ctrl-`", "1", "tab", "ctrl-w", "ctrl-[", "alt-left"] {
+        assert!(input.intent(&keystroke(source)).is_some(), "{source}");
+    }
+
+    input.set_shortcuts(Vec::new());
+    assert_eq!(input.intent(&keystroke("alt-1")), Some(Intent::Encode));
+}
+
+#[test]
+fn command_belongs_to_the_app_apart_from_editing() {
+    let mut input = TerminalInput::new(Mac);
+    for source in ["cmd-k", "cmd-a", "cmd-x", "cmd-q", "cmd-shift-v"] {
+        assert_eq!(input.intent(&keystroke(source)), None, "{source}");
+    }
+    assert_eq!(input.intent(&keystroke("cmd-v")), Some(Intent::Paste));
+    assert_eq!(input.intent(&keystroke("cmd-c")), Some(Intent::Copy));
+
+    // A shortcut bound over an editing key wins.
+    input.set_shortcuts(vec![shortcut("ArrowLeft", "meta")]);
+    assert_eq!(input.intent(&keystroke("cmd-left")), None);
+}
+
+#[test]
+fn copy_and_paste_chords_follow_the_platform() {
+    let intent = |platform, source| TerminalInput::new(platform).intent(&keystroke(source));
+    for platform in [Linux, Windows] {
+        for source in ["ctrl-v", "ctrl-shift-v", "shift-insert"] {
+            assert_eq!(intent(platform, source), Some(Intent::Paste), "{source}");
+        }
+        assert_eq!(intent(platform, "ctrl-shift-c"), Some(Intent::Copy));
+    }
+    // A Mac has Command for these, so Control reaches the program.
+    assert_eq!(intent(Mac, "ctrl-v"), Some(Intent::Encode));
+}
+
+#[test]
+fn windows_leaves_alt_gr_and_alt_f4_alone() {
+    let input = TerminalInput::new(Windows);
+
+    assert_eq!(input.intent(&typed("ctrl-alt-q", "@")), None);
+    assert_eq!(input.intent(&keystroke("alt-f4")), None);
+    assert_eq!(input.intent(&keystroke("ctrl-alt-q")), Some(Intent::Encode));
+    assert_eq!(
+        TerminalInput::new(Linux).intent(&typed("ctrl-alt-q", "@")),
+        Some(Intent::Encode)
+    );
+}
+
+#[test]
+fn a_dead_key_is_left_to_the_input_method() {
+    let input = TerminalInput::new(Linux);
+    let dead = Keystroke {
+        key: "dead_acute".to_string(),
+        ..Keystroke::default()
+    };
+
+    assert_eq!(input.intent(&dead), None);
+}
+
+#[test]
+fn the_second_key_of_an_app_chord_is_not_typed() {
+    let mut input = TerminalInput::new(Linux);
+    input.set_shortcuts(vec![shortcut("KeyS", ""), shortcut("Slash", "shift")]);
+
+    assert_eq!(input.text("s"), None);
+    assert_eq!(input.text("?"), None);
+    assert_eq!(input.text("S"), Some("S"));
+    assert_eq!(input.text("é"), Some("é"));
+    // Composed text arrives whole.
+    assert_eq!(input.text("ss"), Some("ss"));
+    assert_eq!(input.text("\r"), None);
+}

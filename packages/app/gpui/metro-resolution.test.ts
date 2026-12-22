@@ -316,14 +316,21 @@ const CASES = [
     native: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
     web: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
   },
-  // No .gpui.* file yet, so GPUI takes the native default.
   {
     label: "terminal autofocus",
     origin: path.join(APP_DIR, "src/components/terminal-pane.tsx"),
     specifier: "./terminal-autofocus",
-    gpui: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
+    gpui: path.join(APP_DIR, "src/components/terminal-autofocus.gpui.ts"),
     native: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
     web: path.join(APP_DIR, "src/components/terminal-autofocus.web.ts"),
+  },
+  {
+    label: "terminal emulator",
+    origin: path.join(APP_DIR, "src/components/terminal-pane.tsx"),
+    specifier: "./terminal-emulator",
+    gpui: path.join(APP_DIR, "src/components/terminal-emulator.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/terminal-emulator.native.tsx"),
+    web: path.join(APP_DIR, "src/components/terminal-emulator.tsx"),
   },
   {
     label: "terminal find shortcut",
@@ -475,6 +482,7 @@ describe("GPUI Metro platform rule", () => {
     const resolve = createDesktopResolver();
     const sourceRoot = path.join(APP_DIR, "src") + path.sep;
     const visited = new Set<string>();
+    const specifiers = new Set<string>();
     const bareImports: Array<{ origin: string; specifier: string }> = [];
     const pending = [entry];
     while (pending.length > 0) {
@@ -483,6 +491,7 @@ describe("GPUI Metro platform rule", () => {
       visited.add(file);
       const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
       for (const { fileName: specifier } of importedFiles) {
+        specifiers.add(specifier);
         if (!specifier.startsWith(".") && !specifier.startsWith("@/")) {
           bareImports.push({ origin: file, specifier });
           continue;
@@ -495,6 +504,7 @@ describe("GPUI Metro platform rule", () => {
     }
     return {
       visited,
+      specifiers,
       bareImports,
       resolve,
     };
@@ -514,6 +524,38 @@ describe("GPUI Metro platform rule", () => {
     expect(
       [...visited].filter((file) => /diff-document[\\/](text|paint)\.native\./.test(file)),
     ).toEqual([]);
+  });
+
+  test("the GPUI terminal's import graph never reaches xterm or the mobile terminal module", () => {
+    const { visited, specifiers } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/components/terminal-emulator.gpui.tsx"),
+    );
+
+    expect(visited).toContain(path.join(APP_DIR, "src/terminal/gpui-emulator/session.ts"));
+    expect(
+      [...specifiers].filter(
+        (name) => name.startsWith("@xterm/") || name.includes("modules/paseo-terminal"),
+      ),
+    ).toEqual([]);
+  });
+
+  // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
+  test("React Native codegen accepts the terminal package's bindings", () => {
+    const { transformSync } = require("@babel/core") as typeof import("@babel/core");
+    const sources = path.join(APP_DIR, "../paseo-ghostty-terminal/src");
+
+    for (const name of ["index.ts", "GhosttyTerminalViewNativeComponent.ts"]) {
+      const file = path.join(sources, name);
+      expect(() =>
+        transformSync(readFileSync(file, "utf8"), {
+          filename: file,
+          babelrc: false,
+          configFile: false,
+          parserOpts: { plugins: ["typescript"] },
+          plugins: [require.resolve("@react-native/babel-plugin-codegen")],
+        }),
+      ).not.toThrow();
+    }
   });
 
   test("the GPUI AttachmentLightbox import graph resolves expo-image to the GPUI adapter", () => {

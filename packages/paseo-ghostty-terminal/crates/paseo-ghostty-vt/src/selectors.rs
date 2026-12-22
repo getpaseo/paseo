@@ -34,6 +34,8 @@ selectors!(TerminalOption(ffi::GhosttyTerminalOption) {
     COLOR_BACKGROUND: ffi::GhosttyColorRgb = GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
     COLOR_CURSOR: ffi::GhosttyColorRgb = GHOSTTY_TERMINAL_OPT_COLOR_CURSOR,
     SELECTION: ffi::GhosttySelection = GHOSTTY_TERMINAL_OPT_SELECTION,
+    DEFAULT_CURSOR_STYLE: ffi::GhosttyCursorStyle = GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE,
+    DEFAULT_CURSOR_BLINK: bool = GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK,
 });
 
 selectors!(TerminalData(ffi::GhosttyTerminalData) {
