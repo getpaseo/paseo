@@ -1,11 +1,11 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { finishSecretSave, followHostValue, openTextDraft, typeText } from "./text-draft";
 
 interface DraftTextRowProps {
   label: string;
@@ -44,16 +44,12 @@ export function DraftTextRow({
   testID,
 }: DraftTextRowProps) {
   const { t } = useTranslation();
-  const input = useRef<EditingTextInputHandle>(null);
-  const [draft, setDraft] = useState(value);
-  const [followed, setFollowed] = useState(value);
+  const [draft, setDraft] = useState(() => openTextDraft(value));
   const [busy, setBusy] = useState<"save" | "clear" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (followed !== value) {
-    setFollowed(value);
-    setDraft(value);
-  }
-  const next = draft.trim();
+  if (draft.hostValue !== value) setDraft(followHostValue(draft, value));
+  const type = useCallback((text: string) => setDraft((current) => typeText(current, text)), []);
+  const next = draft.text.trim();
   const changed = secret ? next !== "" : next !== value;
   const canSave = changed && !(required && next === "") && busy === null;
 
@@ -68,9 +64,7 @@ export function DraftTextRow({
     if (!canSave) return;
     write("save", async () => {
       await onSave(next);
-      if (!secret) return;
-      input.current?.replaceText("");
-      setDraft("");
+      if (secret) setDraft((current) => finishSecretSave(current, next));
     });
   }, [canSave, next, onSave, secret, write]);
   const clearRun = clear?.run;
@@ -84,16 +78,15 @@ export function DraftTextRow({
       labelAccessory={labelAccessory}
       hint={hint}
       error={error}
-      controlLayout="fill"
+      controlLayout="stacked"
       testID={testID}
     >
       <View style={styles.control}>
         <View style={styles.input}>
           <FormTextInput
-            ref={input}
-            initialValue={value}
-            resetKey={value}
-            onChangeText={setDraft}
+            initialValue={draft.text}
+            resetKey={draft.revision}
+            onChangeText={type}
             onSubmitEditing={save}
             placeholder={placeholder}
             secureTextEntry={secret}
@@ -102,15 +95,7 @@ export function DraftTextRow({
             accessibilityLabel={label}
           />
         </View>
-        <Button
-          variant="outline"
-          onPress={save}
-          disabled={!canSave}
-          loading={busy === "save"}
-          accessibilityLabel={t("settings.providers.instance.saveField", { label })}
-        >
-          {t("settings.providers.instance.save")}
-        </Button>
+        {/* Save comes last, so it sits on the same rail in every row, with or without Clear. */}
         {clear ? (
           <Button
             variant="ghost"
@@ -122,6 +107,15 @@ export function DraftTextRow({
             {t("settings.providers.instance.clear")}
           </Button>
         ) : null}
+        <Button
+          variant="outline"
+          onPress={save}
+          disabled={!canSave}
+          loading={busy === "save"}
+          accessibilityLabel={t("settings.providers.instance.saveField", { label })}
+        >
+          {t("common.actions.save")}
+        </Button>
       </View>
     </SettingsRow>
   );

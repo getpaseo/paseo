@@ -38,6 +38,6 @@ it("shows the host's sign-in command and copies it", async ({ onTestFinished }) 
 
   await page.getByRole("button", { name: "Copy sign-in command" }).click();
 
-  await expect.poll(() => copied).toEqual(["Command"]);
+  await expect.poll(() => copied).toEqual(["command"]);
   expect(await getStringAsync()).toBe(COMMAND);
 });

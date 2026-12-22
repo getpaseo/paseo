@@ -30,6 +30,7 @@ import { AdvancedSection } from "./advanced-section";
 import { DiagnosticSheet } from "./diagnostic-sheet";
 import { readBaseProviderId } from "./instance";
 import { InstanceIdentity } from "./instance-identity";
+import { readMissingSecret } from "./instance-settings";
 import { InstanceSheet } from "./instance-sheet";
 import {
   useProviderConfigActions,
@@ -122,10 +123,13 @@ export function ProviderDetail({
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
 
   const entry = presence.entry;
+  // Named only where the form below can set it.
+  const missingSecret = instances ? readMissingSecret(entry.instanceSettings) : null;
   const shownInstallation = readShownInstallation({
     entry,
     installation: installation.state,
     installGuide: readAcpProviderInstallGuide(provider),
+    secretMissing: missingSecret !== null,
   });
   const sections = readDetailSections(entry, shownInstallation);
   const listsModels = sections.models === "all";
@@ -138,7 +142,9 @@ export function ProviderDetail({
 
   return (
     <View testID="provider-detail">
-      {sections.error !== null ? <ProviderErrorAlert label={label} error={sections.error} /> : null}
+      {sections.error !== null ? (
+        <ProviderErrorAlert label={label} error={sections.error} missingSecret={missingSecret} />
+      ) : null}
       {instances && entry.extends ? <InstanceIdentity serverId={serverId} entry={entry} /> : null}
       <EnabledCard serverId={serverId} entry={entry} />
       <ProviderInstallationSection
@@ -146,14 +152,14 @@ export function ProviderDetail({
         updates={installation.updates}
         action={installation.action}
       />
-      {entry.instanceSettings ? (
+      {instances && entry.instanceSettings ? (
         <InstanceSettings
           serverId={serverId}
           provider={entry.provider}
           settings={entry.instanceSettings}
         />
       ) : null}
-      {entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
+      {instances && entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
       <ProviderAuthentication serverId={serverId} entry={entry} />
       {sections.models ? (
         <ProviderModels
@@ -176,7 +182,8 @@ export function ProviderDetail({
       {/* Config no longer owns a provider whose removal has succeeded. */}
       {detail.removing || detail.canRemove(entry) ? (
         <DangerZone
-          instance={Boolean(entry.extends)}
+          serverId={serverId}
+          entry={entry}
           removing={detail.removing}
           onRemove={detail.remove}
         />
@@ -196,14 +203,32 @@ function AbsentProvider({ presence }: { presence: Exclude<DetailPresence, { kind
   return <ProviderNotice message={message} testID={`provider-detail-${presence.kind}`} />;
 }
 
-function ProviderErrorAlert({ label, error }: { label: string; error: string }) {
+function ProviderErrorAlert({
+  label,
+  error,
+  missingSecret,
+}: {
+  label: string;
+  error: string;
+  /** Stands in for the host's message: an unset required secret is setup left to do. */
+  missingSecret: string | null;
+}) {
   const { t } = useTranslation();
+  const setup = missingSecret === null ? null : { field: missingSecret };
   return (
     <View style={settingsStyles.section}>
       <Alert
-        variant="error"
-        title={t("settings.providers.detail.unavailableTitle", { name: label })}
-        description={error || t("settings.providers.diagnostic.unknownError")}
+        variant={setup ? "warning" : "error"}
+        title={
+          setup
+            ? t("settings.providers.instance.secretRequiredTitle", setup)
+            : t("settings.providers.detail.unavailableTitle", { name: label })
+        }
+        description={
+          setup
+            ? t("settings.providers.instance.secretRequiredDescription", setup)
+            : error || t("settings.providers.diagnostic.unknownError")
+        }
         testID="provider-error"
       />
     </View>
@@ -241,6 +266,9 @@ function InstanceSettings({
   settings: NonNullable<ProviderEntry["instanceSettings"]>;
 }) {
   const writer = useProviderSettingsWriter(serverId, provider);
+  const { config } = useDaemonConfig(serverId);
+  // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
+  if (!config) return null;
   return <ProviderSettingsForm settings={settings} writer={writer} />;
 }
 
@@ -271,7 +299,7 @@ function DuplicateCard({
     <View style={settingsStyles.section}>
       <SettingsCard>
         <SettingsRow
-          label={t("settings.providers.instance.duplicate")}
+          label={t("settings.providers.instance.copyLabel")}
           hint={t("settings.providers.instance.duplicateHint")}
         >
           <Button variant="outline" onPress={openSheet} testID="provider-duplicate">
@@ -348,26 +376,23 @@ function ProviderStatusRow({ refresh }: { refresh: ProviderRefresh }) {
 }
 
 function DangerZone({
-  instance,
+  serverId,
+  entry,
   removing,
   onRemove,
 }: {
-  instance: boolean;
+  serverId: string;
+  entry: ProviderEntry;
   removing: boolean;
   onRemove: () => void;
 }) {
   const { t } = useTranslation();
+  const { config } = useDaemonConfig(serverId);
+  const hint = readRemoveHint(entry, config?.providers?.[entry.provider]?.instanceDir === true);
   return (
     <SettingsSection title={t("settings.providers.detail.dangerZone")}>
       <SettingsCard>
-        <SettingsRow
-          label={t("settings.providers.actions.remove")}
-          hint={
-            instance
-              ? t("settings.providers.instance.removeHint")
-              : t("settings.providers.detail.removeHint")
-          }
-        >
+        <SettingsRow label={t("settings.providers.actions.remove")} hint={t(hint)}>
           <Button variant="outline" onPress={onRemove} loading={removing} testID="provider-remove">
             {removing
               ? t("settings.providers.actions.removing")
@@ -377,4 +402,11 @@ function DangerZone({
       </SettingsCard>
     </SettingsSection>
   );
+}
+
+function readRemoveHint(entry: ProviderEntry, ownsFolder: boolean) {
+  if (!entry.extends) return "settings.providers.detail.removeHint";
+  return ownsFolder
+    ? "settings.providers.instance.removeHint"
+    : "settings.providers.instance.removeHintWithoutFolder";
 }

@@ -1,9 +1,11 @@
 import Copy from "lucide-react-native/icons/copy";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { StyleSheet } from "react-native-unistyles";
 import { SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
+import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-api-context";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 
@@ -24,14 +26,28 @@ export function SignInCommand({ command }: { command: string }) {
         onPress={copy}
         accessibilityLabel={t("settings.providers.instance.copySignInCommand")}
       >
-        {t("settings.providers.instance.copy")}
+        {t("common.actions.copy")}
       </Button>
     ),
     [copy, t],
   );
   return (
     <SettingsSection title={t("settings.providers.instance.signInTitle")} trailing={copyButton}>
-      <ScrollableCodeSurface testID="provider-sign-in-command">{command}</ScrollableCodeSurface>
+      {/* The whole line stays on screen: the program it runs comes last. */}
+      <ScrollableCodeSurface
+        horizontal={false}
+        textStyle={styles.command}
+        testID="provider-sign-in-command"
+      >
+        {command}
+      </ScrollableCodeSurface>
     </SettingsSection>
   );
 }
+
+const styles = StyleSheet.create(() => ({
+  command: {
+    lineHeight: 18,
+    ...(isWeb ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : null),
+  },
+}));

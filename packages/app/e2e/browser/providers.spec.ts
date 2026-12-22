@@ -480,6 +480,12 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
         next: "API key / custom endpoint",
       });
       await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      // The key is setup left to do, said once and by its field's name.
+      await expect(page.getByTestId("provider-error")).toContainText("API key required", {
+        timeout: 30_000,
+      });
+      await expect(page.getByTestId("provider-error")).not.toContainText("missing required");
+      await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
       await saveProviderText(page, { field: "Base URL", value: "https://llm.example.test" });
       await saveProviderText(page, { field: "API key", value: INSTANCE_SECRET });
 
@@ -534,6 +540,8 @@ test("offers no provider instances on a host without the feature", async ({ page
 
   await openProviderDetail(page, "Claude");
   await expect(page.getByRole("button", { name: "Diagnostic report" })).toBeVisible();
+  // The host still publishes Claude's settings in its snapshot.
+  await expect(page.getByTestId("provider-settings-form")).toHaveCount(0);
   await expect(page.getByTestId("provider-duplicate")).toHaveCount(0);
   await expect(page.getByTestId("provider-advanced")).toHaveCount(0);
 });

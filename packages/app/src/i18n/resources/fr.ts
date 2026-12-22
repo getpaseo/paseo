@@ -4097,20 +4097,18 @@ export const fr: TranslationResources = {
       addErrorTitle: "Impossible d’ajouter le fournisseur",
       updateErrorTitle: "Impossible de mettre à jour le fournisseur",
       instance: {
-        save: "Enregistrer",
         saveField: "Enregistrer {{label}}",
         clear: "Effacer",
         clearField: "Effacer {{label}}",
         secretSaved: "Enregistré",
-        secretMissing: "Non défini",
+        notSet: "Non défini",
         settings: "Réglages",
         name: "Nom",
         description: "Description",
         optional: "Facultatif",
         namePlaceholder: "p. ex. Travail",
         signInTitle: "Se connecter depuis un terminal",
-        command: "Commande",
-        copy: "Copier",
+        command: "commande",
         copySignInCommand: "Copier la commande de connexion",
         duplicate: "Dupliquer",
         duplicateHint: "Une autre copie avec ses réglages et sa connexion",
@@ -4130,6 +4128,13 @@ export const fr: TranslationResources = {
         removeHint: "Le supprime avec son dossier et ses clés enregistrées",
         removeMessage:
           "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Cette action est irréversible.",
+        copyLabel: "Créer une copie",
+        secretRequiredTitle: "{{field}} requis",
+        secretRequiredDescription:
+          "Saisissez {{field}} dans les réglages ci-dessous pour terminer la configuration.",
+        removeHintWithoutFolder: "Le supprime avec ses clés enregistrées",
+        removeMessageWithoutFolder:
+          "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",
       },
       actions: {
         menu: "Actions de {{name}}",

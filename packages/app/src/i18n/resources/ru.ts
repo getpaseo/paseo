@@ -4074,20 +4074,18 @@ export const ru: TranslationResources = {
       addErrorTitle: "Не удалось добавить провайдера",
       updateErrorTitle: "Не удалось обновить провайдера",
       instance: {
-        save: "Сохранить",
         saveField: "Сохранить {{label}}",
         clear: "Очистить",
         clearField: "Очистить {{label}}",
         secretSaved: "Сохранено",
-        secretMissing: "Не задано",
+        notSet: "Не задано",
         settings: "Настройки",
         name: "Название",
         description: "Описание",
         optional: "Необязательно",
         namePlaceholder: "например, Работа",
         signInTitle: "Вход из терминала",
-        command: "Команда",
-        copy: "Копировать",
+        command: "команда",
         copySignInCommand: "Копировать команду входа",
         duplicate: "Дублировать",
         duplicateHint: "Ещё одна копия со своими настройками и входом",
@@ -4107,6 +4105,13 @@ export const ru: TranslationResources = {
         removeHint: "Удаляет вместе с папкой и сохранёнными ключами",
         removeMessage:
           "Будут удалены провайдер, его отдельная папка и сохранённые ключи. Это нельзя отменить.",
+        copyLabel: "Создать копию",
+        secretRequiredTitle: "Требуется: {{field}}",
+        secretRequiredDescription:
+          "Чтобы завершить настройку, укажите {{field}} в настройках ниже.",
+        removeHintWithoutFolder: "Удаляется вместе с сохранёнными ключами",
+        removeMessageWithoutFolder:
+          "Провайдер и сохранённые ключи будут удалены. Это нельзя отменить.",
       },
       actions: {
         menu: "Действия с {{name}}",

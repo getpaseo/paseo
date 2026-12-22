@@ -2,19 +2,13 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
-import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-api-context";
-import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import {
-  buildAcpProviderConfigPatch,
-  getAcpProviderCatalog,
-  type AcpProviderCatalogItem,
-} from "@/hooks/use-acp-provider-catalog";
+import { getAcpProviderCatalog } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
 
@@ -37,7 +31,7 @@ export interface ProviderConfigActions {
   /** The catalog provider being written to config. */
   addingProviderId: string | null;
   /** Writes a catalog provider to config and probes it; resolves true once it is listed. */
-  add: (entry: AcpProviderCatalogItem) => Promise<boolean>;
+  add: (providerId: string, buildPatch: () => MutableDaemonConfigPatch) => Promise<boolean>;
 }
 
 /** Writes a provider's Enabled flag, adds catalog providers and removes config-owned ones. */
@@ -90,12 +84,14 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
       if (removingRef.current) return false;
       removingRef.current = entry.provider;
       try {
+        const ownsFolder = config?.providers?.[entry.provider]?.instanceDir === true;
+        const instanceMessage = ownsFolder
+          ? t("settings.providers.instance.removeMessage")
+          : t("settings.providers.instance.removeMessageWithoutFolder");
         const confirmed = await confirmDialog({
           title: t("settings.providers.remove.confirmTitle", { name: providerLabel }),
           // Removing an instance also deletes what the host keeps for it.
-          message: entry.extends
-            ? t("settings.providers.instance.removeMessage")
-            : t("settings.providers.remove.confirmMessage"),
+          message: entry.extends ? instanceMessage : t("settings.providers.remove.confirmMessage"),
           confirmLabel: t("settings.providers.remove.confirm"),
           destructive: true,
         });
@@ -115,7 +111,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         removingRef.current = null;
       }
     },
-    [patchConfig, t],
+    [config, patchConfig, t],
   );
 
   // A sheet outlives each opening, so a finished removal ends here rather than with the sheet.
@@ -124,27 +120,23 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   }
 
   const add = useCallback(
-    async (entry: AcpProviderCatalogItem) => {
+    async (providerId: string, buildPatch: () => MutableDaemonConfigPatch) => {
       if (addingRef.current) return false;
-      addingRef.current = entry.id;
-      setAddingProviderId(entry.id);
+      addingRef.current = providerId;
+      setAddingProviderId(providerId);
       try {
-        await patchConfig(
-          buildAcpProviderConfigPatch(entry, (feature) =>
-            selectHostFeature(useSessionStore.getState(), serverId, feature),
-          ),
-        );
-        await refresh([entry.id]);
+        await patchConfig(buildPatch());
+        await refresh([providerId]);
         return true;
       } catch (error) {
         toast.error(error instanceof Error ? error.message : String(error));
         return false;
       } finally {
-        if (addingRef.current === entry.id) addingRef.current = null;
-        setAddingProviderId((current) => (current === entry.id ? null : current));
+        if (addingRef.current === providerId) addingRef.current = null;
+        setAddingProviderId((current) => (current === providerId ? null : current));
       }
     },
-    [patchConfig, refresh, serverId, toast],
+    [patchConfig, refresh, toast],
   );
 
   return {
@@ -166,20 +158,15 @@ export function useProviderSettingsWriter(
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
-  const { patchConfig } = useDaemonConfig(serverId);
   return useMemo(
     () =>
       createProviderSettingsWriter({
+        serverId,
         providerId,
-        readStored: () =>
-          queryClient.getQueryData<MutableDaemonConfig>(daemonConfigQueryKey(serverId))
-            ?.providers?.[providerId]?.instanceSettings,
-        patchConfig,
-        setSecrets: async (provider, secrets) => {
-          if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-          return client.setProviderInstanceSecrets(provider, secrets);
-        },
+        queryClient,
+        client,
+        unavailableMessage: t("workspace.terminal.hostDisconnected"),
       }),
-    [client, patchConfig, providerId, queryClient, serverId, t],
+    [client, providerId, queryClient, serverId, t],
   );
 }

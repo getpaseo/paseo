@@ -4020,20 +4020,18 @@ export const es: TranslationResources = {
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "No se puede actualizar el proveedor",
       instance: {
-        save: "Guardar",
         saveField: "Guardar {{label}}",
         clear: "Borrar",
         clearField: "Borrar {{label}}",
         secretSaved: "Guardado",
-        secretMissing: "Sin definir",
+        notSet: "Sin definir",
         settings: "Ajustes",
         name: "Nombre",
         description: "Descripción",
         optional: "Opcional",
         namePlaceholder: "p. ej. Trabajo",
         signInTitle: "Iniciar sesión desde un terminal",
-        command: "Comando",
-        copy: "Copiar",
+        command: "comando",
         copySignInCommand: "Copiar el comando de inicio de sesión",
         duplicate: "Duplicar",
         duplicateHint: "Otra copia con sus propios ajustes e inicio de sesión",
@@ -4053,6 +4051,13 @@ export const es: TranslationResources = {
         removeHint: "Lo elimina junto con su carpeta y sus claves guardadas",
         removeMessage:
           "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. No se puede deshacer.",
+        copyLabel: "Crear una copia",
+        secretRequiredTitle: "Falta {{field}}",
+        secretRequiredDescription:
+          "Introduce {{field}} en Ajustes, más abajo, para terminar la configuración.",
+        removeHintWithoutFolder: "Lo elimina junto con sus claves guardadas",
+        removeMessageWithoutFolder:
+          "Se eliminarán el proveedor y sus claves guardadas. No se puede deshacer.",
       },
       actions: {
         menu: "{{name}} actions",

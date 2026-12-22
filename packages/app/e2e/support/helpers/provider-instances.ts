@@ -28,8 +28,9 @@ export async function duplicateProvider(
     .getByTestId("combobox-desktop-container")
     .getByText(input.base, { exact: true })
     .click();
-  await sheet.getByRole("textbox", { name: "Name", exact: true }).fill(input.name);
-  await sheet.getByRole("button", { name: "Create", exact: true }).click();
+  const name = sheet.getByRole("textbox", { name: "Name", exact: true });
+  await name.fill(input.name);
+  await name.press("Enter");
   await expect(page.getByTestId("provider-detail-title")).toHaveText(input.name, {
     timeout: 30_000,
   });
@@ -54,8 +55,10 @@ export async function saveProviderText(
   await page.getByRole("button", { name: `Save ${input.field}`, exact: true }).click();
 }
 
+/** Presses Copy and waits for the app to confirm, so the clipboard holds the command when read. */
 export async function copySignInCommand(page: Page): Promise<string> {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.getByRole("button", { name: "Copy sign-in command", exact: true }).click();
+  await expect(page.getByText("Copied command", { exact: true })).toBeVisible();
   return page.evaluate(() => navigator.clipboard.readText());
 }

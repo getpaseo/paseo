@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -7,12 +7,15 @@ import { SettingsCard, SettingsInput, SettingsRow, SettingsSwitch } from "@/comp
 import { Button } from "@/components/ui/button";
 import { ComboboxItem } from "@/components/ui/combobox";
 import { SelectField, type SelectFieldRenderOptionInput } from "@/components/ui/select-field";
-import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { createInstanceId, newInstanceConfig, readBaseProviderId } from "./instance";
+import { useProviderConfigActions } from "./provider-config";
 import { ProviderGlyph } from "./provider-glyph";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
+import { useSheetSession } from "./sheet-session";
+
+const EMPTY_DRAFT = { pickedBaseId: null as string | null, name: "", instanceDir: true };
 
 export interface InstanceSheetProps {
   serverId: string;
@@ -35,16 +38,21 @@ export function InstanceSheet({
   frame = OVERLAY_SHEET_FRAME,
 }: InstanceSheetProps) {
   const { t } = useTranslation();
-  const toast = useToast();
-  const { entries, refresh } = useProvidersSnapshot(serverId);
-  const { config, patchConfig } = useDaemonConfig(serverId);
-  const [pickedBaseId, setPickedBaseId] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [instanceDir, setInstanceDir] = useState(true);
-  const [creating, setCreating] = useState(false);
-  // Each opening is a new form; a create that outlives its opening does not navigate.
-  const [session, setSession] = useState(0);
-  const sessionRef = useRef(0);
+  const { entries } = useProvidersSnapshot(serverId);
+  const { config } = useDaemonConfig(serverId);
+  const { add, addingProviderId } = useProviderConfigActions(serverId);
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const reset = useCallback(() => setDraft(EMPTY_DRAFT), []);
+  const { session, close, finish } = useSheetSession({ onClose, reset });
+  const setBaseId = useCallback(
+    (pickedBaseId: string) => setDraft((current) => ({ ...current, pickedBaseId })),
+    [],
+  );
+  const setName = useCallback((name: string) => setDraft((current) => ({ ...current, name })), []);
+  const setInstanceDir = useCallback(
+    (instanceDir: boolean) => setDraft((current) => ({ ...current, instanceDir })),
+    [],
+  );
 
   const bases = useMemo(
     () =>
@@ -55,75 +63,41 @@ export function InstanceSheet({
         : [],
     [config, entries],
   );
+  const { pickedBaseId, name, instanceDir } = draft;
   const baseId = pickedBaseId ?? initialBaseId ?? bases[0]?.provider ?? null;
   const base = bases.find((entry) => entry.provider === baseId);
+  const creating = addingProviderId !== null;
   const canCreate = Boolean(base) && name.trim() !== "" && !creating;
 
-  const endSession = useCallback(() => {
-    setPickedBaseId(null);
-    setName("");
-    setInstanceDir(true);
-    sessionRef.current += 1;
-    setSession(sessionRef.current);
-  }, []);
-  const handleClose = useCallback(() => {
-    endSession();
-    onClose();
-  }, [endSession, onClose]);
-
-  const create = useCallback(async () => {
+  const handleCreate = useCallback(() => {
     if (!canCreate || !base || !config) return;
-    const startedIn = sessionRef.current;
     const taken = new Set([
       ...(entries ?? []).map((entry) => entry.provider),
       ...Object.keys(config.providers),
     ]);
     const id = createInstanceId(base.provider, name, taken);
-    setCreating(true);
-    try {
-      await patchConfig({
-        providers: { [id]: newInstanceConfig({ baseId: base.provider, name, instanceDir }) },
-      });
-      await refresh([id]);
-      if (sessionRef.current !== startedIn) return;
-      endSession();
-      onCreated(id);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setCreating(false);
-    }
-  }, [
-    base,
-    canCreate,
-    config,
-    endSession,
-    entries,
-    instanceDir,
-    name,
-    onCreated,
-    patchConfig,
-    refresh,
-    toast,
-  ]);
-  const handleCreate = useCallback(() => void create(), [create]);
+    const added = add(id, () => ({
+      providers: { [id]: newInstanceConfig({ baseId: base.provider, name, instanceDir }) },
+    }));
+    finish(added, () => onCreated(id));
+  }, [add, base, canCreate, config, entries, finish, instanceDir, name, onCreated]);
 
   const header = useMemo<SheetHeader>(
     () => ({
       title: t("settings.providers.instance.duplicateProvider"),
       back: frame.returns
         ? {
-            onPress: handleClose,
+            onPress: close,
             accessibilityLabel: t("settings.providers.detail.backToProviders"),
           }
         : undefined,
     }),
-    [frame.returns, handleClose, t],
+    [frame.returns, close, t],
   );
   const footer = useMemo(
     () => (
       <View style={styles.footer}>
-        <Button style={styles.footerButton} variant="secondary" onPress={handleClose}>
+        <Button style={styles.footerButton} variant="secondary" onPress={close}>
           {t("common.actions.cancel")}
         </Button>
         <Button
@@ -138,7 +112,7 @@ export function InstanceSheet({
         </Button>
       </View>
     ),
-    [canCreate, creating, handleClose, handleCreate, t],
+    [canCreate, creating, close, handleCreate, t],
   );
 
   const options = useMemo(
@@ -170,7 +144,7 @@ export function InstanceSheet({
       header={header}
       footer={footer}
       visible={visible}
-      onClose={handleClose}
+      onClose={close}
       showCloseButton={!frame.returns}
       desktopMaxWidth={frame.desktopMaxWidth}
       desktopHeight={frame.desktopHeight}
@@ -185,7 +159,7 @@ export function InstanceSheet({
             value={baseId}
             selectedDisplay={selectedDisplay}
             options={options}
-            onChange={setPickedBaseId}
+            onChange={setBaseId}
             placeholder={t("settings.providers.loading")}
             emptyText={t("providerCatalog.noProviders")}
             triggerLeading={baseIcon}
@@ -198,6 +172,7 @@ export function InstanceSheet({
           placeholder={t("settings.providers.instance.namePlaceholder")}
           initialValue=""
           onChangeText={setName}
+          onSubmitEditing={handleCreate}
         />
         <SettingsSwitch
           label={t("settings.providers.instance.separateFolder")}

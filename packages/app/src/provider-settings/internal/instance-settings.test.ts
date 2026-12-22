@@ -1,90 +1,119 @@
-import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
+import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
+import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import {
-  createProviderSettingsWriter,
-  shownFields,
-  type StoredSettings,
-} from "./instance-settings";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { createProviderSettingsWriter, readMissingSecret } from "./instance-settings";
 
-const fields: ProviderConfigField[] = [
-  {
-    type: "select",
-    key: "mode",
-    label: "Mode",
-    default: "account",
-    options: [
-      { value: "account", label: "Account" },
-      { value: "key", label: "Key" },
-      { value: "proxy", label: "Proxy" },
-    ],
-  },
-  { type: "text", key: "url", label: "URL", visibleWhen: { key: "mode", equals: "key" } },
-  {
-    type: "secret",
-    key: "token",
-    label: "Token",
-    visibleWhen: { key: "mode", equals: ["key", "proxy"] },
-  },
-  { type: "toggle", key: "share", label: "Share" },
-];
+type Stored = Record<string, string | boolean>;
 
-const keys = (values: Record<string, string>) =>
-  shownFields(fields, values).map((field) => field.key);
+/** A host that answers each config patch only when told to. */
+function hostWith(stored: Stored) {
+  const queryClient = new QueryClient();
+  const key = daemonConfigQueryKey("host");
+  const config = (instanceSettings: unknown) =>
+    ({ providers: { "claude-work": { instanceSettings } } }) as unknown as MutableDaemonConfig;
+  queryClient.setQueryData(key, config(stored));
+  const sent: unknown[] = [];
+  const answers: (() => void)[] = [];
+  const secrets: unknown[] = [];
+  const client = {
+    patchDaemonConfig: (patch: MutableDaemonConfigPatch) =>
+      new Promise<{ requestId: string; config: MutableDaemonConfig }>((resolve) => {
+        const next = patch.providers?.["claude-work"]?.instanceSettings;
+        sent.push(next);
+        answers.push(() => resolve({ requestId: "patch", config: config(next) }));
+      }),
+    setProviderInstanceSecrets: async (provider: string, updates: unknown) => {
+      secrets.push([provider, updates]);
+      return { requestId: "secrets", provider, secretStatus: {}, error: null };
+    },
+  };
+  const writer = () =>
+    createProviderSettingsWriter({
+      serverId: "host",
+      providerId: "claude-work",
+      queryClient,
+      client,
+      unavailableMessage: "Host disconnected",
+    });
+  return { queryClient, key, sent, answers, secrets, writer };
+}
 
-describe("shownFields", () => {
-  it("judges an unset field by its default", () => {
-    expect(keys({})).toEqual(["mode", "share"]);
+describe("createProviderSettingsWriter", () => {
+  it("keeps the other stored values when a write follows one a closed form still has pending", async () => {
+    const host = hostWith({ authMode: "api_key" });
+
+    const first = host.writer().saveValue("baseUrl", "https://llm.example.test");
+    const second = host.writer().saveValue("share", true);
+    await expect.poll(() => host.sent.length).toBe(1);
+    host.answers[0]?.();
+    await first;
+    await expect.poll(() => host.sent.length).toBe(2);
+    host.answers[1]?.();
+    await second;
+
+    expect(host.sent[1]).toEqual({
+      authMode: "api_key",
+      baseUrl: "https://llm.example.test",
+      share: true,
+    });
   });
 
-  it("shows a field whose single value matches", () => {
-    expect(keys({ mode: "key" })).toEqual(["mode", "url", "token", "share"]);
+  it("unsets a value", async () => {
+    const host = hostWith({ authMode: "api_key", baseUrl: "https://llm.example.test" });
+
+    const write = host.writer().saveValue("baseUrl", undefined);
+    await expect.poll(() => host.sent.length).toBe(1);
+    host.answers[0]?.();
+    await write;
+
+    expect(host.sent).toEqual([{ authMode: "api_key" }]);
   });
 
-  it("shows a field when any listed value matches", () => {
-    expect(keys({ mode: "proxy" })).toEqual(["mode", "token", "share"]);
+  it("writes nothing while the host's config has not loaded", async () => {
+    const host = hostWith({ authMode: "api_key" });
+    host.queryClient.removeQueries({ queryKey: host.key });
+
+    await expect(host.writer().saveValue("share", true)).rejects.toThrow("Host disconnected");
+
+    expect(host.sent).toEqual([]);
   });
 
-  it("skips a field type this app does not know", () => {
-    const future = { type: "color", key: "tint", label: "Tint" } as unknown as ProviderConfigField;
+  it("sends a secret to the secret store and nothing to config", async () => {
+    const host = hostWith({});
 
-    expect(shownFields([future, ...fields], {}).map((field) => field.key)).toEqual([
-      "mode",
-      "share",
-    ]);
+    await host.writer().saveSecret("apiKey", "sk-test");
+
+    expect(host.secrets).toEqual([["claude-work", { apiKey: "sk-test" }]]);
+    expect(host.sent).toEqual([]);
   });
 });
 
-describe("createProviderSettingsWriter", () => {
-  it("keeps both of two values saved at once", async () => {
-    let stored: StoredSettings = { share: true };
-    const writer = createProviderSettingsWriter({
-      providerId: "claude-work",
-      readStored: () => stored,
-      patchConfig: async (patch) => {
-        await Promise.resolve();
-        stored = patch.providers?.["claude-work"]?.instanceSettings ?? {};
+describe("readMissingSecret", () => {
+  const settings = (values: Record<string, string>, stored: boolean) => ({
+    fields: [
+      {
+        type: "select" as const,
+        key: "mode",
+        label: "Sign-in",
+        default: "account",
+        options: [],
       },
-      setSecrets: async () => ({ error: null }),
-    });
-
-    await Promise.all([writer.saveValue("mode", "key"), writer.saveValue("url", "https://a.test")]);
-
-    expect(stored).toEqual({ share: true, mode: "key", url: "https://a.test" });
+      {
+        type: "secret" as const,
+        key: "apiKey",
+        label: "API key",
+        required: true,
+        visibleWhen: { key: "mode", equals: "key" },
+      },
+    ],
+    values,
+    secretStatus: { apiKey: stored },
   });
 
-  it("unsets a value without touching the others", async () => {
-    let stored: StoredSettings = { mode: "key", url: "https://a.test" };
-    const writer = createProviderSettingsWriter({
-      providerId: "claude-work",
-      readStored: () => stored,
-      patchConfig: async (patch) => {
-        stored = patch.providers?.["claude-work"]?.instanceSettings ?? {};
-      },
-      setSecrets: async () => ({ error: null }),
-    });
-
-    await writer.saveValue("url", undefined);
-
-    expect(stored).toEqual({ mode: "key" });
+  it("names a required secret only while its field is shown and unset", () => {
+    expect(readMissingSecret(settings({ mode: "key" }, false))).toBe("API key");
+    expect(readMissingSecret(settings({ mode: "key" }, true))).toBeNull();
+    expect(readMissingSecret(settings({}, false))).toBeNull();
   });
 });

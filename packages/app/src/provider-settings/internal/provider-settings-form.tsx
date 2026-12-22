@@ -1,6 +1,7 @@
-import type {
-  ProviderConfigField,
-  ProviderInstanceSettingsSnapshot,
+import {
+  visibleProviderConfigFields,
+  type ProviderConfigField,
+  type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -14,7 +15,6 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { DraftTextRow } from "./draft-text-row";
 import {
   readSettingValue,
-  shownFields,
   type ProviderSettingsWriter,
   type SettingValue,
 } from "./instance-settings";
@@ -29,7 +29,7 @@ export function ProviderSettingsForm({
 }) {
   const { t } = useTranslation();
   const { fields, values, secretStatus } = settings;
-  const shown = shownFields(fields, values);
+  const shown = visibleProviderConfigFields(fields, values);
   if (shown.length === 0) return null;
   return (
     <SettingsSection title={t("settings.providers.instance.settings")}>
@@ -73,8 +73,6 @@ function SettingField({
       return <TextSetting field={field} value={value} writer={writer} />;
     case "secret":
       return <SecretSetting field={field} stored={secretStored} writer={writer} />;
-    default:
-      return null;
   }
 }
 
@@ -102,8 +100,9 @@ function SelectSetting({
   value: unknown;
   writer: ProviderSettingsWriter;
 }) {
+  const { t } = useTranslation();
   const { error, write } = useValueWrite(field.key, writer);
-  const selected = typeof value === "string" ? value : (field.options[0]?.value ?? "");
+  const selected = typeof value === "string" ? value : "";
   const hint = field.options.find((option) => option.value === selected)?.description;
   return (
     <SettingsSelect
@@ -111,6 +110,7 @@ function SelectSetting({
       hint={hint ?? field.description}
       error={error}
       value={selected}
+      placeholder={t("settings.providers.instance.notSet")}
       options={field.options}
       onValueChange={write}
     />
@@ -189,7 +189,7 @@ function SecretSetting({
         label={
           stored
             ? t("settings.providers.instance.secretSaved")
-            : t("settings.providers.instance.secretMissing")
+            : t("settings.providers.instance.notSet")
         }
       />
     ),
