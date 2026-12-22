@@ -3812,8 +3812,7 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
           nativeHandle: parentId,
           metadata: { provider: "claude", cwd },
         },
-        lifecycle: "closed",
-        runtimeInfo: null,
+        lastStatus: "closed",
       });
 
       const client = new ClaudeAgentClient({

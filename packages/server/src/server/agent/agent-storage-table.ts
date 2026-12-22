@@ -1,0 +1,351 @@
+import { z } from "zod";
+
+import type { DaemonDatabase, SchemaModule, SqlValue, WriteSql } from "../database/index.js";
+import type { StoredAgentRecord } from "./agent-storage.js";
+import type { DaemonAgentOwner } from "./agent-owner.js";
+
+const SCHEMA_V1 = `
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  workspace_id TEXT,
+  title TEXT,
+  last_status TEXT NOT NULL,
+  internal INTEGER NOT NULL DEFAULT 0,
+  background INTEGER NOT NULL DEFAULT 0,
+  owner_daemon_id TEXT,
+  owner_execution_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_activity_at TEXT,
+  last_user_message_at TEXT,
+  archived_at TEXT,
+  record_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_provider_sessions (
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  is_current INTEGER NOT NULL, -- 1 = current persistence, 0 = previousSessions
+  PRIMARY KEY (agent_id, provider, session_id, is_current)
+);
+
+CREATE TABLE IF NOT EXISTS agent_storage_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agents_active
+  ON agents (id)
+  WHERE archived_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agents_workspace_archived
+  ON agents (workspace_id, archived_at, id)
+  WHERE workspace_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agents_missing_workspace
+  ON agents (id)
+  WHERE workspace_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agents_workspace_prompt
+  ON agents (workspace_id, last_user_message_at DESC)
+  WHERE workspace_id IS NOT NULL
+    AND internal = 0
+    AND background = 0
+    AND last_user_message_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agents_daemon_execution
+  ON agents (owner_daemon_id, owner_execution_id)
+  WHERE owner_daemon_id IS NOT NULL
+    AND owner_execution_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agents_title
+  ON agents (title)
+  WHERE title IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agent_provider_sessions_lookup
+  ON agent_provider_sessions (provider, session_id, is_current);
+`;
+
+export const agentStorageSchema: SchemaModule = {
+  name: "agents",
+  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+};
+
+const LEGACY_IMPORT_KEY = "legacy_json_import_v1";
+
+const LegacyImportSchema = z.object({
+  importedCount: z.number(),
+  skippedCount: z.number(),
+  /** `pending` until the imported directory is renamed. */
+  legacyDir: z.enum(["pending", "retired"]),
+});
+
+export type AgentLegacyImport = z.infer<typeof LegacyImportSchema>;
+
+interface RecordRow {
+  id: string;
+  record_json: string;
+}
+
+/**
+ * Agent records as rows of `paseo.db`. `record_json` holds the whole record; the other columns and
+ * `agent_provider_sessions` repeat what SQL filters by.
+ */
+export class AgentStorageTable {
+  constructor(
+    private readonly database: DaemonDatabase,
+    /** Turns stored JSON into a record, or null for one this daemon cannot read. */
+    private readonly decode: (json: string, agentId: string) => StoredAgentRecord | null,
+  ) {}
+
+  get(agentId: string): StoredAgentRecord | null {
+    const [record] = this.readRecords("SELECT id, record_json FROM agents WHERE id = ?", agentId);
+    return record ?? null;
+  }
+
+  /** The stored form of one record, to tell whether writing would change it. */
+  readStoredJson(agentId: string): string | null {
+    const row = this.database.read((sql) =>
+      sql.get<{ record_json: string }>("SELECT record_json FROM agents WHERE id = ?", agentId),
+    );
+    return row?.record_json ?? null;
+  }
+
+  readAll(): StoredAgentRecord[] {
+    return this.readRecords("SELECT id, record_json FROM agents");
+  }
+
+  readActive(): StoredAgentRecord[] {
+    return this.readRecords("SELECT id, record_json FROM agents WHERE archived_at IS NULL");
+  }
+
+  readByWorkspaces(workspaceIds: readonly string[]): StoredAgentRecord[] {
+    return this.readRecords(
+      "SELECT id, record_json FROM agents " +
+        "WHERE workspace_id IN (SELECT value FROM json_each(?))",
+      JSON.stringify(workspaceIds),
+    );
+  }
+
+  /** Archived records that still say a turn was under way. */
+  readArchivedMidTurn(): StoredAgentRecord[] {
+    return this.readRecords(
+      "SELECT id, record_json FROM agents " +
+        "WHERE archived_at IS NOT NULL AND last_status IN ('running', 'initializing')",
+    );
+  }
+
+  readWithoutWorkspaceId(): StoredAgentRecord[] {
+    return this.readRecords("SELECT id, record_json FROM agents WHERE workspace_id IS NULL");
+  }
+
+  readByProviderSession(input: {
+    providers: readonly string[];
+    sessionId: string;
+    includePreviousSessions: boolean;
+  }): StoredAgentRecord[] {
+    const current = input.includePreviousSessions ? "" : " AND is_current = 1";
+    return this.readRecords(
+      "SELECT id, record_json FROM agents WHERE id IN (" +
+        "SELECT agent_id FROM agent_provider_sessions " +
+        `WHERE provider IN (SELECT value FROM json_each(?)) AND session_id = ?${current})`,
+      JSON.stringify(input.providers),
+      input.sessionId,
+    );
+  }
+
+  readByDaemonExecution(owner: DaemonAgentOwner): StoredAgentRecord | null {
+    const [record] = this.readRecords(
+      "SELECT id, record_json FROM agents " +
+        "WHERE owner_daemon_id = ? AND owner_execution_id = ? ORDER BY updated_at DESC LIMIT 1",
+      owner.daemonId,
+      owner.executionId,
+    );
+    return record ?? null;
+  }
+
+  /** Each workspace's latest prompt, not counting internal or background agents. */
+  readLastUserMessageTimes(input: {
+    workspaceIds: readonly string[] | undefined;
+    excludeAgentIds: readonly string[];
+  }): Map<string, string> {
+    const conditions = [
+      "workspace_id IS NOT NULL",
+      "internal = 0",
+      "background = 0",
+      "last_user_message_at IS NOT NULL",
+      "id NOT IN (SELECT value FROM json_each(?))",
+    ];
+    const params: SqlValue[] = [JSON.stringify(input.excludeAgentIds)];
+    if (input.workspaceIds) {
+      conditions.push("workspace_id IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(input.workspaceIds));
+    }
+    const rows = this.database.read((sql) =>
+      sql.all<{ workspaceId: string; at: string }>(
+        "SELECT workspace_id AS workspaceId, MAX(last_user_message_at) AS at FROM agents " +
+          `WHERE ${conditions.join(" AND ")} GROUP BY workspace_id`,
+        ...params,
+      ),
+    );
+    return new Map(rows.filter((row) => row.at).map((row) => [row.workspaceId, row.at]));
+  }
+
+  /** Ids of agents that are not internal and start with `prefix`, matching case. */
+  readIdsByPrefix(prefix: string): string[] {
+    return this.readIds(
+      "SELECT id FROM agents WHERE id >= ? AND id < ? AND internal = 0",
+      prefix,
+      `${prefix}\u{10FFFF}`,
+    );
+  }
+
+  /** Ids of agents that are not internal and titled exactly `title`. */
+  readIdsByTitle(title: string): string[] {
+    return this.readIds("SELECT id FROM agents WHERE title = ? AND internal = 0", title);
+  }
+
+  count(): number {
+    return this.database.read(
+      (sql) => sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM agents")?.count ?? 0,
+    );
+  }
+
+  write(record: StoredAgentRecord, json: string): void {
+    this.database.write((sql) => {
+      upsertAgent(sql, record, json);
+      replaceProviderSessions(sql, record);
+    });
+  }
+
+  delete(agentId: string): void {
+    this.database.write((sql) => {
+      sql.run("DELETE FROM agents WHERE id = ?", agentId);
+    });
+  }
+
+  readLegacyImport(): AgentLegacyImport | null {
+    const row = this.database.read((sql) =>
+      sql.get<{ value: string }>(
+        "SELECT value FROM agent_storage_meta WHERE key = ?",
+        LEGACY_IMPORT_KEY,
+      ),
+    );
+    return row ? LegacyImportSchema.parse(JSON.parse(row.value)) : null;
+  }
+
+  /**
+   * Imports one batch in one transaction. A stored record is replaced only by a newer one, so
+   * repeating a batch changes nothing. `marker` goes with the last batch and stops a second import.
+   */
+  importLegacy(records: readonly StoredAgentRecord[], marker?: AgentLegacyImport): void {
+    this.database.write((sql) => {
+      for (const record of records) {
+        const changed = upsertAgent(sql, record, encodeAgentRecord(record), {
+          onlyNewer: true,
+        });
+        if (changed) replaceProviderSessions(sql, record);
+      }
+      if (marker) writeLegacyImport(sql, marker);
+    });
+  }
+
+  markLegacyImport(marker: AgentLegacyImport): void {
+    this.database.write((sql) => writeLegacyImport(sql, marker));
+  }
+
+  private readIds(query: string, ...params: SqlValue[]): string[] {
+    return this.database.read((sql) => sql.all<{ id: string }>(query, ...params)).map((r) => r.id);
+  }
+
+  private readRecords(query: string, ...params: SqlValue[]): StoredAgentRecord[] {
+    return this.database
+      .read((sql) => sql.all<RecordRow>(query, ...params))
+      .flatMap((row) => this.decode(row.record_json, row.id) ?? []);
+  }
+}
+
+/** `JSON.stringify` escapes NUL bytes and lone surrogates, which SQLite text would not keep. */
+export function encodeAgentRecord(record: StoredAgentRecord): string {
+  return JSON.stringify(record);
+}
+
+// Not `INSERT OR REPLACE`: replacing deletes the row and cascades to its provider sessions.
+function upsertAgent(
+  sql: WriteSql,
+  record: StoredAgentRecord,
+  json: string,
+  options?: { onlyNewer: boolean },
+): boolean {
+  const owner = record.owner?.kind === "daemon" ? record.owner : null;
+  const columns = [
+    record.id,
+    record.provider,
+    record.cwd,
+    record.workspaceId || null,
+    record.title ?? null,
+    // The schema's default, which reading the record back applies too.
+    record.lastStatus ?? "closed",
+    record.internal ? 1 : 0,
+    record.background ? 1 : 0,
+    owner?.daemonId ?? null,
+    owner?.executionId ?? null,
+    record.createdAt,
+    record.updatedAt,
+    record.lastActivityAt ?? null,
+    record.lastUserMessageAt ?? null,
+    record.archivedAt || null,
+    json,
+  ];
+  const { changes } = sql.run(
+    "INSERT INTO agents (id, provider, cwd, workspace_id, title, last_status, internal, " +
+      "background, owner_daemon_id, owner_execution_id, created_at, updated_at, " +
+      "last_activity_at, last_user_message_at, archived_at, record_json) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT (id) DO UPDATE SET provider = excluded.provider, cwd = excluded.cwd, " +
+      "workspace_id = excluded.workspace_id, title = excluded.title, " +
+      "last_status = excluded.last_status, internal = excluded.internal, " +
+      "background = excluded.background, owner_daemon_id = excluded.owner_daemon_id, " +
+      "owner_execution_id = excluded.owner_execution_id, created_at = excluded.created_at, " +
+      "updated_at = excluded.updated_at, last_activity_at = excluded.last_activity_at, " +
+      "last_user_message_at = excluded.last_user_message_at, " +
+      "archived_at = excluded.archived_at, record_json = excluded.record_json" +
+      (options?.onlyNewer ? " WHERE excluded.updated_at > agents.updated_at" : ""),
+    ...columns,
+  );
+  return changes > 0;
+}
+
+/** A session is found by its id or, for providers that have one, its native handle. */
+function replaceProviderSessions(sql: WriteSql, record: StoredAgentRecord): void {
+  sql.run("DELETE FROM agent_provider_sessions WHERE agent_id = ?", record.id);
+  const handles = [
+    ...(record.persistence ? [{ handle: record.persistence, isCurrent: 1 }] : []),
+    ...(record.previousSessions ?? []).map((handle) => ({ handle, isCurrent: 0 })),
+  ];
+  for (const { handle, isCurrent } of handles) {
+    for (const sessionId of [handle.sessionId, handle.nativeHandle]) {
+      if (typeof sessionId !== "string") continue;
+      sql.run(
+        "INSERT OR IGNORE INTO agent_provider_sessions " +
+          "(agent_id, provider, session_id, is_current) VALUES (?, ?, ?, ?)",
+        record.id,
+        handle.provider,
+        sessionId,
+        isCurrent,
+      );
+    }
+  }
+}
+
+function writeLegacyImport(sql: WriteSql, marker: AgentLegacyImport): void {
+  sql.run(
+    "INSERT INTO agent_storage_meta (key, value) VALUES (?, ?) " +
+      "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    LEGACY_IMPORT_KEY,
+    JSON.stringify(marker),
+  );
+}

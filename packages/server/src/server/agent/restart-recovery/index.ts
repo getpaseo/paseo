@@ -157,17 +157,17 @@ export function createRestartRecovery(deps: Dependencies) {
     /** Choose candidates before anything else reads or repairs persisted running status. */
     async prepareStartup() {
       // Startup recovery repairs persisted running status once before agents are restored.
-      for (const record of await deps.storage.listAll()) {
+      const records = [
+        ...(await deps.storage.listActive()),
+        ...(await deps.storage.listArchivedMidTurn()),
+      ];
+      for (const record of records) {
         const resumes =
           deps.settings().enabled &&
           (record.resumeOnStartup === true || record.lastStatus === "running") &&
           (await eligible(record));
-        const lastStatus =
-          record.lastStatus === "running" || record.lastStatus === "initializing"
-            ? "closed"
-            : record.lastStatus;
-        // Each upsert is an fsync'd atomic write and the daemon does not listen until this loop
-        // ends, so skip records that would not change. Large histories are mostly archived agents.
+        const lastStatus = isMidTurn(record.lastStatus) ? "closed" : record.lastStatus;
+        // The daemon does not listen until this loop ends, so skip records that would not change.
         if (Boolean(record.resumeOnStartup) !== resumes || record.lastStatus !== lastStatus) {
           await deps.storage.upsert({ ...record, resumeOnStartup: resumes, lastStatus });
         }
@@ -178,7 +178,7 @@ export function createRestartRecovery(deps: Dependencies) {
       await deps.storage.flush();
       const resumeOnStartup = deps.settings().enabled;
       // Shutdown recovery captures running state once before the daemon exits.
-      for (const record of await deps.storage.listAll()) {
+      for (const record of await deps.storage.listActive()) {
         const interrupted =
           record.lastStatus === "running" || pending.get(record.id)?.sent === false;
         const changes = Boolean(record.resumeOnStartup) !== resumeOnStartup;

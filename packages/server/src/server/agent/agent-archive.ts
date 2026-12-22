@@ -23,6 +23,8 @@ export function buildArchivedAgentRecord(
     ...(archivedQueueIds.length ? { archivedQueueIds } : {}),
     updatedAt: latestTimestamp(record.updatedAt, options.updatedAt),
     lastStatus: normalizeArchivedStatus(record.lastStatus),
+    // An archived agent owes no resume, and startup does not read it to say so.
+    ...(record.resumeOnStartup ? { resumeOnStartup: false } : {}),
     requiresAttention: false,
     attentionReason: null,
     attentionTimestamp: null,

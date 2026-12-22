@@ -68,10 +68,11 @@ const registrations: ProviderRegistration[] = Array.from({ length: 3 }, (_, inde
 }));
 plugins.replace(registrations);
 const timeline = new AgentTimeline();
+const storage = new AgentStorage(root, logger);
 const manager = new AgentManager({
   clients: plugins.clients(),
   providerDefinitions: buildProviderRegistry(logger, { pluginProviders: plugins.definitions() }),
-  registry: new AgentStorage(root, logger),
+  registry: storage,
   timeline,
   logger,
 });
@@ -183,6 +184,7 @@ for (const agent of agents) {
 }
 await plugins.shutdown();
 await manager.flushForShutdown();
+storage.close();
 await rm(root, { recursive: true, force: true });
 global.gc();
 const closed = process.memoryUsage().heapUsed - before;

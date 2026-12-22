@@ -678,27 +678,24 @@ default; pass `--server <server-id>` when targeting another server.
 
 ## Agent state
 
-Agent data lives at:
-
-```
-$PASEO_HOME/agents/{cwd-with-dashes}/{agent-id}.json
-```
+Agent records live in the `agents` table of `$PASEO_HOME/paseo.db`. See
+[data-model.md](data-model.md#1-agent-record).
 
 Find an agent by ID:
 
 ```bash
-find $PASEO_HOME/agents -name "{agent-id}.json"
+sqlite3 -readonly $PASEO_HOME/paseo.db "SELECT record_json FROM agents WHERE id = '{agent-id}'"
 ```
 
 Find by content:
 
 ```bash
-rg -l "some title text" $PASEO_HOME/agents/
+sqlite3 -readonly $PASEO_HOME/paseo.db "SELECT id FROM agents WHERE record_json LIKE '%some title text%'"
 ```
 
 ## Provider session files
 
-Get the session ID from the agent JSON (`persistence.sessionId`), then:
+Get the session ID from the agent record (`persistence.sessionId`), then:
 
 **Claude:**
 

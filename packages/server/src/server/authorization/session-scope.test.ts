@@ -454,7 +454,6 @@ describe("filterOutboundScope worktree lists", () => {
       status: "idle",
       mode: "default",
       model: "default",
-      runtimeInfo: null,
       capabilities: {
         supportsStreaming: true,
         supportsSessionPersistence: true,

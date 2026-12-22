@@ -856,7 +856,10 @@ function makeStoredProviderSession(input: {
     lastActivityAt: "2026-04-30T10:30:00.000Z",
     lastUserMessageAt: null,
     labels: input.labels ?? {},
-    config: { provider: "codex", cwd: input.cwd },
+    // What reading a stored record back fills in.
+    metadata: {},
+    lastStatus: "closed",
+    config: {},
     persistence: {
       provider: "codex",
       sessionId: input.sessionId,

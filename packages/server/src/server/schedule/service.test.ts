@@ -326,7 +326,6 @@ function buildAgentRecord(params: {
     lastStatus: "closed" as const,
     lastModeId: "default",
     config: { modeId: "default" },
-    runtimeInfo: null,
     features: [],
     persistence: null,
     requiresAttention: false,
@@ -2816,7 +2815,6 @@ describe("ScheduleService", () => {
       config: {
         modeId: "default",
       },
-      runtimeInfo: null,
       features: [],
       persistence: null,
       requiresAttention: false,
