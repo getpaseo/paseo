@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { flushSync } from "react-dom";
 import { View } from "react-native";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { placeAboveAnchor, type AnchorAtRest, type PopoverFrameProps } from "./placement";
 
 type AnchorRect = Omit<AnchorAtRest, "height">;
@@ -18,19 +19,23 @@ function rectWithin(anchor: HTMLElement, host: HTMLElement): AnchorRect {
 }
 
 /**
- * The composer resizes as its text wraps and as the window resizes. ResizeObserver callbacks run
- * after layout and before paint, so committing the new placement synchronously there paints the
- * popover against the composer's new rect in the same frame.
+ * The composer resizes as its text wraps and as the window resizes, and it moves without resizing
+ * when a sidebar opens or closes in a window wide enough that the composer is at its maximum width.
+ * Only the composer's ancestors resize then, so the observer watches the whole chain. ResizeObserver
+ * callbacks run after layout and before paint, so committing the new placement synchronously there
+ * paints the popover against the composer's new rect in the same frame.
  */
 export function PopoverFrame({
   anchorRef,
   anchorAtRest,
   reservedLift,
-  topInset,
   children,
 }: PopoverFrameProps): ReactElement {
   "use no memo";
   // React Compiler memoizes effect captures by reading SharedValue.value during render.
+  // The frame renders in the portal host, so these are the host's insets, not the composer's: a
+  // host against the window's top edge keeps the popover below the status bar.
+  const topInset = useSafeAreaInsets().top;
   const frameRef = useRef<View>(null);
   const [anchor, setAnchor] = useState<AnchorRect>(anchorAtRest);
 
@@ -43,7 +48,13 @@ export function PopoverFrame({
     const observer = new ResizeObserver(() => {
       flushSync(() => setAnchor(rectWithin(anchorElement, host)));
     });
-    observer.observe(anchorElement);
+    for (
+      let element: HTMLElement | null = anchorElement;
+      element;
+      element = element.parentElement
+    ) {
+      observer.observe(element);
+    }
     observer.observe(host);
     return () => observer.disconnect();
   }, [anchorAtRest, anchorRef]);

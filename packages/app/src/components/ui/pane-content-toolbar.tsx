@@ -15,9 +15,11 @@ import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
   iconButtonChromeGlyphSize,
+  iconButtonChromeHitSlop,
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
   smallIconButtonChromeFrameSize,
+  type IconButtonChromeSize,
 } from "@/components/ui/icon-button-chrome";
 import { WORKSPACE_PANE_TRAILING_GLYPH_RAIL } from "@/components/tree-primitives";
 
@@ -61,6 +63,8 @@ interface ToolbarButtonCommonProps extends Omit<
   tooltip?: ReactNode;
   selected?: boolean;
   compact?: boolean;
+  /** `large` for a button beside full-size rows; pane toolbars keep the default. */
+  size?: IconButtonChromeSize;
   /** A circular highlight, for buttons inside a pill-shaped container. */
   round?: boolean;
   shortcut?: ShortcutKey[][] | null;
@@ -84,6 +88,7 @@ export function ToolbarButton({
   tooltip: tooltipBody,
   selected = false,
   compact = false,
+  size = "small",
   round = false,
   shortcut,
   tooltipSide = "bottom",
@@ -91,17 +96,19 @@ export function ToolbarButton({
   kind = "action",
   onPress,
   disabled,
+  hitSlop,
   testID,
   ...props
 }: ToolbarButtonProps) {
   const buttonStyle = useIconButtonChromeStyle({
-    size: "small",
+    size,
     compact,
     active: selected,
     disabled: Boolean(disabled),
     round,
     style,
   });
+  const resolvedHitSlop = hitSlop ?? iconButtonChromeHitSlop(size);
   const accessibilityState = useMemo(
     () => ({ disabled: Boolean(disabled), selected }),
     [disabled, selected],
@@ -122,6 +129,7 @@ export function ToolbarButton({
           <DropdownMenuTrigger
             {...props}
             disabled={disabled}
+            hitSlop={resolvedHitSlop}
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={label}
@@ -141,6 +149,7 @@ export function ToolbarButton({
       <TooltipTrigger
         {...props}
         disabled={disabled}
+        hitSlop={resolvedHitSlop}
         testID={testID}
         accessibilityRole="button"
         accessibilityLabel={label}

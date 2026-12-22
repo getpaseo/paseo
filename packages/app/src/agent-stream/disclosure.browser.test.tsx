@@ -144,6 +144,57 @@ describe("timeline disclosures hold their row", () => {
   });
 });
 
+function ignoreToggle() {}
+
+// A scale or rotate transform stops GPUI compositing the timeline's scroll layer, so a disclosure
+// chevron takes its size and direction from the icon.
+describe("disclosure chevrons", () => {
+  const chevrons = () =>
+    Array.from(container.querySelectorAll('[data-icon^="Chevron"]'), (icon) => ({
+      icon: icon.getAttribute("data-icon"),
+      size: Number(icon.getAttribute("size")),
+    }));
+  const transformed = () =>
+    Array.from(container.querySelectorAll("*")).filter(
+      (element) => getComputedStyle(element).transform !== "none",
+    );
+  it("points a tool badge chevron right on hover and down when expanded", async () => {
+    const renderBadge = (isExpanded: boolean) =>
+      act(() =>
+        root.render(
+          <ExpandableBadge label="Read" isExpanded={isExpanded} onToggle={ignoreToggle} />,
+        ),
+      );
+
+    renderBadge(false);
+    expect(chevrons()).toEqual([]);
+
+    await page.getByRole("button", { name: "Read", exact: true }).hover();
+    expect(chevrons()).toEqual([{ icon: "ChevronRight", size: 15.6 }]);
+    expect(transformed()).toEqual([]);
+
+    renderBadge(true);
+    expect(chevrons()).toEqual([{ icon: "ChevronDown", size: 15.6 }]);
+    expect(transformed()).toEqual([]);
+  });
+
+  it("points a plan card chevron down while expanded and right once collapsed", () => {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <PlanCard title="Plan" text="Step one" outcome="pending" />
+        </QueryClientProvider>,
+      ),
+    );
+    expect(chevrons()).toEqual([{ icon: "ChevronDown", size: 16 }]);
+    expect(transformed()).toEqual([]);
+
+    act(() => view().getByRole("button", { name: "Plan" }).click());
+    expect(chevrons()).toEqual([{ icon: "ChevronRight", size: 16 }]);
+    expect(transformed()).toEqual([]);
+  });
+});
+
 function renderFileDetails() {
   return <div>File contents</div>;
 }
@@ -242,6 +293,28 @@ const longEditDetail = {
   newString: "new line\n".repeat(80),
 };
 
+describe("tool detail empty state", () => {
+  it("insets the empty-state text from the disclosure edge", () => {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToolCallDetailsContent maxHeight={200} />
+        </QueryClientProvider>,
+      ),
+    );
+    const text = view().getByText("No additional details available");
+    const style = getComputedStyle(text);
+    expect(style.paddingTop).toBe("12px");
+    expect(style.paddingRight).toBe("12px");
+    expect(style.paddingBottom).toBe("12px");
+    expect(style.paddingLeft).toBe("12px");
+    const textBox = text.getBoundingClientRect();
+    const containerBox = container.getBoundingClientRect();
+    expect(textBox.left).toBeGreaterThanOrEqual(containerBox.left);
+    expect(textBox.right).toBeLessThanOrEqual(containerBox.right);
+  });
+});
+
 describe("capped tool scrolling", () => {
   it.each([longShellDetail, longEditDetail])(
     "gives a capped $type detail one vertical scroll owner",
@@ -266,7 +339,33 @@ function renderCopyOutput() {
   return <button type="button">Copy output</button>;
 }
 
+const searchQuery = "IANA example domains";
+const queryOnlySearch = { type: "search", query: searchQuery, toolName: "web_search" } as const;
+
+function renderSearchDetails() {
+  return <ToolCallDetailsContent detail={queryOnlySearch} />;
+}
+
+function SearchBadge() {
+  const [expanded, setExpanded] = React.useState(false);
+  const toggle = React.useCallback(() => setExpanded((current) => !current), []);
+  return (
+    <ExpandableBadge
+      label="Search"
+      isExpanded={expanded}
+      onToggle={toggle}
+      renderDetails={renderSearchDetails}
+    />
+  );
+}
+
 describe("tool detail interaction", () => {
+  it("shows the query when an expanded search has no results", async () => {
+    act(() => root.render(<SearchBadge />));
+    await page.getByRole("button", { name: "Search" }).click();
+    await expect.element(page.getByText(searchQuery, { exact: true })).toBeVisible();
+  });
+
   it("keeps detail controls in the tab order", async () => {
     function Badge() {
       const [expanded, setExpanded] = React.useState(true);

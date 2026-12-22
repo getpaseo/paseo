@@ -1,5 +1,8 @@
-import type { AgentMessage } from "@getpaseo/protocol/agent-message";
-import type { ToolCallDetail, ToolCallIconName } from "@getpaseo/protocol/agent-types";
+import type {
+  McpToolIdentity,
+  ToolCallDetail,
+  ToolCallIconName,
+} from "@getpaseo/protocol/agent-types";
 import { isPaseoToolName } from "@getpaseo/protocol/tool-name-normalization";
 
 export type ToolCallIcon = ToolCallIconName | "paseo";
@@ -21,12 +24,8 @@ const TOOL_DETAIL_ICON_NAMES: Record<ToolCallDetail["type"], ToolCallIcon> = {
 export function resolveToolCallIconName(
   toolName: string,
   detail?: ToolCallDetail,
-  agentMessage?: AgentMessage,
+  mcp?: McpToolIdentity,
 ): ToolCallIcon {
-  // Agent messages are Paseo deliveries; the wire detail's legacy "bot" icon is for old clients.
-  if (agentMessage) {
-    return "paseo";
-  }
   const lowerName = toolName.trim().toLowerCase();
 
   if (detail?.type === "plain_text" && detail.icon) {
@@ -40,7 +39,7 @@ export function resolveToolCallIconName(
   if (lowerName === "speak") {
     return "mic_vocal";
   }
-  if (isPaseoToolName(lowerName)) {
+  if (isPaseoToolName(lowerName, mcp)) {
     return "paseo";
   }
   if (lowerName === "task") {

@@ -1,0 +1,11 @@
+{
+  "icon": "../../../desktop/assets/icon.icns",
+  "window": {
+    "trafficLightPosition": { "x": 16, "y": 10 }
+  },
+  "bundle": {
+    "macos": {
+      "entitlements": "desktop/entitlements.mac.adhoc.plist"
+    }
+  }
+}

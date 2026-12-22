@@ -7,6 +7,7 @@ export interface V2Api {
     OpenCodeClient["session"],
     | "create"
     | "get"
+    | "update"
     | "list"
     | "active"
     | "remove"
@@ -19,7 +20,6 @@ export interface V2Api {
     | "compact"
     | "interrupt"
     | "revert"
-    | "log"
   > & {
     inbox: Pick<OpenCodeClient["session"]["inbox"], "list">;
     form: Pick<OpenCodeClient["session"]["form"], "list" | "reply" | "cancel">;

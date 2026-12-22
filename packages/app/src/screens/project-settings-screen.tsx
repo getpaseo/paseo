@@ -5,7 +5,9 @@ import { Pressable, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MoreVertical, Pencil, Plus } from "lucide-react-native";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import Pencil from "lucide-react-native/icons/pencil";
+import Plus from "lucide-react-native/icons/plus";
 import { ProjectIconView } from "@/components/project-icon-view";
 import type {
   PaseoConfigRaw,
@@ -25,16 +27,18 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectEditSheet } from "@/components/project-edit-sheet";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SettingsGroup } from "@/components/settings/headings/settings-group";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { SettingsBackLink, SettingsDetailHeader } from "@/components/settings";
+import type { PageTitleParent } from "@/components/page-layout";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { SettingsCard, SettingsDetailHeader, SettingsRow } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
+import { useRemoveProject } from "@/projects/use-remove-project";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import { useToast } from "@/contexts/toast-context";
@@ -95,14 +99,19 @@ export interface ProjectSettingsScreenProps {
   serverId: string;
   projectId: string;
   onBackToProjects: () => void;
-  showBackToProjects: boolean;
+}
+
+interface ActiveProjectTarget {
+  key: string;
+  project: ProjectSummary;
+  selectedHost: ProjectHostEntry;
+  client: DaemonClient;
 }
 
 export default function ProjectSettingsScreen({
   serverId,
   projectId,
   onBackToProjects,
-  showBackToProjects,
 }: ProjectSettingsScreenProps) {
   const { projects } = useProjects();
   const project = useMemo(
@@ -121,41 +130,94 @@ export default function ProjectSettingsScreen({
     selectedHost?.isOnline === true &&
     selectedHost.serverId.trim().length > 0 &&
     selectedHost.repoRoot.trim().length > 0;
+  const targetKey = `${serverId}:${projectId}`;
+  const liveTarget = useMemo<ActiveProjectTarget | null>(
+    () =>
+      project && selectedHost && client && canEdit
+        ? { key: targetKey, project, selectedHost, client }
+        : null,
+    [canEdit, client, project, selectedHost, targetKey],
+  );
+  // Snapshot the target only while a removal is active or unwinding so live project-list
+  // updates never flash NoProject before navigation settles, without double-rendering on updates.
+  const [removalHold, setRemovalHold] = useState<{
+    target: ActiveProjectTarget;
+    done: boolean;
+  } | null>(null);
+  const heldTarget = removalHold?.target.key === targetKey ? removalHold : null;
+  const shownTarget = liveTarget ?? heldTarget?.target ?? null;
+  const activeHosts = useMemo(
+    () =>
+      shownTarget
+        ? [
+            {
+              serverId: shownTarget.selectedHost.serverId,
+              projectId: shownTarget.selectedHost.projectId,
+            },
+          ]
+        : [],
+    [shownTarget],
+  );
+  const activeDisplayName = shownTarget?.selectedHost.projectName ?? "";
+  const { isRemoving, removeProject } = useRemoveProject({
+    displayName: activeDisplayName,
+    hosts: activeHosts,
+    targetKey,
+    onRemoved: onBackToProjects,
+  });
+  const handlePressRemove = useCallback(() => {
+    const captured = liveTarget;
+    if (captured) {
+      setRemovalHold({ target: captured, done: false });
+    }
+    void (async () => {
+      const outcome = await removeProject();
+      if (outcome === "canceled" || outcome === "failed") {
+        setRemovalHold((current) => (current?.target.key === captured?.key ? null : current));
+      } else if (outcome === "removed" && captured) {
+        setRemovalHold((current) =>
+          current?.target.key === captured.key ? { target: captured, done: true } : current,
+        );
+      }
+    })();
+  }, [liveTarget, removeProject]);
 
-  if (!project || !selectedHost || !client || !canEdit) {
-    return (
-      <NoEditableTarget
-        onBackToProjects={onBackToProjects}
-        showBackToProjects={showBackToProjects}
-      />
-    );
+  if (!shownTarget) {
+    return <NoProject onBackToProjects={onBackToProjects} />;
   }
 
   return (
     <ProjectSettingsBody
-      project={project}
-      selectedHost={selectedHost}
-      client={client}
+      project={shownTarget.project}
+      selectedHost={shownTarget.selectedHost}
+      client={shownTarget.client}
       isHostGone={isHostGone}
+      isRemoving={isRemoving || Boolean(heldTarget?.done)}
+      onRemoveProject={handlePressRemove}
       onBackToProjects={onBackToProjects}
-      showBackToProjects={showBackToProjects}
     />
   );
 }
 
-function NoEditableTarget({
-  onBackToProjects,
-  showBackToProjects,
-}: {
-  onBackToProjects: () => void;
-  showBackToProjects: boolean;
-}) {
+/** A project page with no project to name: the title is the way back to Projects. */
+function NoProject({ onBackToProjects }: { onBackToProjects: () => void }) {
+  const parent = useProjectsParent(onBackToProjects);
+  return (
+    <>
+      <SettingsDetailHeader parent={parent} />
+      <NoEditableTarget onBackToProjects={onBackToProjects} />
+    </>
+  );
+}
+
+function NoEditableTarget({ onBackToProjects }: { onBackToProjects: () => void }) {
   const { t } = useTranslation();
+  // The compact back header already goes back to Projects.
+  const isCompact = useIsCompactFormFactor();
   return (
     <View style={styles.noTargetContainer}>
-      {showBackToProjects ? <BackToProjectsButton onPress={onBackToProjects} /> : null}
       <Text style={styles.noTargetText}>{t("settings.project.noEditableTarget")}</Text>
-      {showBackToProjects ? (
+      {isCompact ? null : (
         <Button
           testID="project-settings-back-button"
           onPress={onBackToProjects}
@@ -163,19 +225,22 @@ function NoEditableTarget({
         >
           {t("settings.project.backToProjects")}
         </Button>
-      ) : null}
+      )}
     </View>
   );
 }
 
-function BackToProjectsButton({ onPress }: { onPress: () => void }) {
+/** Projects as the first part of a project page's title, which goes back to the list. */
+function useProjectsParent(onPress: () => void): PageTitleParent {
   const { t } = useTranslation();
-  return (
-    <SettingsBackLink
-      label={t("settings.project.backToProjects")}
-      onPress={onPress}
-      testID="project-settings-back-link"
-    />
+  return useMemo(
+    () => ({
+      label: t("settings.projects"),
+      accessibilityLabel: t("settings.project.backToProjects"),
+      onPress,
+      testID: "project-settings-back-link",
+    }),
+    [onPress, t],
   );
 }
 
@@ -184,8 +249,9 @@ interface ProjectSettingsBodyProps {
   selectedHost: ProjectHostEntry;
   client: DaemonClient;
   isHostGone: boolean;
+  isRemoving: boolean;
+  onRemoveProject: () => void;
   onBackToProjects: () => void;
-  showBackToProjects: boolean;
 }
 
 function ProjectSettingsBody({
@@ -193,8 +259,9 @@ function ProjectSettingsBody({
   selectedHost,
   client,
   isHostGone,
+  isRemoving,
+  onRemoveProject,
   onBackToProjects,
-  showBackToProjects,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
@@ -256,17 +323,7 @@ function ProjectSettingsBody({
   const handleReload = useCallback(() => {
     void readQuery.refetch();
   }, [readQuery]);
-  const backLink = useMemo(
-    () =>
-      showBackToProjects
-        ? {
-            label: t("settings.project.backToProjects"),
-            onPress: onBackToProjects,
-            testID: "project-settings-back-link",
-          }
-        : undefined,
-    [onBackToProjects, showBackToProjects, t],
-  );
+  const parent = useProjectsParent(onBackToProjects);
   const titleIcon = useMemo(
     () => (
       <ProjectTitleIcon
@@ -294,9 +351,9 @@ function ProjectSettingsBody({
   );
 
   return (
-    <View role="main" style={styles.body}>
+    <View role="main">
       <SettingsDetailHeader
-        back={backLink}
+        parent={parent}
         icon={titleIcon}
         title={selectedHost.projectName}
         trailing={editButton}
@@ -327,9 +384,42 @@ function ProjectSettingsBody({
         onReload: handleReload,
         isHostGone,
         onBackToProjects,
-        showBackToProjects,
       })}
+
+      {!readQuery.isLoading && !isHostGone ? (
+        <ProjectDangerZone removing={isRemoving} onRemove={onRemoveProject} />
+      ) : null}
     </View>
+  );
+}
+
+function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <SettingsSection
+      title={t("settings.project.dangerZone")}
+      testID="project-settings-danger-zone"
+      flush
+    >
+      <SettingsCard>
+        <SettingsRow
+          label={t("sidebar.project.actions.remove")}
+          hint={t("settings.project.removeHint")}
+        >
+          <Button
+            variant="outline"
+            onPress={onRemove}
+            loading={removing}
+            disabled={removing}
+            testID="project-settings-remove-button"
+          >
+            {removing
+              ? t("sidebar.project.actions.removing")
+              : t("sidebar.project.confirmations.removeConfirm")}
+          </Button>
+        </SettingsRow>
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 
@@ -345,7 +435,6 @@ interface RenderContentInput {
   onReload: () => void;
   isHostGone: boolean;
   onBackToProjects: () => void;
-  showBackToProjects: boolean;
 }
 
 function renderContent({
@@ -360,7 +449,6 @@ function renderContent({
   onReload,
   isHostGone,
   onBackToProjects,
-  showBackToProjects,
 }: RenderContentInput) {
   if (readQuery.isLoading) {
     return (
@@ -379,12 +467,7 @@ function renderContent({
   }
 
   if (isHostGone) {
-    return (
-      <NoEditableTarget
-        onBackToProjects={onBackToProjects}
-        showBackToProjects={showBackToProjects}
-      />
-    );
+    return <NoEditableTarget onBackToProjects={onBackToProjects} />;
   }
 
   if (!loadedConfig) {
@@ -715,13 +798,18 @@ function ProjectConfigForm({
               description={t("settings.project.worktree.uncommittedDescription")}
             />
           ) : null}
-          <SettingsTextAreaCard
-            testID="worktree-setup-input"
-            accessibilityLabel={t("settings.project.worktree.setupAccessibility")}
-            value={draft.setupText}
-            onChangeText={handleSetupChange}
-            placeholder="npm install"
-          />
+          <SettingsCard>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={4}
+              testID="worktree-setup-input"
+              accessibilityLabel={t("settings.project.worktree.setupAccessibility")}
+              initialValue={draft.setupText}
+              onChangeText={handleSetupChange}
+              placeholder="npm install"
+            />
+          </SettingsCard>
         </SettingsSection>
 
         <SettingsSection
@@ -730,13 +818,18 @@ function ProjectConfigForm({
           link={teardownDocsLink}
           flush
         >
-          <SettingsTextAreaCard
-            testID="worktree-teardown-input"
-            accessibilityLabel={t("settings.project.worktree.teardownAccessibility")}
-            value={draft.teardownText}
-            onChangeText={handleTeardownChange}
-            placeholder="docker compose down"
-          />
+          <SettingsCard>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={4}
+              testID="worktree-teardown-input"
+              accessibilityLabel={t("settings.project.worktree.teardownAccessibility")}
+              initialValue={draft.teardownText}
+              onChangeText={handleTeardownChange}
+              placeholder="docker compose down"
+            />
+          </SettingsCard>
         </SettingsSection>
       </SettingsGroup>
 
@@ -746,23 +839,20 @@ function ProjectConfigForm({
         trailing={scriptsTrailing}
         testID="scripts-group"
       >
-        <View style={settingsStyles.card} testID="scripts-list">
+        <SettingsCard testID="scripts-list">
           {draft.scripts.length === 0 ? (
-            <View style={settingsStyles.row}>
-              <Text style={styles.emptyScripts}>{t("settings.project.scripts.empty")}</Text>
-            </View>
+            <SettingsRow hint={t("settings.project.scripts.empty")} />
           ) : (
-            draft.scripts.map((script, index) => (
+            draft.scripts.map((script) => (
               <ScriptRow
                 key={script.id}
                 script={script}
-                isFirst={index === 0}
                 onEdit={handleEditScript}
                 onRemove={handleRemoveScript}
               />
             ))
           )}
-        </View>
+        </SettingsCard>
       </SettingsGroup>
 
       <SettingsGroup
@@ -885,37 +975,40 @@ function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPr
   );
   return (
     <SettingsSection title={title} testID={meta.sectionTestID} flush={flush}>
-      <SettingsTextAreaCard
-        testID={meta.inputTestID}
-        accessibilityLabel={title}
-        value={value}
-        onChangeText={handleChange}
-        placeholder={t(meta.placeholderKey)}
-      />
+      <SettingsCard>
+        <FormTextInput
+          appearance="flush"
+          multiline
+          numberOfLines={4}
+          testID={meta.inputTestID}
+          accessibilityLabel={title}
+          initialValue={value}
+          onChangeText={handleChange}
+          placeholder={t(meta.placeholderKey)}
+        />
+      </SettingsCard>
     </SettingsSection>
   );
 }
 
 interface ScriptRowProps {
   script: ProjectScriptDraft;
-  isFirst: boolean;
   onEdit: (script: ProjectScriptDraft) => void;
   onRemove: (script: ProjectScriptDraft) => void;
 }
 
-function ScriptRow({ script, isFirst, onEdit, onRemove }: ScriptRowProps) {
+function ScriptRow({ script, onEdit, onRemove }: ScriptRowProps) {
   const { t } = useTranslation();
   const handleEdit = useCallback(() => onEdit(script), [onEdit, script]);
   const handleRemove = useCallback(() => onRemove(script), [onRemove, script]);
-  const rowStyle = isFirst ? styles.scriptRow : styles.scriptRowWithBorder;
 
   return (
-    <View style={rowStyle} testID={`script-row-${script.id}`}>
+    <View style={styles.scriptRow} testID={`script-row-${script.id}`}>
       <Pressable style={styles.scriptRowMain} onPress={handleEdit}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
+        <Text style={styles.scriptTitle} numberOfLines={1}>
           {script.name || t("settings.project.scripts.untitled")}
         </Text>
-        <Text style={settingsStyles.rowHint} numberOfLines={1}>
+        <Text style={styles.scriptHint} numberOfLines={1}>
           {scriptHint(script, t)}
         </Text>
       </Pressable>
@@ -1043,43 +1136,39 @@ function ScriptEditModal({ script, onChange, onCancel, onSave }: ScriptEditModal
       testID="script-edit-modal"
       desktopMaxWidth={560}
     >
-      <View style={styles.modalSection}>
-        <Text style={styles.modalLabel}>{t("settings.project.scripts.name")}</Text>
-        <TextInput
+      <Field
+        label={t("settings.project.scripts.name")}
+        error={showNameError ? validation.nameError : null}
+        errorTestID="script-edit-name-error"
+      >
+        <FormTextInput
           testID="script-edit-name"
           accessibilityLabel={t("settings.project.scripts.nameAccessibility")}
           initialValue={script.name}
           onChangeText={handleNameChange}
           onBlur={handleNameBlur}
           placeholder="dev"
-          placeholderTextColor={styles.placeholderColor.color}
-          style={styles.modalInput}
+          invalid={Boolean(showNameError)}
         />
-        {showNameError ? (
-          <Text testID="script-edit-name-error" style={styles.fieldError}>
-            {validation.nameError}
-          </Text>
-        ) : null}
-      </View>
-      <View style={styles.modalSection}>
-        <Text style={styles.modalLabel}>{t("settings.project.scripts.command")}</Text>
-        <TextInput
+      </Field>
+      <Field
+        label={t("settings.project.scripts.command")}
+        error={showCommandError ? validation.commandError : null}
+        errorTestID="script-edit-command-error"
+      >
+        <FormTextInput
           testID="script-edit-command"
           accessibilityLabel={t("settings.project.scripts.commandAccessibility")}
           multiline
+          numberOfLines={4}
+          monospace
           initialValue={script.commandText}
           onChangeText={handleCommandChange}
           onBlur={handleCommandBlur}
           placeholder="npm run dev"
-          placeholderTextColor={styles.placeholderColor.color}
-          style={styles.modalMultilineInput}
+          invalid={Boolean(showCommandError)}
         />
-        {showCommandError ? (
-          <Text testID="script-edit-command-error" style={styles.fieldError}>
-            {validation.commandError}
-          </Text>
-        ) : null}
-      </View>
+      </Field>
       <View style={styles.modalSection}>
         <View style={styles.serviceToggleRow}>
           <View style={styles.serviceToggleText}>
@@ -1118,10 +1207,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
-  body: {
-    padding: theme.spacing[4],
-    gap: theme.spacing[2],
-  },
   editButton: {
     padding: theme.spacing[1],
   },
@@ -1140,10 +1225,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   errorBlock: {
     marginTop: theme.spacing[2],
-  },
-  emptyScripts: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    marginBottom: theme.spacing[6],
   },
   scriptRow: {
     flexDirection: "row",
@@ -1152,19 +1234,18 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[4],
     paddingHorizontal: theme.spacing[4],
   },
-  scriptRowWithBorder: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border,
-  },
   scriptRowMain: {
     flex: 1,
     minWidth: 0,
     gap: theme.spacing[1],
+  },
+  scriptTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
+  scriptHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   scriptKebab: {
     padding: theme.spacing[1],
@@ -1174,47 +1255,18 @@ const styles = StyleSheet.create((theme) => ({
   },
   footer: {
     marginTop: theme.spacing[4],
+    marginBottom: theme.spacing[8],
     flexDirection: "row",
     justifyContent: "flex-end",
   },
   modalSection: {
     gap: theme.spacing[2],
   },
-  modalLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
-  modalInput: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-  },
-  modalMultilineInput: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-    minHeight: 100,
-    textAlignVertical: "top",
-  },
   modalFooter: {
     flexDirection: "row",
     justifyContent: "flex-end",
     gap: theme.spacing[2],
     marginTop: theme.spacing[2],
-  },
-  fieldError: {
-    color: theme.colors.palette.red[300],
-    fontSize: theme.fontSize.sm,
   },
   serviceToggleRow: {
     flexDirection: "row",
@@ -1234,9 +1286,6 @@ const styles = StyleSheet.create((theme) => ({
   modalHint: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-  },
-  placeholderColor: {
-    color: theme.colors.foregroundMuted,
   },
   chevronColor: {
     color: theme.colors.foregroundMuted,

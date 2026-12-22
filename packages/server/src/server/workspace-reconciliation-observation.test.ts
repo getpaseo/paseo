@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
@@ -6,6 +7,10 @@ import { afterEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { areEquivalentPaths } from "../utils/path.js";
+import {
+  WorkspaceGitServiceImpl,
+  type WorkspaceGitCheckoutReadOptions,
+} from "./workspace-git-service.js";
 import { deriveProjectKey } from "./project-key.js";
 import {
   createPersistedProjectRecord,
@@ -70,10 +75,16 @@ class ObservedProjectRegistry extends FileBackedProjectRegistry {
 
 class ObservedWorkspaceRegistry extends FileBackedWorkspaceRegistry {
   private nextRead: ReturnType<typeof createGate> | null = null;
+  private nextResult: ReturnType<typeof createGate> | null = null;
   private nextError: Error | null = null;
 
   holdNextRead(): Gate {
     return (this.nextRead = createGate());
+  }
+
+  /** Holds the next read after it has seen the registry, so its snapshot can go stale. */
+  holdNextResult(): Gate {
+    return (this.nextResult = createGate());
   }
 
   failNextRead(error: Error): void {
@@ -91,7 +102,13 @@ class ObservedWorkspaceRegistry extends FileBackedWorkspaceRegistry {
       this.nextError = null;
       throw error;
     }
-    return super.listActive();
+    const workspaces = await super.listActive();
+    if (this.nextResult) {
+      const pending = this.nextResult;
+      this.nextResult = null;
+      await pending.arrive();
+    }
+    return workspaces;
   }
 }
 
@@ -175,10 +192,19 @@ class ObservedPlacements {
   private readonly service: WorkspaceReconciliationService;
   private started = false;
   private checkoutReadCount = 0;
+  private readonly checkoutReadCwds: string[] = [];
 
-  constructor(private readonly specs: ProjectSpec[]) {
+  private readonly gitService: WorkspaceGitServiceImpl | null;
+
+  constructor(
+    private readonly specs: ProjectSpec[],
+    realGit = false,
+  ) {
     cleanupPaths.push(this.home);
     const logger = createTestLogger();
+    this.gitService = realGit
+      ? new WorkspaceGitServiceImpl({ logger, paseoHome: this.absolute("paseo-home") })
+      : null;
     this.projects = new ObservedProjectRegistry(path.join(this.home, "projects.json"), logger);
     this.workspaces = new ObservedWorkspaceRegistry(
       path.join(this.home, "workspaces.json"),
@@ -194,7 +220,7 @@ class ObservedPlacements {
     this.service = new WorkspaceReconciliationService({
       projectRegistry: this.projects,
       workspaceRegistry: this.workspaces,
-      workspaceGitService: { getCheckout: async (cwd) => this.readCheckout(cwd) },
+      workspaceGitService: { getCheckout: async (cwd, options) => this.readCheckout(cwd, options) },
       logger,
       watchProjectRoot,
       clock: this.clock,
@@ -232,6 +258,39 @@ class ObservedPlacements {
     await this.projects.archive(projectId, TIMESTAMP);
   }
 
+  /** Creates a workspace in its own managed directory, the way `paseo workspace create` does with no project. */
+  async addWorkspaceWithoutProject(workspace: { id: string; cwd: string }): Promise<void> {
+    const cwd = this.absolute(workspace.cwd);
+    mkdirSync(cwd, { recursive: true });
+    await this.workspaces.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: workspace.id,
+        projectId: null,
+        cwd,
+        kind: "directory",
+        isPaseoOwnedDirectory: true,
+        displayName: `Durable ${workspace.id}`,
+        createdAt: TIMESTAMP,
+        updatedAt: TIMESTAMP,
+      }),
+    );
+  }
+
+  async archiveWorkspace(workspaceId: string): Promise<void> {
+    await this.workspaces.archive(workspaceId, TIMESTAMP);
+  }
+
+  /** Resolves once the registry announces the archive, alongside the service hearing of it. */
+  workspaceArchiveAnnounced(workspaceId: string): Promise<void> {
+    return new Promise((resolve) => {
+      const unsubscribe = this.workspaces.subscribeToMutations((mutation) => {
+        if (mutation.kind !== "archive" || mutation.workspaceId !== workspaceId) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
+
   async remove(projectId: string): Promise<void> {
     await this.projects.remove(projectId);
   }
@@ -248,9 +307,42 @@ class ObservedPlacements {
     this.activeWatch(root)?.onChange("rename", filename);
   }
 
+  git(root: string, ...args: string[]): void {
+    execFileSync("git", args, { cwd: this.absolute(root), stdio: "pipe" });
+  }
+
+  rename(from: string, to: string): void {
+    renameSync(this.absolute(from), this.absolute(to));
+  }
+
+  link(alias: string, target: string): void {
+    symlinkSync(
+      this.absolute(target),
+      this.absolute(alias),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+  }
+
+  async project(projectId: string) {
+    return this.projects.get(projectId);
+  }
+
+  async disposeGit(): Promise<void> {
+    this.dispose();
+    await this.gitService?.dispose();
+  }
+
   makeProjectGit(projectId: string, branch = "main"): void {
     const rootPath = this.rootByProjectId.get(projectId);
     if (!rootPath) throw new Error(`Unknown project: ${projectId}`);
+    this.makeDirectoryGit(rootPath, branch);
+  }
+
+  makeGit(directory: string, branch = "main"): void {
+    this.makeDirectoryGit(this.absolute(directory), branch);
+  }
+
+  private makeDirectoryGit(rootPath: string, branch: string): void {
     this.checkoutByCwd.set(rootPath, {
       cwd: rootPath,
       isGit: true,
@@ -274,6 +366,10 @@ class ObservedPlacements {
     return this.workspaces.holdNextRead();
   }
 
+  holdNextWorkspaceSnapshot(): Gate {
+    return this.workspaces.holdNextResult();
+  }
+
   async advanceBy(elapsedMs: number): Promise<void> {
     await this.clock.advanceBy(elapsedMs);
   }
@@ -285,13 +381,18 @@ class ObservedPlacements {
   watchedRoots(): string[] {
     return this.watches
       .filter((watch) => !watch.closed)
-      .map((watch) => path.relative(this.home, watch.rootPath));
+      .map((watch) => this.homeRelative(watch.rootPath));
   }
 
   closedRoots(): string[] {
     return this.watches
       .filter((watch) => watch.closed)
-      .map((watch) => path.relative(this.home, watch.rootPath));
+      .map((watch) => this.homeRelative(watch.rootPath));
+  }
+
+  /** A path under the test home, with `/` separators on every platform. */
+  private homeRelative(absolutePath: string): string {
+    return path.relative(this.home, absolutePath).split(path.sep).join("/");
   }
 
   async placement(workspaceId: string): Promise<PersistedWorkspaceRecord | null> {
@@ -322,6 +423,11 @@ class ObservedPlacements {
 
   get gitReads(): number {
     return this.checkoutReadCount;
+  }
+
+  /** Home-relative directories read since the last call, with portable separators. */
+  takeCheckoutReads(): string[] {
+    return this.checkoutReadCwds.splice(0).sort();
   }
 
   get pendingTimers(): number {
@@ -368,8 +474,13 @@ class ObservedPlacements {
     }
   }
 
-  private async readCheckout(cwd: string): Promise<ProjectCheckoutLitePayload> {
+  private async readCheckout(
+    cwd: string,
+    options?: WorkspaceGitCheckoutReadOptions,
+  ): Promise<ProjectCheckoutLitePayload> {
     this.checkoutReadCount += 1;
+    this.checkoutReadCwds.push(this.homeRelative(cwd));
+    if (this.gitService) return this.gitService.getCheckout(cwd, options);
     const configured = [...this.checkoutByCwd.entries()].find(([root]) =>
       areEquivalentPaths(root, cwd),
     )?.[1];
@@ -398,6 +509,18 @@ class ObservedPlacements {
   }
 }
 
+/** Projects `a`, `b` and `c`, each rooted at `repo-<name>` with its own worktrees. */
+function threeProjects(worktreeCount: number): ProjectSpec[] {
+  return ["a", "b", "c"].map((name) => ({
+    id: `project-${name}`,
+    root: `repo-${name}`,
+    workspaces: Array.from({ length: worktreeCount }, (_, index) => ({
+      id: `${name}${index + 1}`,
+      cwd: `repo-${name}/worktree-${index + 1}`,
+    })),
+  }));
+}
+
 describe("observed workspace placement", () => {
   test("installs and publishes a new project before add resolves without Git feedback", async () => {
     const observed = new ObservedPlacements([]);
@@ -416,6 +539,52 @@ describe("observed workspace placement", () => {
       "registry mutation resolved:project-new",
     ]);
     expect(observed.gitReads).toBe(0);
+    observed.dispose();
+  });
+
+  test("watches a workspace with no project so git init there updates it without a full pass", async () => {
+    const observed = new ObservedPlacements([]);
+    await observed.start();
+
+    await observed.addWorkspaceWithoutProject({ id: "scratch", cwd: "workspaces/scratch" });
+    expect(observed.watchedRoots()).toEqual(["workspaces/scratch"]);
+
+    observed.makeGit("workspaces/scratch");
+    observed.change("workspaces/scratch", ".git");
+    await observed.advanceBy(DEBOUNCE_MS);
+
+    expect(await observed.placement("scratch")).toMatchObject({
+      projectId: null,
+      kind: "local_checkout",
+      branch: "main",
+    });
+    expect(observed.workspaceBatches).toEqual([["scratch"]]);
+
+    await observed.archiveWorkspace("scratch");
+    expect(observed.watchedRoots()).toEqual([]);
+    expect(observed.closedRoots()).toEqual(["workspaces/scratch"]);
+    observed.dispose();
+  });
+
+  test("an archive during an older root sync leaves the archived workspace unwatched", async () => {
+    const observed = new ObservedPlacements([]);
+    await observed.start();
+    await observed.addWorkspaceWithoutProject({ id: "scratch", cwd: "workspaces/scratch" });
+
+    const staleSnapshot = observed.holdNextWorkspaceSnapshot();
+    observed.change("workspaces/scratch", ".git");
+    const pass = observed.advanceBy(DEBOUNCE_MS);
+    await staleSnapshot.started;
+    const announced = observed.workspaceArchiveAnnounced("scratch");
+    const archived = observed.archiveWorkspace("scratch");
+    await announced;
+    // Let any root sync that the archive started run as far as it can before the older one ends.
+    await new Promise((resolve) => setImmediate(resolve));
+    staleSnapshot.release();
+    await archived;
+    await pass;
+
+    expect(observed.watchedRoots()).toEqual([]);
     observed.dispose();
   });
 
@@ -459,6 +628,329 @@ describe("observed workspace placement", () => {
     observed.change("repo", null);
     await observed.advanceBy(DEBOUNCE_MS);
     expect(observed.gitReads).toBe(1);
+    observed.dispose();
+  });
+
+  test("reads only the workspaces of the project whose Git directory changed", async () => {
+    const observed = new ObservedPlacements(threeProjects(3));
+    await observed.start();
+
+    observed.change("repo-b", ".git");
+    await observed.advanceBy(DEBOUNCE_MS);
+
+    expect(observed.takeCheckoutReads()).toEqual([
+      "repo-b",
+      "repo-b/worktree-1",
+      "repo-b/worktree-2",
+      "repo-b/worktree-3",
+    ]);
+    observed.dispose();
+  });
+
+  test("updates nested projects and workspaces when a parent directory becomes a Git repository", async () => {
+    const observed = new ObservedPlacements([
+      { id: "parent", root: "repo", workspaces: [{ id: "parent-ws", cwd: "repo" }] },
+      { id: "nested", root: "repo/sub", workspaces: [{ id: "nested-ws", cwd: "repo/sub" }] },
+      { id: "outside", root: "outside", workspaces: [{ id: "attached-ws", cwd: "repo/sub" }] },
+      { id: "unrelated", root: "repo-other" },
+    ]);
+    await observed.start();
+    try {
+      observed.makeProjectGit("parent");
+      observed.makeProjectGit("nested");
+
+      observed.change("repo", ".git");
+      await observed.advanceBy(DEBOUNCE_MS);
+
+      expect(observed.projectUpdates).toContainEqual({
+        kind: "upsert",
+        project: expect.objectContaining({ projectId: "nested", kind: "git" }),
+      });
+      expect(await observed.placement("nested-ws")).toMatchObject({ kind: "local_checkout" });
+      expect(await observed.placement("attached-ws")).toMatchObject({ kind: "local_checkout" });
+      expect(observed.workspaceBatches.map((batch) => batch.sort())).toEqual([
+        ["attached-ws", "nested-ws", "parent-ws"],
+      ]);
+      expect(observed.takeCheckoutReads()).toEqual(["repo", "repo/sub"]);
+    } finally {
+      observed.dispose();
+    }
+  });
+
+  test("updates a separately registered directory alias when its parent becomes a Git repo", async () => {
+    const observed = new ObservedPlacements([{ id: "repo", root: "repo" }], true);
+    try {
+      await observed.start();
+      await observed.add({ id: "sub", root: "repo/sub" });
+      observed.link("alias", "repo/sub");
+      await observed.add({
+        id: "alias",
+        root: "alias",
+        workspaces: [{ id: "alias-ws", cwd: "alias" }],
+      });
+      const savedProject = await observed.project("alias");
+      const savedWorkspace = await observed.placement("alias-ws");
+      observed.git("repo", "init", "-b", "main");
+      observed.change("repo", ".git");
+      await observed.advanceBy(DEBOUNCE_MS);
+
+      expect(await observed.project("alias")).toMatchObject({
+        kind: "git",
+        rootPath: savedProject?.rootPath,
+      });
+      expect(await observed.placement("alias-ws")).toMatchObject({
+        kind: "local_checkout",
+        cwd: savedWorkspace?.cwd,
+      });
+      expect(observed.workspaceBatches.flat()).toContain("alias-ws");
+    } finally {
+      await observed.disposeGit();
+    }
+  });
+
+  test.each(["removal", "replacement"])(
+    "updates a separately registered linked worktree after updates and metadata %s",
+    async (change) => {
+      const observed = new ObservedPlacements(
+        [
+          { id: "repo", root: "repo", workspaces: [{ id: "main-ws", cwd: "repo" }] },
+          {
+            id: "unrelated",
+            root: "repo-other",
+            workspaces: [{ id: "other-ws", cwd: "repo-other" }],
+          },
+        ],
+        true,
+      );
+      try {
+        await observed.start();
+        observed.git("repo", "init", "-b", "main");
+        observed.git(
+          "repo",
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "initial",
+        );
+        observed.git("repo", "remote", "add", "origin", "https://github.com/acme/old.git");
+        observed.git("repo", "worktree", "add", "-b", "feature", "../linked");
+        await observed.add({
+          id: "linked",
+          root: "linked",
+          workspaces: [{ id: "linked-ws", cwd: "linked" }],
+        });
+        observed.git("repo-other", "init", "-b", "main");
+        observed.change("linked", ".git");
+        await observed.advanceBy(DEBOUNCE_MS);
+        expect(await observed.placement("linked-ws")).toMatchObject({ branch: "feature" });
+        const oldKey = (await observed.project("linked"))?.projectKey;
+        observed.takeCheckoutReads();
+
+        observed.git("repo", "remote", "set-url", "origin", "https://github.com/acme/new.git");
+        observed.git("repo", "branch", "-m", "feature", "renamed");
+        observed.change("repo", ".git");
+        await observed.advanceBy(DEBOUNCE_MS);
+
+        expect(await observed.placement("linked-ws")).toMatchObject({ branch: "renamed" });
+        const linkedProject = await observed.project("linked");
+        expect(linkedProject?.projectKey).toEqual((await observed.project("repo"))?.projectKey);
+        expect(linkedProject?.projectKey).not.toEqual(oldKey);
+        expect(observed.takeCheckoutReads()).toEqual(["linked", "repo"]);
+        expect(await observed.project("unrelated")).toMatchObject({ kind: "non_git" });
+        expect(await observed.placement("other-ws")).toMatchObject({ kind: "directory" });
+
+        observed.rename("repo/.git", "repo/.git-backup");
+        if (change === "replacement") observed.git("repo", "init", "-b", "main");
+        observed.change("repo", ".git");
+        await observed.advanceBy(DEBOUNCE_MS);
+
+        expect(await observed.project("linked")).toMatchObject({ kind: "non_git" });
+        expect(await observed.placement("linked-ws")).toMatchObject({ kind: "directory" });
+        expect(observed.takeCheckoutReads()).toEqual(["linked", "repo"]);
+      } finally {
+        await observed.disposeGit();
+      }
+    },
+  );
+
+  test("skips independent nested repositories and workspaces attached from other repositories", async () => {
+    const observed = new ObservedPlacements(
+      [
+        {
+          id: "outer",
+          root: "outer",
+          workspaces: [
+            { id: "outer-ws", cwd: "outer" },
+            { id: "foreign-ws", cwd: "foreign" },
+          ],
+        },
+        {
+          id: "nested",
+          root: "outer/independent",
+          workspaces: [
+            { id: "nested-ws", cwd: "outer/independent" },
+            { id: "nested-linked-ws", cwd: "independent-linked" },
+          ],
+        },
+      ],
+      true,
+    );
+    try {
+      await observed.start();
+      for (const root of ["outer", "outer/independent", "foreign"]) {
+        observed.git(root, "init", "-b", "main");
+      }
+      observed.git(
+        "outer/independent",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+      );
+      observed.git(
+        "outer/independent",
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        "../../independent-linked",
+      );
+      observed.change("outer", ".git");
+      await observed.advanceBy(DEBOUNCE_MS);
+
+      expect(observed.takeCheckoutReads()).toEqual(["outer"]);
+      expect(await observed.placement("outer-ws")).toMatchObject({ kind: "local_checkout" });
+      for (const id of ["foreign-ws", "nested-ws", "nested-linked-ws"]) {
+        expect(await observed.placement(id)).toMatchObject({ kind: "directory" });
+      }
+    } finally {
+      await observed.disposeGit();
+    }
+  });
+
+  test("skips a submodule and its linked checkout when the parent Git directory is intact", async () => {
+    const observed = new ObservedPlacements(
+      [{ id: "outer", root: "outer", workspaces: [{ id: "outer-ws", cwd: "outer" }] }],
+      true,
+    );
+    try {
+      await observed.start();
+      await observed.add({ id: "source", root: "source" });
+      observed.git("source", "init", "-b", "main");
+      observed.git(
+        "source",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+      );
+      observed.git("outer", "init", "-b", "main");
+      observed.git(
+        "outer",
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "../source",
+        "sub",
+      );
+      observed.git("outer/sub", "worktree", "add", "-b", "feature", "../../sub-linked");
+      await observed.add({ id: "sub", root: "outer/sub" });
+      await observed.add({ id: "sub-linked", root: "sub-linked" });
+
+      observed.change("outer", ".git");
+      await observed.advanceBy(DEBOUNCE_MS);
+
+      expect(observed.takeCheckoutReads()).toEqual(["outer"]);
+      observed.rename("outer/.git", "outer/.git-backup");
+      observed.change("outer", ".git");
+      await observed.advanceBy(DEBOUNCE_MS);
+
+      expect(observed.takeCheckoutReads()).toEqual(["outer", "outer/sub", "sub-linked"]);
+    } finally {
+      await observed.disposeGit();
+    }
+  });
+
+  test("turns Git changes under several roots into one read per changed root", async () => {
+    const observed = new ObservedPlacements(threeProjects(1));
+    await observed.start();
+
+    for (const root of ["repo-a", "repo-c", "repo-a", "repo-c", "repo-a"]) {
+      observed.change(root, ".git");
+    }
+    await observed.advanceBy(DEBOUNCE_MS);
+
+    expect(observed.takeCheckoutReads()).toEqual([
+      "repo-a",
+      "repo-a/worktree-1",
+      "repo-c",
+      "repo-c/worktree-1",
+    ]);
+    observed.dispose();
+  });
+
+  test("a change that lands during a pass queues a pass for only that root", async () => {
+    const observed = new ObservedPlacements(threeProjects(1));
+    await observed.start();
+    observed.makeProjectGit("project-a");
+    observed.makeProjectGit("project-b");
+    const firstPassRead = observed.holdNextReconciliation();
+    const firstBatch = observed.waitForWorkspaceBatch();
+    const secondBatch = firstBatch.then(() => observed.waitForWorkspaceBatch());
+
+    observed.change("repo-a", ".git");
+    const firstPass = observed.advanceBy(DEBOUNCE_MS);
+    await firstPassRead.started;
+    observed.change("repo-b", ".git");
+    observed.change("repo-b", ".git");
+    await observed.advanceBy(DEBOUNCE_MS);
+    firstPassRead.release();
+    await firstPass;
+    await secondBatch;
+
+    expect(observed.workspaceBatches).toEqual([["a1"], ["b1"]]);
+    expect(observed.takeCheckoutReads()).toEqual([
+      "repo-a",
+      "repo-a/worktree-1",
+      "repo-b",
+      "repo-b/worktree-1",
+    ]);
+    observed.dispose();
+  });
+
+  test("keeps the changed roots of a failed pass for the next one", async () => {
+    const observed = new ObservedPlacements([
+      { id: "project-a", root: "repo-a", workspaces: [{ id: "a1", cwd: "repo-a" }] },
+      { id: "project-b", root: "repo-b", workspaces: [{ id: "b1", cwd: "repo-b" }] },
+    ]);
+    await observed.start();
+    observed.makeProjectGit("project-a");
+    observed.failNextReconciliation(new Error("registry unavailable"));
+
+    observed.change("repo-a", ".git");
+    await observed.advanceBy(DEBOUNCE_MS);
+    observed.change("repo-b", ".git");
+    await observed.advanceBy(DEBOUNCE_MS);
+
+    expect(observed.takeCheckoutReads()).toEqual(["repo-a", "repo-b"]);
+    expect((await observed.placement("a1"))?.kind).toBe("local_checkout");
     observed.dispose();
   });
 

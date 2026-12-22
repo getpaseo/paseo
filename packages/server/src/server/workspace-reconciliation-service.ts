@@ -1,5 +1,7 @@
-import { watch as watchPath } from "node:fs";
+import { realpath } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { stat } from "node:fs/promises";
+import { promisify } from "node:util";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import pLimit from "p-limit";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
@@ -11,14 +13,21 @@ import type {
   PersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
-import { areEquivalentPaths } from "../utils/path.js";
+import { areEquivalentPaths, createPathContainmentMatcher } from "../utils/path.js";
+import { resolveManagedWorkspaceScopeAsync } from "../utils/managed-workspace.js";
 import {
   deriveProjectKind,
   reconcileWorkspacePlacement,
   type MutableWorkspacePlacement,
 } from "./workspace-registry-model.js";
 import { workspaceIdsForProjects } from "./workspace-directory.js";
+import { CheckoutReadSession } from "../utils/checkout-read-session.js";
+import { getGitCommonDirForWorktreeRoot } from "../utils/worktree-metadata.js";
+import { watchDirectory } from "../utils/watch-directory.js";
 import { deriveProjectKey } from "./project-key.js";
+
+const resolveRealpath = promisify(realpath);
+const resolveNativeRealpath = promisify(realpath.native);
 
 const DEFAULT_RESCAN_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_DEBOUNCE_MS = 100;
@@ -64,7 +73,7 @@ const systemClock: ReconciliationClock = {
 };
 
 const watchProjectRoot: ProjectRootWatch = (rootPath, options, onChange, onError) => {
-  const watcher = watchPath(rootPath, options, onChange);
+  const watcher = watchDirectory(rootPath, options, onChange);
   watcher.on("error", onError);
   return watcher;
 };
@@ -91,6 +100,7 @@ export interface ReconciliationResult {
 
 export interface WorkspaceReconciliationServiceOptions {
   serverId?: string;
+  paseoHome?: string;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
   logger: pino.Logger;
@@ -110,7 +120,7 @@ export interface WorkspaceReconciliationServiceOptions {
 interface ProjectReconciliationInput {
   project: PersistedProjectRecord;
   siblings: PersistedWorkspaceRecord[];
-  currentGit: ProjectCheckoutLitePayload;
+  currentGit: ProjectCheckoutLitePayload | null;
   readCheckout: (cwd: string) => Promise<ProjectCheckoutLitePayload>;
   changes: ReconciliationChange[];
 }
@@ -120,18 +130,31 @@ interface CachedCheckoutRead {
   checkout: Promise<ProjectCheckoutLitePayload>;
 }
 
+interface ResolvedPath {
+  path: string;
+  missing: boolean;
+}
+
+interface CheckoutDirectory {
+  path: string;
+  repository: { root: string; commonDir: ResolvedPath } | null;
+}
+
+type DirectoryInspection = DirectoryState | CheckoutDirectory;
+
 export type DirectoryState = "directory" | "missing" | "unreadable";
 
 export class WorkspaceReconciliationService {
   // Timed-out fs operations retain their slot until the OS returns. Never use
   // the deadline to admit more work into libuv's shared threadpool.
-  private readonly timedOutPaths = new Set<string>();
+  private readonly timedOutPaths = new Map<string, string>();
   private inspectionSaturated = false;
   private readonly inspectionWaiters = new Set<() => void>();
-  private readonly pendingInspections = new Map<string, Promise<DirectoryState>>();
+  private readonly pendingInspections = new Map<string, Promise<DirectoryInspection>>();
   private readonly directoryInspection: (targetPath: string) => Promise<DirectoryState>;
   private readonly inspectionTimeoutMs: number;
   private readonly serverId: string | undefined;
+  private readonly paseoHome: string | undefined;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly logger: pino.Logger;
@@ -146,11 +169,17 @@ export class WorkspaceReconciliationService {
   private readonly debounceMs: number;
   private readonly watchers: Array<{ rootPath: string; watcher: ProjectRootWatcher }> = [];
   private unsubscribeRegistry: (() => void) | null = null;
+  private unsubscribeWorkspaceRegistry: (() => void) | null = null;
+  private rootWatchSync: Promise<void> | null = null;
+  private rootWatchSyncRequested = false;
   private rescanTimer: ReconciliationTimer | null = null;
   private debounceTimer: ReconciliationTimer | null = null;
   private disposed = false;
   private started = false;
   private reconciling = false;
+  // Watched roots whose `.git` changed since the last observed pass. A metadata
+  // pass reads only these; the periodic full pass covers everything else.
+  private readonly changedRoots = new Set<string>();
   private reconcileQueuedMode: "metadata" | "full" | null = null;
 
   constructor(options: WorkspaceReconciliationServiceOptions) {
@@ -159,6 +188,7 @@ export class WorkspaceReconciliationService {
       (async (targetPath) => ((await stat(targetPath)).isDirectory() ? "directory" : "missing"));
     this.inspectionTimeoutMs = options.inspectionTimeoutMs ?? DEFAULT_INSPECTION_TIMEOUT_MS;
     this.serverId = options.serverId;
+    this.paseoHome = options.paseoHome;
     this.projectRegistry = options.projectRegistry;
     this.workspaceRegistry = options.workspaceRegistry;
     this.logger = options.logger.child({ module: "workspace-reconciliation" });
@@ -181,7 +211,7 @@ export class WorkspaceReconciliationService {
         try {
           // Project creation does not resolve until its root watch is installed,
           // closing the git-init race for newly added empty projects.
-          await this.syncProjectRootWatches();
+          await this.syncRootWatches();
           if (this.disposed) return;
           if (mutation.kind === "upsert" && mutation.project && !mutation.project.archivedAt) {
             this.onProjectUpdate?.({ kind: "upsert", project: mutation.project });
@@ -192,7 +222,19 @@ export class WorkspaceReconciliationService {
           this.logger.warn({ err: error }, "Project reconciliation mutation handling failed");
         }
       }) ?? null;
-    await this.syncProjectRootWatches();
+    // A workspace with no project has no project root to watch, so its own directory is the
+    // root that sees `git init`. Creating, archiving or removing one changes the watched roots.
+    this.unsubscribeWorkspaceRegistry =
+      this.workspaceRegistry.subscribeToMutations?.(async (mutation) => {
+        // A mutation that does not say which workspace changed may have been one with no project.
+        if (mutation.workspace && mutation.workspace.projectId !== null) return;
+        try {
+          await this.syncRootWatches();
+        } catch (error) {
+          this.logger.warn({ err: error }, "Workspace reconciliation mutation handling failed");
+        }
+      }) ?? null;
+    await this.syncRootWatches();
     this.rescanTimer = this.clock.setInterval(
       () => this.reconcileObservedGitMetadata("full"),
       this.rescanIntervalMs,
@@ -205,41 +247,69 @@ export class WorkspaceReconciliationService {
     this.wakeInspectionWaiters();
     this.unsubscribeRegistry?.();
     this.unsubscribeRegistry = null;
+    this.unsubscribeWorkspaceRegistry?.();
+    this.unsubscribeWorkspaceRegistry = null;
     if (this.rescanTimer) this.clock.clearInterval(this.rescanTimer);
     if (this.debounceTimer) this.clock.clearTimeout(this.debounceTimer);
     for (const { watcher } of this.watchers) watcher.close();
     this.watchers.length = 0;
   }
 
-  /** Reconciles mutable Git facts only; never archives missing records. */
-  async reconcileGitMetadata(): Promise<ReconciliationResult> {
+  /**
+   * Reconciles mutable Git facts only; never archives missing records. With
+   * `rootPaths`, read projects and workspaces whose checkouts can change under those paths.
+   */
+  async reconcileGitMetadata(options?: { rootPaths?: string[] }): Promise<ReconciliationResult> {
     const start = Date.now();
     const changes: ReconciliationChange[] = [];
-    const [projects, workspaces] = await Promise.all([
+    const [allProjects, workspaces] = await Promise.all([
       this.projectRegistry.list(),
       this.workspaceRegistry.listActive(),
     ]);
+    const projects = allProjects.filter((project) => !project.archivedAt);
+    const activeWorkspaces = workspaces.filter((workspace) => !workspace.archivedAt);
+    const affectedDirectories = options?.rootPaths
+      ? await findAffectedCheckoutDirectories(
+          options.rootPaths,
+          [
+            ...projects.map((project) => project.rootPath),
+            ...activeWorkspaces.map((workspace) => workspace.cwd),
+          ],
+          (path, read) => this.inspectPath(path, "scope", read),
+        )
+      : null;
+    const isAffectedDirectory = (cwd: string) => affectedDirectories?.has(cwd) ?? true;
     const workspacesByProject = new Map<string, PersistedWorkspaceRecord[]>();
+    const unownedWorkspaces: PersistedWorkspaceRecord[] = [];
     const workspaceStates = await mapBounded(
-      workspaces.filter((w) => !w.archivedAt),
+      activeWorkspaces.filter((workspace) => isAffectedDirectory(workspace.cwd)),
       async (workspace) => ({ workspace, state: await this.inspectDirectory(workspace.cwd) }),
     );
     for (const { workspace, state } of workspaceStates) {
       if (state !== "directory") continue;
       if ((await this.workspaceRegistry.get(workspace.workspaceId))?.archivedAt !== null) continue;
+      if (workspace.projectId === null) {
+        unownedWorkspaces.push(workspace);
+        continue;
+      }
       const siblings = workspacesByProject.get(workspace.projectId) ?? [];
       siblings.push(workspace);
       workspacesByProject.set(workspace.projectId, siblings);
     }
     const projectStates = await mapBounded(
-      projects.filter((p) => !p.archivedAt),
+      projects.filter(
+        (project) =>
+          isAffectedDirectory(project.rootPath) || workspacesByProject.has(project.projectId),
+      ),
       async (project) => ({ project, state: await this.inspectDirectory(project.rootPath) }),
     );
     await this.reconcileGitMetadataForProjects(
       projectStates.filter(({ state }) => state === "directory").map(({ project }) => project),
       workspacesByProject,
       changes,
+      isAffectedDirectory,
     );
+    await this.reconcileUnownedWorkspaces(unownedWorkspaces, changes);
     if (changes.length > 0) this.onChanges?.(changes);
     return { changesApplied: changes, durationMs: Date.now() - start };
   }
@@ -273,9 +343,14 @@ export class WorkspaceReconciliationService {
     );
 
     const workspacesByProject = new Map<string, PersistedWorkspaceRecord[]>();
+    const unownedWorkspaces: PersistedWorkspaceRecord[] = [];
     for (const { workspace, state } of workspaceDirectoryStates) {
       if (state !== "directory") continue;
       if ((await this.workspaceRegistry.get(workspace.workspaceId))?.archivedAt !== null) continue;
+      if (workspace.projectId === null) {
+        unownedWorkspaces.push(workspace);
+        continue;
+      }
       const list = workspacesByProject.get(workspace.projectId) ?? [];
       list.push(workspace);
       workspacesByProject.set(workspace.projectId, list);
@@ -286,14 +361,18 @@ export class WorkspaceReconciliationService {
     //    whole location is unavailable - an unmounted volume, an offline share, a disk
     //    that has not appeared yet - and absence there proves nothing about the
     //    workspace. Projects already persist through that; their workspaces do too.
-    const missingWorkspaces = workspaceDirectoryStates
+    //    Projectless Paseo-owned directories follow the same rule against their parent root.
+    const missingOwnedWorkspaces = workspaceDirectoryStates
       .filter(
         ({ workspace, state }) =>
-          state === "missing" && reachableProjectIds.has(workspace.projectId),
+          state === "missing" &&
+          workspace.projectId !== null &&
+          reachableProjectIds.has(workspace.projectId),
       )
       .map(({ workspace }) => workspace);
-    await mapBounded(missingWorkspaces, async (workspace) => {
+    await mapBounded(missingOwnedWorkspaces, async (workspace) => {
       const current = await this.workspaceRegistry.get(workspace.workspaceId);
+      if (workspace.projectId === null) return;
       const project = await this.projectRegistry.get(workspace.projectId);
       if (
         !current ||
@@ -316,14 +395,49 @@ export class WorkspaceReconciliationService {
       });
     });
 
+    const missingUnownedWorkspaces = workspaceDirectoryStates
+      .filter(({ workspace, state }) => state === "missing" && workspace.projectId === null)
+      .map(({ workspace }) => workspace);
+    await mapBounded(missingUnownedWorkspaces, async (workspace) => {
+      const managedScope = await resolveManagedWorkspaceScopeAsync(workspace.cwd, this.paseoHome);
+      if (!workspace.isPaseoOwnedDirectory && !managedScope) return;
+      // Check $PASEO_HOME (grandparent of $PASEO_HOME/workspaces/<id>, or parent of
+      // workspacesRoot for nested managed subdirectories) so deleting the workspaces/
+      // root or nested directory archives records while an unmounted home stays protected.
+      const anchorDirectory = managedScope
+        ? dirname(managedScope.workspacesRoot)
+        : dirname(dirname(workspace.cwd));
+      if ((await this.inspectDirectory(anchorDirectory)) !== "directory") return;
+      const current = await this.workspaceRegistry.get(workspace.workspaceId);
+      if (
+        !current ||
+        current.archivedAt ||
+        current.cwd !== workspace.cwd ||
+        current.projectId !== null
+      )
+        return;
+      const timestamp = new Date().toISOString();
+      if (!(await this.workspaceRegistry.archive(workspace.workspaceId, timestamp))) return;
+      await this.onWorkspaceArchived?.(workspace.workspaceId);
+      changes.push({
+        kind: "workspace_archived",
+        workspaceId: workspace.workspaceId,
+        directory: workspace.cwd,
+        reason: "directory_missing",
+      });
+    });
+
     // 2. Reconcile mutable git metadata without changing identity or membership.
     //    Projects persist until explicitly removed, even when they currently have
     //    zero active workspaces, so they still reconcile their own metadata.
-    await this.reconcileGitMetadataForProjects(
-      activeProjects.filter((project) => reachableProjectIds.has(project.projectId)),
-      workspacesByProject,
-      changes,
-    );
+    await Promise.all([
+      this.reconcileGitMetadataForProjects(
+        activeProjects.filter((project) => reachableProjectIds.has(project.projectId)),
+        workspacesByProject,
+        changes,
+      ),
+      this.reconcileUnownedWorkspaces(unownedWorkspaces, changes),
+    ]);
 
     if (changes.length > 0 && this.onChanges) {
       this.onChanges(changes);
@@ -348,13 +462,15 @@ export class WorkspaceReconciliationService {
     projectsToReconcile: PersistedProjectRecord[],
     workspacesByProject: Map<string, PersistedWorkspaceRecord[]>,
     changes: ReconciliationChange[],
+    isAffectedDirectory: (cwd: string) => boolean = () => true,
   ): Promise<void> {
     const checkoutReads: CachedCheckoutRead[] = [];
     const checkoutReadLimit = pLimit(CHECKOUT_READ_CONCURRENCY);
+    const readSession = new CheckoutReadSession();
     const readCheckout = (cwd: string): Promise<ProjectCheckoutLitePayload> => {
       const existing = checkoutReads.find((read) => areEquivalentPaths(read.cwd, cwd));
       if (existing) return existing.checkout;
-      const checkout = checkoutReadLimit(() => this.readCheckout(cwd));
+      const checkout = checkoutReadLimit(() => this.readCheckout(cwd, readSession));
       checkoutReads.push({ cwd, checkout });
       return checkout;
     };
@@ -369,7 +485,7 @@ export class WorkspaceReconciliationService {
     await Promise.all(
       roots.map(async ({ rootPath, projects }) => {
         try {
-          const rootGit = await readCheckout(rootPath);
+          const rootGit = isAffectedDirectory(rootPath) ? await readCheckout(rootPath) : null;
           await Promise.all(
             projects.map((project) =>
               this.reconcileProject({
@@ -391,6 +507,57 @@ export class WorkspaceReconciliationService {
     );
   }
 
+  private async reconcileUnownedWorkspaces(
+    workspaces: readonly PersistedWorkspaceRecord[],
+    changes: ReconciliationChange[],
+  ): Promise<void> {
+    if (workspaces.length === 0) return;
+    const readLimit = pLimit(CHECKOUT_READ_CONCURRENCY);
+    const readSession = new CheckoutReadSession();
+    await Promise.all(
+      workspaces.map(async (workspace) => {
+        try {
+          const current = await this.workspaceRegistry.get(workspace.workspaceId);
+          if (!current || !isStillReconcilable(current, workspace)) return;
+          const wsGit = await readLimit(() => this.readCheckout(current.cwd, readSession));
+          const timestamp = new Date().toISOString();
+          if (
+            !reconcileWorkspacePlacement({
+              workspace: current,
+              checkout: wsGit,
+              updatedAt: timestamp,
+            })
+          )
+            return;
+          let fields: Partial<MutableWorkspacePlacement> | null = null;
+          await this.workspaceRegistry.update(workspace.workspaceId, (latest) => {
+            if (!isStillReconcilable(latest, workspace)) return latest;
+            const update = reconcileWorkspacePlacement({
+              workspace: latest,
+              checkout: wsGit,
+              updatedAt: timestamp,
+            });
+            if (!update) return latest;
+            fields = update.fields;
+            return { ...latest, ...fields, updatedAt: timestamp };
+          });
+          if (!fields) return;
+          changes.push({
+            kind: "workspace_updated",
+            workspaceId: workspace.workspaceId,
+            directory: workspace.cwd,
+            fields,
+          });
+        } catch (error) {
+          this.logger.warn(
+            { err: error, workspaceId: workspace.workspaceId, cwd: workspace.cwd },
+            "Skipped unowned workspace reconciliation after Git read failed",
+          );
+        }
+      }),
+    );
+  }
+
   private async reconcileProject(input: ProjectReconciliationInput): Promise<void> {
     const { siblings, currentGit, readCheckout, changes } = input;
     const workspaceCheckouts = await Promise.all(
@@ -402,39 +569,7 @@ export class WorkspaceReconciliationService {
     );
     const project = await this.projectRegistry.get(input.project.projectId);
     if (!project || project.archivedAt || project.rootPath !== input.project.rootPath) return;
-    const projectUpdates: Partial<Pick<PersistedProjectRecord, "kind" | "projectKey">> = {};
-    const mappedKind = deriveProjectKind(currentGit);
-    const projectKey = deriveProjectKey({
-      rootPath: project.rootPath,
-      remoteUrl: currentGit.remoteUrl,
-      worktreeRoot: currentGit.worktreeRoot,
-      mainRepoRoot: currentGit.mainRepoRoot,
-      serverId: this.serverId,
-    });
-
-    if (project.kind !== mappedKind) {
-      projectUpdates.kind = mappedKind;
-    }
-    if (project.projectKey !== projectKey) {
-      projectUpdates.projectKey = projectKey;
-    }
-
-    if (Object.keys(projectUpdates).length > 0) {
-      const timestamp = new Date().toISOString();
-      let applied = false;
-      await this.projectRegistry.update(project.projectId, (current) => {
-        if (current.archivedAt || current.rootPath !== project.rootPath) return current;
-        applied = true;
-        return { ...current, ...projectUpdates, updatedAt: timestamp };
-      });
-      if (applied)
-        changes.push({
-          kind: "project_updated",
-          projectId: project.projectId,
-          directory: project.rootPath,
-          fields: projectUpdates,
-        });
-    }
+    if (currentGit) await this.reconcileProjectMetadata(project, currentGit, changes);
 
     await Promise.all(
       workspaceCheckouts.map(async (entry) => {
@@ -468,56 +603,125 @@ export class WorkspaceReconciliationService {
     );
   }
 
-  private async syncProjectRootWatches(): Promise<void> {
+  private async reconcileProjectMetadata(
+    project: PersistedProjectRecord,
+    currentGit: ProjectCheckoutLitePayload,
+    changes: ReconciliationChange[],
+  ): Promise<void> {
+    const projectUpdates: Partial<Pick<PersistedProjectRecord, "kind" | "projectKey">> = {};
+    const mappedKind = deriveProjectKind(currentGit);
+    const projectKey = deriveProjectKey({
+      rootPath: project.rootPath,
+      remoteUrl: currentGit.remoteUrl,
+      worktreeRoot: currentGit.worktreeRoot,
+      mainRepoRoot: currentGit.mainRepoRoot,
+      serverId: this.serverId,
+    });
+
+    if (project.kind !== mappedKind) {
+      projectUpdates.kind = mappedKind;
+    }
+    if (project.projectKey !== projectKey) {
+      projectUpdates.projectKey = projectKey;
+    }
+
+    if (Object.keys(projectUpdates).length > 0) {
+      const timestamp = new Date().toISOString();
+      let applied = false;
+      await this.projectRegistry.update(project.projectId, (current) => {
+        if (current.archivedAt || current.rootPath !== project.rootPath) return current;
+        applied = true;
+        return { ...current, ...projectUpdates, updatedAt: timestamp };
+      });
+      if (applied)
+        changes.push({
+          kind: "project_updated",
+          projectId: project.projectId,
+          directory: project.rootPath,
+          fields: projectUpdates,
+        });
+    }
+  }
+
+  /**
+   * Watches every active project root and the directory of every active workspace with no project.
+   * Passes run one at a time, and each caller waits for a pass that read the registries after it
+   * asked, so a pass reading before an archive can never apply after the pass reading after it.
+   */
+  private syncRootWatches(): Promise<void> {
+    this.rootWatchSyncRequested = true;
+    this.rootWatchSync ??= this.runRootWatchSyncs();
+    return this.rootWatchSync;
+  }
+
+  private async runRootWatchSyncs(): Promise<void> {
+    try {
+      while (this.rootWatchSyncRequested) {
+        this.rootWatchSyncRequested = false;
+        await this.applyRootWatches();
+      }
+    } finally {
+      this.rootWatchSync = null;
+    }
+  }
+
+  private async applyRootWatches(): Promise<void> {
     if (this.disposed) return;
-    const projects = await this.projectRegistry.list();
+    const [projects, workspaces] = await Promise.all([
+      this.projectRegistry.list(),
+      this.workspaceRegistry.listActive(),
+    ]);
     if (this.disposed) return;
-    const activeProjects = projects.filter((project) => !project.archivedAt);
+    const rootPaths = [
+      ...projects.filter((project) => !project.archivedAt).map((project) => project.rootPath),
+      ...workspaces
+        .filter((workspace) => workspace.projectId === null && !workspace.archivedAt)
+        .map((workspace) => workspace.cwd),
+    ];
 
     for (let index = this.watchers.length - 1; index >= 0; index -= 1) {
       const target = this.watchers[index]!;
-      const stillActive = activeProjects.some((project) =>
-        areEquivalentPaths(project.rootPath, target.rootPath),
+      const stillActive = rootPaths.some((rootPath) =>
+        areEquivalentPaths(rootPath, target.rootPath),
       );
       if (stillActive) continue;
       target.watcher.close();
       this.watchers.splice(index, 1);
     }
 
-    for (const project of activeProjects) {
+    for (const rootPath of rootPaths) {
       const alreadyWatching = this.watchers.some((target) =>
-        areEquivalentPaths(target.rootPath, project.rootPath),
+        areEquivalentPaths(target.rootPath, rootPath),
       );
       if (alreadyWatching) continue;
-      try {
-        let watcher: ProjectRootWatcher;
-        watcher = this.watchProjectRoot(
-          project.rootPath,
-          { recursive: false },
-          (_event, filename) => {
-            if (filename === null || filename.toString() === ".git") {
-              this.scheduleObservedReconciliation();
-            }
-          },
-          (error) => {
-            watcher.close();
-            const index = this.watchers.findIndex((target) => target.watcher === watcher);
-            if (index >= 0) this.watchers.splice(index, 1);
-            this.logger.warn(
-              { err: error, rootPath: project.rootPath },
-              "Project root watch failed",
-            );
-          },
-        );
-        this.watchers.push({ rootPath: project.rootPath, watcher });
-      } catch (error) {
-        // The periodic reconciliation is the convergence path for roots that
-        // are temporarily missing or unwatchable.
-        this.logger.debug(
-          { err: error, rootPath: project.rootPath },
-          "Project root is not watchable yet",
-        );
-      }
+      this.watchRoot(rootPath);
+    }
+  }
+
+  private watchRoot(rootPath: string): void {
+    try {
+      let watcher: ProjectRootWatcher;
+      watcher = this.watchProjectRoot(
+        rootPath,
+        { recursive: false },
+        (_event, filename) => {
+          if (filename === null || filename.toString() === ".git") {
+            this.changedRoots.add(rootPath);
+            this.scheduleObservedReconciliation();
+          }
+        },
+        (error) => {
+          watcher.close();
+          const index = this.watchers.findIndex((target) => target.watcher === watcher);
+          if (index >= 0) this.watchers.splice(index, 1);
+          this.logger.warn({ err: error, rootPath }, "Root watch failed");
+        },
+      );
+      this.watchers.push({ rootPath, watcher });
+    } catch (error) {
+      // The periodic reconciliation is the convergence path for roots that
+      // are temporarily missing or unwatchable.
+      this.logger.debug({ err: error, rootPath }, "Root is not watchable yet");
     }
   }
 
@@ -539,28 +743,20 @@ export class WorkspaceReconciliationService {
       }
       return;
     }
+    // Take the roots that changed so far. Events arriving during this pass
+    // land in a fresh set and queue one more pass for just those roots.
+    const rootPaths = [...this.changedRoots];
+    this.changedRoots.clear();
+    if (mode === "metadata" && rootPaths.length === 0) return;
     this.reconciling = true;
     try {
-      await this.syncProjectRootWatches();
-      const result = mode === "full" ? await this.runOnce() : await this.reconcileGitMetadata();
-      const workspaceIds = new Set<string>();
-      const projectIds = new Set<string>();
-      for (const change of result.changesApplied) {
-        if (change.kind === "workspace_updated" || change.kind === "workspace_archived") {
-          workspaceIds.add(change.workspaceId);
-        }
-        if (change.kind === "project_updated") projectIds.add(change.projectId);
-      }
-      if (projectIds.size > 0) {
-        const workspaces = await this.workspaceRegistry.listActive();
-        for (const workspaceId of workspaceIdsForProjects(workspaces, projectIds)) {
-          workspaceIds.add(workspaceId);
-        }
-      }
-      if (!this.disposed && workspaceIds.size > 0) {
-        await this.onWorkspacesChanged?.(Array.from(workspaceIds));
-      }
+      await this.syncRootWatches();
+      const result =
+        mode === "full" ? await this.runOnce() : await this.reconcileGitMetadata({ rootPaths });
+      await this.publishChangedWorkspaces(result);
     } catch (error) {
+      // A failed pass keeps its roots pending for the next pass.
+      for (const rootPath of rootPaths) this.changedRoots.add(rootPath);
       if (!this.disposed) {
         this.logger.warn({ err: error }, "Workspace reconciliation failed");
       }
@@ -574,7 +770,30 @@ export class WorkspaceReconciliationService {
     }
   }
 
-  private async readCheckout(cwd: string): Promise<ProjectCheckoutLitePayload> {
+  private async publishChangedWorkspaces(result: ReconciliationResult): Promise<void> {
+    const workspaceIds = new Set<string>();
+    const projectIds = new Set<string>();
+    for (const change of result.changesApplied) {
+      if (change.kind === "workspace_updated" || change.kind === "workspace_archived") {
+        workspaceIds.add(change.workspaceId);
+      }
+      if (change.kind === "project_updated") projectIds.add(change.projectId);
+    }
+    if (projectIds.size > 0) {
+      const workspaces = await this.workspaceRegistry.listActive();
+      for (const workspaceId of workspaceIdsForProjects(workspaces, projectIds)) {
+        workspaceIds.add(workspaceId);
+      }
+    }
+    if (!this.disposed && workspaceIds.size > 0) {
+      await this.onWorkspacesChanged?.(Array.from(workspaceIds));
+    }
+  }
+
+  private async readCheckout(
+    cwd: string,
+    readSession: CheckoutReadSession,
+  ): Promise<ProjectCheckoutLitePayload> {
     if (!this.workspaceGitService) {
       return {
         cwd,
@@ -588,7 +807,7 @@ export class WorkspaceReconciliationService {
     }
     // Reconciliation converges in the background; it must not queue ahead of
     // Git work a user is waiting for.
-    return this.workspaceGitService.getCheckout(cwd, { priority: "background" });
+    return this.workspaceGitService.getCheckout(cwd, { priority: "background", readSession });
   }
 
   private wakeInspectionWaiters(): void {
@@ -597,21 +816,33 @@ export class WorkspaceReconciliationService {
   }
 
   private async inspectDirectory(targetPath: string): Promise<DirectoryState> {
+    const result = await this.inspectPath(targetPath, "directory", () =>
+      this.directoryInspection(targetPath),
+    );
+    return typeof result === "string" ? result : "directory";
+  }
+
+  private async inspectPath(
+    targetPath: string,
+    purpose: "directory" | "scope",
+    read: () => Promise<DirectoryInspection>,
+  ): Promise<DirectoryInspection> {
+    const key = `${purpose}:${targetPath}`;
     // A healthy in-flight inspection owns capacity temporarily. Wait for it;
     // only unresolved operations that have all timed out justify skipping paths.
     while (
       !this.disposed &&
-      !this.pendingInspections.has(targetPath) &&
+      !this.pendingInspections.has(key) &&
       this.pendingInspections.size >= INSPECTION_CONCURRENCY
     ) {
       if (this.timedOutPaths.size === INSPECTION_CONCURRENCY) return "unreadable";
       await new Promise<void>((resolve) => this.inspectionWaiters.add(resolve));
     }
     if (this.disposed) return "unreadable";
-    let pending = this.pendingInspections.get(targetPath);
+    let pending = this.pendingInspections.get(key);
     if (!pending) {
       pending = Promise.resolve()
-        .then(() => this.directoryInspection(targetPath))
+        .then(read)
         .catch((error) => {
           if (isMissingPathError(error)) return "missing" as const;
           this.logger.warn(
@@ -621,8 +852,8 @@ export class WorkspaceReconciliationService {
           return "unreadable" as const;
         })
         .finally(() => {
-          this.pendingInspections.delete(targetPath);
-          this.timedOutPaths.delete(targetPath);
+          this.pendingInspections.delete(key);
+          this.timedOutPaths.delete(key);
           this.wakeInspectionWaiters();
           if (this.inspectionSaturated && this.timedOutPaths.size === 0) {
             this.inspectionSaturated = false;
@@ -632,20 +863,20 @@ export class WorkspaceReconciliationService {
             );
           }
         });
-      this.pendingInspections.set(targetPath, pending);
+      this.pendingInspections.set(key, pending);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         pending,
-        new Promise<DirectoryState>((resolve) => {
+        new Promise<DirectoryInspection>((resolve) => {
           timer = setTimeout(() => {
-            this.timedOutPaths.add(targetPath);
+            this.timedOutPaths.set(key, targetPath);
             this.wakeInspectionWaiters();
             if (!this.inspectionSaturated && this.timedOutPaths.size === INSPECTION_CONCURRENCY) {
               this.inspectionSaturated = true;
               this.logger.warn(
-                { paths: [...this.timedOutPaths] },
+                { paths: [...this.timedOutPaths.values()] },
                 "Workspace directory inspection saturated; preserving uninspected workspaces",
               );
             }
@@ -661,6 +892,102 @@ export class WorkspaceReconciliationService {
       clearTimeout(timer);
     }
   }
+}
+
+/**
+ * Resolve saved directories for selection only. The registries keep their original paths.
+ * Looking up the nearest .git entry and commondir uses bounded filesystem reads, so a
+ * watcher event does not start Git processes in repositories it is about to exclude.
+ */
+async function findAffectedCheckoutDirectories(
+  changedRoots: string[],
+  candidates: string[],
+  inspect: (path: string, read: () => Promise<CheckoutDirectory>) => Promise<DirectoryInspection>,
+): Promise<Set<string>> {
+  const resolved = new Map<string, Promise<ResolvedPath>>();
+  const resolvePath = (targetPath: string): Promise<ResolvedPath> => {
+    let result = resolved.get(targetPath);
+    if (!result) {
+      // Prefer the native resolver so Windows 8.3 short paths (e.g. RUNNER~1) canonicalize
+      // to the same long path Git writes into linked worktree `.git` pointers.
+      result = resolveNativeRealpath(targetPath)
+        .catch((error) => {
+          if (isMissingPathError(error)) throw error;
+          return resolveRealpath(targetPath);
+        })
+        .then(
+          (resolvedPath) => ({ path: resolvedPath, missing: false }),
+          async (error) => {
+            if (!isMissingPathError(error)) return { path: targetPath, missing: false };
+            const parent = dirname(targetPath);
+            if (parent === targetPath) return { path: targetPath, missing: true };
+            const resolvedParent = await resolvePath(parent);
+            return { path: join(resolvedParent.path, basename(targetPath)), missing: true };
+          },
+        );
+      resolved.set(targetPath, result);
+    }
+    return result;
+  };
+  const gitDirectories = new Map<string, Promise<string | null>>();
+  const findRepository = async (cwd: string): Promise<CheckoutDirectory["repository"]> => {
+    for (let current = cwd; ; current = dirname(current)) {
+      let result = gitDirectories.get(current);
+      if (!result) {
+        result = getGitCommonDirForWorktreeRoot(current);
+        gitDirectories.set(current, result);
+      }
+      const gitDir = await result;
+      if (gitDir) return { root: current, commonDir: await resolvePath(gitDir) };
+      if (dirname(current) === current) return null;
+    }
+  };
+
+  const inspectCheckoutDirectory = (directory: string) =>
+    inspect(directory, async () => {
+      const { path } = await resolvePath(directory);
+      return { path, repository: await findRepository(path) };
+    });
+  const dirty = await mapBounded(changedRoots, inspectCheckoutDirectory);
+  const roots = dirty.map((entry, index) =>
+    typeof entry === "string" ? changedRoots[index]! : entry.path,
+  );
+  const tree = createPathContainmentMatcher({
+    roots,
+    compareAsWindows: process.platform === "win32",
+  });
+  const commonDirs = dirty.flatMap((entry) =>
+    typeof entry !== "string" && entry.repository ? [entry.repository.commonDir.path] : [],
+  );
+  const gitEntries = createPathContainmentMatcher({
+    roots: roots.map((root) => join(root, ".git")),
+    compareAsWindows: process.platform === "win32",
+  });
+  const repositories = createPathContainmentMatcher({
+    roots: commonDirs,
+    compareAsWindows: process.platform === "win32",
+  });
+  const affected = new Set<string>();
+  await mapBounded([...new Set(candidates)], async (candidate) => {
+    const entry = await inspectCheckoutDirectory(candidate);
+    const path = typeof entry === "string" ? candidate : entry.path;
+    const repository = typeof entry === "string" ? null : entry.repository;
+    const commonDir = repository?.commonDir;
+    // A broken checkout can still point beneath the changed .git entry after
+    // removal or replacement. Existing submodule metadata has its own identity.
+    const sharesMetadata =
+      commonDir &&
+      (repositories.matchesExact(commonDir.path) ||
+        (commonDir.missing && gitEntries.matches(commonDir.path)));
+    // A surviving nested repository provides its own metadata even if its
+    // parent gains or loses a .git entry.
+    const hasIndependentNestedRepository =
+      repository && tree.matches(repository.root) && !tree.matchesExact(repository.root);
+    if (sharesMetadata || (tree.matches(path) && !hasIndependentNestedRepository)) {
+      affected.add(candidate);
+    }
+  });
+  return affected;
 }
 
 function isMissingPathError(error: unknown): boolean {

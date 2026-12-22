@@ -1,50 +1,38 @@
+import { expect } from "vitest";
 import type { TerminalState } from "@getpaseo/protocol/messages";
-import { createHeadlessTerminal } from "../headless-terminal.js";
 import type { LocalTerminalSession } from "../terminal.js";
+import { readXtermScreen, replayIntoXterm } from "./xterm-receiver.js";
 
 /** Observe the public ANSI replay using a real receiver; no production cell extraction API. */
 export async function readTerminalState(session: LocalTerminalSession): Promise<TerminalState> {
   const { metadata, data } = session.serializeReplay();
-  const terminal = createHeadlessTerminal({
-    rows: metadata.rows,
-    cols: metadata.cols,
-    scrollback: 10000,
-  });
+  const terminal = await replayIntoXterm(data, metadata);
   try {
-    await new Promise<void>((resolve) => terminal.write(data, resolve));
-    const buffer = terminal.buffer.active;
-    const rows = Array.from({ length: buffer.length }, (_, row) =>
-      Array.from({ length: terminal.cols }, (_cell, col) => {
-        const cell = buffer.getLine(row)!.getCell(col)!;
-        const fgMode = cell.getFgColorMode() >> 24;
-        const bgMode = cell.getBgColorMode() >> 24;
-        return {
-          char: cell.getWidth() === 0 ? "" : cell.getChars() || " ",
-          fg: fgMode ? cell.getFgColor() : undefined,
-          bg: bgMode ? cell.getBgColor() : undefined,
-          fgMode: fgMode || undefined,
-          bgMode: bgMode || undefined,
-          bold: !!cell.isBold(),
-          italic: !!cell.isItalic(),
-          underline: !!cell.isUnderline(),
-          dim: !!cell.isDim(),
-          inverse: !!cell.isInverse(),
-          strikethrough: !!cell.isStrikethrough(),
-        };
-      }),
-    );
-    const wrapped = rows.map((_, i) => buffer.getLine(i + 1)?.isWrapped === true);
+    const screen = readXtermScreen(terminal);
+    const { rows, historyRows } = screen;
+    const wrapped = rows.map((_, i) => screen.continuesAbove[i + 1] === true);
     return {
       rows: terminal.rows,
       cols: terminal.cols,
-      grid: rows.slice(buffer.baseY),
-      scrollback: rows.slice(0, buffer.baseY),
-      gridWrapped: wrapped.slice(buffer.baseY),
-      scrollbackWrapped: wrapped.slice(0, buffer.baseY),
-      cursor: { row: buffer.cursorY, col: buffer.cursorX },
+      grid: rows.slice(historyRows),
+      scrollback: rows.slice(0, historyRows),
+      gridWrapped: wrapped.slice(historyRows),
+      scrollbackWrapped: wrapped.slice(0, historyRows),
+      cursor: screen.cursor,
       ...(session.getTitle() ? { title: session.getTitle() } : {}),
     };
   } finally {
     terminal.dispose();
   }
+}
+
+type TerminalCell = TerminalState["grid"][number][number];
+
+/**
+ * The cell's color is palette entry `index`. Replay writes it as one of the 16 ANSI colors
+ * (mode 1) or as the same entry in 256-color form (mode 2); both paint the same color.
+ */
+export function expectPaletteColor(cell: TerminalCell, channel: "fg" | "bg", index: number): void {
+  expect(cell[channel]).toBe(index);
+  expect([1, 2]).toContain(cell[channel === "fg" ? "fgMode" : "bgMode"]);
 }

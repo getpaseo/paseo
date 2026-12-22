@@ -1,4 +1,5 @@
 import { promisify } from "node:util";
+import { once } from "node:events";
 import {
   spawn,
   execFile,
@@ -6,10 +7,17 @@ import {
   type ChildProcess,
   type SpawnOptions,
 } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import {
+  ownerRequest,
+  readOwnerEndpointFromHome,
+} from "../../../../server/src/server/test-utils/owner-request";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { test } from "@playwright/test";
+import { WebSocket } from "ws";
 import { withDisabledE2ESpeechEnv } from "./speech-env";
 import { killProcessTree, spawnTsx } from "./spawn-node";
 
@@ -63,12 +71,14 @@ export async function getAvailableHostDaemonPort(): Promise<number> {
  * Resolves once this daemon answers on its port. An open TCP port is not
  * enough: the port is released before the daemon binds it, and whatever takes
  * it in between also accepts connections while the daemon exits with
- * EADDRINUSE. Only the daemon's own status reports its server id.
+ * EADDRINUSE. Only the daemon's own status reports its server id. Published
+ * daemons can serve status before they accept WebSocket upgrades.
  */
 async function waitForServer(
   port: number,
   child: ChildProcess,
   identity: { serverId: string; paseoHome: string },
+  published: boolean,
 ): Promise<void> {
   const deadline = Date.now() + 90_000;
   let lastError: unknown = null;
@@ -80,8 +90,20 @@ async function waitForServer(
       );
     }
     try {
-      const serverId = await readServerId(port, identity.paseoHome);
-      if (serverId === identity.serverId) return;
+      // Published fixtures predate owner IPC and expose passwordless TCP.
+      let request: RequestInit = {};
+      if (!published) {
+        const endpoint = readOwnerEndpointFromHome(identity.paseoHome);
+        if (!endpoint) {
+          throw new Error("Waiting for ownerEndpoint in paseo.pid");
+        }
+        request = ownerRequest(endpoint);
+      }
+      const serverId = await readServerId(port, request);
+      if (serverId === identity.serverId) {
+        if (published) await checkWebSocketUpgrade(port);
+        return;
+      }
       lastError = new Error(`Port ${port} is served by ${serverId}, not ${identity.serverId}`);
     } catch (error) {
       lastError = error;
@@ -96,18 +118,15 @@ async function waitForServer(
   );
 }
 
-/**
- * Reads the server id from the daemon's status route. The route needs a bearer
- * on a password-protected daemon; the daemon accepts the local credential it
- * writes into its home before listening, as the CLI does for local status.
- */
-async function readServerId(port: number, paseoHome: string): Promise<string> {
-  const localCredential = await readFile(path.join(paseoHome, "local-credential"), "utf8").then(
-    (token) => token.trim(),
-    () => null,
-  );
+async function checkWebSocketUpgrade(port: number): Promise<void> {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { handshakeTimeout: 1_000 });
+  await once(socket, "open");
+  socket.close();
+}
+
+async function readServerId(port: number, request: RequestInit): Promise<string> {
   const response = await fetch(`http://127.0.0.1:${port}/api/status`, {
-    headers: localCredential ? { authorization: `Bearer ${localCredential}` } : {},
+    ...request,
     signal: AbortSignal.timeout(1_000),
   });
   if (!response.ok) throw new Error(`Status request to port ${port} returned ${response.status}`);
@@ -162,6 +181,7 @@ export async function startIsolatedHostDaemon(
           "Published-version E2E requires npm_execpath from npm. Start it through `npm run test:e2e`.",
         );
       }
+      const installStartedAt = Date.now();
       execFileSync(
         process.execPath,
         [
@@ -174,6 +194,10 @@ export async function startIsolatedHostDaemon(
         ],
         { cwd: publishedPackageRoot, stdio: "ignore" },
       );
+      // The registry download is setup, not behaviour under test: on a loaded runner it can take
+      // most of a 60 s test budget. Give the test back the time the install took.
+      const testInfo = test.info();
+      testInfo.setTimeout(testInfo.timeout + (Date.now() - installStartedAt));
     } catch (error) {
       if (!options.preserveHome) {
         await rm(paseoHome, { recursive: true, force: true });
@@ -215,21 +239,27 @@ export async function startIsolatedHostDaemon(
   const spawnDaemon = async (): Promise<ChildProcess> => {
     const spawnOptions: SpawnOptions = {
       cwd: serverDir,
-      env: withDisabledE2ESpeechEnv({
-        ...process.env,
+      env: {
+        ...withDisabledE2ESpeechEnv(process.env),
         ...options.environment,
         PASEO_HOME: paseoHome,
         PASEO_SERVER_ID: serverId,
         PASEO_LISTEN: `127.0.0.1:${port}`,
-        PASEO_CORS_ORIGINS: `http://localhost:${metroPort}`,
+        PASEO_CORS_ORIGINS: options.environment?.PASEO_CORS_ORIGINS
+          ? `http://localhost:${metroPort},${options.environment.PASEO_CORS_ORIGINS}`
+          : `http://localhost:${metroPort}`,
         PASEO_RELAY_ENABLED: options.mutableRelay ? undefined : "0",
         PASEO_NODE_ENV: "development",
         NODE_ENV: "development",
-      }),
+      },
       stdio: ["ignore", "ignore", "pipe"],
       detached: false,
     };
-    const spawned = publishedPackageRoot
+    const builtSupervisor = path.join(serverDir, "dist/scripts/supervisor-entrypoint.js");
+    const useBuiltSupervisor = Boolean(
+      publishedPackageRoot || (process.env.CI && existsSync(builtSupervisor)),
+    );
+    const spawned = useBuiltSupervisor
       ? spawn(process.execPath, ["dist/scripts/supervisor-entrypoint.js"], spawnOptions)
       : spawnTsx("scripts/supervisor-entrypoint.ts", ["--dev"], spawnOptions);
 
@@ -241,7 +271,7 @@ export async function startIsolatedHostDaemon(
     });
 
     try {
-      await waitForServer(port, spawned, { serverId, paseoHome });
+      await waitForServer(port, spawned, { serverId, paseoHome }, Boolean(publishedPackageRoot));
       return spawned;
     } catch (error) {
       throw new Error(

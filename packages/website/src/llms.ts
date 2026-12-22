@@ -27,7 +27,7 @@ Run many agents in parallel, each in its own git worktree and branch. Choose a p
 
 Agents run on your own machines with your existing tools, configuration, and credentials. Work from desktop, the full native iOS and Android app, a web browser, or the CLI. The desktop app starts its local daemon automatically. For remote work, run the daemon on another machine and connect directly or through the optional end-to-end encrypted relay.
 
-Paseo supports Claude Code, Codex, GitHub Copilot, OpenCode, Pi, Antigravity, Muse Code, and additional ACP-compatible agents. The CLI, TypeScript SDK, and MCP tools expose agent and workspace operations for automation. Plugins extend providers, workflows, and the app's interface.
+Paseo supports Claude Code, Codex, GitHub Copilot, OpenCode, Pi, Antigravity, Mistral Vibe, Muse Code, and additional ACP-compatible agents. The CLI, TypeScript SDK, and MCP tools expose agent and workspace operations for automation. Plugins extend providers, workflows, and the app's interface.
 
 Distribution: native apps for Mac, Windows, Linux, iOS, and Android; web app; Homebrew; npm. Source: Apache-2.0 at https://github.com/getpaseo/paseo. Marketing site: https://paseo.sh.
 `,
@@ -50,7 +50,7 @@ Distribution: native apps for Mac, Windows, Linux, iOS, and Android; web app; Ho
         path: "/hub",
         title: "Paseo Hub",
         description:
-          "Connect daemons and run GitHub, Slack, Discord, and Linear workflows through the hosted service or your own deployment.",
+          "Connect daemons and automate agents from GitHub, Linear, Slack, Discord, schedules, and webhooks through the hosted service or your own deployment.",
       },
       {
         path: "/blog",
@@ -81,7 +81,7 @@ Paseo 是一个完整的 Agent 开发环境。在以 Agent 驱动的开发中，
 
 Agent 运行在你自己的机器上，使用你现有的工具、配置和凭据。你可以在桌面端、完整的原生 iOS 和 Android 应用、Web 浏览器或 CLI 中工作。桌面应用会自动启动本地 daemon。进行远程工作时，在另一台机器上运行 daemon，然后直接连接，或通过可选的端到端加密中继连接。
 
-Paseo 支持 Claude Code、Codex、GitHub Copilot、OpenCode、Pi、Antigravity、Muse Code，以及其他兼容 ACP 的 Agent。CLI、TypeScript SDK 和 MCP 工具为自动化开放了 Agent 和工作区操作。插件可以扩展 Provider、工作流和应用界面。
+Paseo 支持 Claude Code、Codex、GitHub Copilot、OpenCode、Pi、Antigravity、Mistral Vibe、Muse Code，以及其他兼容 ACP 的 Agent。CLI、TypeScript SDK 和 MCP 工具为自动化开放了 Agent 和工作区操作。插件可以扩展 Provider、工作流和应用界面。
 
 分发方式：Mac、Windows、Linux、iOS 和 Android 原生应用；Web 应用；Homebrew；npm。源代码：Apache-2.0，位于 https://github.com/getpaseo/paseo。官网：https://paseo.sh。
 `,
@@ -104,7 +104,7 @@ Paseo 支持 Claude Code、Codex、GitHub Copilot、OpenCode、Pi、Antigravity�
         path: "/hub",
         title: "Paseo Hub",
         description:
-          "连接 daemon，通过托管服务或你自己的部署运行 GitHub、Slack、Discord 和 Linear 工作流。",
+          "连接 daemon，通过托管服务或你自己的部署，使用 GitHub、Linear、Slack、Discord、定时任务和 webhook 自动化运行 Agent。",
       },
       { path: "/blog", title: "博客", description: "Paseo 团队的动态和技术文章。" },
       { path: "/privacy", title: "隐私", description: "隐私政策。" },

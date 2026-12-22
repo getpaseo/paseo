@@ -1,6 +1,5 @@
 import net from "node:net";
 import { execCommand } from "../utils/spawn.js";
-import { findFreePort } from "./service-proxy.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
 
 const PORT_SCRIPT_TIMEOUT_MS = 10_000;
@@ -125,5 +124,26 @@ async function isPortAvailable(port: number): Promise<boolean> {
     server.listen(port, "127.0.0.1", () => {
       server.close((error) => resolve(!error));
     });
+  });
+}
+
+export function findFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        server.close();
+        reject(new Error("Failed to get assigned port"));
+        return;
+      }
+      const { port } = address;
+      server.close((err) => {
+        if (err) reject(err);
+        else resolve(port);
+      });
+    });
+    server.on("error", reject);
   });
 }

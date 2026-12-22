@@ -319,6 +319,13 @@ export class ClaudeTaskProtocolSource {
     return observations;
   }
 
+  hasRunningTasks(): boolean {
+    for (const id of this.declaredIds) {
+      if (this.lastStatusById.get(id) === "running") return true;
+    }
+    return false;
+  }
+
   /** A lost Claude process terminates every task it owned, including backgrounded workflows. */
   failRunningTasks(): SubagentObservation[] {
     const observations: SubagentObservation[] = [];
@@ -549,18 +556,16 @@ export class ClaudeTaskProtocolSource {
   }
 
   /**
-   * Status is routed only through a task this source declared.
-   *
-   * `task_notification` also fires for the tasks deliberately filtered above, and it carries a
-   * `tool_use_id`. Falling back to that id would readmit exactly what the filter rejected — as a
-   * descriptor holding a status and no identity, which the track renders as a nameless row.
-   * A status without a declaration describes nothing, so it is dropped.
+   * Match status by task id. Claude can report that a restored child stopped before it
+   * announces any tasks in the new runtime. Route terminal status to that child's existing
+   * row and keep the restore entry available for a later task_started.
    */
   private observeStatus(taskId: string, rawStatus: string | undefined): SubagentObservation[] {
-    const id = this.subagentIdByTaskId.get(taskId);
-    if (!id) return [];
     const status = mapTaskStatus(rawStatus);
-    if (!status || this.lastStatusById.get(id) === status) return [];
+    if (!status) return [];
+    const restored = status === "running" ? undefined : this.restoredByTaskId.get(taskId);
+    const id = this.subagentIdByTaskId.get(taskId) ?? restored?.id;
+    if (!id || this.lastStatusById.get(id) === status) return [];
     this.lastStatusById.set(id, status);
     return [{ kind: "status", id, status }];
   }

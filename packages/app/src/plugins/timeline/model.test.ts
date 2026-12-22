@@ -30,8 +30,11 @@ function plugin(input: {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
@@ -47,6 +50,8 @@ function plugin(input: {
       },
     ],
     timelineRenderers: [],
+    notificationOpenHandlers: [],
+    chatFooterItems: [],
   };
 }
 
