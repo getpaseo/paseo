@@ -5,7 +5,7 @@ use crate::error::{check, expect, Error};
 use crate::ffi;
 use crate::render::{Frame, RenderState};
 use crate::selectors::{TerminalData, TerminalOption};
-use crate::working_directory::local_directory;
+use crate::working_directory::{self, WorkingDirectory};
 
 /// Caps scrollback memory whatever the line limit is.
 pub const SCROLLBACK_BYTE_LIMIT: usize = 16 * 1024 * 1024;
@@ -291,9 +291,9 @@ impl Terminal {
         String::from_utf8_lossy(&self.string(TerminalData::TITLE)).into_owned()
     }
 
-    /// The directory the shell last reported (OSC 7), if it is on this host.
-    pub fn working_directory(&self) -> Option<String> {
-        local_directory(&self.string(TerminalData::PWD))
+    /// The directory the shell last reported (OSC 7), with the host it named.
+    pub fn working_directory(&self) -> Option<WorkingDirectory> {
+        working_directory::decode(&self.string(TerminalData::PWD))
     }
 
     /// The value of the first listed mode that is on.

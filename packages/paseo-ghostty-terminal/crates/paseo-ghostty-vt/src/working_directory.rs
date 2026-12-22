@@ -1,13 +1,22 @@
-//! OSC 7 reports the shell's directory as a URL. Only a directory on this host
-//! is useful to the caller.
+//! OSC 7 reports the shell's directory as a URL. The pty may run on another
+//! machine than this process, so the host is returned rather than judged.
 //!
 //! The accepted forms are the ones Ghostty's own app accepts.
 
 use percent_encoding::percent_decode;
 
-/// Decodes the raw value the terminal stored, or `None` if it is not a local
+/// A directory the shell reported with OSC 7.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkingDirectory {
+    /// `None` when the report names no host, or `localhost`. Both mean the
+    /// pty's own machine, as does its hostname, which only its owner knows.
+    pub host: Option<String>,
+    pub path: String,
+}
+
+/// Decodes the raw value the terminal stored, or `None` if it is not a
 /// directory.
-pub(crate) fn local_directory(report: &[u8]) -> Option<String> {
+pub(crate) fn decode(report: &[u8]) -> Option<WorkingDirectory> {
     let report = std::str::from_utf8(report).ok()?;
     let (scheme, rest) = report.split_once("://")?;
     let encoded = match scheme.to_ascii_lowercase().as_str() {
@@ -17,9 +26,6 @@ pub(crate) fn local_directory(report: &[u8]) -> Option<String> {
     };
     let slash = rest.find('/')?;
     let (host, mut path) = rest.split_at(slash);
-    if !is_local(host) {
-        return None;
-    }
     if encoded {
         path = path.split(['?', '#']).next()?;
     }
@@ -31,7 +37,11 @@ pub(crate) fn local_directory(report: &[u8]) -> Option<String> {
     } else {
         path.to_owned()
     };
-    Some(without_slash_before_drive(path))
+    let names_no_other_host = host.is_empty() || host.eq_ignore_ascii_case("localhost");
+    Some(WorkingDirectory {
+        host: (!names_no_other_host).then(|| host.to_owned()),
+        path: without_slash_before_drive(path),
+    })
 }
 
 fn without_slash_before_drive(path: String) -> String {
@@ -41,55 +51,37 @@ fn without_slash_before_drive(path: String) -> String {
     }
 }
 
-fn is_local(host: &str) -> bool {
-    host.is_empty()
-        || host.eq_ignore_ascii_case("localhost")
-        || hostname().is_some_and(|name| host.eq_ignore_ascii_case(&name))
-}
-
-fn hostname() -> Option<String> {
-    let mut buffer = [0u8; 256];
-    // SAFETY: the buffer is valid for the length passed.
-    let result = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
-    if result != 0 {
-        return None;
-    }
-    let length = buffer.iter().position(|byte| *byte == 0)?;
-    String::from_utf8(buffer[..length].to_vec()).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn decode(report: &str) -> Option<String> {
-        local_directory(report.as_bytes())
-    }
-
     #[test]
-    fn decodes_directories_on_this_host() {
-        let host = hostname().unwrap();
-        for (report, directory) in [
-            ("file:///tmp/a%20b".to_owned(), "/tmp/a b"),
-            ("FILE://localhost/tmp?x#y".to_owned(), "/tmp"),
-            (format!("file://{host}/srv"), "/srv"),
-            ("kitty-shell-cwd:///tmp/100%#1".to_owned(), "/tmp/100%#1"),
-            ("file:///C:/Users".to_owned(), "C:/Users"),
+    fn decodes_the_host_and_the_directory() {
+        for (report, host, path) in [
+            ("file:///tmp/a%20b", None, "/tmp/a b"),
+            ("FILE://LocalHost/tmp?x#y", None, "/tmp"),
+            ("file://build-box/srv", Some("build-box"), "/srv"),
+            ("kitty-shell-cwd:///tmp/100%#1", None, "/tmp/100%#1"),
+            ("file:///C:/Users", None, "C:/Users"),
         ] {
-            assert_eq!(decode(&report).as_deref(), Some(directory), "{report}");
+            let expected = WorkingDirectory {
+                host: host.map(str::to_owned),
+                path: path.to_owned(),
+            };
+            assert_eq!(decode(report.as_bytes()), Some(expected), "{report}");
         }
     }
 
     #[test]
-    fn ignores_other_hosts_and_other_values() {
+    fn ignores_values_that_are_not_a_directory() {
         for report in [
-            "file://elsewhere.invalid/tmp",
             "https://localhost/tmp",
             "/tmp",
             "file://localhost",
+            "file:///%ff",
             "",
         ] {
-            assert_eq!(decode(report), None, "{report}");
+            assert_eq!(decode(report.as_bytes()), None, "{report}");
         }
     }
 }

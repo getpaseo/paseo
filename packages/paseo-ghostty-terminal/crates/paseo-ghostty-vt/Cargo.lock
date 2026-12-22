@@ -139,7 +139,6 @@ name = "paseo-ghostty-vt"
 version = "0.1.0"
 dependencies = [
  "bindgen",
- "libc",
  "percent-encoding",
  "serde_json",
  "syn 2.0.119",

@@ -6,7 +6,6 @@ publish = false
 description = "Safe Rust terminal engine over the official libghostty-vt"
 
 [dependencies]
-libc = "0.2"
 percent-encoding = "2"
 
 [build-dependencies]

@@ -23,7 +23,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { verifyMinisign } from "../../../scripts/lib/minisign.mjs";
+import { downloadPinned, downloadVerified } from "../../../scripts/lib/minisign.mjs";
 
 const versionFile = readFileSync(new URL("../VERSION", import.meta.url));
 const pin = JSON.parse(versionFile);
@@ -73,32 +73,18 @@ async function cachedDirectory(destination, build) {
   return destination;
 }
 
-async function fetchBytes(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Downloading ${url} failed: HTTP ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
-}
-
-async function download(url, expectedSha256, directory) {
-  const bytes = await fetchBytes(url);
-  const actual = sha256(bytes);
-  if (actual !== expectedSha256) {
-    throw new Error(`SHA-256 mismatch for ${url}: expected ${expectedSha256}, got ${actual}`);
-  }
-  const file = join(directory, url.slice(url.lastIndexOf("/") + 1));
-  writeFileSync(file, bytes);
-  return file;
-}
-
 // Downloads, verifies and unpacks one Ghostty artifact into its own directory.
 async function unpackArtifact(name, scratch) {
   const artifact = pin.artifacts[name];
   const url = `${pin.releaseUrl}/${artifact.file}`;
-  const archive = await download(url, artifact.sha256, scratch);
-  const signature = (await fetchBytes(`${url}.minisig`)).toString("utf8");
-  if (!verifyMinisign(readFileSync(archive), signature, pin.minisignPublicKey)) {
-    throw new Error(`Invalid minisign signature for ${archive}`);
-  }
+  const archive = join(scratch, artifact.file);
+  const bytes = await downloadVerified({
+    url,
+    signatureUrl: `${url}.minisig`,
+    sha256: artifact.sha256,
+    publicKey: pin.minisignPublicKey,
+  });
+  writeFileSync(archive, bytes);
   const directory = join(scratch, name);
   mkdirSync(directory);
   run("tar", ["-xf", archive, "-C", directory]);
@@ -135,7 +121,8 @@ function findZig() {
     version: pin.zig.version,
     resolve: async () => {
       await cachedDirectory(directory, async (output, scratch) => {
-        const archive = await download(release.url, release.sha256, scratch);
+        const archive = join(scratch, "zig.tar.xz");
+        writeFileSync(archive, await downloadPinned(release));
         run("tar", ["-xf", archive, "-C", output, "--strip-components=1"]);
       });
       return join(directory, "zig");

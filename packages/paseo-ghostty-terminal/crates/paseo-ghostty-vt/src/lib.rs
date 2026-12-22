@@ -26,6 +26,7 @@ pub use terminal::{
     CharacterWidths, InputModes, MouseFormat, MouseTracking, Palette, Rgb, Scrollbar, Terminal,
     TerminalOptions, SCROLLBACK_BYTE_LIMIT,
 };
+pub use working_directory::WorkingDirectory;
 
 /// The version of the linked `libghostty-vt`.
 pub fn library_version() -> &'static str {

@@ -2,6 +2,7 @@ mod support;
 
 use paseo_ghostty_vt::{
     CellWidth, CharacterWidths, InputModes, MouseFormat, MouseTracking, Rgb, Terminal,
+    WorkingDirectory,
 };
 use support::{cursor_column, options, screen, terminal, write_lines};
 
@@ -281,11 +282,16 @@ fn title_and_working_directory_follow_the_shell() {
 
     terminal.write(b"\x1b]2;build\x07\x1b]7;file://localhost/tmp/my%20repo\x1b\\");
     assert_eq!(terminal.title(), "build");
-    assert_eq!(
-        terminal.working_directory().as_deref(),
-        Some("/tmp/my repo")
-    );
+    let local = WorkingDirectory {
+        host: None,
+        path: "/tmp/my repo".to_owned(),
+    };
+    assert_eq!(terminal.working_directory(), Some(local));
 
-    terminal.write(b"\x1b]7;file://elsewhere.invalid/home\x07");
-    assert_eq!(terminal.working_directory(), None);
+    terminal.write(b"\x1b]7;file://build-box/home\x07");
+    let remote = WorkingDirectory {
+        host: Some("build-box".to_owned()),
+        path: "/home".to_owned(),
+    };
+    assert_eq!(terminal.working_directory(), Some(remote));
 }

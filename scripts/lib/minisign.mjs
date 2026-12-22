@@ -33,3 +33,34 @@ export function verifyMinisign(bytes, signatureFile, publicKeyBase64) {
     )
   );
 }
+
+async function fetchBytes(url) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Downloading ${url} failed: HTTP ${response.status}`);
+  }
+  return Buffer.from(await response.arrayBuffer());
+}
+
+/** The bytes at `url`, once they match the pinned SHA-256. Throws otherwise. */
+export async function downloadPinned({ url, sha256 }) {
+  const bytes = await fetchBytes(url);
+  const actual = createHash("sha256").update(bytes).digest("hex");
+  if (actual !== sha256) {
+    throw new Error(`SHA-256 mismatch for ${url}: expected ${sha256}, got ${actual}`);
+  }
+  return bytes;
+}
+
+/**
+ * `downloadPinned`, for a release that is also signed: the `.minisig` at
+ * `signatureUrl` must sign the bytes with `publicKey`.
+ */
+export async function downloadVerified({ url, signatureUrl, sha256, publicKey }) {
+  const bytes = await downloadPinned({ url, sha256 });
+  const signature = (await fetchBytes(signatureUrl)).toString("utf8");
+  if (!verifyMinisign(bytes, signature, publicKey)) {
+    throw new Error(`Invalid minisign signature for ${url}`);
+  }
+  return bytes;
+}
