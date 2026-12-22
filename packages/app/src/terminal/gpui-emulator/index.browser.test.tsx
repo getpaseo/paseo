@@ -13,34 +13,31 @@ import type { ClaimedShortcut } from "@/keyboard";
 import type { InputModeChange, SessionConfig } from "../../../../paseo-ghostty-terminal/src";
 import { createGpuiTerminalEmulator, type GhosttySurfaceHandle, type GhosttySurfaceProps } from ".";
 
-const COLORS = [
-  "background",
-  "foreground",
-  "cursor",
-  "cursorAccent",
-  "selectionBackground",
-  "selectionForeground",
-  "black",
-  "red",
-  "green",
-  "yellow",
-  "blue",
-  "magenta",
-  "cyan",
-  "white",
-  "brightBlack",
-  "brightRed",
-  "brightGreen",
-  "brightYellow",
-  "brightBlue",
-  "brightMagenta",
-  "brightCyan",
-  "brightWhite",
-] as const;
 // A different color for each, so that one in another's place shows.
-const THEME = Object.fromEntries(
-  COLORS.map((name, index) => [name, `#${index.toString(16).padStart(6, "0")}`]),
-) as unknown as TerminalTheme;
+const THEME = {
+  background: "#000001",
+  foreground: "#000002",
+  cursor: "#000003",
+  cursorAccent: "#000004",
+  selectionBackground: "#000005",
+  selectionForeground: "#000006",
+  black: "#000010",
+  red: "#000011",
+  green: "#000012",
+  yellow: "#000013",
+  blue: "#000014",
+  magenta: "#000015",
+  cyan: "#000016",
+  white: "#000017",
+  brightBlack: "#000018",
+  brightRed: "#000019",
+  brightGreen: "#00001a",
+  brightYellow: "#00001b",
+  brightBlue: "#00001c",
+  brightMagenta: "#00001d",
+  brightCyan: "#00001e",
+  brightWhite: "#00001f",
+} satisfies TerminalTheme;
 
 /** The native terminal, recording what it is asked to do. */
 function createTerminalHost() {
@@ -232,11 +229,11 @@ describe("GPUI terminal emulator", () => {
           characterWidths: "graphemes",
           scrollbackLines: 1000,
           theme: {
-            foreground: 1,
-            background: 0,
-            cursor: 2,
-            // Black to bright white are the theme's seventh color onwards.
-            ansi: Array.from({ length: 16 }, (_, index) => index + 6),
+            foreground: 0x02,
+            background: 0x01,
+            cursor: 0x03,
+            // Black to bright white, in the terminal's color order.
+            ansi: Array.from({ length: 16 }, (_, index) => 0x10 + index),
           },
         },
       ],
