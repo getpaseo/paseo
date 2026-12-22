@@ -12,6 +12,7 @@ import {
   compareAgentListItems,
   resolveAgentListActivityTime,
 } from "./agent-projections.js";
+import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import { AgentStorage } from "./agent-storage.js";
 import {
   AgentDirectory,
@@ -70,8 +71,7 @@ beforeEach(async () => {
     projectLive: () => {
       throw new Error("No live agents in this suite");
     },
-    projectStored: (record) =>
-      buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+    projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
     isProviderVisible: () => true,
     isStoredProviderAvailable: () => true,
   });
@@ -275,7 +275,7 @@ async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promi
         throw new Error("No live agents");
       },
       projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex", "claude"], (_provider, own) => own ?? {}),
+        projectTestStoredAgent(record, { validProviders: ["codex", "claude"] }),
       isProviderVisible: () => true,
       isStoredProviderAvailable: () => true,
     });
@@ -435,8 +435,7 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       projectLive: () => {
         throw new Error("No live agents");
       },
-      projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+      projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
       isProviderVisible: () => true,
       isStoredProviderAvailable: () => true,
     });

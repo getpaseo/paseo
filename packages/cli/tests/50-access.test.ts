@@ -1,7 +1,7 @@
 #!/usr/bin/env npx tsx
 
 /**
- * `paseo access`: daemon protection, invitations, accounts, devices, and revocation.
+ * `paseo access`: access control, invitations, accounts, devices, and revocation.
  *
  * Every step drives the built CLI against a real isolated daemon. The owner works through the
  * daemon's local socket (`--home`); a teammate works from their own home over TCP (`--host`),
@@ -36,7 +36,7 @@ function parseError(result: CliRun): { code: string; message: string; details?: 
 interface PolicyView {
   mode: "open" | "protected";
   relayRequiresAuth: boolean;
-  account: { id: string; label: string };
+  account: { id: string; service: boolean; label: string };
   offline: boolean;
 }
 interface InviteView {
@@ -49,6 +49,7 @@ interface ListView {
   accounts: Array<{
     id: string;
     label: string;
+    service: boolean;
     devices: Array<{ id: string; label: string }>;
   }>;
   invitations: Array<{ id: string; target: string; expiresAt: string }>;
@@ -76,17 +77,19 @@ try {
     assert.strictEqual(status.mode, "open");
     assert.strictEqual(status.relayRequiresAuth, false);
     assert.strictEqual(status.account.id, "owner");
+    assert.strictEqual(status.account.service, false);
     assert.strictEqual(status.offline, false);
     console.log("✓ status\n");
   }
 
   {
-    console.log("Test 2: protect turns protection on and locks out unrecognised remote clients");
-    const protectedStatus = parseJson<PolicyView>(await owner("protect", "--json"));
-    assert.strictEqual(protectedStatus.mode, "protected");
+    console.log("Test 2: enable turns access control on and locks out unrecognised remote clients");
+    const enabled = parseJson<PolicyView>(await owner("enable", "--json"));
+    assert.strictEqual(enabled.mode, "protected");
+    assert.strictEqual(enabled.relayRequiresAuth, true);
     const stranger = await remote(teammateHome, tcp, "ls", "--json");
     assert.strictEqual(parseError(stranger).code, "PAIRING_REQUIRED");
-    console.log("✓ protect\n");
+    console.log("✓ enable\n");
   }
 
   let alexAccountId = "";
@@ -122,7 +125,7 @@ try {
 
   {
     console.log("Test 4: a collaborator cannot administer access");
-    const denied = await remote(teammateHome, tcp, "access", "protect", "--off", "--json");
+    const denied = await remote(teammateHome, tcp, "access", "disable", "--json");
     assert.strictEqual(parseError(denied).code, "ACCESS_DENIED");
     console.log("✓ collaborator denied\n");
   }
@@ -142,6 +145,16 @@ try {
     alexCredentialId = alex.devices[0]!.id;
     assert.match(alexCredentialId, /^cred_/);
     assert.ok(list.accounts.some((account) => account.id === "owner"));
+    const humanAccounts = list.accounts.filter((account) => !account.service);
+    assert.deepStrictEqual(
+      humanAccounts.map((account) => account.id).sort(),
+      [alexAccountId, "owner"].sort(),
+    );
+    const serviceAccounts = list.accounts.filter((account) => account.service);
+    assert.ok(
+      serviceAccounts.every((account) => account.id.startsWith("plugin:")),
+      "Only plugin service accounts should appear alongside human accounts",
+    );
     assert.deepStrictEqual(
       list.invitations.map((entry) => entry.id),
       [pending.invitationId],
@@ -150,7 +163,9 @@ try {
 
     const human = await owner("ls");
     assert.strictEqual(human.exitCode, 0, human.stderr);
-    assert.match(human.stdout, /Alex/);
+    assert.match(human.stdout, /ACCOUNT\s+NAME\s+TYPE\s+DEVICES/);
+    assert.match(human.stdout, /^owner\s+Owner\s+owner\s/m);
+    assert.match(human.stdout, /^acc_\w+\s+Alex\s+user\s/m);
     assert.match(human.stdout, /inv_/);
 
     const revokedInvite = parseJson<RevokeView>(
@@ -220,15 +235,13 @@ try {
   }
 
   {
-    console.log("Test 8: protect --off reopens the daemon");
-    const reopened = parseJson<PolicyView>(await owner("protect", "--off", "--json"));
-    assert.strictEqual(reopened.mode, "open");
-    const relayOnly = parseJson<PolicyView>(await owner("protect", "--relay-only", "--json"));
-    assert.strictEqual(relayOnly.mode, "open");
-    assert.strictEqual(relayOnly.relayRequiresAuth, true);
-    const off = parseJson<PolicyView>(await owner("protect", "--off", "--json"));
-    assert.strictEqual(off.relayRequiresAuth, false);
-    console.log("✓ protect --off / --relay-only\n");
+    console.log("Test 8: disable reopens direct connections and leaves the relay invite-only");
+    const disabled = parseJson<PolicyView>(await owner("disable", "--json"));
+    assert.strictEqual(disabled.mode, "open");
+    assert.strictEqual(disabled.relayRequiresAuth, true);
+    const stranger = await remote(offlineHome, tcp, "ls", "--json");
+    assert.strictEqual(stranger.exitCode, 0, stranger.stderr);
+    console.log("✓ disable\n");
   }
 
   {
@@ -239,7 +252,12 @@ try {
     assert.strictEqual(status.offline, true);
     assert.strictEqual(status.mode, "open");
 
-    assert.strictEqual(parseJson<PolicyView>(await offline("protect", "--json")).mode, "protected");
+    const relayOnly = parseJson<PolicyView>(await offline("require-relay-invites", "--json"));
+    assert.deepStrictEqual(
+      { mode: relayOnly.mode, relayRequiresAuth: relayOnly.relayRequiresAuth },
+      { mode: "open", relayRequiresAuth: true },
+    );
+    assert.strictEqual(parseJson<PolicyView>(await offline("enable", "--json")).mode, "protected");
     const bob = parseJson<InviteView>(
       await offline("invite", "--account", "Bob", "--role", "collaborator", "--json"),
     );
@@ -267,17 +285,14 @@ try {
 
     const revoked = parseJson<RevokeView>(await offline("revoke", bobAccount.id, "--json"));
     assert.strictEqual(revoked.revoked, true);
-    assert.strictEqual(
-      parseJson<PolicyView>(await offline("protect", "--off", "--json")).mode,
-      "open",
-    );
+    assert.strictEqual(parseJson<PolicyView>(await offline("disable", "--json")).mode, "open");
 
     restartedDaemon = await startTestDaemon({ ...offlineDirs, probeViaHome: true });
     assert.strictEqual(parseJson<PolicyView>(await online("status", "--json")).mode, "open");
     const afterRestart = parseJson<ListView>(await online("ls", "--json"));
     assert.ok(!afterRestart.accounts.some((account) => account.label === "Bob"));
     await rm(bobHome, { recursive: true, force: true });
-    console.log("✓ offline status/protect/invite/ls/revoke\n");
+    console.log("✓ offline status/enable/disable/require-relay-invites/invite/ls/revoke\n");
   }
 
   {
@@ -287,7 +302,7 @@ try {
       target: { kind: "instance", home: daemon.paseoHome },
     });
     try {
-      assert.strictEqual(parseJson<PolicyView>(await owner("protect", "--json")).mode, "protected");
+      assert.strictEqual(parseJson<PolicyView>(await owner("enable", "--json")).mode, "protected");
       const initialPassword = "owner pw initial";
       const rotatedPassword = "owner pw rotated";
       await ownerClient.setDaemonPassword({ password: initialPassword });
@@ -318,6 +333,10 @@ try {
       );
 
       await ownerClient.setDaemonPassword({ password: rotatedPassword });
+      assert.strictEqual(
+        parseError(await owner("disable", "--json")).message,
+        "Remove the daemon password before disabling access control",
+      );
 
       const withoutPasswordAfterRotate = await remote(passwordCliHome, tcp, "ls", "--json");
       assert.notStrictEqual(
@@ -351,7 +370,7 @@ try {
       }
     } finally {
       await ownerClient.setDaemonPassword({ password: null });
-      await owner("protect", "--off", "--json");
+      assert.strictEqual(parseJson<PolicyView>(await owner("disable", "--json")).mode, "open");
       await ownerClient.close();
       await rm(passwordCliHome, { recursive: true, force: true });
     }

@@ -1737,7 +1737,7 @@ export class WorkspaceDirectory {
         name: needsName
           ? this.deps.resolveWorkspaceName(workspace, { includeGitData: true }).toLocaleLowerCase()
           : "",
-        projectIdLower: needsProjectId ? workspace.projectId.toLocaleLowerCase() : "",
+        projectIdLower: needsProjectId ? (workspace.projectId ?? "").toLocaleLowerCase() : "",
         recencyMs: lastUserMessageTimes
           ? resolveWorkspaceRecencyMs(workspace, lastUserMessageTimes.get(workspace.workspaceId))
           : 0,

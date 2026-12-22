@@ -306,8 +306,8 @@ function populateWorkspaceSearchFields(
   searchFields[0] = workspace.name;
   searchFields[1] = workspace.title ?? "";
   searchFields[2] = workspace.gitRuntime?.currentBranch ?? workspace.branch ?? "";
-  searchFields[3] = workspace.projectDisplayName;
-  searchFields[4] = workspace.projectId;
+  searchFields[3] = workspace.projectDisplayName ?? "";
+  searchFields[4] = workspace.projectId ?? "";
   searchFields[5] = cwd;
   searchFields[6] = workspace.id;
   const labels = workspace.labels;

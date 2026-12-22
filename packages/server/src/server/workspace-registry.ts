@@ -18,6 +18,7 @@ import {
   type PersistedWorkspaceKind,
 } from "./workspace-registry-model.js";
 import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
+import type { DaemonCaller } from "./authorization/index.js";
 
 const UntrustedWorkspaceSourceSchema = z.object({
   kind: z.literal("change_request"),
@@ -324,6 +325,8 @@ function parsePersistedWorkspaceRecordFast(
   if (
     nullableFields === INVALID_RECORD ||
     isPaseoOwnedWorktree === INVALID_RECORD ||
+    (value.isPaseoOwnedDirectory !== undefined &&
+      typeof value.isPaseoOwnedDirectory !== "boolean") ||
     background === INVALID_RECORD ||
     metadata === INVALID_RECORD
   ) {
@@ -338,6 +341,7 @@ function parsePersistedWorkspaceRecordFast(
     displayName,
     ...nullableFields,
     isPaseoOwnedWorktree,
+    isPaseoOwnedDirectory: value.isPaseoOwnedDirectory === true,
     createdAt,
     updatedAt,
     archivedAt,
@@ -367,6 +371,7 @@ export interface WorkspaceMutation {
   workspaceId: string;
   workspace: PersistedWorkspaceRecord | null;
   expectsInitialAgent?: boolean;
+  caller?: DaemonCaller;
 }
 
 export interface WorkspaceMutationContext {
@@ -378,6 +383,7 @@ export interface WorkspaceMutationContext {
 export interface WorkspaceArchiveContext {
   autoArchivedChangeRequestUrl?: string;
   head?: string;
+  caller?: DaemonCaller;
 }
 
 export interface ProjectMutation {
@@ -593,15 +599,6 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     }
     this.rebuildActiveIndex();
     this.loaded = true;
-  }
-
-  private parseRecordArray(parsedJson: unknown): TRecord[] {
-    if (!Array.isArray(parsedJson)) return z.array(this.schema).parse(parsedJson);
-    try {
-      return parsedJson.map((raw) => this.parseRecord(raw));
-    } catch {
-      return z.array(this.schema).parse(parsedJson);
-    }
   }
 
   protected async mutateMany(
@@ -1117,7 +1114,12 @@ export class FileBackedWorkspaceRegistry
     if (!workspace) return false;
     this.clearAllDeferredHolds(workspaceId);
     try {
-      await this.notifyMutation({ kind: "archive", workspaceId, workspace });
+      await this.notifyMutation({
+        kind: "archive",
+        workspaceId,
+        workspace,
+        ...(context?.caller ? { caller: context.caller } : {}),
+      });
     } finally {
       this.resolveDeferredWaitersIfSettled(workspaceId);
     }

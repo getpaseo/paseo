@@ -1,4 +1,4 @@
-import { buildStoredAgentPayload } from "./agent/agent-projections.js";
+import { projectTestStoredAgent } from "./agent/test-utils/agent-projector.js";
 import type { ManagedAgent } from "./agent/agent-manager.js";
 import { Session as InspectorSession } from "node:inspector/promises";
 import type { HeapProfiler } from "node:inspector";
@@ -1475,8 +1475,7 @@ test("scoped descriptor builds allocate independently of archived history", asyn
       projectLive: async () => {
         throw new Error("Unexpected live projection");
       },
-      projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+      projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
       isProviderVisible: () => true,
       isStoredProviderAvailable: () => true,
     });

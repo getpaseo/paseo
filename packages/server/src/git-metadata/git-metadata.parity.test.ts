@@ -2,9 +2,7 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -12,9 +10,10 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createGitFixture } from "../test-utils/git-fixture.js";
+import { createTempDirSync, removeTempDir, removeTempDirSync } from "../test-utils/temp-dir.js";
 import { isGitVersionAtLeast, parseGitVersion } from "../utils/git-version.js";
 import { isolateTestGitEnv } from "../utils/git-test-env.js";
 import { areEquivalentPaths } from "../utils/path.js";
@@ -97,15 +96,9 @@ function git(cwd: string, ...args: string[]): string {
   });
 }
 
-function initCommitRepo(dir: string, branch = "main"): { headOid: string } {
-  mkdirSync(dir, { recursive: true });
-  git(dir, "init", "-b", branch);
-  git(dir, "config", "user.email", "test@test.com");
-  git(dir, "config", "user.name", "Test");
-  writeFileSync(join(dir, "README.md"), "initial\n");
-  git(dir, "add", ".");
-  git(dir, "commit", "-m", "initial");
-  return { headOid: git(dir, "rev-parse", "HEAD").trim() };
+async function initCommitRepo(dir: string, branch = "main"): Promise<{ headOid: string }> {
+  const { headOid } = await createGitFixture({ dir, branch });
+  return { headOid };
 }
 
 function readGitCliHead(cwd: string): {
@@ -145,24 +138,24 @@ describe("git-metadata parity matrix", () => {
   const chmodRestores: Array<() => void> = [];
 
   beforeEach(() => {
-    tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-metadata-parity-")));
+    tempDir = createTempDirSync("paseo-git-metadata-parity-", { cleanup: "manual" });
     restoreAmbientGitEnv = isolateTestGitEnv();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     stopGitCommandMetrics();
     for (const restore of chmodRestores.splice(0).toReversed()) {
       restore();
     }
     restoreAmbientGitEnv?.();
     restoreAmbientGitEnv = null;
-    rmSync(tempDir, { recursive: true, force: true });
+    await removeTempDir(tempDir);
   });
 
   describe("1. Standard checkout (loose, packed, shadowed, peeled tags, CRLF)", () => {
     it("matches git CLI for loose, packed, shadowed, peeled-tag, and CRLF refs", async () => {
       const repoDir = join(tempDir, "standard");
-      const { headOid: firstOid } = initCommitRepo(repoDir, "main");
+      const { headOid: firstOid } = await initCommitRepo(repoDir, "main");
       const dirs = requireDefined(await resolveGitDirsFromWorktreeRoot(repoDir), "dirs");
       expectSamePath(dirs.gitDir, join(repoDir, ".git"));
       expectSamePath(dirs.commonDir, join(repoDir, ".git"));
@@ -223,7 +216,7 @@ describe("git-metadata parity matrix", () => {
   describe("2-4. Linked worktrees (absolute & relative gitdir, nested cwd), bare + linked worktree, submodules", () => {
     it("resolves absolute and relative linked worktrees + nested cwd and isolates sibling branch switches", async () => {
       const repoDir = join(tempDir, "main-repo");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const wtA = join(tempDir, "wt-a");
       const wtB = join(tempDir, "wt-b");
       git(repoDir, "worktree", "add", "-b", "branch-a", wtA);
@@ -271,7 +264,7 @@ describe("git-metadata parity matrix", () => {
           ["sp", "base "],
         ] as const) {
           const baseDir = join(tempDir, baseName);
-          const { headOid } = initCommitRepo(baseDir, "main");
+          const { headOid } = await initCommitRepo(baseDir, "main");
           const wtDir = join(tempDir, `wt-${slug}`);
           git(baseDir, "worktree", "add", "-b", `feat-${slug}`, wtDir);
 
@@ -303,7 +296,7 @@ describe("git-metadata parity matrix", () => {
 
     it("resolves linked worktree off a bare repository", async () => {
       const seedDir = join(tempDir, "seed");
-      const { headOid } = initCommitRepo(seedDir, "main");
+      const { headOid } = await initCommitRepo(seedDir, "main");
       const bareDir = join(tempDir, "bare.git");
       git(tempDir, "clone", "--bare", seedDir, bareDir);
 
@@ -325,9 +318,9 @@ describe("git-metadata parity matrix", () => {
 
     it("resolves submodule checkout (.git file pointing to ../.git/modules/<name>, no commondir)", async () => {
       const subOrigin = join(tempDir, "sub-origin");
-      const { headOid: subOid } = initCommitRepo(subOrigin, "main");
+      const { headOid: subOid } = await initCommitRepo(subOrigin, "main");
       const parentRepo = join(tempDir, "parent-repo");
-      initCommitRepo(parentRepo, "main");
+      await initCommitRepo(parentRepo, "main");
 
       git(
         parentRepo,
@@ -361,7 +354,7 @@ describe("git-metadata parity matrix", () => {
   describe("5-7. Detached/mid-rebase/NBSP, unborn + dir collision, ambiguous branch+tag", () => {
     it("handles detached HEAD, rebase-merge, rebase-apply, and trailing NBSP branch names", async () => {
       const repoDir = join(tempDir, "detached-rebase");
-      const { headOid } = initCommitRepo(repoDir, "main");
+      const { headOid } = await initCommitRepo(repoDir, "main");
       const dirs = requireDefined(await resolveGitDirsFromWorktreeRoot(repoDir), "detached dirs");
 
       // Plain detached HEAD
@@ -382,7 +375,7 @@ describe("git-metadata parity matrix", () => {
         headOid,
         rebaseBranch: nbspBranch,
       });
-      rmSync(join(dirs.gitDir, "rebase-merge"), { recursive: true, force: true });
+      removeTempDirSync(join(dirs.gitDir, "rebase-merge"));
 
       // `git am` / apply rebase (`rebase-apply/head-name`)
       mkdirSync(join(dirs.gitDir, "rebase-apply"), { recursive: true });
@@ -392,7 +385,7 @@ describe("git-metadata parity matrix", () => {
         headOid,
         rebaseBranch: "apply-branch",
       });
-      rmSync(join(dirs.gitDir, "rebase-apply"), { recursive: true, force: true });
+      removeTempDirSync(join(dirs.gitDir, "rebase-apply"));
 
       // Attached branch ending in NBSP
       git(repoDir, "checkout", "-b", nbspBranch);
@@ -430,7 +423,7 @@ describe("git-metadata parity matrix", () => {
 
     it("resolves ambiguous branch + tag with 0 git spawns", async () => {
       const repoDir = join(tempDir, "ambiguous-repo");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       git(repoDir, "checkout", "-b", "v1");
       git(repoDir, "tag", "v1");
       writeFileSync(join(repoDir, "more.txt"), "more\n");
@@ -498,7 +491,7 @@ describe("git-metadata parity matrix", () => {
   describe("11. Security, fault injection, topology cache invalidation, and multi-instance isolation", () => {
     it("rejects path traversal and unsafe ref names with unsafe_ref", async () => {
       const repoDir = join(tempDir, "unsafe-ref-repo");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const dirs = requireDefined(await resolveGitDirsFromWorktreeRoot(repoDir), "detached dirs");
 
       for (const badRef of [
@@ -526,7 +519,7 @@ describe("git-metadata parity matrix", () => {
       "does not hang on direct POSIX FIFO or symlink-to-FIFO at HEAD (O_NONBLOCK)",
       async () => {
         const repoDir = join(tempDir, "fifo-repo");
-        initCommitRepo(repoDir, "main");
+        await initCommitRepo(repoDir, "main");
         const dirs = requireDefined(await resolveGitDirsFromWorktreeRoot(repoDir), "detached dirs");
 
         const headPath = join(dirs.gitDir, "HEAD");
@@ -550,7 +543,7 @@ describe("git-metadata parity matrix", () => {
       "detects symlinked HEAD (symlink_ref) and resolves accurately via readHead git CLI fallback",
       async () => {
         const repoDir = join(tempDir, "symlink-head-repo");
-        const { headOid } = initCommitRepo(repoDir, "main");
+        const { headOid } = await initCommitRepo(repoDir, "main");
         const reader = createGitMetadataReader();
         const dirs = requireDefined(
           await reader.readTopology(repoDir, { runGit: runGitCommand }),
@@ -576,7 +569,7 @@ describe("git-metadata parity matrix", () => {
 
     it("follows <= 5 chained symrefs and returns symref_depth for >5 hops or cycles", async () => {
       const repoDir = join(tempDir, "symref-chain-repo");
-      const { headOid } = initCommitRepo(repoDir, "main");
+      const { headOid } = await initCommitRepo(repoDir, "main");
       const dirs = requireDefined(await resolveGitDirsFromWorktreeRoot(repoDir), "detached dirs");
 
       // 5 hops: HEAD -> h1 -> h2 -> h3 -> h4 -> main (valid: 5 hops)
@@ -614,7 +607,7 @@ describe("git-metadata parity matrix", () => {
       "treats EACCES on HEAD or packed-refs as unreadable (never unborn or missing)",
       async () => {
         const repoDir = join(tempDir, "eacces-repo");
-        initCommitRepo(repoDir, "main");
+        await initCommitRepo(repoDir, "main");
         const dirs = requireDefined(await resolveGitDirsFromWorktreeRoot(repoDir), "detached dirs");
 
         const headPath = join(dirs.gitDir, "HEAD");
@@ -639,7 +632,7 @@ describe("git-metadata parity matrix", () => {
 
     it("fails closed with relocating_env when GIT_DIR is set", async () => {
       const repoDir = join(tempDir, "relocating-env-repo");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const dirs = requireDefined(await resolveGitDirsFromWorktreeRoot(repoDir), "detached dirs");
 
       expect(await readValidatedHeadState(dirs, { env: { GIT_DIR: "/other/.git" } })).toEqual({
@@ -650,7 +643,7 @@ describe("git-metadata parity matrix", () => {
 
     it("respects safe.directory on cold readTopology and invalidates immediately when GIT_CONFIG_GLOBAL changes", async () => {
       const repoDir = join(tempDir, "safe-dir-repo");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const globalConfigPath = join(tempDir, "global.gitconfig");
       writeFileSync(globalConfigPath, "");
 
@@ -709,7 +702,7 @@ describe("git-metadata parity matrix", () => {
 
     it("coalesces concurrent cold readTopology calls to 1 rev-parse spawn and resolves per-worktree refs from gitDir", async () => {
       const repoDir = join(tempDir, "single-flight-repo");
-      const { headOid } = initCommitRepo(repoDir, "main");
+      const { headOid } = await initCommitRepo(repoDir, "main");
       const wtDir = join(tempDir, "single-flight-wt");
       git(repoDir, "worktree", "add", "-b", "wt-feat", wtDir);
 
@@ -741,7 +734,7 @@ describe("git-metadata parity matrix", () => {
       "resolves relative gitdir: through a symlinked worktree root via realpath fallback",
       async () => {
         const repoDir = join(tempDir, "symwt-main");
-        initCommitRepo(repoDir, "main");
+        await initCommitRepo(repoDir, "main");
         const nestedParent = join(tempDir, "deep", "container");
         mkdirSync(nestedParent, { recursive: true });
         const wtDir = join(nestedParent, "wt-rel");
@@ -764,7 +757,7 @@ describe("git-metadata parity matrix", () => {
 
     it("invalidates cached topology immediately when a nested .git is created in an intervening parent directory", async () => {
       const outerRepo = join(tempDir, "outer-repo");
-      initCommitRepo(outerRepo, "main");
+      await initCommitRepo(outerRepo, "main");
       const middleDir = join(outerRepo, "packages");
       const leafDir = join(middleDir, "app");
       mkdirSync(leafDir, { recursive: true });
@@ -790,20 +783,20 @@ describe("git-metadata parity matrix", () => {
       expect(afterBare).toBeNull();
 
       // Initialize a nested git repo in the intervening `packages/` directory.
-      initCommitRepo(middleDir, "nested");
+      await initCommitRepo(middleDir, "nested");
       const afterNested = await reader.readTopology(leafDir, { runGit: runGitCommand });
       expectSamePath(afterNested?.worktreeRoot, middleDir);
     });
 
     it("enforces managed workspace ceiling and keeps multiple reader instances completely isolated", async () => {
       const outerRepo = join(tempDir, "outer-managed");
-      initCommitRepo(outerRepo, "main");
+      await initCommitRepo(outerRepo, "main");
       const paseoHomeA = join(outerRepo, ".paseo-a");
       const paseoHomeB = join(outerRepo, ".paseo-b");
       const managedWsA = join(paseoHomeA, "workspaces", "wks_aaaaaaaaaaaaaaaa");
       const repoB = join(tempDir, "repo-b");
       mkdirSync(managedWsA, { recursive: true });
-      initCommitRepo(repoB, "main");
+      await initCommitRepo(repoB, "main");
 
       const readerA = createGitMetadataReader({ paseoHome: paseoHomeA });
       const readerB = createGitMetadataReader({ paseoHome: paseoHomeB });
@@ -833,7 +826,7 @@ describe("git-metadata parity matrix", () => {
 
     it("preserves dangling gitdir target path for reconciliation and refuses caching when invalidated mid-discovery", async () => {
       const repoDir = join(tempDir, "dangling-main");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const linkedDir = join(tempDir, "dangling-linked");
       git(repoDir, "worktree", "add", "-b", "dangling-feat", linkedDir);
 
@@ -888,7 +881,7 @@ describe("git-metadata parity matrix", () => {
 
     it("rejects gitfile pointing to a regular file and disables topology caching when GIT_CONFIG_COUNT is set", async () => {
       const repoDir = join(tempDir, "config-count-repo");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
 
       // A `.git` file pointing at a regular file (not a directory or missing target) is rejected.
       const fakeCheckout = join(tempDir, "fake-file-target");
@@ -918,7 +911,7 @@ describe("git-metadata parity matrix", () => {
       const mainRepo = join(tempDir, "shared-main");
       mkdirSync(remoteDir, { recursive: true });
       git(remoteDir, "init", "--bare", "-b", "main");
-      initCommitRepo(mainRepo, "main");
+      await initCommitRepo(mainRepo, "main");
       git(mainRepo, "remote", "add", "origin", remoteDir);
       git(mainRepo, "push", "-u", "origin", "main");
       git(mainRepo, "config", "paseo.sharedMarker", "initial-value");
@@ -988,7 +981,7 @@ describe("git-metadata parity matrix", () => {
 
     it("invalidates on [include] edits, isolates [includeIf gitdir/onbranch] per worktree, and invalidates on branch switch", async () => {
       const repoDir = join(tempDir, "include-main");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const wtMatch = join(tempDir, "include-wt-match");
       const wtOther = join(tempDir, "include-wt-other");
       git(repoDir, "worktree", "add", "-b", "branch-a", wtMatch, "main");
@@ -1071,7 +1064,7 @@ describe("git-metadata parity matrix", () => {
 
     it("isolates extensions.worktreeConfig + config.worktree per worktree while sharing clean siblings", async () => {
       const repoDir = join(tempDir, "wtcfg-main");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const wt1 = join(tempDir, "wtcfg-1");
       const wt2 = join(tempDir, "wtcfg-2");
       const wt3 = join(tempDir, "wtcfg-3");
@@ -1109,7 +1102,7 @@ describe("git-metadata parity matrix", () => {
 
     it("invalidates on GIT_CONFIG_GLOBAL edits and disables caching for relative GIT_CONFIG_GLOBAL, GIT_CONFIG_PARAMETERS, and non-file origins", async () => {
       const repoDir = join(tempDir, "global-env-repo");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
 
       const globalCfgPath = join(tempDir, "custom-global.gitconfig");
       writeFileSync(globalCfgPath, "[paseo]\n\tglobalKey = initial\n");
@@ -1189,7 +1182,7 @@ describe("git-metadata parity matrix", () => {
 
     it("protects against racy writes (<50ms), mid-flight edits during git config / for-each-ref, and >64 KiB racy config files", async () => {
       const repoDir = join(tempDir, "racy-and-midflight-repo");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const repoConfigPath = join(repoDir, ".git", "config");
       const baseConfig = readFileSync(repoConfigPath, "utf8");
 
@@ -1286,7 +1279,7 @@ describe("git-metadata parity matrix", () => {
 
     it("degrades cleanly without stale cache when a repo exceeds 512 loose refs and validates via watcher epoch when watched", async () => {
       const repoDir = join(tempDir, "many-refs-repo");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const headOid = git(repoDir, "rev-parse", "HEAD").trim();
       const wtDir = join(tempDir, "many-refs-wt");
       git(repoDir, "worktree", "add", "-b", "wt-branch", wtDir, "main");
@@ -1436,7 +1429,7 @@ describe("git-metadata parity matrix", () => {
 
     it("shares RepoRefsSnapshot between main and linked worktrees without cache thrashing", async () => {
       const repoDir = join(tempDir, "main-linked-share");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const linkedDir = join(tempDir, "main-linked-wt");
       git(repoDir, "worktree", "add", "-b", "linked-branch", linkedDir, "main");
 
@@ -1459,7 +1452,8 @@ describe("git-metadata parity matrix", () => {
 
     it("rejects truncated git config, for-each-ref, and stateless repo refs listings without caching", async () => {
       const repoDir = join(tempDir, "truncated-output");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
+      git(repoDir, "config", "user.name", "Test");
 
       const reader = createGitMetadataReader();
       const dirs = requireDefined(
@@ -1486,7 +1480,7 @@ describe("git-metadata parity matrix", () => {
 
     it("invalidates cached RepoRefsSnapshot when the shallow boundary file changes", async () => {
       const repoDir = join(tempDir, "shallow-invalidation");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
 
       const reader = createGitMetadataReader();
       const dirs = requireDefined(
@@ -1506,7 +1500,7 @@ describe("git-metadata parity matrix", () => {
 
     it("refreshes watched RepoRefsSnapshot when an external [include] changes remotes", async () => {
       const repoDir = join(tempDir, "watched-ext-include");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
 
       const reader = createGitMetadataReader();
       const dirs = requireDefined(
@@ -1543,7 +1537,7 @@ describe("git-metadata parity matrix", () => {
 
     it("isolates worktree remotes on watched repos when extensions.worktreeConfig uses non-'true' Git booleans", async () => {
       const repoDir = join(tempDir, "worktree-bool-yes");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const linkedDir = join(tempDir, "worktree-bool-yes-wt");
       git(repoDir, "worktree", "add", "-b", "wt-bool", linkedDir, "main");
       git(repoDir, "config", "extensions.worktreeConfig", "yes");
@@ -1565,7 +1559,7 @@ describe("git-metadata parity matrix", () => {
 
     it("keeps caches warm across the 2s racy-window boundary while catching earlier same-mtime rewrites", async () => {
       const repoDir = join(tempDir, "racy-aging-hit");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const linkedDir = join(tempDir, "racy-aging-hit-wt");
       git(repoDir, "worktree", "add", "-b", "aging-branch", linkedDir, "main");
 
@@ -1589,7 +1583,7 @@ describe("git-metadata parity matrix", () => {
       // Populate inside a fresh racy window, perform a same-size same-mtime rewrite, then
       // advance past 2s: the anchored hash check must catch the earlier racy rewrite.
       const racyAgingRepo = join(tempDir, "racy-aging-catch");
-      initCommitRepo(racyAgingRepo, "main");
+      await initCommitRepo(racyAgingRepo, "main");
       const racyCfgPath = join(racyAgingRepo, ".git", "config");
       const racyBase = readFileSync(racyCfgPath, "utf8");
       clockMs = Date.now() + 100;
@@ -1618,7 +1612,7 @@ describe("git-metadata parity matrix", () => {
 
     it("skips config caching and falls back to git remote when GIT_CONFIG overrides git config", async () => {
       const repoDir = join(tempDir, "git-config-env-override");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       git(repoDir, "remote", "add", "origin", "https://example.com/origin.git");
 
       const altGitConfig = join(tempDir, "alt-git-config");
@@ -1657,7 +1651,7 @@ describe("git-metadata parity matrix", () => {
 
     it("invalidates shared watched refs on invalidateWorktree for primary and sibling worktrees", async () => {
       const repoDir = join(tempDir, "watched-invalidate-worktree");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
       const siblingDir = join(tempDir, "watched-invalidate-wt2");
       git(repoDir, "worktree", "add", "-b", "wt2-branch", siblingDir, "main");
 
@@ -1690,7 +1684,7 @@ describe("git-metadata parity matrix", () => {
 
     it("fails closed to stamp validation when setRepoWatchActive omits isReftable", async () => {
       const repoDir = join(tempDir, "watch-default-fail-closed");
-      initCommitRepo(repoDir, "main");
+      await initCommitRepo(repoDir, "main");
 
       const reader = createGitMetadataReader();
       const dirs = requireDefined(
@@ -1713,7 +1707,7 @@ describe("git-metadata parity matrix", () => {
   describe("readMergeBase memoization & commit-graph immutability guards", () => {
     it("matches real git merge-base for diverged branches, fast-forwards, disjoint histories, and headOid === baseOid (0 spawns)", async () => {
       const repoDir = join(tempDir, "merge-base-parity");
-      const { headOid: baseOid } = initCommitRepo(repoDir, "main");
+      const { headOid: baseOid } = await initCommitRepo(repoDir, "main");
       git(repoDir, "checkout", "-b", "feature/diverged");
       writeFileSync(join(repoDir, "feature.txt"), "feature\n");
       git(repoDir, "add", "feature.txt");
@@ -1879,7 +1873,7 @@ describe("git-metadata parity matrix", () => {
 
     it("shares cached merge-base across linked worktrees and evicts on invalidateRepo('all') and clear()", async () => {
       const repoDir = join(tempDir, "merge-base-shared-wt");
-      const { headOid: baseOid } = initCommitRepo(repoDir, "main");
+      const { headOid: baseOid } = await initCommitRepo(repoDir, "main");
       const wtDir = join(tempDir, "merge-base-shared-wt2");
       git(repoDir, "worktree", "add", "-b", "feature/wt2", wtDir, "main");
       writeFileSync(join(wtDir, "wt2.txt"), "wt2\n");
@@ -1948,7 +1942,7 @@ describe("git-metadata parity matrix", () => {
 
     it("immediately bypasses merge-base cache when loose or packed refs/replace/ exists", async () => {
       const repoDir = join(tempDir, "merge-base-replace-guard");
-      const { headOid: c1 } = initCommitRepo(repoDir, "main");
+      const { headOid: c1 } = await initCommitRepo(repoDir, "main");
       writeFileSync(join(repoDir, "main.txt"), "c2\n");
       git(repoDir, "add", "main.txt");
       git(repoDir, "commit", "-m", "c2");
@@ -2007,7 +2001,7 @@ describe("git-metadata parity matrix", () => {
 
       // Pack refs and remove loose refs/replace dir so replace ref lives ONLY in packed-refs.
       git(repoDir, "pack-refs", "--all");
-      rmSync(join(dirs.commonDir, "refs", "replace"), { recursive: true, force: true });
+      removeTempDirSync(join(dirs.commonDir, "refs", "replace"));
       expect(
         await reader.readMergeBase({
           cwd: repoDir,
@@ -2033,7 +2027,7 @@ describe("git-metadata parity matrix", () => {
 
     it("bypasses merge-base cache when grafts, shallow, or relocating env vars are present", async () => {
       const repoDir = join(tempDir, "merge-base-graft-shallow");
-      const { headOid: c1 } = initCommitRepo(repoDir, "main");
+      const { headOid: c1 } = await initCommitRepo(repoDir, "main");
       writeFileSync(join(repoDir, "two.txt"), "two\n");
       git(repoDir, "add", "two.txt");
       git(repoDir, "commit", "-m", "c2");

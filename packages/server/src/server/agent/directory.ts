@@ -812,7 +812,7 @@ export class AgentDirectory {
 
   private async resolvePlacementsForCandidates(
     candidates: readonly AgentSnapshotPayload[],
-    activePlacements: ReadonlyMap<string, ProjectPlacementPayload> | null,
+    activePlacements: ReadonlyMap<string, ProjectPlacementPayload | null> | null,
   ): Promise<ReadonlyMap<string, ProjectPlacementPayload | null> | null> {
     if (activePlacements) return activePlacements;
     const resolvePlacement = this.deps.resolveProjectPlacement;
@@ -906,7 +906,7 @@ function hasSnapshotFilterCriteria(input: QueryAgentsInput): boolean {
 function matchesQueryCandidateScope(
   agent: AgentSnapshotPayload,
   workspaceIdFilter: string | undefined,
-  activePlacements: ReadonlyMap<string, ProjectPlacementPayload> | null,
+  activePlacements: ReadonlyMap<string, ProjectPlacementPayload | null> | null,
 ): boolean {
   if (workspaceIdFilter && agent.workspaceId !== workspaceIdFilter) return false;
   if (!activePlacements) return true;

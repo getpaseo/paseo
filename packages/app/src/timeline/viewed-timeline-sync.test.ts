@@ -1487,23 +1487,60 @@ test("a chat the daemon reports current finishes catching up without a fetch", a
   world.sync.dispose();
 });
 
-test("a chat the daemon reports behind fetches from its cursor and reports pending", async () => {
-  const world = freshnessWorld();
-  world.cursors.set("agent-a", { epoch: "epoch-a", endSeq: 42 });
-  world.show("pane", ["agent-a"]);
-  world.sync.setConnected(true);
+test("a chat the daemon reports behind stays quiet for the rest of the open window", async () => {
+  vi.useFakeTimers();
+  try {
+    const world = freshnessWorld();
+    world.cursors.set("agent-a", { epoch: "epoch-a", endSeq: 42 });
+    world.sync.setConnected(true);
+    world.show("pane", ["agent-a"]);
+    const membership = await world.nextMembership();
 
-  (await world.nextMembership()).succeed({ "agent-a": "behind" });
+    await vi.advanceTimersByTimeAsync(FRESHNESS_CHECK_QUIET_MS / 2);
+    membership.succeed({ "agent-a": "behind" });
+    const fetch = await world.nextFetch("agent-a");
+    expect(fetch.request).toMatchObject({
+      direction: "after",
+      cursor: { epoch: "epoch-a", seq: 42 },
+    });
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("checking");
+    expect(world.appliedCurrent).toEqual([]);
 
-  const fetch = await world.nextFetch("agent-a");
-  expect(fetch.request).toMatchObject({
-    direction: "after",
-    cursor: { epoch: "epoch-a", seq: 42 },
-  });
-  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
-  expect(world.appliedCurrent).toEqual([]);
-  fetch.respond({ hasNewer: false });
-  world.sync.dispose();
+    // The window runs from the question, not from the answer.
+    await vi.advanceTimersByTimeAsync(FRESHNESS_CHECK_QUIET_MS / 2 - 1);
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("checking");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
+
+    fetch.respond({ hasNewer: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
+    world.sync.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a behind chat whose catch-up lands inside the open window never reports pending", async () => {
+  vi.useFakeTimers();
+  try {
+    const world = freshnessWorld();
+    world.cursors.set("agent-a", { epoch: "epoch-a", endSeq: 42 });
+    world.sync.setConnected(true);
+    const statuses: string[] = [];
+    world.sync.subscribe(() => statuses.push(world.sync.getAgentTimelineStatus("agent-a")));
+    world.show("pane", ["agent-a"]);
+    (await world.nextMembership()).succeed({ "agent-a": "behind" });
+
+    (await world.nextFetch("agent-a")).respond({ hasNewer: false });
+    await vi.advanceTimersByTimeAsync(FRESHNESS_CHECK_QUIET_MS);
+
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
+    expect(statuses).not.toContain("pending");
+    world.sync.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a chat with no cached cursor is not checked and fetches its tail", async () => {

@@ -4,12 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import type { FirstContent, SwitchDestination } from "@/mobile-panels/switch-cover";
 import {
   createPostUnarchiveRevealHolds,
   usePostUnarchiveRevealHold,
 } from "@/screens/workspace/post-unarchive-reveal-holds";
 import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
-import type { SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { WorkspaceProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
@@ -17,9 +17,6 @@ import { workspaceRef } from "@/workspace/ref";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const WORKSPACE = workspaceRef("srv-gate", "ws-gate");
-const sheetPaneHost: SheetPaneHost = {
-  isWorkspaceFocused: true,
-};
 const noop = () => {};
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
@@ -51,9 +48,14 @@ function Content() {
   return <div data-testid="workspace-content" />;
 }
 
-function render(gate: WorkspaceGateState) {
+function render(
+  gate: WorkspaceGateState,
+  input: { workspace?: typeof WORKSPACE; switchDestination?: SwitchDestination } = {},
+) {
+  const { workspace = WORKSPACE, switchDestination = null } = input;
   if (!root) {
     container = document.createElement("div");
+    Object.assign(container.style, { display: "flex", width: "400px", height: "400px" });
     document.body.append(container);
     root = createRoot(container);
   }
@@ -61,13 +63,8 @@ function render(gate: WorkspaceGateState) {
     root?.render(
       <QueryClientProvider client={queryClient}>
         <CoreRegistriesProvider registries={core}>
-          <WorkspaceProvider workspace={WORKSPACE}>
-            <WorkspaceGate
-              gate={gate}
-              isFocused
-              switchDestination={null}
-              sheetPaneHost={sheetPaneHost}
-            >
+          <WorkspaceProvider workspace={workspace}>
+            <WorkspaceGate gate={gate} isFocused switchDestination={switchDestination}>
               <Content />
             </WorkspaceGate>
           </WorkspaceProvider>
@@ -81,12 +78,14 @@ function query(testId: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
 }
 
-afterEach(() => {
+function unmount() {
   act(() => root?.unmount());
   container?.remove();
   root = null;
   container = null;
-});
+}
+
+afterEach(unmount);
 
 const READY: WorkspaceRouteState = { kind: "ready" };
 const LOADING: WorkspaceRouteState = { kind: "loading", hostName: "Laptop", waitingFor: "cache" };
@@ -108,6 +107,20 @@ const UNARCHIVING: WorkspaceRouteState = {
   },
 };
 
+/** A switch cover's destination that counts how often it was told the screen is laid out. */
+function switchDestinationProbe(id: number) {
+  const probe = {
+    id,
+    laidOutCount: 0,
+    laidOut: () => {
+      probe.laidOutCount += 1;
+    },
+    present: noop,
+    relinquish: noop,
+  };
+  return probe;
+}
+
 describe("WorkspaceGate", () => {
   it("shows the workspace once the route is ready, holding nothing back", () => {
     const gate = gateState(READY);
@@ -121,6 +134,53 @@ describe("WorkspaceGate", () => {
     render(gateState(LOADING));
     expect(query("workspace-loading")).not.toBeNull();
     expect(query("workspace-content")).toBeNull();
+  });
+
+  it.each([
+    { waitingFor: "cache", content: { kind: "waiting", reason: "local" } },
+    { waitingFor: "connection", content: { kind: "fallthrough", view: "host-wait" } },
+    { waitingFor: "workspace", content: { kind: "fallthrough", view: "host-wait" } },
+  ] as const)(
+    "tells a switch cover whether a route waiting for $waitingFor needs the host",
+    ({ waitingFor, content }) => {
+      const presented: FirstContent[] = [];
+      render(gateState({ kind: "loading", hostName: "Laptop", waitingFor }), {
+        switchDestination: {
+          ...switchDestinationProbe(1),
+          present: (next) => presented.push(next),
+        },
+      });
+      expect(presented).toEqual([content]);
+    },
+  );
+
+  it("answers a switch for a rebound workspace with that workspace's own layout", async () => {
+    const first = switchDestinationProbe(1);
+    render(gateState(READY), { switchDestination: first });
+    await expect.poll(() => first.laidOutCount).toBeGreaterThan(0);
+
+    const second = switchDestinationProbe(2);
+    render(gateState(READY), {
+      workspace: workspaceRef("srv-gate", "ws-next"),
+      switchDestination: second,
+    });
+    // Not from the layout the previous workspace left behind.
+    expect(second.laidOutCount).toBe(0);
+    await expect.poll(() => second.laidOutCount).toBeGreaterThan(0);
+  });
+
+  it("leaves nothing of a covered workspace behind when rebound", async () => {
+    const next = workspaceRef("srv-gate", "ws-next");
+    render(gateState(READY), { workspace: next });
+    const mountedForNext = container?.innerHTML;
+    unmount();
+
+    render(gateState(LOADING));
+    const destination = switchDestinationProbe(1);
+    render(gateState(READY), { workspace: next, switchDestination: destination });
+
+    expect(container?.innerHTML).toBe(mountedForNext);
+    await expect.poll(() => destination.laidOutCount).toBeGreaterThan(0);
   });
 
   it("mounts the workspace hidden under the gate through a handoff, and lets it hold the reveal", () => {

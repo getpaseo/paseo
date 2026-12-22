@@ -1154,6 +1154,7 @@ describe("workspace and project record structural validator parity", () => {
     });
     expect(workspace).toEqual({
       ...minimalWorkspace,
+      isPaseoOwnedDirectory: false,
       title: null,
       branch: null,
       worktreeRoot: null,

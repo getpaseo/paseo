@@ -1,41 +1,29 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { AccountView, DeviceView, InvitationView } from "./model";
 import {
   createChangeLock,
+  removePasswordAndDisable,
   runConfirmed,
-  turnOnProtection,
-  type TurnOnOutcome,
+  runFromSheet,
+  type SheetOutcome,
 } from "./change-lock";
+import type { DisableAccessControl } from "@/devices/daemon-password-form-model";
 import { messageOf } from "@/utils/message-of";
 import type { DaemonAccess } from "./use-daemon-access";
 
-/** What turning protection off leaves in place, which the confirmation names. */
-export interface TurnOffProtectionEffect {
-  passwordConfigured: boolean;
-  relayRequiresAuth: boolean;
-}
-
 export interface AccessActions {
   /** The sheet that asked renders the outcome; a refusal is never a toast. */
-  turnOnProtection(): Promise<TurnOnOutcome>;
-  turnOffProtection(effect: TurnOffProtectionEffect): Promise<void>;
-  setRelayRequiresAuth(value: boolean): Promise<void>;
+  enableAccessControl(): Promise<SheetOutcome>;
+  /** One-way: the host keeps requiring invites over the relay from then on. */
+  requireRelayInvites(): Promise<SheetOutcome>;
+  disableAccessControl(effect: { relayRequiresAuth: boolean }): Promise<void>;
+  disableAccessControlRemovingPassword: DisableAccessControl;
   revokeDevice(device: DeviceView): Promise<void>;
   revokeAccount(account: AccountView): Promise<void>;
   revokeInvitation(invitation: InvitationView, name: string): Promise<void>;
-}
-
-function turnOffProtectionMessage(effect: TurnOffProtectionEffect, t: TFunction): string {
-  const message = effect.passwordConfigured
-    ? t("devices.access.turnOffProtectionMessagePassword")
-    : t("devices.access.turnOffProtectionMessage");
-  return effect.relayRequiresAuth
-    ? `${message} ${t("devices.access.turnOffProtectionRelayNote")}`
-    : message;
 }
 
 /**
@@ -56,10 +44,6 @@ export function useAccessActions(
   const lock = useMemo(createChangeLock, []);
 
   return useMemo<AccessActions>(() => {
-    // Toast-driven actions ignore a second tap; turning protection on reports it to its sheet.
-    const exclusive = async (work: () => Promise<void>) => {
-      await lock(work);
-    };
     async function attempt(failure: string, work: () => Promise<unknown>): Promise<void> {
       try {
         await work();
@@ -92,24 +76,23 @@ export function useAccessActions(
       passwordConfigured ? `${message} ${t("devices.access.revokePasswordNote")}` : message;
 
     return {
-      turnOnProtection: () => turnOnProtection(lock, () => setPolicy({ mode: "protected" })),
-      turnOffProtection: (effect) =>
+      enableAccessControl: () => runFromSheet(lock, () => setPolicy({ mode: "protected" })),
+      requireRelayInvites: () => runFromSheet(lock, () => setPolicy({ relayRequiresAuth: true })),
+      disableAccessControl: ({ relayRequiresAuth }) =>
         runConfirmed(
           lock,
           () =>
             confirmed(
-              t("devices.access.turnOffProtectionTitle"),
-              turnOffProtectionMessage(effect, t),
-              t("devices.access.turnOffProtectionConfirm"),
+              t("devices.access.disableTitle"),
+              relayRequiresAuth
+                ? `${t("devices.access.disableMessage")} ${t("devices.access.disableRelayNote")}`
+                : t("devices.access.disableMessage"),
+              t("devices.access.disableConfirm"),
             ),
-          () => attempt(t("devices.access.protectionError"), () => setPolicy({ mode: "open" })),
+          () => attempt(t("devices.access.changeError"), () => setPolicy({ mode: "open" })),
         ),
-      setRelayRequiresAuth: (value) =>
-        exclusive(() =>
-          attempt(t("devices.access.protectionError"), () =>
-            setPolicy({ relayRequiresAuth: value }),
-          ),
-        ),
+      disableAccessControlRemovingPassword: (password) =>
+        removePasswordAndDisable(lock, password, () => setPolicy({ mode: "open" })),
       revokeDevice: (device) =>
         revokeWithConfirmation(
           t("devices.access.revokeDeviceTitle", { name: device.label }),

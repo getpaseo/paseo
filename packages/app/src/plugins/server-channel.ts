@@ -576,6 +576,9 @@ export function createServerPaseoApi(input: {
       if (key === "observeHosts") {
         return () => observeBound((client) => client.observeHosts());
       }
+      if (key === "observeAccessAccounts") {
+        return () => observeBound((client) => client.observeAccessAccounts());
+      }
       if (key === "observeAgentBackgroundWork") {
         return (options?: Parameters<DaemonClient["observeAgentBackgroundWork"]>[0]) =>
           observeBound(
