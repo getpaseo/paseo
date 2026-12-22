@@ -662,8 +662,9 @@ test.skipIf(process.platform !== "linux")(
       const written = (await Promise.all(roots.map((root) => writeFiles(root, 10)))).flat();
       await expect.poll(() => observer.getDiagnostics().pendingClassificationCount).toBe(60);
       fs.releaseHeld();
-      const delivered = () => watched.flatMap((root) => Array.from(root.delivered));
-      await expect.poll(delivered).toEqual(expect.arrayContaining(written));
+      // Delivery proves nothing here: a written file also reports a change, which skips the queue.
+      await expect.poll(() => observer.getDiagnostics().pendingClassificationCount).toBe(0);
+      expect(fs.classified).toEqual(expect.arrayContaining(written));
       expect(fs.peak.event).toBe(2);
     } finally {
       fs.releaseHeld();
@@ -788,7 +789,7 @@ test.skipIf(process.platform !== "linux")(
 test.skipIf(process.platform !== "linux")(
   "saturating or closing one observer leaves a second observer unaffected",
   async () => {
-    const [first, second] = await Promise.all([createRoot(), createRoot()]);
+    const [first, second, staging] = await Promise.all([createRoot(), createRoot(), createRoot()]);
     const firstFs = createObservedFs();
     const firstObserver = createBudgetedObserver({ walks: 1, events: 1 }, firstFs);
     const secondObserver = createBudgetedObserver({ walks: 1, events: 1 });
@@ -804,13 +805,18 @@ test.skipIf(process.platform !== "linux")(
       firstFs.releaseHeld();
       await rewalk;
       await firstObserver.close();
-      const [file] = await writeFiles(second, 1);
+      // Moved in, so it is delivered only once the second observer has classified it.
+      const [staged] = await writeFiles(staging, 1);
+      const file = join(second, basename(staged));
+      await rename(staged, file);
       await expect.poll(() => secondRoot.delivered.has(file)).toBe(true);
     } finally {
       firstFs.releaseHeld();
       await firstObserver.close();
       await secondObserver.close();
-      await Promise.all([first, second].map((root) => rm(root, { recursive: true, force: true })));
+      await Promise.all(
+        [first, second, staging].map((root) => rm(root, { recursive: true, force: true })),
+      );
     }
   },
 );
