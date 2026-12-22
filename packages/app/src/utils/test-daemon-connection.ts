@@ -32,6 +32,7 @@ export interface DaemonProbeClient {
   readonly lastError: string | null;
   readonly helloRejection?: DaemonHelloRejection | null;
   readonly authFailureReason?: DaemonAuthFailureReason | null;
+  readonly signedInAnew: boolean;
   connect(): Promise<void>;
   close(): Promise<void>;
   getLastServerInfoMessage(): { serverId: string; hostname: string | null } | null;
@@ -290,8 +291,8 @@ export interface DaemonProbeResult<TClient extends DaemonProbeClient> {
   client: TClient;
   serverId: string;
   hostname: string | null;
-  /** The daemon took the invitation. An older one admits the connection and leaves it unused. */
-  redeemedInvite: boolean;
+  /** The daemon took a new login: it redeemed the invitation or kept a new key. */
+  signedInAnew: boolean;
 }
 
 export function connectAndProbe(
@@ -311,15 +312,9 @@ export function connectAndProbe(
     "createClient"
   > = defaultDaemonConnectionDependencies,
 ): Promise<DaemonProbeResult<DaemonProbeClient>> {
-  let redeemedInvite = false;
-  const client = deps.createClient({
-    ...config,
-    onInviteConsumed: () => {
-      redeemedInvite = true;
-    },
-  });
+  const client = deps.createClient(config);
 
-  return probeClient(client, timeoutMs).then((host) => ({ client, ...host, redeemedInvite }));
+  return probeClient(client, timeoutMs).then((host) => ({ client, ...host }));
 }
 
 function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
@@ -353,7 +348,7 @@ export function probeClient(
   client: DaemonProbeClient,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<{ serverId: string; hostname: string | null }> {
+): Promise<{ serverId: string; hostname: string | null; signedInAnew: boolean }> {
   return new Promise((resolve, reject) => {
     function giveUp(message: string) {
       settle();
@@ -386,7 +381,11 @@ export function probeClient(
           giveUp("Missing server info message");
           return;
         }
-        resolve({ serverId: serverInfo.serverId, hostname: serverInfo.hostname });
+        resolve({
+          serverId: serverInfo.serverId,
+          hostname: serverInfo.hostname,
+          signedInAnew: client.signedInAnew,
+        });
         return;
       })
       .catch((error) => {

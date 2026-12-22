@@ -485,6 +485,7 @@ describe("DaemonClient device authentication and access SDK", () => {
 
     await client.connect();
     expect(onInviteConsumed).toHaveBeenCalledTimes(1);
+    expect(client.signedInAnew).toBe(true);
     expect(client.getLastServerInfoMessage()?.currentAccount).toEqual({
       id: "acc_alice",
       label: "Alice",
@@ -665,11 +666,11 @@ describe("DaemonClient device authentication and access SDK", () => {
     await client.connect();
     fake.dropConnection();
     await vi.waitFor(() => expect(hellos).toHaveLength(2));
-    return { previous: previous.publicKeyB64, saved, hellos, dialed };
+    return { previous: previous.publicKeyB64, saved, hellos, dialed, client };
   }
 
   it("signs in with the password once, then reconnects with the new key alone", async () => {
-    const { previous, saved, hellos, dialed } = await signInWithPasswordThenReconnect({});
+    const { previous, saved, hellos, dialed, client } = await signInWithPasswordThenReconnect({});
     const [signIn, reconnect] = hellos;
 
     expect(signIn.auth).toEqual({ kind: "password", password: "owner-password" });
@@ -678,6 +679,7 @@ describe("DaemonClient device authentication and access SDK", () => {
     expect(reconnect.device.publicKeyB64).toBe(signIn.device.publicKeyB64);
     expect(saved.get("srv_test_123")?.publicKeyB64).toBe(signIn.device.publicKeyB64);
     expect(JSON.stringify(dialed[1])).not.toContain("owner-password");
+    expect(client.signedInAnew).toBe(true);
   });
 
   it("keeps the saved key when the host is open and takes no password", async () => {
@@ -706,16 +708,18 @@ describe("DaemonClient device authentication and access SDK", () => {
     expect(hellos).toHaveLength(2);
     expect(hellos[1].auth).toBeUndefined();
     expect(hellos[1].device.publicKeyB64).toBe(previous.publicKeyB64);
+    expect(client.signedInAnew).toBe(false);
   });
 
   it.each([
     ["is from before accounts", { legacyDaemon: {}, features: { daemonAccounts: false } }],
     ["takes the proof but names no account", { omitAccountAfterProof: true }],
   ])("keeps sending the password when the daemon %s", async (_case, daemon) => {
-    const { previous, saved, hellos } = await signInWithPasswordThenReconnect(daemon);
+    const { previous, saved, hellos, client } = await signInWithPasswordThenReconnect(daemon);
 
     expect(hellos[1].auth).toEqual({ kind: "password", password: "owner-password" });
     expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous);
+    expect(client.signedInAnew).toBe(false);
   });
 
   it("gates access.* methods on features.daemonAccounts", async () => {

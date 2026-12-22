@@ -52,6 +52,7 @@ import { subscriptionFixture } from "./subscription-fixture";
 import type { HostConfirmationRequest } from "./host-confirmation";
 
 class FakeDaemonClient {
+  signedInAnew = false;
   supportsBackgroundWorkspaces(): boolean {
     return false;
   }
@@ -484,11 +485,11 @@ function encodeOfferUrl(payload: unknown): string {
   return `https://app.paseo.sh/#offer=${encoded}`;
 }
 
-/** A probe that signed in without redeeming an invitation. */
+/** A probe that took no new login. */
 function probeResult(
-  result: Omit<DaemonProbeResult<DaemonClient>, "redeemedInvite">,
+  result: Omit<DaemonProbeResult<DaemonClient>, "signedInAnew">,
 ): DaemonProbeResult<DaemonClient> {
-  return { ...result, redeemedInvite: false };
+  return { ...result, signedInAnew: false };
 }
 
 /** A connection handed over from a probe that redeemed no invitation. */
@@ -509,11 +510,11 @@ function enrollmentFixture() {
     /** How a current daemon answers a probe: one that carries an invitation redeems it. */
     async answerProbe(
       probe: Parameters<HostRuntimeControllerDeps["connectToDaemon"]>[0],
-      result: Omit<DaemonProbeResult<DaemonClient>, "redeemedInvite">,
+      result: Omit<DaemonProbeResult<DaemonClient>, "signedInAnew">,
     ): Promise<DaemonProbeResult<DaemonClient>> {
       if (!probe.invite) return probeResult(result);
       await keys.saveKeypair(result.serverId, keys.createKeypair());
-      return { ...result, redeemedInvite: true };
+      return { ...result, signedInAnew: true };
     },
   };
 }
@@ -7030,6 +7031,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
   it("superseding submitHostPassword closes a hanging password attempt and connects with the new password", async () => {
     const initialClient = makeConnectedProbeClient(5);
     const hangingClients: FakeDaemonClient[] = [];
+    const stuckConnecting = createDeferred<void>();
     const seenPasswords: Array<string | undefined> = [];
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
@@ -7039,7 +7041,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           const client = new FakeDaemonClient();
           if (currentHost.password === "stuck-password") {
             hangingClients.push(client);
-            client.connect = () => new Promise<void>(() => {});
+            client.connect = () => {
+              stuckConnecting.resolve();
+              return new Promise<void>(() => {});
+            };
           }
           return client as unknown as DaemonClient;
         },
@@ -7066,16 +7071,19 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
     );
 
-    const timedOut = await store.submitHostPassword("srv_pw_supersede", "stuck-password", {
-      timeoutMs: 25,
+    // Long enough that only the second submission can end the first.
+    const superseded = store.submitHostPassword("srv_pw_supersede", "stuck-password", {
+      timeoutMs: 60_000,
     });
-    expect(timedOut.status).toBe("failed");
+    await stuckConnecting.promise;
     expect(hangingClients).toHaveLength(1);
 
     const recovered = await store.submitHostPassword("srv_pw_supersede", "working-password", {
       timeoutMs: 1_000,
     });
     expect(recovered).toEqual({ status: "online" });
+    await expect(superseded).resolves.toMatchObject({ status: "failed" });
+    expect(store.getSnapshot("srv_pw_supersede")?.client).not.toBe(hangingClients[0]);
     expect(hangingClients[0]?.getConnectionState()).toEqual({
       status: "disconnected",
       reason: "client_closed",

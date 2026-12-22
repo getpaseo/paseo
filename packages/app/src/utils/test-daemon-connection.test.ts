@@ -10,6 +10,7 @@ import { createHostLogger } from "@/runtime/host-logger";
 class FakeDaemonClient implements DaemonProbeClient {
   readonly lastError: string | null;
   private connected = false;
+  signedInAnew = false;
 
   constructor(
     private readonly probe: FakeDaemonProbe,
@@ -23,7 +24,7 @@ class FakeDaemonClient implements DaemonProbeClient {
       throw this.probe.nextConnectError;
     }
     this.connected = true;
-    if (this.probe.nextRedeemsInvite) this.config.onInviteConsumed?.();
+    this.signedInAnew = this.probe.nextSignsInAnew;
   }
 
   getLastServerInfoMessage() {
@@ -47,7 +48,7 @@ class FakeDaemonProbe {
   clientIdsRequested = 0;
   nextConnectError: Error | null = null;
   nextLastError: string | null = null;
-  nextRedeemsInvite = false;
+  nextSignsInAnew = false;
 
   readonly deps: DaemonConnectionDependencies<FakeDaemonClient> = {
     createLogger: (readServerId) => {
@@ -140,22 +141,19 @@ describe("test-daemon-connection connectToDaemon", () => {
     }
   });
 
-  it.each([true, false])(
-    "reports whether the daemon redeemed the invitation (%s)",
-    async (redeems) => {
-      const { connectToDaemon } = await import("./test-daemon-connection");
-      probe.nextRedeemsInvite = redeems;
+  it.each([true, false])("reports whether the client took a new login (%s)", async (anew) => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    probe.nextSignsInAnew = anew;
 
-      const result = await connectToDaemon(
-        { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" },
-        { invite: "inv_probe" },
-        probe.deps,
-      );
-      await result.client.close();
+    const result = await connectToDaemon(
+      { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" },
+      { invite: "inv_probe" },
+      probe.deps,
+    );
+    await result.client.close();
 
-      expect(result.redeemedInvite).toBe(redeems);
-    },
-  );
+    expect(result.signedInAnew).toBe(anew);
+  });
 
   it("reuses the app clientId for direct connections", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");

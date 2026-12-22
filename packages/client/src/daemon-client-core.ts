@@ -1983,6 +1983,7 @@ export class DaemonClientCore {
    * key made before the daemon said who it is.
    */
   private helloDeviceKey: HelloDeviceKey | null = null;
+  private tookNewLogin = false;
   /** Kept across attempts, so a retried invitation carries the key it was first sent with. */
   private enrollmentKeypair: DeviceKeypair | null = null;
   /** The serverId the daemon at this URL last named in a challenge. */
@@ -10224,12 +10225,18 @@ export class DaemonClientCore {
     );
   }
 
+  /** The daemon took a new login from this client: it redeemed the invitation or kept a new key. */
+  get signedInAnew(): boolean {
+    return this.tookNewLogin;
+  }
+
   private saveAdmittedDeviceKey(serverInfo: ServerInfoStatusPayload, proved: boolean): void {
     const { serverId } = serverInfo;
     const deviceKey = this.helloDeviceKey;
     if (deviceKey?.serverId !== serverId) return;
     // A new key replaces the saved one only when the daemon took it: proof, then an account.
     if (deviceKey.enrolling && (!proved || serverInfo.currentAccount === undefined)) return;
+    if (deviceKey.enrolling) this.tookNewLogin = true;
     // Sending the password again would enroll this device anew after it has been revoked.
     if (deviceKey.enrolling && serverInfo.features?.daemonAccounts === true) {
       this.pendingPassword = undefined;
@@ -10264,6 +10271,7 @@ export class DaemonClientCore {
     ) {
       this.pendingInvite = undefined;
       this.sentInviteInHello = false;
+      this.tookNewLogin = true;
       try {
         this.config.onInviteConsumed?.();
       } catch (error) {
