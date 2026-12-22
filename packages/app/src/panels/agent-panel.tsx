@@ -30,8 +30,11 @@ import invariant from "tiny-invariant";
 import { shallow, useShallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useAgentStreamTail } from "@/agent-stream/use-agent-stream-tail";
-import { supportsSynchronousInitialEndPin } from "@/agent-stream/native-end-pin";
-import { AgentStreamView, type AgentStreamViewHandle } from "@/agent-stream/view";
+import {
+  AgentStreamView,
+  hasSynchronousInitialStreamPlacement,
+  type AgentStreamViewHandle,
+} from "@/agent-stream/view";
 import { CHAT_COLUMN_RAIL_DATASET, ChatColumnRailSurface } from "@/chat-rail";
 import { ArchivedAgentCallout } from "@/components/archived-agent-callout";
 import { ComposerDock } from "@/composer/dock";
@@ -1531,15 +1534,18 @@ function useHistoryPresentation({
     (state) => selectAgentLoadingWait(state.sessions[serverId], agentId).source === "host",
   );
   const awaitsHostHistory = !hasCachedHistory && isHistorySourceHost;
-  const presentation = resolveHistoryPresentation({
+  const presentationInput = {
     isNative,
-    supportsSynchronousInitialEndPin,
+    hasSynchronousInitialPlacement: hasSynchronousInitialStreamPlacement(),
     isInitialHistoryLoading,
     hasDraft: draft !== null,
     showHistorySyncError,
     showHistorySyncOverlay,
     isSwitchCovering,
     awaitsHostHistory,
+  };
+  const presentation = resolveHistoryPresentation({
+    ...presentationInput,
     isRevealed,
   });
   const resolveContent = (isHidden: boolean) =>
@@ -1553,7 +1559,11 @@ function useHistoryPresentation({
   const onInitialHistoryVisibilityChange = useStableEvent((visible: boolean) => {
     onInitialHistoryOverlayVisibilityChange(visible);
     if (!switchDestination) return;
-    const nextContent = resolveContent(presentation.waitForVisibility && !visible);
+    const nextPresentation = resolveHistoryPresentation({
+      ...presentationInput,
+      isRevealed: visible,
+    });
+    const nextContent = resolveContent(nextPresentation.isInitialHistoryHidden);
     if (nextContent.kind === "fallthrough") {
       switchDestination.present(nextContent);
     }

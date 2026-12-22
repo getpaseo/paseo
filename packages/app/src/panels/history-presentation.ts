@@ -1,6 +1,6 @@
 export interface HistoryPresentationInput {
   isNative: boolean;
-  supportsSynchronousInitialEndPin: boolean;
+  hasSynchronousInitialPlacement: boolean;
   isInitialHistoryLoading: boolean;
   hasDraft: boolean;
   showHistorySyncError: boolean;
@@ -11,7 +11,6 @@ export interface HistoryPresentationInput {
 }
 
 export interface HistoryPresentationState {
-  waitForVisibility: boolean;
   isInitialHistoryHidden: boolean;
   suppressInitialHide: boolean;
   showInitialHistoryOverlay: boolean;
@@ -29,13 +28,13 @@ export function resolveHistoryPresentation(
   // the replica is already warm. When native end-pinning paints bottom-aligned on Frame 1, cached
   // history renders immediately and only genuine initial fetches wait on visibility.
   const waitForVisibility =
-    input.isNative && !input.supportsSynchronousInitialEndPin
+    input.isNative && !input.hasSynchronousInitialPlacement
       ? !input.hasDraft && !input.showHistorySyncError
       : input.isInitialHistoryLoading;
   const isInitialHistoryHidden = waitForVisibility && !input.isRevealed;
   const suppressInitialHide =
     input.isSwitchCovering ||
-    (input.supportsSynchronousInitialEndPin &&
+    (input.hasSynchronousInitialPlacement &&
       !input.isInitialHistoryLoading &&
       !input.showHistorySyncOverlay);
   // Under a switch cover, placing local history needs no overlay: it would still be up for a frame
@@ -46,7 +45,6 @@ export function resolveHistoryPresentation(
     !input.isSwitchCovering && !isInitialHistoryHidden && !input.showHistorySyncOverlay;
 
   return {
-    waitForVisibility,
     isInitialHistoryHidden,
     suppressInitialHide,
     showInitialHistoryOverlay,

@@ -4,7 +4,7 @@ import { resolveHistoryPresentation } from "./history-presentation";
 function resolve(overrides: Partial<Parameters<typeof resolveHistoryPresentation>[0]> = {}) {
   return resolveHistoryPresentation({
     isNative: true,
-    supportsSynchronousInitialEndPin: false,
+    hasSynchronousInitialPlacement: false,
     isInitialHistoryLoading: false,
     hasDraft: false,
     showHistorySyncError: false,
@@ -21,13 +21,12 @@ describe("resolveHistoryPresentation", () => {
     it("renders cached history visible on Commit 1 without initial-fill overlay or LegendList hide", () => {
       const presentation = resolve({
         isNative: true,
-        supportsSynchronousInitialEndPin: true,
+        hasSynchronousInitialPlacement: true,
         isInitialHistoryLoading: false,
         isRevealed: false,
       });
 
       expect(presentation).toEqual({
-        waitForVisibility: false,
         isInitialHistoryHidden: false,
         suppressInitialHide: true,
         showInitialHistoryOverlay: false,
@@ -38,14 +37,13 @@ describe("resolveHistoryPresentation", () => {
     it("keeps the loading overlay active when an uncached workspace is fetching initial history", () => {
       const presentation = resolve({
         isNative: true,
-        supportsSynchronousInitialEndPin: true,
+        hasSynchronousInitialPlacement: true,
         isInitialHistoryLoading: true,
         awaitsHostHistory: true,
         isRevealed: false,
       });
 
       expect(presentation).toEqual({
-        waitForVisibility: true,
         isInitialHistoryHidden: true,
         suppressInitialHide: false,
         showInitialHistoryOverlay: true,
@@ -56,7 +54,7 @@ describe("resolveHistoryPresentation", () => {
     it("does not suppress initial hide while the history sync overlay is covering the pane", () => {
       const presentation = resolve({
         isNative: true,
-        supportsSynchronousInitialEndPin: true,
+        hasSynchronousInitialPlacement: true,
         isInitialHistoryLoading: false,
         showHistorySyncOverlay: true,
         isRevealed: false,
@@ -71,14 +69,13 @@ describe("resolveHistoryPresentation", () => {
     it("waits for placement and shows initial-fill overlay on Commit 1 when uncovered", () => {
       const presentation = resolve({
         isNative: true,
-        supportsSynchronousInitialEndPin: false,
+        hasSynchronousInitialPlacement: false,
         isInitialHistoryLoading: false,
         isSwitchCovering: false,
         isRevealed: false,
       });
 
       expect(presentation).toEqual({
-        waitForVisibility: true,
         isInitialHistoryHidden: true,
         suppressInitialHide: false,
         showInitialHistoryOverlay: true,
@@ -89,13 +86,12 @@ describe("resolveHistoryPresentation", () => {
     it("reveals once the list reports placement", () => {
       const presentation = resolve({
         isNative: true,
-        supportsSynchronousInitialEndPin: false,
+        hasSynchronousInitialPlacement: false,
         isInitialHistoryLoading: false,
         isRevealed: true,
       });
 
       expect(presentation).toEqual({
-        waitForVisibility: true,
         isInitialHistoryHidden: false,
         suppressInitialHide: false,
         showInitialHistoryOverlay: false,
@@ -106,7 +102,7 @@ describe("resolveHistoryPresentation", () => {
     it("suppresses LegendList hide and skips duplicate local overlay when the switch cover is up", () => {
       const presentation = resolve({
         isNative: true,
-        supportsSynchronousInitialEndPin: false,
+        hasSynchronousInitialPlacement: false,
         isInitialHistoryLoading: false,
         isSwitchCovering: true,
         awaitsHostHistory: false,
@@ -114,7 +110,6 @@ describe("resolveHistoryPresentation", () => {
       });
 
       expect(presentation).toEqual({
-        waitForVisibility: true,
         isInitialHistoryHidden: true,
         suppressInitialHide: true,
         showInitialHistoryOverlay: false,
@@ -133,11 +128,10 @@ describe("resolveHistoryPresentation", () => {
       expect(
         resolve({
           isNative: false,
-          supportsSynchronousInitialEndPin: false,
+          hasSynchronousInitialPlacement: false,
           isInitialHistoryLoading: false,
         }),
       ).toEqual({
-        waitForVisibility: false,
         isInitialHistoryHidden: false,
         suppressInitialHide: false,
         showInitialHistoryOverlay: false,
@@ -147,11 +141,10 @@ describe("resolveHistoryPresentation", () => {
       expect(
         resolve({
           isNative: false,
-          supportsSynchronousInitialEndPin: false,
+          hasSynchronousInitialPlacement: false,
           isInitialHistoryLoading: true,
         }),
       ).toEqual({
-        waitForVisibility: true,
         isInitialHistoryHidden: true,
         suppressInitialHide: false,
         showInitialHistoryOverlay: true,
