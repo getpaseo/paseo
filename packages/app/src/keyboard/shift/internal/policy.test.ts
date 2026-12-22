@@ -82,6 +82,13 @@ describe("resolveKeyboardShift", () => {
 });
 
 describe("resolveKeyboardLift", () => {
+  it("opens the gap only over the part of the keyboard covering the pane", () => {
+    const pane = { enabled: true, bottomClearance: 300, keyboardGap: 16 };
+    expect(resolveKeyboardLift({ ...pane, shift: 296 })).toBe(0);
+    expect(resolveKeyboardLift({ ...pane, shift: 308 })).toBe(16);
+    expect(resolveKeyboardLift({ ...pane, shift: 340 })).toBe(56);
+  });
+
   it("lifts a docked view by the whole shift", () => {
     expect(
       resolveKeyboardLift({ shift: 302, enabled: true, bottomClearance: 0, keyboardGap: 0 }),

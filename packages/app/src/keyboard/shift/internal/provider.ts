@@ -96,8 +96,9 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
       layoutShift,
       isMoving,
       bottomInset,
+      windowBottomInset: insets.bottom,
     }),
-    [bottomInset, isMoving, layoutShift, shift],
+    [bottomInset, insets.bottom, isMoving, layoutShift, shift],
   );
 
   return createElement(

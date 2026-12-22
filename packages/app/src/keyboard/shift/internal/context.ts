@@ -9,6 +9,7 @@ export interface KeyboardShiftContextValue {
   layoutShift: SharedValue<number>;
   isMoving: SharedValue<boolean>;
   bottomInset: SharedValue<number>;
+  windowBottomInset: number;
 }
 
 export const KeyboardShiftContext = createContext<KeyboardShiftContextValue | null>(null);
@@ -18,6 +19,8 @@ export const KeyboardShiftContext = createContext<KeyboardShiftContextValue | nu
  * above are not: it changes when a keyboard motion starts and ends, never per frame.
  */
 export const KeyboardTargetShiftContext = createContext(0);
+
+export const KeyboardViewportClearance = createContext(0);
 
 /** How the nearest KeyboardTranslateView moves its descendants with the keyboard. */
 export interface KeyboardTranslation {

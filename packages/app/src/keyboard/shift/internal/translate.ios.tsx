@@ -1,8 +1,12 @@
 import { useContext, useEffect, useMemo, useRef, type ReactNode, type Ref } from "react";
 import { Animated, useAnimatedValue, View, type ViewProps } from "react-native";
 import { useKeyboardAnimation } from "react-native-keyboard-controller";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { KeyboardTargetShiftContext, KeyboardTranslationContext } from "./context";
+import {
+  KeyboardViewportClearance,
+  useKeyboardShift,
+  KeyboardTargetShiftContext,
+  KeyboardTranslationContext,
+} from "./context";
 import { useKeyboardTranslationScope } from "./measure";
 import { resolveKeyboardLift } from "./policy";
 
@@ -42,16 +46,17 @@ const DrivenFrame = Animated.createAnimatedComponent(RestingFrame);
 export function KeyboardTranslateView({
   children,
   enabled = true,
-  bottomClearance = 0,
+  bottomClearance: localClearance = 0,
   keyboardGap = 0,
   style,
   ...props
 }: KeyboardTranslateViewProps) {
-  const insets = useSafeAreaInsets();
+  const bottomClearance = useContext(KeyboardViewportClearance) + localClearance;
+  const { windowBottomInset } = useKeyboardShift();
   const { height, progress } = useKeyboardAnimation();
   // Mirrors resolveKeyboardLift on the native driver: `overlap` is the negated shift.
   const translateY = useMemo(() => {
-    const overlap = Animated.add(height, Animated.multiply(progress, insets.bottom));
+    const overlap = Animated.add(height, Animated.multiply(progress, windowBottomInset));
     const lift = Animated.add(overlap, bottomClearance).interpolate({
       inputRange: [-1, 0],
       outputRange: [-1, 0],
@@ -59,13 +64,13 @@ export function KeyboardTranslateView({
       extrapolateRight: "clamp",
     });
     if (!(keyboardGap > 0)) return lift;
-    const gap = overlap.interpolate({
+    const gap = lift.interpolate({
       inputRange: [-keyboardGap, 0],
       outputRange: [-keyboardGap, 0],
       extrapolate: "clamp",
     });
     return Animated.add(lift, gap);
-  }, [bottomClearance, height, insets.bottom, keyboardGap, progress]);
+  }, [bottomClearance, height, windowBottomInset, keyboardGap, progress]);
   const enabledValue = useAnimatedValue(enabled ? 1 : 0);
   const keyboardStyle = useMemo(
     () => ({ transform: [{ translateY: Animated.multiply(translateY, enabledValue) }] }),

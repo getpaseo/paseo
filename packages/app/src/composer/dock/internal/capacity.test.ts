@@ -54,6 +54,20 @@ describe("composer bottom placement", () => {
 });
 
 describe("composer viewport", () => {
+  it("recalculates the reserved overlap when a pane moves above the keyboard", () => {
+    const pane = {
+      height: 600,
+      bottomInset: 24,
+      safeAreaBottom: 24,
+      keyboardGap: 16,
+      centered: false,
+      keyboardShift: 296,
+    };
+    const partial = updateComposerCapacity(undefined, { ...pane, bottomClearance: 256 });
+    expect(partial.capacity).toBe(515);
+    expect(updateComposerCapacity(partial, { ...pane, bottomClearance: 500 }).capacity).toBe(571);
+  });
+
   it("caps the complete compact composer at sixty percent of keyboard-reserved space", () => {
     const open = updateComposerCapacity(undefined, {
       height: 582,

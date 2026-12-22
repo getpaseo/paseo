@@ -1,9 +1,12 @@
+import { resolveKeyboardOverlap } from "@/keyboard/shift";
+
 interface ComposerGeometry {
   height: number;
   bottomInset: number;
   /** The keyboard also covers this space below its shift. */
   safeAreaBottom: number;
   keyboardShift: number;
+  bottomClearance?: number;
   /** A docked composer rises this much beyond the keyboard shift; see the placement. */
   keyboardGap: number;
   centered: boolean;
@@ -75,7 +78,10 @@ export function updateComposerCapacity(
     input.keyboardShift > 0 ? input.keyboardShift : (previous?.keyboardReserve ?? 0);
   return {
     keyboardReserve,
-    capacity: resolveComposerCapacity({ ...input, keyboardShift: keyboardReserve }),
+    capacity: resolveComposerCapacity({
+      ...input,
+      keyboardShift: resolveKeyboardOverlap(keyboardReserve, input.bottomClearance ?? 0),
+    }),
   };
 }
 
