@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { Platform } from "react-native";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
@@ -105,7 +104,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  (Platform as { OS: string }).OS = ORIGINAL_PLATFORM;
   if (root) {
     await act(async () => {
       root?.unmount();
@@ -198,7 +196,6 @@ async function renderAgentPanel() {
 }
 
 const HISTORY_LENGTH = 30;
-const EMPTY_CHAT_LINE = i18n.t("agentStream.empty");
 
 function makeHistory(): StreamItem[] {
   return Array.from({ length: HISTORY_LENGTH }, (_, index) => ({
@@ -234,13 +231,6 @@ function distanceFromNewestMessage(): number {
   return list.scrollHeight - list.clientHeight - list.scrollTop;
 }
 
-const ORIGINAL_PLATFORM = Platform.OS;
-
-/** Draws the chat with that platform's list. The rest of the panel stays the web one. */
-function setChatListPlatform(platform: string) {
-  (Platform as { OS: string }).OS = platform;
-}
-
 /** Resolves once the next frame is on screen, after everything that could still move it. */
 async function nextPaintedFrame() {
   await new Promise(requestAnimationFrame);
@@ -273,47 +263,30 @@ async function recordShownDistances(frameCount: number): Promise<number[]> {
 }
 
 describe("AgentPanel first visit to a chat with no local history", () => {
-  async function openChatThenDeliverHistory() {
+  // The list places itself at the newest message once, when it mounts. Mounted before its messages,
+  // it has nothing to place and is out of position when they arrive.
+  it("mounts the chat's list only once its history arrives", async () => {
     await renderAgentPanel();
     await expect.element(page.getByTestId("message-input-root")).toBeVisible();
     await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
-    await deliverHistory(makeHistory());
-    const distances = await recordShownDistances(30);
-    expect(findChatList()!.scrollHeight).toBeGreaterThan(findChatList()!.clientHeight);
-    return distances;
-  }
-
-  it("shows the newest message from the first frame with history", async () => {
-    const distances = await openChatThenDeliverHistory();
-
-    // Every frame, so a chat that opens short and then corrects itself fails too.
-    expect(distances.filter((distance) => distance > 1)).toEqual([]);
-    await expect.element(page.getByText(`Message ${HISTORY_LENGTH}`)).toBeInViewport();
-  });
-
-  // A list mounted before its messages has spent its initial placement by the time they arrive.
-  // Only where it comes to rest counts here: a device's end pin is native code that a browser does
-  // not run, so the frames before that say nothing about a phone.
-  it.each(["android", "ios"])(
-    "comes to rest at the newest message with the %s list",
-    async (platform) => {
-      setChatListPlatform(platform);
-      const distances = await openChatThenDeliverHistory();
-
-      expect(distances.at(-1)).toBeLessThanOrEqual(1);
-      await expect.element(page.getByText(`Message ${HISTORY_LENGTH}`)).toBeInViewport();
-    },
-  );
-
-  it("invites a first message only once the chat's empty history arrives", async () => {
-    setChatListPlatform("android");
-    await renderAgentPanel();
-    await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
-    expect(page.getByText(EMPTY_CHAT_LINE).query()).toBeNull();
+    expect(findChatList()).toBeNull();
 
     await deliverHistory([]);
 
-    await expect.element(page.getByText(EMPTY_CHAT_LINE)).toBeVisible();
+    await expect.poll(findChatList).not.toBeNull();
+  });
+
+  it("shows the newest message from the first frame with history", async () => {
+    await renderAgentPanel();
+    await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
+
+    await deliverHistory(makeHistory());
+
+    // Every frame, so a chat that opens short and then corrects itself fails too.
+    const distances = await recordShownDistances(30);
+    expect(findChatList()!.scrollHeight).toBeGreaterThan(findChatList()!.clientHeight);
+    expect(distances.filter((distance) => distance > 1)).toEqual([]);
+    await expect.element(page.getByText(`Message ${HISTORY_LENGTH}`)).toBeInViewport();
   });
 });
 
@@ -353,8 +326,6 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
       disconnectHost();
     });
 
-    // Unlike the web list, the native one invites a first message even above a composer.
-    setChatListPlatform("android");
     await renderAgentPanel();
 
     const placeholder = page.getByTestId("agent-history-offline");
@@ -365,8 +336,8 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
     await expect.element(page.getByTestId("message-input-root")).toBeVisible();
     expect(page.getByTestId("agent-history-overlay").query()).toBeNull();
     expect(page.getByTestId("agent-reconnecting-toast").query()).toBeNull();
-    // Nothing has loaded, so the chat must not claim to be empty.
-    expect(page.getByText(EMPTY_CHAT_LINE).query()).toBeNull();
+    // Nothing has loaded, so there is no list to claim the chat is empty.
+    expect(findChatList()).toBeNull();
   });
 
   it("reports a failed first load over the history with the host's reason and a retry", async () => {
