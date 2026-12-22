@@ -54,8 +54,23 @@ the program has set.
 - A view can mount before its session is created, and stays attached across a destroy and create.
 - A view with `presented` false is never repainted. Its terminal keeps taking output.
 - Nothing repaints between `replayBegin` and `replayEnd`, and a view drawn meanwhile keeps its old
-  background.
-- The view paints only the terminal's background color.
+  screen.
+- `fontFamily` takes a CSS font list. The first installed family sets the cell size and the others
+  are its fallbacks. Unset, the view uses 13 px Menlo on macOS and DejaVu Sans Mono elsewhere.
+- The view takes keyboard focus to draw its cursor. It handles no keys, pointer or wheel, and does
+  not report its cell size.
+
+### Painting
+
+- A program inside synchronized output (DEC 2026) keeps the previous screen for up to a second.
+- Box-drawing and block characters are drawn as rectangles on device pixels. Double lines, dashes
+  and diagonals come from the font.
+- Ghostty's dirty flags have one consumer, the session. Views of a session share its screen and
+  find what changed by comparing rows, so a view never clears a flag another still needs.
+- GPUI's `force_width` moves a glyph only when it lands more than a pixel off, and treats one that
+  advances less than half a cell as a mark on the glyph before. A run that does not come out as one
+  glyph per cell is shaped again cell by cell.
+- SGR blink is not animated.
 
 ## Test
 

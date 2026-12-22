@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_channel::{Receiver, Sender};
-use paseo_ghostty_vt::{Error, MouseTracking, Palette, Rgb, Terminal, TerminalOptions};
+use paseo_ghostty_vt::{Error, MouseTracking, Palette, Terminal, TerminalOptions};
+
+use crate::screen::Screen;
 
 /// The most output parsed under one lock, so that a large write never holds up
 /// a view for long.
@@ -125,9 +127,14 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    /// The color behind the text, or `None` without a terminal.
-    pub fn background(&self) -> Option<Rgb> {
-        self.session.background()
+    /// What to paint, or `None` without a terminal. See [`TerminalSession::screen`].
+    pub fn screen(&self, even_mid_frame: bool) -> Option<Arc<Screen>> {
+        self.session.screen(even_mid_frame)
+    }
+
+    /// Whether the program is in the middle of drawing a frame.
+    pub fn is_mid_frame(&self) -> bool {
+        self.session.is_mid_frame()
     }
 
     pub fn session_id(&self) -> &str {
@@ -160,16 +167,13 @@ pub struct TerminalSession {
 #[derive(Default)]
 struct State {
     terminal: Option<Terminal>,
-    replay: Option<Replay>,
+    /// A replay is rebuilding the terminal.
+    replaying: bool,
+    /// What views last painted, and keep painting during a replay or a frame the
+    /// program has not finished.
+    screen: Option<Arc<Screen>>,
     modes: ReportedModes,
     viewers: Vec<ViewerSlot>,
-}
-
-/// A replay that is rebuilding the terminal.
-#[derive(Clone, Copy)]
-struct Replay {
-    /// What views keep painting until it ends.
-    background: Option<Rgb>,
 }
 
 struct ViewerSlot {
@@ -197,15 +201,30 @@ impl State {
         self.viewers.iter_mut().for_each(ViewerSlot::wake);
     }
 
-    fn live_background(&mut self) -> Option<Rgb> {
-        let frame = self.terminal.as_mut()?.frame().ok()?;
-        Some(frame.colors().background)
+    fn is_mid_frame(&self) -> bool {
+        self.terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.input_modes().synchronized_output)
+    }
+
+    /// Brings the screen up to date, unless a replay or the program's unfinished
+    /// frame holds it back.
+    fn refresh(&mut self, even_mid_frame: bool) {
+        if self.replaying || (!even_mid_frame && self.is_mid_frame()) {
+            return;
+        }
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+        if let Ok(mut frame) = terminal.frame() {
+            self.screen = Some(Screen::capture(&mut frame, self.screen.as_ref()));
+        }
     }
 
     /// Shows a change, unless a replay is still building it up. Returns the
     /// input modes if the change moved them.
     fn publish(&mut self) -> Option<ReportedModes> {
-        if self.replay.is_some() {
+        if self.replaying {
             return None;
         }
         self.repaint();
@@ -226,10 +245,8 @@ impl TerminalSession {
     /// Resets the terminal and holds repaints until [`Self::replay_end`].
     pub fn replay_begin(&self) {
         let mut state = lock(&self.state);
-        if state.replay.is_none() {
-            let background = state.live_background();
-            state.replay = Some(Replay { background });
-        }
+        state.refresh(false);
+        state.replaying = true;
         if let Some(terminal) = state.terminal.as_mut() {
             terminal.reset();
         }
@@ -237,7 +254,7 @@ impl TerminalSession {
 
     pub fn replay_end(&self) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
-        state.replay = None;
+        state.replaying = false;
         state.publish()
     }
 
@@ -255,13 +272,19 @@ impl TerminalSession {
         state.publish()
     }
 
-    /// The color behind the text, or `None` without a terminal.
-    pub fn background(&self) -> Option<Rgb> {
+    /// The viewport to paint, or `None` without a terminal.
+    ///
+    /// A replay, or a program inside synchronized output (DEC 2026), holds back
+    /// the previous screen. `even_mid_frame` overrides the latter, for a frame
+    /// that has taken too long.
+    pub fn screen(&self, even_mid_frame: bool) -> Option<Arc<Screen>> {
         let mut state = lock(&self.state);
-        match state.replay {
-            Some(replay) => replay.background,
-            None => state.live_background(),
-        }
+        state.refresh(even_mid_frame);
+        state.screen.clone()
+    }
+
+    pub fn is_mid_frame(&self) -> bool {
+        lock(&self.state).is_mid_frame()
     }
 
     fn change(
@@ -279,7 +302,8 @@ impl TerminalSession {
     fn install(&self, terminal: Terminal) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
         state.terminal = Some(terminal);
-        state.replay = None;
+        state.replaying = false;
+        state.screen = None;
         state.publish()
     }
 
@@ -287,7 +311,8 @@ impl TerminalSession {
     fn close(&self) -> bool {
         let mut state = lock(&self.state);
         state.terminal = None;
-        state.replay = None;
+        state.replaying = false;
+        state.screen = None;
         state.modes = ReportedModes::default();
         state.repaint();
         state.viewers.is_empty()
@@ -302,7 +327,7 @@ impl TerminalSession {
 
     fn set_presented(&self, id: u64, presented: bool) {
         let mut state = lock(&self.state);
-        let replaying = state.replay.is_some();
+        let replaying = state.replaying;
         let Some(viewer) = state.viewers.iter_mut().find(|viewer| viewer.id == id) else {
             return;
         };
@@ -315,7 +340,7 @@ impl TerminalSession {
     fn claim_repaint(&self, id: u64) -> bool {
         let mut state = lock(&self.state);
         // The end of the replay wakes every view again.
-        if state.replay.is_some() {
+        if state.replaying {
             return false;
         }
         let Some(viewer) = state.viewers.iter_mut().find(|viewer| viewer.id == id) else {
@@ -336,7 +361,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use paseo_ghostty_vt::CharacterWidths;
+    use paseo_ghostty_vt::{CharacterWidths, Rgb};
 
     use super::*;
 
@@ -355,6 +380,10 @@ pub(crate) mod tests {
         registry.create("a", options()).unwrap();
         let session = registry.get("a").unwrap();
         (registry, session)
+    }
+
+    fn background(screen: Option<Arc<Screen>>) -> Option<Rgb> {
+        screen.map(|screen| screen.background)
     }
 
     #[test]
@@ -435,10 +464,33 @@ pub(crate) mod tests {
         session.replay_begin();
         session.set_palette(&themed(20)).unwrap();
         session.replay_begin();
-        assert_eq!(session.background(), Some(Rgb { r: 10, g: 0, b: 0 }));
+        assert_eq!(
+            background(session.screen(false)),
+            Some(Rgb { r: 10, g: 0, b: 0 })
+        );
 
         session.replay_end();
-        assert_eq!(session.background(), Some(Rgb { r: 20, g: 0, b: 0 }));
+        assert_eq!(
+            background(session.screen(false)),
+            Some(Rgb { r: 20, g: 0, b: 0 })
+        );
+    }
+
+    #[test]
+    fn an_unfinished_frame_holds_back_the_screen_until_forced() {
+        let (_registry, session) = session();
+        session.write(b"old");
+        let before = session.screen(false).unwrap();
+
+        session.write(b"\x1b[?2026h\x1b[Hnew");
+
+        assert!(session.is_mid_frame());
+        assert!(Arc::ptr_eq(&session.screen(false).unwrap(), &before));
+        let forced = session.screen(true).unwrap();
+        assert_eq!(forced.rows[0].cell(0).unwrap().text, "n");
+
+        session.write(b"\x1b[?2026l");
+        assert!(!session.is_mid_frame());
     }
 
     #[test]
@@ -469,16 +521,16 @@ pub(crate) mod tests {
     fn a_view_stays_attached_from_before_create_until_after_destroy() {
         let registry = Arc::<SessionRegistry>::default();
         let (viewer, wakeups) = registry.attach("a", true);
-        assert_eq!(viewer.background(), None);
+        assert_eq!(viewer.screen(false), None);
         wakeups.try_recv().unwrap();
 
         registry.create("a", options()).unwrap();
         wakeups.try_recv().unwrap();
-        assert!(viewer.background().is_some());
+        assert!(viewer.screen(false).is_some());
 
         registry.destroy("a");
         wakeups.try_recv().unwrap();
-        assert_eq!(viewer.background(), None);
+        assert_eq!(viewer.screen(false), None);
 
         registry.create("a", options()).unwrap();
         assert!(wakeups.try_recv().is_ok());

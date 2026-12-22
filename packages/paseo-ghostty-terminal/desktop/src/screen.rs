@@ -1,0 +1,233 @@
+//! An owned copy of the viewport, which the painter reads without holding up the
+//! parser. Ghostty's dirty flags have one consumer, and this is it: every view of
+//! a session paints from the same screen and tells what changed by comparing rows.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use paseo_ghostty_vt::{CellStyle, CellWidth, Cursor, Dirty, Frame, Rgb, RowId};
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Screen {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor_color: Option<Rgb>,
+    pub cursor: Cursor,
+    /// Top to bottom. A row that did not change is the same `Arc` as before,
+    /// even if it scrolled.
+    pub rows: Vec<Arc<Row>>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Row {
+    id: RowId,
+    text: String,
+    cells: Vec<Cell>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Cell {
+    /// Where the cell's text ends in [`Row::text`].
+    text_end: u32,
+    width: CellWidth,
+    foreground: Rgb,
+    background: Option<Rgb>,
+    style: CellStyle,
+}
+
+/// One cell of a [`Row`].
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenCell<'a> {
+    pub column: u16,
+    /// The grapheme cluster. Empty for a blank cell.
+    pub text: &'a str,
+    pub width: CellWidth,
+    /// The text color, before faint or inverse are applied.
+    pub foreground: Rgb,
+    /// `None` when the cell has the terminal's own background.
+    pub background: Option<Rgb>,
+    pub style: CellStyle,
+}
+
+impl Row {
+    pub fn cells(&self) -> impl Iterator<Item = ScreenCell<'_>> {
+        let mut start = 0;
+        self.cells.iter().zip(0u16..).map(move |(cell, column)| {
+            let text: Range<usize> = start..cell.text_end as usize;
+            start = text.end;
+            ScreenCell {
+                column,
+                text: &self.text[text],
+                width: cell.width,
+                foreground: cell.foreground,
+                background: cell.background,
+                style: cell.style,
+            }
+        })
+    }
+
+    pub fn cell(&self, column: u16) -> Option<ScreenCell<'_>> {
+        self.cells().nth(usize::from(column))
+    }
+}
+
+impl Screen {
+    /// Copies what changed since `previous` and marks the terminal clean.
+    pub fn capture(frame: &mut Frame<'_>, previous: Option<&Arc<Screen>>) -> Arc<Screen> {
+        let dirty = frame.dirty();
+        let colors = frame.colors();
+        let (foreground, background) = (colors.foreground, colors.background);
+        let cursor_color = colors.cursor;
+        let cursor = frame.cursor();
+        let previous_rows = previous.map_or(&[][..], |screen| &screen.rows);
+
+        let mut rows = Vec::with_capacity(previous_rows.len());
+        let mut source = frame.rows();
+        while let Some(mut row) = source.next() {
+            let id = row.id();
+            let in_place = previous_rows.get(usize::from(row.index()));
+            let untouched = dirty != Dirty::Full && !row.is_dirty();
+            if let Some(same) = in_place.filter(|old| untouched && old.id == id) {
+                rows.push(same.clone());
+                continue;
+            }
+            let mut text = String::new();
+            let mut cells = Vec::new();
+            let mut row_cells = row.cells();
+            while let Some(cell) = row_cells.next() {
+                cell.text(&mut text);
+                cells.push(Cell {
+                    text_end: text.len() as u32,
+                    width: cell.width(),
+                    foreground: cell.foreground(),
+                    background: cell.background(),
+                    style: cell.style(),
+                });
+            }
+            let copy = Row { id, text, cells };
+            // A full repaint marks everything dirty; only real changes should
+            // cost a new layout.
+            let unchanged = in_place
+                .filter(|old| old.id == id)
+                .or_else(|| previous_rows.iter().find(|old| old.id == id))
+                .filter(|old| ***old == copy);
+            rows.push(unchanged.cloned().unwrap_or_else(|| Arc::new(copy)));
+        }
+        frame.mark_clean();
+
+        let screen = Screen {
+            foreground,
+            background,
+            cursor_color,
+            cursor,
+            rows,
+        };
+        match previous {
+            Some(previous) if **previous == screen => previous.clone(),
+            _ => Arc::new(screen),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paseo_ghostty_vt::{Palette, Terminal};
+
+    use super::*;
+    use crate::session::tests::options;
+
+    fn terminal(output: &str) -> Terminal {
+        let mut terminal = Terminal::new(options()).unwrap();
+        terminal.write(output.as_bytes());
+        terminal
+    }
+
+    fn capture(terminal: &mut Terminal, previous: Option<&Arc<Screen>>) -> Arc<Screen> {
+        Screen::capture(&mut terminal.frame().unwrap(), previous)
+    }
+
+    fn text(row: &Row) -> String {
+        row.cells()
+            .map(|cell| if cell.text.is_empty() { " " } else { cell.text })
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    /// The rows of `after` that are not the same allocation as any in `before`.
+    fn replaced(before: &Screen, after: &Screen) -> Vec<String> {
+        after
+            .rows
+            .iter()
+            .filter(|row| !before.rows.iter().any(|old| Arc::ptr_eq(old, row)))
+            .map(|row| text(row))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_rows_that_changed_are_copied() {
+        let mut terminal = terminal("one\r\ntwo\r\nthree");
+        let first = capture(&mut terminal, None);
+
+        terminal.write(b"\x1b[2;1HTWO");
+        let second = capture(&mut terminal, Some(&first));
+
+        assert_eq!(replaced(&first, &second), ["TWO"]);
+        assert_eq!(terminal.frame().unwrap().dirty(), Dirty::Clean);
+    }
+
+    #[test]
+    fn a_row_that_scrolls_is_not_copied_again() {
+        let lines: Vec<String> = (0..24).map(|line| format!("line {line}")).collect();
+        let mut terminal = terminal(&lines.join("\r\n"));
+        let first = capture(&mut terminal, None);
+
+        terminal.write(b"\r\nnext");
+        let second = capture(&mut terminal, Some(&first));
+
+        assert_eq!(replaced(&first, &second), ["next"]);
+        assert!(Arc::ptr_eq(&second.rows[0], &first.rows[1]));
+    }
+
+    #[test]
+    fn a_theme_change_copies_the_rows_it_recolors() {
+        let mut terminal = terminal("\x1b[38;2;1;2;3mfixed\x1b[0m");
+        let first = capture(&mut terminal, None);
+
+        let palette = Palette {
+            foreground: Rgb { r: 9, g: 9, b: 9 },
+            background: Rgb { r: 1, g: 1, b: 1 },
+            ..Palette::default()
+        };
+        terminal.set_palette(&palette).unwrap();
+        let second = capture(&mut terminal, Some(&first));
+
+        assert_eq!(second.background, palette.background);
+        let cell = second.rows[1].cell(0).unwrap();
+        assert_eq!(cell.foreground, palette.foreground);
+    }
+
+    #[test]
+    fn a_reset_terminal_leaves_no_stale_rows() {
+        let mut terminal = terminal("stale\r\ntext");
+        let first = capture(&mut terminal, None);
+
+        terminal.reset();
+        let second = capture(&mut terminal, Some(&first));
+
+        assert!(second.rows.iter().all(|row| text(row).is_empty()));
+    }
+
+    #[test]
+    fn a_cursor_move_alone_is_a_new_screen_with_the_same_rows() {
+        let mut terminal = terminal("abc");
+        let first = capture(&mut terminal, None);
+        assert!(Arc::ptr_eq(&first, &capture(&mut terminal, Some(&first))));
+
+        terminal.write(b"\x1b[H");
+        let second = capture(&mut terminal, Some(&first));
+
+        assert_eq!(second.cursor.position.unwrap().column, 0);
+        assert!(replaced(&first, &second).is_empty());
+    }
+}

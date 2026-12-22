@@ -5,6 +5,8 @@
 //! its session is created and stays attached across a destroy and create.
 
 mod module;
+mod painter;
+mod screen;
 mod session;
 mod surface;
 mod view;
