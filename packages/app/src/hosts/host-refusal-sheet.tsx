@@ -17,6 +17,7 @@ import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import {
+  describePasswordRejection,
   getHostRefusalActionLabel,
   resolveHostRefusal,
   type HostRefusalAction,
@@ -281,10 +282,8 @@ function HostRefusalSheet({
         if (result.rejection.reason === "incorrect_password") {
           setPassword("");
           bumpResetCount();
-          setErrorMessage(t("hostRefusal.incorrectPassword.title"));
-          return;
         }
-        setErrorMessage(null);
+        setErrorMessage(describePasswordRejection({ rejection: result.rejection, hostName, t }));
         return;
       }
       const message = result.message || t("pairing.direct.errors.unableToConnect");
@@ -296,7 +295,7 @@ function HostRefusalSheet({
       setHostRefusalSubmitting(null);
       setIsSubmitting(false);
     }
-  }, [effectiveRejection, isSubmitting, password, serverId, submitHostPassword, t]);
+  }, [effectiveRejection, hostName, isSubmitting, password, serverId, submitHostPassword, t]);
 
   const handleSubmitPress = useCallback(() => {
     void handlePasswordSubmit();

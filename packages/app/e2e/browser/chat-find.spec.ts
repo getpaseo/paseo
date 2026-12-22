@@ -1,6 +1,7 @@
 import type { TestInfo } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import {
+  openAgentChat,
   openAgentRoute,
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
@@ -496,7 +497,7 @@ async function withFindComposer(page: Page, run: () => Promise<void>) {
   });
   try {
     await agent.client.waitForFinish(agent.agentId, 15_000);
-    await openAgentRoute(page, agent);
+    await openAgentChat(page, agent);
     await run();
   } finally {
     await agent.cleanup();

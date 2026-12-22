@@ -587,6 +587,19 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
   };
 }
 
+/** Whether an admitted login rests on something other than the daemon password. */
+function loginSurvivesPasswordChange(login: {
+  authMethod?: SessionAuthMethod;
+  credentialId?: string | null;
+}): boolean {
+  return (
+    login.authMethod === "local_credential" ||
+    login.authMethod === "hub" ||
+    // An enrolled device signed in with its key, so the password is not what admitted it.
+    Boolean(login.credentialId)
+  );
+}
+
 function toServerCapabilityState(params: {
   state: SpeechReadinessSnapshot["dictation"];
   reason: string;
@@ -3708,6 +3721,8 @@ export class VoiceAssistantWebSocketServer {
         daemonToolsConfig: true,
         providerInstallation: true,
         pluginAuthentication: true,
+        // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
+        providerInstances: true,
         ownedSubscriptions: true,
         providerOptionControls: true,
         entityMetadata: true,
@@ -4355,8 +4370,10 @@ export class VoiceAssistantWebSocketServer {
 
   private isProtectedPendingExempt(ws: WebSocketLike, pending: PendingConnection): boolean {
     return (
-      pending.admission?.authMethod === "local_credential" ||
-      pending.admission?.authMethod === "hub" ||
+      // A device sign-in that nothing has admitted yet is judged against the new policy once its
+      // proof arrives.
+      (pending.challengeState !== undefined && pending.admission === null) ||
+      (pending.admission !== null && loginSurvivesPasswordChange(pending.admission)) ||
       this.pluginSockets.get(ws)?.kind === "service"
     );
   }
@@ -4530,9 +4547,8 @@ export class VoiceAssistantWebSocketServer {
   ): boolean {
     return (
       connection.session.getSessionId() === exceptSessionId ||
-      connection.authMethod === "local_credential" ||
-      connection.authMethod === "hub" ||
-      connection.authMethod === "plugin"
+      connection.authMethod === "plugin" ||
+      loginSurvivesPasswordChange(connection)
     );
   }
 
@@ -4916,7 +4932,7 @@ export class VoiceAssistantWebSocketServer {
       pendingConnection.challengeState
     ) {
       const challengeState = pendingConnection.challengeState;
-      pendingConnection.challengeState = undefined;
+      // The challenge stays on the pending connection: it marks a device sign-in still in flight.
       pendingConnection.authenticating = true;
       void this.handleHelloProofSafely({
         ws,

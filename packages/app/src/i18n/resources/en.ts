@@ -2292,9 +2292,11 @@ export const en = {
       setInfo:
         "Other remote devices disconnect immediately and will need this password. This device stays connected.",
       setInfoAccessControl:
-        "A password keeps access control on. Other remote devices disconnect immediately and need the password or an invite. This device stays connected.",
+        "A password keeps access control on. Devices with their own access stay connected. Other remote connections disconnect immediately and need the password or an invite. This device stays connected.",
       changeInfo:
         "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      changeInfoAccessControl:
+        "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
       removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",
@@ -4110,6 +4112,45 @@ export const en = {
       loading: "Loading...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "Unable to update provider",
+      instance: {
+        saveField: "Save {{label}}",
+        clear: "Clear",
+        clearField: "Clear {{label}}",
+        secretSaved: "Saved",
+        notSet: "Not set",
+        settings: "Settings",
+        name: "Name",
+        description: "Description",
+        optional: "Optional",
+        namePlaceholder: "e.g. Work",
+        signInTitle: "Sign in from a terminal",
+        command: "command",
+        copySignInCommand: "Copy sign-in command",
+        duplicate: "Duplicate",
+        duplicateHint: "Another copy with its own settings and sign-in",
+        duplicateProvider: "Duplicate a provider",
+        base: "Provider",
+        separateFolder: "Separate folder",
+        separateFolderHint: "Its own sign-in and sessions, where the provider supports it",
+        create: "Create",
+        advanced: "Advanced",
+        advancedHint: "Read from config.json",
+        on: "On",
+        off: "Off",
+        launchCommand: "Launch command",
+        defaultValue: "Default",
+        environment: "Environment variables",
+        none: "None",
+        removeHint: "Deletes it with its folder and saved keys",
+        removeMessage:
+          "This deletes the provider, its separate folder and its saved keys. It cannot be undone.",
+        copyLabel: "Create a copy",
+        secretRequiredTitle: "{{field}} required",
+        secretRequiredDescription: "Enter the {{field}} in Settings below to finish setup.",
+        removeHintWithoutFolder: "Deletes it and its saved keys",
+        removeMessageWithoutFolder:
+          "This deletes the provider and its saved keys. It cannot be undone.",
+      },
       actions: {
         menu: "{{name}} actions",
         remove: "Remove provider",

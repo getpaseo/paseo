@@ -77,8 +77,10 @@ import {
   defaultDaemonConnectionDependencies,
   getConnectionHelloRejection,
   type DaemonProbeResult,
+  probeClient,
 } from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
+import { keepsSavedPassword } from "@/hosts/saved-password";
 import { revokeCredentialAndClose } from "./revoke-credential";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
@@ -269,12 +271,14 @@ export interface HostRuntimeControllerDeps {
     clientId: string;
     runtimeGeneration: number;
     deviceKeys: DeviceKeyStore;
+    enrollNewKey?: boolean;
   }) => DaemonClient;
   connectToDaemon: (input: {
     host: HostProfile;
     connection: HostConnection;
     timeoutMs?: number;
     invite?: string;
+    enrollNewKey?: boolean;
     deviceKeys: DeviceKeyStore;
   }) => Promise<DaemonProbeResult<DaemonClient>>;
   getClientId: () => Promise<string>;
@@ -296,13 +300,15 @@ export interface HostRuntimeStorage {
 export interface AdoptedConnection {
   connectionId: string;
   existingClient: DaemonClient;
-  /** The client redeemed an invitation, so it replaces the login of a host already running. */
-  redeemedInvite: boolean;
 }
+
+type PasswordSignIn =
+  | { status: "signed_in"; connectionId: string; client: DaemonClient }
+  | Exclude<HostPasswordSubmissionResult, { status: "online" }>;
 
 export interface HostRuntimeStartOptions {
   autoProbe?: boolean;
-  initialConnection?: Omit<AdoptedConnection, "redeemedInvite">;
+  initialConnection?: AdoptedConnection;
 }
 
 const PROBE_TICK_MS = 2_000;
@@ -756,6 +762,8 @@ export function buildRuntimeClientConfig(input: {
   capabilities?: DaemonClientConfig["capabilities"];
   getConnectedOrigin: (serverId: string) => DaemonClient;
   getDeviceKeyStore?: () => DeviceKeyStore;
+  /** Sign in with a new key, replacing this device's saved one once the host takes it. */
+  enrollNewKey?: boolean;
 }): DaemonClientConfig {
   const { host, connection, clientId, runtimeGeneration } = input;
   const appIdentity = resolveAppClientIdentity();
@@ -777,6 +785,7 @@ export function buildRuntimeClientConfig(input: {
       : { deviceKeyStore: (input.getDeviceKeyStore ?? getAppDeviceKeyStore)() }),
     ...(host.serverId && !isPlaceholderServerId(host.serverId) ? { serverId: host.serverId } : {}),
     ...(host.password ? { password: host.password } : {}),
+    ...(input.enrollNewKey ? { deviceAuthMode: "enroll" as const } : {}),
   } satisfies Omit<DaemonClientConfig, "url">;
   return buildRuntimeClientTransportConfig({
     host,
@@ -809,7 +818,7 @@ function createDefaultDeps(
   };
 
   return {
-    createClient: ({ host, connection, clientId, runtimeGeneration, deviceKeys }) =>
+    createClient: ({ host, connection, clientId, runtimeGeneration, deviceKeys, enrollNewKey }) =>
       new DaemonClient(
         buildRuntimeClientConfig({
           host,
@@ -819,9 +828,10 @@ function createDefaultDeps(
           capabilities: appCapabilities,
           getConnectedOrigin,
           getDeviceKeyStore: () => deviceKeys,
+          enrollNewKey,
         }),
       ),
-    connectToDaemon: async ({ host, connection, timeoutMs, invite, deviceKeys }) => {
+    connectToDaemon: async ({ host, connection, timeoutMs, invite, enrollNewKey, deviceKeys }) => {
       if (connection.type === "routed") {
         const client = new DaemonClient(
           await buildRoutedProbeClientConfig({
@@ -833,7 +843,7 @@ function createDefaultDeps(
         );
         try {
           await client.connect();
-          return { client, serverId: host.serverId, hostname: null, redeemedInvite: false };
+          return { client, serverId: host.serverId, hostname: null };
         } catch (error) {
           await client.close();
           throw error;
@@ -845,6 +855,7 @@ function createDefaultDeps(
           ...(host.serverId ? { serverId: host.serverId } : {}),
           ...(host.password ? { password: host.password } : {}),
           ...(invite ? { invite } : {}),
+          ...(enrollNewKey ? { enrollNewKey } : {}),
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           capabilities: appCapabilities,
           trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
@@ -887,6 +898,9 @@ export class HostRuntimeController {
   private deps: HostRuntimeControllerDeps;
   private onReconcileServerId: ((oldId: string, newId: string) => void) | null;
   private onRelayProtectedSecurityNegotiated: ((input: RelaySecurityPin) => void) | null;
+  private onAdmittedByKey: ((serverId: string) => void) | null;
+  /** The password sign-in under way, so a newer one or a stop can end it. */
+  private passwordSignIn: AbortController | null = null;
   private connectionMachineState: HostRuntimeConnectionMachineState;
   private connectionEpoch = 0;
   private snapshot: HostRuntimeSnapshot;
@@ -917,12 +931,14 @@ export class HostRuntimeController {
     deviceKeys?: AppDeviceKeyStore;
     onReconcileServerId?: (oldId: string, newId: string) => void;
     onRelayProtectedSecurityNegotiated?: (input: RelaySecurityPin) => void;
+    onAdmittedByKey?: (serverId: string) => void;
   }) {
     this.host = input.host;
     this.deps = input.deps ?? createDefaultDeps();
     this.deviceKeys = input.deviceKeys ?? getAppDeviceKeyStore();
     this.onReconcileServerId = input.onReconcileServerId ?? null;
     this.onRelayProtectedSecurityNegotiated = input.onRelayProtectedSecurityNegotiated ?? null;
+    this.onAdmittedByKey = input.onAdmittedByKey ?? null;
     this.connectionMachineState = {
       tag: "booting",
     };
@@ -984,6 +1000,7 @@ export class HostRuntimeController {
   }
 
   async stop(): Promise<void> {
+    this.passwordSignIn?.abort();
     this.hostUpdateVersion += 1;
     this.switchRequestVersion += 1;
     this.probeRequestVersion += 1;
@@ -1020,11 +1037,59 @@ export class HostRuntimeController {
   }
 
   /**
-   * Switches to the client that redeemed an invitation, even when the host is already online. The
-   * invitation may sign in another account, so everything learned before it is dropped.
+   * Switches to a client that is already connected, even when the host is online. Its login may be
+   * another account, so everything learned before it is dropped.
    */
-  onEnrolled(host: HostProfile, enrolled: AdoptedConnection): Promise<void> {
-    return this.enqueueHostUpdate(host, enrolled);
+  adopt(host: HostProfile, adopted: AdoptedConnection): Promise<void> {
+    return this.enqueueHostUpdate(host, adopted);
+  }
+
+  /**
+   * Signs in with the password over a client of its own, with a new key, leaving the current login
+   * and what is saved as they are. The caller decides what to keep once the host admits it. A later
+   * call ends the one before it.
+   */
+  async signInWithPassword(password: string, timeoutMs: number): Promise<PasswordSignIn> {
+    this.passwordSignIn?.abort();
+    const attempt = new AbortController();
+    this.passwordSignIn = attempt;
+    const deadline = Date.now() + timeoutMs;
+    const clientId = await this.deps.getClientId();
+    const connections = this.passwordSignInOrder();
+    let message = "";
+    for (const [index, connection] of connections.entries()) {
+      if (attempt.signal.aborted) break;
+      const client = this.deps.createClient({
+        host: { ...this.host, password },
+        connection,
+        clientId,
+        runtimeGeneration: this.snapshot.clientGeneration + 1,
+        deviceKeys: this.deviceKeys,
+        enrollNewKey: true,
+      });
+      client.setReconnectEnabled(false);
+      // Each connection gets its share of the time left, so one that hangs cannot use it all.
+      const share = (deadline - Date.now()) / (connections.length - index);
+      try {
+        await probeClient(client, share, attempt.signal);
+        return { status: "signed_in", connectionId: connection.id, client };
+      } catch (error) {
+        const rejection = getConnectionHelloRejection(error);
+        if (rejection) return { status: "rejected", rejection };
+        message = error instanceof Error ? error.message : String(error);
+      }
+    }
+    return { status: "failed", message };
+  }
+
+  /** The connection whose refusal asked for the password first, then the usual preference. */
+  private passwordSignInOrder(): HostConnection[] {
+    const first = [
+      ...this.refusedConnectionIds,
+      this.snapshot.activeConnectionId,
+      this.host.preferredConnectionId,
+    ].flatMap((id) => findConnectionById(this.host, id) ?? []);
+    return [...new Set([...first, ...this.host.connections])];
   }
 
   /** Stops this runtime for good and asks the host to revoke the credential it was using. */
@@ -1035,9 +1100,9 @@ export class HostRuntimeController {
     if (client) await revokeCredentialAndClose(client);
   }
 
-  private enqueueHostUpdate(host: HostProfile, enrolled?: AdoptedConnection): Promise<void> {
+  private enqueueHostUpdate(host: HostProfile, adopted?: AdoptedConnection): Promise<void> {
     const updateVersion = ++this.hostUpdateVersion;
-    const run = this.performUpdateHost(host, updateVersion, enrolled).finally(() => {
+    const run = this.performUpdateHost(host, updateVersion, adopted).finally(() => {
       if (this.hostUpdateInFlight === run) {
         this.hostUpdateInFlight = null;
       }
@@ -1054,10 +1119,10 @@ export class HostRuntimeController {
 
   private shouldResetProbesForUpdate(
     host: HostProfile,
-    enrolled: boolean,
+    adopting: boolean,
     passwordChanged: boolean,
   ): boolean {
-    if (enrolled || passwordChanged) return true;
+    if (adopting || passwordChanged) return true;
     if (!equal(this.host.connections, host.connections)) return true;
     return (
       this.host.preferredConnectionId !== host.preferredConnectionId &&
@@ -1102,25 +1167,29 @@ export class HostRuntimeController {
     });
   }
 
-  private async switchToEnrolledClient(enrolled: AdoptedConnection): Promise<void> {
+  private async switchToAdoptedClient(adopted: AdoptedConnection): Promise<void> {
     const replaced = this.releaseActiveClient();
-    await this.switchToConnection(enrolled);
+    await this.activateConnection(adopted);
     if (!replaced) return;
-    // Until the new key is stored, a relaunch still signs in with the replaced one.
-    if (!(await this.deviceKeys.isAdmittedKeyStored(this.host.serverId))) {
+    // Only a new login leaves the replaced credential unused, and until its key is stored a
+    // relaunch still signs in with that one.
+    const unused =
+      adopted.existingClient.signedInAnew &&
+      (await this.deviceKeys.isAdmittedKeyStored(this.host.serverId));
+    if (!unused) {
       await replaced.close().catch(() => undefined);
       return;
     }
-    await revokeCredentialAndClose(replaced, { replacedBy: enrolled.existingClient });
+    await revokeCredentialAndClose(replaced, { replacedBy: adopted.existingClient });
   }
 
   private async performUpdateHost(
     host: HostProfile,
     updateVersion: number,
-    enrolled?: AdoptedConnection,
+    adopted?: AdoptedConnection,
   ): Promise<void> {
     const passwordChanged = this.host.password !== host.password;
-    if (this.shouldResetProbesForUpdate(host, Boolean(enrolled), passwordChanged)) {
+    if (this.shouldResetProbesForUpdate(host, Boolean(adopted), passwordChanged)) {
       this.resetProbeState();
       this.resetSwitchCandidate();
       this.resetInactiveOnlineProbeBackoff();
@@ -1128,8 +1197,8 @@ export class HostRuntimeController {
     const previousHost = this.host;
     this.host = host;
     this.trackConnectionFirstSeen();
-    if (enrolled) {
-      await this.switchToEnrolledClient(enrolled);
+    if (adopted) {
+      await this.switchToAdoptedClient(adopted);
     } else {
       await this.reconcileActiveClientAfterHostUpdate({
         previousHost,
@@ -2067,7 +2136,10 @@ export class HostRuntimeController {
         });
         return;
       }
-      if (state.status === "connected") this.learnRelaySecurity(client, connection.id);
+      if (state.status === "connected") {
+        this.learnRelaySecurity(client, connection.id);
+        this.learnKeyAdmission(client);
+      }
       // Switch evidence belongs to the socket it was measured against.
       if (state.status !== "connected") {
         this.resetSwitchCandidate();
@@ -2145,6 +2217,14 @@ export class HostRuntimeController {
       serverId: this.host.serverId,
       daemonPublicKeyB64: connection.daemonPublicKeyB64,
     });
+  }
+
+  /** A host that keeps no password, having admitted this device's key, needs none from it again. */
+  private learnKeyAdmission(client: DaemonClient): void {
+    if (!this.host.password) return;
+    const serverInfo = client.getLastServerInfoMessage();
+    if (keepsSavedPassword(serverInfo) || !serverInfo?.currentCredentialId) return;
+    this.onAdmittedByKey?.(this.host.serverId);
   }
 
   adoptReconciledServerId(newServerId: string): void {
@@ -2233,6 +2313,16 @@ export function hasConfiguredLocalDaemonOverride(): boolean {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withPassword(host: HostProfile, password: string): HostProfile {
+  const { password: _previous, ...rest } = host;
+  return password ? { ...rest, password } : rest;
+}
+
+/** What this device saves of a password the host admitted. */
+function passwordToKeep(client: DaemonClient, admitted: string): string {
+  return keepsSavedPassword(client.getLastServerInfoMessage()) ? admitted : "";
 }
 
 async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
@@ -2668,9 +2758,7 @@ export class HostRuntimeStore {
         endpoint,
         useTls: input.useTls ?? false,
       },
-      ...(input.existingClient
-        ? { adopt: { client: input.existingClient, redeemedInvite: false } }
-        : {}),
+      ...(input.existingClient ? { adopt: input.existingClient } : {}),
     });
   }
 
@@ -2696,9 +2784,8 @@ export class HostRuntimeStore {
   }
 
   /**
-   * Signs in over one connection and keeps that client as the host's: after it redeems an
-   * invitation it is the only client signed in to the new account. Without that, a host that is
-   * already running keeps the login it has.
+   * Signs in over one connection and keeps that client as the host's: after a new login it is the
+   * only client signed in to that account.
    */
   private async probeAndAdopt(input: {
     /** Empty for an address that has not named its host yet. */
@@ -2728,17 +2815,21 @@ export class HostRuntimeStore {
       host: probeHost,
       connection,
       ...(invite ? { invite } : {}),
+      // A password someone typed is a new login.
+      ...(password ? { enrollNewKey: true } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       deviceKeys: this.deviceKeys,
     });
     const serverId = input.serverId || probe.serverId;
+    const kept = passwordToKeep(probe.client, password ?? "");
     const profile = await this.upsertHostConnection({
       serverId,
       label: input.label ?? probe.hostname ?? undefined,
-      password,
-      clearPassword: Boolean(invite && !password),
+      password: kept || undefined,
+      // A new login that keeps no password leaves a saved one unused.
+      clearPassword: !kept && Boolean(invite || password),
       connection,
-      adopt: { client: probe.client, redeemedInvite: probe.redeemedInvite },
+      adopt: probe.client,
     });
     return { profile, serverId, hostname: probe.hostname };
   }
@@ -2844,11 +2935,12 @@ export class HostRuntimeStore {
     if (target === "openProject") {
       const { offer, password } = parseOfferConnectionUrl(url);
       if (!(await this.confirmLink(offer))) return { status: "cancelled" };
-      if (offer.invite) {
+      // A credential is checked with the host before anything is saved.
+      if (offer.invite || password) {
         const result = await this.probeAndUpsertOffer(offer, password);
         return { status: "connected", serverId: result.serverId };
       }
-      const profile = await this.upsertConnectionFromOffer(offer, undefined, password);
+      const profile = await this.upsertConnectionFromOffer(offer);
       return { status: "connected", serverId: profile.serverId };
     }
     const pairing = this.beginLinkPairing();
@@ -2863,25 +2955,12 @@ export class HostRuntimeStore {
     }
   }
 
-  private async upsertConnectionFromOffer(
-    offer: ConnectionOffer,
-    label?: string,
-    password?: string,
-  ): Promise<HostProfile> {
+  private async upsertConnectionFromOffer(offer: ConnectionOffer): Promise<HostProfile> {
     const connection = relayConnectionFromOffer(offer);
     if (!connection.daemonPublicKeyB64) {
       throw new Error("daemonPublicKeyB64 is required");
     }
-    const profile = await this.upsertHostConnection({
-      serverId: offer.serverId,
-      label,
-      connection,
-    });
-    if (password) {
-      await this.setHostPassword(profile.serverId, password);
-      return this.hosts.find((host) => host.serverId === profile.serverId) ?? profile;
-    }
-    return profile;
+    return this.upsertHostConnection({ serverId: offer.serverId, connection });
   }
 
   private async probeAndUpsertOffer(
@@ -2974,12 +3053,15 @@ export class HostRuntimeStore {
   private async updateHost(
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
+    adopted?: AdoptedConnection,
   ): Promise<void> {
     const updatedAt = new Date().toISOString();
     const next = this.hosts.map((host) =>
       host.serverId === serverId ? { ...apply(host), updatedAt } : host,
     );
-    this.setHostsAndSync(next);
+    this.setHostsAndSync(next, {
+      initialConnectionByServerId: adopted && new Map([[serverId, adopted]]),
+    });
     await this.persistHosts();
   }
 
@@ -2988,41 +3070,54 @@ export class HostRuntimeStore {
   }
 
   async setHostPassword(serverId: string, password: string): Promise<void> {
-    await this.updateHost(serverId, (host) => {
-      const { password: _previous, ...rest } = host;
-      return password ? { ...rest, password } : rest;
-    });
+    await this.updateHost(serverId, (host) => withPassword(host, password));
   }
 
+  private async forgetSpentPassword(serverId: string): Promise<void> {
+    // Not until the key is stored: a relaunch without it would have no way back in.
+    if (!(await this.deviceKeys.isAdmittedKeyStored(serverId))) return;
+    await this.setHostPassword(serverId, "");
+  }
+
+  /**
+   * Signs in to a saved host as its Owner. Nothing saved changes until the host admits the password.
+   * A host with accounts then keeps this device signed in by a new key; an older one needs the
+   * password saved.
+   */
   async submitHostPassword(
     serverId: string,
     password: string,
     options?: { timeoutMs?: number },
   ): Promise<HostPasswordSubmissionResult> {
-    const existingHost = this.hosts.find((host) => host.serverId === serverId);
-    if (!existingHost) {
-      return { status: "failed", message: "Host not found" };
-    }
-    const previousPassword = existingHost.password ?? "";
-    await this.setHostPassword(serverId, password);
     const controller = this.controllers.get(serverId);
     if (!controller) {
       return { status: "failed", message: "Host not found" };
     }
     const timeoutMs = options?.timeoutMs ?? DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS;
-    const attempt =
-      previousPassword === password
-        ? controller.runProbeCycleNow({ clearRefusals: true })
-        : controller.waitForHostUpdate();
-    await waitWithTimeout(attempt, timeoutMs);
+    const signIn = await controller.signInWithPassword(password, timeoutMs);
+    if (signIn.status !== "signed_in") return signIn;
+    const { client, connectionId } = signIn;
+    if (this.controllers.get(serverId) !== controller) {
+      await client.close().catch(() => undefined);
+      return { status: "failed", message: "Host not found" };
+    }
+
+    const kept = passwordToKeep(client, password);
+    const saved = this.updateHost(serverId, (host) => withPassword(host, kept), {
+      connectionId,
+      existingClient: client,
+    });
+    // Taken before anything else can change the host, so it is this login's adoption.
+    const adoption = controller.waitForHostUpdate();
+    try {
+      await Promise.all([saved, waitWithTimeout(adoption, timeoutMs)]);
+    } catch (error) {
+      return { status: "failed", message: error instanceof Error ? error.message : String(error) };
+    }
     const snapshot = controller.getSnapshot();
-    if (snapshot.connectionStatus === "online") {
-      return { status: "online" };
-    }
-    if (snapshot.helloRejection) {
-      return { status: "rejected", rejection: snapshot.helloRejection };
-    }
-    return { status: "failed", message: snapshot.lastError ?? "" };
+    return snapshot.connectionStatus === "online"
+      ? { status: "online" }
+      : { status: "failed", message: snapshot.lastError ?? "" };
   }
 
   async setHostColor(serverId: string, color: HostColor): Promise<void> {
@@ -3138,7 +3233,7 @@ export class HostRuntimeStore {
     connection: HostConnection;
     preferConnection?: boolean;
     /** A signed-in probe to keep as this connection's client. */
-    adopt?: { client: DaemonClient; redeemedInvite: boolean };
+    adopt?: DaemonClient;
     replaceConnectionId?: string;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
@@ -3174,14 +3269,7 @@ export class HostRuntimeStore {
     this.setHostsAndSync(next, {
       initialConnectionByServerId: input.adopt
         ? new Map([
-            [
-              input.serverId,
-              {
-                connectionId: input.connection.id,
-                existingClient: input.adopt.client,
-                redeemedInvite: input.adopt.redeemedInvite,
-              },
-            ],
+            [input.serverId, { connectionId: input.connection.id, existingClient: input.adopt }],
           ])
         : undefined,
     });
@@ -3272,16 +3360,13 @@ export class HostRuntimeStore {
       const initialConnection = options?.initialConnectionByServerId?.get(host.serverId);
       const existing = this.controllers.get(host.serverId);
       if (existing) {
-        if (initialConnection?.redeemedInvite) {
-          void existing.onEnrolled(host, initialConnection);
+        if (initialConnection) {
+          void existing.adopt(host, initialConnection).catch(() => {
+            void initialConnection.existingClient.close().catch(() => undefined);
+          });
           continue;
         }
         void existing.updateHost(host);
-        if (initialConnection) {
-          void existing.activateConnection(initialConnection).catch(() => {
-            void initialConnection.existingClient.close().catch(() => undefined);
-          });
-        }
         continue;
       }
       const controller = new HostRuntimeController({
@@ -3290,6 +3375,10 @@ export class HostRuntimeStore {
         deviceKeys: this.deviceKeys,
         onReconcileServerId: (oldId, newId) => this.reconcileServerId(oldId, newId),
         onRelayProtectedSecurityNegotiated: (pin) => void this.pinRelayProtectedSecurity(pin),
+        onAdmittedByKey: (serverId) =>
+          void this.forgetSpentPassword(serverId).catch((error) =>
+            console.error("[HostRuntime] Failed to forget a saved password", error),
+          ),
       });
       this.controllers.set(host.serverId, controller);
       useSessionStore.getState().initializeSession(host.serverId, null);

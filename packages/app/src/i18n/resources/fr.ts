@@ -2338,9 +2338,11 @@ export const fr: TranslationResources = {
       setInfo:
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir ce mot de passe. Cet appareil reste connecté.",
       setInfoAccessControl:
-        "Un mot de passe maintient le contrôle d'accès activé. Les autres appareils distants sont immédiatement déconnectés et ont besoin du mot de passe ou d'une invitation. Cet appareil reste connecté.",
+        "Un mot de passe maintient le contrôle d'accès activé. Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le mot de passe ou une invitation. Cet appareil reste connecté.",
       changeInfo:
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir le nouveau mot de passe. Cet appareil reste connecté.",
+      changeInfoAccessControl:
+        "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
       removeWarning:
         "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
       removeWarningKeepsAccessControl:
@@ -4094,6 +4096,46 @@ export const fr: TranslationResources = {
       loading: "Chargement…",
       addErrorTitle: "Impossible d’ajouter le fournisseur",
       updateErrorTitle: "Impossible de mettre à jour le fournisseur",
+      instance: {
+        saveField: "Enregistrer {{label}}",
+        clear: "Effacer",
+        clearField: "Effacer {{label}}",
+        secretSaved: "Enregistré",
+        notSet: "Non défini",
+        settings: "Réglages",
+        name: "Nom",
+        description: "Description",
+        optional: "Facultatif",
+        namePlaceholder: "p. ex. Travail",
+        signInTitle: "Se connecter depuis un terminal",
+        command: "commande",
+        copySignInCommand: "Copier la commande de connexion",
+        duplicate: "Dupliquer",
+        duplicateHint: "Une autre copie avec ses réglages et sa connexion",
+        duplicateProvider: "Dupliquer un fournisseur",
+        base: "Fournisseur",
+        separateFolder: "Dossier séparé",
+        separateFolderHint: "Sa propre connexion et ses sessions, si le fournisseur le permet",
+        create: "Créer",
+        advanced: "Avancé",
+        advancedHint: "Lu depuis config.json",
+        on: "Activé",
+        off: "Désactivé",
+        launchCommand: "Commande de lancement",
+        defaultValue: "Par défaut",
+        environment: "Variables d'environnement",
+        none: "Aucune",
+        removeHint: "Le supprime avec son dossier et ses clés enregistrées",
+        removeMessage:
+          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Cette action est irréversible.",
+        copyLabel: "Créer une copie",
+        secretRequiredTitle: "{{field}} requis",
+        secretRequiredDescription:
+          "Saisissez {{field}} dans les réglages ci-dessous pour terminer la configuration.",
+        removeHintWithoutFolder: "Le supprime avec ses clés enregistrées",
+        removeMessageWithoutFolder:
+          "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",
+      },
       actions: {
         menu: "Actions de {{name}}",
         remove: "Supprimer le fournisseur",

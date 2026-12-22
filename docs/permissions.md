@@ -21,7 +21,8 @@ A pairing invitation is neither. It is an expiring, single-use exchange that cre
 
 The app keeps one device key per daemon, so hosts cannot correlate a device by its key and removing a host ends that host's login. These rules keep that true:
 
-- Every invitation enrolls a new key, saved only once the daemon admits it. Reusing the saved key would fail with `device_key_conflict` when the invitation names a different account or the key was revoked.
+- On a host with accounts, the password is an Owner sign-in and is never saved. The app sends it once with a new key and keeps only the key. A saved password would sign a revoked device back in as Owner, and would be refused after a rotation. A host without accounts has no device keys, so the app saves its password. A password saved by an older build is removed once the device's key is admitted.
+- Every invitation and password sign-in enrolls a new key, saved only once the daemon admits it. Reusing the saved key would fail with `device_key_conflict` when the invitation names a different account or the key was revoked.
 - Removing a host deletes its key. Removing it while connected revokes the credential first; offline, the daemon keeps listing the device.
 - Signing in with a new credential on a saved host revokes the old one, since its key is gone.
 - A refused connection never deletes a key. The relay can refuse a key that a direct connection to the same daemon is using.
@@ -29,6 +30,8 @@ The app keeps one device key per daemon, so hosts cannot correlate a device by i
 - A host without a key gets a new one. Never fall back to `@paseo:device-keypair-v1`, the single key older builds shared: it is copied once onto the hosts saved at upgrade, and a fallback would sign a removed and re-added host back in. If a copy fails, the next launch retries only the hosts still listed from the first attempt, and removing a host takes it off that list.
 
 The CLI and SDK file store (`client-keypair.json`) still holds one key for every daemon.
+
+A password change closes the sessions the old password admitted and keeps every session signed in with a device key.
 
 ## Permissions
 
