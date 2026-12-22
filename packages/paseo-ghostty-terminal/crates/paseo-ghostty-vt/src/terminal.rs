@@ -154,6 +154,10 @@ pub struct Terminal {
     pub(crate) gesture: Gesture,
 }
 
+// SAFETY: libghostty-vt ties no object to a thread. It asks only that calls on
+// one terminal be serialized, which `&mut self` and the `!Sync` handles give.
+unsafe impl Send for Terminal {}
+
 impl Terminal {
     pub fn new(options: TerminalOptions) -> Result<Terminal, Error> {
         let render = RenderState::new()?;

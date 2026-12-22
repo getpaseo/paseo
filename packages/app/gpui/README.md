@@ -37,7 +37,9 @@ development libraries, and Vulkan. The tested Linux x86_64 host already had
 most build tools; it additionally needed `libxkbcommon-x11-dev`. Microphone capture links ALSA, so
 install `libasound2-dev` (Debian, Ubuntu) or `alsa-lib-devel` (Fedora). A clean-machine
 prerequisite check is still needed. The first native build downloads dependencies
-and builds Rust/C++; allow several minutes and several GB of disk.
+and builds Rust/C++; allow several minutes and several GB of disk. It also fetches
+`libghostty-vt` for the [terminal host](../../paseo-ghostty-terminal/README.md), which
+needs libclang.
 
 `dev:gpui` bundles the app, autolinks native modules, builds, and opens the window.
 Restart after editing. It uses an offline production JavaScript bundle (`paseo.bundle`)
