@@ -738,18 +738,6 @@ function createSessionForWorkspaceTests(options: WorkspaceSessionOptions = {}): 
             updatedAt: "2026-03-01T12:00:00.000Z",
           }),
         ],
-        get: async (workspaceId: string) =>
-          workspaceId === "ws-repo-running"
-            ? createPersistedWorkspaceRecord({
-                workspaceId: "ws-repo-running",
-                projectId: "proj-repo-running",
-                cwd: REPO_CWD,
-                kind: "directory",
-                displayName: "repo",
-                createdAt: "2026-03-01T12:00:00.000Z",
-                updatedAt: "2026-03-01T12:00:00.000Z",
-              })
-            : null,
         upsert: async () => {},
         ...options.agentStorage,
       }),
@@ -3586,6 +3574,35 @@ test("fetch_agent_history_request pages tied archives from an unavailable provid
   expect(second.entries.map(({ agent }) => agent.id)).toEqual(["c"]);
   expect(second.entries[0]?.agent.providerUnavailable).toBe(true);
   expect(second.pageInfo).toMatchObject({ nextCursor: null, hasMore: false });
+});
+
+test("fetch_agent_history_request searches titles literally and ignoring case", async () => {
+  const { session, emitted } = historySession([], ["codex"]);
+  const titles = ["100% coverage", "snake_case rename", "back\\slash path", "ÉTÉ plan"];
+  const records = titles.map((title, index) =>
+    Object.assign(
+      makeStoredAgent({
+        id: `agent-${index}`,
+        workspaceId: "ws-history",
+        cwd: path.resolve("/tmp/history"),
+        updatedAt: "2026-03-01T12:00:00.000Z",
+        status: "idle",
+      }),
+      { title },
+    ),
+  );
+  session.agentStorage.listAll = async () => records;
+  async function found(search: string) {
+    await session.handleMessage({ type: "fetch_agent_history_request", requestId: search, search });
+    const response = emitted.pop();
+    if (response?.type !== "fetch_agent_history_response") throw Error(JSON.stringify(response));
+    return response.payload.entries.map(({ agent }) => agent.title);
+  }
+
+  expect(await found("100%")).toEqual(["100% coverage"]);
+  expect(await found("SNAKE_")).toEqual(["snake_case rename"]);
+  expect(await found("k\\s")).toEqual(["back\\slash path"]);
+  expect(await found("été")).toEqual(["ÉTÉ plan"]);
 });
 
 test("fetch_agent_history_request pages archived historical rows separately", async () => {

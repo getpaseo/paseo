@@ -7,8 +7,19 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
-import { AgentDirectory, createFetchAgentsPager, type BackgroundVisibility } from "./directory.js";
+import {
+  AgentDirectory,
+  createFetchAgentsPager,
+  type BackgroundVisibility,
+  type FetchAgentsSortKey,
+  type ScanAgentsInput,
+} from "./directory.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import type { SortSpec } from "../pagination/sortable-pager.js";
+import { openDaemonDatabase } from "../database/index.js";
+import { interceptDatabase, type RecordedQuery } from "../test-utils/database.js";
+import { agentStorageSchema, type StoredAgentRecord } from "./agent-storage.js";
+import { createManagedAgent } from "./test-utils/managed-agent.js";
 
 const NOW = "2026-03-01T12:00:00.000Z";
 
@@ -535,4 +546,168 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
   } finally {
     await rm(sortHome, { recursive: true, force: true });
   }
+});
+
+/** The value of the first case that holds. */
+function pick(...cases: [boolean, string][]): string | undefined {
+  return cases.find(([holds]) => holds)?.[1];
+}
+
+/**
+ * Enough agents to need several batches, with runs of equal timestamps that straddle them, every
+ * reason a listing leaves an agent out, and live agents to merge in between.
+ */
+async function seedHistory() {
+  const at = (seconds: number) => new Date(Date.parse(NOW) + seconds * 1000).toISOString();
+  const records: StoredAgentRecord[] = Array.from({ length: 1200 }, (_, index) => {
+    const tick = Math.floor(index / 7);
+    const every = (n: number) => index % n === 1;
+    return {
+      id: `agent-${String((index * 769) % 1200).padStart(4, "0")}`,
+      provider: pick([every(31), "uninstalled"], [every(37), "hidden-provider"]) ?? "codex",
+      cwd: home,
+      workspaceId: every(17) ? undefined : (pick([every(11), "hidden"]) ?? "open"),
+      title: every(4) ? null : `Task ${index % 9}`,
+      createdAt: at(-(index % 13)),
+      updatedAt: at(tick),
+      lastActivityAt: pick([every(5), at(tick + 40)], [every(3), at(tick - 40)]),
+      archivedAt: index % 3 === 0 ? at(Math.floor(index / 50)) : undefined,
+      lastStatus: every(41) ? "error" : "idle",
+      labels: every(29) ? { team: "a" } : {},
+      internal: every(19),
+      background: every(23),
+    };
+  });
+  for (const record of records) await storage.upsert(record);
+  const live = [0, 4, 500, 506, 507, 1199].map((index) => records[index]!);
+  return { records, live };
+}
+
+async function historyDirectory(input: { live: StoredAgentRecord[]; storage?: AgentStorage }) {
+  const workspaces = [workspace("open", false), workspace("hidden", true)];
+  const byId = new Map(input.live.map((record) => [record.id, record]));
+  return new AgentDirectory({
+    storage: input.storage ?? storage,
+    manager: {
+      listAgents: () =>
+        input.live.map((record) =>
+          Object.assign(createManagedAgent({ id: record.id, cwd: record.cwd }), {
+            workspaceId: record.workspaceId,
+            labels: record.labels ?? {},
+            internal: record.internal,
+            background: record.background,
+          }),
+        ),
+    },
+    workspaces: {
+      get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
+    },
+    projectLive: async (agent) =>
+      projectTestStoredAgent(byId.get(agent.id)!, { validProviders: registeredProviders }),
+    projectStored: (record, providers) =>
+      projectTestStoredAgent(record, { validProviders: providers }),
+    isProviderVisible: (provider) => provider !== "hidden-provider",
+    registeredProviders: () => registeredProviders,
+  });
+}
+
+test("a batched scan lists what sorting the whole directory lists, from any cursor", async () => {
+  const { live } = await seedHistory();
+  const history = await historyDirectory({ live });
+  const pager = createFetchAgentsPager();
+  const requests: Pick<ScanAgentsInput, "filter" | "narrow">[] = [
+    { filter: { includeArchived: true } },
+    { filter: { includeArchived: true, includeBackground: true } },
+    { filter: { includeArchived: true, includeBackground: "workspaces" } },
+    { filter: { includeArchived: false } },
+    { filter: { includeArchived: true }, narrow: { archivedOnly: true } },
+    { filter: { includeArchived: true, labels: { team: "a" } } },
+    { filter: { includeArchived: true }, narrow: { statuses: ["error"] } },
+    { filter: { includeArchived: true, workspaceId: "hidden", includeBackground: true } },
+  ];
+  const sorts: SortSpec<FetchAgentsSortKey>[][] = [
+    [{ key: "updated_at", direction: "desc" }],
+    [{ key: "updated_at", direction: "asc" }],
+    [{ key: "created_at", direction: "desc" }],
+    [{ key: "archived_at", direction: "desc" }],
+    [{ key: "archived_at", direction: "asc" }],
+    [{ key: "title", direction: "asc" }],
+    [
+      { key: "updated_at", direction: "desc" },
+      { key: "created_at", direction: "asc" },
+    ],
+  ];
+
+  for (const { filter, narrow } of requests) {
+    const candidates = await history.listCandidates({
+      ...filter,
+      workspaceIds: filter.workspaceId ? [filter.workspaceId] : undefined,
+      includeUnavailablePersisted: true,
+    });
+    const snapshots = new Map(candidates.map((row) => [row.id, row.snapshot()]));
+    // The caller's own check, which `narrow` leaves to it.
+    const kept = (id: string) => {
+      const agent = snapshots.get(id);
+      if (!agent?.workspaceId) return false;
+      if (narrow?.archivedOnly && !agent.archivedAt) return false;
+      return !narrow?.statuses || narrow.statuses.includes(agent.status);
+    };
+    for (const sort of sorts) {
+      const expected = pager
+        .sorted(candidates, sort)
+        .map((row) => row.id)
+        .filter(kept);
+      const positions = [-1, 0, 4, 5, 505, expected.length - 1];
+      for (const position of positions.filter((index) => index < expected.length)) {
+        const last = snapshots.get(expected[position] ?? "");
+        const cursor = last ? pager.decode(pager.encode(last, sort), sort) : null;
+        const scanned: string[] = [];
+        const scan = history.scan({
+          filter: { ...filter, includeUnavailablePersisted: true },
+          narrow,
+          sort,
+          cursor,
+          firstBatchSize: 5,
+        });
+        for await (const batch of scan) scanned.push(...batch.map((agent) => agent.id));
+        expect(scanned.filter(kept), JSON.stringify({ filter, narrow, sort, position })).toEqual(
+          expected.slice(position + 1),
+        );
+      }
+    }
+  }
+}, 60_000);
+
+test("a scan reads only the records it is asked to load", async () => {
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [agentStorageSchema],
+    logger: createTestLogger(),
+  });
+  const queries: RecordedQuery[] = [];
+  storage = new AgentStorage(home, createTestLogger(), {
+    database: interceptDatabase(database, { onQuery: (query) => queries.push(query) }),
+  });
+  await seedHistory();
+  const history = await historyDirectory({ live: [] });
+  queries.length = 0;
+
+  // Archived records are the ones not already in memory.
+  const scan = history.scan({
+    filter: { includeArchived: true, includeUnavailablePersisted: true },
+    narrow: { archivedOnly: true },
+    sort: [{ key: "updated_at", direction: "desc" }],
+    cursor: null,
+    firstBatchSize: 3,
+  });
+  const batch = (await scan.next()).value!;
+  const loaded = await Promise.all(batch.slice(0, 2).map((agent) => agent.load()));
+
+  expect(loaded.map((agent) => agent?.id)).toEqual(batch.slice(0, 2).map((agent) => agent.id));
+  const recordReads = queries.filter((query) => query.sql.startsWith("SELECT id, record_json"));
+  expect(recordReads.map((query) => query.sql.replace(/.*WHERE /, ""))).toEqual([
+    "id = ?",
+    "id = ?",
+  ]);
+  database.close();
 });

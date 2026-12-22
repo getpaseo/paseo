@@ -1168,6 +1168,7 @@ describe("AgentStorage", () => {
       initialize: () => observed.initialize(),
       get: () => observed.get("a"),
       listByWorkspaces: () => observed.listByWorkspaces(["w"], { includeArchived: true }),
+      listHeadsByWorkspaces: () => observed.listHeadsByWorkspaces(["w"]),
       listWithoutWorkspaceId: () => observed.listWithoutWorkspaceId(),
       listArchivedMidTurn: () => observed.listArchivedMidTurn(),
       lastUserMessageAtByWorkspace: () => observed.lastUserMessageAtByWorkspace(["w"]),
@@ -1177,6 +1178,13 @@ describe("AgentStorage", () => {
         observed.findByDaemonExecution({ kind: "daemon", daemonId: "d", executionId: "e" }),
       listIdsByTitle: () => observed.listIdsByTitle("t"),
       listIdsByPrefix: () => observed.listIdsByPrefix("p", { ignoreCase: true }),
+      listOrdered: () =>
+        observed.listOrdered({
+          key: "updated_at",
+          direction: "desc",
+          archived: "include",
+          limit: 201,
+        }),
     };
 
     const scans: Record<string, string[]> = {};
@@ -1195,5 +1203,61 @@ describe("AgentStorage", () => {
     expect(queries.flatMap((query) => queryPlan(database, query))).toContainEqual(
       expect.stringContaining("COVERING INDEX idx_agents_workspace_prompt"),
     );
+  });
+
+  test("reads a page of history off its index, before and after a cursor", async () => {
+    const database = openDatabase();
+    const queries: RecordedQuery[] = [];
+    const observed = openStorage(
+      interceptDatabase(database, { onQuery: (query) => queries.push(query) }),
+    );
+    for (const id of ["a", "b", "c"]) {
+      await observed.upsert({ ...storedRecord(id), workspaceId: "w" });
+    }
+    queries.length = 0;
+
+    const first = await observed.listOrdered({
+      key: "updated_at",
+      direction: "desc",
+      archived: "include",
+      limit: 1,
+    });
+    await observed.listOrdered({
+      key: "updated_at",
+      direction: "desc",
+      archived: "include",
+      from: first.next!,
+      limit: 1,
+    });
+
+    const plans = queries.map((query) => queryPlan(database, query).join("; "));
+    expect(plans.length).toBeGreaterThan(1);
+    for (const plan of plans) {
+      expect(plan).toContain("USING INDEX idx_agents_history");
+      expect(plan).not.toContain("TEMP B-TREE");
+    }
+    expect(queries.map((query) => query.sql).join()).not.toContain("record_json");
+  });
+
+  test("upgrades a database an older daemon made and leaves it readable by one", async () => {
+    const file = path.join(tmpDir, "paseo.db");
+    const older = { name: "agents", migrations: agentStorageSchema.migrations.slice(0, 1) };
+    async function idsIn(schema: typeof agentStorageSchema, write?: string) {
+      const database = openDaemonDatabase({ path: file, modules: [schema], logger });
+      const opening = new AgentStorage(storagePath, logger, { database });
+      if (write) await opening.upsert({ ...storedRecord(write), workspaceId: "w" });
+      const batch = await opening.listOrdered({
+        key: "updated_at",
+        direction: "desc",
+        archived: "include",
+        limit: 10,
+      });
+      database.close();
+      return batch.rows.map((row) => row.id).toSorted();
+    }
+
+    expect(await idsIn(older, "before")).toEqual(["before"]);
+    expect(await idsIn(agentStorageSchema, "after")).toEqual(["after", "before"]);
+    expect(await idsIn(older, "older-again")).toEqual(["after", "before", "older-again"]);
   });
 });

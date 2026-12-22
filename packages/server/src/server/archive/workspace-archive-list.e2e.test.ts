@@ -183,6 +183,17 @@ test("searches every archived workspace by name and agent title, naming the agen
   expect(await listedNames({ query: "nothing like it" })).toEqual([]);
 });
 
+test("searches names with wildcard and escape characters literally, ignoring case", async () => {
+  for (const title of ["100% coverage", "snake_case rename", "back\\slash path", "ÉTÉ plan"]) {
+    await archive((await createWorkspace(title)).id);
+  }
+
+  expect(await listedNames({ query: "100%" })).toEqual(["100% coverage"]);
+  expect(await listedNames({ query: "SNAKE_" })).toEqual(["snake_case rename"]);
+  expect(await listedNames({ query: "k\\s" })).toEqual(["back\\slash path"]);
+  expect(await listedNames({ query: "été" })).toEqual(["ÉTÉ plan"]);
+});
+
 test("leads with the same chat whatever order its agents were archived in", async () => {
   const workspace = await createWorkspace("Billing cleanup");
   const olderId = await addAgent(workspace, "Audit invoices");

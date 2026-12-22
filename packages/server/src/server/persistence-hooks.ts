@@ -63,7 +63,7 @@ export function buildSessionConfig(
 }
 
 export function isStoredAgentProviderAvailable(
-  record: StoredAgentRecord,
+  record: Pick<StoredAgentRecord, "provider">,
   validProviders?: Iterable<AgentProvider>,
 ): boolean {
   return isProviderRegistered(validProviders, record.provider);
@@ -76,7 +76,9 @@ export function isStoredAgentProviderAvailable(
  * field alone hands consumers a time older than one they have already seen, and
  * `acceptAgentDirectoryUpdate` drops every state update that goes backwards.
  */
-export function resolveStoredAgentUpdatedAt(record: StoredAgentRecord): string {
+export function resolveStoredAgentUpdatedAt(
+  record: Pick<StoredAgentRecord, "updatedAt" | "lastActivityAt">,
+): string {
   const activity = record.lastActivityAt;
   if (!activity || activity === record.updatedAt) return record.updatedAt;
   const activityMs = Date.parse(activity);
