@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
 
 // Drags tabs in the compiled GPUI app. It proves what the unit tests cannot: that the renderer
@@ -72,10 +72,19 @@ async function tabsByPane(): Promise<string[][]> {
     );
 }
 
-async function boxOf(testID: string): Promise<Box> {
-  await expect.poll(async () => (await boxes((id) => id === testID)).length).toBeGreaterThan(0);
-  return (await boxes((id) => id === testID))[0]!;
+/** The first visible view that matches, as returned by the read that found it. */
+async function boxOf(matches: (testID: string) => boolean, timeout = 1_000): Promise<Box> {
+  return vi.waitFor(
+    async () => {
+      const [found] = await boxes(matches);
+      if (!found) throw new Error("No matching view is visible yet");
+      return found;
+    },
+    { timeout },
+  );
 }
+
+const withTestID = (testID: string) => (id: string) => id === testID;
 
 const center = (target: Box): Point => ({
   x: target.left + target.width / 2,
@@ -83,8 +92,8 @@ const center = (target: Box): Point => ({
 });
 
 /** Presses where the view is on screen, as a pointer does. */
-async function click(testID: string): Promise<void> {
-  const at = center(await boxOf(testID));
+async function click(target: Box): Promise<void> {
+  const at = center(target);
   await driver.request("mouseMove", { ...at });
   await driver.request("mouseDown", { ...at });
   await driver.request("mouseUp", { ...at });
@@ -113,7 +122,6 @@ async function drag(from: Point, to: Point): Promise<void> {
 
 /** Opens the first workspace and returns its one pane's tabs, at least two of them. */
 async function openTwoTabs(): Promise<string[]> {
-  const rows = () => boxes((id) => id.startsWith("sidebar-workspace-row-"));
   // A fresh profile opens with the sidebar closed. Rows load after the sidebar opens, so an open
   // sidebar is recognised by its own controls.
   const has = async (testID: string) => (await boxes((id) => id === testID)).length > 0;
@@ -122,9 +130,10 @@ async function openTwoTabs(): Promise<string[]> {
       timeout: 15_000,
     })
     .toBe(true);
-  if (!(await has("sidebar-global-new-workspace"))) await click("menu-button");
-  await expect.poll(async () => (await rows()).length, { timeout: 15_000 }).toBeGreaterThan(0);
-  await click((await rows())[0]!.id);
+  if (!(await has("sidebar-global-new-workspace"))) {
+    await click(await boxOf(withTestID("menu-button")));
+  }
+  await click(await boxOf((id) => id.startsWith("sidebar-workspace-row-"), 15_000));
   await expect.poll(async () => (await panes()).length, { timeout: 15_000 }).toBe(1);
 
   const tabs = async () => (await tabsByPane())[0] ?? [];
@@ -145,11 +154,14 @@ test.skipIf(!endpoint || !tabDragScene)(
     const staying = tabs.slice(0, -1);
 
     const only = (await panes())[0]!;
-    await drag(center(await boxOf(dragged)), { x: only.left + only.width - 20, y: center(only).y });
+    await drag(center(await boxOf(withTestID(dragged))), {
+      x: only.left + only.width - 20,
+      y: center(only).y,
+    });
     await expect.poll(tabsByPane).toEqual([staying, [dragged]]);
 
     const left = (await panes()).sort((a, b) => a.left - b.left)[0]!;
-    await drag(center(await boxOf(dragged)), center(left));
+    await drag(center(await boxOf(withTestID(dragged))), center(left));
     await expect.poll(tabsByPane).toEqual([[...staying, dragged]]);
   },
   60_000,

@@ -16,7 +16,6 @@ export function SortableInlineList<T>({
   data,
   keyExtractor,
   renderItem,
-  disabled = false,
   externalDndContext = false,
   activeId = null,
   getItemData,
@@ -33,7 +32,7 @@ export function SortableInlineList<T>({
             index={index}
             renderItem={renderItem}
             isActive={activeId === id}
-            getItemData={externalDndContext && !disabled ? getItemData : undefined}
+            getItemData={externalDndContext ? getItemData : undefined}
             itemStyle={itemStyle}
           />
         );

@@ -104,14 +104,6 @@ export function WorkspaceTabs({
     },
     [commands, host, paneId],
   );
-  const handleReorder = useCallback(
-    (tabIds: string[]) => {
-      if (paneId) {
-        commands.tabs.reorder(paneId, tabIds);
-      }
-    },
-    [commands, paneId],
-  );
   const renderMenu = useCallback(
     (tab: WorkspaceTabDescriptor, context: TabMenuContext) => (
       <TabMenu {...context} tab={tab} paneId={paneId} onReloadAgent={reloadAgent} />
@@ -152,7 +144,6 @@ export function WorkspaceTabs({
       rail={host === "explorer" ? "sidebar" : "surface"}
       onSelect={handleSelect}
       onClose={commands.tabs.close}
-      onReorder={handleReorder}
       onExitFocusMode={toggleFocusMode}
       renderMenu={renderMenu}
       renderTooltip={renderTooltip}

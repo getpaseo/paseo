@@ -296,6 +296,15 @@ function tabKeyExtractor(item: TabStripItem) {
   return `${item.tab.key}:${item.tab.kind}`;
 }
 
+/** A drag names its tab by id; the list names its items by key. */
+export function resolveTabItemKey(
+  tabs: readonly TabStripItem[],
+  tabId: string | null,
+): string | null {
+  const match = tabs.find((item) => item.tab.tabId === tabId);
+  return match ? tabKeyExtractor(match) : null;
+}
+
 export interface TabStripProps {
   tabs: TabStripItem[];
   /** Resolves one tab's presentation synchronously during render so chips mount on Commit 1. */
@@ -307,7 +316,6 @@ export interface TabStripProps {
   isFocused?: boolean;
   onSelect: (tabId: string) => void;
   onClose: (tabId: string) => Promise<void> | void;
-  onReorder: (tabIds: string[]) => void;
   /** The tab's context menu content. */
   renderMenu: (tab: WorkspaceTabDescriptor, context: TabMenuContext) => ReactNode;
   /** A richer tooltip body than the tab's name, or null to show the name. */
@@ -699,7 +707,6 @@ export function TabStrip({
   isFocused = false,
   onSelect,
   onClose,
-  onReorder,
   renderMenu,
   renderTooltip,
   renderNewTabMenu,
@@ -744,17 +751,9 @@ export function TabStrip({
     layout.requiresHorizontalScrollFallback,
     activeTabKey,
   );
-  // A drag names its tab by id; the list names its items by key.
-  const activeDragKey = useMemo(() => {
-    const dragged = tabs.find((item) => item.tab.tabId === activeDragTabId);
-    return dragged ? tabKeyExtractor(dragged) : null;
-  }, [activeDragTabId, tabs]);
-
-  const handleDragEnd = useCallback(
-    (nextTabs: TabStripItem[]) => {
-      onReorder(nextTabs.map((item) => item.tab.tabId));
-    },
-    [onReorder],
+  const activeDragKey = useMemo(
+    () => resolveTabItemKey(tabs, activeDragTabId),
+    [activeDragTabId, tabs],
   );
 
   const getTabDragData = useMemo(() => {
@@ -848,8 +847,6 @@ export function TabStrip({
       data={tabs}
       keyExtractor={tabKeyExtractor}
       useDragHandle
-      disabled={!externalDndContext && tabs.length < 2}
-      onDragEnd={handleDragEnd}
       externalDndContext={externalDndContext}
       activeId={activeDragKey}
       getItemData={getTabDragData}

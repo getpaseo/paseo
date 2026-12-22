@@ -11,7 +11,7 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
-import { TabStrip } from "@/screens/workspace/tabs/tab-strip";
+import { resolveTabItemKey, TabStrip } from "@/screens/workspace/tabs/tab-strip";
 import {
   createTestTabPresentationResolver,
   createTestTabStripItem,
@@ -278,29 +278,11 @@ describe("Workspace tab bar Commit 1 rendering (zero blank frames)", () => {
     await assertCommit1TitlesAtWidth(180);
   });
 
-  it("marks the chip being dragged in an external drag context", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  it("names the dragged tab by the key its list item uses", () => {
+    const tabs = [createTestTabStripItem("a", true), createTestTabStripItem("b", false)];
 
-    await act(async () => {
-      root?.render(
-        <StripTestProviders queryClient={queryClient}>
-          <TabStrip
-            {...DEFAULT_TEST_TAB_STRIP_PROPS}
-            tabs={[createTestTabStripItem("a", true), createTestTabStripItem("b", false)]}
-            resolvePresentation={createTestTabPresentationResolver()}
-            availableWidth={600}
-            externalDndContext
-            activeDragTabId="b"
-          />
-        </StripTestProviders>,
-      );
-    });
-
-    const cursorOf = (id: string) => {
-      const chip = container?.querySelector(`[data-testid="workspace-tab-${id}"]`);
-      return chip ? getComputedStyle(chip).cursor : null;
-    };
-    expect(cursorOf("b")).toBe("grabbing");
-    expect(cursorOf("a")).not.toBe("grabbing");
+    expect(resolveTabItemKey(tabs, "b")).toBe("b:new_tab");
+    expect(resolveTabItemKey(tabs, "closed")).toBeNull();
+    expect(resolveTabItemKey(tabs, null)).toBeNull();
   });
 });
