@@ -13,6 +13,8 @@ export interface NewWorkspaceInitialServerInput {
   projects: readonly HostProjectListItem[];
   hostConnectionStatusByServerId: ReadonlyMap<string, HostRuntimeConnectionStatus>;
   workspaceMultiplicityByServerId: ReadonlyMap<string, boolean>;
+  /** The route's project and the host it was last used on, when the route defers to that host. */
+  rememberedHost?: { project: HostProjectListItem; serverId: string } | null;
 }
 
 function knownServerId(serverIds: ReadonlySet<string>, serverId: string | null | undefined) {
@@ -114,8 +116,30 @@ function isKnownUnreachable(
   return status === "offline" || status === "error";
 }
 
+function findRememberedServerId(
+  input: NewWorkspaceInitialServerInput,
+  serverIds: ReadonlySet<string>,
+): string | null {
+  const remembered = input.rememberedHost;
+  if (!remembered) return null;
+  const serverId = knownServerId(serverIds, remembered.serverId);
+  if (!serverId || !isOnline(input.hostConnectionStatusByServerId, serverId)) return null;
+  if (!remembered.project.hosts.some((host) => host.serverId === serverId)) return null;
+  const usable = canUseProjectForServer({
+    project: remembered.project,
+    projects: input.projects,
+    serverId,
+    workspaceMultiplicityByServerId: input.workspaceMultiplicityByServerId,
+  });
+  return usable ? serverId : null;
+}
+
 export function resolveNewWorkspaceInitialServerId(input: NewWorkspaceInitialServerInput): string {
   const serverIds = new Set(input.allServerIds);
+  const rememberedServerId = findRememberedServerId(input, serverIds);
+  if (rememberedServerId) {
+    return rememberedServerId;
+  }
   const routeServerId = knownServerId(serverIds, input.routeServerId);
   if (routeServerId) {
     return routeServerId;
@@ -191,6 +215,10 @@ export function resolveNewWorkspaceAutomaticServerId(
   const currentServerId = knownServerId(serverIds, input.currentServerId);
   const nextServerId = knownServerId(serverIds, input.nextServerId) ?? input.allServerIds[0] ?? "";
   if (!currentServerId || currentServerId === nextServerId) {
+    return nextServerId;
+  }
+  // The remembered host can come online, or the project list can load, after the screen opens.
+  if (findRememberedServerId(input, serverIds) === nextServerId) {
     return nextServerId;
   }
 

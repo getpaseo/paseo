@@ -84,12 +84,14 @@ export function resolveOpenNewWorkspaceRoute(
     serverId,
     sourceDirectory: activeWorkspace.projectRootPath,
     projectId: activeWorkspace.projectId,
+    preferLastHost: true,
   });
 }
 
 /**
  * Opens New workspace in the active workspace's project when its host can make another one, or
- * with no project when the active workspace has none.
+ * with no project when the active workspace has none. A project on several hosts opens on the host
+ * it was last used on.
  */
 export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
   const getRouteLocation = useGetCurrentRouteLocation();

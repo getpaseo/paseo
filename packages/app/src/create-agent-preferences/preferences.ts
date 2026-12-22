@@ -19,6 +19,8 @@ export interface FormPreferences {
   favoriteModels?: Array<{ provider: string; modelId: string }>;
   isolation?: "local" | "worktree";
   launchTarget?: LaunchTarget;
+  /** The host last used for a project that lives on several hosts, keyed by its view key. */
+  projectHosts?: Record<string, string>;
 }
 
 // COMPAT(providerOptionControls): added in v0.15.0, remove after 2027-05-01. Preferences written
@@ -83,6 +85,7 @@ export const FormPreferencesSchema = z.strictObject({
   // What the New workspace composer submits to: the chat agent (default) or a
   // terminal profile. See `@/new-workspace-launch` for resolution/fallback.
   launchTarget: launchTargetSchema.optional(),
+  projectHosts: z.record(z.string(), z.string().trim().min(1)).optional(),
 }) satisfies z.ZodType<FormPreferences>;
 
 const LegacyProviderPreferencesSchema = z.strictObject({
@@ -169,6 +172,21 @@ function applyProviderPreferenceUpdates(
   }
 
   return next;
+}
+
+export function mergeProjectHostPreference(args: {
+  preferences: FormPreferences;
+  projectViewKey: string;
+  serverId: string;
+}): FormPreferences {
+  const projectViewKey = args.projectViewKey.trim();
+  const serverId = args.serverId.trim();
+  if (!projectViewKey || !serverId) return args.preferences;
+  if (args.preferences.projectHosts?.[projectViewKey] === serverId) return args.preferences;
+  return {
+    ...args.preferences,
+    projectHosts: { ...args.preferences.projectHosts, [projectViewKey]: serverId },
+  };
 }
 
 export function mergeProviderPreferences(args: {

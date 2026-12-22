@@ -35,7 +35,64 @@ function multiplicity(entries: Record<string, boolean> = {}): ReadonlyMap<string
   return new Map(Object.entries(entries));
 }
 
+function groupedProject(serverIds: string[], key = "project"): HostProjectListItem {
+  return {
+    ...projectFor(serverIds[0] ?? "", key),
+    viewKey: key,
+    hosts: serverIds.map((serverId) => ({
+      serverId,
+      projectId: `${key}-${serverId}`,
+      iconWorkingDir: `/work/${key}`,
+      worktreeSupport: "supported" as const,
+    })),
+  };
+}
+
 describe("resolveNewWorkspaceInitialServerId", () => {
+  const grouped = groupedProject(["local", "remote"]);
+  const groupedInput = {
+    allServerIds: ["local", "remote"],
+    routeServerId: "local",
+    lastActiveProject: null,
+    projects: [grouped],
+    workspaceMultiplicityByServerId: multiplicity(),
+  };
+
+  it("prefers the project's remembered host over the route host", () => {
+    expect(
+      resolveNewWorkspaceInitialServerId({
+        ...groupedInput,
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
+        rememberedHost: { project: grouped, serverId: "remote" },
+      }),
+    ).toBe("remote");
+  });
+
+  it("keeps the route host when the remembered host is offline", () => {
+    expect(
+      resolveNewWorkspaceInitialServerId({
+        ...groupedInput,
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "offline" }),
+        rememberedHost: { project: grouped, serverId: "remote" },
+      }),
+    ).toBe("local");
+  });
+
+  it("keeps the route host when the project has no placement on the remembered host", () => {
+    expect(
+      resolveNewWorkspaceInitialServerId({
+        ...groupedInput,
+        allServerIds: ["local", "remote", "other"],
+        hostConnectionStatusByServerId: statuses({
+          local: "online",
+          remote: "online",
+          other: "online",
+        }),
+        rememberedHost: { project: grouped, serverId: "other" },
+      }),
+    ).toBe("local");
+  });
+
   it("prefers explicit route host context over online-host fallback", () => {
     expect(
       resolveNewWorkspaceInitialServerId({
@@ -187,6 +244,23 @@ describe("resolveNewWorkspaceInitialServerId", () => {
 });
 
 describe("resolveNewWorkspaceAutomaticServerId", () => {
+  it("moves to the remembered host once it comes online", () => {
+    const grouped = groupedProject(["local", "remote"]);
+    expect(
+      resolveNewWorkspaceAutomaticServerId({
+        allServerIds: ["local", "remote"],
+        routeServerId: "local",
+        lastActiveProject: null,
+        projects: [grouped],
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
+        workspaceMultiplicityByServerId: multiplicity(),
+        rememberedHost: { project: grouped, serverId: "remote" },
+        currentServerId: "local",
+        nextServerId: "remote",
+      }),
+    ).toBe("remote");
+  });
+
   it("keeps a usable automatic host stable when the computed default changes", () => {
     expect(
       resolveNewWorkspaceAutomaticServerId({

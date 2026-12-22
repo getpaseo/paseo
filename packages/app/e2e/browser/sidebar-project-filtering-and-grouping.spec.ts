@@ -602,7 +602,7 @@ test.describe("Sidebar project and host filtering", () => {
 test.describe("Sidebar project grouping and naming", () => {
   test.describe.configure({ timeout: 120_000 });
 
-  test("cross-host grouped projects unify workspaces, inherit active host, target selected host, and rename per host", async ({
+  test("cross-host grouped projects unify workspaces, remember the last-used host, target selected host, and rename per host", async ({
     page,
     crossHostProject,
   }) => {
@@ -615,7 +615,7 @@ test.describe("Sidebar project grouping and naming", () => {
       });
     });
 
-    await test.step("creates grouped project workspaces on the active workspace host", async () => {
+    await test.step("starts on the active workspace host before the project remembers one", async () => {
       await openGroupedProjectWorkspace(page, GROUPED_PROJECT_NAME, "Secondary workspace");
       await beginWorkspaceFromProject(page, GROUPED_PROJECT_NAME);
       await expectWorkspaceHost(page, SECONDARY_HOST_LABEL);
@@ -625,10 +625,13 @@ test.describe("Sidebar project grouping and naming", () => {
         hostName: SECONDARY_HOST_LABEL,
         count: 2,
       });
+    });
 
+    await test.step("starts on the project's last-used host from another host's workspace", async () => {
       await openGroupedProjectWorkspace(page, GROUPED_PROJECT_NAME, "Primary workspace");
       await beginWorkspaceFromProject(page, GROUPED_PROJECT_NAME);
-      await expectWorkspaceHost(page, PRIMARY_HOST_LABEL);
+      await expectWorkspaceHost(page, SECONDARY_HOST_LABEL);
+      await selectWorkspaceHost(page, PRIMARY_HOST_LABEL);
       await createWorkspaceWithoutAgent(page);
       await expectProjectWorkspaceCountForHost(page, {
         projectName: GROUPED_PROJECT_NAME,

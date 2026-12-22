@@ -59,6 +59,7 @@ describe("resolveOpenNewWorkspaceRoute", () => {
         serverId: SERVER_ID,
         sourceDirectory: "/repo/prj-updated",
         projectId: "prj-updated",
+        preferLastHost: true,
       }),
     );
 

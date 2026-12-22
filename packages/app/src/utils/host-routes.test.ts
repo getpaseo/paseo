@@ -228,6 +228,12 @@ describe("global routes", () => {
     ).toBe("/new?serverId=local&dir=%2Frepo%2Fproject&name=Project&projectId=project-1");
   });
 
+  it("buildNewWorkspaceRoute asks for the project's last-used host", () => {
+    expect(
+      buildNewWorkspaceRoute({ serverId: "local", projectId: "project-1", preferLastHost: true }),
+    ).toBe("/new?serverId=local&projectId=project-1&lastHost=1");
+  });
+
   it("buildNewWorkspaceRoute carries a draft context id", () => {
     expect(
       buildNewWorkspaceRoute({
