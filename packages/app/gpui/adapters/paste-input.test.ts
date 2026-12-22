@@ -17,12 +17,19 @@ interface TextInputEvent {
   };
 }
 
+interface FakeTextInputProps {
+  defaultValue?: string;
+  onPaste?: (event: TextInputEvent) => void;
+}
+
 function createFakeTextInput() {
-  let latestProps: Record<string, unknown> | null = null;
+  let rendered = false;
+  let latestOnPaste: ((event: TextInputEvent) => void) | undefined;
   let innerHandle: object | null = null;
 
-  const TextInput = React.forwardRef<object, Record<string, unknown>>((props, ref) => {
-    latestProps = props;
+  const TextInput = React.forwardRef<object, FakeTextInputProps>((props, ref) => {
+    rendered = true;
+    latestOnPaste = props.onPaste;
     React.useImperativeHandle(ref, () => {
       innerHandle = {};
       return innerHandle;
@@ -30,10 +37,26 @@ function createFakeTextInput() {
     return React.createElement("input", { defaultValue: props.defaultValue });
   });
 
+  function requireRendered() {
+    if (!rendered) {
+      throw new Error("Expected TextInput to have rendered");
+    }
+  }
+
   return {
     TextInput,
-    getLatestProps: () => latestProps,
     getInnerHandle: () => innerHandle,
+    hasPasteHandler: () => {
+      requireRendered();
+      return latestOnPaste !== undefined;
+    },
+    triggerPaste: (event: TextInputEvent) => {
+      requireRendered();
+      if (!latestOnPaste) {
+        throw new Error("Expected TextInput to have an onPaste handler");
+      }
+      latestOnPaste(event);
+    },
   };
 }
 
@@ -96,13 +119,8 @@ describe("GPUI paste-input adapter", () => {
       root?.render(React.createElement(PasteInput, { onPaste }));
     });
 
-    const nativeOnPaste = fake.getLatestProps()?.onPaste as
-      | ((event: TextInputEvent) => void)
-      | undefined;
-    expect(typeof nativeOnPaste).toBe("function");
-
     act(() => {
-      nativeOnPaste?.({ nativeEvent: { files } });
+      fake.triggerPaste({ nativeEvent: { files } });
     });
 
     expect(onPaste).toHaveBeenCalledWith(null, files);
@@ -117,11 +135,8 @@ describe("GPUI paste-input adapter", () => {
       root?.render(React.createElement(PasteInput, { onPaste }));
     });
 
-    const nativeOnPaste = fake.getLatestProps()?.onPaste as
-      | ((event: TextInputEvent) => void)
-      | undefined;
     act(() => {
-      nativeOnPaste?.({ nativeEvent: {} });
+      fake.triggerPaste({ nativeEvent: {} });
     });
 
     expect(onPaste).toHaveBeenCalledWith(null, []);
@@ -135,6 +150,7 @@ describe("GPUI paste-input adapter", () => {
       root?.render(React.createElement(PasteInput, { defaultValue: "plain" }));
     });
 
-    expect(fake.getLatestProps()?.onPaste).toBeUndefined();
+    expect(container?.querySelector("input")).not.toBeNull();
+    expect(fake.hasPasteHandler()).toBe(false);
   });
 });
