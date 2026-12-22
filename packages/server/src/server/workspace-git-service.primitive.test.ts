@@ -472,11 +472,14 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
   });
 
   test("getCheckout starts no Git command once its signal aborts", async () => {
+    const controller = new AbortController();
     const reason = new Error("caller is gone");
     let commandOutcome: unknown;
     const service = createService({
       getCheckoutIdentity: async (_cwd, context): Promise<CheckoutIdentity> => {
-        // A directory that exists, so only the signal can keep the command from running.
+        // Aborts mid-read, so the command is what has to notice. Its directory exists, so only the
+        // signal can keep it from running.
+        controller.abort(reason);
         commandOutcome = await context
           ?.runGitCommand?.(["version"], { cwd: process.cwd() })
           .catch((error: unknown) => error);
@@ -484,9 +487,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       },
     });
 
-    await expect(service.getCheckout(REPO_CWD, { signal: AbortSignal.abort(reason) })).rejects.toBe(
-      reason,
-    );
+    await expect(service.getCheckout(REPO_CWD, { signal: controller.signal })).rejects.toBe(reason);
 
     expect(commandOutcome).toBe(reason);
     service.dispose();
