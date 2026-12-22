@@ -12,12 +12,12 @@ import {
   buildClaudeCompatAliasDefinitions,
   buildClaudeManifestModelDefinition,
   buildClaudeModelDefinition,
+  buildClaudeThinkingOptions,
   capabilitiesFromManifestEntry,
   createClaudeModelCapabilities,
   findClaudeManifestEntry,
   formatClaudeModelLabelFromId,
   getClaudeCustomModelEffortLevels,
-  getClaudeCustomModelThinkingOptions,
   getClaudeManifestEntries,
   getClaudeManifestModels,
   getClaudeManifestOneMillionSibling,
@@ -114,19 +114,37 @@ export function getClaudeModels(claudeCodeVersion?: string): AgentModelDefinitio
   return getClaudeManifestModels(claudeCodeVersion);
 }
 
-export function resolveConfiguredClaudeModel(model: AgentModelDefinition): AgentModelDefinition {
-  if (model.thinkingOptions !== undefined) return model;
-
-  const manifestModelId = normalizeClaudeManifestModelId(model.id);
-  const manifestModel = manifestModelId
-    ? getClaudeModels().find((candidate) => candidate.id === manifestModelId)
-    : undefined;
-  if (manifestModel) {
-    return manifestModel.thinkingOptions
-      ? { ...model, thinkingOptions: manifestModel.thinkingOptions }
-      : model;
+function resolveConfiguredClaudeModelWithCapabilities(
+  model: AgentModelDefinition,
+  claudeCodeVersion?: string,
+): { model: AgentModelDefinition; capabilities: ClaudeModelCapabilities } {
+  const manifestEntry = findClaudeManifestEntry(model.id);
+  const capabilities = manifestEntry
+    ? capabilitiesFromManifestEntry(manifestEntry)
+    : createClaudeModelCapabilities({
+        effortLevels: getClaudeCustomModelEffortLevels(model.id),
+        contextWindowMaxTokens: resolveClaudeContextWindow(model.id),
+      });
+  if (model.thinkingOptions !== undefined) {
+    return { model, capabilities };
   }
-  return { ...model, thinkingOptions: getClaudeCustomModelThinkingOptions(model.id) };
+  const thinkingOptions =
+    capabilities.fallbackThinkingOptionId && capabilities.effortLevels
+      ? buildClaudeThinkingOptions(
+          capabilities.effortLevels,
+          capabilities.supportsThinkingDisabled,
+          capabilities.fallbackThinkingOptionId,
+          supportsIndependentClaudeUltracode(claudeCodeVersion),
+        )
+      : undefined;
+  return {
+    model: thinkingOptions ? { ...model, thinkingOptions } : model,
+    capabilities,
+  };
+}
+
+export function resolveConfiguredClaudeModel(model: AgentModelDefinition): AgentModelDefinition {
+  return resolveConfiguredClaudeModelWithCapabilities(model).model;
 }
 
 export function findClaudeModel(
@@ -447,18 +465,12 @@ export async function resolveClaudeFallbackCatalog(
       }
       continue;
     }
-    const resolved = resolveConfiguredClaudeModel(model);
-    models.push(resolved);
-    const manifestEntry = findClaudeManifestEntry(resolved.id);
-    capabilitiesById.set(
-      resolved.id,
-      manifestEntry
-        ? capabilitiesFromManifestEntry(manifestEntry)
-        : createClaudeModelCapabilities({
-            effortLevels: getClaudeCustomModelEffortLevels(),
-            contextWindowMaxTokens: resolveClaudeContextWindow(resolved.id),
-          }),
+    const { model: resolved, capabilities } = resolveConfiguredClaudeModelWithCapabilities(
+      model,
+      claudeCodeVersion,
     );
+    models.push(resolved);
+    capabilitiesById.set(resolved.id, capabilities);
   }
 
   return { models, capabilitiesById };

@@ -76,6 +76,11 @@ function createCatalogClient(claudeCodeVersion = "2.1.354"): ClaudeAgentClient {
   });
 }
 
+const FULL_EFFORT = {
+  supportsEffort: true,
+  supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] as const,
+};
+
 function discoveredRow(
   value: string,
   resolvedModel: string | undefined,
@@ -347,26 +352,20 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         apiProvider: "firstParty",
         models: [
           discoveredRow("default", "claude-opus-5-6", "Default (recommended)", {
-            description: "Opus 5.6 · Most capable",
+            ...FULL_EFFORT,
             overflow: false,
-            supportsEffort: true,
-            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
             supportsFastMode: false,
             supportsThinkingOff: false,
           }),
           discoveredRow("mythos", "claude-mythos-5-2", "Mythos", {
-            description: "Mythos 5.2 · Preview",
+            ...FULL_EFFORT,
             overflow: false,
-            supportsEffort: true,
-            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
             supportsFastMode: true,
             supportsThinkingOff: false,
           }),
           discoveredRow("claude-opus-4-8", undefined, "Opus 4.8", {
-            description: "Previous release",
+            ...FULL_EFFORT,
             overflow: true,
-            supportsEffort: true,
-            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
             supportsFastMode: true,
             supportsThinkingOff: true,
           }),
@@ -394,10 +393,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     expect(opus56?.metadata?.supportsFastMode).toBeUndefined();
 
     const mythos = result.models.find((m) => m.id === "claude-mythos-5-2");
-    expect(mythos).toMatchObject({
-      label: "Mythos 5.2",
-      metadata: { supportsFastMode: true },
-    });
+    expect(mythos).toMatchObject({ label: "Mythos 5.2", metadata: { supportsFastMode: true } });
     expect(mythos?.legacy).toBeUndefined();
     expect(mythos?.contextWindowMaxTokens).toBeUndefined();
 
@@ -429,9 +425,8 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
           apiProvider: "firstParty",
           models: [
             discoveredRow("default", "claude-opus-6-0", "Opus 6.0", {
+              ...FULL_EFFORT,
               overflow: false,
-              supportsEffort: true,
-              supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
               supportsFastMode: true,
               supportsThinkingOff: false,
             }),
@@ -490,9 +485,8 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
           apiProvider: "firstParty",
           models: [
             discoveredRow("default", "claude-opus-5-6", "Opus 5.6", {
+              ...FULL_EFFORT,
               overflow: false,
-              supportsEffort: true,
-              supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
               supportsFastMode: false,
             }),
           ],
@@ -550,9 +544,11 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         await fs.chmod(target, 0o755);
       }
     };
-    // Daemon binary is below 2.1.284 (no independent Ultracode); profile binary is 2.1.354.
-    await writeFakeBin(daemonBin, "2.1.280 (Claude Code)");
-    await writeFakeBin(profileBin, "2.1.354 (Claude Code)");
+    // Profile binary is 2.1.280 (< 2.1.284 -> independent Ultracode off); daemon binary is 2.1.354.
+    // Because supportsIndependentClaudeUltracode(undefined) is true, asserting Ultracode is absent
+    // fails both when the version probe fails AND when the daemon binary is mistakenly executed.
+    await writeFakeBin(daemonBin, "2.1.354 (Claude Code)");
+    await writeFakeBin(profileBin, "2.1.280 (Claude Code)");
 
     // On Windows use mismatched spellings (`PATH` on daemon vs `Path` on profile) so the
     // end-to-end `createProviderEnv` -> `executable-resolution` case-insensitive merge is exercised.
@@ -560,61 +556,62 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     const profilePathKey = isWin ? "Path" : "PATH";
     const normalize = (p: string) => (isWin ? path.resolve(p).toLowerCase() : path.resolve(p));
 
+    let discoveredBinary: string | undefined;
+    const createProfileClient = () =>
+      new ClaudeAgentClient({
+        logger: createTestLogger(),
+        runtimeSettings: {
+          env: {
+            CLAUDE_CONFIG_DIR: configDir,
+            [profilePathKey]: `${profileBinDir}${path.delimiter}${emptyDaemonBinDir}`,
+          },
+        },
+        discoverModels: async ({ resolveBinary }) => {
+          discoveredBinary = await resolveBinary();
+          // Omit claudeCodeVersion so fetchCatalog runs the real `--version` fallback.
+          return {
+            apiProvider: "firstParty",
+            models: [
+              discoveredRow("default", "claude-opus-5-6", "Default (recommended)", {
+                ...FULL_EFFORT,
+                overflow: false,
+              }),
+            ],
+          };
+        },
+      });
+
     // Profile-only installation: daemon PATH has no `claude` binary, only profile PATH does.
     vi.stubEnv(daemonPathKey, emptyDaemonBinDir);
     invalidateExecutableCache();
 
-    let discoveredBinary: string | undefined;
-    const profileOnlyClient = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      runtimeSettings: {
-        env: {
-          CLAUDE_CONFIG_DIR: configDir,
-          [profilePathKey]: `${profileBinDir}${path.delimiter}${emptyDaemonBinDir}`,
-        },
-      },
-      discoverModels: async ({ resolveBinary }) => {
-        discoveredBinary = await resolveBinary();
-        // Omit claudeCodeVersion so fetchCatalog runs the real `--version` fallback against
-        // the resolved profile binary and exercises profile-PATH version selection too.
-        return {
-          apiProvider: "firstParty",
-          models: [
-            discoveredRow("default", "claude-opus-5-6", "Default (recommended)", {
-              overflow: false,
-              supportsEffort: true,
-              supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-            }),
-          ],
-        };
-      },
-    });
-
     try {
+      const profileOnlyClient = createProfileClient();
       await expect(profileOnlyClient.isAvailable()).resolves.toBe(true);
       await profileOnlyClient.fetchCatalog({ scope: "global", force: false });
       expect(discoveredBinary).toBeDefined();
       expect(normalize(discoveredBinary!)).toBe(normalize(profileBin));
 
-      // Two-binary case: profile `Path` wins over daemon `PATH` for both binary resolution and
-      // `--version` fallback (2.1.354 enables independent Ultracode; daemon's 2.1.280 would hide it).
+      // Fresh client with competing installations: profile `Path` (2.1.280) wins over daemon `PATH`
+      // (2.1.354) for both binary resolution and `--version` fallback (Ultracode stays absent).
       const existingPath = process.env[daemonPathKey] ?? "";
       vi.stubEnv(daemonPathKey, `${daemonBinDir}${path.delimiter}${existingPath}`);
       invalidateExecutableCache();
       discoveredBinary = undefined;
-      await expect(profileOnlyClient.isAvailable()).resolves.toBe(true);
-      await profileOnlyClient.fetchCatalog({ scope: "global", force: true });
+      const competingClient = createProfileClient();
+      await expect(competingClient.isAvailable()).resolves.toBe(true);
+      await competingClient.fetchCatalog({ scope: "global", force: true });
       expect(discoveredBinary).toBeDefined();
       expect(normalize(discoveredBinary!)).toBe(normalize(profileBin));
       expect(
         (
-          await profileOnlyClient.listControls({
+          await competingClient.listControls({
             provider: "claude",
             cwd: configDir,
             model: "claude-opus-5-6",
           })
         ).controls.map((c) => c.key),
-      ).toEqual(["ultracode"]);
+      ).toEqual([]);
     } finally {
       invalidateExecutableCache();
     }
@@ -1244,23 +1241,12 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
   it("folds version-filtered manifest rows as legacy on unrestricted 5-row alias fallback and respects fast_mode_disabled_reason", () => {
     const rows = [
       discoveredRow("default", "claude-opus-5-5", "Default (recommended)", {
-        supportsEffort: true,
-        supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+        ...FULL_EFFORT,
         supportsFastMode: true,
       }),
-      discoveredRow("opus", "claude-opus-5-5", "Opus", {
-        supportsEffort: true,
-        supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-        supportsFastMode: true,
-      }),
-      discoveredRow("sonnet", "claude-sonnet-5-5", "Sonnet", {
-        supportsEffort: true,
-        supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-      }),
-      discoveredRow("haiku", "claude-haiku-5-5", "Haiku", {
-        supportsEffort: true,
-        supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-      }),
+      discoveredRow("opus", "claude-opus-5-5", "Opus", { ...FULL_EFFORT, supportsFastMode: true }),
+      discoveredRow("sonnet", "claude-sonnet-5-5", "Sonnet", FULL_EFFORT),
+      discoveredRow("haiku", "claude-haiku-5-5", "Haiku", FULL_EFFORT),
     ];
 
     const unrestricted = synthesizeDiscoveredClaudeCatalog({
@@ -1314,14 +1300,13 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
         claudeCodeVersion: "2.1.354",
         apiProvider: "bedrock",
         models: [
-          discoveredRow("default", "us.anthropic.claude-opus-5-5-v1:0", "Default (recommended)", {
-            supportsEffort: true,
-            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-          }),
-          discoveredRow("us.anthropic.claude-opus-4-8-v1:0", undefined, "Opus 4.8", {
-            supportsEffort: true,
-            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-          }),
+          discoveredRow(
+            "default",
+            "us.anthropic.claude-opus-5-5-v1:0",
+            "Default (recommended)",
+            FULL_EFFORT,
+          ),
+          discoveredRow("us.anthropic.claude-opus-4-8-v1:0", undefined, "Opus 4.8", FULL_EFFORT),
           discoveredRow("us.anthropic.claude-haiku-4-5-20251001-v1:0", undefined, "Haiku 4.5", {
             supportsEffort: false,
           }),
@@ -1333,10 +1318,7 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
       "us.anthropic.claude-opus-4-8-v1:0",
       "us.anthropic.claude-haiku-4-5-20251001-v1:0",
     ]);
-    expect(bedrock[0]).toMatchObject({
-      isDefault: true,
-      contextWindowMaxTokens: 1_000_000,
-    });
+    expect(bedrock[0]).toMatchObject({ isDefault: true, contextWindowMaxTokens: 1_000_000 });
     expect(bedrock[0]?.legacy).toBeUndefined();
     expect(bedrock[1]).toMatchObject({ legacy: true, contextWindowMaxTokens: 200_000 });
     expect(bedrock[2]?.thinkingOptions).toBeUndefined();
@@ -1346,14 +1328,13 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
         claudeCodeVersion: "2.1.354",
         apiProvider: "vertex",
         models: [
-          discoveredRow("default", "claude-opus-5-5@20260401", "Default (recommended)", {
-            supportsEffort: true,
-            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-          }),
-          discoveredRow("claude-opus-4-8@20260101", undefined, "Opus 4.8", {
-            supportsEffort: true,
-            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-          }),
+          discoveredRow(
+            "default",
+            "claude-opus-5-5@20260401",
+            "Default (recommended)",
+            FULL_EFFORT,
+          ),
+          discoveredRow("claude-opus-4-8@20260101", undefined, "Opus 4.8", FULL_EFFORT),
         ],
       },
     })!;

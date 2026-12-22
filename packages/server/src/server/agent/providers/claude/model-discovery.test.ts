@@ -156,64 +156,43 @@ async function writeScrubArtifacts(dir: string): Promise<void> {
 
 describe("parseClaudeInitializationResult", () => {
   it("extracts version, apiProvider, fast_mode_disabled_reason, and typed + untyped model fields", () => {
+    const opusRow = {
+      value: "default",
+      resolvedModel: "claude-opus-5-6",
+      displayName: "Default (recommended)",
+      description: "Opus 5.6 · Latest",
+      overflow: false,
+      supportsEffort: true,
+      supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+      supportsAdaptiveThinking: true,
+      supportsFastMode: false,
+      supportsAutoMode: true,
+      supportsThinkingOff: false,
+    };
+    const legacyRow = {
+      value: "claude-opus-4-8",
+      displayName: "Opus 4.8",
+      description: "Previous release",
+      overflow: true,
+      supportsFastMode: true,
+      supportsThinkingOff: true,
+    };
     const parsed = parseClaudeInitializationResult({
       claude_code_version: " 2.1.354 ",
       account: { apiProvider: "firstParty" },
       fast_mode_disabled_reason: "disabled_by_env",
       models: [
-        {
-          value: "default",
-          resolvedModel: "claude-opus-5-6",
-          displayName: "Default (recommended)",
-          description: "Opus 5.6 · Latest",
-          overflow: false,
-          supportsEffort: true,
-          supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "bogus"],
-          supportsAdaptiveThinking: true,
-          supportsFastMode: false,
-          supportsAutoMode: true,
-          supportsThinkingOff: false,
-        },
-        {
-          value: "claude-opus-4-8",
-          displayName: "Opus 4.8",
-          description: "Previous release",
-          overflow: true,
-          supportsFastMode: true,
-          supportsThinkingOff: true,
-        },
+        { ...opusRow, supportedEffortLevels: [...opusRow.supportedEffortLevels, "bogus"] },
+        legacyRow,
         { value: "   ", displayName: "Blank value" },
         null,
       ],
     });
-
     expect(parsed).toEqual({
       claudeCodeVersion: "2.1.354",
       apiProvider: "firstParty",
       fastModeDisabledReason: "disabled_by_env",
-      models: [
-        {
-          value: "default",
-          resolvedModel: "claude-opus-5-6",
-          displayName: "Default (recommended)",
-          description: "Opus 5.6 · Latest",
-          overflow: false,
-          supportsEffort: true,
-          supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-          supportsAdaptiveThinking: true,
-          supportsFastMode: false,
-          supportsAutoMode: true,
-          supportsThinkingOff: false,
-        },
-        {
-          value: "claude-opus-4-8",
-          displayName: "Opus 4.8",
-          description: "Previous release",
-          overflow: true,
-          supportsFastMode: true,
-          supportsThinkingOff: true,
-        },
-      ],
+      models: [opusRow, legacyRow],
     });
   });
 
