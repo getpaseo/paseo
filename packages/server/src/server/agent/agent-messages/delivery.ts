@@ -160,8 +160,6 @@ interface Admitted extends QueuedContent {
   promoted: boolean;
   /** True when an urgent non-replacing steer was refused with AgentTurnBusyError. */
   steerRefused: boolean;
-  /** Running state observed right before `dependencies.dispatch` ran for this message. */
-  dispatchedWhileRunning: boolean;
   outOfBandDeclined: boolean;
   /** Settles once the store holds it. Nothing dispatches it before that. */
   saved: Promise<void>;
@@ -817,12 +815,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     notifyIfFollowUpCleared(message.recipientId);
   }
 
+  interface CompletionContext {
+    activeTurnBehavior?: AgentMessageBehavior;
+    interruptedRunningTurn: boolean;
+  }
+
   function claim(
     message: Admitted,
     disposition: PromptDispatchDisposition,
-  ): Extract<AgentMessageReceipt, { status: "dispatched" }> | null {
+    completion: CompletionContext,
+  ): DispatchedAgentMessageReceipt | null {
     if (isWithdrawn(message)) return null;
-    const receipt = dispatchedReceiptFor(message, disposition);
+    const receipt = dispatchedReceiptFor(message, disposition, completion);
     message.receipt = receipt;
     settle(message, "claimed");
     try {
@@ -877,9 +881,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   function dispatchedReceiptFor(
     message: Admitted,
     disposition: PromptDispatchDisposition,
-  ): Extract<AgentMessageReceipt, { status: "dispatched" }> {
+    completion: CompletionContext,
+  ): DispatchedAgentMessageReceipt {
     const activeTurnBehavior: AgentMessageBehavior =
-      disposition === "steered" ? "steer" : (message.urgency ?? message.requestedBehavior);
+      disposition === "steered"
+        ? "steer"
+        : (completion.activeTurnBehavior ?? message.urgency ?? message.requestedBehavior);
     return {
       status: "dispatched",
       disposition,
@@ -889,7 +896,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         status: "dispatched",
         disposition,
         activeTurnBehavior,
-        interruptedRunningTurn: message.dispatchedWhileRunning,
+        interruptedRunningTurn: completion.interruptedRunningTurn,
       }),
       dispatched: message.receipt.dispatched,
     };
@@ -974,6 +981,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     recipientId: string,
     messages: Admitted[],
     disposition: PromptDispatchDisposition,
+    completion: CompletionContext,
   ): Promise<void> {
     if (!messages.length) return;
     const ids = idsOf(messages);
@@ -982,7 +990,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       entry: { fingerprint: string | undefined; receipt: AgentMessageReceipt };
     }> = [];
     for (const message of messages) {
-      const receipt = claim(message, disposition);
+      const receipt = claim(message, disposition, completion);
       if (!receipt) continue;
       const key = completionKey(recipientId, message.id);
       const entry = { fingerprint: message.fingerprint, receipt };
@@ -1171,11 +1179,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       try {
         const runningAtDispatch = isRunning(recipientId);
         for (const message of messages) {
-          message.dispatchedWhileRunning = runningAtDispatch;
           message.beforeDispatch?.();
         }
         const disposition = await dependencies.dispatch(request);
-        await complete(recipientId, messages, disposition);
+        await complete(recipientId, messages, disposition, {
+          activeTurnBehavior: request.activeTurnBehavior,
+          interruptedRunningTurn: runningAtDispatch,
+        });
         options.onDispatched?.(idsOf(messages));
         return;
       } catch (error) {
@@ -1229,8 +1239,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           return true;
         });
         if (accepted) {
-          message.dispatchedWhileRunning = isRunning(recipientId);
-          await complete(recipientId, [message], "out_of_band");
+          await complete(recipientId, [message], "out_of_band", {
+            activeTurnBehavior: request.activeTurnBehavior,
+            interruptedRunningTurn: isRunning(recipientId),
+          });
           onDispatched?.([message.id]);
         } else if (!acceptedByProvider) {
           message.outOfBandDeclined = true;
@@ -1472,7 +1484,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       state: "queued",
       promoted: false,
       steerRefused: false,
-      dispatchedWhileRunning: false,
       outOfBandDeclined: false,
       saved: Promise.resolve(),
       persisted: false,
@@ -1530,7 +1541,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       }
       // A dispatch the store never saw removed already reached the recipient.
       if (result.status === "duplicate" && result.record.state === "dispatching") {
-        claim(item, "turn_started");
+        claim(item, "turn_started", { interruptedRunningTurn: false });
       }
       changed(recipientId);
     } catch (error) {
@@ -1612,6 +1623,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       recipientId,
       queued.filter((message) => submitted.has(message.id)),
       "turn_started",
+      { interruptedRunningTurn: false },
     );
     await handBack(
       recipientId,

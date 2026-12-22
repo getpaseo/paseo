@@ -5003,3 +5003,64 @@ test("sendDirect retry after Stop refreshes held guidance through the shared dup
   expect(directCalls).toBe(0);
   await recipient.delivery.close();
 });
+
+test("mixed batch carried by an interrupt reports the applied interrupt behavior on the earlier refused steer receipt", async () => {
+  const deliveredGate = Promise.withResolvers<void>();
+  let refuse = true;
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    canSteer: () => true,
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      if (refuse && request.activeTurnBehavior === "steer" && !request.replaceRunning) {
+        throw new AgentTurnBusyError("steer unavailable");
+      }
+      refuse = false;
+      return "turn_started";
+    },
+    onDelivered: async () => {
+      await deliveredGate.promise;
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const refusedPayload = {
+    recipientId: "recipient",
+    messageId: "steer-carried",
+    fingerprint: "fp-steer-carried",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Carried note",
+    activeTurnBehavior: "steer" as const,
+  };
+  const refused = await delivery.enqueue(refusedPayload);
+  expect(refused.status).toBe("queued");
+
+  const interrupted = await delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "interrupt-carrier",
+    fingerprint: "fp-interrupt-carrier",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Interrupt now",
+    activeTurnBehavior: "interrupt",
+  });
+  expect(interrupted).toMatchObject({
+    status: "dispatched",
+    disposition: "turn_started",
+    activeTurnBehavior: "interrupt",
+    guidance: "Interrupted the running turn and started a new turn with your message.",
+  });
+
+  const carriedReceipt = await delivery.enqueue(refusedPayload);
+  expect(carriedReceipt).toMatchObject({
+    status: "dispatched",
+    disposition: "turn_started",
+    activeTurnBehavior: "interrupt",
+    guidance: "Interrupted the running turn and started a new turn with your message.",
+  });
+
+  deliveredGate.resolve();
+  await delivery.close();
+});
