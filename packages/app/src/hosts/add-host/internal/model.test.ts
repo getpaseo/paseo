@@ -37,6 +37,18 @@ describe("add host flow", () => {
     expect(flow.store.getState().session).toBeNull();
   });
 
+  it("closes whatever flow is showing from outside it", () => {
+    const flow = createAddHostFlow();
+    let dismissed = 0;
+    flow.open({ method: "link", onDismiss: () => (dismissed += 1) });
+
+    flow.close();
+    flow.close();
+
+    expect(flow.store.getState().session).toBeNull();
+    expect(dismissed).toBe(1);
+  });
+
   it("returns to method selection within the same request", () => {
     const flow = createAddHostFlow();
     flow.open();

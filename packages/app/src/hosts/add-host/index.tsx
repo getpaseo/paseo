@@ -41,6 +41,12 @@ export function useOpenAddHost() {
   return useCallback((options: AddHostOptions = {}) => flow.open(options), [flow]);
 }
 
+export function useCloseAddHost() {
+  const flow = useContext(Context);
+  if (!flow) throw new Error("useCloseAddHost requires AddHostProvider");
+  return flow.close;
+}
+
 function AddHostSessionView({ session }: { session: AddHostSession }) {
   const { t } = useTranslation();
   const method = useStore(session.step, (state) => state.method);

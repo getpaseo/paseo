@@ -1,40 +1,27 @@
 import { useEffect } from "react";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
-import { create } from "zustand";
 import { getHostRuntimeStore, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
+import {
+  createInitialState,
+  useHostRefusalSheetStore,
+  type ActiveRefusalHostScope,
+  type FailedRefusalSheetAction,
+  type ManualRefusalSheetOpen,
+} from "./host-refusal-sheet-store";
 
-export interface ActiveRefusalHostScope {
-  id: number;
-  serverId: string;
-}
-
-export interface ManualRefusalSheetOpen {
-  serverId: string;
-  episode: number;
-  /** Open on the password form rather than the refusal's own first step. */
-  preferPassword: boolean;
-}
-
-export interface FailedRefusalSheetAction {
-  serverId: string;
-  message: string;
-  rejection: DaemonHelloRejection;
-  connectionEpoch: number;
-}
+export { forgetHostRefusal, useHostRefusalSheetStore } from "./host-refusal-sheet-store";
+export type {
+  ActiveRefusalHostScope,
+  FailedRefusalSheetAction,
+  HostRefusalSheetState,
+  ManualRefusalSheetOpen,
+} from "./host-refusal-sheet-store";
 
 export interface HostRefusalSnapshotSummary {
   rejection: DaemonHelloRejection | null;
   episode: number;
   connectionEpoch?: number;
   isOnline?: boolean;
-}
-
-export interface HostRefusalSheetState {
-  activeScopes: ActiveRefusalHostScope[];
-  manualOpen: ManualRefusalSheetOpen | null;
-  submittingServerId: string | null;
-  failedAction: FailedRefusalSheetAction | null;
-  dismissedEpisodes: Record<string, number>;
 }
 
 export interface ResolveHostRefusalSheetTargetInput {
@@ -73,18 +60,6 @@ export function toRefusalSnapshotSummary(
 }
 
 let nextScopeId = 1;
-
-function createInitialState(): HostRefusalSheetState {
-  return {
-    activeScopes: [],
-    manualOpen: null,
-    submittingServerId: null,
-    failedAction: null,
-    dismissedEpisodes: {},
-  };
-}
-
-export const useHostRefusalSheetStore = create<HostRefusalSheetState>(() => createInitialState());
 
 export function getActiveRefusalHostServerId(
   activeScopes: readonly ActiveRefusalHostScope[],
@@ -264,20 +239,6 @@ export function clearManualHostRefusalOpen(serverId: string): void {
   useHostRefusalSheetStore.setState((state) =>
     state.manualOpen?.serverId === serverId ? { manualOpen: null } : state,
   );
-}
-
-/** Drops everything remembered about a removed host, so pairing it again starts clean. */
-export function forgetHostRefusal(serverId: string): void {
-  useHostRefusalSheetStore.setState((state) => {
-    const dismissedEpisodes = { ...state.dismissedEpisodes };
-    delete dismissedEpisodes[serverId];
-    return {
-      manualOpen: state.manualOpen?.serverId === serverId ? null : state.manualOpen,
-      submittingServerId: state.submittingServerId === serverId ? null : state.submittingServerId,
-      failedAction: state.failedAction?.serverId === serverId ? null : state.failedAction,
-      dismissedEpisodes,
-    };
-  });
 }
 
 export function resetHostRefusalSheetState(): void {

@@ -138,6 +138,23 @@ describe("test-daemon-connection connectToDaemon", () => {
     }
   });
 
+  it("closes a sign-in that is abandoned before the host answers", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const abandoned = new AbortController();
+    abandoned.abort();
+
+    await expect(
+      connectToDaemon(
+        { id: "direct:test", type: "directTcp", endpoint: "localhost:6767" },
+        { signal: abandoned.signal },
+        probe.deps,
+      ),
+    ).rejects.toThrow("Connection attempt ended");
+
+    expect(probe.closedClients).toEqual(probe.createdClients);
+    expect(probe.createdClients[0]?.getLastServerInfoMessage()).toBeNull();
+  });
+
   it("reuses the app clientId for direct connections", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     const first = await connectToDaemon(

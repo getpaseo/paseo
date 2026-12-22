@@ -7,8 +7,7 @@ import { Button } from "@/components/ui/button";
 import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
-import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
-import { forgetHostRefusal } from "@/hosts/host-refusal-sheet-state";
+import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import { removeHostFromDevice } from "@/hosts/remove-host";
 import { useHostMutations, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -26,6 +25,8 @@ interface HostRemovalFacts {
 }
 
 interface HostRemoval extends HostRemovalFacts {
+  /** False while the desktop cannot say which host is its own, as removing that one does more. */
+  canAsk: boolean;
   isAsking: boolean;
   isRemoving: boolean;
   ask(): void;
@@ -43,7 +44,10 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
   const { updateSettings } = useDesktopSettings();
   const { data: daemonStatusData, setStatus } = useDaemonStatus();
   const daemonStatus = daemonStatusData?.status ?? null;
-  const isLocalDaemon = useIsLocalDaemon(serverId);
+  const localDaemon = useLocalDaemonServerIdState();
+  const canAsk = localDaemon.status === "resolved";
+  const isLocalDaemon =
+    localDaemon.status === "resolved" && localDaemon.serverId === serverId.trim();
   const isOnline = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
   const credentialId = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.currentCredentialId ?? null,
@@ -65,7 +69,9 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
   const removingRef = useRef(false);
   const facts = asked ?? current;
 
-  const ask = useCallback(() => setAsked(current), [current]);
+  const ask = useCallback(() => {
+    if (canAsk) setAsked(current);
+  }, [canAsk, current]);
   const dismiss = useCallback(() => {
     if (isRemoving) return;
     setAsked(null);
@@ -88,7 +94,6 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
       stopDaemon: async () => setStatus(await stopDesktopDaemon("host_remove")),
     })
       .then(() => {
-        forgetHostRefusal(serverId);
         setAsked(null);
         onRemoved?.();
         return;
@@ -117,7 +122,7 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
     updateSettings,
   ]);
 
-  return { ...facts, isAsking: asked !== null, isRemoving, ask, dismiss, confirm };
+  return { ...facts, canAsk, isAsking: asked !== null, isRemoving, ask, dismiss, confirm };
 }
 
 /** Asks the user to confirm a removal, once they have asked for it. */

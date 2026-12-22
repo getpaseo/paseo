@@ -14,7 +14,12 @@ import {
 } from "@/shell-layout/provider";
 import { RegionSlot } from "@/shell-layout/region-slot";
 import type { ShellIntent } from "@/shell-layout/types";
-import { AddHostProvider, AddHostFlowHost, useOpenAddHost } from "@/hosts/add-host";
+import {
+  AddHostProvider,
+  AddHostFlowHost,
+  useOpenAddHost,
+  useCloseAddHost,
+} from "@/hosts/add-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
 import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-workspace-explorer-intent";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -724,21 +729,23 @@ function DesktopWindowControlsSync() {
 function OfferLinkListener() {
   const router = useRouter();
   const openAddHost = useOpenAddHost();
+  const closeAddHost = useCloseAddHost();
 
   useEffect(() => {
     let cancelled = false;
-    // Only the newest link gets to move the app, however long an older one takes to answer.
-    let latestRequest = 0;
     const openHost = (serverId: string) => router.replace(buildNewWorkspaceRoute({ serverId }));
     // A link that could not pair stays in the pairing sheet, with what went wrong and a way on.
     const openPairingSheet = (resume: PairingResume) =>
       openAddHost({ method: "link", resume, onAdded: openHost });
     const handleUrl = async (url: string | null) => {
       if (!url || !isImportableConnectionLink(url)) return;
-      const request = ++latestRequest;
       const result = await getHostRuntimeStore().importConnectionLink(url);
-      if (cancelled || request !== latestRequest) return;
-      if (result.status === "connected") openHost(result.serverId);
+      if (cancelled) return;
+      if (result.status === "connected") {
+        // A pairing sheet an earlier link left open would cover the new host.
+        closeAddHost();
+        openHost(result.serverId);
+      }
       if (result.status === "unpaired") openPairingSheet(result.resume);
     };
 
@@ -754,7 +761,7 @@ function OfferLinkListener() {
       cancelled = true;
       subscription.remove();
     };
-  }, [openAddHost, router]);
+  }, [closeAddHost, openAddHost, router]);
 
   return null;
 }

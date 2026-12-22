@@ -49,6 +49,12 @@ import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cach
 
 import { subscriptionFixture } from "./subscription-fixture";
 import type { HostConfirmationRequest } from "./host-confirmation";
+import {
+  openHostRefusalSheet,
+  resetHostRefusalSheetState,
+  setHostRefusalFailed,
+  useHostRefusalSheetStore,
+} from "@/hosts/host-refusal-sheet-state";
 
 class FakeDaemonClient {
   signedInAnew = false;
@@ -595,6 +601,14 @@ function answerHostConfirmations(
   return requests;
 }
 
+async function waitForHostConfirmation(store: HostRuntimeStore): Promise<void> {
+  await vi.waitFor(() => expect(store.getPendingHostConfirmation()).not.toBeNull());
+}
+
+function savedConnectionIds(store: HostRuntimeStore): string[] {
+  return store.getHosts().flatMap((host) => host.connections.map((connection) => connection.id));
+}
+
 function requirePendingConfirmation(store: HostRuntimeStore): HostConfirmationRequest {
   const pending = store.getPendingHostConfirmation();
   if (!pending) throw new Error("Expected a pending host confirmation");
@@ -611,6 +625,10 @@ function createPairingStore(
     serverIdForHost?: (host: HostProfile) => string;
     storage?: HostRuntimeStorage;
     probeSecurityFloor?: "legacy" | "protected";
+    /** Holds a sign-in open, the way a slow host does. */
+    beforeConnect?: (input: { connectionId: string; signal?: AbortSignal }) => Promise<void>;
+    /** Every client a sign-in produced, in the order they were admitted. */
+    probedClients?: FakeDaemonClient[];
   } = {},
 ): HostRuntimeStore {
   const recordRelayDial = (host: HostProfile, connection: HostConnection): void => {
@@ -627,14 +645,16 @@ function createPairingStore(
         recordRelayDial(host, connection);
         return new FakeDaemonClient() as unknown as DaemonClient;
       },
-      connectToDaemon: async ({ host, connection }) => {
+      connectToDaemon: async ({ host, connection, signal }) => {
         input.connectAttempts?.push(connection.id);
         recordRelayDial(host, connection);
+        await input.beforeConnect?.({ connectionId: connection.id, signal });
         if (input.password && host.password !== input.password) {
           throw new DaemonAuthenticationError("password_required");
         }
         const client = makeConnectedProbeClient(5);
         client.relaySecurityFloor = input.probeSecurityFloor;
+        input.probedClients?.push(client);
         return {
           client: client as unknown as DaemonClient,
           serverId: input.serverIdForHost?.(host) ?? host.serverId,
@@ -3817,6 +3837,34 @@ describe("HostRuntimeStore", () => {
     expect(store.getHosts()).toEqual([]);
   });
 
+  it("forgets a host's refusal when its final connection is removed", async () => {
+    resetHostRefusalSheetState();
+    const host = makeHost({ connections: [makeHost().connections[0]!] });
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([host]),
+        "@paseo:e2e": "1",
+      }),
+      deps: makeDeps({}, []),
+      revokePushNotifications: async () => {},
+    });
+    await store.boot();
+    openHostRefusalSheet(host.serverId, { episode: 1 });
+    setHostRefusalFailed({
+      serverId: host.serverId,
+      message: "Unable to connect to host",
+      rejection: { reason: "incorrect_password", accepts: ["password"] },
+      connectionEpoch: 0,
+    });
+
+    await store.removeConnection(host.serverId, host.connections[0]!.id);
+
+    expect(useHostRefusalSheetStore.getState()).toMatchObject({
+      manualOpen: null,
+      failedAction: null,
+    });
+  });
+
   it("revokes push notifications when removing a host's final connection", async () => {
     const host = makeHost({ connections: [makeHost().connections[0]!] });
     const revokedServerIds: string[] = [];
@@ -5670,6 +5718,101 @@ describe("HostRuntimeStore", () => {
     expect(requests).toHaveLength(1);
     expect(store.getHosts()).toHaveLength(1);
     store.syncHosts([]);
+  });
+
+  describe("a newer link from outside", () => {
+    const linkVia = (endpoint: string) =>
+      encodeOfferUrl(makeOffer({ relay: { endpoint, useTls: false } }));
+    const slowLink = linkVia("slow.example:443");
+    const slowConnectionId = "relay:slow.example:443";
+
+    /** A store whose sign-in over `slowLink` answers only when the test says so. */
+    function createSlowStore() {
+      const slow = createDeferred<void>();
+      const dialed = createDeferred<AbortSignal | undefined>();
+      const connectAttempts: string[] = [];
+      const probedClients: FakeDaemonClient[] = [];
+      const store = createPairingStore({
+        connectAttempts,
+        probedClients,
+        beforeConnect: async ({ connectionId, signal }) => {
+          if (connectionId !== slowConnectionId) return;
+          dialed.resolve(signal);
+          await slow.promise;
+        },
+      });
+      return { store, slow, dialed: dialed.promise, connectAttempts, probedClients };
+    }
+
+    it("ends an older sign-in before it can save its host", async () => {
+      const { store, slow, dialed, probedClients } = createSlowStore();
+      answerHostConfirmations(store, true);
+
+      const older = store.importConnectionLink(slowLink);
+      const olderSignal = await dialed;
+      await expect(store.importConnectionLink(linkVia("fast.example:443"))).resolves.toEqual({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+      // The signal is what closes a real connection before the host can admit it.
+      expect(olderSignal?.aborted).toBe(true);
+      slow.resolve();
+
+      await expect(older).resolves.toEqual({ status: "cancelled" });
+      expect(savedConnectionIds(store)).toEqual(["relay:fast.example:443"]);
+      expect(probedClients.at(-1)?.isDisposed()).toBe(true);
+      store.syncHosts([]);
+    });
+
+    it("keeps an older sign-in's failure to itself", async () => {
+      const { store, slow, dialed } = createSlowStore();
+      answerHostConfirmations(store, true);
+
+      const older = store.importConnectionLink(slowLink);
+      await dialed;
+      await store.importConnectionLink(linkVia("fast.example:443"));
+      slow.reject(new Error("Connection timed out"));
+
+      await expect(older).resolves.toEqual({ status: "cancelled" });
+      store.syncHosts([]);
+    });
+
+    it("withdraws the question an older one is waiting on", async () => {
+      const connectAttempts: string[] = [];
+      const store = createPairingStore({ connectAttempts });
+      const older = store.importConnectionLink(slowLink);
+      await waitForHostConfirmation(store);
+      const olderQuestion = requirePendingConfirmation(store);
+
+      const newer = store.importConnectionLink(linkVia("fast.example:443"));
+
+      await expect(older).resolves.toEqual({ status: "cancelled" });
+      // Approving what was on screen for the older link does nothing.
+      store.answerHostConfirmation(olderQuestion.id, true);
+      await waitForHostConfirmation(store);
+      expect(connectAttempts).toEqual([]);
+      store.answerHostConfirmation(requirePendingConfirmation(store).id, false);
+      await expect(newer).resolves.toEqual({ status: "cancelled" });
+      store.syncHosts([]);
+    });
+
+    it("joins the attempt already running for the same link", async () => {
+      const { store, slow, dialed, connectAttempts } = createSlowStore();
+      const requests = answerHostConfirmations(store, true);
+
+      const first = store.importConnectionLink(slowLink);
+      const signal = await dialed;
+      const second = store.importConnectionLink(slowLink);
+      slow.resolve();
+
+      const connected = { status: "connected", serverId: "srv_offer" };
+      await expect(first).resolves.toEqual(connected);
+      await expect(second).resolves.toEqual(connected);
+      expect(signal?.aborted).toBe(false);
+      expect(requests).toHaveLength(1);
+      expect(connectAttempts).toEqual([slowConnectionId]);
+      store.syncHosts([]);
+    });
   });
 
   it("asks when a pairing link changes a saved host's key, relay, or TLS setting", async () => {

@@ -62,5 +62,9 @@ export function createAddHostFlow() {
     open(options: AddHostOptions = {}) {
       store.setState({ session: createSession(options) });
     },
+    /** Ends whatever flow is showing, as when the app has moved on to another host. */
+    close() {
+      store.getState().session?.close();
+    },
   };
 }

@@ -309,6 +309,7 @@ export function connectAndProbe<TClient extends DaemonProbeClient>(
   config: DaemonClientConfig,
   timeoutMs: number,
   deps: Pick<DaemonConnectionDependencies<TClient>, "createClient">,
+  signal?: AbortSignal,
 ): Promise<DaemonProbeResult<TClient>>;
 export function connectAndProbe(
   config: DaemonClientConfig,
@@ -317,10 +318,11 @@ export function connectAndProbe(
     DaemonConnectionDependencies<DaemonProbeClient>,
     "createClient"
   > = defaultDaemonConnectionDependencies,
+  signal?: AbortSignal,
 ): Promise<DaemonProbeResult<DaemonProbeClient>> {
   const client = deps.createClient(config);
 
-  return probeClient(client, timeoutMs).then((host) => ({ client, ...host }));
+  return probeClient(client, timeoutMs, signal).then((host) => ({ client, ...host }));
 }
 
 function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
@@ -408,6 +410,8 @@ interface ProbeOptions {
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+  /** Abandons the sign-in: the client is closed before the host can admit it. */
+  signal?: AbortSignal;
 }
 
 function resolveTimeout(connection: HostConnection, options?: ProbeOptions): number {
@@ -434,7 +438,8 @@ export async function connectToDaemon(
   const config = await buildClientConfig(connection, options?.serverId, options, deps);
   let serverId = options?.serverId;
   config.logger = deps.createLogger(() => serverId);
-  const result = await connectAndProbe(config, resolveTimeout(connection, options), deps);
+  const timeoutMs = resolveTimeout(connection, options);
+  const result = await connectAndProbe(config, timeoutMs, deps, options?.signal);
   serverId = result.serverId;
   return result;
 }

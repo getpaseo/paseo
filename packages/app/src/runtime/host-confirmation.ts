@@ -79,6 +79,11 @@ export class HostConfirmations {
     current.resolve(approved);
   }
 
+  /** Withdraws the unanswered question, which answers it no. */
+  cancel(): void {
+    if (this.pending) this.answer(this.pending.request.id, false);
+  }
+
   /**
    * Resolves true without asking when the link matches a saved host exactly, unless it would also
    * replace that host's login.
