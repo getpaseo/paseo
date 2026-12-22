@@ -303,6 +303,24 @@ describe("getClaudeModels", () => {
   });
 });
 
+const customModelThinkingOptions = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High", isDefault: true },
+  { id: "max", label: "Max" },
+];
+const xhighThinkingOptions = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High", isDefault: true },
+  {
+    id: "xhigh",
+    label: "Extra High",
+    metadata: { replacesThinkingOptionId: "ultracode" },
+  },
+  { id: "max", label: "Max" },
+];
+
 describe("ClaudeAgentClient.fetchCatalog", () => {
   it.each([
     { value: "mythos", resolvedModel: "claude-mythos-5-1", expected: true },
@@ -444,23 +462,6 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
   });
 
   it("appends concrete models from Claude settings.json with thinking options", async () => {
-    const customModelThinkingOptions = [
-      { id: "low", label: "Low" },
-      { id: "medium", label: "Medium" },
-      { id: "high", label: "High", isDefault: true },
-      { id: "max", label: "Max" },
-    ];
-    const xhighThinkingOptions = [
-      { id: "low", label: "Low" },
-      { id: "medium", label: "Medium" },
-      { id: "high", label: "High", isDefault: true },
-      {
-        id: "xhigh",
-        label: "Extra High",
-        metadata: { replacesThinkingOptionId: "ultracode" },
-      },
-      { id: "max", label: "Max" },
-    ];
     const configDir = await createClaudeConfigDir({
       model: "us.anthropic.claude-opus-4-7[1m]",
       env: {
@@ -691,22 +692,16 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
 });
 
 describe("resolveConfiguredClaudeModel", () => {
-  const resolveOptions = (id: string) =>
-    resolveConfiguredClaudeModel({ provider: "claude", id, label: id }).thinkingOptions?.map(
-      (option) => (option.isDefault ? `${option.id} (default)` : option.id),
-    );
-
-  it.each(["gateway/claude-opus-5-5[1m]", "proxy/claude-opus-5-5"])(
-    "adds xhigh to the generic options of gateway-prefixed %s and keeps their default",
-    (id) => {
-      expect(resolveOptions(id)).toEqual(["low", "medium", "high (default)", "xhigh", "max"]);
-    },
-  );
-
-  it.each(["gateway/claude-haiku-4-5", "ollama/qwen3-coder"])(
-    "keeps the generic options of %s, which has no xhigh level",
-    (id) => {
-      expect(resolveOptions(id)).toEqual(["low", "medium", "high (default)", "max"]);
+  it.each([
+    ["gateway/claude-opus-5-5[1m]", xhighThinkingOptions],
+    ["proxy/claude-opus-5-5", xhighThinkingOptions],
+    ["gateway/claude-haiku-4-5", customModelThinkingOptions],
+  ] as const)(
+    "keeps High as the default and offers supported effort levels for %s",
+    (id, expected) => {
+      expect(
+        resolveConfiguredClaudeModel({ provider: "claude", id, label: id }).thinkingOptions,
+      ).toEqual(expected);
     },
   );
 });

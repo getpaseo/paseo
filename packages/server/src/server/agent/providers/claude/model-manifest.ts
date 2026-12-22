@@ -450,6 +450,10 @@ export function claudeManifestModelSupportsFastMode(modelId: string | null | und
 }
 
 export function claudeManifestModelSupportsUltracode(modelId: string | null | undefined): boolean {
+  return supportsExtraHighEffort(modelId);
+}
+
+function supportsExtraHighEffort(modelId: string | null | undefined): boolean {
   const normalized = normalizeClaudeRuntimeModelId(modelId);
   const model: ClaudeModelManifestEntry | undefined = CLAUDE_MODEL_MANIFEST.find(
     (candidate) => candidate.id === normalized,
@@ -525,12 +529,11 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
   );
 }
 
-export function getClaudeCustomModelThinkingOptions(): AgentSelectOption[] {
-  return CLAUDE_EFFORT_LEVELS.standard.map((id) => {
-    const option: AgentSelectOption = { id, label: CLAUDE_EFFORT_LABELS[id] };
-    if (id === CLAUDE_DEFAULT_THINKING_OPTION_ID) option.isDefault = true;
-    return option;
-  });
+export function getClaudeCustomModelThinkingOptions(modelId: string) {
+  const levels = supportsExtraHighEffort(modelId)
+    ? CLAUDE_EFFORT_LEVELS.xhigh
+    : CLAUDE_EFFORT_LEVELS.standard;
+  return buildThinkingOptions(levels, false, CLAUDE_DEFAULT_THINKING_OPTION_ID, true);
 }
 
 function normalizeSingleSegmentClaudeModelId(

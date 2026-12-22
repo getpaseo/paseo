@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { Logger } from "pino";
 
-import type { AgentModelDefinition, AgentSelectOption } from "../../agent-sdk-types.js";
+import type { AgentModelDefinition } from "../../agent-sdk-types.js";
 import {
   getClaudeCustomModelThinkingOptions,
   getClaudeManifestModels,
@@ -35,16 +35,7 @@ export function resolveConfiguredClaudeModel(model: AgentModelDefinition): Agent
       ? { ...model, thinkingOptions: manifestModel.thinkingOptions }
       : model;
   }
-  return { ...model, thinkingOptions: getRoutedModelThinkingOptions(model.id) };
-}
-
-// Gateway IDs such as "gateway/claude-opus-5-5" keep the generic choices and default, and gain
-// only the xhigh level their underlying model supports.
-function getRoutedModelThinkingOptions(modelId: string): AgentSelectOption[] {
-  const options = getClaudeCustomModelThinkingOptions();
-  const xhigh = findClaudeModel(modelId)?.thinkingOptions?.find((option) => option.id === "xhigh");
-  if (!xhigh) return options;
-  return options.flatMap((option) => (option.id === "max" ? [xhigh, option] : [option]));
+  return { ...model, thinkingOptions: getClaudeCustomModelThinkingOptions(model.id) };
 }
 
 export function findClaudeModel(
