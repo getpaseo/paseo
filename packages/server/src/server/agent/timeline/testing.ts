@@ -8,6 +8,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  SubmittedTurnTerminal,
 } from "../agent-timeline-store-types.js";
 import type { ProjectedTimelineRow } from "../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
@@ -162,6 +163,9 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   /** Rows rewinds retired; they stay stored. */
   retiredRows(scope: TimelineScope): ProjectedTimelineRow[] {
     return this.inner.retiredRows(scope);
+  }
+  stampTurnTerminal(scope: TimelineScope, turn: SubmittedTurnTerminal): Promise<void> {
+    return this.defer(() => this.inner.stampTurnTerminal(scope, turn));
   }
   attachProviderMessageId(
     scope: TimelineScope,

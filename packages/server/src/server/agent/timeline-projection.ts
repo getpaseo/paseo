@@ -12,7 +12,7 @@ import type {
 } from "./agent-sdk-types.js";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
-import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import type { AgentTimelineRow, SubmittedTurnTerminal } from "./agent-timeline-store-types.js";
 import { continuesAssistantMessage, lastAssistantMessageText } from "./assistant-message.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
@@ -37,6 +37,7 @@ export interface TimelineProjectionEntry {
   providerPromptText?: string;
   rejected?: boolean;
   turnMetrics?: AgentMetric[];
+  turnTerminal?: AgentTimelineRow["turnTerminal"];
   timestamp: string;
   seqStart: number;
   seqEnd: number;
@@ -156,6 +157,7 @@ function makeCanonicalEntries(rows: readonly AgentTimelineRow[]): WorkingEntry[]
         ? { providerPromptText: row.providerPromptText }
         : {}),
       ...(row.rejected ? { rejected: true } : {}),
+      ...(row.turnTerminal ? { turnTerminal: row.turnTerminal } : {}),
       ...(row.turnMetrics ? { turnMetrics: row.turnMetrics } : {}),
       seqStart: row.seq,
       seqEnd: row.seq,
@@ -365,6 +367,21 @@ function mergeAssistantChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
 
 /** A retained item. `seq` is its latest source event, not its display anchor. */
 export type ProjectedTimelineRow = AgentTimelineRow & TimelineProjectionEntry;
+
+/** Never fall back to the last row or to an unidentified turn, even for a duplicate message ID. */
+export function matchesSubmittedTurn(
+  row: ProjectedTimelineRow,
+  turn: SubmittedTurnTerminal,
+): boolean {
+  return (
+    row.item.type === "user_message" &&
+    row.item.clientMessageId === turn.clientMessageId &&
+    row.provider === turn.provider &&
+    row.turnId === turn.turnId &&
+    !row.rejected &&
+    !row.turnTerminal
+  );
+}
 
 export interface ProjectedTimelinePageOptions {
   wholeTurns?: boolean;
@@ -836,6 +853,13 @@ export class TimelineProjection {
 
   getLastAssistantMessage(turnId?: string): string | null {
     return lastAssistantMessageText(this.rows, turnId);
+  }
+
+  stampTurnTerminal(turn: SubmittedTurnTerminal): void {
+    const index = this.rows.findIndex((row) => matchesSubmittedTurn(row, turn));
+    if (index >= 0 && this.rows[index].seqStart > this.activeSegmentStartSeq) {
+      this.rows[index] = { ...this.rows[index], turnTerminal: turn.turnTerminal };
+    }
   }
 
   enrichSubmittedUserMessage(

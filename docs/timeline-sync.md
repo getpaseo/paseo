@@ -402,6 +402,19 @@ row is recorded before handler output. The app tracks submission transactions on
 capability. Older hosts keep the shipped untracked optimistic-row behavior and roll that row back on RPC
 rejection.
 
+Hosts advertising `server_info.features.timelineTurnTerminal` can return `turnTerminal` on the
+submitted `user_message` entry of a foreground turn. It contains `sessionId`, `providerTurnId`
+and `outcome` (`completed`, `failed` or `canceled`). Match the response agent, entry provider and
+Paseo `turnId`, prompt `item.clientMessageId` and native session before using it. The provider
+turn ID is distinct from the Paseo turn ID. Only explicit `completed` establishes completion.
+
+The Codex adapter supplies this evidence when the accepted native turn matches its live
+terminal notification on the saved thread. A prompt added to an already running autonomous
+turn has no independent terminal. The host updates the original row in place, like
+turn metrics. Refetch the turn to see it, since the update does not advance the timeline cursor.
+Missing evidence means unknown, including old rows, history imports, unsupported providers and
+a restart before the update committed. Neither idle status nor an assistant reply fills that gap.
+
 Turn activity has one client-side replica. Lifecycle events can attach `turnId`, and agent snapshots can
 expose `activeTurn: { turnId, startedAt } | null`. An identified terminal cannot close a different
 identified turn; an unnamed legacy terminal can close the current turn. Snapshots, stream events,

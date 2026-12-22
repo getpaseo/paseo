@@ -78,6 +78,7 @@ import {
   type AgentSessionConfig,
   type SteerResult,
   type AgentStreamEvent,
+  type NativeTurnIdentity,
   type AgentTimelineItem,
   type TimelineDelivery,
   type AgentMetric,
@@ -136,6 +137,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  SubmittedTurnTerminal,
 } from "./agent-timeline-store-types.js";
 import {
   AgentTimeline,
@@ -981,6 +983,7 @@ type SnapshotOverrides = NonNullable<Parameters<AgentStorage["applySnapshot"]>[1
 interface HandleStreamEventOptions {
   delivery?: TimelineDelivery;
   fromHistory?: boolean;
+  submittedTerminal?: SubmittedTurnTerminal;
 }
 
 interface StreamEventDispatch {
@@ -6063,7 +6066,11 @@ export class AgentManager {
     prompt: AgentPromptInput;
     options?: AgentPromptSubmissionOptions;
     promptStart?: ForegroundPromptStart;
-  }): Promise<{ turnId: string; effectivePrompt: AgentPromptInput } | null> {
+  }): Promise<{
+    turnId: string;
+    effectivePrompt: AgentPromptInput;
+    nativeTurn?: NativeTurnIdentity;
+  } | null> {
     const { agent, agentId, pendingRun, prompt, options, promptStart } = params;
     if (promptStart?.admit?.() === false) {
       this.runs.settleForegroundRun(agentId, pendingRun.token);
@@ -6080,7 +6087,7 @@ export class AgentManager {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
-      return { turnId: result.turnId, effectivePrompt };
+      return { ...result, effectivePrompt };
     } catch (error) {
       this.clearPendingSubmittedPrompt(agentId, options);
       if (error instanceof AgentTurnStartCanceledError) {
@@ -6308,7 +6315,10 @@ export class AgentManager {
         yield canceledEvent;
         return;
       }
-      const { turnId, effectivePrompt } = startedTurn;
+      const { turnId, effectivePrompt, nativeTurn } = startedTurn;
+      if (nativeTurn && options?.clientMessageId) {
+        pendingRun.submittedTurn = { ...nativeTurn, clientMessageId: options.clientMessageId };
+      }
 
       agent.pendingTurnClaim = null;
       const turnStartedAt = new Date();
@@ -8610,6 +8620,41 @@ export class AgentManager {
     }
   }
 
+  private matchSubmittedTerminal(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
+    nativeTurn: NativeTurnIdentity | undefined,
+  ): SubmittedTurnTerminal | undefined {
+    if (!nativeTurn) return;
+    const pending = this.runs.getPendingRun(agent.id);
+    const submitted = pending?.submittedTurn;
+    if (
+      !submitted ||
+      !event.turnId ||
+      event.provider !== agent.provider ||
+      pending?.start.status !== "started" ||
+      pending.start.turnId !== event.turnId ||
+      submitted.sessionId !== nativeTurn.sessionId ||
+      submitted.providerTurnId !== nativeTurn.providerTurnId
+    )
+      return;
+    const outcomes = {
+      turn_completed: "completed",
+      turn_failed: "failed",
+      turn_canceled: "canceled",
+    } as const;
+    return {
+      provider: agent.provider,
+      turnId: event.turnId,
+      clientMessageId: submitted.clientMessageId,
+      turnTerminal: {
+        sessionId: nativeTurn.sessionId,
+        providerTurnId: nativeTurn.providerTurnId,
+        outcome: outcomes[event.type],
+      },
+    };
+  }
+
   private async dispatchSessionEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
@@ -8660,7 +8705,18 @@ export class AgentManager {
       "agent.manager.dispatch_session_event",
     );
 
-    const shouldNotifyWaiters = await this.handleStreamEvent(agent, event, { delivery });
+    // Match before attachManagedTurnIdentity can fill in an unnamed terminal. Provider
+    // evidence is for the submitted row only, never part of the live event contract.
+    let submittedTerminal: SubmittedTurnTerminal | undefined;
+    if ("nativeTurn" in event) {
+      const { nativeTurn, ...terminal } = event;
+      event = terminal;
+      submittedTerminal = this.matchSubmittedTerminal(agent, terminal, nativeTurn);
+    }
+    const shouldNotifyWaiters = await this.handleStreamEvent(agent, event, {
+      delivery,
+      submittedTerminal,
+    });
 
     if (!shouldNotifyWaiters) {
       return;
@@ -9117,6 +9173,13 @@ export class AgentManager {
     const event = withTurnMetrics(params);
     try {
       await this.dispatchStreamEventByType({ ...params, event });
+      if (
+        params.isForegroundEvent &&
+        terminalDisposition === "closed_current" &&
+        options?.submittedTerminal
+      ) {
+        await this.timeline.stampTurnTerminal({ agentId: agent.id }, options.submittedTerminal);
+      }
       if (event.type === "turn_completed" && event.metrics && terminalDisposition !== "stale") {
         await this.timeline.stampTurnMetrics({ agentId: agent.id }, event.metrics, {
           turnId: event.turnId,

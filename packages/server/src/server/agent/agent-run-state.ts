@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   getAgentStreamEventTurnId,
   type AgentStreamEvent,
+  type NativeTurnIdentity,
   type TimelineDelivery,
 } from "./agent-sdk-types.js";
 
@@ -34,6 +35,7 @@ export interface PendingForegroundRun {
   holdsRewind: boolean;
   stagedEvents: SessionEvent[];
   start: ForegroundRunStart;
+  submittedTurn?: NativeTurnIdentity & { clientMessageId: string };
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
   settled: boolean;

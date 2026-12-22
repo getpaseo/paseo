@@ -4985,6 +4985,7 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceSortTimes: z.boolean().optional(),
         // COMPAT(canonicalSubmittedPrompts): added in v0.2.6, remove gate after 2027-01-30.
         canonicalSubmittedPrompts: z.boolean().optional(),
+        timelineTurnTerminal: z.boolean().optional(),
         agentMessageProvenance: z.boolean().optional(),
         agentMessageBatching: z.boolean().optional(),
         // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove gate after 2027-05-22.
@@ -6003,6 +6004,14 @@ export const AgentTimelineEntryPayloadSchema = z.object({
   seqEnd: z.number().int().nonnegative(),
   sourceSeqRanges: z.array(AgentTimelineSeqRangeSchema),
   collapsed: z.array(z.enum(["assistant_merge", "reasoning_merge", "tool_lifecycle", "identity"])),
+  /** Only on the submitted prompt of a verified native turn. Absence means unknown. */
+  turnTerminal: z
+    .object({
+      sessionId: z.string(),
+      providerTurnId: z.string(),
+      outcome: z.enum(["completed", "canceled", "failed"]),
+    })
+    .optional(),
   /** Set on the row that carries the turn footer: the turn's last assistant message, else its last tool call. */
   turnMetrics: z.array(AgentMetricSchema).optional(),
 });

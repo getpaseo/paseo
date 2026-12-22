@@ -11,6 +11,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  SubmittedTurnTerminal,
 } from "../../agent-timeline-store-types.js";
 import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
@@ -202,6 +203,7 @@ export interface AgentTimelineBackend {
     agentId: string,
     update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
   ): MaybePromise<T>;
+  stampTurnTerminal(scope: TimelineScope, turn: SubmittedTurnTerminal): MaybePromise<void>;
   attachProviderMessageId(
     scope: TimelineScope,
     clientMessageId: string,

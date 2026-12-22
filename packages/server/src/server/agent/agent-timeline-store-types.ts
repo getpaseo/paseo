@@ -1,5 +1,17 @@
 import type { ProjectedTimelineRow, TimelineRetirement } from "./timeline-projection.js";
-import type { AgentMetric, AgentProvider, AgentTimelineItem } from "./agent-sdk-types.js";
+import type {
+  AgentMetric,
+  AgentProvider,
+  AgentTimelineItem,
+  NativeTurnIdentity,
+} from "./agent-sdk-types.js";
+
+export interface SubmittedTurnTerminal {
+  provider: AgentProvider;
+  turnId: string;
+  clientMessageId: string;
+  turnTerminal: NativeTurnIdentity & { outcome: "completed" | "failed" | "canceled" };
+}
 
 export interface AgentTimelineRow {
   seq: number;
@@ -18,6 +30,7 @@ export interface AgentTimelineRow {
   readonly rejected?: boolean;
   /** Metrics of the turn this row carries the footer for. */
   readonly turnMetrics?: AgentMetric[];
+  readonly turnTerminal?: SubmittedTurnTerminal["turnTerminal"];
 }
 
 export interface AgentTimelineCursor {

@@ -11,6 +11,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  SubmittedTurnTerminal,
 } from "../../agent-timeline-store-types.js";
 import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
@@ -426,6 +427,10 @@ export class AgentTimeline {
         ? { kind: "unpublished", commits, error: failure.error }
         : { kind: "recorded", commits };
     });
+  }
+
+  stampTurnTerminal(scope: TimelineScope, turn: SubmittedTurnTerminal): Promise<void> {
+    return this.run(scope, () => this.backendFor(scope).stampTurnTerminal(scope, turn));
   }
 
   attachProviderMessageId(

@@ -11902,6 +11902,83 @@ test("streamAgent clears pending run when startTurn fails before a turn id exist
   );
 });
 
+test.each([
+  { status: "completed", expected: "completed" },
+  { status: "interrupted", expected: "canceled" },
+  { status: "failed", expected: "failed" },
+  { status: "completed", expected: undefined, mismatch: "missing turn" },
+  { status: "completed", expected: undefined, mismatch: "accepted turn" },
+  { status: "completed", expected: undefined, mismatch: "terminal turn" },
+  { status: "completed", expected: undefined, mismatch: "other thread" },
+  { status: "unknown", expected: undefined },
+])(
+  "native terminal evidence survives restart for $status ($mismatch)",
+  async ({ status, expected, mismatch }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-terminal-"));
+    const file = join(workdir, "timeline.db");
+    const database = openTestTimelineDatabase(file);
+    const appServer = createFakeCodexAppServer();
+    class Client extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        return new CodexAppServerAgentSession(config, null, logger, async () => appServer.child);
+      }
+    }
+    const manager = new AgentManager({
+      clients: { codex: new Client() },
+      timeline: createStoredAgentTimeline(database),
+      logger,
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+    const stream = manager.streamAgent(agent.id, "Prompt", { clientMessageId: "delivery" });
+    const start = await stream.next();
+    if (start.done || start.value.type !== "turn_started")
+      throw new Error("Expected foreground start");
+    const turnId = start.value.turnId;
+    const threadId = "thread-1";
+    // The fake RPC accepts fake-turn-1. A stale start/end pair cannot authorize that request.
+    const id = mismatch === "accepted turn" ? "previous-turn" : "fake-turn-1";
+    const drained = drainAsyncGenerator(stream);
+    appServer.startsTurn({ threadId, turnId: id });
+    appServer.says({ threadId, text: '{"outcome":"review"}' });
+    const terminalId = mismatch === "terminal turn" ? "previous-turn" : id;
+    appServer.child.stdout.write(
+      JSON.stringify({
+        method: "turn/completed",
+        params: {
+          threadId: mismatch === "other thread" ? "thread-2" : threadId,
+          turn: { id: mismatch === "missing turn" ? undefined : terminalId, status },
+        },
+      }) + "\n",
+    );
+    // A different thread is routed away from the root. End its foreground run without proof.
+    if (mismatch === "other thread") appServer.completeTurn();
+    await drained;
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    database.close();
+    const reopened = createStoredAgentTimeline(openTestTimelineDatabase(file));
+    const { rows } = await reopened.fetch({ agentId: agent.id }, { wholeTurns: true });
+    const [prompt, reply] = rows;
+    expect(reply).toMatchObject({
+      item: { type: "assistant_message", text: '{"outcome":"review"}' },
+      turnId,
+    });
+    expect(reply.turnTerminal).toBeUndefined();
+    expect(prompt).toMatchObject({
+      provider: "codex",
+      turnId,
+      item: { type: "user_message", clientMessageId: "delivery" },
+    });
+    expect(prompt.turnTerminal).toEqual(
+      expected && { sessionId: threadId, providerTurnId: id, outcome: expected },
+    );
+    appServer.assertNoErrors();
+  },
+);
+
 test("canceling a pending Codex start settles as canceled without accepting its prompt", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-codex-cold-cancel-"));
   const threadLoaded = deferred<{ data: string[] }>();

@@ -475,11 +475,18 @@ export type AgentTimelineItem =
   | PluginTimelineItem
   | ProviderSwitchTimelineItem;
 
+/** Provider-issued identity, independent of the foreground turn ID assigned by Paseo. */
+export interface NativeTurnIdentity {
+  sessionId: string;
+  providerTurnId: string;
+}
+
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
   | {
       type: "turn_completed";
+      nativeTurn?: NativeTurnIdentity;
       provider: AgentProvider;
       usage?: AgentUsage;
       turnId?: string;
@@ -513,6 +520,7 @@ export type AgentStreamEvent =
   | { type: "options_changed"; provider: AgentProvider; patch: Record<string, unknown> }
   | {
       type: "turn_failed";
+      nativeTurn?: NativeTurnIdentity;
       provider: AgentProvider;
       error: string;
       code?: string;
@@ -521,6 +529,7 @@ export type AgentStreamEvent =
     }
   | {
       type: "turn_canceled";
+      nativeTurn?: NativeTurnIdentity;
       provider: AgentProvider;
       reason: string;
       turnId?: string;
@@ -949,7 +958,10 @@ export interface AgentSession {
   readonly initialTimeline?: ImportedTimelineEntry[];
   run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
-  startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
+  startTurn(
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): Promise<{ turnId: string; nativeTurn?: NativeTurnIdentity }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
   subscribe(
     callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,

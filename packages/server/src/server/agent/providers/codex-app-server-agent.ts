@@ -44,6 +44,7 @@ import {
   type SteerResult,
   type AgentSlashCommand,
   type AgentStreamEvent,
+  type NativeTurnIdentity,
   type AgentTimelineItem,
   type ToolCallTimelineItem,
   type AgentUsage,
@@ -2996,6 +2997,7 @@ type ParsedCodexNotification =
     }
   | {
       kind: "turn_completed";
+      turnId?: string;
       status: string;
       errorMessage: string | null;
       errorCode?: string;
@@ -3214,6 +3216,8 @@ const CodexNotificationSchema = z.union([
     .transform(
       ({ params }): ParsedCodexNotification => ({
         kind: "turn_completed",
+        turnId:
+          params.turn.status === "completed" && params.turn.error ? undefined : params.turn.id,
         status: params.turn.status,
         errorMessage: params.turn.error?.message ?? null,
         errorCode: codexTurnErrorCode(params.turn.error?.codexErrorInfo),
@@ -5190,7 +5194,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   async startTurn(
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
-  ): Promise<{ turnId: string }> {
+  ): Promise<{ turnId: string; nativeTurn?: NativeTurnIdentity }> {
     if (this.activeForegroundTurnId || this.pendingForegroundStart) {
       throw new Error("A foreground turn is already active");
     }
@@ -5276,8 +5280,12 @@ export class CodexAppServerAgentSession implements AgentSession {
         turnStart.params,
         TURN_START_TIMEOUT_MS,
       );
-      this.recordAcceptedTurnResponse(turnId, turnStartResponse, previousAutonomousTurnId);
-      return { turnId };
+      return this.recordAcceptedTurnResponse(
+        turnId,
+        turnStart.params.threadId,
+        turnStartResponse,
+        previousAutonomousTurnId,
+      );
     } catch (error) {
       this.pendingForegroundTurnIdentification?.resolve(null);
       this.pendingForegroundTurnIdentification = null;
@@ -5298,9 +5306,10 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private recordAcceptedTurnResponse(
     foregroundTurnId: string,
+    sessionId: unknown,
     response: unknown,
     previousAutonomousTurnId: string | null,
-  ): void {
+  ): { turnId: string; nativeTurn?: NativeTurnIdentity } {
     const responseTurnId = nonEmptyString(toObjectRecord(toObjectRecord(response)?.turn)?.id);
     if (
       responseTurnId &&
@@ -5315,6 +5324,16 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.acceptedTurnId = responseTurnId;
       }
     }
+    // A prompt appended to an already running turn has no independent terminal.
+    if (
+      !responseTurnId ||
+      responseTurnId === previousAutonomousTurnId ||
+      typeof sessionId !== "string" ||
+      !sessionId
+    ) {
+      return { turnId: foregroundTurnId };
+    }
+    return { turnId: foregroundTurnId, nativeTurn: { sessionId, providerTurnId: responseTurnId } };
   }
 
   private async canSteerPrompt(
@@ -7712,6 +7731,21 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
+  private nativeTerminalIdentity(
+    parsed: Extract<ParsedCodexNotification, { kind: "turn_completed" }>,
+  ): NativeTurnIdentity | undefined {
+    // Legacy task_complete and synthesized interrupts cannot attest a native turn.
+    const { threadId, turnId } = parsed;
+    if (
+      !threadId ||
+      threadId !== this.savedCurrentThreadId() ||
+      !turnId ||
+      turnId !== this.currentTurnId
+    )
+      return;
+    return { sessionId: threadId, providerTurnId: turnId };
+  }
+
   private handleTurnCompletedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "turn_completed" }>,
   ): void {
@@ -7733,6 +7767,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (parsed.status !== "interrupted" && this.currentTurnId) {
       this.terminalProcessIdsByTurnId.delete(this.currentTurnId);
     }
+    const nativeTurn = this.nativeTerminalIdentity(parsed);
     if (parsed.status === "failed") {
       const error = parsed.errorMessage ?? "Codex turn failed";
       this.settleStreamRetry({ status: "failed", error });
@@ -7740,10 +7775,11 @@ export class CodexAppServerAgentSession implements AgentSession {
         type: "turn_failed",
         provider: CODEX_PROVIDER,
         error,
+        nativeTurn,
         ...(parsed.errorCode ? { code: parsed.errorCode } : {}),
       });
     } else if (parsed.status === "interrupted") {
-      this.finishInterruptedTurn();
+      this.finishInterruptedTurn(nativeTurn);
       return;
     } else if (typeof this.turnPromptOutcome === "object") {
       const error = this.turnPromptOutcome.rejection || DEFAULT_HOOK_REJECTION;
@@ -7761,13 +7797,14 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.emitEvent({
         type: "turn_completed",
         provider: CODEX_PROVIDER,
+        nativeTurn: parsed.status === "completed" ? nativeTurn : undefined,
         usage: this.latestUsage,
       });
     }
     this.clearForegroundTurn();
   }
 
-  private finishInterruptedTurn(): void {
+  private finishInterruptedTurn(nativeTurn?: NativeTurnIdentity): void {
     const turnId = this.activeForegroundTurnId ?? undefined;
     const resolveSettlement = this.resolveForegroundSettlement;
     this.settleStreamRetry({ status: "canceled" });
@@ -7777,6 +7814,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       type: "turn_canceled",
       provider: CODEX_PROVIDER,
       reason: "interrupted",
+      nativeTurn,
       turnId,
     });
     resolveSettlement?.();

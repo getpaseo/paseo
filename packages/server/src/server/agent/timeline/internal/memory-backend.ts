@@ -4,6 +4,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  SubmittedTurnTerminal,
 } from "../../agent-timeline-store-types.js";
 import { TimelineProjection, type ProjectedTimelineRow } from "../../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
@@ -229,6 +230,10 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
   /** Retired rows, oldest retirement first. Not part of the backend contract; tests read it. */
   retiredRows(scope: TimelineScope): ProjectedTimelineRow[] {
     return this.requireState(scope).retired.map(cloneRow);
+  }
+
+  stampTurnTerminal(scope: TimelineScope, turn: SubmittedTurnTerminal): void {
+    this.requireState(scope).projection.stampTurnTerminal(turn);
   }
 
   attachProviderMessageId(

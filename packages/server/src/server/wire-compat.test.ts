@@ -613,6 +613,36 @@ describe("wire compatibility", () => {
     );
   });
 
+  test("returns native terminal evidence on the exact prompt while legacy schemas ignore it", async () => {
+    const turnTerminal = {
+      sessionId: "thread",
+      providerTurnId: "native",
+      outcome: "completed",
+    } as const;
+    const response = await emitTimelineResponse({
+      rows: [
+        {
+          seq: 1,
+          timestamp: "2026-05-02T00:00:00.000Z",
+          provider: "codex",
+          turnId: "turn-1",
+          item: { type: "user_message", text: "prompt", clientMessageId: "message-1" },
+          turnTerminal,
+        },
+        {
+          seq: 2,
+          timestamp: "2026-05-02T00:00:01.000Z",
+          turnId: "turn-2",
+          item: { type: "user_message", text: "prompt", clientMessageId: "message-2" },
+        },
+      ],
+    });
+    const { entries } = FetchAgentTimelineResponseMessageSchema.parse(response).payload;
+    expect(entries.map((entry) => entry.turnTerminal)).toEqual([turnTerminal, undefined]);
+    const legacy = LegacyFetchAgentTimelineResponseMessageSchema.parse(response);
+    expect(legacy.payload.entries[0]).not.toHaveProperty("turnTerminal");
+  });
+
   test("returns turn metrics on the turn's footer row while legacy schemas ignore them", async () => {
     const turnMetrics = [
       { label: "Model", value: "GPT-5.4" },

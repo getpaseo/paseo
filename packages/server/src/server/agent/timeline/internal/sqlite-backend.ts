@@ -11,6 +11,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  SubmittedTurnTerminal,
 } from "../../agent-timeline-store-types.js";
 import { continuesAssistantMessage, readLastAssistantMessage } from "../../assistant-message.js";
 import {
@@ -18,6 +19,7 @@ import {
   coalesceTimelineRetirements,
   foldTimelineRow,
   mergeAssistantEntries,
+  matchesSubmittedTurn,
   selectProjectedEntriesAfter,
   type ProjectedTimelinePageOptions,
   type ProjectedTimelinePageSelection,
@@ -437,6 +439,17 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
         );
       }
       return result;
+    });
+  }
+
+  stampTurnTerminal(scope: TimelineScope, turn: SubmittedTurnTerminal): void {
+    this.database.write((sql) => {
+      const { id, active_segment_start_seq } = requireScope(sql, scope);
+      const record = findSubmittedPromptRecord(sql, id, turn.clientMessageId);
+      if (!record || record.seq_start <= active_segment_start_seq) return;
+      const row = parseRow(record);
+      if (matchesSubmittedTurn(row, turn))
+        saveRow(sql, id, { ...row, turnTerminal: turn.turnTerminal });
     });
   }
 

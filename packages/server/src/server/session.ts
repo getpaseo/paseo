@@ -10968,6 +10968,7 @@ export class Session {
               seqEnd: entry.seqEnd,
               sourceSeqRanges: entry.sourceSeqRanges,
               turnMetrics: entry.turnMetrics,
+              turnTerminal: entry.turnTerminal,
               turnId: undefined as string | undefined,
               collapsed: (
                 source

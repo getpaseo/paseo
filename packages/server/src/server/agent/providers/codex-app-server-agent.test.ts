@@ -1069,7 +1069,8 @@ describe("Codex active-turn steering admission", () => {
       appServer.startsTurn({ threadId: "thread-1", turnId: "native-goal" });
       await started;
 
-      const { turnId } = await session.startTurn("FIRST");
+      const { turnId, nativeTurn } = await session.startTurn("FIRST");
+      expect(nativeTurn).toBeUndefined();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await expect(session.steerActiveTurn("SECOND", { expectedTurnId: turnId })).resolves.toEqual({
         status: "accepted",
