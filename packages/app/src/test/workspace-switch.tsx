@@ -4,6 +4,7 @@ import {
   WorkspaceSwitchProvider,
 } from "@/mobile-panels/switch-cover";
 import type { WorkspaceSwitchController } from "@/mobile-panels/workspace-switch";
+import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 // For component tests of what a mounting workspace does while a switch into it is in flight.
@@ -39,6 +40,8 @@ export function createSwitchDriver(workspace: WorkspaceRef) {
         if (!opening) throw new Error("no switch is in flight");
         opening.laidOut();
         opening.present({ kind: "fallthrough", view: "chat" });
+        // The switch ends once the revealed frame has painted.
+        await new Promise<void>((resolve) => void afterPaintScheduler.schedule(resolve));
       }),
     cancel: () => act(async () => mounted().cancel()),
   };

@@ -9,6 +9,7 @@ import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
 import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
@@ -256,6 +257,60 @@ describe("NativeStreamViewport", () => {
     await expect.poll(countRenderedRows).toBeGreaterThan((rowsAtFirstVisibility ?? 0) + 4);
     // Check the full event sequence after expansion finishes so late duplicates fail.
     expect(visibilityEvents).toEqual([false, true]);
+  });
+
+  async function placeListWithHeldFrame() {
+    const afterPaint = createManualAfterPaintScheduler();
+    const strategy = createNativeStreamStrategy({ afterPaint });
+    const visibilityEvents: boolean[] = [];
+    const render = (agentId: string) =>
+      renderMountedHistory({
+        strategy,
+        agentId,
+        rows: makeRows(ROW_COUNT),
+        onInitialHistoryVisibilityChange: (visible) => visibilityEvents.push(visible),
+      });
+    await render("agent-1");
+    await expect.poll(() => visibilityEvents.at(-1)).toBe(true);
+    return { afterPaint, visibilityEvents, render };
+  }
+
+  async function settleFrames() {
+    await act(async () => {
+      for (let frame = 0; frame < 20; frame += 1) await nextFrame();
+    });
+  }
+
+  it("reports the placed list at once and widens it only after that frame paints", async () => {
+    const { afterPaint } = await placeListWithHeldFrame();
+    const rowsAtPlacement = countRenderedRows();
+    expect(afterPaint.scheduledCount()).toBe(1);
+    await settleFrames();
+    expect(countRenderedRows()).toBe(rowsAtPlacement);
+
+    act(() => afterPaint.run());
+
+    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 4);
+  });
+
+  it("keeps the pending commit when the tab retargets to another agent", async () => {
+    const { afterPaint, visibilityEvents, render } = await placeListWithHeldFrame();
+    const rowsAtPlacement = countRenderedRows();
+
+    await render("agent-2");
+    expect(visibilityEvents.at(-1)).toBe(true);
+    expect(afterPaint.scheduledCount()).toBe(1);
+    act(() => afterPaint.run());
+
+    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 4);
+  });
+
+  it("drops the pending commit when the list unmounts before the paint", async () => {
+    const { afterPaint } = await placeListWithHeldFrame();
+
+    act(() => root.render(null));
+
+    expect(afterPaint.scheduledCount()).toBe(0);
   });
 
   it.each([

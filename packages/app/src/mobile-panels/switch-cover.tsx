@@ -42,6 +42,7 @@ import {
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
 import { selectVisibleAgentIds } from "@/screens/workspace/visible-agent-ids";
+import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { SettledPanelContext } from "./settled-panel";
 import { subscribeMobilePanelSelection } from "./selection";
@@ -131,6 +132,7 @@ function createRuntime(
     navigate:
       overrides?.navigate ??
       (({ serverId, workspaceId }) => navigateToWorkspace({ serverId, workspaceId })),
+    afterPaint: afterPaintScheduler,
   });
   return { controller, covering, spinnerOpacity };
 }
@@ -275,7 +277,7 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
  */
 export function useGetIsWorkspaceSwitchActive(): () => boolean {
   const controller = useContext(SwitchContext)?.controller ?? null;
-  return useCallback(() => (controller ? controller.getSnapshot() !== null : false), [controller]);
+  return useCallback(() => controller?.isActive() ?? false, [controller]);
 }
 
 /**
@@ -291,7 +293,7 @@ export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) 
   );
 }
 
-/** True while a compact native workspace switch is in flight. */
+/** True from the start of a compact native workspace switch until its destination has painted. */
 export function useIsWorkspaceSwitchActive(): boolean {
   const subscribe = useSubscribeToWorkspaceSwitchActivity();
   const getSnapshot = useGetIsWorkspaceSwitchActive();
