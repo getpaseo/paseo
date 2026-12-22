@@ -616,6 +616,7 @@ function createSessionForWorkspaceTests(
       newName: string,
     ) => Promise<{ previousBranch: string | null; currentBranch: string | null }>;
     generateWorkspaceName?: () => Promise<GeneratedWorkspaceName | null>;
+    onWarn?: (fields: unknown) => void;
   } = {},
 ): TestSession {
   const logger = {
@@ -623,7 +624,7 @@ function createSessionForWorkspaceTests(
     trace: vi.fn(),
     debug: vi.fn(),
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: vi.fn(options.onWarn),
     error: vi.fn(),
   };
   const agentManager = asAgentManager({
@@ -10083,78 +10084,213 @@ test("project.rename.request returns accepted=false when project is not found", 
   expect(response?.payload.error).toBeTruthy();
 });
 
-test("workspace.title.set.request stores the title and emits an updated descriptor", async () => {
-  const emitted: SessionOutboundMessage[] = [];
-  const session = asTestSession(
-    createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) }),
-  );
-
+/**
+ * Sessions on one real registry. A client gets a workspace watched by focusing a stored agent in
+ * it, and every observation pass reads that agent. Holding the read stalls the pass without
+ * stalling anything workspace updates need.
+ */
+async function createObservationStallHarness() {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "session-observation-stall-")));
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
   const project = createPersistedProjectRecord({
-    projectId: "proj-1",
-    rootPath: REPO_CWD,
+    projectId: "prj-stall",
+    rootPath: root,
     kind: "git",
-    displayName: "acme/repo",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+    displayName: "repo",
+    createdAt: "2026-03-01T00:00:00.000Z",
+    updatedAt: "2026-03-01T00:00:00.000Z",
   });
-  const workspace = createPersistedWorkspaceRecord({
-    workspaceId: "ws-1",
-    projectId: project.projectId,
-    cwd: REPO_CWD,
-    kind: "local_checkout",
-    displayName: "main",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+  function workspaceRecord(workspaceId: string) {
+    return createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: project.projectId,
+      cwd: path.join(root, workspaceId),
+      kind: "local_checkout",
+      displayName: workspaceId,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    });
+  }
+  const workspace = workspaceRecord("ws-stall");
+  const sessions: TestSession[] = [];
+  const stalledReadReleases: Array<() => void> = [];
+  onTestFinished(async () => {
+    for (const release of stalledReadReleases) release();
+    await Promise.all(sessions.map((session) => session.cleanup()));
+    rmSync(root, { recursive: true, force: true });
   });
+  await workspaceRegistry.upsert(workspace);
 
-  const projects = new Map([[project.projectId, project]]);
-  const workspaces = new Map([[workspace.workspaceId, workspace]]);
-  session.projectRegistry.get = async (id: string) => projects.get(id) ?? null;
-  session.projectRegistry.list = async () => Array.from(projects.values());
-  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
-    Array.from(workspaces.values());
-  session.workspaceRegistry.get = async (id: string) => workspaces.get(id) ?? null;
-  session.workspaceRegistry.update = async (id, updater) => {
-    const existing = workspaces.get(id);
-    if (!existing) return null;
-    const updated = updater(existing);
-    workspaces.set(id, updated);
-    return updated;
-  };
+  async function connect(options: { focus?: string; firstWatchError?: Error } = {}) {
+    const emitted: SessionOutboundMessage[] = [];
+    const released: string[] = [];
+    const warnings: unknown[] = [];
+    let readStarted = deferred<void>();
+    let readReleased = deferred<void>();
+    readReleased.resolve();
+    let focusCount = 0;
+    let watchError = options.firstWatchError;
+    const session = createSessionForWorkspaceTests({
+      workspaceRegistry,
+      onMessage: (message) => emitted.push(message),
+      onWarn: (fields) => warnings.push(fields),
+      projectRegistry: {
+        initialize: async () => {},
+        existsOnDisk: async () => true,
+        list: async () => [project],
+        get: async (projectId) => (projectId === project.projectId ? project : null),
+        getOrCreateActiveByRoot: async () => project,
+        upsert: async () => {},
+        archive: async () => {},
+        remove: async () => {},
+      },
+      agentStorage: {
+        listAll: async () => [],
+        get: async (agentId: string) => {
+          readStarted.resolve();
+          await readReleased.promise;
+          const [workspaceId] = agentId.split("/");
+          return { workspaceId, cwd: workspaceRecord(workspaceId).cwd, archivedAt: null };
+        },
+      },
+      workspaceGitService: createNoopWorkspaceGitService({
+        registerWorkspace: ({ cwd }) => {
+          const error = watchError;
+          watchError = undefined;
+          if (error) throw error;
+          return { unsubscribe: () => void released.push(cwd) };
+        },
+      }),
+    });
+    sessions.push(session);
 
-  await session.handleMessage({
-    type: "fetch_workspaces_request",
-    requestId: "sub-workspaces",
-    subscribe: { subscriptionId: "sub-workspaces" },
+    function focusAgentIn(workspaceId: string) {
+      // A new agent each time, because a heartbeat starts a pass only when the focus changes.
+      focusCount += 1;
+      return session.handleMessage({
+        type: "client_heartbeat",
+        deviceType: "web",
+        focusedAgentId: `${workspaceId}/${focusCount}`,
+        lastActivityAt: "2026-03-01T00:00:00.000Z",
+        appVisible: true,
+      });
+    }
+
+    async function stallObservation(workspaceId: string) {
+      readStarted = deferred<void>();
+      readReleased = deferred<void>();
+      stalledReadReleases.push(readReleased.resolve);
+      await focusAgentIn(workspaceId);
+      await readStarted.promise;
+    }
+
+    // Subscribing waits for the pass the focus started, so the watch is settled on return.
+    if (options.focus) await focusAgentIn(options.focus);
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "subscribe",
+      subscribe: {},
+    });
+    emitted.length = 0;
+
+    return {
+      session,
+      emitted,
+      released,
+      warnings,
+      stallObservation,
+      updates: () =>
+        filterByType(emitted, "workspace_update").flatMap(({ payload }) =>
+          payload.kind === "upsert"
+            ? [`upsert ${payload.workspace.id} ${payload.workspace.name}`]
+            : [`remove ${payload.id}`],
+        ),
+    };
+  }
+
+  return { workspaceRegistry, workspace, workspaceRecord, connect };
+}
+
+function renamed(title: string) {
+  return (record: PersistedWorkspaceRecord) => ({ ...record, title });
+}
+
+test("a registry write does not wait for any session's workspace observation", async () => {
+  const harness = await createObservationStallHarness();
+  const { workspaceRegistry, workspace } = harness;
+  const other = harness.workspaceRecord("ws-created");
+  const mutator = await harness.connect();
+  const stalled = await harness.connect({ focus: workspace.workspaceId });
+  await stalled.stallObservation(workspace.workspaceId);
+
+  await workspaceRegistry.update(workspace.workspaceId, renamed("updated"));
+  expect(stalled.updates()).toEqual(["upsert ws-stall updated"]);
+  expect(mutator.updates()).toEqual(["upsert ws-stall updated"]);
+
+  await workspaceRegistry.upsert(other);
+  expect(stalled.updates().at(-1)).toBe("upsert ws-created ws-created");
+
+  const deferToken = Symbol("creation");
+  const published = { ...harness.workspaceRecord("ws-published"), title: "published" };
+  await workspaceRegistry.upsert(published, { publish: false, deferToken });
+  const settled = workspaceRegistry.waitForDeferredPublication(published.workspaceId);
+  await workspaceRegistry.publishUpsert(published, { deferToken });
+  await settled;
+  expect(stalled.updates().at(-1)).toBe("upsert ws-published published");
+
+  await workspaceRegistry.archive(workspace.workspaceId, "2026-03-02T00:00:00.000Z");
+  expect(stalled.released).toEqual([workspace.cwd]);
+  expect(stalled.updates().at(-1)).toBe("remove ws-stall");
+});
+
+test("a failed observation pass after a registry write is logged", async () => {
+  const harness = await createObservationStallHarness();
+  const created = harness.workspaceRecord("ws-unwatchable");
+  const watchError = new Error("watch limit reached");
+  const session = await harness.connect({
+    focus: created.workspaceId,
+    firstWatchError: watchError,
   });
+  await harness.workspaceRegistry.upsert(created);
 
-  await session.handleMessage({
+  await vi.waitFor(() =>
+    expect(session.warnings).toContainEqual(expect.objectContaining({ err: watchError })),
+  );
+  expect(session.updates()).toEqual(["upsert ws-unwatchable ws-unwatchable"]);
+});
+
+test("workspace.title.set.request stores the title and emits an updated descriptor", async () => {
+  const harness = await createObservationStallHarness();
+  const client = await harness.connect();
+  await client.session.handleMessage({
     type: "workspace.title.set.request",
-    workspaceId: workspace.workspaceId,
+    workspaceId: harness.workspace.workspaceId,
     title: "  Payments work  ",
     requestId: "req-title-1",
   });
 
-  const response = findByType(emitted, "workspace.title.set.response");
-  expect(response?.payload).toEqual({
-    requestId: "req-title-1",
-    workspaceId: workspace.workspaceId,
-    accepted: true,
-    title: "Payments work",
-    error: null,
-  });
-
-  expect(workspaces.get(workspace.workspaceId)?.title).toBe("Payments work");
-
-  const update = findByType(emitted, "workspace_update");
-  expect(update?.payload).toMatchObject({
-    kind: "upsert",
-    workspace: {
-      id: "ws-1",
-      name: "Payments work",
-      title: "Payments work",
+  expect((await harness.workspaceRegistry.get(harness.workspace.workspaceId))?.title).toBe(
+    "Payments work",
+  );
+  expect(client.emitted).toMatchObject([
+    {
+      type: "workspace_update",
+      payload: {
+        kind: "upsert",
+        workspace: { id: "ws-stall", name: "Payments work", title: "Payments work" },
+      },
     },
-  });
+    {
+      type: "workspace.title.set.response",
+      payload: {
+        requestId: "req-title-1",
+        workspaceId: "ws-stall",
+        accepted: true,
+        title: "Payments work",
+        error: null,
+      },
+    },
+  ]);
 });
 
 test("workspace.pin.set.request stores the pin timestamp and emits an updated descriptor", async () => {
