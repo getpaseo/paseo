@@ -1190,8 +1190,16 @@ export interface AgentClient {
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog>;
-  /** Apply provider-owned defaults to a model supplied through provider configuration. */
-  resolveConfiguredModel?(model: AgentModelDefinition): AgentModelDefinition;
+  /**
+   * The models provider configuration declares, one per ID, handed over when the client is built,
+   * so runtime controls can follow what those entries say.
+   */
+  declareConfiguredModels?(models: readonly AgentModelDefinition[]): void;
+  /** Fill in provider defaults for a configured model that `catalogModels` does not list. */
+  resolveConfiguredModel?(
+    model: AgentModelDefinition,
+    catalogModels: readonly AgentModelDefinition[],
+  ): AgentModelDefinition;
   resolveDefaultModeId?(input: ResolveAgentDefaultModeInput): Promise<string | undefined>;
   resolveCreateConfig?(input: ResolveAgentCreateConfigInput): ResolveAgentCreateConfigResult;
   isCreateConfigUnattended?(input: AgentCreateConfigUnattendedInput): boolean;

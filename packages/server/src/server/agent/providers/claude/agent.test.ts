@@ -2432,6 +2432,38 @@ describe("ClaudeAgentSession features", () => {
     },
   );
 
+  test.each(["claude-opus-5-7", "my-gateway/coder"])(
+    "sends Off and Extra High for the unknown model %s to Claude Code",
+    async (model) => {
+      const { queryFactory, launches } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        resolveVersion: async () => "2.1.354",
+      });
+      const session = await client.createSession({ provider: "claude", cwd: process.cwd(), model });
+
+      expect(session.controls?.map((control) => control.key)).toEqual(["ultracode"]);
+      await session.setThinkingOption?.("off");
+      await session.startTurn("hello");
+      expect(launches.at(-1)?.options.thinking).toEqual({ type: "disabled" });
+
+      await session.close();
+
+      const xhigh = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model,
+        thinkingOptionId: "xhigh",
+      });
+      await xhigh.startTurn("hello");
+      expect(launches.at(-1)?.options.effort).toBe("xhigh");
+
+      await xhigh.close();
+    },
+  );
+
   test("opens an incompatible disabled-thinking config without wedging and rejects it on prompt send", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
