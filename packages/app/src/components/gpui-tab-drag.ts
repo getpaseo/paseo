@@ -2,29 +2,29 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   type ComponentType,
   type ReactNode,
 } from "react";
 import type { View } from "react-native";
-import type { WorkspaceTabDragSession, WorkspaceTabDropRects } from "./workspace-tab-drag-session";
+import type { WorkspaceTabDropRects } from "./workspace-tab-drag-session";
 
-/** The in-app drag API of `@react-native-gpui/core/desktop`, which only GPUI installs. */
-interface GpuiDesktopDrag {
-  DragDrop: {
-    setPayload(value: unknown): void;
-    getState(): { active: boolean; payload: unknown };
-    subscribe(listener: () => void): () => void;
-  };
+/** The drag preview of `@react-native-gpui/core/desktop`, which only GPUI installs. */
+export const { DragPreview } = require("@react-native-gpui/core/desktop") as {
   DragPreview: ComponentType<{ render: () => ReactNode; offset: { x: number; y: number } }>;
+};
+
+/** What drag sources and drop targets report, for whatever owns the drag to act on. */
+export interface GpuiDragHandlers {
+  start(data: object): void;
+  hover(over: object | undefined, rects: WorkspaceTabDropRects | null): void;
+  release(over: object, rects: WorkspaceTabDropRects): void;
+  cancel(): void;
 }
 
-export const { DragDrop, DragPreview } =
-  require("@react-native-gpui/core/desktop") as GpuiDesktopDrag;
-
-/** Where drop targets report to. */
-export const GpuiDragSessionContext = createContext<WorkspaceTabDragSession | null>(null);
+export const GpuiDragHandlersContext = createContext<GpuiDragHandlers | null>(null);
 
 interface GpuiDragEvent {
   nativeEvent: { pageX: number; pageY: number };
@@ -32,13 +32,36 @@ interface GpuiDragEvent {
 
 /** Props that let a view be dragged, carrying `data`. */
 export function useDragSource(data: object | undefined) {
-  const onDragStart = useCallback(() => DragDrop.setPayload(data), [data]);
-  return useMemo(() => ({ draggable: data !== undefined, onDragStart }), [data, onDragStart]);
+  const handlers = useContext(GpuiDragHandlersContext);
+  const dragging = useRef(false);
+
+  const onDragStart = useCallback(() => {
+    if (!data) return;
+    dragging.current = true;
+    handlers?.start(data);
+  }, [data, handlers]);
+  // The renderer queues this behind the drop, so a released tab has already landed.
+  const onDragEnd = useCallback(() => {
+    dragging.current = false;
+    handlers?.cancel();
+  }, [handlers]);
+  // A view removed mid-drag gets no drag end.
+  useEffect(
+    () => () => {
+      if (dragging.current) handlers?.cancel();
+    },
+    [handlers],
+  );
+
+  return useMemo(
+    () => ({ draggable: data !== undefined, onDragStart, onDragEnd }),
+    [data, onDragStart, onDragEnd],
+  );
 }
 
 /** Props that let a view take drags, naming itself with `data`. */
 export function useDropTarget(data: object | undefined) {
-  const session = useContext(GpuiDragSessionContext);
+  const handlers = useContext(GpuiDragHandlersContext);
   const ref = useRef<View | null>(null);
 
   // A drag event's `x` and `y` are relative to whichever child is under the pointer, so the
@@ -58,17 +81,17 @@ export function useDropTarget(data: object | undefined) {
 
   const onDragOver = useCallback(
     (event: GpuiDragEvent) => {
-      if (data) measure(event, (rects) => session?.hover(data, rects));
+      if (data) measure(event, (rects) => handlers?.hover(data, rects));
     },
-    [data, session, measure],
+    [data, handlers, measure],
   );
   const onDrop = useCallback(
     (event: GpuiDragEvent) => {
-      if (data) measure(event, (rects) => session?.release(data, rects));
+      if (data) measure(event, (rects) => handlers?.release(data, rects));
     },
-    [data, session, measure],
+    [data, handlers, measure],
   );
-  const onDragLeave = useCallback(() => session?.hover(undefined, null), [session]);
+  const onDragLeave = useCallback(() => handlers?.hover(undefined, null), [handlers]);
 
   return useMemo(
     () => ({

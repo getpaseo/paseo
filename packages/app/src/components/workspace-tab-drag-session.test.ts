@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceLayout } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
-import { followDrags } from "./gpui-drag-follow";
 import {
   createWorkspaceTabDragSession,
   type WorkspaceTabDragContextInput,
@@ -161,81 +160,25 @@ describe("dragging a workspace tab", () => {
     expect(calls).toEqual([{ split: { tabId: "a", targetPaneId: "right", position: "right" } }]);
   });
 
-  it("leaves the layout alone when the drag is cancelled", () => {
+  it("leaves the layout alone when the drag is cancelled, even for a release that follows", () => {
     const { calls, session } = createDrag();
 
     session.start(tabA);
     session.hover(rightPane, rightEdge);
     session.cancel();
-    session.release(rightPane);
+    session.release(rightPane, rightEdge);
 
     expect(session.getSnapshot()).toEqual(IDLE);
     expect(calls).toEqual([]);
   });
 
-  it("lands a drop that is reported after the drag ended", () => {
+  it("drops a dragged tab once", () => {
     const { calls, session } = createDrag();
 
     session.start(tabA);
-    session.cancel();
     session.release(rightPane, middle);
     session.release(rightPane, middle);
 
     expect(calls).toEqual([{ move: "a", to: "right" }]);
-  });
-});
-
-/** The renderer's drag store: the state it has now, and who hears about changes. */
-function createRendererDrag() {
-  let state: { active: boolean; payload: unknown } = { active: false, payload: undefined };
-  const listeners = new Set<() => void>();
-  return {
-    getState: () => state,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    publish(next: Partial<typeof state>) {
-      state = { ...state, ...next };
-      for (const listener of listeners) listener();
-    },
-  };
-}
-
-describe("following the renderer's drags", () => {
-  it("starts when the payload arrives and keeps the preview while the pointer moves", () => {
-    const { session } = createDrag();
-    const renderer = createRendererDrag();
-    followDrags(renderer, session);
-
-    renderer.publish({ active: true });
-    renderer.publish({ payload: tabA });
-    session.hover(rightPane, rightEdge);
-    renderer.publish({});
-
-    expect(session.getSnapshot()).toEqual({
-      activeDragTabId: "a",
-      dropPreview: { paneId: "right", position: "right" },
-      tabDropPreview: null,
-    });
-
-    renderer.publish({ active: false });
-
-    expect(session.getSnapshot()).toEqual(IDLE);
-  });
-
-  it("forgets a cancelled tab when a drag that carries something else starts", () => {
-    const { calls, session } = createDrag();
-    const renderer = createRendererDrag();
-    followDrags(renderer, session);
-
-    renderer.publish({ active: true, payload: tabA });
-    renderer.publish({ active: false });
-    renderer.publish({ active: true, payload: undefined });
-    session.release(rightPane, middle);
-
-    expect(calls).toEqual([]);
   });
 });

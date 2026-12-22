@@ -4,8 +4,7 @@ import {
   measureFloatingPanelPortalHost,
   useFloatingPanelPortalHostName,
 } from "@/components/ui/floating-panel-portal";
-import { followDrags } from "./gpui-drag-follow";
-import { DragDrop, DragPreview, GpuiDragSessionContext } from "./gpui-tab-drag";
+import { DragPreview, GpuiDragHandlersContext } from "./gpui-tab-drag";
 import { WorkspaceTabDragContext } from "./workspace-tab-drag-context";
 import { WorkspaceTabDragGhost } from "./workspace-tab-drag-ghost";
 import type { WorkspaceTabDragScope as WebScope } from "./workspace-tab-drag-scope.web";
@@ -43,7 +42,6 @@ export function WorkspaceTabDragScope({ children, ...input }: ComponentProps<typ
   const portalHostName = useFloatingPanelPortalHostName();
 
   const ghostOffset = useGhostOffset(portalHostName, activeDragTabId !== null);
-  useEffect(() => followDrags(DragDrop, session), [session]);
 
   const renderGhost = useCallback(
     () =>
@@ -54,13 +52,13 @@ export function WorkspaceTabDragScope({ children, ...input }: ComponentProps<typ
   );
 
   return (
-    <GpuiDragSessionContext value={session}>
+    <GpuiDragHandlersContext value={session}>
       <WorkspaceTabDragContext value={context}>{children}</WorkspaceTabDragContext>
       {activeDragTabId && ghostOffset ? (
         <Portal hostName={portalHostName}>
           <DragPreview render={renderGhost} offset={ghostOffset} />
         </Portal>
       ) : null}
-    </GpuiDragSessionContext>
+    </GpuiDragHandlersContext>
   );
 }

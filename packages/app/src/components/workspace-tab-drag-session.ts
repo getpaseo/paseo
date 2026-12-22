@@ -282,7 +282,6 @@ const IDLE: WorkspaceTabDragSnapshot = {
  * last position hovered.
  */
 export function createWorkspaceTabDragSession(readInput: () => WorkspaceTabDragContextInput) {
-  // Outlives `cancel`: a renderer may report the end of a drag before the drop.
   let carried: WorkspaceTabDragData | undefined;
   let snapshot = IDLE;
   let index: { layout: WorkspaceLayout | null; panes: PaneIndex } | undefined;
@@ -343,6 +342,7 @@ export function createWorkspaceTabDragSession(readInput: () => WorkspaceTabDragC
       applyDrop({ context, panes, activeData, over, preview });
     },
     cancel(): void {
+      carried = undefined;
       publish(IDLE);
     },
   };
