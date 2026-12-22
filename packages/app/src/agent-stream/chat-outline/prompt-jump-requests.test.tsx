@@ -49,4 +49,15 @@ describe("usePromptJumpRequests", () => {
     expect(takePromptJump("server-1", "agent-2")).toBeUndefined();
     expect(jump).not.toHaveBeenCalled();
   });
+
+  it("drops a request the chat did not take within a minute", () => {
+    vi.useFakeTimers();
+    try {
+      requestPromptJump({ serverId: "server-1", agentId: "agent-3", seq: 5 });
+      vi.advanceTimersByTime(60_000);
+      expect(takePromptJump("server-1", "agent-3")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

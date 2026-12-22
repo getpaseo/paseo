@@ -2488,9 +2488,11 @@ When the prompt is not loaded, Paseo loads the history around it first, as the C
 whether or not the outline is shown. Scrolling works in the web and desktop apps on hosts that
 serve the Chat outline; elsewhere the agent opens without scrolling. A `seq` that is not a
 non-negative integer throws before navigating. A [sidebar view](/docs/plugins/sidebar-views)
-passes the same option as `navigation.openAgent(ref, { seq })`. Raise the app minimum to the
-release that adds `seq`: `requirements.app` if the manifest has it, otherwise `requirements.paseo`
-(see [requirements](#requirements)). This release is not yet assigned.
+passes the same option as `navigation.openAgent(ref, { seq })`, and a
+[notification handler](#handle-notification-taps-on-the-client) passes it to its
+`navigation.openAgent`. Raise the app minimum to the release that adds `seq`: `requirements.app`
+if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). This
+release is not yet assigned.
 
 ```ts
 const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 100 });

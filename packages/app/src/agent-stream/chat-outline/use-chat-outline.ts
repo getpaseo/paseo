@@ -164,7 +164,11 @@ export function useChatOutline({
       (item) => item.timelineCursor?.seq === pendingJump.seq,
     );
     if (target) {
-      if (pendingJump.hasScrolled) return;
+      if (pendingJump.hasScrolled) {
+        // Done: without the rail, this stops tracking the timeline.
+        if (pendingJump.fetchSettled) setPendingJump(null);
+        return;
+      }
       const isMounted =
         mountedHistoryMessageIds === undefined ||
         mountedHistoryMessageIds.has(target.id) ||
