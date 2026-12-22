@@ -235,6 +235,7 @@ export type PiRuntimeEvent =
   | {
       type: "process_exit";
       error: string;
+      stopTimedOut?: boolean;
     }
   | {
       type: string;

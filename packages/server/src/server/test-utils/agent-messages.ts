@@ -1,7 +1,11 @@
-import { createAgentMessageDelivery } from "../agent/agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "../agent/agent-messages/index.js";
 import {
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
+  waitForQueuedRunStart,
 } from "../agent/agent-prompt.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
@@ -15,6 +19,7 @@ export function createTestAgentMessages(params: {
   schedule?: (delayMs: number, callback: () => void) => () => void;
 }) {
   return createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
     tryRunOutOfBand: (request, onAccepted) =>
       params.agentManager.tryRunOutOfBand(
         request.recipientId,
@@ -57,11 +62,7 @@ export function createTestAgentMessages(params: {
         runOptions: { clientMessageId: request.messageIds[0] },
       });
       if (result.disposition === "turn_started")
-        await waitForAgentRunStartWithTimeout(
-          params.agentManager,
-          request.recipientId,
-          result.started,
-        );
+        await waitForQueuedRunStart(params.agentManager, request.recipientId, result.started);
       return result.disposition;
     },
     awaitStart: (agentId, started) =>

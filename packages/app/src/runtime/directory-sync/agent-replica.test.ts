@@ -5,6 +5,7 @@ import {
   selectAgentTimelineState,
   selectAgentTurnPresentation,
   useSessionStore,
+  type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
@@ -58,18 +59,111 @@ function entry(agent: AgentSnapshotPayload): FetchAgentsEntry {
   };
 }
 
+class CountingWorkspaces extends Map<string, WorkspaceDescriptor> {
+  reads = 0;
+
+  override *entries(): MapIterator<[string, WorkspaceDescriptor]> {
+    for (const row of super.entries()) {
+      this.reads++;
+      yield row;
+    }
+  }
+
+  override [Symbol.iterator]() {
+    return this.entries();
+  }
+
+  override *values(): MapIterator<WorkspaceDescriptor> {
+    for (const [, workspace] of this) yield workspace;
+  }
+
+  override *keys(): MapIterator<string> {
+    for (const [id] of this) yield id;
+  }
+
+  override forEach(
+    callback: (value: WorkspaceDescriptor, key: string, map: this) => void,
+    thisArg?: unknown,
+  ) {
+    for (const [id, workspace] of this) callback.call(thisArg, workspace, id, this);
+  }
+}
+
+function seedCountingWorkspaces(serverId: string): CountingWorkspaces {
+  const workspaces = new CountingWorkspaces();
+  for (const id of ["matching", "later"]) {
+    workspaces.set(id, {
+      id,
+      name: id,
+      workspaceDirectory: "/repo",
+      workspaceKind: "worktree",
+      projectId: "project",
+      projectDisplayName: "project",
+      projectRootPath: "/repo",
+      projectKind: "git",
+      createdAt: null,
+      lastUserMessageAt: null,
+      status: "done",
+      statusEnteredAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+  }
+  // setWorkspaces copies entries into a plain Map, so seed the counting fixture directly.
+  useSessionStore.setState(({ sessions }) => ({
+    sessions: { ...sessions, [serverId]: { ...sessions[serverId]!, workspaces } },
+  }));
+  return workspaces;
+}
+
 describe("AgentDirectoryReplica", () => {
+  it.each([
+    { scenario: "explicit ID", modern: false, explicit: "given", expected: "given", reads: 0 },
+    { scenario: "known ID", modern: false, previous: "known", expected: "known", reads: 0 },
+    { scenario: "modern daemon", modern: true, expected: undefined, reads: 0 },
+    { scenario: "legacy first match", modern: false, expected: "matching", reads: 1 },
+  ])(
+    "reads $reads workspace entries for $scenario",
+    ({ scenario, modern, explicit, previous, expected, reads }) => {
+      const serverId = `agent-replica-workspace-fallback-${scenario}`;
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, null);
+      try {
+        store.updateSessionServerInfo(serverId, {
+          serverId,
+          hostname: null,
+          version: "test",
+          features: { workspaceMultiplicity: modern },
+        });
+        const workspaces = seedCountingWorkspaces(serverId);
+        const replica = new AgentDirectoryReplica(serverId, () => undefined);
+        if (previous) {
+          replica.applyDelta({
+            kind: "upsert",
+            ...entry({ ...payload("Initial"), workspaceId: previous }),
+          });
+          workspaces.reads = 0;
+        }
+        replica.applyDelta({
+          kind: "upsert",
+          ...entry({ ...payload("Update"), workspaceId: explicit }),
+        });
+        expect(workspaces.reads).toBe(reads);
+        expect(replica.snapshot().get("agent")?.workspaceId).toBe(expected);
+      } finally {
+        store.clearSession(serverId);
+      }
+    },
+  );
+
   it.each(["delta", "snapshot"] as const)(
     "preserves history and unsent drafts when the active directory removes an agent by %s",
     (removal) => {
       const serverId = `agent-replica-history-${removal}`;
       const store = useSessionStore.getState();
       store.initializeSession(serverId, null);
-      const replica = new AgentDirectoryReplica(
-        serverId,
-        () => undefined,
-        () => undefined,
-      );
+      const replica = new AgentDirectoryReplica(serverId, () => undefined);
       const draftKey = buildDraftStoreKey({ serverId, agentId: "agent" });
       const draft = {
         text: "Keep this unsent draft",
@@ -117,15 +211,45 @@ describe("AgentDirectoryReplica", () => {
     },
   );
 
+  it.each([
+    { placement: "a project", project: entry(payload("fetched")).project },
+    { placement: "no project", project: null },
+  ])(
+    "keeps an active agent fetched by id with $placement in the active directory",
+    ({ project }) => {
+      const serverId = `agent-replica-fetched-${project ? "project" : "no-project"}`;
+      useSessionStore.getState().initializeSession(serverId, null);
+      const replica = new AgentDirectoryReplica(serverId, () => undefined);
+
+      // A current daemon names the agent's workspace, with or without a project.
+      replica.acceptFetched({ agent: { ...payload("fetched"), workspaceId: "ws" }, project });
+
+      const session = useSessionStore.getState().sessions[serverId]!;
+      expect(session.agents.get("agent")?.projectPlacement).toEqual(project);
+      expect(session.agentDetails.has("agent")).toBe(false);
+    },
+  );
+
+  it("keeps an archived agent fetched by id out of the active directory", () => {
+    const serverId = "agent-replica-fetched-archived";
+    useSessionStore.getState().initializeSession(serverId, null);
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
+
+    replica.acceptFetched({
+      agent: { ...payload("archived"), archivedAt: "2026-09-11T00:00:00.000Z" },
+      project: null,
+    });
+
+    const session = useSessionStore.getState().sessions[serverId]!;
+    expect(session.agents.has("agent")).toBe(false);
+    expect(session.agentDetails.get("agent")?.archivedAt).toEqual(expect.any(Date));
+  });
+
   it("does not let a late cache read replace newer live turn state", () => {
     const serverId = "agent-replica-late-cache";
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null as unknown as DaemonClient);
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      () => undefined,
-      () => undefined,
-    );
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
     replica.commitSnapshot([entry(payload("live"))], []);
     replica.applyTurnLiveness("agent", {
       type: "stream_open",
@@ -144,11 +268,7 @@ describe("AgentDirectoryReplica", () => {
     const serverId = "agent-replica-cache-miss";
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null as unknown as DaemonClient);
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      () => undefined,
-      () => undefined,
-    );
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
 
     expect(replica.submitTimelineAgent(replica.captureTimeline("agent"), payload("network"))).toBe(
       true,
@@ -164,10 +284,8 @@ describe("AgentDirectoryReplica", () => {
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null as unknown as DaemonClient);
     const commits: DirectoryReplicaMutation[][] = [];
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      () => undefined,
-      (mutations) => commits.push([...mutations]),
+    const replica = new AgentDirectoryReplica(serverId, (mutations) =>
+      commits.push([...mutations]),
     );
     replica.commitSnapshot([entry(payload("agent"))], []);
     commits.length = 0;
@@ -199,38 +317,11 @@ describe("AgentDirectoryReplica", () => {
     store.clearSession(serverId);
   });
 
-  it("notifies the queue owner exactly once when a stream turn closes", () => {
-    const serverId = "agent-replica-stream-stop";
-    const store = useSessionStore.getState();
-    store.initializeSession(serverId, null as unknown as DaemonClient);
-    const stopped: string[] = [];
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      (agentId) => stopped.push(agentId),
-      () => undefined,
-    );
-    replica.commitSnapshot([entry(payload("agent"))], []);
-    replica.applyTurnLiveness("agent", {
-      type: "stream_open",
-      turn: { turnId: "turn-1", startedAt: null },
-    });
-
-    replica.applyTurnLiveness("agent", { type: "stream_close", turnId: "turn-1" });
-    replica.applyTurnLiveness("agent", { type: "stream_close", turnId: "turn-1" });
-
-    expect(stopped).toEqual(["agent"]);
-    store.clearSession(serverId);
-  });
-
   it("preserves cancellation state when the same active turn is snapshotted", () => {
     const serverId = "agent-replica-cancellation-snapshot";
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null as unknown as DaemonClient);
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      () => undefined,
-      () => undefined,
-    );
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
     replica.commitSnapshot(
       [
         entry({
@@ -274,16 +365,11 @@ describe("AgentDirectoryReplica", () => {
     store.clearSession(serverId);
   });
 
-  it("uses turn liveness for stopped transitions even when protocol status disagrees", () => {
+  it("follows turn liveness even when protocol status disagrees", () => {
     const serverId = "agent-replica-mismatched-status";
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null as unknown as DaemonClient);
-    const stopped: string[] = [];
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      (agentId) => stopped.push(agentId),
-      () => undefined,
-    );
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
     replica.commitSnapshot(
       [
         entry({
@@ -314,7 +400,53 @@ describe("AgentDirectoryReplica", () => {
       status: "idle",
       turn: { phase: "idle" },
     });
-    expect(stopped).toEqual(["agent"]);
+    store.clearSession(serverId);
+  });
+
+  it("ignores a lagging running snapshot for a turn already closed by stream_close", () => {
+    const serverId = "agent-replica-stale-running-snapshot";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
+    replica.commitSnapshot(
+      [
+        entry({
+          ...payload("running"),
+          status: "running",
+          activeTurn: { turnId: "turn-1", startedAt: "2026-07-17T00:01:00.000Z" },
+        }),
+      ],
+      [],
+    );
+
+    replica.applyTurnLiveness("agent", { type: "stream_close", turnId: "turn-1" });
+    expect(selectAgentTurnPresentation(store.getSession(serverId), "agent").isActive).toBe(false);
+
+    // An empty directory catch-up re-projects the unchanged idle agent as activeTurn: null;
+    // it must preserve the closed turn marker so a lagging running delta still cannot re-open it.
+    replica.commitChanges([], [], []);
+
+    replica.applyDelta({
+      kind: "upsert",
+      agent: {
+        ...payload("stale usage update"),
+        status: "running",
+        activeTurn: { turnId: "turn-1", startedAt: "2026-07-17T00:01:00.000Z" },
+      },
+      project: entry(payload("project")).project,
+    });
+    expect(selectAgentTurnPresentation(store.getSession(serverId), "agent").isActive).toBe(false);
+
+    replica.applyDelta({
+      kind: "upsert",
+      agent: { ...payload("idle"), status: "idle", activeTurn: null },
+      project: entry(payload("project")).project,
+    });
+    expect(selectAgentTurnPresentation(store.getSession(serverId), "agent").isActive).toBe(false);
+    expect(store.getSession(serverId)?.agents.get("agent")?.turn).toMatchObject({
+      phase: "idle",
+      cancellationRequestId: null,
+    });
     store.clearSession(serverId);
   });
 
@@ -322,11 +454,7 @@ describe("AgentDirectoryReplica", () => {
     const serverId = "agent-replica-catch-up";
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null as unknown as DaemonClient);
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      () => undefined,
-      () => undefined,
-    );
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
     replica.commitSnapshot(
       [
         entry({
@@ -353,11 +481,7 @@ describe("AgentDirectoryReplica", () => {
     const serverId = "agent-replica";
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null as unknown as DaemonClient);
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      () => undefined,
-      () => undefined,
-    );
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
     replica.commitSnapshot([entry(payload("directory"))], []);
     const directoryPlacement = useSessionStore
       .getState()
@@ -390,11 +514,7 @@ describe("AgentDirectoryReplica", () => {
     const serverId = "agent-replica-timeline-membership";
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null as unknown as DaemonClient);
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      () => undefined,
-      () => undefined,
-    );
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
 
     // A conversation opened from history arrives over its timeline, without the
     // project placement the directory carries, and is a member from then on.
@@ -406,15 +526,55 @@ describe("AgentDirectoryReplica", () => {
     expect(useSessionStore.getState().sessions[serverId]?.agents.has("agent")).toBe(true);
     store.clearSession(serverId);
   });
+  it("changes pending permissions only when an update changes the agent's permissions", () => {
+    const serverId = "agent-replica-pending-permissions";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
+    const pendingPermissions = () =>
+      useSessionStore.getState().sessions[serverId]?.pendingPermissions;
+    const request = {
+      id: "permission-1",
+      provider: "codex" as const,
+      name: "shell",
+      kind: "tool" as const,
+      input: { command: "ls" },
+    };
+    const project = entry(payload("agent")).project;
+    replica.commitSnapshot([entry({ ...payload("agent"), pendingPermissions: [request] })], []);
+    const before = pendingPermissions();
+
+    replica.applyDelta({
+      kind: "upsert",
+      agent: {
+        ...payload("agent"),
+        pendingPermissions: [{ ...request, input: { command: "ls" } }],
+        updatedAt: "2026-07-17T00:02:00.000Z",
+        lastUsage: { inputTokens: 10, outputTokens: 20 },
+      },
+      project,
+    });
+    const afterUsage = pendingPermissions();
+    replica.applyDelta({
+      kind: "upsert",
+      agent: { ...payload("agent"), updatedAt: "2026-07-17T00:03:00.000Z" },
+      project,
+    });
+    const afterResolve = pendingPermissions();
+
+    expect(afterUsage).toBe(before);
+    expect([...(afterUsage?.values() ?? [])]).toEqual([
+      { key: "agent:permission-1", agentId: "agent", request },
+    ]);
+    expect(afterResolve?.size).toBe(0);
+    store.clearSession(serverId);
+  });
+
   it("keeps unchanged agent fields when an update changes only the status", () => {
     const serverId = "agent-replica-unchanged-fields";
     const store = useSessionStore.getState();
     store.initializeSession(serverId, null as unknown as DaemonClient);
-    const replica = new AgentDirectoryReplica(
-      serverId,
-      () => undefined,
-      () => undefined,
-    );
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
     const agentInStore = () => useSessionStore.getState().sessions[serverId]?.agents.get("agent");
     replica.commitSnapshot([entry(payload("agent"))], []);
     const before = agentInStore();
@@ -439,6 +599,79 @@ describe("AgentDirectoryReplica", () => {
       expect(agent?.labels).toBe(before?.labels);
       expect(agent?.projectPlacement).toBe(before?.projectPlacement);
     }
+    store.clearSession(serverId);
+  });
+
+  it("projects effective overlays over observed state without flashing Archived or persisting overlays", () => {
+    const serverId = "agent-replica-observed-effective";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const commits: DirectoryReplicaMutation[][] = [];
+    const observedChanges: string[][] = [];
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      (mutations) => commits.push([...mutations]),
+      (agentIds) => observedChanges.push([...agentIds]),
+    );
+    replica.commitSnapshot([entry(payload("agent"))], []);
+    const activeSnapshot = replica.snapshot().get("agent")!;
+    commits.length = 0;
+    observedChanges.length = 0;
+
+    // 1. Apply optimistic "archived" overlay: effective becomes archived, observed stays active, 0 persists.
+    const optimisticDate = new Date("2026-10-01T00:00:00.000Z");
+    replica.setArchiveOverlay("agent", {
+      desired: "archived",
+      archivedAt: optimisticDate,
+      optimisticProjection: true,
+    });
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toEqual(optimisticDate);
+    expect(replica.snapshot().get("agent")?.archivedAt).toBeNull();
+    expect(commits).toEqual([]);
+
+    // Stale live active upsert only updates observed; effective stays archived.
+    replica.applyDelta({
+      kind: "upsert",
+      agent: { ...payload("stale active"), updatedAt: "2026-07-17T00:02:00.000Z" },
+      project: entry(payload("agent")).project,
+    });
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toEqual(optimisticDate);
+    expect(store.getSession(serverId)?.agents.get("agent")?.title).toBe("stale active");
+    expect(replica.snapshot().get("agent")?.archivedAt).toBeNull();
+    expect(observedChanges).toContainEqual(["agent"]);
+
+    // 2. Toggle to optimistic "active" overlay (reopen) with fallbackAgent; stale remove or archived upsert cannot collapse/flash.
+    replica.setArchiveOverlay("agent", {
+      desired: "active",
+      fallbackAgent: activeSnapshot,
+      optimisticProjection: true,
+    });
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
+
+    // Daemon emits archived upsert then remove while reopen is in flight.
+    replica.applyDelta({
+      kind: "upsert",
+      agent: {
+        ...payload("archived on daemon"),
+        archivedAt: "2026-10-01T00:00:01.000Z",
+        updatedAt: "2026-07-17T00:03:00.000Z",
+      },
+      project: entry(payload("agent")).project,
+    });
+    replica.applyDelta({ kind: "remove", agentId: "agent" });
+    replica.commitSnapshot([], []);
+
+    // Effective remains active in session.agents (zero Archived flash, zero tab collapse), while observed is absent.
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
+    expect(store.getSession(serverId)?.agentDetails.has("agent")).toBe(false);
+    expect(replica.snapshot().has("agent")).toBe(false);
+    expect(replica.getObservedArchiveState("agent")).toBe("archived");
+
+    // Once confirmed active and overlay clears, observed and effective both hold the active agent.
+    replica.commitObservedActive("agent", activeSnapshot);
+    replica.setArchiveOverlay("agent", null);
+    expect(replica.snapshot().get("agent")?.archivedAt).toBeNull();
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
     store.clearSession(serverId);
   });
 });

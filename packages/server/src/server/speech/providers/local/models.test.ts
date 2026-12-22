@@ -1,13 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  truncateSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -44,7 +36,7 @@ function setupModelsDirWithArchive(): { modelsDir: string; modelDir: string; arc
 }
 
 describe("local speech models", () => {
-  test("reinstalls a model whose extraction was interrupted", async () => {
+  test("rejects an invalid archive left by an interrupted extraction", async () => {
     // An interrupted extraction leaves the archive in .downloads and a truncated file in place.
     const { modelsDir, modelDir, archive } = setupModelsDirWithArchive();
     writeCompleteModel(modelDir);
@@ -54,23 +46,25 @@ describe("local speech models", () => {
     const library = new LocalSpeechModelLibrary(modelsDir, logger);
     expect(await library.listMissing([modelId])).toEqual([modelId]);
 
-    await library.download(modelId);
+    await expect(library.download(modelId)).rejects.toThrow(/size mismatch/);
 
-    expect(readFileSync(encoder, "utf8")).toBe(
-      `complete ${spec.requiredFiles[0]}`.padEnd(64_000, "."),
-    );
     expect(existsSync(archive)).toBe(false);
-    expect(await library.listMissing([modelId])).toEqual([]);
+    expect(existsSync(modelDir)).toBe(false);
+    expect(await library.listMissing([modelId])).toEqual([modelId]);
+    expect((await library.list()).find((entry) => entry.spec.id === modelId)?.state.status).toBe(
+      "failed",
+    );
   });
 
   test("lists install state and deletes an installed model", async () => {
-    const { modelsDir } = setupModelsDirWithArchive();
+    const { modelsDir, modelDir, archive } = setupModelsDirWithArchive();
     const library = new LocalSpeechModelLibrary(modelsDir, logger);
     const stateOf = async () =>
       (await library.list()).find((entry) => entry.spec.id === modelId)?.state;
 
     expect(await stateOf()).toEqual({ status: "not_installed" });
-    await library.download(modelId);
+    rmSync(archive);
+    writeCompleteModel(modelDir);
     expect(await stateOf()).toEqual({ status: "installed" });
 
     await library.delete(modelId);

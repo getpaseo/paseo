@@ -1,13 +1,26 @@
 import { describe, expect, test } from "vitest";
-import { getRowSweep, getShimmerDurationMs, getTextSweep } from "./sweep";
+import { getRowSweep, getShimmerCycle, getTextSweep } from "./sweep";
+
+const STEP_MS = 1000 / 30;
 
 describe("label shimmer sweep", () => {
   test("takes longer on longer labels, between one and 2.3 seconds", () => {
-    expect(getShimmerDurationMs("Shell", "sleep 600")).toBeCloseTo(1362);
-    expect(getShimmerDurationMs("Read", undefined)).toBeCloseTo(1032);
-    expect(getShimmerDurationMs("  Edit  ", "  a.ts  ")).toBe(getShimmerDurationMs("Edit", "a.ts"));
-    expect(getShimmerDurationMs("", undefined)).toBe(1000);
-    expect(getShimmerDurationMs("x".repeat(400), undefined)).toBe(2300);
+    expect(getShimmerCycle("Shell", "sleep 600").durationMs).toBeCloseTo(1362, -1);
+    expect(getShimmerCycle("Read", undefined).durationMs).toBeCloseTo(1032, -1);
+    expect(getShimmerCycle("  Edit  ", "  a.ts  ")).toEqual(getShimmerCycle("Edit", "a.ts"));
+    expect(getShimmerCycle("", undefined).durationMs).toBeCloseTo(1000);
+    expect(getShimmerCycle("x".repeat(400), undefined).durationMs).toBeCloseTo(2300);
+  });
+
+  test("moves thirty times a second, so a pass is a whole number of steps", () => {
+    for (const label of ["", "Read", "Shell", "x".repeat(40), "x".repeat(400)]) {
+      const { durationMs, steps } = getShimmerCycle(label, "sleep 600");
+      expect(Number.isInteger(steps)).toBe(true);
+      expect(durationMs / steps).toBeCloseTo(STEP_MS, 9);
+    }
+    // The nearest whole step: within half a step of the smooth pass, so the speed reads the same.
+    expect(getShimmerCycle("Shell", "sleep 600").steps).toBe(41);
+    expect(getShimmerCycle("Read", undefined).steps).toBe(31);
   });
 
   test("crosses the text from one band width before the label to the end of the last text", () => {

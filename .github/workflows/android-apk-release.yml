@@ -1,9 +1,12 @@
 name: Android APK Release
+# The Nightly workflow finds the build it dispatched by this name.
+run-name: ${{ github.event.inputs.nightly_version && format('Android Nightly {0}', github.event.inputs.nightly_version) || github.event_name == 'workflow_dispatch' && format('Android APK Release {0}', github.event.inputs.tag) || format('Android APK Release {0}', github.ref_name) }}
 
 on:
   push:
     tags:
       - "v*"
+      - "!v*-nightly.*"
       - "android-v*"
   workflow_dispatch:
     inputs:
@@ -11,24 +14,45 @@ on:
         description: "Existing tag to build (e.g. v0.1.0)"
         required: true
         type: string
+      checkout_ref:
+        description: "Optional commit SHA/ref to checkout for Nightly builds."
+        required: false
+        default: ""
+        type: string
+      nightly_version:
+        description: "Set by the Nightly workflow. Builds this Nightly APK into a workflow artifact and never publishes to GitHub Releases."
+        required: false
+        default: ""
+        type: string
 
 concurrency:
-  group: android-apk-release-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
+  group: android-apk-release-${{ github.event.inputs.nightly_version || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag) || github.ref }}
   cancel-in-progress: false
 
 env:
   SOURCE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+  CHECKOUT_REF: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.checkout_ref || (startsWith(github.event.inputs.tag, 'refs/tags/') && github.event.inputs.tag || format('refs/tags/{0}', github.event.inputs.tag))) || github.ref }}
+  NIGHTLY_VERSION: ${{ github.event.inputs.nightly_version }}
 
 jobs:
   ensure-release:
+    if: ${{ !github.event.inputs.nightly_version }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           sparse-checkout: scripts
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
+          ref: ${{ startsWith(env.SOURCE_TAG, 'refs/tags/') && env.SOURCE_TAG || format('refs/tags/{0}', env.SOURCE_TAG) }}
+
+      - name: Verify checkout is the release tag
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" ]]; then
+            echo "::error::Checkout does not match the release tag $SOURCE_TAG."
+            exit 1
+          fi
 
       - name: Resolve release tag
         shell: bash
@@ -64,23 +88,40 @@ jobs:
 
   publish-android-apk:
     needs: [ensure-release]
+    if: ${{ !cancelled() && (needs.ensure-release.result == 'success' || needs.ensure-release.result == 'skipped') }}
     permissions:
       contents: write
       packages: read
+      id-token: write
+      attestations: write
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
+          ref: ${{ env.CHECKOUT_REF }}
 
-      - name: Resolve release tag
+      - name: Resolve release metadata
         shell: bash
-        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" --nightly-version "$NIGHTLY_VERSION" >> "$GITHUB_ENV"
+
+      - name: Verify attestation source
+        shell: bash
+        run: |
+          if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
+            # Provenance names this run's commit, so a Nightly builds only that commit.
+            if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+              echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
+              exit 1
+            fi
+          elif [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::Run this workflow from the release tag so provenance names the checked-out commit."
+            exit 1
+          fi
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: "npm"
@@ -92,8 +133,36 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Stamp Nightly app metadata
+        if: env.RELEASE_CHANNEL == 'nightly'
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const version = process.env.RELEASE_VERSION;
+          const commit = process.env.GITHUB_SHA;
+          if (!version) throw new Error("RELEASE_VERSION is missing");
+          if (!commit) throw new Error("GITHUB_SHA is missing");
+
+          const appPkgPath = "packages/app/package.json";
+          const appPkg = JSON.parse(fs.readFileSync(appPkgPath, "utf8"));
+          appPkg.version = version;
+          fs.writeFileSync(appPkgPath, `${JSON.stringify(appPkg, null, 2)}\n`);
+
+          // Pass Nightly metadata through the uploaded eas.json profile env so both local
+          // config evaluation and the remote EAS Android worker receive the exact values.
+          const easPath = "packages/app/eas.json";
+          const eas = JSON.parse(fs.readFileSync(easPath, "utf8"));
+          eas.build["nightly-apk"].env = {
+            ...eas.build["nightly-apk"].env,
+            PASEO_NIGHTLY_VERSION: version,
+            PASEO_NIGHTLY_COMMIT: commit,
+          };
+          fs.writeFileSync(easPath, `${JSON.stringify(eas, null, 2)}\n`);
+          NODE
+
       - name: Setup Expo and EAS
-        uses: expo/expo-github-action@v8
+        uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
@@ -105,7 +174,12 @@ jobs:
           set -euo pipefail
           cd packages/app
 
-          build_json="$(npx eas build --platform android --profile production-apk --non-interactive --wait --json)"
+          profile="production-apk"
+          if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
+            profile="nightly-apk"
+          fi
+
+          build_json="$(npx eas build --platform android --profile "$profile" --non-interactive --wait --json)"
           echo "$build_json" > "$RUNNER_TEMP/eas-build.json"
 
           build_id="$(jq -r 'if type == "array" then .[0].id // empty else .id // empty end' "$RUNNER_TEMP/eas-build.json")"
@@ -134,7 +208,11 @@ jobs:
             exit 1
           fi
 
-          asset_name="paseo-${RELEASE_TAG}-android.apk"
+          if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
+            asset_name="Paseo-${RELEASE_VERSION}-android.apk"
+          else
+            asset_name="paseo-${RELEASE_TAG}-android.apk"
+          fi
           asset_path="$RUNNER_TEMP/$asset_name"
 
           curl --fail --location --output "$asset_path" "$artifact_url"
@@ -142,9 +220,28 @@ jobs:
           echo "asset_name=$asset_name" >> "$GITHUB_OUTPUT"
           echo "asset_path=$asset_path" >> "$GITHUB_OUTPUT"
 
+      - name: Attest Android APK
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: ${{ steps.artifact.outputs.asset_path }}
+
+      - name: Generate Android checksum
+        if: env.RELEASE_CHANNEL != 'nightly'
+        working-directory: ${{ runner.temp }}
+        run: sha256sum "${{ steps.artifact.outputs.asset_name }}" > SHA256SUMS-android.txt
+
       - name: Upload APK to GitHub Release
+        if: env.RELEASE_CHANNEL != 'nightly'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           release_lookup="$(node scripts/github-release.mjs --repo "${{ github.repository }}" --tag "$RELEASE_TAG")"
-          gh release upload "$release_lookup" "${{ steps.artifact.outputs.asset_path }}" --clobber --repo "${{ github.repository }}"
+          gh release upload "$release_lookup" "${{ steps.artifact.outputs.asset_path }}" "${{ runner.temp }}/SHA256SUMS-android.txt" --clobber --repo "${{ github.repository }}"
+
+      - name: Upload Nightly APK artifact
+        if: env.RELEASE_CHANNEL == 'nightly'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-nightly-apk
+          path: ${{ steps.artifact.outputs.asset_path }}
+          retention-days: 7

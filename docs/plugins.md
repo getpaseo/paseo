@@ -1,7 +1,7 @@
 # Plugins
 
 Local plugins contribute daemon RPCs, native app surfaces, workspace panels, Command Center items,
-client slash commands, timeline items, notifications, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
+keyboard shortcuts, client slash commands, timeline items, notifications, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
 Paseo executes `index.server.ts` in a subprocess and `index.client.tsx` in every connected app.
 
 > **Trust every plugin you add.** `paseo plugin add` and `paseo plugin install` mean “I trust this codebase.” Plugins are unsandboxed: server code and preparation commands run with the daemon user's access on the daemon host, and client contributions run inside Paseo. The repository's dependencies and future updates are part of that trust decision. With `--host`, preparation runs on that remote daemon host.
@@ -13,6 +13,7 @@ the daemon. `init` only writes the project files; it does not run the package ma
 
 ```bash
 paseo plugin init /absolute/path/to/my-plugin
+# Or add --server-only for a daemon-only plugin without client UI or React dependencies.
 cd /absolute/path/to/my-plugin
 npm install
 npm run typecheck
@@ -30,17 +31,30 @@ The daemon stores directory sources under the root `plugins` object:
     "my-plugin": {
       "source": "directory",
       "path": "/absolute/path/to/my-plugin",
-      "enabled": true
+      "enabled": true,
+      "required": true
     }
   }
 }
 ```
 
 Installed plugins are disabled unless `pluginsEnabled` is `true`. Built-in plugins remain active.
-Changing that root field is
-runtime-safe: run `paseo reload` after editing `config.json`. Enabling starts every configured,
-enabled plugin; disabling tears them all down without restarting the daemon. Plugin source entries
-remain lifecycle-owned and do not reload from manual config edits.
+Changing that root field is runtime-safe: run `paseo reload` after editing `config.json`. Enabling
+starts every configured, enabled plugin, while disabling tears them down without restarting the
+daemon unless an enabled plugin is marked `required: true`. Plugin source entries remain
+lifecycle-owned and do not reload from manual config edits.
+
+Setting `required: true` on an enabled plugin makes it a hard dependency of the daemon. During
+startup, `scheduleService.recover()` runs before plugins so downtime recovery keeps its cutoff,
+`pluginRuntime.start()` starts plugins before `scheduleService.start()`, `restartRecovery`, and
+client connections, and startup fails closed if `pluginsEnabled` is not `true` or any enabled
+required plugin fails to start. If a running required plugin exits unexpectedly, the daemon sends
+`paseo:fatal` to the supervisor and shuts down with a non-zero exit code without restarting,
+closing active agents and terminals. Reloading a required plugin validates and compiles from disk
+before stopping the running subprocess, and fails closed if restarting still fails. Disabling or
+removing a required plugin clears `required` intentionally without crashing the daemon. Use
+`paseo plugin require <id>` and `paseo plugin unrequire <id>` (with `--offline` when the daemon is
+stopped) or edit `config.json` to change this flag.
 
 The directory contains a manifest declaring identity and Paseo requirements, one optional entry per runtime, runtime-owned
 directories, and local typechecking support. At least one entry is required.
@@ -69,7 +83,7 @@ runtime modules, so consumers do not install these packages when adding the plug
 ```
 
 Declare the supported Paseo range and keep it current when adopting newer APIs. See the
-[requirements contract](../public-docs/plugins/reference.md#requirements), including legacy
+[requirements contract](../public-docs/reference/plugins.md#requirements), including legacy
 manifests and prerelease matching.
 
 The config key is the runtime plugin ID. The manifest ID is the default selected during install;
@@ -90,7 +104,7 @@ never deletes it. The global `pluginsEnabled` switch remains available.
 
 Plugin runtime translations follow the connected app, so never send a daemon locale through RPCs or add plugin resources to the app catalog. The installation owns the translation engine; native portal bridges must carry it alongside RPC and client-state contexts. Keep host label resolution at presentation time so language changes preserve the installation lifetime.
 
-The author contract is in [runtime translations](../public-docs/plugins/reference.md#runtime-translations).
+The author contract is in [runtime translations](../public-docs/reference/plugins.md#runtime-translations).
 
 ## Built-in plugins
 
@@ -136,7 +150,7 @@ availability and a diagnostic after the daemon resolves the executable. Configur
 environment, or enablement overrides under `agents.providers.muse`. Omit `extends` to keep
 the bundled integration; an entry with `extends` shadows it with a custom provider. See
 [provider contributions](#contribute-a-provider) for the contract and
-[Muse Code](../public-docs/supported-providers/muse-code.md) for setup, per-agent options, and version limitations.
+[Muse Code](../public-docs/providers/muse-code.md) for setup, per-agent options, and version limitations.
 
 ## Install from a registry
 
@@ -181,7 +195,7 @@ and ask for approval. `ls` reports the installed commit without contacting the r
 
 ## Managed source ownership
 
-The [public source reference](../public-docs/plugins/reference.md#plugin-sources) owns identifier
+The [public source reference](../public-docs/reference/plugins.md#plugin-sources) owns identifier
 syntax and npm prerequisites; the [publishing guide](../public-docs/plugins/publishing.md) owns distribution. The CLI resolves directory sources before
 calling `installPluginSource`; see the public source reference for CLI and app path semantics.
 Only the daemon reads plugin files and acquires sources.
@@ -257,19 +271,36 @@ Do not put any other code modules in the plugin root.
 
 Shared files import contract helpers and types from `@getpaseo/plugin`. Server handler files import
 `PluginHandlerContext` from `@getpaseo/plugin/server`. Client files import Paseo UI from
-`@getpaseo/plugin/client/ui`. Its `Icon` draws a Lucide name from the client's installed
-icon set, or any `PluginIcon` through its `icon` prop; an unknown name or unsafe SVG renders nothing
-so it cannot break the plugin surface.
+`@getpaseo/plugin/client/ui`. The module provides host-rendered `Icon` and `ProviderIcon`
+components. `Icon` draws a Lucide name from the client's installed icon set, or any `PluginIcon`
+through its `icon` prop; an unknown name or unsafe SVG renders nothing so it cannot break the
+plugin surface. `ProviderIcon` resolves a built-in, catalog, or host-scoped plugin provider icon,
+defaulting to the installation's host when `hostId` is omitted; unknown providers render the
+standard provider fallback. `PluginCatalogSync` hydrates the host's provider snapshot before
+installing client contributions so `ProviderIcon` resolves plugin SVGs on initial render.
 Its controlled modal keeps presentation metadata on `<Modal title="…" icon={…}>` and body UI in
 `<Modal.Content>`. Body layout, sheet-aware scrolling, and clipboard actions follow the
-[host UI contract](../public-docs/plugins/reference.md#host-ui).
+[host UI contract](../public-docs/reference/plugins.md#host-ui).
 Plugin UI runs on desktop and mobile across multiple themes: color every `Text` from
 `theme.colors.foreground` or `theme.colors.foregroundMuted`, and size layout from `layout.compact`.
-See `public-docs/plugins/reference.md`.
+See `public-docs/reference/plugins.md`.
 
 A plugin reads and arranges panes and tabs through `PluginWorkspaceLayout`. Its host,
 `packages/app/src/plugins/workspace-layout/`, is a facade over the layout store and `workspace-tabs`,
 so add behavior to those owners and keep layout mechanics out of the SDK types.
+
+### Authentication sources
+
+The [public authentication contract](../public-docs/reference/plugins.md#authentication-sources)
+owns source registration, general server consumption, lifecycle observation, and source/consumer
+examples. The daemon module is `server/authentication/` and the app module is
+`packages/app/src/authentication/`.
+
+Three rules the code does not make obvious:
+
+- A public save timeout never releases mutation exclusion while the source's save call is still running.
+- Dismissing the sign-in UI releases view subscriptions, not the daemon attempt.
+- Provider linkage invalidates cached status and catalogs through the snapshot manager without replacing provider sessions.
 
 ### SDK import boundaries
 
@@ -278,14 +309,14 @@ Classify every SDK export before adding it. All client entry points and implemen
 Zod schemas, and functions that run in both runtimes. A type-only import is still an architectural
 dependency; shared types must not refer to React components, hooks, Node APIs, or server contexts.
 
-| Entry                                             | Owns                                                                       | May depend on          |
-| ------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------- |
-| `@getpaseo/plugin`                                | Shared data, schemas, RPC/settings definitions, runtime-neutral helpers    | Shared code only       |
-| `@getpaseo/plugin/server`                         | Server contexts, lifecycle contracts, and CLI process launch               | Shared and server code |
-| `@getpaseo/plugin/server/provider`, `/server/acp` | Server provider contracts and adapters                                     | Shared and server code |
-| `@getpaseo/plugin/client`                         | Client contribution contexts, hooks, navigation, and UI contribution types | Shared and client code |
-| `@getpaseo/plugin/client/ui`                      | Host-provided UI components                                                | Shared and client code |
-| `@getpaseo/plugin/client/host`                    | App-owned rendering integration; not a plugin-author entry                 | Shared and client code |
+| Entry                                                                       | Owns                                                                       | May depend on          |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------- |
+| `@getpaseo/plugin`                                                          | Shared data, schemas, RPC/settings definitions, runtime-neutral helpers    | Shared code only       |
+| `@getpaseo/plugin/server`                                                   | Server contexts, lifecycle contracts, and CLI process launch               | Shared and server code |
+| `@getpaseo/plugin/server/provider`, `/server/acp`, `/server/authentication` | Server provider and authentication contracts and adapters                  | Shared and server code |
+| `@getpaseo/plugin/client`                                                   | Client contribution contexts, hooks, navigation, and UI contribution types | Shared and client code |
+| `@getpaseo/plugin/client/ui`                                                | Host-provided UI components                                                | Shared and client code |
+| `@getpaseo/plugin/client/host`                                              | App-owned rendering integration; not a plugin-author entry                 | Shared and client code |
 
 Server code imports shared helpers from the root and server capabilities from `/server`. Client
 code imports shared helpers from the root and client capabilities from `/client`. Neither runtime
@@ -310,7 +341,7 @@ The scaffold omits `"DOM"` from `tsconfig.json` and does not use `/// <reference
 browser globals are not available across the plugin. Put sanctioned web-only APIs in
 `client/web.ts`, declare only the globals that module uses, gate each export with
 `Platform.OS === "web"`, and provide a native implementation or no-op. See the
-[public plugin reference](../public-docs/plugins/reference.md#works-on-mobile) for the complete
+[public plugin reference](../public-docs/reference/plugins.md#cross-platform-rules) for the complete
 pattern.
 
 ```ts
@@ -351,7 +382,7 @@ export default function contribute(client: PluginClientContext) {
 The contribution function must return cleanup for resources created by plugin code. Server cleanup
 may be async; Paseo waits for it when stopping the server plugin. Cleanup errors are logged and do
 not interrupt host teardown. Client installation retention and disposal follow the public
-[hosts and lifecycle contract](../public-docs/plugins/reference.md#hosts-and-lifecycle).
+[hosts and lifecycle contract](../public-docs/reference/plugins.md#hosts-and-lifecycle).
 
 Paseo owns the route, screen header, icon validation, close action, theme DTO, layout facts,
 and render error boundary. The contributed component owns the complete body below the header.
@@ -388,7 +419,7 @@ payload for a log, and the client's bootstrap buffer holds bytes only until the 
 attaches. Binary outputs reach only clients that send `pluginBinaryPayloads`. A binary input
 frame (`0x22`) becomes a synthetic `plugin.rpc.invoke.request` and runs through the normal message
 path, so it is authorized like any other invoke. The author contract, including the native upload
-limit, is in [stream events from the daemon](../public-docs/plugins/reference.md#subscriptions).
+limit, is in [stream events from the daemon](../public-docs/reference/plugins.md#subscriptions).
 
 `usePaseo()` and the handler's `{ paseo }` context expose the same `PaseoApi`: projects,
 workspaces, agents, terminals, providers, and daemon config. They do not expose connection lifecycle.
@@ -398,7 +429,7 @@ workspaces, agents, terminals, providers, and daemon config. They do not expose 
 `client.paseo`. Authors release their subscriptions in their own cleanup, and teardown (disable,
 reload, removal, host removal) disposes the client, which ends the rest; nothing is created or
 disposed per mounted surface. See the
-[public example](../public-docs/plugins/reference.md#use-the-paseo-sdk). Switching the screen's host
+[public example](../public-docs/reference/plugins.md#use-the-paseo-sdk). Switching the screen's host
 changes both `usePaseo()` and `useRpc()` to that host's installation. An offline selected host fails there and never falls through to another
 installation. A server handler owns an IPC-backed daemon session for the life of its subprocess.
 Use plugin RPC for plugin-specific backend behavior that is not a normal Paseo operation.
@@ -406,7 +437,7 @@ Use plugin RPC for plugin-specific backend behavior that is not a normal Paseo o
 Host-targeted clients and discovery are owned by `packages/app/src/plugins/hosts`, with per-installation
 bindings supplied by the bundle loader. Bind the imperative getter to that installation; do not
 resolve ownership through a mutable current-plugin global. Keep observation ownership in this module
-and transport ownership in the app host runtime. See the [public host API contract](../public-docs/plugins/reference.md#discover-hosts-and-target-another-host).
+and transport ownership in the app host runtime. See the [public host API contract](../public-docs/reference/plugins.md#discover-hosts-and-target-another-host).
 
 Each subprocess gets an exclusively owned `plugin:<id>` session. That identity is reserved from
 normal clients, never resumes another session, and is cleaned immediately on exit without reconnect
@@ -425,11 +456,13 @@ in-memory bundles usable, and a later catalog retries persistence.
 
 When the same plugin contribution exists on multiple hosts, Paseo shows it once in the sidebar and
 adds a host picker to the screen header. The selected host supplies the bundle, RPC transport, and
-query cache. Explicit SDK targets follow the [host API contract](../public-docs/plugins/reference.md#discover-hosts-and-target-another-host).
+query cache. Explicit SDK targets follow the [host API contract](../public-docs/reference/plugins.md#discover-hosts-and-target-another-host).
 
-Workspace panels, Command Center items, and client slash commands are client contributions. The
+Workspace panels, Command Center items, actions, keybindings, and client slash commands are client contributions. The
 daemon transports their compiled bundle without interpreting placement or callbacks. Panel props
-contain workspace and agent IDs. Required-selector hooks read normalized client state synchronously
+carry `workspaceId`, validated read-only `params` (with host-enforced `agentId` on agent panels),
+`revision`, and `tab`; optional `identity(params)` sets the coalescing key on the persisted
+`plugin` target. Required-selector hooks read normalized client state synchronously
 and use shallow equality, so a panel does not subscribe to fields it does not render. Command
 callbacks materialize their snapshots only when invoked. Contribution discovery and panel opening
 never fetch active context through plugin RPC. Snapshot DTOs are deeply readonly and frozen at
@@ -438,19 +471,34 @@ runtime so plugin code cannot mutate normalized app state or a memoized selectio
 current installed-plugin catalog. A missing contribution renders unavailable inside the tab.
 Panels declare `locations: ["workspace", "explorer"]` to opt into Explorer hosting; omission means
 workspace only. Location controls hosting, not context. An agent panel target keeps its `agentId`
-when moved between hosts. Explorer configuration can create workspace-context panels and remove
-existing agent-context instances, but it cannot create an agent panel without an agent-aware command.
+and `params` when moved between hosts. UI launchers only offer workspace-context panels whose
+`params` schema accepts `{}`.
+
+`AgentChat` renders the agent tab's own chain (`AgentPanelContent` in
+`packages/app/src/panels/agent-panel.tsx`) through `packages/app/src/agent-embed`. The chain takes
+a `ConversationSurface` instead of reading the pane: a pane has a tab to retarget and a pill track,
+an embed has neither, so its composer handles `/clear` by opening the agent's workspace and the
+track is never mounted. The embed publishes itself as a viewer with `useViewedAgent`, the hook the
+workspace sheet uses, so the tab and every embed of one agent share the sync's single observation.
+`controls: "none"` is the composer's `message` input mode (`composer/input-mode.ts`). Key focus
+follows the pane rule: the embed the user last pressed owns Escape and send, while its pane or
+screen is in front. Cmd+L reaches an embed that has not been pressed yet: `EmbeddedAgentComposer`
+registers a fallback outside the composer's scope that claims focus and focuses its input.
 
 Command Center callbacks use the selected host's existing `PaseoApi` for normal Paseo operations.
 They use typed plugin RPC only for plugin-specific backend work. Surface and panel navigation
 belongs to the app; plugins do not receive Expo Router or workspace-layout store access.
-See the public [navigation fields](../public-docs/plugins/reference.md#screens-and-sidebar-items)
-and [external links and workspace browsers](../public-docs/plugins/reference.md#external-links-and-workspace-browsers)
+See the public [navigation fields](../public-docs/reference/plugins.md#screens-and-sidebar-items)
+and [external links and workspace browsers](../public-docs/reference/plugins.md#external-links-and-workspace-browsers)
 for the author-facing contract.
+
+Plugin actions and keybindings join the app's action and keybinding registries. Namespacing, which
+host runs an action, and the Settings sections are in
+[Plugin actions](keyboard-shortcuts.md#plugin-actions).
 
 ### Plugin icons
 
-The [public reference](../public-docs/plugins/reference.md#icons) owns the author API: a contribution
+The [public reference](../public-docs/reference/plugins.md#icons) owns the author API: a contribution
 `icon` is a Lucide name, `{ svg }`, or a component.
 
 - `findSvgIconProblem` in the SDK root (`packages/plugin/src/icons.ts`) is the only SVG rule set.
@@ -471,14 +519,16 @@ The [public reference](../public-docs/plugins/reference.md#icons) owns the autho
 
 Server entries register async handlers with `server.addHook(name, handler)`, returning a cleanup
 function. Names follow `subject.operation.position`, ending in `before` or `after`. Waiting is a per-hook
-registry property, independent of position. The [hooks reference](../public-docs/plugins/hooks.md)
+registry property, independent of position. The [hooks reference](../public-docs/reference/plugins.md#hooks)
 owns payloads, ordering, failure behavior, and examples. `agent.create.before` edits saved
 configuration; `agent.open.before` contributes launch-only `env`, `tools`, `mcpServers`, and a
 [launch wrap](#launch-wrap) on every open. Executable tool definitions stay in the plugin process; only metadata crosses the boundary.
 `packages/server/src/server/plugins/session-attachments.ts` records what each plugin contributed to
 each live session. A plugin start, stop, or reload reruns only that plugin's callback per session,
 swaps its tools in place, and reopens a session only when its launch would differ. A reopen closes
-the provider process, so a reload must not reopen agents the plugin does not change.
+the provider process, so a reload must not reopen agents the plugin does not change, and a changed
+launch waits until the agent's provider subagents and background work end. If the provider cannot
+confirm that its runtime is safe to stop, the session stays open for the prompt.
 
 ### Launch wrap
 
@@ -521,7 +571,9 @@ fails. The guarantee does not cover:
 3. Host-side operations run unwrapped: availability and capability probes (the ACP connection's
    initialize probe included), catalog and session listing, version and update commands, usage
    queries, and Codex native archive and unarchive.
-4. Losing the plugin that chose the wrap is not covered: a later open without it runs unwrapped.
+4. Optional plugins can fail or exit while the daemon keeps running, so a later open runs unwrapped
+   unless you mark the wrap plugin as required (`required: true`). Required plugins block startup
+   until they load and stop the daemon if they exit unexpectedly.
 
 Worktree placement is resolved before Git source planning, so a hook can change the branch and base
 without undoing fetched refs. Restores use the recorded destination and bypass creation hooks.
@@ -538,7 +590,7 @@ cannot adopt a pre-existing directory as Paseo-owned, verifies Git worktree post
 and skips first-agent branch auto-rename. Removal saves `refs/paseo/kept-commits/<sha>` before
 calling the owning plugin's `remove`, and `create`, `remove`, and `restore` carry `untrusted` for fork
 change requests; `remove` and `restore` fall back to built-in Git when the plugin declines or is disabled. See the
-[worktree managers reference](../public-docs/plugins/reference.md#worktree-managers) and
+[worktree managers reference](../public-docs/reference/plugins.md#worktree-managers) and
 `plugin-examples/worktrunk`.
 
 `terminal.create.before` runs in `withTerminalCreateHook`, which wraps the daemon's one terminal manager, so every creation path is covered and adopted terminals are not; callers pass an `origin` to name the source. `command.run.before` runs inside the setup and teardown runners through `commandRunHook`. Setup and archive dependencies take `lifecycle` as a required field so a new caller cannot skip the hook by omission; pass `null` only where no plugins run.
@@ -567,17 +619,26 @@ Server plugins call `server.notifications.send(input)` over the `notification.se
 `packages/server/src/server/plugins/notifications.ts` trims and truncates `title` (<= 160 chars)
 and `body` (<= 500 chars), validates `key` (<= 128 chars), `open` (IDs <= 256 chars, serialized
 <= 1,024 UTF-8 bytes), and `data` (<= 1,024 UTF-8 bytes so APNs and FCM envelopes stay within
-4 KiB), drops duplicate `(pluginId, key)` pairs for 60 seconds, and enforces a per-plugin token
-bucket (burst 10, refill 1 per 6 seconds). Stopping a plugin clears its deduplication and
-rate-limit state.
+4 KiB), drops duplicate keys for 60 seconds, and enforces a token bucket (burst 10, refill 1 per
+6 seconds). A send takes its token before delivery and records its key only when delivered, so a
+focus-suppressed send is rate limited and leaves the key free.
+
+Deduplication and the bucket are scoped to `(pluginId, agent)` when `open.type === "agent"` and to
+the plugin otherwise, so one agent cannot suppress or starve another's notifications. All agent
+sends from a plugin also draw on one ceiling (burst 60, refill 1 per second), because `agentId` is
+not checked against real agents. A send takes a token from both buckets or from neither. A scope
+with no admitted send for 60 seconds is forgotten, which changes no result, and the ceiling keeps
+the number of tracked scopes small. Stopping a plugin clears all of this state.
 
 `WebSocketServer.sendPluginNotification` stamps the runtime `pluginId`, `serverId`, and
 `notificationId`, runs `computeNotificationPlan` (using `open.agentId` as the focus target when
 `open.type === "agent"`), filters Expo pushes per token with `{ kind: "plugin", pluginId }`, and
-publishes `plugin.notification` to sessions subscribed to that event category. Clients gate their
+publishes `plugin.notification` to sessions subscribed to that event category. Only those sessions
+count as watching the agent, and native apps do not subscribe. A suppressed notification is still
+published, with `shouldNotify: false`. Clients gate their
 `"plugin.notification"` subscription on `server_info.features.pluginNotifications` (`COMPAT(pluginNotifications)`).
 See [notifications.md](notifications.md) for tap routing and cold-launch catalog readiness, and the
-[public notifications reference](../public-docs/plugins/reference.md#notifications) for the author
+[public notifications reference](../public-docs/reference/plugins.md#notifications) for the author
 contract.
 
 ## Contribute a provider
@@ -705,7 +766,7 @@ string is never inline SVG or a URL.
 
 ## Usage sources
 
-Register a usage source from `index.server.ts` with `server.registerUsageSource()`. Import `UsageSourceRegistration` and normalization helpers from `@getpaseo/plugin/server/usage`. The plugin owns account discovery, harness labels, and credential-store reads; the daemon owns account grouping and the fetch cache. Agent popovers use only the agent's own login. The host-wide Usage modal falls back across an account's logins; any success shows usage only, and all failures show every login's labeled error and remedy. Follow the [usage source discovery contract](../public-docs/plugins/reference.md#usage-sources). The resolved launch environment crosses into the trusted, unsandboxed plugin subprocess for session discovery. Usage queries never run lifecycle hooks. Inputs are validated in the plugin process and remain daemon-side. `icon` uses the same SVG file rules as provider icons.
+Register a usage source from `index.server.ts` with `server.registerUsageSource()`. Import `UsageSourceRegistration` and normalization helpers from `@getpaseo/plugin/server/usage`. The plugin owns account discovery, harness labels, and credential-store reads; the daemon owns account grouping and the fetch cache. Agent popovers use only the agent's own login. The host-wide Usage modal falls back across an account's logins; any success shows usage only, and all failures show every login's labeled error and remedy. Follow the [usage source discovery contract](../public-docs/reference/plugins.md#usage-sources). The resolved launch environment crosses into the trusted, unsandboxed plugin subprocess for session discovery. Usage queries never run lifecycle hooks. Inputs are validated in the plugin process and remain daemon-side. `icon` uses the same SVG file rules as provider icons.
 
 When the host’s **Check usage** switch is off, the daemon rejects usage requests before discovery, without reading logins or calling vendors. Otherwise, the daemon calls discovery for `usage.list_reports`; the client gates this RPC on `server_info.features.usageSources`. The old `provider.usage.list` RPC maps discovered reports for older clients.
 
@@ -719,16 +780,19 @@ its layout. This keeps plugin failures from removing navigation or recovery cont
 ## Contribute sidebar items
 
 Sidebar header and footer items are plugin components, not descriptors. The
-[public reference](../public-docs/plugins/reference.md#sidebar-items) owns the author API. The host
+[public reference](../public-docs/reference/plugins.md#sidebar-items) owns the author API. The host
 lives in `packages/app/src/plugins/sidebar-items/`; `packages/app/src/sidebar-nav/model.ts` resolves
 one section's order from built-ins, plugin groups, and the section's preference
 (`sidebarNavItems` or `sidebarFooterItems`).
 
 - The item's `Component` renders directly in the section, with no wrapper, so a fragment or array
-  of rows lays out like separate items while Settings keeps one entry for the block. Footer items
-  are rows between Add project and the footer's icon row. The icon row (Hosts,
-  Help and support, Settings) is fixed app code, not a contribution slot, so the kit has no icon
-  button.
+  of rows lays out like separate items while Settings keeps one entry for the block. Footer rows
+  sit above the footer icon line, and footer icons share the footer item IDs and preferences.
+  The width budget keeps all core footer chrome (`settings`, `add-project`, `hosts`, `schedules`,
+  `archived`, `usage`, `help`) inline before plugin icons; plugin icons overflow right-to-left
+  into `SidebarFooterOverflowMenu` before core icons do, and render as menu items there and in the
+  phone sidebar's More sheet. `SidebarRow` throws if rendered inside `icon` presentation, and
+  `SidebarFooterIcon` throws if rendered outside a footer icon/menu frame.
 - `openPopover` opens through the same `PluginPopoverSurface` as header buttons
   (`plugins/popover.tsx`). Any press inside a `SidebarRow`, including its `trailing` content, moves
   the menu anchor to that row: a capture-phase `onStartShouldSetResponderCapture` runs before the
@@ -753,13 +817,13 @@ one section's order from built-ins, plugin groups, and the section's preference
 
 ## Contribute workspace row badge items
 
-The [public reference](../public-docs/plugins/reference.md#workspace-row-badge-items) owns the author API.
+The [public reference](../public-docs/reference/plugins.md#workspace-row-badge-items) owns the author API.
 The host lives in `packages/app/src/plugins/workspace-row-badge-items/`; `WorkspaceMetaRow` draws a host's
 items after its own.
 
-- Plugin items render with no wrapper view. The meta line spaces children with `gap`, so an empty
-  wrapper would leave a gap on rows the plugin has nothing to say about. That is also why
-  the row adds no separator around plugin items; a plugin renders its slot.
+- Plugin items render with no wrapper view. The meta line spaces its own items and plugin items
+  with one `gap` and draws nothing between them, so an empty wrapper would leave a gap on rows the
+  plugin has nothing to say about.
 - A row only renders items from plugins on its own host. The Show menu coalesces items across hosts
   by `<pluginId>/<itemId>`, the key in the `sidebarPluginRowBadgeItems` setting, and places them in
   their own group below a separator. A missing key is visible.
@@ -782,14 +846,28 @@ the lines around the opening line first.
 The handle checks every write against the version it last read or wrote, so two panels or a panel
 and an agent cannot silently overwrite each other. The daemon reports the file's kind (text,
 image, binary) with its stat from a bounded sniff, which is how Source claims text files without a
-read. See the [public file panel reference](../public-docs/plugins/reference.md#file-panels) for
+read. See the [public file panel reference](../public-docs/reference/plugins.md#file-panels) for
 the author API, selection, `DocumentFrame`, and the version requirement. The examples live in
 `plugin-examples/pdf-panel` and `plugin-examples/markdown-panel`.
+
+## HtmlFrame
+
+`HtmlFrame` (`packages/app/src/html-frame`) runs HTML in a sandboxed frame for plugins; the
+[public reference](../public-docs/reference/plugins.md#htmlframe) owns the author API. It reuses the
+file preview hardening: `file-panels/html-preview-csp.ts` builds the policy,
+`html-preview-navigation.ts` guards the native WebView. Web uses a `sandbox="allow-scripts"`
+`srcdoc` iframe verified with a per-mount bootstrap token before flushing queued host messages,
+native wraps the WebView in a sized `View` so inline auto-height frames work inside scrolling lists,
+and one bootstrap script (`bootstrap.ts`) gives the page the same `window.parent.postMessage`
+contract on both. A `srcdoc` iframe inherits its embedder's CSP. Neither the daemon's web UI
+(`web-ui.ts`), nor the desktop `paseo://` protocol handler, nor `index.html` sets one, so allowed
+CDN scripts load; a reverse proxy that adds a `Content-Security-Policy` header to the app page would
+also bind the frame and block them.
 
 ## Contribute buttons
 
 Header buttons and composer pills share the client-only descriptor and registration lifecycle in
-`packages/app/src/plugins/buttons/`. The [public button reference](../public-docs/plugins/reference.md#header-buttons)
+`packages/app/src/plugins/buttons/`. The [public button reference](../public-docs/reference/plugins.md#header-buttons)
 owns the author API and placement rules. Keep presentation policy in this module so another
 placement can reuse behavior without copying registration or action state. The header overflow
 and the compact workspace menu share one builder that turns buttons into menu rows and pages; the
@@ -818,7 +896,7 @@ work inside it. See the maintained [composer pill example](../plugin-examples/lo
 ## Contribute composer items
 
 `addComposerItem` mounts a plugin component in the agent, draft and New workspace composers. The
-public contract is the [composer items reference](../public-docs/plugins/reference.md#composer-items).
+public contract is the [composer items reference](../public-docs/reference/plugins.md#composer-items).
 
 A plugin reads one `ComposerModel` (`packages/app/src/composer/model.ts`): state, subscribe and
 commands. `toPluginComposer` (`packages/app/src/plugins/composer-items/`) turns its state into the
@@ -883,9 +961,9 @@ implementations and `toPluginComposer`; never branch on `context` in the host.
 `useComposers` and `composers()` reach an agent's model by reference (`plugins/composer-items/source.ts`):
 `PluginInstallationProvider` provides the plugin's source to every surface, and
 `createPluginCapabilities` puts `composers` on every command context. `{ focused: true }` is the
-agent Command Center registration hands to agent items, published through `plugins/focused-agent.ts`
-(null outside a workspace route). The source reads that module, not the navigation or layout
-stores, so the plugin runtime does not import them. The remembered workspace selection is
+agent Command Center registration hands to agent items, published with the active host and
+workspace through `plugins/location.ts` (null when no host is active). The source and plugin actions
+read that module, not the navigation or layout stores, so the plugin runtime does not import them. The remembered workspace selection is
 navigation restore state and is not the focused agent. The query-cache subscriptions react to
 `updated` events only: a `useQuery` in another component's render announces `added`, and a
 subscriber that updates then triggers React's "update a component while rendering a different one"
@@ -911,7 +989,7 @@ the sheet draws no plugin rows.
 ## Contribute New workspace items
 
 `addNewWorkspaceItem` mounts a plugin component on the New workspace screen. The public contract
-is the [New workspace items reference](../public-docs/plugins/reference.md#new-workspace-items).
+is the [New workspace items reference](../public-docs/reference/plugins.md#new-workspace-items).
 
 The screen's choices that a plugin may change live in one plain store,
 `createNewWorkspaceSetup` (`packages/app/src/screens/new-workspace/setup-model.ts`): the base
@@ -991,7 +1069,7 @@ reply text once, forks at its message, and shows its duration and stats. Read th
 
 A provider-only fact about a tool call goes in the item's `metadata`, which transformers already
 receive. Do not add a shared tool-call field for it. OMP's intent string is
-[`metadata.intent`](../public-docs/plugins/reference.md#timeline-items).
+[`metadata.intent`](../public-docs/reference/plugins.md#timeline-items).
 
 Transformers run synchronously and must be deterministic. When several transformers match, the
 first one that returns a result owns that source item. Plugin and registration ordering is stable.
@@ -1080,7 +1158,7 @@ drops the optional presentation fields.
 
 Register ordinary components with `client.addSettingsScreen` and open them with `openSettings`.
 The host settings shell owns navigation and layout; plugin content must not add another page
-scroll view or header. See the [author contract](../public-docs/plugins/reference.md#settings-screens)
+scroll view or header. See the [author contract](../public-docs/reference/plugins.md#settings-screens)
 and `plugin-examples/settings` for the named UI components and persistence API.
 
 Settings storage is scoped to the runtime installation ID, never the source path or manifest ID.
@@ -1106,16 +1184,11 @@ cannot evaluate that entry. Daemons advertise
 `features.pluginThemes` in `server_info`; the plugin theme catalog is the one place the app reads it, and
 a host without it contributes no themes.
 
-The selection persists as `theme: "plugin"` plus a `pluginThemeId` of `<pluginId>/theme/<themeId>`,
-so equal themes on several hosts coalesce the way sidebar contributions do. Two hosts can answer
-that id with different palettes, so picking a theme records its host through
-`rememberPluginContributionHost` and resolution prefers it; a peer connecting or dropping then does
-not repaint the app. Without a preference the sorted registry snapshot decides, so the result is
-stable rather than arrival-ordered. The app resolves that id
-against the installed catalog on every change; an id nothing contributes falls back to the default
-preference instead of painting the reserved slot's placeholder colors.
+The selection persists as `theme: "plugin"` plus a `pluginThemeId` of `<pluginId>/theme/<themeId>`, so equal themes on several hosts coalesce the way sidebar contributions do. Two hosts can answer that id with different palettes, so picking a theme records its host through `rememberPluginContributionHost` and resolution prefers it; a peer connecting or dropping then does not repaint the app. Without a preference the sorted registry snapshot decides, so the result is stable rather than arrival-ordered. The app resolves that id against the installed catalog on every change.
 
-Existing plugin authors should follow the standalone [v0.8 runtime-entry migration guide](../public-docs/plugins/migration.md).
+Contributed themes exist only once a host's plugin catalog has loaded: seconds after start on a slow connection, and again after every reconnect, because a disconnected host's plugins are removed. App settings therefore also keep `pluginThemeSnapshot`, the palette last applied and the host that contributed it, and the appearance provider paints it until the catalog answers. On start the appearance provider passes that snapshot's host synchronously into theme catalog resolution, and another host contributing the same id first does not replace the snapshot while its own host is still loading. The snapshot is dropped when that host's catalog reaches `"ready"` without the theme (via `usePluginCatalogStatus`, including hosts with `features.plugins === false`), once the hydrated host list no longer contains that host, or when switching away from a plugin theme (`resolveContributedTheme` in `packages/app/src/plugins/themes/index.ts`). The app then falls back to the default preference instead of painting the reserved slot's placeholder colors.
+
+See [Plugin quickstart](../public-docs/plugins/index.md) and [Plugin API reference](../public-docs/reference/plugins.md#runtime-entries) for runtime entry points.
 
 See `plugin-examples/local-plugin` for a native surface, `plugin-examples/linear` for a complete
 attachment-source example, `plugin-examples/timeline-items` for timeline projection, and

@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import {
@@ -11,6 +8,7 @@ import {
   type WebSocketLike,
 } from "@getpaseo/client/internal/daemon-client";
 import { WebSocket } from "ws";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import type {
   AgentClient,
@@ -241,8 +239,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("handles switch RPC, idempotent retry, post-commit start failure, and gates provider_switch items for legacy clients", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-e2e-switch-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-e2e-switch-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -350,8 +347,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("delivers the original switch request after a restart between switch commit and dispatch, and keeps archived switched chats archived when resuming a prior native handle", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-recovery-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-recovery-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -423,8 +419,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("rejects an overlapping provider switch from a second client instead of cutting off the first switch's running turn", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-overlap-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-overlap-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -509,8 +504,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("aborts a provider switch cleanly when a concurrent plain message starts a turn during target session creation", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-plain-race-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-plain-race-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -591,8 +585,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("excludes turns rewound during target session startup from the switch handoff", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-rewind-race-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-rewind-race-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -668,8 +661,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("rejects stale expectedProvider model edits that arrive during a provider switch instead of applying them to the new provider", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-expected-provider-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-expected-provider-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -769,8 +761,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("keeps waitForFinish following a provider switch started while the target session is still opening", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-wait-startup-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-wait-startup-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -842,5 +833,240 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     expect(finish.status).toBe("idle");
     expect(finish.final?.provider).toBe("codex");
     expect(finish.lastMessage).toBe("codex reply 1");
+  });
+});
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe("Provider switching with the daemon message queue", () => {
+  let daemon: TestPaseoDaemon | null = null;
+
+  afterEach(async () => {
+    await daemon?.close();
+    daemon = null;
+  });
+
+  /** A Claude chat whose first turn finished, with Codex available to switch to. */
+  async function startClaudeChat() {
+    const cwd = createTempDirSync("paseo-provider-switch-queue-e2e-");
+    const claude = new E2EFakeClient("claude");
+    const codex = new E2EFakeClient("codex", true);
+    const started = await createTestPaseoDaemon({ agentClients: { claude, codex } });
+    daemon = started;
+    const { client } = await connectClient(`ws://127.0.0.1:${started.port}/ws`);
+    // Titled, so no send waits on a title write.
+    const agent = await client.createAgent({ provider: "claude", cwd, title: "Chat" });
+    await client.sendMessage(agent.id, "First turn", { messageId: "msg-first" });
+    await vi.waitFor(() =>
+      expect(started.daemon.agentManager.hasInFlightRun(agent.id)).toBe(false),
+    );
+
+    const promptsOn = (provider: E2EFakeClient) =>
+      provider.sessions.flatMap((session) => session.receivedPrompts.map(renderProviderPromptText));
+    const queuedIds = async () =>
+      (await client.listAgentQueue(agent.id)).items.map((item) => item.id);
+
+    /** Leave Claude in a turn that runs until the returned gate resolves. */
+    async function startLongClaudeTurn() {
+      const turn = deferred();
+      claude.turnCompletionGate = turn.promise;
+      await client.sendMessage(agent.id, "Long turn", { messageId: "msg-long" });
+      claude.turnCompletionGate = null;
+      return turn;
+    }
+
+    return {
+      cwd,
+      client,
+      agentId: agent.id,
+      claude,
+      codex,
+      promptsOn,
+      queuedIds,
+      startLongClaudeTurn,
+    };
+  }
+
+  it("keeps an agent's message that arrives while a switch opens the target for the target", async () => {
+    const chat = await startClaudeChat();
+    const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
+    const sender = await client.createAgent({ provider: "claude", cwd: chat.cwd, title: "Sender" });
+    const opening = deferred();
+    const opened = deferred();
+    codex.createSessionGate = opening.promise;
+    codex.onCreateSessionStarted = opened.resolve;
+    const firstTurn = deferred();
+    codex.turnCompletionGate = firstTurn.promise;
+
+    const switched = client.switchAgentProvider(agentId, {
+      provider: "codex",
+      text: "Switch with M1",
+      messageId: "msg-m1",
+    });
+    await opened.promise;
+    await client.sendMessage(agentId, "Report M2", {
+      messageId: "msg-m2",
+      sourceAgentId: sender.id,
+      activeTurnBehavior: "queue",
+    });
+    // Longer than the quiet window an agent's message waits out before it is delivered.
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(await queuedIds()).toEqual(["msg-m2"]);
+    expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
+
+    opening.resolve();
+    await switched;
+    codex.turnCompletionGate = null;
+    firstTurn.resolve();
+
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+    expect(promptsOn(codex)[1]).toContain("Report M2");
+    expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
+  });
+
+  it("runs a Stop-held message on the source before switching with the target options", async () => {
+    const chat = await startClaudeChat();
+    const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
+    await chat.startLongClaudeTurn();
+    await client.sendMessage(agentId, "Held before Stop", {
+      messageId: "msg-held",
+      activeTurnBehavior: "queue",
+    });
+    await client.cancelAgent(agentId);
+    await vi.waitFor(
+      async () => expect(await client.listAgentQueue(agentId)).toMatchObject({ held: true }),
+      { timeout: 10_000 },
+    );
+    await vi.waitFor(
+      () => expect(daemon!.daemon.agentManager.hasInFlightRun(agentId)).toBe(false),
+      { timeout: 10_000 },
+    );
+
+    await client.switchAgentProvider(agentId, {
+      provider: "codex",
+      text: "Carry on here",
+      messageId: "msg-carry",
+      providerOptions: { plan_mode: true },
+    });
+
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
+    expect(promptsOn(claude)).toEqual(["First turn", "Long turn", "Held before Stop"]);
+    expect(promptsOn(codex)).toHaveLength(1);
+    const [history, prompt] = promptsOn(codex)[0].split("</chat-history-summary>");
+    expect(history).toContain("Held before Stop");
+    expect(prompt.trim()).toBe("Carry on here");
+    expect(daemon!.daemon.agentManager.getAgent(agentId)?.config.providerOptions).toEqual({
+      plan_mode: true,
+    });
+  });
+
+  it("holds a switch queued mid-turn until the turn ends, then runs it on the target", async () => {
+    const chat = await startClaudeChat();
+    const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
+    const turn = await chat.startLongClaudeTurn();
+
+    const result = await client.switchAgentProvider(agentId, {
+      provider: "codex",
+      text: "Do Z",
+      messageId: "msg-z",
+      activeTurnBehavior: "queue",
+    });
+
+    expect(result.deliveryStatus).toBe("queued");
+    const queue = await client.listAgentQueue(agentId);
+    expect(queue.items).toMatchObject([
+      { id: "msg-z", text: "Do Z", providerSwitch: { provider: "codex" } },
+    ]);
+    expect(codex.sessions).toHaveLength(0);
+
+    turn.resolve();
+
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(1), { timeout: 10_000 });
+    expect(promptsOn(codex)[0]).toContain("Do Z");
+    expect(promptsOn(claude).join("\n")).not.toContain("Do Z");
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
+    const timeline = await client.fetchAgentTimeline(agentId, { direction: "tail", limit: 50 });
+    expect(timeline.entries.filter((e) => e.item.type === "provider_switch")).toHaveLength(1);
+  });
+
+  it("cuts the running turn when a queued switch is sent now, and keeps the queue moving", async () => {
+    const chat = await startClaudeChat();
+    const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
+    await chat.startLongClaudeTurn();
+    await client.switchAgentProvider(agentId, {
+      provider: "codex",
+      text: "Do Z now",
+      messageId: "msg-now",
+      activeTurnBehavior: "queue",
+    });
+    await client.sendMessage(agentId, "And then this", {
+      messageId: "msg-after",
+      activeTurnBehavior: "queue",
+    });
+
+    await client.promoteAgentQueueItem(agentId, "msg-now", "interrupt");
+
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+    expect(promptsOn(codex)[0]).toContain("Do Z now");
+    expect(promptsOn(codex)[1]).toContain("And then this");
+    expect(promptsOn(claude).join("\n")).not.toContain("Do Z now");
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
+  });
+
+  it("sends a queued switch as a plain prompt when the chat already moved to the target", async () => {
+    const chat = await startClaudeChat();
+    const { client, agentId, codex, promptsOn, queuedIds } = chat;
+    await chat.startLongClaudeTurn();
+    await client.switchAgentProvider(agentId, {
+      provider: "codex",
+      text: "First for Codex",
+      messageId: "msg-a",
+      activeTurnBehavior: "queue",
+    });
+    await client.switchAgentProvider(agentId, {
+      provider: "codex",
+      model: "codex-large",
+      text: "Second for Codex",
+      messageId: "msg-b",
+      activeTurnBehavior: "queue",
+    });
+
+    await client.promoteAgentQueueItem(agentId, "msg-a", "interrupt");
+
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+    expect(promptsOn(codex)[1]).toContain("Second for Codex");
+    expect(codex.sessions).toHaveLength(1);
+    expect(codex.sessions[0]?.setModelCalls).toEqual(["codex-large"]);
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
+  });
+
+  it("holds a queued switch whose target fails to open, and keeps the chat on its provider", async () => {
+    const chat = await startClaudeChat();
+    const { client, agentId, codex, queuedIds } = chat;
+    const turn = await chat.startLongClaudeTurn();
+    await client.switchAgentProvider(agentId, {
+      provider: "codex",
+      text: "Do Z",
+      messageId: "msg-fail",
+      activeTurnBehavior: "queue",
+    });
+    codex.failNextCreate = new Error("Codex failed to open session");
+
+    turn.resolve();
+
+    await vi.waitFor(
+      async () => expect(await client.listAgentQueue(agentId)).toMatchObject({ held: true }),
+      { timeout: 10_000 },
+    );
+    expect(await queuedIds()).toEqual(["msg-fail"]);
+    const timeline = await client.fetchAgentTimeline(agentId, { direction: "tail", limit: 50 });
+    expect(timeline.entries.filter((e) => e.item.type === "provider_switch")).toHaveLength(0);
+    expect(timeline.agent?.provider).toBe("claude");
   });
 });

@@ -1,5 +1,6 @@
 import * as Clipboard from "expo-clipboard";
-import { Copy, RotateCw } from "lucide-react-native";
+import Copy from "lucide-react-native/icons/copy";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -126,6 +127,7 @@ export function DiagnosticSheet({
       visible={visible}
       onClose={onClose}
       snapPoints={DIAGNOSTIC_SNAP_POINTS}
+      desktopHeight="auto"
       scrollable={false}
       testID="provider-diagnostic-sheet"
     >

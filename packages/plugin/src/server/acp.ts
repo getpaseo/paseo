@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
+import type { InitializeResponse } from "@agentclientprotocol/sdk";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
   ProviderCatalog,
   ProviderCatalogOptions,
   ProviderCatalogRefreshMode,
   ProviderCommand,
+  McpToolIdentity,
   ProviderConfigState,
+  ProviderError,
+  ProviderEvent,
+  ProviderLaunch,
   ProviderMode,
   ProviderNotice,
   ProviderPersistence,
@@ -14,6 +20,8 @@ import type {
   ProviderToolCallDetail,
 } from "./provider.js";
 import { createAcpProviderConnection } from "./acp-internal/connection.js";
+
+export { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 
 interface RunAcpProviderBaseOptions {
   id: string;
@@ -69,6 +77,15 @@ export interface AcpOptions {
    * as ready once this long passes without a history update.
    */
   loadReplayQuietPeriodMs?: number;
+  /** Select agents that finish replay before returning the session/load response. */
+  loadReplayEndsAtResponse?: (agentInfo: InitializeResponse["agentInfo"]) => boolean;
+  /**
+   * Predicate deciding whether a tool call belongs in the session's timeline, asked once per call
+   * on its first update. An excluded call still backs permission requests, but adds no timeline
+   * row, does not end the streamed message, does not clear `lastAssistantMessage`, and does not
+   * keep the turn open. Defaults to all tool calls.
+   */
+  includeToolCall?: (toolCall: AcpToolCallSnapshot) => boolean;
   /**
    * Keep a turn open after `end_turn` while qualifying tool calls are still running,
    * settling once those tools finish and the agent finishes its follow-up reply.
@@ -87,10 +104,27 @@ export interface AcpOptions {
     nativeMode: string;
     default?: boolean;
   };
+  /**
+   * Per-mode metadata (permission tier, icon, unattended flag, color tier) applied to
+   * discovered catalogs and session config updates, folded into the default catalog cache key.
+   */
+  modeMetadata?: Readonly<Record<string, AcpModeMetadata>>;
 }
+
+export type AcpModeMetadata = Partial<Omit<ProviderMode, "id">>;
 
 export interface AcpContext {
   sessionId: string;
+}
+
+export interface AcpTurnEndContext extends AcpContext {
+  /** The ACP `stopReason` of the reply. */
+  stopReason: string;
+  /**
+   * Text of the assistant message that ended the reply. Absent when a tool call, tool call update,
+   * thought or plan came after the last message, or when the reply had no message.
+   */
+  lastAssistantMessage?: string;
 }
 
 export interface AcpConfigAccess {
@@ -119,9 +153,31 @@ export type AcpConfigChange =
   | { target: "thinking"; value: string | null }
   | { target: "setting"; id: string; value: JsonValue };
 
+export interface AcpToolCallContext extends AcpContext {
+  mcpServerNames?: readonly string[];
+  /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
+  previous?: AcpToolCallSnapshot;
+  /**
+   * Set by the ACP runtime to `true` when the incoming update supplied a `content` field (either
+   * replacement blocks or explicit `null` to clear) and `false` when `content` was omitted and
+   * carried forward from earlier updates. Optional on the interface so standalone transformer tests
+   * constructing `{ sessionId }` remain compatible.
+   */
+  contentUpdated?: boolean;
+}
+
+export interface AcpToolCallTimelineResult {
+  items: readonly ProviderTimelineItem[];
+}
+
 export interface AcpToolCallSnapshot {
   id: string;
   name?: string;
+  /**
+   * The MCP tool this call goes to. Paseo reads it from a `name` spelled `mcp__server__tool`,
+   * `mcp_server_tool` or `server.tool` for a server it supplied to the session.
+   */
+  mcp?: McpToolIdentity;
   title: string;
   kind?: string;
   status: "pending" | "in_progress" | "completed" | "failed";
@@ -142,7 +198,53 @@ export type AcpVendorUpdate =
   | { type: "timeline"; item: ProviderTimelineItem }
   | { type: "notice"; notice: ProviderNotice };
 
+export type AcpSessionObserverEvent =
+  | (Omit<Extract<ProviderEvent, { type: "session.opened" }>, "parentSessionId" | "restoration"> & {
+      parentSessionId: string;
+      restoration: "parent";
+    })
+  | Extract<ProviderEvent, { type: "timeline.item" }>
+  | Extract<ProviderEvent, { type: "session.turn" }>
+  | Extract<ProviderEvent, { type: "session.closed" }>;
+
+export interface AcpSessionObserverContext extends AcpContext {
+  nativeSessionId: string;
+  cwd: string;
+  launch?: ProviderLaunch;
+  wrap?: readonly [string, ...string[]];
+  /** "replay" only when an existing native session was loaded; otherwise "skip". */
+  history: "replay" | "skip";
+  /**
+   * Publishes an event. A `session.opened` beneath a session that is closed or did not advertise
+   * `session.subsession` is dropped and logged, and closing a session closes its open descendants,
+   * so an observer cannot leave the host with an orphaned session.
+   */
+  emit(event: AcpSessionObserverEvent): void;
+}
+
+/**
+ * Session-scoped observer created by `AcpTransformer.createSessionObserver`.
+ * Errors thrown or rejected by any observer hook are logged and isolated so an observer cannot
+ * disrupt the parent ACP session or sibling observers.
+ */
+export interface AcpSessionObserver {
+  onToolCall?(toolCall: AcpToolCallSnapshot): void;
+  onTurnEnd?(outcome: {
+    turnId: string;
+    state: "completed" | "failed" | "canceled";
+    error?: ProviderError;
+  }): void;
+  /**
+   * Called once during `session.open`, after any history replay settles and before `session.ready`.
+   * Await setup or replay finalization that must finish before the first prompt can arrive.
+   */
+  onReady?(): Promise<void> | void;
+  onClose?(): Promise<void> | void;
+}
+
 export interface AcpTransformer {
+  /** Observes a session's lifecycle and publishes provider subsessions or companion timeline updates. */
+  createSessionObserver?(context: AcpSessionObserverContext): AcpSessionObserver | null | undefined;
   /** Decode an older saved session and supply extension metadata for session/new or session/load. */
   sessionOpen?(context: {
     persistence?: ProviderPersistence;
@@ -164,22 +266,54 @@ export interface AcpTransformer {
     context: AcpContext,
   ): AcpVendorUpdate | readonly AcpVendorUpdate[] | null;
   /** Rewrites each update of a tool call, merged with the call's earlier updates. */
-  toolCall?(
+  toolCall?(toolCall: AcpToolCallSnapshot, context: AcpToolCallContext): AcpToolCallSnapshot;
+  /**
+   * Replaces a tool call update with canonical timeline items (for example turning a vendor
+   * step-tracking tool into a `todo` item). Runs after all `toolCall` rewrites; the first
+   * transformer returning a non-`undefined` result wins (including `{ items: [] }`). Return
+   * `undefined` to keep the standard tool row, `{ items: [] }` to suppress this update without
+   * emitting a row, or `{ items }` to emit replacement timeline items.
+   */
+  toolCallTimeline?(
     toolCall: AcpToolCallSnapshot,
-    context: AcpContext & {
-      mcpServerNames?: readonly string[];
-      /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
-      previous?: AcpToolCallSnapshot;
-    },
-  ): AcpToolCallSnapshot;
+    context: AcpToolCallContext,
+  ): AcpToolCallTimelineResult | undefined;
+  /**
+   * Inspects an agent reply that resolved without being canceled, before Paseo accepts it.
+   * Return `{ state: "failed", error }` to report it as a failure. It can run more than once
+   * in a turn, so keep it free of side effects.
+   */
+  turnEnd?(
+    context: AcpTurnEndContext,
+  ): { state: "failed"; error: ProviderError } | null | undefined;
 }
 
-function buildDefaultAcpCatalogCacheKey(options: ProviderCatalogOptions): string {
-  if (!options.launch) return "acp:connector";
+function modeMetadataCacheInput(acpOptions?: AcpOptions): unknown {
+  const modeEntries = acpOptions?.modeMetadata
+    ? Object.entries(acpOptions.modeMetadata).sort(([a], [b]) => a.localeCompare(b))
+    : undefined;
+  const autoAccept = acpOptions?.autoAcceptMode?.mode;
+  if (!modeEntries && !autoAccept) return undefined;
+  return { modeMetadata: modeEntries, autoAccept };
+}
+
+function buildDefaultAcpCatalogCacheKey(
+  options: ProviderCatalogOptions,
+  acpOptions?: AcpOptions,
+): string {
+  const modeInput = modeMetadataCacheInput(acpOptions);
+  if (!options.launch) {
+    return modeInput
+      ? createHash("sha256")
+          .update(JSON.stringify(["acp:connector/1", modeInput]))
+          .digest("hex")
+      : "acp:connector";
+  }
   const env = Object.entries(options.launch.env).sort(([a], [b]) => a.localeCompare(b));
-  return createHash("sha256")
-    .update(JSON.stringify(["acp:global/1", options.launch.command, options.launch.args, env]))
-    .digest("hex");
+  const payload = modeInput
+    ? ["acp:global/1", options.launch.command, options.launch.args, env, modeInput]
+    : ["acp:global/1", options.launch.command, options.launch.args, env];
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
 export function runAcpProvider(options: RunAcpProviderOptions): ProviderRegistration {
@@ -203,7 +337,15 @@ export function runAcpProvider(options: RunAcpProviderOptions): ProviderRegistra
       ? {}
       : {
           async getCatalogCacheKey(catalogOptions) {
-            return buildDefaultAcpCatalogCacheKey(catalogOptions);
+            // Command probes spawn in the workspace. Fail key resolution locally before
+            // a missing directory can turn a shared catalog into a launch error.
+            if (hasCommand && catalogOptions.scope === "workspace") {
+              const directory = await stat(catalogOptions.cwd);
+              if (!directory.isDirectory()) {
+                throw new Error(`Not a directory: ${catalogOptions.cwd}`);
+              }
+            }
+            return buildDefaultAcpCatalogCacheKey(catalogOptions, options.acpOptions);
           },
         }),
     // Each command-based session spawns its own process, so it can run behind that session's wrap.

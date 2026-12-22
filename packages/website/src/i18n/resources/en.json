@@ -20,6 +20,14 @@
       "zh-CN": "Simplified Chinese"
     }
   },
+  "theme": {
+    "label": "Theme",
+    "toggle": "Toggle color theme",
+    "switchToLight": "Switch to light theme",
+    "switchToDark": "Switch to dark theme",
+    "light": "Light",
+    "dark": "Dark"
+  },
   "nav": {
     "plugins": "Plugins",
     "blog": "Blog",
@@ -28,7 +36,13 @@
     "download": "Download",
     "sponsor": "Sponsor",
     "hub": "Hub",
-    "githubStars": "GitHub, {{stars}} stars"
+    "githubStars": "GitHub, {{stars}} stars",
+    "primaryLabel": "Primary navigation",
+    "menu": "Menu",
+    "openMenu": "Open navigation menu",
+    "closeMenu": "Close navigation menu",
+    "preferences": "Preferences",
+    "community": "Community"
   },
   "footer": {
     "product": "Product",
@@ -51,6 +65,8 @@
   },
   "docs": {
     "headingAnchor": "Link to this section",
+    "linkCopied": "Link copied",
+    "copyLinkFailed": "Could not copy link. Copy it from the address bar.",
     "onThisPage": "On this page",
     "copyMarkdown": "Copy as markdown",
     "copied": "Copied",
@@ -58,21 +74,38 @@
     "viewOnGitHub": "View on GitHub",
     "openMenu": "Open menu",
     "closeMenu": "Close menu",
+    "browseDocs": "Docs menu",
+    "closeDocsMenu": "Close docs menu",
     "notFound": "Doc not found.",
     "notFoundTitle": "Not Found - Paseo Docs",
     "pageTitle": "{{title}} - Paseo Docs",
+    "copyPage": "Copy page",
+    "copyOptions": "More copy options",
+    "productSwitcher": "Product: {{product}}",
+    "productMenu": "Products",
+    "products": {
+      "core": {
+        "name": "Paseo",
+        "description": "App, daemon, CLI, SDK, and plugins"
+      },
+      "hub": {
+        "name": "Hub",
+        "description": "Agents triggered by events"
+      }
+    },
     "categories": {
+      "Features": "Features",
+      "Automate": "Automate",
+      "Extend": "Extend",
+      "Server": "Server",
+      "References": "References",
+      "Security & Privacy": "Security & Privacy",
+      "Community": "Community",
       "Getting started": "Getting started",
-      "Workspaces": "Workspaces",
-      "Providers": "Providers",
-      "Orchestration": "Orchestration",
-      "Browser": "Browser",
-      "Schedules": "Schedules",
+      "Triggers": "Triggers",
       "Configuration": "Configuration",
-      "Plugins": "Plugins",
-      "TypeScript SDK": "TypeScript SDK",
-      "Hub": "Hub",
-      "Troubleshooting": "Troubleshooting"
+      "Operations": "Operations",
+      "Reference": "Reference"
     }
   },
   "agentPages": {
@@ -276,9 +309,26 @@
     },
     "mistral-vibe": {
       "title": "Open source app for Mistral Vibe",
-      "subtitle": "Run Mistral's open-source Vibe assistant on your machine, drive it from your phone or desktop.",
+      "subtitle": "Mistral's coding agent, built into Paseo. Run Vibe on your machine and drive it from your phone or desktop.",
       "metaTitle": "Mistral Vibe Mobile and Desktop App, Open Source",
-      "metaDescription": "Open source mobile and desktop app for Mistral's Vibe coding assistant. Launch sessions on your machine, monitor progress, ship from anywhere."
+      "metaDescription": "Open source mobile and desktop app for Mistral Vibe. Built into Paseo: run Vibe on your own machine, answer its questions, and resume sessions from anywhere.",
+      "docsLink": "Mistral Vibe setup guide",
+      "details": {
+        "title": "Built into Paseo",
+        "description": "Mistral Vibe is on by default, with no plugin to add. Install Vibe 3.2.5 or later on your daemon host, sign in, and choose it when you start an agent.",
+        "signInTitle": "Your sign-in and models",
+        "signInDescription": "Run vibe --setup, set MISTRAL_API_KEY, or configure another model provider such as OpenRouter.",
+        "thinkingTitle": "Thinking levels per model",
+        "thinkingDescription": "Models and their thinking levels come from your Vibe configuration.",
+        "questionsTitle": "Questions and approvals",
+        "questionsDescription": "Answer Vibe's questions from your phone or desktop, and pick from the approval modes Vibe offers.",
+        "commandsTitle": "Slash commands and skills",
+        "commandsDescription": "Your Vibe commands and skills appear in the slash-command menu.",
+        "sessionsTitle": "Import and resume",
+        "sessionsDescription": "Import your Vibe sessions into Paseo and resume them.",
+        "usageTitle": "Plan usage",
+        "usageDescription": "See your monthly Vibe and API allowances in Usage when Paseo finds your Mistral API key."
+      }
     },
     "nova": {
       "title": "Open source app for the Nova coding agent",
@@ -343,7 +393,7 @@
   },
   "agents": {
     "metaTitle": "Supported agents – Every coding agent Paseo runs",
-    "metaDescription": "Run Claude Code, Codex, OpenCode, Pi, OMP, Cursor, Muse Code, Antigravity, and dozens more coding agents from your phone. Self-hosted, your code stays on your machine.",
+    "metaDescription": "Run Claude Code, Codex, OpenCode, Pi, OMP, Cursor, Muse Code, Antigravity, Mistral Vibe, and dozens more coding agents from your phone. Self-hosted, your code stays on your machine.",
     "title": "Supported agents",
     "intro": "Paseo supports many agents natively. It also runs any <acp>ACP agent</acp>, and you can add new providers with <plugins>plugins</plugins>."
   },
@@ -358,8 +408,7 @@
       "openSource": "Open source"
     },
     "closingCta": {
-      "eyebrow": "Get started",
-      "title": "Your agents, on every screen.",
+      "title": "Get started with Paseo",
       "description": "Download the desktop app or run the daemon on any machine. Open source under Apache 2.0."
     },
     "socialProof": {
@@ -470,7 +519,7 @@
       "codeQuestion": "Does my code leave my machine?",
       "codeAnswer": "Paseo doesn't send your code anywhere. Agents run locally and talk to their own APIs as they normally would. For remote access, you can use the optional <relay>end-to-end encrypted relay</relay>, connect directly over your local network, or use your own tunnel.",
       "agentsQuestion": "What agents does it support?",
-      "agentsAnswer": "Paseo supports many providers. It has custom implementations for Claude, Codex, OpenCode, Pi, OMP, Antigravity, and Muse Code, and supports many more via ACP. See the full list here: <agents>all supported providers</agents>. See <muse>Muse Code setup and limitations</muse>.",
+      "agentsAnswer": "Paseo supports many providers. It has custom implementations for Claude, Codex, OpenCode, Pi, OMP, Antigravity, Mistral Vibe, and Muse Code, and supports many more via ACP. See the full list here: <agents>all supported providers</agents>. See <muse>Muse Code setup and limitations</muse>.",
       "providersQuestion": "How does Paseo run providers?",
       "providersAnswer": "Paseo runs the providers installed on your machine as you'd normally run them. Paseo doesn't modify or change their behavior.",
       "desktopQuestion": "Do I need the desktop app?",
@@ -546,32 +595,58 @@
   },
   "sponsor": {
     "metaTitle": "Sponsor Paseo",
-    "metaDescription": "Paseo is an independent project used by tens of thousands of developers daily, maintained by one person, shaped by the community, with no investors. Sponsor the work on GitHub Sponsors, Open Collective or Buy Me a Coffee, or sponsor it as a company.",
-    "title": "Sponsor Paseo",
+    "metaDescription": "Paseo is an independent project used by tens of thousands of developers daily. It has one maintainer and is shaped by the community, with no investors. Support the work on GitHub Sponsors, Open Collective or Buy Me a Coffee, or sponsor it as a company.",
+    "title": "Support Paseo",
     "sponsors": "Sponsors",
     "becomeSponsor": "Become a sponsor",
     "maintainer": "<maintainer>Mo</maintainer>, maintainer",
     "note": {
       "independent": "Paseo is an independent project used by tens of thousands of developers daily.",
-      "maintained": "It is maintained by one person, full time, and shaped by the community. There are no investors, no board and no company behind it. I have turned down funding offers to keep it that way.",
+      "maintained": "It has one maintainer and is shaped by the community. There are no investors, no board and no company behind it. I have turned down funding offers to keep it that way.",
       "community": "The community helps Paseo grow through feedback, testing, bug reports, code contributions and plugins. Your sponsorship helps me keep improving and maintaining it.",
       "neutral": "A tool that sits between you and your code, your keys and your machines has to stay neutral, and that gets hard once someone else owns a return on it. Funding creates pressure to monetize, and that pressure changes what gets built.",
       "selfFunded": "Paseo is self-funded: the work is paid for by sponsorship and by <hub>Paseo Hub</hub>, an optional hosted service. Your support is what lets me keep working on it."
     },
     "shortNote": {
-      "maintained": "It is maintained by one person, full time, and shaped by the community. There are no investors and no company behind it. I have turned down funding to keep it that way. A tool that sits between you and your code, your keys and your machines has to stay neutral, and funding creates pressure to monetize.",
+      "maintained": "It has one maintainer and is shaped by the community. There are no investors and no company behind it. I have turned down funding to keep it that way. A tool that sits between you and your code, your keys and your machines has to stay neutral, and funding creates pressure to monetize.",
       "selfFunded": "Paseo is self-funded through sponsorship and <hub>Paseo Hub</hub>. Your support is what lets me keep working on it."
     },
     "company": {
       "title": "Sponsor as a company",
-      "description": "Support Paseo financially and get visibility for your company",
+      "description": "Reach developers running AI coding agents, remote machines, and developer infrastructure every day. If you build dev tools, cloud infrastructure, hosting, or AI products, this is your audience.",
+      "stats": {
+        "site": {
+          "value": "100,000+",
+          "label": "monthly visitors on paseo.sh"
+        },
+        "readme": {
+          "value": "~50,000",
+          "label": "monthly visitors on the GitHub README"
+        },
+        "discord": {
+          "value": "~3,000",
+          "label": "Discord members"
+        }
+      },
       "perMonth": "a month",
-      "homepage": "Your logo on the paseo.sh homepage and docs, around 100,000 visitors a month",
-      "readme": "Your logo in the GitHub README, around 30,000 visitors a month",
-      "discord": "An announcement in the Discord, around 2,700 members",
-      "x": "An announcement from me on X",
-      "emailFirst": "Or email me first",
-      "emailWhenOpen": "Email me to hear when a spot opens"
+      "spots": "{{count}} spots",
+      "spotsOpen": "{{open}} of {{count}} spots open",
+      "allFilled": "All spots filled",
+      "allFilledNote": "Email me to hear when one opens",
+      "perks": {
+        "homepage": "Logo and tagline on the paseo.sh homepage",
+        "docs": "Logo and tagline in the footer of every docs page",
+        "readme": "Logo and tagline in the GitHub README",
+        "listing": "Listing on this page"
+      },
+      "note": "Sponsorship covers site and README placement only, not social or Discord announcements. Subscribe directly above. I review each sponsor before publishing and issue a full refund if it is not a fit. Questions first? Email <email>{{email}}</email>."
+    },
+    "contributors": {
+      "count": "<count>{{count}}</count> contributors",
+      "all": "All contributors",
+      "thanks": "Thank you to everyone who has contributed to Paseo.",
+      "list": "Contributors",
+      "more": "{{count}} more contributors on GitHub"
     }
   },
   "download": {
@@ -593,9 +668,14 @@
     "allReleases": "All releases are available on <github>GitHub</github>.",
     "releaseChannel": "Release channel",
     "stable": "Stable",
-    "beta": "Beta",
-    "betaWarning": "Beta builds ship ahead of stable and can break.",
-    "betaSettings": "Already running the desktop app? Set <setting>Settings → Release channel → Beta</setting> and it updates itself from here on."
+    "nightly": "Nightly",
+    "nightlyWarning": "A new Nightly is built from main on days it changes. Things may break. Choose Stable if you rely on Paseo for everyday work.",
+    "nightlySettings": "Already running the desktop app? Choose <setting>Settings → About → Release channel → Nightly</setting>. Your Automatic updates setting still decides when a Nightly installs.",
+    "nightlyUnavailable": "No Nightly yet",
+    "nightlyAndroidNote": "Installs side-by-side as Paseo Nightly",
+    "nightlyIosNote": "Replaces App Store Paseo. Reinstall from the App Store to return to Stable.",
+    "reportIssue": "Report an issue",
+    "viewChanges": "View changes"
   },
   "thanks": {
     "metaTitle": "Thanks for downloading Paseo",
@@ -931,6 +1011,103 @@
     "back": "Plugins",
     "reportBug": "Report a bug",
     "source": "Source",
+    "detail": {
+      "tabs": {
+        "overview": "Overview",
+        "scorecard": "Scorecard",
+        "updates": "Updates"
+      },
+      "actions": {
+        "more": "More plugin actions",
+        "pluginGroup": "Plugin",
+        "authorLinksGroup": "Author links",
+        "viewSource": "View source",
+        "viewOnNpm": "View on npm",
+        "sponsor": "Sponsor",
+        "sponsorOnGitHub": "Sponsor on GitHub",
+        "sponsorPlatforms": {
+          "github": "Sponsor on GitHub",
+          "kofi": "Support on Ko-fi",
+          "buymeacoffee": "Buy Me a Coffee",
+          "opencollective": "Sponsor on Open Collective",
+          "patreon": "Support on Patreon",
+          "polar": "Sponsor on Polar",
+          "liberapay": "Donate on Liberapay",
+          "paypal": "Donate via PayPal"
+        }
+      },
+      "details": {
+        "title": "Details",
+        "version": "Version",
+        "compatibility": "Compatibility",
+        "platforms": "Platforms",
+        "license": "License",
+        "published": "Published",
+        "updated": "Updated",
+        "platformNames": {
+          "desktop": "Desktop",
+          "web": "Web",
+          "ios": "iOS",
+          "android": "Android",
+          "mobile": "Mobile"
+        }
+      },
+      "author": {
+        "title": "Author",
+        "morePlugins_one": "{{count}} plugin",
+        "morePlugins_other": "{{count}} plugins"
+      },
+      "scorecard": {
+        "notice": "Automated and AI-assisted review of version {{version}}. A passing review is not a security guarantee — inspect what a plugin accesses before installing.",
+        "reviewPolicy": "Review policy",
+        "health": "Health",
+        "review": "Review",
+        "healthGrades": {
+          "excellent": "Excellent",
+          "good": "Good",
+          "fair": "Fair",
+          "low": "Low"
+        },
+        "reviewStatuses": {
+          "passed": "Passed",
+          "passed_with_notes": "Passed with notes",
+          "unreviewed": "Unreviewed"
+        },
+        "signals": {
+          "hygiene": "Hygiene",
+          "maintenance": "Maintenance",
+          "responsiveness": "Responsiveness",
+          "adoption": "Adoption"
+        },
+        "groups": {
+          "notes": "Review notes",
+          "passed": "Passed",
+          "capabilities": "Capabilities & Access"
+        },
+        "noIssues": "No issues found in review of version {{version}}.",
+        "notesCount_one": "{{count}} note found in review of version {{version}}.",
+        "notesCount_other": "{{count}} notes found in review of version {{version}}.",
+        "unreviewedSummary": "This version has not completed a full structured review yet.",
+        "reviewPr": "Review PR",
+        "baselineOnlyTitle": "Reviewed on {{date}}",
+        "baselineOnlyBody": "This listing passed registry review before structured scorecards were enabled. Detailed health and capability breakdowns appear on the next registry publish."
+      },
+      "updates": {
+        "currentPin": "Current pin",
+        "githubRelease": "GitHub release",
+        "commitSnapshot": "Commit snapshot",
+        "npmPackage": "npm package",
+        "reviewPr": "Review",
+        "viewReleases": "View all releases on GitHub",
+        "viewSource": "View repository history",
+        "showingCount_one": "{{count}} published registry revision",
+        "showingCount_other": "{{count}} published registry revisions"
+      },
+      "related": {
+        "title": "Related plugins",
+        "browseAll": "Browse all plugins"
+      }
+    },
     "screenshot": "{{name}} screenshot {{index}}",
     "video": "{{name}} video {{index}}",
     "previous": "Previous",

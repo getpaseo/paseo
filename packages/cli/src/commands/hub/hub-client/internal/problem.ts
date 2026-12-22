@@ -11,6 +11,7 @@ const problemSchema = z.object({
   type: z.string().optional(),
   title: z.string().optional(),
   status: z.number().int().optional(),
+  code: z.string().optional(),
   detail: z.string().optional(),
   instance: z.string().optional(),
   errors: z
@@ -29,6 +30,8 @@ export async function hubRequestFailure(
     return new HubCommandError(
       "HUB_REQUEST_FAILED",
       `${failureMessage} with HTTP ${response.status}.`,
+      undefined,
+      { status: response.status },
     );
   }
   let body: unknown;
@@ -38,6 +41,8 @@ export async function hubRequestFailure(
     return new HubCommandError(
       "HUB_INVALID_RESPONSE",
       `Hub returned malformed problem details for HTTP ${response.status}.`,
+      undefined,
+      { status: response.status },
     );
   }
   const parsed = problemSchema.safeParse(body);
@@ -48,6 +53,8 @@ export async function hubRequestFailure(
     return new HubCommandError(
       "HUB_INVALID_RESPONSE",
       `Hub returned nonconforming problem details for HTTP ${response.status}.`,
+      undefined,
+      { status: response.status },
     );
   }
   const title = parsed.data.title ?? `${failureMessage} with HTTP ${response.status}`;
@@ -63,6 +70,7 @@ export async function hubRequestFailure(
     code,
     redactSecret(message, apiKey),
     details === undefined ? undefined : redactSecret(details, apiKey),
+    { status: response.status, code: parsed.data.code },
   );
 }
 

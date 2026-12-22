@@ -445,7 +445,7 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
 
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "home"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     pluginsEnabled: true,
     plugins: {
       [pluginId]: { source: "directory", path: pluginDir, enabled: true },
@@ -540,6 +540,57 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
   }
 }, 60_000);
 
+test("live turn settlement emits the same lastSettledTurnId across agent_update, fetchAgent, and waitForFinish", async () => {
+  const cwd = tmpCwd();
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients(),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+
+    const created = await client.createAgent({
+      provider: "codex",
+      cwd,
+      title: "Settled turn ID check",
+      modeId: "full-access",
+      model: "gpt-5.4-mini",
+    });
+    expect(created.lastSettledTurnId).toBeNull();
+
+    const settledUpdateTurnIdPromise = waitForSignal<string>(10_000, (resolve) =>
+      client.on("agent_update", (message) => {
+        if (
+          message.type === "agent_update" &&
+          message.payload.kind === "upsert" &&
+          message.payload.agent.id === created.id &&
+          message.payload.agent.status === "idle" &&
+          typeof message.payload.agent.lastSettledTurnId === "string"
+        ) {
+          resolve(message.payload.agent.lastSettledTurnId);
+        }
+      }),
+    );
+
+    await client.sendMessage(created.id, "Say hello");
+    const waited = await client.waitForFinish(created.id, 10_000);
+    const settledUpdateTurnId = await settledUpdateTurnIdPromise;
+    const fetched = await client.fetchAgent(created.id);
+
+    expect(waited.status).toBe("idle");
+    expect(waited.final?.lastSettledTurnId).toBe(settledUpdateTurnId);
+    expect(fetched?.agent.lastSettledTurnId).toBe(settledUpdateTurnId);
+  } finally {
+    await client.close();
+    await daemon.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("agent.config.apply sets an option that has no control and the next snapshot reports it", async () => {
   const clients = createTestAgentClients();
   const codex = clients.codex as AgentClient;
@@ -587,6 +638,171 @@ test("agent.config.apply sets an option that has no control and the next snapsho
   } finally {
     await client.close();
     await daemon.close();
+  }
+});
+
+test("asleep config RPCs save and clear settings without resuming the provider session", async () => {
+  let resumeCalls = 0;
+  const clients = createTestAgentClients({
+    beforeResumeSession: async () => {
+      resumeCalls += 1;
+    },
+  });
+  const daemon = await createTestPaseoDaemon({ agentClients: clients });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.1.82",
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({
+      provider: "codex",
+      cwd: tmpCwd(),
+      title: "Asleep config agent",
+      modeId: "auto",
+      model: "gpt-5.4-mini",
+    });
+    await daemon.daemon.agentManager.closeAgent(agent.id);
+    expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+    resumeCalls = 0;
+
+    const pushedUpdates: Array<{
+      currentModeId: string | null;
+      model: string | null;
+      thinkingOptionId: string | null;
+      runtimeInfo?: {
+        model?: string | null;
+        modeId?: string | null;
+        thinkingOptionId?: string | null;
+      };
+      options?: Record<string, unknown>;
+    }> = [];
+    const unsubscribe = client.on("agent_update", (message) => {
+      if (
+        message.type === "agent_update" &&
+        message.payload.kind === "upsert" &&
+        message.payload.agent.id === agent.id
+      ) {
+        pushedUpdates.push(message.payload.agent);
+      }
+    });
+
+    try {
+      await client.setAgentMode(agent.id, "full-access");
+      await client.setAgentModel(agent.id, "gpt-5.4");
+      await client.setAgentThinkingOption(agent.id, "high");
+      await client.setAgentFeature(agent.id, "sandbox_mode", "read-only");
+      expect(resumeCalls).toBe(0);
+      expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+
+      await vi.waitFor(() =>
+        expect(pushedUpdates.at(-1)).toMatchObject({
+          currentModeId: "full-access",
+          model: "gpt-5.4",
+          thinkingOptionId: "high",
+          runtimeInfo: {
+            model: "gpt-5.4",
+            modeId: "full-access",
+            thinkingOptionId: "high",
+          },
+          options: { sandbox_mode: "read-only" },
+        }),
+      );
+
+      // Bundle clear + update leaves zero wakes and pushes reconciled clears via subscription.
+      await client.applyAgentConfig(agent.id, {
+        modelId: null,
+        thinkingOptionId: null,
+        options: { sandbox_mode: null, web_search: true },
+      });
+      expect(resumeCalls).toBe(0);
+      expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+
+      await vi.waitFor(() => {
+        const latest = pushedUpdates.at(-1);
+        expect(latest).toMatchObject({
+          model: null,
+          thinkingOptionId: null,
+          runtimeInfo: { model: null, thinkingOptionId: null },
+        });
+        expect(latest?.options?.sandbox_mode).toBeUndefined();
+        expect(latest?.options?.web_search).toBe(true);
+      });
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+});
+
+test("listing commands after importing archived history does not call the provider", async () => {
+  const clients = createTestAgentClients();
+  const codex = clients.codex as AgentClient;
+  const listed: string[] = [];
+  // Records which session phase lists commands; behavior is the fake client's.
+  function recordListCommands(session: AgentSession, phase: string): AgentSession {
+    const list = session.listCommands?.bind(session);
+    session.listCommands = async () => {
+      listed.push(phase);
+      return (await list?.()) ?? [];
+    };
+    return session;
+  }
+  const recordingCodex: AgentClient = Object.create(codex, {
+    createSession: {
+      value: async (...args: Parameters<AgentClient["createSession"]>) =>
+        recordListCommands(await codex.createSession(...args), "created"),
+    },
+    resumeSession: {
+      value: async (...args: Parameters<AgentClient["resumeSession"]>) =>
+        recordListCommands(await codex.resumeSession(...args), "resumed"),
+    },
+  });
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-archived-commands-"));
+  const cwd = path.join(root, "repo");
+  const workDir = path.join(root, "static");
+  mkdirSync(cwd);
+  mkdirSync(workDir);
+  const startDaemon = () =>
+    createTestPaseoDaemon({
+      agentClients: { ...clients, codex: recordingCodex },
+      paseoHomeRoot: root,
+      workDir,
+      cleanup: false,
+    });
+  const connectClient = (port: number) =>
+    new DaemonClient({ url: `ws://127.0.0.1:${port}/ws`, appVersion: "0.1.82" });
+  let daemon = await startDaemon();
+  let client = connectClient(daemon.port);
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({ provider: "codex", cwd, title: "Archived agent" });
+    await client.archiveAgent(agent.id);
+    await client.close();
+    await daemon.close();
+
+    // Simulate an archived record from before timelines were stored in SQLite.
+    rmSync(path.join(daemon.paseoHome, "paseo.db"));
+    daemon = await startDaemon();
+    client = connectClient(daemon.port);
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const timeline = await client.fetchAgentTimeline(agent.id, { limit: 5 });
+    expect(timeline.error).toBeNull();
+    const commands = await client.listCommands(agent.id);
+
+    expect(listed).toEqual([]);
+    expect(commands).toMatchObject({ commands: [], error: `Agent not found: ${agent.id}` });
+  } finally {
+    await client.close();
+    await daemon.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

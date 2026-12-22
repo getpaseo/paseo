@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
 import { createPaseoClient } from "@getpaseo/client";
+import { createGitFixture } from "../../test-utils/git-fixture.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -913,7 +914,7 @@ async function createProviderPlugin(
   );
   await writeFile(
     path.join(directory, "index.server.ts"),
-    `import { writeFileSync } from "node:fs";
+    `import { appendFileSync, writeFileSync } from "node:fs";
 import type {
   ProviderEvent,
   ProviderInput,
@@ -1025,7 +1026,7 @@ test("a clean daemon shutdown leaves a completed plugin-provider agent without a
 
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
     pluginsEnabled: true,
     plugins: {
@@ -1069,7 +1070,7 @@ test("reloading a plugin leaves a completed plugin-provider agent without an err
 
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     pluginsEnabled: true,
     plugins: {
       "shutdown-provider-plugin": { source: "directory", path: pluginDirectory, enabled: true },
@@ -1124,7 +1125,7 @@ test("a timed-out catalogue refresh cancels its plugin request and keeps the pro
 
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     pluginsEnabled: true,
     providerCatalogRefreshTimeoutMs: 1_000,
     plugins: {
@@ -1165,7 +1166,7 @@ test("a provider that never acknowledges session.close does not hold the daemon 
 
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
     pluginsEnabled: true,
     plugins: {
@@ -1337,23 +1338,7 @@ test.each([false, true])(
   async (withFirstAgentContext) => {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-hook-"));
     const repository = path.join(root, "repository");
-    execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
-    execFileSync(
-      "git",
-      [
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "initial",
-      ],
-      { cwd: repository, stdio: "pipe" },
-    );
+    await createGitFixture({ dir: repository, initialCommit: "empty" });
     execFileSync("git", ["checkout", "-b", "plugin-base"], { cwd: repository, stdio: "pipe" });
     await writeFile(path.join(repository, "from-plugin-base.txt"), "base");
     execFileSync("git", ["add", "."], { cwd: repository, stdio: "pipe" });
@@ -1374,29 +1359,29 @@ test.each([false, true])(
     );
     execFileSync("git", ["checkout", "main"], { cwd: repository, stdio: "pipe" });
     const orderFile = path.join(root, "order.jsonl");
+    // Each hook records itself synchronously as it starts, so the file shows the order Paseo
+    // fired the hooks. workspace.create.after is a notification Paseo does not wait for, so an
+    // asynchronous write could finish after the next hook's write.
     const pluginDirectory = await createProviderPlugin(root, {
       acknowledgeClose: true,
       hooks: `
   server.addHook("worktree.create.before", async ({ request }) => {
-    const { appendFile } = await import("node:fs/promises");
-    await appendFile(${JSON.stringify(orderFile)}, JSON.stringify({ hook: "worktree.create.before", request }) + "\\n");
+    appendFileSync(${JSON.stringify(orderFile)}, JSON.stringify({ hook: "worktree.create.before", request }) + "\\n");
     return { ...request, path: ${JSON.stringify(path.join(root, "elsewhere"))} + "/" + request.slug,
       branch: request.branch === "accept-hook" ? "plugin-branch" : request.branch,
       baseRef: request.branch === "accept-hook" ? "plugin-base" : request.baseRef };
   });
   server.addHook("worktree.create.after", async ({ worktree }) => {
-    const { appendFile, writeFile } = await import("node:fs/promises");
-    await appendFile(${JSON.stringify(orderFile)}, JSON.stringify({ hook: "worktree.create.after", worktree }) + "\\n");
+    appendFileSync(${JSON.stringify(orderFile)}, JSON.stringify({ hook: "worktree.create.after", worktree }) + "\\n");
+    const { writeFile } = await import("node:fs/promises");
     if (worktree.branch === "reject-hook") throw new Error("worktree rejected");
     await writeFile(worktree.path + "/plugin-ready.txt", "ready");
   });
   server.addHook("workspace.create.after", async () => {
-    const { appendFile } = await import("node:fs/promises");
-    await appendFile(${JSON.stringify(orderFile)}, JSON.stringify({ hook: "workspace.create.after" }) + "\\n");
+    appendFileSync(${JSON.stringify(orderFile)}, JSON.stringify({ hook: "workspace.create.after" }) + "\\n");
   });
   server.addHook("agent.create.before", async ({ request }) => {
-    const { appendFile } = await import("node:fs/promises");
-    await appendFile(${JSON.stringify(orderFile)}, JSON.stringify({ hook: "agent.create.before" }) + "\\n");
+    appendFileSync(${JSON.stringify(orderFile)}, JSON.stringify({ hook: "agent.create.before" }) + "\\n");
     return request;
   });
   server.addHook("agent.open.before", async ({ request }) => {
@@ -1439,7 +1424,7 @@ test.each([false, true])(
       const cwd = created.workspace!.workspaceDirectory;
       expect(created.workspace!.gitRuntime?.currentBranch).toBe("plugin-branch");
       const persisted = JSON.parse(
-        await readFile(path.join(daemon.paseoHome, "projects", "workspaces.json"), "utf8"),
+        await readFile(path.join(daemon.paseoHome, "projects", "workspaces.v2.json"), "utf8"),
       );
       expect(persisted).toContainEqual(
         expect.objectContaining({
@@ -1496,6 +1481,7 @@ test.each([false, true])(
         path: cwd,
         branch: "plugin-branch",
         sourceCheckout: await realpath(repository),
+        untrusted: false,
       });
       expect((await client.fetchWorkspaces()).entries.map((workspace) => workspace.id)).toContain(
         created.workspace!.id,
@@ -1566,23 +1552,7 @@ test.each([false, true])(
 test("worktree before hook rejects unsafe destinations with plugin attribution before creating branches", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-before-invalid-"));
   const repository = path.join(root, "repository");
-  execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "initial",
-    ],
-    { cwd: repository, stdio: "pipe" },
-  );
+  await createGitFixture({ dir: repository, initialCommit: "empty" });
   const occupied = path.join(root, "occupied");
   await mkdir(occupied);
   const destinations = [
@@ -1645,23 +1615,7 @@ test("worktree before hook rejects unsafe destinations with plugin attribution b
 test("the placement example creates a sibling worktree, opens its first agent there, lists and archives it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-placement-example-"));
   const repository = path.join(root, "repository");
-  execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "initial",
-    ],
-    { cwd: repository, stdio: "pipe" },
-  );
+  await createGitFixture({ dir: repository, initialCommit: "empty" });
   const providerDirectory = await createProviderPlugin(root, {
     acknowledgeClose: true,
     reportOpen: true,

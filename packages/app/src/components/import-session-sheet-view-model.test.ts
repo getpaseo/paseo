@@ -17,6 +17,7 @@ import {
   resolveProvidersToFetch,
   requiresImportSessionsHostUpgrade,
   type SessionsQueryResult,
+  type SessionsListing,
   sumFilteredAlreadyImportedCount,
 } from "@/components/import-session-sheet-view-model";
 
@@ -37,15 +38,13 @@ function entry(
 }
 
 function settled(
-  data: SessionsQueryResult["data"],
-  flags?: Partial<Omit<SessionsQueryResult, "data">>,
+  response: SessionsListing["response"],
+  requestError: string | null = null,
 ): SessionsQueryResult {
   return {
-    data,
-    isError: false,
+    data: response || requestError !== null ? { response, requestError } : undefined,
     isLoading: false,
     isPending: false,
-    ...flags,
   };
 }
 
@@ -181,7 +180,7 @@ describe("collectProviderErrorRows", () => {
   it("returns a row for each provider whose request failed", () => {
     const rows = collectProviderErrorRows(
       ["claude", "codex"],
-      [settled(undefined, { isError: true }), settled({ entries: [] })],
+      [settled(undefined, ""), settled({ entries: [] })],
       new Map([["claude", "Claude Code"]]),
     );
     expect(rows).toEqual([
@@ -206,22 +205,15 @@ describe("collectProviderErrorRows", () => {
   });
 
   it("uses provider id when the label map has no entry", () => {
-    const rows = collectProviderErrorRows(
-      ["codex"],
-      [settled(undefined, { isError: true })],
-      new Map(),
-    );
+    const rows = collectProviderErrorRows(["codex"], [settled(undefined, "")], new Map());
     expect(rows).toEqual([{ provider: "codex", label: "codex", message: null, retrying: false }]);
   });
 
   it("shows the current request failure instead of an older provider error", () => {
-    const query = {
-      ...settled(
-        { entries: [], providerErrors: [{ provider: "codex", message: "old provider failure" }] },
-        { isError: true },
-      ),
-      error: new Error("  Connection closed. Reconnect the host and retry.  "),
-    };
+    const query = settled(
+      { entries: [], providerErrors: [{ provider: "codex", message: "old provider failure" }] },
+      "  Connection closed. Reconnect the host and retry.  ",
+    );
     expect(collectProviderErrorRows(["codex"], [query], new Map())).toEqual([
       {
         provider: "codex",
@@ -278,7 +270,7 @@ describe("hasMoreSessions", () => {
 
   it("keeps reporting more while the next page replaces placeholder rows", () => {
     expect(
-      hasMoreSessions([settled({ entries: [entry()] }, { isPlaceholderData: true })], 45),
+      hasMoreSessions([{ ...settled({ entries: [entry()] }), isPlaceholderData: true }], 45),
     ).toBe(true);
   });
 });
@@ -288,6 +280,54 @@ describe("resolveDirectoryLabel", () => {
     { rootPath: "/home/me/paseo", name: "paseo" },
     { rootPath: "/home/me/paseo/packages/app", name: "paseo app" },
   ];
+
+  it("matches Windows roots across case and separator differences", () => {
+    expect(
+      resolveDirectoryLabel("c:/work/repo", [{ rootPath: "C:\\Work\\Repo\\", name: "Demo" }]),
+    ).toEqual({ name: "Demo" });
+  });
+
+  it("keeps the original subdirectory casing under the deepest Windows project", () => {
+    expect(
+      resolveDirectoryLabel("C:\\Work\\Repo\\App\\Src\\UI", [
+        { rootPath: "C:/work/repo/app", name: "App" },
+        { rootPath: "C:/Work/Repo", name: "Demo" },
+      ]),
+    ).toEqual({ name: "App", detail: "Src/UI" });
+  });
+
+  it("matches UNC paths and drive roots", () => {
+    expect(
+      resolveDirectoryLabel("\\\\Host\\Share\\Docs", [{ rootPath: "//host/share", name: "Team" }]),
+    ).toEqual({ name: "Team", detail: "Docs" });
+    expect(resolveDirectoryLabel("D:\\Data", [{ rootPath: "d:/", name: "Drive" }])).toEqual({
+      name: "Drive",
+      detail: "Data",
+    });
+  });
+
+  it("does not match Windows components of different lengths after case folding", () => {
+    const directory = "C:/\u0130/Data";
+    expect(resolveDirectoryLabel(directory, [{ rootPath: "C:/i\u0307", name: "Demo" }])).toEqual({
+      name: directory,
+    });
+  });
+
+  it("collapses repeated Windows separators without losing the UNC prefix", () => {
+    expect(
+      resolveDirectoryLabel("C:/Work/Repo//Src", [{ rootPath: "C:/Work/Repo", name: "Demo" }]),
+    ).toEqual({ name: "Demo", detail: "Src" });
+    expect(
+      resolveDirectoryLabel("//Host/Share//Docs", [{ rootPath: "//Host/Share", name: "Team" }]),
+    ).toEqual({ name: "Team", detail: "Docs" });
+  });
+
+  it("preserves unmatched Windows paths and case-sensitive POSIX labels", () => {
+    expect(
+      resolveDirectoryLabel("C:\\Work\\Repo2", [{ rootPath: "C:/work/repo", name: "Demo" }]),
+    ).toEqual({ name: "C:\\Work\\Repo2" });
+    expect(resolveDirectoryLabel("/home/me/Paseo", projects)).toEqual({ name: "/home/me/Paseo" });
+  });
 
   it("names the project root after the project alone", () => {
     expect(resolveDirectoryLabel("/home/me/paseo", projects)).toEqual({ name: "paseo" });
@@ -357,26 +397,49 @@ describe("resolveImportTarget", () => {
     ).toEqual({ workspaceId: "ws-1", crossWorkspace: false });
   });
 
-  it("keeps the current workspace for a Show-all row in that workspace's directory", () => {
+  it.each([
+    ["/repo/paseo/", "/repo/paseo"],
+    ["C:\\Work\\repo", "C:\\Work\\Repo"],
+    ["c:/Work/Repo", "C:\\Work\\Repo\\"],
+    ["C:\\", "c:/"],
+    ["\\\\?\\C:\\Work\\Repo", "C:/work/repo"],
+    ["\\\\server\\share\\Repo", "//SERVER/share/repo/"],
+  ])("keeps the workspace after Show all for %s and %s", (entryCwd, workspaceCwd) => {
     expect(
       resolveImportTarget({
-        entryCwd: "/repo/paseo/",
-        workspaceCwd: "/repo/paseo",
+        entryCwd,
+        workspaceCwd,
         workspaceId: "ws-1",
         isScopedListing: false,
       }),
     ).toEqual({ workspaceId: "ws-1", crossWorkspace: false });
   });
 
-  it("drops the workspace for a Show-all row from another directory, which the daemon rejects", () => {
+  it.each([
+    ["/repo/other", "/repo/paseo"],
+    ["/work/Repo", "/work/repo"],
+    ["D:/work/repo", "C:\\Work\\Repo"],
+    ["C:\\Work\\Repo\\.dev\\worktrees\\Zebra", "C:\\Work\\Repo"],
+    ["C:/work/repo-other", "C:\\Work\\Repo"],
+    ["\\\\server\\other\\Repo", "\\\\server\\share\\Repo"],
+  ])(
+    "drops the workspace after Show all for distinct paths %s and %s",
+    (entryCwd, workspaceCwd) => {
+      expect(
+        resolveImportTarget({
+          entryCwd,
+          workspaceCwd,
+          workspaceId: "ws-1",
+          isScopedListing: false,
+        }),
+      ).toEqual({ crossWorkspace: true });
+    },
+  );
+
+  it("asks for a new workspace when the sheet was opened to create one", () => {
     expect(
-      resolveImportTarget({
-        entryCwd: "/repo/other",
-        workspaceCwd: "/repo/paseo",
-        workspaceId: "ws-1",
-        isScopedListing: false,
-      }),
-    ).toEqual({ crossWorkspace: true });
+      resolveImportTarget({ entryCwd: "/repo/paseo", isScopedListing: false, newWorkspace: true }),
+    ).toEqual({ newWorkspace: true, crossWorkspace: true });
   });
 
   it("treats a sheet with no workspace as cross-workspace", () => {

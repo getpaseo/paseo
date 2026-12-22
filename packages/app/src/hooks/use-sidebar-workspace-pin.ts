@@ -2,11 +2,8 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation } from "@tanstack/react-query";
 import { useToast } from "@/contexts/toast-context";
-import { planPinnedSidebarReorder, type PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
-import type {
-  SidebarWorkspaceEntry,
-  SidebarWorkspacePlacement,
-} from "@/hooks/use-sidebar-workspaces-list";
+import { planPinnedSidebarReorder, readPinOrder } from "@/hooks/use-sidebar-pins";
+import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 
@@ -64,17 +61,25 @@ export function useSidebarWorkspacePinController(): ToggleSidebarWorkspacePin {
   );
 }
 
-export function usePinnedWorkspaceReorder(pins: PinnedSidebarGroups) {
+export function usePinnedWorkspaceReorder() {
   const { t } = useTranslation();
   const toast = useToast();
 
   return useCallback(
-    (reordered: SidebarWorkspacePlacement[], movedKey: string) => {
+    (reordered: string[], movedKey: string) => {
       const { getPinnedWorkspaceOrder, setPinnedWorkspaceOrder } = useSidebarOrderStore.getState();
+      const localOrder = getPinnedWorkspaceOrder();
+      const current = readPinOrder(localOrder);
+      if (
+        !current.allPinnedChats.some(
+          (row) => current.keys.pinnedSortKeyByKey?.[row.workspaceKey] !== undefined,
+        )
+      )
+        return false;
       const plan = planPinnedSidebarReorder({
-        current: pins,
+        current,
         reordered,
-        localOrder: getPinnedWorkspaceOrder(),
+        localOrder,
         movedKey,
         now: new Date().toISOString(),
       });
@@ -91,7 +96,8 @@ export function usePinnedWorkspaceReorder(pins: PinnedSidebarGroups) {
           );
         });
       }
+      return true;
     },
-    [pins, t, toast],
+    [t, toast],
   );
 }

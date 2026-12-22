@@ -1,11 +1,15 @@
+import { getEventListeners } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { JsonlRpcExit } from "../jsonl-rpc-process.js";
+import { JsonlRpcProcess } from "../jsonl-rpc-process.js";
 import { establishOmpProtocol, type OmpProtocolTransport } from "./protocol-session.js";
 
 function transportHarness() {
   let receiveMessage: ((message: Record<string, unknown>) => void) | null = null;
-  let receiveExit: ((exit: JsonlRpcExit) => void) | null = null;
+  const closeController = new AbortController();
   const requests: Array<{ command: Record<string, unknown>; timeoutMs: number | null }> = [];
   let response: unknown = { protocolVersion: 2 };
   const transport: OmpProtocolTransport = {
@@ -15,12 +19,7 @@ function transportHarness() {
         receiveMessage = null;
       };
     },
-    onExit(receiver) {
-      receiveExit = receiver;
-      return () => {
-        receiveExit = null;
-      };
-    },
+    closed: closeController.signal,
     async request(command, timeoutMs) {
       requests.push({ command, timeoutMs });
       return response;
@@ -33,7 +32,7 @@ function transportHarness() {
     setResponse: (value: unknown) => {
       response = value;
     },
-    exitSubscribed: () => receiveExit !== null,
+    closeSubscribed: () => getEventListeners(transport.closed, "abort").length > 0,
   };
 }
 
@@ -49,6 +48,39 @@ afterEach(() => {
 });
 
 describe("establishOmpProtocol", () => {
+  it("reports an unavailable working directory during startup", async () => {
+    const root = await mkdtemp(join(tmpdir(), "omp-startup-"));
+    const logger = pino({ level: "silent" });
+    const transport = new JsonlRpcProcess({
+      launch: { command: process.execPath, args: ["--version"], cwd: join(root, "missing") },
+      logger,
+    });
+    try {
+      await expect(
+        establishOmpProtocol(transport, logger, { readyTimeoutMs: 300 }),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await transport.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports why startup was canceled when the transport closes", async () => {
+    const logger = pino({ level: "silent" });
+    const transport = new JsonlRpcProcess({
+      launch: {
+        command: process.execPath,
+        args: ["-e", "process.stdin.resume()"],
+        cwd: process.cwd(),
+      },
+      logger,
+    });
+    const reason = new Error("Provider refresh canceled");
+    const result = expect(establishOmpProtocol(transport, logger)).rejects.toBe(reason);
+    await transport.close(reason);
+    await result;
+  });
+
   it("owns readiness and v2 negotiation", async () => {
     const harness = transportHarness();
     const negotiation = establishOmpProtocol(harness.transport, pino({ level: "silent" }));
@@ -60,7 +92,7 @@ describe("establishOmpProtocol", () => {
         timeoutMs: 30_000,
       },
     ]);
-    expect(harness.exitSubscribed()).toBe(false);
+    expect(harness.closeSubscribed()).toBe(false);
   });
 
   it("uses the configured RPC timeout while waiting for a cold OMP", async () => {
@@ -92,12 +124,12 @@ describe("establishOmpProtocol", () => {
     );
 
     await vi.advanceTimersByTimeAsync(19_999);
-    expect(harness.exitSubscribed()).toBe(true);
+    expect(harness.closeSubscribed()).toBe(true);
     expect(await Promise.race([outcome, Promise.resolve("pending")])).toBe("pending");
 
     await vi.advanceTimersByTimeAsync(1);
     await expect(outcome).resolves.toBe("Timed out waiting for OMP to become ready");
-    expect(harness.exitSubscribed()).toBe(false);
+    expect(harness.closeSubscribed()).toBe(false);
   });
 
   it("keeps protocol v1 when the ready frame has no matching capability", async () => {

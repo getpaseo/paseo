@@ -17,6 +17,7 @@ import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { createPaseoAgentToolManifest, createPaseoToolCatalog } from "../tools/paseo-tools.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { serializePaseoToolInputParameters } from "../tools/paseo-tool-serialization.js";
 import { OpenCodeAgentClient } from "./opencode-agent.js";
 import { OpenCodeV2AgentClient } from "./opencode/v2/agent.js";
@@ -36,10 +37,11 @@ test("real OpenCode server advertises agent-scoped notification descriptions", a
     agentManager: new AgentManager({ logger }),
     agentStorage: new AgentStorage(path.join(root, "agents"), logger),
     providerSnapshotManager,
+    projectConfigStore: createTestProjectConfigStore(),
     logger,
   };
   const bridge = new OpenCodeBridge({ paseoHome: root, logger });
-  bridge.setManifestCatalog(createPaseoAgentToolManifest(dependencies));
+  bridge.setManifestCatalogFactory(() => createPaseoAgentToolManifest(dependencies));
   const manager = new OpenCodeServerManager({
     logger,
     resolveHomeDir: () => root,
@@ -61,19 +63,26 @@ test("real OpenCode server advertises agent-scoped notification descriptions", a
     const response = await sdk.tool.list({ directory: root, provider: "openai", model: "gpt-5.4" });
     expect(response.error).toBeUndefined();
     const agentCatalog = createPaseoToolCatalog({ ...dependencies, callerAgentId: "caller" });
-    for (const name of ["create_agent", "send_agent_prompt"]) {
-      const actual = response.data!.find((tool) => tool.id === `paseo_${name}`)!;
-      expect(actual).toBeDefined();
-      const expected = serializePaseoToolInputParameters(agentCatalog.getTool(name)!);
-      expect(actual.parameters).toMatchObject({
-        properties: {
-          notifyOnFinish: {
-            description: (expected.properties as Record<string, { description: string }>)
-              .notifyOnFinish.description,
-          },
+    const createActual = response.data!.find((tool) => tool.id === "paseo_create_agent")!;
+    expect(createActual).toBeDefined();
+    const createExpected = serializePaseoToolInputParameters(agentCatalog.getTool("create_agent")!);
+    expect(createActual.parameters).toMatchObject({
+      properties: {
+        subscribe: {
+          description: (createExpected.properties as Record<string, { description: string }>)
+            .subscribe.description,
         },
-      });
-    }
+        detached: {
+          description: (createExpected.properties as Record<string, { description: string }>)
+            .detached.description,
+        },
+      },
+    });
+    const sendActual = response.data!.find((tool) => tool.id === "paseo_send_agent_prompt")!;
+    expect(sendActual).toBeDefined();
+    expect(sendActual.parameters).not.toMatchObject({
+      properties: { notifyOnFinish: expect.anything() },
+    });
   } finally {
     await inspection?.release();
     await manager.shutdown();
@@ -138,7 +147,7 @@ test("real OpenCode server shares one process while shell.env stays session-scop
   await bridge.start();
   const firstTools = createCallerCatalog("real-agent-one");
   const secondTools = createCallerCatalog("real-agent-two");
-  bridge.setManifestCatalog(firstTools);
+  bridge.setManifestCatalogFactory(() => firstTools);
   const manager = new OpenCodeServerManager({
     logger,
     resolveHomeDir: () => root,
@@ -270,7 +279,7 @@ test("real OpenCode server asks before running a Paseo tool with an ask rule", a
   const bridge = new OpenCodeBridge({ paseoHome: root, logger });
   await bridge.start();
   const catalog = createCallerCatalog("ask-rule-agent");
-  bridge.setManifestCatalog(catalog);
+  bridge.setManifestCatalogFactory(() => catalog);
   const realSettings = getRealProviderRuntimeSettings("opencode");
   const runtimeSettings = {
     ...realSettings,
@@ -356,7 +365,7 @@ test("v2 native tool bridge preserves caller identity", async () => {
   const logger = createTestLogger();
   const bridge = new OpenCodeBridge({ paseoHome: root, logger });
   const catalog = createCallerCatalog("paseo-v2-caller");
-  bridge.setManifestCatalog(catalog);
+  bridge.setManifestCatalogFactory(() => catalog);
   await bridge.start();
   const client = new OpenCodeV2AgentClient({ logger, bridge });
   let session: Awaited<ReturnType<typeof client.createSession>> | undefined;

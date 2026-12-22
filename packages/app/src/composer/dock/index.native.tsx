@@ -19,12 +19,11 @@ import Animated, {
 import { useKeyboardShift } from "@/keyboard/shift";
 import {
   resolveCenteredClearance,
-  resolveComposerBottomPlacement,
   resolveInlineComposerCapacity,
   updateComposerCapacity,
   type ComposerCapacity,
 } from "./internal/capacity";
-import { SPACING } from "@/styles/theme";
+import { resolveDockBottomPlacement } from "./resting-height";
 
 const ViewportSizing = createContext<SharedValue<ComposerCapacity | undefined> | null>(null);
 
@@ -82,9 +81,8 @@ function ComposerViewport({
   );
 }
 
-/** Bound the complete composer (including its controls), not just the text input. */
+/** Bound the complete composer slot (tracks and input) to the visible viewport capacity. */
 function ComposerViewportContent({ style, ...props }: ViewProps) {
-  const compact = useIsCompactFormFactor();
   const sizing = useContext(ViewportSizing);
   if (!sizing) throw new Error("ComposerViewportContent requires ComposerViewport");
   const constraint = useAnimatedStyle(() => ({
@@ -93,11 +91,60 @@ function ComposerViewportContent({ style, ...props }: ViewProps) {
     // Fullscreen styles override it with a static minHeight instead of feeding the mode
     // in here: Reanimated applies a dependency change frames after the React commit,
     // so the fullscreen slot would paint clamped to the inline cap first.
-    maxHeight: resolveInlineComposerCapacity(sizing.value?.capacity, compact),
+    maxHeight: sizing.value?.capacity,
   }));
 
   return (
     <Animated.View testID="composer-viewport-content" {...props} style={[style, constraint]} />
+  );
+}
+
+interface ComposerInputCapProps {
+  fullscreen?: boolean;
+  children: ReactNode;
+}
+
+/**
+ * Cap the inline editing box below the dock's viewport capacity so tracks above it
+ * (like the queued message list) keep room instead of collapsing when an attachment pill
+ * or multi-line draft grows the input.
+ */
+export function ComposerInputCap({ fullscreen = false, children }: ComposerInputCapProps) {
+  const compact = useIsCompactFormFactor();
+  const sizing = useContext(ViewportSizing);
+  if (!sizing) {
+    return (
+      <View style={fullscreen ? dockStyles.fullscreenFill : dockStyles.composer}>{children}</View>
+    );
+  }
+  return (
+    <ConstrainedComposerInputCap sizing={sizing} compact={compact} fullscreen={fullscreen}>
+      {children}
+    </ConstrainedComposerInputCap>
+  );
+}
+
+function ConstrainedComposerInputCap({
+  sizing,
+  compact,
+  fullscreen,
+  children,
+}: {
+  sizing: SharedValue<ComposerCapacity | undefined>;
+  compact: boolean;
+  fullscreen: boolean;
+  children: ReactNode;
+}) {
+  const constraint = useAnimatedStyle(() => ({
+    maxHeight: resolveInlineComposerCapacity(sizing.value?.capacity, compact),
+  }));
+
+  return (
+    <Animated.View
+      style={[fullscreen ? dockStyles.fullscreenSurface : dockStyles.composer, constraint]}
+    >
+      {children}
+    </Animated.View>
   );
 }
 
@@ -171,10 +218,7 @@ export function ComposerDock({
   const insets = useSafeAreaInsets();
   const contentMaxWidth = resolveContentMaxWidth(useAppSettings().settings);
   const centeredClearance = useCenteredClearance(insets.bottom, fullscreen);
-  const placement = resolveComposerBottomPlacement({
-    safeAreaBottom: insets.bottom,
-    contentSpacing: SPACING[4],
-  });
+  const placement = resolveDockBottomPlacement(insets.bottom);
   // Preserve the existing centered form's visual balance on tablets.
   const bottomInset = centered ? HEADER_INNER_HEIGHT + 24 : 0;
   const conversationReservation = useInlineSlotReservation(fullscreen);
@@ -294,6 +338,7 @@ const dockStyles = StyleSheet.create({
   // Yoga applies minHeight after maxHeight, so this fills the viewport over the
   // inline cap that ComposerViewportContent keeps animating.
   fullscreenSurface: { flex: 1, minHeight: "100%" },
+  fullscreenFill: { flex: 1, minHeight: 0, width: "100%" },
   centeredViewport: { flex: 1, alignItems: "center", justifyContent: "center" },
   centered: { flexShrink: 1, width: "100%" },
   // Reserve the composer's own capped height before the setup scroll view shrinks.

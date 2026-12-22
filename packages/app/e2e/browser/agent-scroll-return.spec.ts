@@ -20,12 +20,12 @@ import {
 } from "../support/helpers/timeline-pagination";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
 
-async function expectChatAtBottom(page: Page): Promise<void> {
+async function expectChatAtBottom(page: Page, tolerancePx = 72): Promise<void> {
   await expect
     .poll(async () => (await readScrollMetrics(page)).distanceFromBottom, {
       timeout: 10_000,
     })
-    .toBeLessThanOrEqual(72);
+    .toBeLessThanOrEqual(tolerancePx);
 }
 
 async function openCompactWorkspace(
@@ -152,6 +152,40 @@ test("a retained streaming chat returns to the bottom and continues following", 
     await expectChatAtBottom(page);
   } finally {
     await Promise.allSettled([longChat.cleanup(), otherWorkspace.cleanup()]);
+  }
+});
+
+test("a retained chat that was following output returns exactly to the bottom on desktop", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const followingChat = await seedLongMockAgentTimeline({ turns: 30 });
+  // One turn shorter, so only the returning chat contains the newest prompt of the followed chat.
+  const otherChat = await seedLongMockAgentTimeline({ turns: 29 });
+
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openAgentTimeline(page, followingChat);
+    await expectTimelinePromptVisible(page, followingChat.newestPrompt);
+    await expectChatAtBottom(page, 1);
+
+    await switchWorkspaceViaSidebar({
+      page,
+      serverId: getServerId(),
+      workspaceId: otherChat.workspaceId,
+    });
+    await expectTimelinePromptVisible(page, otherChat.newestPrompt);
+    await expectChatAtBottom(page, 1);
+
+    await switchWorkspaceViaSidebar({
+      page,
+      serverId: getServerId(),
+      workspaceId: followingChat.workspaceId,
+    });
+    await expectTimelinePromptVisible(page, followingChat.newestPrompt);
+    await expectChatAtBottom(page, 1);
+  } finally {
+    await Promise.allSettled([followingChat.cleanup(), otherChat.cleanup()]);
   }
 });
 

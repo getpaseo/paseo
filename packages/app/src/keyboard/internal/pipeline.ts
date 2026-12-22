@@ -1,59 +1,37 @@
-import {
-  resolveKeyboardShortcut,
-  type ChordState,
-  type KeyboardShortcutContext,
-  type KeyboardShortcutMatch,
-  type ParsedShortcutBinding,
-} from "../keyboard-shortcuts";
+import type { KeyboardShortcutContext } from "./key-event";
+import type { KeybindingDispatchResult, KeybindingRegistry } from "./keybinding-registry";
 import type { KeyboardSourceInput } from "./sources/contract";
 import type { createOverlayRegistry } from "./overlays";
 
 interface KeyboardPipelineOptions {
   getContext(): Omit<KeyboardShortcutContext, "focusScope">;
-  getBindings(): readonly ParsedShortcutBinding[];
+  keybindings: KeybindingRegistry;
   isCapturing(): boolean;
-  dispatch(match: KeyboardShortcutMatch, input: KeyboardSourceInput): boolean;
   overlays: ReturnType<typeof createOverlayRegistry>;
   beforeResolve?(input: KeyboardSourceInput): boolean;
-  chordChanged?(previous: ChordState, next: ChordState, input: KeyboardSourceInput | null): void;
-}
-function emptyChord(): ChordState {
-  return { candidateIndices: [], step: 0, timeoutId: null };
+  /** Runs after a binding's action took the key. */
+  handled?(result: KeybindingDispatchResult, input: KeyboardSourceInput): void;
 }
 
+/** The order a key press is offered in: overlays, then bindings. */
 export function createKeyboardPipeline(options: KeyboardPipelineOptions) {
-  let chord = emptyChord();
-  function reset() {
-    const previous = chord;
-    if (chord.timeoutId !== null) clearTimeout(chord.timeoutId);
-    chord = emptyChord();
-    options.chordChanged?.(previous, chord, null);
-  }
   return {
-    dispose: reset,
+    dispose() {
+      options.keybindings.resetChord();
+    },
     keyDown(input: KeyboardSourceInput): boolean {
       const event = input.event;
       if (options.overlays.dispatch(event)) return true;
       if (event.isComposing || event.key === "Process" || options.isCapturing()) return false;
       if (options.beforeResolve && !options.beforeResolve(input)) return false;
-      const previous = chord;
-      const result = resolveKeyboardShortcut({
-        event,
-        context: { ...options.getContext(), focusScope: input.focusScope },
-        bindings: options.getBindings(),
-        chordState: chord,
-        onChordReset: reset,
+      const result = options.keybindings.dispatchKeyDown(event, {
+        ...options.getContext(),
+        focusScope: input.focusScope,
       });
-      chord = result.nextChordState;
-      options.chordChanged?.(previous, chord, input);
-      if (result.preventDefault) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-      if (!result.match) return false;
-      if (!options.dispatch(result.match, input)) return false;
-      if (result.match.preventDefault) event.preventDefault();
-      if (result.match.stopPropagation) event.stopPropagation();
+      if (result.preventDefault) event.preventDefault();
+      if (result.stopPropagation) event.stopPropagation();
+      if (!result.handled) return false;
+      options.handled?.(result, input);
       return true;
     },
   };

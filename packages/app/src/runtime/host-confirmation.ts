@@ -1,23 +1,34 @@
 import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import {
+  findReplacedRelayKey,
   hostHasConnection,
   relayConnectionFromOffer,
   type HostProfile,
 } from "@/types/host-connection";
 
 /**
- * The question shown before a pairing link adds a host that is not saved, or
- * changes the key, relay, or TLS setting of a saved one.
+ * The question shown before a pairing link adds a host that is not saved,
+ * adds or changes a route to a saved host, or replaces a saved host's daemon
+ * key. Fingerprints are grouped daemon public keys the user can compare with
+ * the one their daemon shows.
  */
-export interface HostConfirmationRequest {
-  /** Identifies this question, so an answer shown for it never answers a newer one. */
-  id: number;
+type HostConfirmationQuestion = {
   serverId: string;
-  /** Grouped daemon public key the user can compare with the one their daemon shows. */
+  /** Fingerprint of the key in the link. */
   keyFingerprint: string;
   relayEndpoint: string;
-  kind: "newHost" | "changedConnection";
-}
+} & (
+  | { kind: "newHost" }
+  /** The saved host has no relay key yet, or the link uses its key through another relay or TLS setting. */
+  | { kind: "changedConnection"; savedLabel: string }
+  /** The saved host uses a different relay key. Approving replaces it and clears the saved password. */
+  | { kind: "keyChanged"; savedLabel: string; savedKeyFingerprint: string }
+);
+
+export type HostConfirmationRequest = HostConfirmationQuestion & {
+  /** Identifies this question, so an answer shown for it never answers a newer one. */
+  id: number;
+};
 
 interface PendingConfirmation {
   request: HostConfirmationRequest;
@@ -56,16 +67,9 @@ export class HostConfirmations {
 
   /** Resolves true without asking when the link matches a saved host exactly. */
   confirmLink(offer: ConnectionOffer, savedHosts: HostProfile[]): Promise<boolean> {
-    const connection = relayConnectionFromOffer(offer);
-    const savedHost = savedHosts.find((host) => host.serverId === offer.serverId);
-    if (savedHost && hostHasConnection(savedHost, connection)) return Promise.resolve(true);
-    return this.ask({
-      id: this.nextRequestId++,
-      serverId: offer.serverId,
-      keyFingerprint: formatDaemonKeyFingerprint(connection.daemonPublicKeyB64),
-      relayEndpoint: connection.relayEndpoint,
-      kind: savedHost ? "changedConnection" : "newHost",
-    });
+    const question = describeLink(offer, savedHosts);
+    if (!question) return Promise.resolve(true);
+    return this.ask({ ...question, id: this.nextRequestId++ });
   }
 
   private ask(request: HostConfirmationRequest): Promise<boolean> {
@@ -82,6 +86,32 @@ export class HostConfirmations {
       listener();
     }
   }
+}
+
+/** What to ask about a pairing link, or null when it matches a saved host exactly. */
+function describeLink(
+  offer: ConnectionOffer,
+  savedHosts: HostProfile[],
+): HostConfirmationQuestion | null {
+  const connection = relayConnectionFromOffer(offer);
+  const link = {
+    serverId: offer.serverId,
+    keyFingerprint: formatDaemonKeyFingerprint(connection.daemonPublicKeyB64),
+    relayEndpoint: connection.relayEndpoint,
+  };
+  const savedHost = savedHosts.find((host) => host.serverId === offer.serverId);
+  if (!savedHost) return { ...link, kind: "newHost" };
+  const replacedKey = findReplacedRelayKey(savedHost.connections, connection.daemonPublicKeyB64);
+  if (replacedKey !== null) {
+    return {
+      ...link,
+      kind: "keyChanged",
+      savedLabel: savedHost.label,
+      savedKeyFingerprint: formatDaemonKeyFingerprint(replacedKey),
+    };
+  }
+  if (hostHasConnection(savedHost, connection)) return null;
+  return { ...link, kind: "changedConnection", savedLabel: savedHost.label };
 }
 
 /**

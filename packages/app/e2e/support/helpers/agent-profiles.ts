@@ -274,7 +274,7 @@ async function chooseSelectFieldOption(
   await editSurface(page).getByTestId(`agent-profile-${input.field}-trigger`).click();
   const option = page
     .getByTestId("combobox-desktop-container")
-    .getByRole("button", { name: input.option, exact: true });
+    .getByRole("option", { name: input.option, exact: true });
   await expect(option).toBeVisible({ timeout: 30_000 });
   await option.click();
 }
@@ -585,6 +585,15 @@ function pickerViewport(page: Page): Locator {
 export async function openModelPicker(page: Page): Promise<void> {
   await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
   await expect(pickerViewport(page)).toBeVisible({ timeout: 30_000 });
+}
+
+/** Compact reaches the model list through the model sheet's Model row. */
+export async function openCompactModelPage(page: Page): Promise<Locator> {
+  await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+  await page.getByTestId("agent-controls-model").click();
+  const modelPage = page.getByTestId("mobile-model-page");
+  await expect(modelPage).toBeVisible({ timeout: 30_000 });
+  return modelPage;
 }
 
 /** Escape clears a typed query first; the next Escape closes the picker. */

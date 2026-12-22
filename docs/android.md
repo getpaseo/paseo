@@ -2,14 +2,17 @@
 
 ## App variants
 
-Controlled by `APP_VARIANT` in `packages/app/app.config.js` (vanilla Expo, no custom Gradle plugin):
+Controlled by `APP_VARIANT` and `PASEO_ANDROID_NIGHTLY` in `packages/app/app.config.js` (vanilla Expo, no custom Gradle plugin):
 
-| Variant       | App name    | Package ID       |
-| ------------- | ----------- | ---------------- |
-| `production`  | Paseo       | `sh.paseo`       |
-| `development` | Paseo Debug | `sh.paseo.debug` |
+| Variant       | App name      | Package ID         | Firebase config secret         |
+| ------------- | ------------- | ------------------ | ------------------------------ |
+| `production`  | Paseo         | `sh.paseo`         | `GOOGLE_SERVICES_FILE_PROD`    |
+| `development` | Paseo Debug   | `sh.paseo.debug`   | `GOOGLE_SERVICES_FILE_DEBUG`   |
+| `nightly`     | Paseo Nightly | `sh.paseo.nightly` | `GOOGLE_SERVICES_FILE_NIGHTLY` |
 
-EAS profiles: `development`, `production`, and `production-apk` in `packages/app/eas.json`.
+Set `PASEO_ANDROID_NIGHTLY=1` (as the `nightly-apk` EAS profile does) for the side-by-side Nightly build.
+
+EAS profiles: `development`, `production`, `production-apk`, and `nightly-apk` in `packages/app/eas.json`.
 
 `development` uses Android `debug`.
 
@@ -23,9 +26,11 @@ The base version code comes from the package version:
 major * 1_000_000 + minor * 1_000 + patch
 ```
 
-Prerelease metadata is ignored, so `0.1.102-beta.1` and `0.1.102` both produce `1102`. The same value is used as the iOS `buildNumber` because `packages/app/eas.json` uses EAS's local app version source. Do not re-enable EAS remote version counters or Android `autoIncrement`; F-Droid and other source-based builders need the native build number to be visible in the repo.
+Prerelease metadata is ignored for Android, so `0.1.102-beta.1` and `0.1.102` both produce `1102`. iOS reserves 1,000 build slots per app version (`versionCode * 1_000 + slot`), where beta `N` uses slot `N` and stable uses slot `999` (for example, `0.2.6-beta.2` uses build `2006002` and stable `0.2.6` uses `2006999`). Do not re-enable EAS remote version counters or Android `autoIncrement`; F-Droid and other source-based builders need the native build number to be visible in the repo.
 
-The formula reserves three digits each for minor and patch. If either reaches `1000`, change the formula before cutting that release.
+The formula reserves three digits each for minor and patch. If either reaches `1000`, change the formula before cutting that release. Minor `999` is reserved for iOS Nightly builds (`0.999.0`).
+
+Nightly mobile builds (`X.Y.Z-nightly.YYYYMMDD.N`, with `1 <= N <= 99`) use `getNightlyNativeBuildNumber`, which produces `YYYYMMDDNN` (for example `2026121501`) for both Android `versionCode` and iOS `CFBundleVersion`. That keeps Nightly builds monotonic across same-day runs without colliding with Stable version codes.
 
 ## Prerequisites (local dev)
 
@@ -72,6 +77,22 @@ ANDROID_SERIAL=emulator-5562 ./gradlew :react-native-svg:connectedDebugAndroidTe
   -Pandroid.testInstrumentationRunnerArguments.class=com.horcrux.svg.SvgResizeTest \
   --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
 ```
+
+The same patch makes `SVGLength` read a length that is not a number, such as the `-inf` Inkscape writes
+into filter regions, as no length. Without it, a repository `logo.svg` containing one throws
+`NumberFormatException` on the Android UI thread and closes the app when the workspace sidebar
+renders. `SvgLengthTest` covers it. Run it by replacing the class argument above with
+`-Pandroid.testInstrumentationRunnerArguments.class=com.horcrux.svg.SvgLengthTest`. Font size, letter
+spacing and `baseline-shift` parse through `PropHelper.fromRelative`, which the hunk does not cover.
+Remove the hunk when the installed `react-native-svg` ignores invalid lengths.
+
+It also makes `PathParser.parse` stop at the first malformed segment or number and keep the segments
+before it. Without it, a repository or provider SVG whose `<path d>` has a truncated command or a
+non-numeric token (the parser's `Invalid number formating character` error) throws on the Android UI
+thread inside `PathView.setD` and closes the app. `SvgPathTest` covers it. Run it by replacing the
+class argument above with
+`-Pandroid.testInstrumentationRunnerArguments.class=com.horcrux.svg.SvgPathTest`. Remove the hunk when
+the installed `react-native-svg` ignores malformed path data.
 
 The locked `expo-modules-core@57.0.23` needs the patch installed by `npm install`.
 It backports
@@ -134,6 +155,16 @@ Run the display density regression tests the same way:
 ```
 
 These check that React Native sizes text at the window's density when the window is on another display, such as Samsung DeX.
+
+`modules/paseo-saved-state` makes `MainActivity` save nothing. The activity calls `onCreate(null)`, so it
+never restores state, but Android still parcels the window's view hierarchy into the binder
+transaction of `onStop()`, and a large view tree overflows it (`TransactionTooLargeException`).
+Its test mounts a view tree that parcels to over 500 KB and checks that the override leaves a
+near-empty bundle:
+
+```bash
+./gradlew :paseo-saved-state:connectedDebugAndroidTest --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
+```
 
 ### Diagnostic logs without ADB
 
@@ -214,18 +245,48 @@ Register this package before React Native's core package through its Expo config
 Android builds use the prebuilt `react-android` library, so patching Java under `node_modules` does
 not change the shipped scroll view. Keep this behavior in the app's compiled native module.
 
+## View preallocation is off
+
+`plugins/with-android-disable-view-preallocation.js` forces `disableViewPreallocationAndroid` to
+`true` from `MainApplication.onCreate`. React Native 0.86 preallocates Fabric views before the mount
+batch runs. When a view mounts and is flattened in the next commit, the preallocation drain
+registers its tag with no view behind it, and a later child removal crashes in
+`SurfaceMountingManager.removeViewAt` with "Unable to remove a view from a view that is not a
+ViewGroup" (Play fingerprint `103391ea5a`, [react-native#60018](https://github.com/facebook/react-native/issues/60018)).
+The cost is that view creation moves from the preallocation phase into the mount batch.
+
+`DefaultNewArchitectureEntryPoint` installs the Stable flag defaults and has no public way to add
+one more flag. The plugin calls `ReactNativeFeatureFlags.dangerouslyForceOverride` right after
+`loadReactNative(this)` with a provider that delegates to the same Stable defaults and overrides
+only that flag. It runs before the lazy `reactHost` exists and before Fabric reads the flag.
+
+Remove the plugin and its `app.config.js` entry when React Native ships the fix
+([react-native#60019](https://github.com/facebook/react-native/pull/60019), 0.86 pick
+[react-native-releases#1547](https://github.com/reactwg/react-native-releases/issues/1547)) and
+Paseo upgrades to it. The same flag does not cover the touch-deferred delete variant
+(react-native#60660).
+
 ## F-Droid / source-only Android builds
 
-F-Droid builds should set `PASEO_FDROID_BUILD=1` when running Expo prebuild:
+F-Droid prebuild edits `packages/app/package.json` in place to add `expo.autolinking.android` (`buildFromSource` and exclusions) so both Android builds share `packages/app` as the Expo autolinking root. Running `expo prebuild --clean` only regenerates `packages/app/android/` and does not undo those changes to `packages/app/package.json`.
+
+Run local F-Droid builds in a disposable copy of the repository so your working checkout stays clean even if the build fails mid-way (F-Droid's build server already uses a fresh checkout per build). `git clone --local --no-hardlinks` copies only committed files. When testing uncommitted tracked edits, apply them to the clone with `git diff HEAD | git -C "$BUILD_DIR" apply` (and copy any untracked files), or commit them on a temporary branch before cloning.
+
+Set `PASEO_FDROID_BUILD=1` for `npm ci` (or `npm install`), Expo prebuild, and Gradle:
 
 ```bash
+BUILD_DIR="$(mktemp -d)"
+git clone --local --no-hardlinks . "$BUILD_DIR"
+cd "$BUILD_DIR"
+PASEO_FDROID_BUILD=1 npm ci
+npm run build:app-deps
 cd packages/app
 PASEO_FDROID_BUILD=1 APP_VARIANT=production npx expo prebuild --platform android --clean --non-interactive
 cd android
 PASEO_FDROID_BUILD=1 ./gradlew assembleRelease --no-daemon --max-workers=1 -Dorg.gradle.parallel=false
 ```
 
-The flag must be present for both prebuild and Gradle because Gradle starts Metro for the release bundle. Keep the source build serial and daemon-free as shown above: compiling every Expo module can exhaust memory when Gradle workers run in parallel. The profile enables source-built Expo modules, excludes the proprietary camera, Firebase notification, and Expo development-client native modules, disables Gradle dependency metadata, and substitutes JavaScript stubs for camera and notifications. The resulting app supports direct and pasted-link pairing but not QR scanning or push notifications.
+Setting `PASEO_FDROID_BUILD=1` during install makes `packages/react-native-enriched-markdown/postinstall.mjs` skip downloading the prebuilt iOS RaTeX XCFramework into the source tree. The flag must also be present for both prebuild and Gradle because Gradle starts Metro for the release bundle. Keep the source build serial and daemon-free as shown above: compiling every Expo module can exhaust memory when Gradle workers run in parallel. The profile enables source-built Expo modules, excludes the proprietary camera, Firebase notification, and Expo development-client native modules, disables Gradle dependency metadata, and substitutes JavaScript stubs for camera and notifications. The resulting app supports direct and pasted-link pairing but not QR scanning or push notifications. Setting `PASEO_FDROID_BUILD=1` also disables native RaTeX math in `react-native-enriched-markdown` and falls back to raw LaTeX text without requiring a Rust toolchain.
 
 For a single-ABI APK, pass React Native's architecture property to Gradle:
 
@@ -294,7 +355,9 @@ Stable tag pushes like `v0.1.0` trigger:
 
 iOS distributes the same build to external TestFlight testers and App Store review; see [Mobile builds (EAS)](release.md#mobile-builds-eas) for the review paths. Android auto-submits to the Play Store via EAS-managed credentials.
 
-Beta tags like `v0.1.1-beta.1` trigger the GitHub APK workflow and EAS `Release iOS Beta`. They publish a GitHub prerelease APK and distribute iOS through TestFlight without submitting to production stores.
+Nightly builds run via `.github/workflows/nightly.yml`, which dispatches `.github/workflows/android-apk-release.yml` in Nightly mode (`nightly-apk` profile, `sh.paseo.nightly`) and attaches `Paseo-<version>-android.apk` with `SHA256SUMS-<version>-android.txt` to that Nightly's `v<version>` GitHub prerelease.
+
+Beta tags like `v0.1.1-beta.1` trigger the GitHub APK workflow and publish a GitHub prerelease APK without submitting to production stores. Manual `Release iOS Beta` is retired; iOS early builds ship through [Nightly](release.md#nightly).
 
 `android-v*` tags also trigger only the GitHub APK workflow — useful when you want to ship an APK without going through stores. The GitHub APK workflow supports `workflow_dispatch` with an existing `tag` input so you can rebuild without cutting a new tag.
 

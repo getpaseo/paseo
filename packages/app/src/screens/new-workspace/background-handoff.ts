@@ -40,6 +40,8 @@ export function captureWorkspaceDraftCleanup(input: WorkspaceDraftCleanupInput):
   const attachments = useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey];
 
   return () => {
+    // Text typed into a newer draft is published after the next paint; it is newer state too.
+    useDraftStore.getState().flushDraftText(input.draftKey);
     // These stores update independently. A context-only edit does not bump the text version.
     // Any newer draft state owns the whole draft, including its unchanged context.
     if (

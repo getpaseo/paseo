@@ -1,17 +1,24 @@
-import type {
-  AgentMetric,
-  AgentOptionControl,
-  AgentOptionSelectControl,
-  AgentOptionToggleControl,
-  AgentProviderNotice,
-  AgentTaskItem,
-  JsonValue,
-  ProviderOptions,
-  ProviderSwitchContextSummary,
-  ProviderSwitchTimelineItem,
-  ToolPolicy,
+import type { TimelineDelivery } from "./timeline-delivery.js";
+export type { TimelineDelivery } from "./timeline-delivery.js";
+import {
+  AGENT_MODE_PERMISSION_TIERS,
+  type AgentMetric,
+  type AgentModePermissionTier,
+  type AgentOptionControl,
+  type AgentOptionSelectControl,
+  type AgentOptionToggleControl,
+  type AgentProviderNotice,
+  type AgentTaskItem,
+  type JsonValue,
+  type McpToolIdentity,
+  type ProviderOptions,
+  type ProviderSwitchContextSummary,
+  type ProviderSwitchTimelineItem,
+  type ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
@@ -22,18 +29,27 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
+export { AGENT_MODE_PERMISSION_TIERS };
 export type {
   AgentMetric,
+  AgentModePermissionTier,
   AgentOptionControl,
   AgentOptionSelectControl,
   AgentOptionToggleControl,
   AgentProviderNotice,
   AgentTaskItem,
+  McpToolIdentity,
   ProviderSwitchContextSummary,
   ProviderSwitchTimelineItem,
 };
 
 export type AgentProvider = string;
+
+export interface ProviderInstanceIdentity {
+  id: string;
+  label: string;
+  extends: string | null;
+}
 
 export interface AgentMetadata {
   [key: string]: unknown;
@@ -95,6 +111,7 @@ export interface AgentMode {
   description?: string;
   icon?: string;
   colorTier?: string;
+  permissionTier?: AgentModePermissionTier;
   isUnattended?: boolean;
 }
 
@@ -140,10 +157,12 @@ export function filterSelectableAgentModels(
 }
 
 export interface ProviderSnapshotEntry {
+  authentication?: { sourceId: string; credentialType?: string };
   provider: AgentProvider;
   status: ProviderStatus;
   enabled: boolean;
   source?: "builtin" | "custom";
+  extends?: string;
   error?: string;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
@@ -157,6 +176,8 @@ export interface ProviderSnapshotEntry {
   launchWrap?: boolean;
   /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
   shownModels?: string[];
+  /** Settings schema, non-secret values and secret presence for provider instances. */
+  instanceSettings?: ProviderInstanceSettingsSnapshot;
 }
 
 export interface AgentCreateConfigParent {
@@ -196,6 +217,8 @@ export interface AgentCapabilityFlags {
   /** When false, HTTP MCP servers (such as Paseo's loopback endpoint) are not supported even if stdio MCP works. */
   supportsHttpMcpServers?: boolean;
   supportsNativePaseoTools?: boolean;
+  /** When false, launch-only `pluginAppendSystemPrompt` instructions are ignored by this provider. */
+  supportsAppendSystemPrompt?: boolean;
   supportsReasoningStream: boolean;
   supportsToolInvocations: boolean;
   supportsRewindConversation?: boolean;
@@ -377,6 +400,7 @@ interface ToolCallBase {
   type: "tool_call";
   callId: string;
   name: string;
+  mcp?: McpToolIdentity;
   detail: ToolCallDetail;
   metadata?: Record<string, unknown>;
   /** Set when the row is a delivered agent message rather than a provider tool call. */
@@ -427,7 +451,14 @@ export interface PluginTimelineItem {
 }
 
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      /** The account that sent it, stamped by the daemon and never taken from a client. */
+      author?: UserMessageAuthor;
+    }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
@@ -452,6 +483,8 @@ export type AgentStreamEvent =
       turnId?: string;
       /** Shown on the completed turn's footer. */
       metrics?: AgentMetric[];
+      /** True when a claimed replacement or ready queued follow-up is starting next. */
+      nextTurnPending?: boolean;
     }
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   /** Full replacement of the metrics shown for the session. An empty list clears them. */
@@ -484,7 +517,13 @@ export type AgentStreamEvent =
       diagnostic?: string;
       turnId?: string;
     }
-  | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
+  | {
+      type: "turn_canceled";
+      provider: AgentProvider;
+      reason: string;
+      turnId?: string;
+      nextTurnPending?: boolean;
+    }
   | {
       type: "timeline";
       item: AgentTimelineItem;
@@ -532,7 +571,6 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       /** The usage source whose report the windows belong to. */
       sourceId: string;
-      /** Empty when the provider saw usage move but not by how much: the report is refetched. */
       windows: import("@getpaseo/plugin/server/usage").UsageWindow[];
       balances?: import("@getpaseo/plugin/server/usage").UsageBalance[];
       planLabel?: string;
@@ -540,6 +578,19 @@ export type AgentStreamEvent =
 
 export function getAgentStreamEventTurnId(event: AgentStreamEvent): string | undefined {
   return "turnId" in event ? event.turnId : undefined;
+}
+
+export type TurnTerminalEvent = Extract<
+  AgentStreamEvent,
+  { type: "turn_completed" | "turn_canceled" | "turn_failed" }
+>;
+
+export function isTurnTerminalEvent(event: AgentStreamEvent): event is TurnTerminalEvent {
+  return (
+    event.type === "turn_completed" ||
+    event.type === "turn_canceled" ||
+    event.type === "turn_failed"
+  );
 }
 
 export type AgentPermissionRequestKind = "tool" | "plan" | "question" | "mode" | "other";
@@ -558,6 +609,7 @@ export interface AgentPermissionRequest {
   id: string;
   provider: AgentProvider;
   name: string;
+  mcp?: McpToolIdentity;
   kind: AgentPermissionRequestKind;
   title?: string;
   description?: string;
@@ -769,12 +821,15 @@ export interface AgentLaunchContext {
   /** Spawn the harness as `[...wrap, command, ...args]`. Selected by a plugin hook; never persisted. */
   wrap?: readonly [string, ...string[]];
   /**
+   * Runtime-only permission for project-controlled Pi resources. This must be
+   * derived from the owning workspace, never persisted in AgentSessionConfig.
+   */
+  approveProjectResources?: boolean;
+  /**
    * Runtime-only internal Paseo tools. This must never be persisted into
    * AgentSessionConfig; providers may adapt it to their native tool surface.
    */
   paseoTools?: PaseoToolCatalog;
-  /** True while Paseo voice mode is active for this session launch (never persisted). */
-  voiceToolsEnabled?: boolean;
 }
 
 export interface AgentCreateSessionOptions {
@@ -797,8 +852,49 @@ export type AgentResumePurpose = "interactive" | "history";
 export interface AgentResumeSessionOptions {
   /** Defaults to interactive. History loading may be read-only for archived native sessions. */
   purpose?: AgentResumePurpose;
+  /**
+   * When true, `overrides` is the complete desired config (omitted fields mean cleared back to
+   * provider defaults) rather than a partial patch over persistence metadata.
+   */
+  authoritativeConfig?: boolean;
   /** See AgentCreateSessionOptions.configuredModelIds. */
   configuredModelIds?: readonly string[];
+}
+
+/**
+ * Resolves the effective session config for a resume. When `authoritativeConfig` is true,
+ * `overrides` is required and treated as the complete desired config (only `cwd` may fall back
+ * to persistence metadata); otherwise `overrides` is a partial patch over `metadata`.
+ */
+export function resolveResumeSessionConfig(input: {
+  provider: AgentProvider;
+  metadata: Partial<AgentSessionConfig>;
+  overrides?: Partial<AgentSessionConfig>;
+  authoritativeConfig?: boolean;
+  fallbackCwd?: string;
+}): AgentSessionConfig {
+  const cwd = input.overrides?.cwd ?? input.metadata.cwd ?? input.fallbackCwd;
+  if (!cwd) {
+    throw new Error(`${input.provider} resume requires the original working directory`);
+  }
+  if (input.authoritativeConfig) {
+    if (!input.overrides) {
+      throw new Error(
+        `authoritativeConfig resume for provider '${input.provider}' requires a complete config`,
+      );
+    }
+    return {
+      ...input.overrides,
+      provider: input.provider,
+      cwd,
+    };
+  }
+  return {
+    ...input.metadata,
+    ...input.overrides,
+    provider: input.provider,
+    cwd,
+  };
 }
 
 /**
@@ -853,7 +949,11 @@ export interface AgentSession {
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void;
+  subscribe(
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    /** Only the timeline owner can decide and acknowledge delivery. */
+    options?: { timelineOwner: true },
+  ): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;
@@ -872,6 +972,8 @@ export interface AgentSession {
    * still uncertain.
    */
   interrupt(): Promise<void>;
+  /** Forcibly terminate an unresponsive runtime when a graceful interrupt does not settle. */
+  forceInterrupt?(): Promise<void>;
   /** Stop one currently owned background item and wait for provider confirmation. */
   stopBackgroundWork?(id: string): Promise<void>;
   /** True only when releasing this runtime loses no background work or pending replies.
@@ -1003,7 +1105,23 @@ export type AgentClientAvailability =
   | { status: "unavailable" }
   | { status: "error"; message: string };
 
+/**
+ * A client's availability by the one rule everything shares: its detailed check when it has one,
+ * otherwise its boolean answer, where false means the binary is missing.
+ */
+export async function checkClientAvailability(
+  client: Pick<AgentClient, "checkAvailability" | "isAvailable">,
+  signal?: AbortSignal,
+  options?: FetchCatalogOptions,
+): Promise<AgentClientAvailability> {
+  if (client.checkAvailability) return client.checkAvailability(signal, options);
+  return { status: (await client.isAvailable(signal, options)) ? "available" : "unavailable" };
+}
+
 export interface AgentClient {
+  /** Internal identity of a native session store shared across provider profiles. */
+  nativeSessionStoreKey?(): string;
+
   resolveUsageLaunch?(): Promise<
     import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined
   >;
@@ -1067,6 +1185,11 @@ export interface AgentClient {
   listControls?(config: AgentSessionConfig): Promise<AgentDraftControls>;
   /** Effective options: provider defaults from `config.json` deep-merged with the agent's own. */
   effectiveOptions?(own: ProviderOptions | undefined): ProviderOptions;
+  /**
+   * Capabilities for a session opened with these provider options (defaults already merged in).
+   * Providers whose session capabilities depend on `providerOptions` implement this; others use `capabilities`.
+   */
+  resolveCapabilities?(providerOptions: ProviderOptions | undefined): AgentCapabilityFlags;
   listImportableSessions?(
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]>;

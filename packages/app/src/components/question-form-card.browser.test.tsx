@@ -117,6 +117,25 @@ const singleSelectQuestion = {
 };
 
 describe("QuestionFormCard other answers", () => {
+  it("keeps the Other field's focus ring inside the scrollable question body", () => {
+    const card = mountCard(singleSelectQuestion);
+    const input = card.otherInput();
+    act(() => input.focus());
+
+    const body = card.view.getByTestId("question-form-body");
+    body.scrollTop = body.scrollHeight;
+    const frame = input.parentElement!;
+    const style = getComputedStyle(frame);
+    const ring = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+    expect(ring).toBeGreaterThan(0);
+
+    const field = frame.getBoundingClientRect();
+    const viewport = body.getBoundingClientRect();
+    expect(field.left - ring).toBeGreaterThanOrEqual(viewport.left);
+    expect(field.right + ring).toBeLessThanOrEqual(viewport.right);
+    expect(field.bottom + ring).toBeLessThanOrEqual(viewport.bottom);
+  });
+
   it("keeps checked options when the other answer is typed afterwards (multi-select)", () => {
     const card = mountCard(multiSelectQuestion);
 
@@ -125,7 +144,10 @@ describe("QuestionFormCard other answers", () => {
     card.type("durian");
     card.submit();
 
-    expect(card.submittedAnswers()).toEqual({ Fruits: "Apple, Cherry, durian" });
+    expect(card.submittedAnswers()).toEqual({
+      Fruits: "Apple, Cherry, durian",
+      "Which fruits do you like?": "Apple, Cherry, durian",
+    });
   });
 
   it("keeps the typed other answer when options are checked afterwards (multi-select)", () => {
@@ -137,7 +159,10 @@ describe("QuestionFormCard other answers", () => {
 
     expect(card.otherInput().value).toBe("durian");
     card.submit();
-    expect(card.submittedAnswers()).toEqual({ Fruits: "Apple, Banana, durian" });
+    expect(card.submittedAnswers()).toEqual({
+      Fruits: "Apple, Banana, durian",
+      "Which fruits do you like?": "Apple, Banana, durian",
+    });
   });
 
   it("replaces the selected option with the typed other answer (single-select)", () => {
@@ -147,7 +172,10 @@ describe("QuestionFormCard other answers", () => {
     card.type("OpenCode");
     card.submit();
 
-    expect(card.submittedAnswers()).toEqual({ Provider: "OpenCode" });
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "OpenCode",
+      "Which provider?": "OpenCode",
+    });
   });
 
   it("clears the typed other answer on screen when an option is picked afterwards (single-select)", () => {
@@ -158,7 +186,10 @@ describe("QuestionFormCard other answers", () => {
 
     expect(card.otherInput().value).toBe("");
     card.submit();
-    expect(card.submittedAnswers()).toEqual({ Provider: "Codex" });
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "Codex",
+      "Which provider?": "Codex",
+    });
   });
 });
 
@@ -174,7 +205,56 @@ describe("QuestionFormCard explicit navigation", () => {
     card.check("Apple");
     expect(card.onRespond).not.toHaveBeenCalled();
     card.submit();
-    expect(card.submittedAnswers()).toEqual({ Provider: "Codex", Fruits: "Apple" });
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "Codex",
+      "Which provider?": "Codex",
+      Fruits: "Apple",
+      "Which fruits do you like?": "Apple",
+    });
+  });
+
+  it("opens the next question at the top after scrolling down the previous one", () => {
+    const tall = (question: string) => ({
+      question,
+      header: question,
+      options: Array.from({ length: 40 }, (_, i) => ({ label: `${question} option ${i}` })),
+      multiSelect: false,
+    });
+    const card = mountCard(tall("First tall"), [tall("Second tall")]);
+    const body = () => card.view.getByTestId("question-form-body");
+    card.check("First tall option 0");
+    act(() => {
+      body().scrollTop = 500;
+    });
+    act(() => card.view.getByRole("button", { name: "Next" }).click());
+    expect(body().scrollTop).toBe(0);
+  });
+
+  it("keeps both answers when two questions share a header", () => {
+    const card = mountCard(
+      {
+        question: "Did the check pass?",
+        header: "Check",
+        options: [{ label: "Passed" }, { label: "Something failed" }],
+        multiSelect: false,
+      },
+      [
+        {
+          question: "Roll it out?",
+          header: "Check",
+          options: [{ label: "Yes" }, { label: "Not yet" }],
+          multiSelect: false,
+        },
+      ],
+    );
+    card.check("Passed");
+    act(() => card.view.getByRole("button", { name: "Next" }).click());
+    card.check("Not yet");
+    card.submit();
+    expect(card.submittedAnswers()).toMatchObject({
+      "Did the check pass?": "Passed",
+      "Roll it out?": "Not yet",
+    });
   });
 
   it("selects an option when its description is clicked without submitting", () => {

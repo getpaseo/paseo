@@ -2,7 +2,7 @@ import { memo, useMemo } from "react";
 import { Text, View, type TextStyle, type ViewStyle } from "react-native";
 import { useIndicatorMotion } from "@/components/indicator-motion";
 import { type IndicatorLoop, useIndicatorLoop } from "@/components/indicator-motion/loop.web";
-import { type LabelShimmerProps, getShimmerDurationMs, getTextSweep } from "./sweep";
+import { type LabelShimmerProps, type ShimmerCycle, getShimmerCycle, getTextSweep } from "./sweep";
 
 export { useLabelMeasurements } from "./measurements";
 
@@ -37,10 +37,16 @@ const bandBaseStyle = {
 const textStyle: ViewStyle = { ...FILL, flexDirection: "row", alignItems: "center" };
 const spacerStyle: ViewStyle = { flex: 1 };
 
-function slide(fromX: number, toX: number, durationMs: number): IndicatorLoop {
+// `steps(n)` holds each of the pass's positions for a step; the compositor draws a frame when the
+// step changes and none in between. The loop starts on the indicators' step grid, so its steps turn
+// over with the status rings'.
+function slide(fromX: number, toX: number, cycle: ShimmerCycle): IndicatorLoop {
   return {
-    keyframes: [{ transform: `translateX(${fromX}px)` }, { transform: `translateX(${toX}px)` }],
-    durationMs,
+    keyframes: [
+      { transform: `translateX(${fromX}px)`, easing: `steps(${cycle.steps})` },
+      { transform: `translateX(${toX}px)` },
+    ],
+    durationMs: cycle.durationMs,
     phase: "own",
   };
 }
@@ -59,18 +65,18 @@ export const LabelShimmer = memo(function LabelShimmer({
   measurements,
 }: LabelShimmerProps) {
   const { labelSpan, secondarySpan } = measurements;
-  const moving = useIndicatorMotion();
-  const durationMs = getShimmerDurationMs(label, secondaryLabel);
+  const moving = useIndicatorMotion() === "moving";
+  const { durationMs, steps } = getShimmerCycle(label, secondaryLabel);
   const sweep = getTextSweep({ labelSpan, secondarySpan: secondaryLabel ? secondarySpan : null });
 
   // Both loops change together, so they restart together and stay exactly opposed.
   const bandLoop = useMemo(
-    () => (moving ? slide(sweep.fromX, sweep.toX, durationMs) : null),
-    [durationMs, moving, sweep.fromX, sweep.toX],
+    () => (moving ? slide(sweep.fromX, sweep.toX, { durationMs, steps }) : null),
+    [durationMs, moving, steps, sweep.fromX, sweep.toX],
   );
   const textLoop = useMemo(
-    () => (moving ? slide(-sweep.fromX, -sweep.toX, durationMs) : null),
-    [durationMs, moving, sweep.fromX, sweep.toX],
+    () => (moving ? slide(-sweep.fromX, -sweep.toX, { durationMs, steps }) : null),
+    [durationMs, moving, steps, sweep.fromX, sweep.toX],
   );
   const bandRef = useIndicatorLoop(bandLoop);
   const textRef = useIndicatorLoop(textLoop);

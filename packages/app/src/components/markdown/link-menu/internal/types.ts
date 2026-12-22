@@ -3,6 +3,7 @@ import type {
   AssistantFileLinkPath,
   AssistantFileLinkSource,
 } from "@/assistant-file-links";
+import type { WorkspaceFileScope } from "@/workspace/file-actions";
 
 export interface Point {
   x: number;
@@ -14,17 +15,15 @@ export interface LinkMenuLink {
   sourceType?: "markdown" | "text" | "inline-code";
 }
 
-export interface LinkMenuWorkspace {
-  serverId: string;
-  workspaceId?: string;
-  workspaceRoot: string;
-}
+export type LinkMenuWorkspace = WorkspaceFileScope;
 
 type PathInspection = Extract<AssistantFileLinkInspection, { kind: "path" }>;
 
+export type LinkMenuLinkKind = "web" | "external-protocol" | "internal";
+
 /** What a link in Markdown leads to. */
 export type LinkMenuSubject =
-  | { kind: "web"; url: string; workspace: LinkMenuWorkspace | null }
+  | { kind: "link"; linkKind: LinkMenuLinkKind; url: string; workspace: LinkMenuWorkspace | null }
   | {
       kind: "path";
       source: AssistantFileLinkSource;
@@ -33,7 +32,7 @@ export type LinkMenuSubject =
     };
 
 export type OpenedLink =
-  | Extract<LinkMenuSubject, { kind: "web" }>
+  | Extract<LinkMenuSubject, { kind: "link" }>
   | (Extract<LinkMenuSubject, { kind: "path" }> & {
       lookup: Promise<AssistantFileLinkPath | null>;
       /** Null while the host is being asked, and when nothing matches. */

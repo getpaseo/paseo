@@ -1,3 +1,4 @@
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 export type { TerminalReplayEvent, TerminalStreamEvent } from "./terminal-stream-router.js";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
@@ -6,11 +7,29 @@ export type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { createHostActions, type PaseoHostActions } from "./hosts/index.js";
 export type { PaseoHostActions } from "./hosts/index.js";
 export type { HostAdd, HostUpdate, HostSummary, HostDirectory } from "@getpaseo/protocol/hosts";
+import type {
+  DaemonClientsSnapshot,
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+  HelloClientInfo,
+  HelloClientPlatform,
+  WSClientType,
+} from "@getpaseo/protocol/daemon-clients";
+export type {
+  DaemonClientsSnapshot,
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+  HelloClientInfo,
+  HelloClientPlatform,
+  WSClientType,
+};
 import type { OwnedSubscription } from "./connection/index.js";
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";
 import type { DaemonClientConfig } from "./daemon-client.js";
+export type { FrameCodec } from "@getpaseo/protocol/frame-transport";
 import type { AgentPermissionResponse, JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
+  ActiveTurnBehavior,
   AgentSnapshotPayload,
   CreationSnapshot,
   CreateAgentRequestMessage,
@@ -36,9 +55,100 @@ import type {
   RefreshProvidersSnapshotResponseMessage,
   SessionOutboundMessage,
   WorkspaceDescriptorPayload,
+  WorkspaceArchiveWarning,
   WorkspaceCreateRequest,
 } from "@getpaseo/protocol/messages";
-import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+export type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import type {
+  AccessAccountEntry,
+  AccessAccountSummary,
+  AccessAccountUpsertExternalInput,
+  AccessInvitationRequest,
+  AccessInvitationSummary,
+  AccessMode,
+  AccessPolicy,
+  SessionScope,
+} from "@getpaseo/protocol/access";
+import {
+  attachAccessAccountsListener,
+  DaemonClient,
+  type AccessAccountsSnapshot,
+  type AccessSessionEvictTarget,
+  type CreateAgentRequestOptions,
+} from "./daemon-client.js";
+export {
+  DaemonRpcError,
+  buildDeviceAuthTranscript,
+  createMemoryDeviceKeyStore,
+  DEVICE_AUTH_TRANSCRIPT_PREFIX,
+  deriveEd25519PublicKeyB64,
+  generateDeviceKeypair,
+  parseDeviceKeypairJson,
+  serializeDeviceKeypairJson,
+  signDeviceAuthChallenge,
+  type AccessAccountsSnapshot,
+  type AccessSessionEvictTarget,
+  type DeviceKeypair,
+  type DeviceKeyStore,
+} from "./daemon-client.js";
+export type {
+  AccessAccountAvatarGetResponse,
+  AccessAccountAvatarSetResponse,
+  AccessAccountEntry,
+  AccessAccountRevokeResponse,
+  AccessAccountSummary,
+  AccessAccountUpdateResponse,
+  AccessAccountUpsertExternalInput,
+  AccessAccountUpsertExternalResponse,
+  AccessAvatarPayload,
+  AccessAvatarSource,
+  AccessCredentialRevokeResponse,
+  AccessCredentialSummary,
+  AccessInvitationCreateResponse,
+  AccessInvitationListResponse,
+  AccessInvitationRequest,
+  AccessInvitationRevokeResponse,
+  AccessInvitationSummary,
+  AccessInvitationTargetKind,
+  AccessMode,
+  AccessPolicy,
+  AccessPolicySetResponse,
+  AccessSessionEvictResponse,
+  AccessSessionSetScopeResponse,
+  AccessStatusGetResponse,
+  SessionScope,
+} from "@getpaseo/protocol/access";
+export {
+  AgentQueueCollection,
+  ARCHIVE_HEAD_LIMIT,
+  ArchivedAgentHead,
+  ArchivedWorkspaceHead,
+} from "@getpaseo/protocol/sync/resources";
+export type {
+  SyncCollectionDescriptor,
+  SyncCursor,
+  SyncPageRequest,
+  SyncResponseMeta,
+  SyncStreamDescriptor,
+  SyncUpdatePayload,
+} from "@getpaseo/protocol/sync/descriptor";
+export {
+  type CollectionState,
+  type PersistedSyncState,
+  type SyncBackoff,
+  type SyncOptimisticHandle,
+  type SyncOptimisticOverlay,
+  type SyncPersistence,
+  type SyncReducer,
+  type SyncRequestOptions,
+  SyncRpcError,
+  type SyncSnapshot,
+  type SyncStatus,
+  type SyncStore,
+  type SyncStoreOptions,
+  type SyncStreamStoreOptions,
+} from "./sync/index.js";
 import {
   createTerminalActions,
   type PaseoTerminalActions,
@@ -58,6 +168,10 @@ export type {
 import type { PluginTimelineItem } from "@getpaseo/protocol/agent-types";
 import type {
   AgentBackgroundWorkItem,
+  AgentQueueItem,
+  AgentQueueListResult,
+  AgentQueuePromoteResult,
+  AgentQueueWithdrawResult,
   FetchAgentsEntry,
   FetchAgentsOptions,
   FetchAgentsPageInfo,
@@ -91,11 +205,18 @@ export interface PaseoLogger {
 
 export interface PaseoClientConfig {
   capabilities?: DaemonClientConfig["capabilities"];
+  frameCodecs?: DaemonClientConfig["frameCodecs"];
   url: string;
   clientId?: string;
   appVersion?: string;
   runtimeGeneration?: number | null;
   password?: string;
+  deviceKeyStore?: DaemonClientConfig["deviceKeyStore"];
+  deviceLabel?: DaemonClientConfig["deviceLabel"];
+  invite?: DaemonClientConfig["invite"];
+  onInviteConsumed?: DaemonClientConfig["onInviteConsumed"];
+  serverId?: DaemonClientConfig["serverId"];
+  pinnedDaemonPublicKeyB64?: DaemonClientConfig["pinnedDaemonPublicKeyB64"];
   authHeader?: string;
   suppressSendErrors?: boolean;
   logger?: PaseoLogger;
@@ -166,11 +287,23 @@ export type PaseoWorkspaceCreateOptions = Omit<
   onEvent?: (snapshot: CreationSnapshot) => void;
 };
 
+/** What archiving would destroy or interrupt. `plugin` is set when a plugin reported it. */
+export type PaseoArchiveWarning = WorkspaceArchiveWarning;
+
+export interface PaseoWorkspaceArchiveOptions {
+  /** Archive even when Paseo or a plugin warns. Plugin checks do not run. */
+  force?: boolean;
+  requestId?: string;
+}
+
 export interface PaseoWorkspaceArchiveResult {
   requestId: string;
   workspaceId: string;
+  /** Null when the archive did not happen; `warnings` then says why when it was blocked. */
   archivedAt: string | null;
   error: string | null;
+  /** Present when warnings blocked the archive. Nothing was changed; pass `force` to proceed. */
+  warnings?: PaseoArchiveWarning[];
 }
 
 export type PaseoWorkspaceUpdate = Extract<
@@ -203,7 +336,10 @@ export interface PaseoWorkspaceHandle {
     baseRef: string;
     requestId?: string;
   }): Promise<{ baseRef: string | null }>;
-  archive(requestId?: string): Promise<PaseoWorkspaceArchiveResult>;
+  archive(options?: PaseoWorkspaceArchiveOptions): Promise<PaseoWorkspaceArchiveResult>;
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15.
+  /** @deprecated Pass `{ requestId }` instead. */
+  archive(requestId: string | undefined): Promise<PaseoWorkspaceArchiveResult>;
   /**
    * Subscribes to already-emitted daemon workspace_update events for this id.
    * This returns a local unsubscribe function; it does not own app cache state or
@@ -234,7 +370,13 @@ export interface PaseoWorkspaceActions {
   create(options: PaseoWorkspaceCreateOptions): Promise<PaseoWorkspaceHandle>;
   archive(
     workspace: string | PaseoWorkspaceHandle,
-    requestId?: string,
+    options?: PaseoWorkspaceArchiveOptions,
+  ): Promise<PaseoWorkspaceArchiveResult>;
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15.
+  /** @deprecated Pass `{ requestId }` instead. */
+  archive(
+    workspace: string | PaseoWorkspaceHandle,
+    requestId: string | undefined,
   ): Promise<PaseoWorkspaceArchiveResult>;
   /**
    * Local event subscription over the low-level driver's workspace_update stream.
@@ -414,6 +556,33 @@ export interface PaseoAgentBackgroundWorkSubscribeOptions {
   onError?: (error: unknown) => void;
 }
 
+export type PaseoAgentQueueItem = AgentQueueItem;
+export type PaseoAgentQueueState = AgentQueueListResult;
+export type PaseoAgentQueueWithdrawResult = AgentQueueWithdrawResult;
+export type PaseoAgentQueuePromoteResult = AgentQueuePromoteResult;
+
+export interface PaseoAgentQueueSubscribeOptions {
+  /** Receives the error when reading the agent's current queue fails. */
+  onError?: (error: unknown) => void;
+}
+
+export interface PaseoAgentQueueHandle {
+  list(options?: { requestId?: string; timeout?: number }): Promise<PaseoAgentQueueState>;
+  withdraw(
+    messageId: string,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<PaseoAgentQueueWithdrawResult>;
+  promote(
+    messageId: string,
+    activeTurnBehavior: ActiveTurnBehavior,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<PaseoAgentQueuePromoteResult>;
+  subscribe(
+    listener: (state: PaseoAgentQueueState) => void,
+    options?: PaseoAgentQueueSubscribeOptions,
+  ): () => void;
+}
+
 export interface PaseoAgentHandle {
   readonly id: string;
   readonly address: AgentAddress;
@@ -445,6 +614,7 @@ export interface PaseoAgentHandle {
   readonly archivedAt: NonNullable<PaseoAgent["archivedAt"]> | null;
   readonly timeline: PaseoAgentTimelineHandle;
   readonly backgroundWork: PaseoAgentBackgroundWorkHandle;
+  readonly queue: PaseoAgentQueueHandle;
   current(): PaseoAgent | null;
   refresh(requestId?: string): Promise<PaseoAgentRefetchResult | null>;
   /**
@@ -597,8 +767,52 @@ export interface PaseoConfigActions {
   ): Promise<{ requestId: string; config: MutableDaemonConfig }>;
 }
 
+export interface AccessStatus {
+  policy: AccessPolicy;
+  currentAccount: AccessAccountSummary & { permissions: DaemonPermission[] };
+}
+
+export interface PaseoAccessActions {
+  status(): Promise<AccessStatus>;
+  setPolicy(input: { mode?: AccessMode; relayRequiresAuth?: true }): Promise<AccessPolicy>;
+  accounts: {
+    list(): Promise<AccessAccountsSnapshot>;
+    observe(listener: (snapshot: AccessAccountsSnapshot) => void): () => void;
+    upsertExternal(input: AccessAccountUpsertExternalInput): Promise<AccessAccountEntry>;
+    update(
+      accountId: string,
+      patch: {
+        label?: string;
+        permissions?: readonly DaemonPermission[];
+        metadata?: Record<string, JsonValue>;
+      },
+    ): Promise<AccessAccountEntry>;
+    revoke(accountId: string): Promise<{ revoked: boolean }>;
+  };
+  credentials: {
+    revoke(credentialId: string): Promise<{ revoked: boolean }>;
+  };
+  invitations: {
+    create(
+      input: AccessInvitationRequest,
+    ): Promise<{ invitation: AccessInvitationSummary; token: string }>;
+    list(): Promise<AccessInvitationSummary[]>;
+    revoke(invitationId: string): Promise<{ revoked: boolean }>;
+  };
+  sessions: {
+    list(options?: { includeInternal?: boolean }): Promise<DaemonSessionSummary[]>;
+    evict(target: AccessSessionEvictTarget): Promise<{ evicted: number }>;
+    setScope(
+      sessionId: string,
+      scope: SessionScope | null,
+    ): Promise<{ sessionId: string; updated: boolean; scope: SessionScope | null }>;
+  };
+}
+
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
+  readonly authentication: DaemonClient["authentication"];
+  readonly access: PaseoAccessActions;
   dispose(): Promise<void>;
   observeEvents: DaemonClient["observeEvents"];
   readonly terminals: PaseoTerminalActions;
@@ -619,6 +833,8 @@ export interface PaseoClient extends PaseoApi {
 export function createPaseoClient(config: PaseoClientConfig): PaseoClient {
   const daemonClient = new DaemonClient({
     ...config,
+    // The SDK's archive returns warnings and takes `force`, so it asks the daemon to check.
+    capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true, ...config.capabilities },
     clientId: config.clientId ?? createGeneratedClientId(),
     clientType: "cli",
   });
@@ -713,6 +929,7 @@ export function createPaseoApi(
     listenAgents,
     (agentId, handler) => own(() => daemonClient.subscribeAgentTimeline(agentId, handler)),
     () => own(() => daemonClient.observeAgentBackgroundWork()),
+    own,
   );
   const createAgent = async (
     options: PaseoAgentCreateOptions,
@@ -870,8 +1087,10 @@ export function createPaseoApi(
         }
         return createWorkspaceHandle(result.workspace);
       },
-      archive: (workspace, requestId) =>
-        daemonClient.archiveWorkspace(resolveWorkspaceId(workspace), requestId),
+      archive: (
+        workspace: string | PaseoWorkspaceHandle,
+        options?: PaseoWorkspaceArchiveOptions | string,
+      ) => archiveWorkspace(daemonClient, resolveWorkspaceId(workspace), options),
       subscribe: listenWorkspaces,
     },
     agents: {
@@ -879,6 +1098,25 @@ export function createPaseoApi(
       ref: (agent) => createAgentHandle(agent),
       create: (options) => createAgent(options),
       subscribe: listenAgents,
+    },
+    authentication: {
+      ...daemonClient.authentication,
+      observeSources: (options) =>
+        own(() =>
+          daemonClient.authentication.observeSources({
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
+      observeAttempt: (id, options) =>
+        own(() =>
+          daemonClient.authentication.observeAttempt(id, {
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
     },
     providers: {
       listModels: (provider, options) => daemonClient.listProviderModels(provider, options),
@@ -912,6 +1150,65 @@ export function createPaseoApi(
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),
+    },
+    access: {
+      status: async () => {
+        const result = await daemonClient.getAccessStatus();
+        return { policy: result.policy, currentAccount: result.currentAccount };
+      },
+      setPolicy: async (input) => (await daemonClient.setAccessPolicy(input)).policy,
+      accounts: {
+        list: () => daemonClient.listAccessAccounts(),
+        observe: (listener) => {
+          const subscription = own(() => daemonClient.observeAccessAccounts());
+          attachAccessAccountsListener(subscription, listener);
+          return () => {
+            void subscription
+              .release()
+              .catch((error) =>
+                console.error("Access accounts subscription cleanup failed", error),
+              );
+          };
+        },
+        upsertExternal: async (input) =>
+          (await daemonClient.upsertExternalAccessAccount(input)).account,
+        update: async (accountId, { permissions, ...patch }) =>
+          (
+            await daemonClient.updateAccessAccount({
+              accountId,
+              ...patch,
+              ...(permissions !== undefined ? { permissions: [...permissions] } : {}),
+            })
+          ).account,
+        revoke: async (accountId) => ({
+          revoked: (await daemonClient.revokeAccessAccount(accountId)).revoked,
+        }),
+      },
+      credentials: {
+        revoke: async (credentialId) => ({
+          revoked: (await daemonClient.revokeAccessCredential(credentialId)).revoked,
+        }),
+      },
+      invitations: {
+        create: async (input) => {
+          const created = await daemonClient.createAccessInvitation(input);
+          return { invitation: created.invitation, token: created.token };
+        },
+        list: async () => (await daemonClient.listAccessInvitations()).invitations,
+        revoke: async (invitationId) => ({
+          revoked: (await daemonClient.revokeAccessInvitation(invitationId)).revoked,
+        }),
+      },
+      sessions: {
+        list: async (options) => (await daemonClient.listConnectedClients(options)).sessions,
+        evict: async (target) => ({
+          evicted: (await daemonClient.evictAccessSessions(target)).evicted,
+        }),
+        setScope: async (sessionId, scope) => {
+          const result = await daemonClient.setAccessSessionScope(sessionId, scope);
+          return { sessionId: result.sessionId, updated: result.updated, scope: result.scope };
+        },
+      },
     },
   };
 }
@@ -988,8 +1285,8 @@ function createWorkspaceHandleFactory(
         }),
       setBaseBranch: (options) =>
         daemonClient.setWorkspaceBaseBranch({ ...options, workspaceId: id }),
-      archive: async (requestId) => {
-        const result = await daemonClient.archiveWorkspace(id, requestId);
+      archive: async (options?: PaseoWorkspaceArchiveOptions | string) => {
+        const result = await archiveWorkspace(daemonClient, id, options);
         if (current) {
           current = { ...current, archivingAt: result.archivedAt };
         }
@@ -1009,11 +1306,54 @@ function createWorkspaceHandleFactory(
   };
 }
 
+function subscribeAgentObservation<T>(
+  createObservation: () => OwnedSubscription<unknown>,
+  fetchSnapshot: () => Promise<T>,
+  extractUpdate: (message: SessionOutboundMessage) => T | null,
+  listener: (value: T) => void,
+  options: { onError?: (error: unknown) => void; label: string },
+): () => void {
+  const observation = createObservation();
+  // Bumped by every delivery so a list answered after a newer update is dropped.
+  let sequence = 0;
+  let released = false;
+  const reportError = (error: unknown) => {
+    if (released) return;
+    if (options.onError) options.onError(error);
+    else console.error(`${options.label} subscription failed`, error);
+  };
+  observation.subscribe({
+    error: reportError,
+    snapshot: () => {
+      const listed = ++sequence;
+      void fetchSnapshot()
+        .then((value) => {
+          if (!released && listed === sequence) listener(value);
+          return undefined;
+        })
+        .catch(reportError);
+    },
+    update: (message) => {
+      const value = extractUpdate(message);
+      if (value === null) return;
+      sequence++;
+      listener(value);
+    },
+  });
+  return () => {
+    released = true;
+    void observation
+      .release()
+      .catch((error) => console.error(`${options.label} subscription cleanup failed`, error));
+  };
+}
+
 function createAgentHandleFactory(
   daemonClient: DaemonClient,
   listen: (handler: PaseoAgentUpdateHandler) => () => void,
   subscribeTimeline: DaemonClient["subscribeAgentTimeline"],
   observeBackgroundWork: () => ReturnType<DaemonClient["observeAgentBackgroundWork"]>,
+  own: <T extends { release(): Promise<void> }>(create: () => T) => T,
 ): AgentHandleFactory {
   return (agent) => {
     const id = typeof agent === "string" ? agent : agent.id;
@@ -1073,42 +1413,52 @@ function createAgentHandleFactory(
       backgroundWork: {
         stop: (item, options) => daemonClient.stopAgentBackgroundWork(id, item, options),
         list: (options) => daemonClient.listAgentBackgroundWork(id, options),
+        subscribe: (listener, options) =>
+          subscribeAgentObservation(
+            observeBackgroundWork,
+            () => daemonClient.listAgentBackgroundWork(id),
+            (message) =>
+              message.type === "agent.background_work.update" && message.payload.agentId === id
+                ? message.payload.items
+                : null,
+            listener,
+            { onError: options?.onError, label: "Background work" },
+          ),
+      },
+      queue: {
+        list: (options) => daemonClient.listAgentQueue(id, options),
+        withdraw: (messageId, options) =>
+          daemonClient.withdrawAgentQueueItem(id, messageId, options),
+        promote: (messageId, activeTurnBehavior, options) =>
+          daemonClient.promoteAgentQueueItem(id, messageId, activeTurnBehavior, options),
         subscribe: (listener, options) => {
-          const observation = observeBackgroundWork();
-          // Bumped by every delivery so a list answered after a newer update is dropped.
-          let sequence = 0;
-          let released = false;
-          const reportError = (error: unknown) => {
-            if (released) return;
-            if (options?.onError) options.onError(error);
-            else console.error("Background work subscription failed", error);
+          const store = daemonClient.agentQueue(id);
+          let lastDelivered: unknown = null;
+          let lastReportedError: Error | null = null;
+          const deliver = () => {
+            const snapshot = store.getSnapshot();
+            if (snapshot.status === "error") {
+              if (snapshot.error && snapshot.error !== lastReportedError) {
+                lastReportedError = snapshot.error;
+                if (options?.onError) options.onError(snapshot.error);
+                else console.error("Agent queue subscription failed", snapshot.error);
+              }
+              return;
+            }
+            lastReportedError = null;
+            if (snapshot.status !== "ready" || !snapshot.data || snapshot.data === lastDelivered) {
+              return;
+            }
+            lastDelivered = snapshot.data;
+            listener({ held: snapshot.data.meta.held, items: [...snapshot.data.items] });
           };
-          observation.subscribe({
-            error: reportError,
-            snapshot: () => {
-              const listed = ++sequence;
-              void daemonClient
-                .listAgentBackgroundWork(id)
-                .then((items) => {
-                  if (!released && listed === sequence) listener(items);
-                  return undefined;
-                })
-                .catch(reportError);
-            },
-            update: (message) => {
-              if (message.type !== "agent.background_work.update") return;
-              if (message.payload.agentId !== id) return;
-              sequence++;
-              listener(message.payload.items);
-            },
+          const subscription = own(() => {
+            const unsubscribe = store.subscribe(deliver);
+            return { release: async () => unsubscribe() };
           });
+          deliver();
           return () => {
-            released = true;
-            void observation
-              .release()
-              .catch((error) =>
-                console.error("Background work subscription cleanup failed", error),
-              );
+            void subscription.release();
           };
         },
       },
@@ -1243,6 +1593,17 @@ async function openWorkspace(
     throw new Error(result.error ?? `The daemon did not open a workspace for ${options.cwd}`);
   }
   return createWorkspaceHandle(result.workspace);
+}
+
+function archiveWorkspace(
+  daemonClient: DaemonClient,
+  workspaceId: string,
+  options: PaseoWorkspaceArchiveOptions | string | undefined,
+): Promise<PaseoWorkspaceArchiveResult> {
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15. A string is the
+  // deprecated positional request id.
+  const resolved = typeof options === "string" ? { requestId: options } : (options ?? {});
+  return daemonClient.archiveWorkspace(workspaceId, resolved.requestId, { force: resolved.force });
 }
 
 function resolveWorkspaceId(workspace: string | PaseoWorkspaceHandle): string {

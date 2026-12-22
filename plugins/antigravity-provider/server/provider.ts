@@ -1,13 +1,18 @@
 import { stat } from "node:fs/promises";
 import { execCommand } from "@getpaseo/plugin/server";
-import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
+import {
+  runAcpProvider,
+  type AcpModeMetadata,
+  type AcpTransformer,
+} from "@getpaseo/plugin/server/acp";
 import type {
   ProviderInstallationLaunch,
   ProviderLaunch,
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import { mapToolCall } from "./tool-calls.js";
+import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
+import { createAntigravitySubagentObserver } from "./subagents.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -16,6 +21,14 @@ const legacySession = z.object({
 const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
+
+// agy reports an internal executor failure as assistant text framed "\n⚠ <message>\n" and still
+// ends the turn with end_turn (seen on agy 1.5.17 to 1.5.19). The framed form may follow a reply;
+// without the leading newline it only counts when it is the whole message, so quotes stay replies.
+const trailingExecutorError =
+  /\n⚠ ((?:agent executor error|failed to construct executor): [^\r\n]+)\n$/;
+const standaloneExecutorError =
+  /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/;
 
 // agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
 const builtInCommands = new Set([
@@ -30,11 +43,42 @@ const builtInCommands = new Set([
   "boost",
 ]);
 
+// ACP modes carry no permission tier, and constrained agents cannot launch an unclassified mode.
+// As of agy 1.5.25, plan only adds planning instructions: it asks before edits and commands like
+// default does and runs them once approved, so it is "safe" rather than the read-only "planning".
+// auto is "dangerous" because it writes files outside the workspace without asking, while staying
+// attended (isUnattended: false) with neutral display color so warning color remains reserved for
+// unattended full-access.
+const modeMetadata: Readonly<Record<string, AcpModeMetadata>> = {
+  default: { permissionTier: "safe", icon: "Shield" },
+  plan: { permissionTier: "safe", icon: "ShieldEllipsis" },
+  "accept-edits": { permissionTier: "moderate", icon: "ShieldPlus" },
+  auto: { permissionTier: "dangerous", isUnattended: false, icon: "ShieldAlert" },
+};
+
+const fullAccessMode = {
+  id: "full-access",
+  label: "Full access",
+  description: "Approve tool requests without asking.",
+  icon: "ShieldOff",
+  colorTier: "dangerous",
+  permissionTier: "dangerous",
+} as const;
+
 const antigravity: AcpTransformer = {
+  createSessionObserver: createAntigravitySubagentObserver,
   command(command) {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
+  toolCallTimeline: mapToolCallTimeline,
+  turnEnd({ stopReason, lastAssistantMessage }) {
+    if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
+    const match =
+      trailingExecutorError.exec(lastAssistantMessage) ??
+      standaloneExecutorError.exec(lastAssistantMessage);
+    return match ? { state: "failed", error: { message: match[1] } } : null;
+  },
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
     const saved = legacySession.safeParse(persistence);
@@ -73,7 +117,7 @@ const MIN_AGY_VERSION = [1, 5, 1] as const;
 const MIN_AGY_VERSION_LABEL = "1.5.1";
 const VERSION_CACHE_LIMIT = 32;
 
-const agyVersionCache = new Map<string, string | undefined>();
+const agyVersionCache = new Map<string, string>();
 const agyVersionInFlight = new Map<string, Promise<string | undefined>>();
 
 function parseSemverTriplet(version: string): readonly [number, number, number] | null {
@@ -123,9 +167,8 @@ async function readAgyVersion(
   const prefix = acp === -1 ? launch.args : launch.args.slice(0, acp);
   const cacheKey = await agyVersionCacheKey(launch, prefix);
   if (cacheKey !== null) {
-    if (agyVersionCache.has(cacheKey)) {
-      return agyVersionCache.get(cacheKey);
-    }
+    const cached = agyVersionCache.get(cacheKey);
+    if (cached !== undefined) return cached;
     const existing = agyVersionInFlight.get(cacheKey);
     if (existing) return existing;
   }
@@ -137,7 +180,8 @@ async function readAgyVersion(
   }).then(({ stdout }) => {
     const firstLine = stdout.trim().split("\n")[0]?.trim();
     const version = /\b\d+\.\d+\.\d+\S*/.exec(stdout)?.[0] ?? (firstLine || undefined);
-    if (cacheKey !== null) {
+    // An empty answer is a failed probe, not a property of the binary, so the next check asks again.
+    if (cacheKey !== null && version !== undefined) {
       if (agyVersionCache.size >= VERSION_CACHE_LIMIT) agyVersionCache.clear();
       agyVersionCache.set(cacheKey, version);
     }
@@ -169,6 +213,23 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
     : "SSH session: no\nSign-in: can differ from agy over SSH";
 }
 
+// agy 1.5.21 relays a subagent's or workflow worker's approval-gated tool calls onto the parent
+// session as `<child-session-uuid>:<call-id>`, and leaves them out of session/load. The parent's
+// own calls are `call_<id>`. https://github.com/getpaseo/paseo/issues/11541
+const relayedSubagentToolCallId =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
+
+export function antigravityLoadReplayEndsAtResponse(
+  agentInfo: { name: string; version: string } | null | undefined,
+): boolean {
+  if (agentInfo?.name !== "Antigravity ACP Server") return false;
+  // Accept optional semver prerelease/build suffix (e.g. 1.5.30-beta.1) as well as bare x.y.z.
+  const version = /^(\d+)\.(\d+)\.(\d+)(?:[-+].+)?$/.exec(agentInfo.version);
+  if (!version) return false;
+  const [, major, minor, patch] = version.map(Number);
+  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 15)));
+}
+
 export function createAntigravityProvider(): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
@@ -180,7 +241,10 @@ export function createAntigravityProvider(): ProviderRegistration {
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,
       waitForInitialCommands: true,
+      // COMPAT(antigravityLateLoadReplay): added in v0.18.0, remove once agy >=1.5.15 is required.
       loadReplayQuietPeriodMs: 200,
+      loadReplayEndsAtResponse: antigravityLoadReplayEndsAtResponse,
+      includeToolCall: (toolCall) => !relayedSubagentToolCallId.test(toolCall.id),
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {
         keepsTurnOpen(toolCall) {
@@ -197,16 +261,11 @@ export function createAntigravityProvider(): ProviderRegistration {
         },
       },
       autoAcceptMode: {
-        mode: {
-          id: "full-access",
-          label: "Full access",
-          description: "Approve tool requests without asking.",
-          icon: "ShieldOff",
-          colorTier: "dangerous",
-        },
+        mode: fullAccessMode,
         nativeMode: "default",
         default: true,
       },
+      modeMetadata,
     },
     transformers: [antigravity],
   });

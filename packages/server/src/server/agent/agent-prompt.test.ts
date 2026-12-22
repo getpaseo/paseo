@@ -6,20 +6,26 @@ import { join } from "node:path";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
-import { waitForAgentRunStartWithTimeout } from "./agent-prompt.js";
+import {
+  AgentModeUnavailableError,
+  sendPreparedPromptToAgent,
+  waitForAgentRunStartWithTimeout,
+} from "./agent-prompt.js";
+import { AgentStorage } from "./agent-storage.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type {
   AgentClient,
+  AgentMode,
   AgentRunResult,
   AgentSession,
   AgentStreamEvent,
 } from "./agent-sdk-types.js";
 
 // Independent of the production constant so shortening the budget breaks this test.
-const EXPECTED_RUN_START_BUDGET_MS = 60_000;
+const EXPECTED_RUN_START_BUDGET_MS = 120_000;
 // The slowest provider startup budget the run-start wait has to sit outside of today
-// (OpenCode's OPENCODE_SERVER_STARTUP_TIMEOUT_MS).
-const SLOWEST_PROVIDER_STARTUP_BUDGET_MS = 30_000;
+// (Codex's TURN_START_TIMEOUT_MS).
+const SLOWEST_PROVIDER_STARTUP_BUDGET_MS = 90_000;
 
 const RUN_START_TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -91,7 +97,7 @@ class SlowStartAgentSession implements AgentSession {
     return { provider: this.provider, sessionId: this.id, model: null, modeId: null };
   }
 
-  async getAvailableModes() {
+  async getAvailableModes(): Promise<AgentMode[]> {
     return [];
   }
 
@@ -99,7 +105,7 @@ class SlowStartAgentSession implements AgentSession {
     return null;
   }
 
-  async setMode(): Promise<void> {}
+  async setMode(_modeId: string): Promise<void> {}
 
   getPendingPermissions() {
     return [];
@@ -226,7 +232,7 @@ test("waiting for a run start still gives up at the run start budget", async () 
     const { started } = await scenario.startRun();
     const wait = waitForAgentRunStartWithTimeout(scenario.agentManager, scenario.agentId, started);
     const rejection = expect(wait).rejects.toThrow(
-      "codex run did not start within 60 seconds (phase: run start)",
+      "codex run did not start within 120 seconds (phase: run start)",
     );
     let settled = false;
     const markSettled = () => {
@@ -243,5 +249,60 @@ test("waiting for a run start still gives up at the run start budget", async () 
   } finally {
     vi.useRealTimers();
     await scenario.cleanup();
+  }
+});
+
+/** A Codex-like session: it lists its modes and refuses others with a plain Error. */
+class StrictModeSession extends SlowStartAgentSession {
+  constructor() {
+    super(0);
+  }
+
+  async getAvailableModes() {
+    return [{ id: "auto", label: "Auto" }];
+  }
+
+  async setMode(modeId: string): Promise<void> {
+    if (modeId !== "auto") throw new Error(`Invalid Codex mode "${modeId}". Valid modes are: auto`);
+  }
+}
+
+class StrictModeClient extends SlowStartAgentClient {
+  constructor() {
+    super(0);
+  }
+
+  async createSession(): Promise<AgentSession> {
+    const session = new StrictModeSession();
+    this.sessions.push(session);
+    return session;
+  }
+}
+
+test("a provider's refusal of an unlisted session mode reaches delivery as AgentModeUnavailableError", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-mode-"));
+  const logger = createTestLogger();
+  const agentManager = new AgentManager({
+    clients: { codex: new StrictModeClient() },
+    logger,
+  });
+  const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  const snapshot = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: snapshot.id,
+        prompt: "hello",
+        sessionMode: "code",
+        logger,
+      }),
+    ).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  } finally {
+    await agentManager.closeAgent(snapshot.id);
+    rmSync(workdir, { recursive: true, force: true });
   }
 });

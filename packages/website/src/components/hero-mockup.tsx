@@ -11,6 +11,7 @@ import {
   ScaledMockup,
   useMockupScene,
 } from "~/components/mockup";
+import { layoutRect } from "~/layout-rect";
 
 const IN_VIEW = { once: true };
 /** How far down the mockup its start line sits. */
@@ -76,22 +77,13 @@ export function HeroMockup() {
           height={DESIGN_HEIGHT}
           borderRadius={18}
           label={t("landing.mockup.alt")}
-          className="ring-1 ring-white/10"
+          className="ring-1 ring-mockup-ring shadow-[0_24px_64px_-24px_var(--color-mockup-shadow)]"
         >
           <MockupWindow player={player} />
         </ScaledMockup>
       </div>
     </div>
   );
-}
-
-/** Where an element sits in the window, from layout alone. A slide-in that is still running does not count. */
-function layoutRect(element: HTMLElement) {
-  let top = -window.scrollY;
-  for (let node: Element | null = element; node instanceof HTMLElement; node = node.offsetParent) {
-    top += node.offsetTop;
-  }
-  return { top, bottom: top + element.offsetHeight };
 }
 
 /**
@@ -132,7 +124,7 @@ function StatePill({
         <motion.span
           layoutId="hero-mockup-pill"
           transition={PILL_TRANSITION}
-          className="absolute inset-0 rounded-full bg-white/8 ring-1 ring-white/12 ring-inset"
+          className="absolute inset-0 rounded-full bg-surface-active ring-1 ring-hairline-strong ring-inset"
         />
       ) : null}
       <span className="relative">{label}</span>

@@ -5,7 +5,11 @@ import { dirname } from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 
-import type { AgentMode, AgentModelDefinition } from "./agent-sdk-types.js";
+import {
+  AGENT_MODE_PERMISSION_TIERS,
+  type AgentMode,
+  type AgentModelDefinition,
+} from "./agent-sdk-types.js";
 
 const CACHE_VERSION = 1 as const;
 const MAX_CACHE_ENTRIES = 64;
@@ -36,16 +40,17 @@ const AgentModelDefinitionSchema = z
   })
   .passthrough();
 
-const AgentModeSchema = z
-  .object({
-    id: z.string(),
-    label: z.string(),
-    description: z.string().optional(),
-    icon: z.string().optional(),
-    colorTier: z.string().optional(),
-    isUnattended: z.boolean().optional(),
-  })
-  .passthrough();
+export const AGENT_MODE_OBJECT_SCHEMA = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+  icon: z.string().optional(),
+  colorTier: z.string().optional(),
+  permissionTier: z.enum(AGENT_MODE_PERMISSION_TIERS).optional(),
+  isUnattended: z.boolean().optional(),
+});
+
+const AgentModeSchema = AGENT_MODE_OBJECT_SCHEMA.passthrough();
 
 const PersistedEntrySchema = z
   .object({

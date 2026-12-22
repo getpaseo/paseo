@@ -172,9 +172,10 @@ is offline and until a reconnected chat's check answers, so an unchanged chat ne
 toast. Returning from background on a socket that stayed connected shows nothing until the check
 answers: the chat stayed subscribed, so a slow answer is no reason to doubt it, and a socket that
 died without closing fails the foreground liveness probe and becomes a reconnect. Updating messages
-appears for a chat that is behind, until the fetch completes, and for an opened chat whose check is
-still unanswered `FRESHNESS_CHECK_QUIET_MS` after it was sent. That delay measures the daemon, so it
-starts at the request: on a cold start the cache read alone can take longer. Socket connectivity
+appears for a chat that is behind, until the fetch completes, and for an opened chat whose check or
+cursorless initial tail catch-up (such as a display-only cache) is still unanswered
+`FRESHNESS_CHECK_QUIET_MS` after the subscribe request was sent. That delay measures the daemon, so
+it starts at the request: on a cold start the cache read alone can take longer. Socket connectivity
 alone cannot certify that the displayed conversation is current. The timeline owner publishes freshness; the view renders it without a toast timer or a
 separate resume workflow.
 
@@ -194,7 +195,12 @@ catch-up: none can run or fail until the host returns, so the running footer sta
 completed footer under messages known to be behind. Surfaces outside the timeline (the sidebar,
 tabs, the composer's stop and send controls) read the true status and never see this state. Live
 delivery needs no hold because `applyStreamEvent` commits queued rows before it applies turn
-liveness.
+liveness. Queued prompts are published as canonical `user_message` rows before `turn_started` and
+before the queue store removes them, and the client commits accepted prompt rows synchronously so
+the prompt enters the transcript and leaves the queue tray in one store write. When a foreground
+turn ends with a replacement or ready queued follow-up already claimed, `turn_completed` (or
+`turn_canceled`) and agent snapshots carry `nextTurnPending: true` so turn liveness stays active
+through drain and turn start and settles to idle as soon as the claim releases.
 
 The draft-create handoff has the same lifetime: the viewed-timeline owner releases it when the sync
 stops owing that chat a catch-up, not when the first authoritative page lands. Releasing it at the
@@ -263,14 +269,25 @@ owner wraps cached preparation, network catch-up, accepted timeline application,
 behind one interface. React supplies transport and projection operations without selecting a cache
 path or issuing a separate persistence notification.
 
-The viewed-timeline owner also owns how long a transcript stays in memory. An active agent's
-transcript stays resident while its chat is hidden, so switching back to it needs no fetch. An
-archived agent's transcript stays resident only while its chat is shown, for example when it is
+The viewed-timeline owner also owns how long a transcript stays in memory. A shown chat, a chat a
+mounted panel renders (a background tab or a retained workspace), and a chat with an unacknowledged
+send keep theirs. Of the other active chats, the most recently shown keep theirs, up to
+`hiddenTimelineRetentionLimit` in [`resource-budget-tables.ts`](../packages/app/src/constants/resource-budget-tables.ts),
+so switching back to one needs no fetch. A new owner over the same session, as after a connection
+switch, counts the transcripts already in memory against that limit, in the order the previous owner
+last showed them. The limit applies when the opened or shown chats change, before an unmounting
+panel has let go, so a chat can stay until the next change.
+
+An archived agent's transcript stays resident only while its chat is shown, for example when it is
 opened from History. When an agent is archived, or the active list drops it because its workspace
 was archived, the owner releases the transcript unless the chat is shown. It also releases the
-transcript when the chat stops being shown. A released chat leaves the opened chats. When it is
-shown again, it reads the replica cache and catches up again. A history page, live event, or cache
-read that arrives after the release is dropped.
+transcript when the chat stops being shown.
+
+A chat released for either reason leaves the opened chats. When it is shown again, it reads the
+replica cache and catches up again. A history page, live event, or cache read that arrives after the
+release is dropped. A mounted `useAgentStreamTail` reader keeps its chat's transcript, so render a
+session transcript through that hook. A surface that reads the store another way while hidden can be
+emptied by the limit.
 
 The active-list reconciliation does not release transcripts itself. An archived agent's fresh
 history response can arrive before the active-list response that omits it, while the chat is
@@ -316,9 +333,10 @@ replica cache.
 The app chooses one delivery policy from `server_info.features.selectiveAgentTimeline`:
 
 - Selective daemons receive the chats this session has opened, plus any visible agent pane. A chat
-  enters that set the first time the user opens it and leaves when its tab closes or the session
-  ends, independently of mounted or retained React views: switching workspaces, evicting a retained
-  view, app backgrounding, and reconnect all preserve the demand. There is no recent-agent limit.
+  enters that set the first time the user opens it and leaves when its tab closes, when its
+  transcript is [released](#client-replica-lifetime), or when the session ends. Switching
+  workspaces, evicting a retained view, app backgrounding, and reconnect do not by themselves
+  remove it.
   Restored workspace layout is a release signal, never a source. It carries a tab for every chat the
   user has ever opened on the host, and a catch-up fetch resumes its agent on the daemon, so
   subscribing from layout spawns a provider session per historical tab at every launch and stamps
@@ -402,9 +420,14 @@ projection still reads those (`COMPAT(leadingPaseoSystemEnvelope)`).
 
 The daemon decides whether a delivery is a message or a tool call, and clients render what it sends:
 
-- A person's text is a `user_message`.
-- A peer message is an `agent_message` tool call whose `agentMessage` carries sender and text. The
-  wire has no sender on `user_message`, so clients present it as a "Sent by" bubble.
+- A person's text is a `user_message`. The daemon stamps `author` (`accountId`, `label`,
+  `avatarRevision`) from the account of the session that sent it, never from the request. The author
+  travels with the message through the queue (`agent_message_queue_items.author_json`) and onto its
+  timeline row, so a provider echo, a restart and a replay all keep it. Peer messages and schedule
+  fires are never a person's, so they get no `author`.
+- A peer message is an `agent_message` tool call whose `agentMessage` carries sender and text. An
+  agent is not an account, so it never rides on `user_message`'s `author`; clients present the tool
+  call as a "Sent by" bubble.
 - Lifecycle notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`,
   `agent_closed`), schedule fires (`heartbeat`), and change-request updates
   are plain tool calls. `plain_text` detail carries the sender in `label`, the body in `text`, and

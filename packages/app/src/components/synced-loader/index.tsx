@@ -34,8 +34,9 @@ const resting = DOTS.map((dot) => ({
  */
 export function SyncedLoader(props: SyncedLoaderProps) {
   const layout = useSyncedLoaderLayout(props);
-  const moving = useIndicatorMotion();
-  const motion = moving ? blinking : resting;
+  const motion = useIndicatorMotion();
+  const dots = motion === "resting" ? resting : blinking;
+  const moving = motion === "moving";
 
   useEffect(() => {
     if (!moving) return;
@@ -48,7 +49,7 @@ export function SyncedLoader(props: SyncedLoaderProps) {
         {DOTS.map((dot) => (
           <Animated.View
             key={dot}
-            style={[layout.dots[dot], motion[dot]]}
+            style={[layout.dots[dot], dots[dot]]}
             testID="synced-loader-dot"
           />
         ))}

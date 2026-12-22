@@ -36,7 +36,7 @@ const RESTING = DOTS.map(
  */
 export function SyncedLoader(props: SyncedLoaderProps) {
   const layout = useSyncedLoaderLayout(props);
-  const moving = useIndicatorMotion();
+  const moving = useIndicatorMotion() === "moving";
 
   return (
     <View style={layout.container} testID="synced-loader">

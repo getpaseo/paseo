@@ -1,149 +1,120 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import * as Clipboard from "expo-clipboard";
-import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { useFetchQuery } from "@/data/query";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-api-context";
 import {
   resolveWorkspaceScriptLink,
-  type WorkspaceScriptLinkKind,
   type WorkspaceScriptLinkTarget,
 } from "@/utils/workspace-script-links";
-import { useWorkspaceServiceRoutePreferencesStore } from "@/workspace-service-routes/store";
+import type {
+  ScriptOperations,
+  ScriptOperationsState,
+  ScriptTarget,
+} from "@/workspace/screen-model";
+import { resolveTunnelProvidersLoad, supportsWorkspaceScriptTunnels } from "./tunnel-support";
 
 type WorkspaceScript = WorkspaceDescriptor["scripts"][number];
 
-export interface WorkspaceScriptLinks {
-  /** The URL this host's route preference picks, or null when the script serves none. */
-  selected: WorkspaceScriptLinkTarget | null;
-  targets: WorkspaceScriptLinkTarget[];
-}
+export type TunnelProvidersLoadStatus = "idle" | "loading" | "ready" | "error";
 
 export interface WorkspaceScriptActions {
   serverId?: string;
   start: (scriptName: string) => void;
-  stop: (scriptName: string) => void;
+  stop: (script: ScriptTarget) => void;
   /** Stops the script, then starts it again once the daemon reports it stopped. */
-  restart: (scriptName: string) => void;
+  restart: (script: ScriptTarget) => void;
   copyUrl: (target: WorkspaceScriptLinkTarget) => void;
-  selectRoute: (kind: WorkspaceScriptLinkKind) => void;
-  resolveLinks: (script: WorkspaceScript) => WorkspaceScriptLinks;
+  resolveLocalLink: (script: WorkspaceScript) => WorkspaceScriptLinkTarget | null;
   isStartPending: boolean;
   isStopPending: boolean;
+  supportsTunnels: boolean;
+  tunnelProviders: readonly TunnelProviderInfo[];
+  tunnelProvidersStatus: TunnelProvidersLoadStatus;
+  tunnelProvidersError: string | null;
+  loadTunnelProviders: () => void;
+  openTunnel: (script: ScriptTarget, providerId: string) => void;
+  closeTunnel: (script: ScriptTarget) => void;
+  isOpeningTunnel: (scriptName: string) => boolean;
+  isClosingTunnel: (scriptName: string) => boolean;
+  getTunnelError: (scriptName: string) => string | null;
+  getTunnelProviderLabel: (providerId: string) => string;
 }
 
 export interface UseWorkspaceScriptActionsInput {
-  client: Pick<DaemonClient, "startWorkspaceScript" | "killTerminal"> | null;
+  /** The workspace's script operations, from its screen model. They own every pending restart. */
+  operations: ScriptOperations;
+  /** The current snapshot of `operations`, read by the screen that owns the subscription. */
+  operationsState: ScriptOperationsState;
+  client: Pick<DaemonClient, "listTunnelProviders"> | null;
   serverId: string;
-  workspaceId: string;
-  scripts: WorkspaceDescriptor["scripts"];
-  onScriptTerminalStarted?: (terminalId: string) => void;
 }
 
+const TUNNEL_PROVIDERS_STALE_MS = 15_000;
+
 /**
- * Run, stop, restart and URL handling for a workspace's scripts, shared by every surface that
- * lists them.
- *
- * A restart outlives the press that asked for it — the second half waits for the daemon to
- * report the script stopped — so mount this once with the workspace screen and pass its actions to
- * each menu surface. Header placement and menu lifetime must not own pending restarts.
+ * What the script menus bind to: the workspace's script operations, plus the local link and
+ * tunnel provider list, which only the mounted menus read.
  */
 export function useWorkspaceScriptActions({
+  operations,
+  operationsState: state,
   client,
   serverId,
-  workspaceId,
-  scripts,
-  onScriptTerminalStarted,
 }: UseWorkspaceScriptActionsInput): WorkspaceScriptActions {
   const { t } = useTranslation();
   const toast = useToast();
   const activeConnection = useHostRuntimeSnapshot(serverId)?.activeConnection ?? null;
-  const preferredRouteKind = useWorkspaceServiceRoutePreferencesStore(
-    (state) => state.byServerId[serverId] ?? null,
+  const supportsTunnels = useSessionStore((store) =>
+    supportsWorkspaceScriptTunnels(store.sessions[serverId]),
   );
-  const setPreferredRoute = useWorkspaceServiceRoutePreferencesStore(
-    (state) => state.setPreferredRoute,
-  );
-  const pendingRestartRef = useRef<Set<string>>(new Set());
+  // The header that owns this can be rebound to a workspace on another host, so the request
+  // records which host it was for.
+  const [requestedServerId, setRequestedServerId] = useState<string | null>(null);
+  const tunnelProvidersRequested = requestedServerId === serverId;
 
-  const startScriptMutation = useMutation({
-    mutationFn: async (scriptName: string) => {
+  const tunnelProvidersQuery = useFetchQuery({
+    // The key differs only by host, so a "list" shape would show another host's providers.
+    queryKey: ["tunnel-providers", serverId],
+    dataShape: "value",
+    queryFn: async () => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      const result = await client.startWorkspaceScript(workspaceId, scriptName);
-      if (result.error) {
-        throw new Error(result.error);
-      }
-      return result;
+      const response = await client.listTunnelProviders();
+      return response.providers;
     },
-    onError: (error, scriptName) => {
-      toast.show(
-        error instanceof Error
-          ? error.message
-          : t("workspace.scripts.states.startFailed", { scriptName }),
-        {
-          variant: "error",
-        },
-      );
-    },
-    onSuccess: (result) => {
-      if (result.terminalId) {
-        onScriptTerminalStarted?.(result.terminalId);
-      }
-    },
+    enabled: supportsTunnels && client !== null && tunnelProvidersRequested,
+    staleTimeMs: TUNNEL_PROVIDERS_STALE_MS,
   });
-  const startScript = startScriptMutation.mutate;
 
-  const stopScriptMutation = useMutation({
-    mutationFn: async (scriptName: string) => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      const terminalId = scripts.find((s) => s.scriptName === scriptName)?.terminalId;
-      if (!terminalId) {
-        throw new Error(t("workspace.scripts.states.stopFailed", { scriptName }));
-      }
-      const result = await client.killTerminal(terminalId);
-      if (!result.success) {
-        throw new Error(t("workspace.scripts.states.stopFailed", { scriptName }));
-      }
-    },
-    onError: (error, scriptName) => {
-      pendingRestartRef.current.delete(scriptName);
-      toast.show(
-        error instanceof Error
-          ? error.message
-          : t("workspace.scripts.states.stopFailed", { scriptName }),
-        {
-          variant: "error",
-        },
-      );
-    },
-  });
-  const stopScript = stopScriptMutation.mutate;
+  const tunnelProvidersRequestedRef = useRef<string | null>(null);
+  const tunnelProvidersFetchingRef = useRef(false);
+  tunnelProvidersFetchingRef.current = tunnelProvidersQuery.isFetching;
+  const tunnelProvidersNeedsRefreshRef = useRef(false);
+  tunnelProvidersNeedsRefreshRef.current =
+    tunnelProvidersQuery.isStale || tunnelProvidersQuery.isError;
 
-  // Restart = kill the script terminal, then start again once the daemon
-  // reports the script as stopped (it tears the runtime entry down on exit).
-  useEffect(() => {
-    const pending = pendingRestartRef.current;
-    if (pending.size === 0) return;
-    for (const script of scripts) {
-      if (!pending.has(script.scriptName) || script.lifecycle === "running") continue;
-      pending.delete(script.scriptName);
-      startScript(script.scriptName);
+  const refetchTunnelProviders = tunnelProvidersQuery.refetch;
+  const loadTunnelProviders = useCallback(() => {
+    const load = resolveTunnelProvidersLoad({
+      supportsTunnels,
+      hasClient: client !== null,
+      requested: tunnelProvidersRequestedRef.current === serverId,
+      isFetching: tunnelProvidersFetchingRef.current,
+      needsRefresh: tunnelProvidersNeedsRefreshRef.current,
+    });
+    if (load === "request") {
+      tunnelProvidersRequestedRef.current = serverId;
+      setRequestedServerId(serverId);
+    } else if (load === "refetch") {
+      void refetchTunnelProviders();
     }
-  }, [scripts, startScript]);
-
-  const restart = useCallback(
-    (scriptName: string) => {
-      pendingRestartRef.current.add(scriptName);
-      stopScript(scriptName);
-    },
-    [stopScript],
-  );
+  }, [client, refetchTunnelProviders, serverId, supportsTunnels]);
 
   const copyUrl = useCallback(
     (target: WorkspaceScriptLinkTarget) => {
@@ -153,43 +124,113 @@ export function useWorkspaceScriptActions({
     [toast],
   );
 
-  const selectRoute = useCallback(
-    (kind: WorkspaceScriptLinkKind) => setPreferredRoute(serverId, kind),
-    [serverId, setPreferredRoute],
+  const resolveLocalLink = useCallback(
+    (script: WorkspaceScript): WorkspaceScriptLinkTarget | null =>
+      resolveWorkspaceScriptLink({ script, activeConnection }),
+    [activeConnection],
   );
 
-  const resolveLinks = useCallback(
-    (script: WorkspaceScript): WorkspaceScriptLinks => {
-      const link = resolveWorkspaceScriptLink({ script, activeConnection });
-      const selected =
-        link.targets.find((target) => target.kind === preferredRouteKind) ?? link.primary;
-      return { selected, targets: link.targets };
-    },
-    [activeConnection, preferredRouteKind],
+  const isOpeningTunnel = useCallback(
+    (scriptName: string) => state.openingTunnels.has(scriptName),
+    [state.openingTunnels],
+  );
+
+  const isClosingTunnel = useCallback(
+    (scriptName: string) => state.closingTunnels.has(scriptName),
+    [state.closingTunnels],
+  );
+
+  const getTunnelError = useCallback(
+    (scriptName: string) => state.tunnelErrors[scriptName] ?? null,
+    [state.tunnelErrors],
+  );
+
+  const tunnelProviders = tunnelProvidersQuery.data ?? EMPTY_PROVIDERS;
+  const tunnelProvidersStatus = resolveTunnelProvidersStatus({
+    requested: tunnelProvidersRequested,
+    isPending: tunnelProvidersQuery.isPending,
+    isError: tunnelProvidersQuery.isError,
+  });
+  const tunnelProvidersError = resolveTunnelProvidersError({
+    isError: tunnelProvidersQuery.isError,
+    error: tunnelProvidersQuery.error,
+    fallback: t("workspace.scripts.tunnel.providersLoadFailed"),
+  });
+
+  const getTunnelProviderLabel = useCallback(
+    (providerId: string) =>
+      tunnelProviders.find((provider) => provider.id === providerId)?.label ?? providerId,
+    [tunnelProviders],
   );
 
   return useMemo(
     () => ({
       serverId,
-      start: startScript,
-      stop: stopScript,
-      restart,
+      start: operations.start,
+      stop: operations.stop,
+      restart: operations.restart,
       copyUrl,
-      selectRoute,
-      resolveLinks,
-      isStartPending: startScriptMutation.isPending,
-      isStopPending: stopScriptMutation.isPending,
+      resolveLocalLink,
+      isStartPending: state.isStarting,
+      isStopPending: state.isStopping,
+      supportsTunnels,
+      tunnelProviders,
+      tunnelProvidersStatus,
+      tunnelProvidersError,
+      loadTunnelProviders,
+      openTunnel: operations.openTunnel,
+      closeTunnel: operations.closeTunnel,
+      isOpeningTunnel,
+      isClosingTunnel,
+      getTunnelError,
+      getTunnelProviderLabel,
     }),
     [
       serverId,
-      startScript,
-      stopScript,
-      restart,
+      operations,
       copyUrl,
-      selectRoute,
-      resolveLinks,
-      startScriptMutation.isPending,
-      stopScriptMutation.isPending,
+      resolveLocalLink,
+      state.isStarting,
+      state.isStopping,
+      supportsTunnels,
+      tunnelProviders,
+      tunnelProvidersStatus,
+      tunnelProvidersError,
+      loadTunnelProviders,
+      isOpeningTunnel,
+      isClosingTunnel,
+      getTunnelError,
+      getTunnelProviderLabel,
     ],
   );
 }
+
+function resolveTunnelProvidersStatus({
+  requested,
+  isPending,
+  isError,
+}: {
+  requested: boolean;
+  isPending: boolean;
+  isError: boolean;
+}): TunnelProvidersLoadStatus {
+  if (!requested) return "idle";
+  if (isPending) return "loading";
+  if (isError) return "error";
+  return "ready";
+}
+
+function resolveTunnelProvidersError({
+  isError,
+  error,
+  fallback,
+}: {
+  isError: boolean;
+  error: unknown;
+  fallback: string;
+}): string | null {
+  if (!isError) return null;
+  return error instanceof Error ? error.message : fallback;
+}
+
+const EMPTY_PROVIDERS: readonly TunnelProviderInfo[] = [];

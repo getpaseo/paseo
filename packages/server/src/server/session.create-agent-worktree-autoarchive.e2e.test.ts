@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -26,7 +27,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await ctx.cleanup();
   for (const tempRoot of tempRoots.splice(0)) {
-    rmSync(tempRoot, { recursive: true, force: true });
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -526,7 +527,7 @@ test("background workspaces keep durable agents addressable through restart and 
     (await ctx.client.fetchAgentTimeline(hidden.id, { limit: 20 })).entries.length,
   ).toBeGreaterThan(0);
   const homeRoot = path.dirname(ctx.daemon.paseoHome);
-  tempRoots.push(ctx.daemon.staticDir);
+  tempRoots.push(ctx.daemon.workDir);
   await ctx.client.close();
   await ctx.daemon.daemon.stop();
   await ctx.daemon.daemon.agentManager.flush();
@@ -656,7 +657,7 @@ test("a background agent in a visible workspace is hidden from default discovery
   });
 
   const homeRoot = path.dirname(ctx.daemon.paseoHome);
-  tempRoots.push(ctx.daemon.staticDir);
+  tempRoots.push(ctx.daemon.workDir);
   await ctx.client.close();
   await ctx.daemon.daemon.stop();
   await ctx.daemon.daemon.agentManager.flush();

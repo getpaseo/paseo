@@ -1,14 +1,14 @@
-import { ChevronRight } from "lucide-react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, View, type AccessibilityState } from "react-native";
+import { View, type AccessibilityState } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { AppearanceText as Text } from "@/appearance/text";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { SettingsRowTitle } from "./row-label";
@@ -36,6 +36,8 @@ export interface SettingsRowHeaderProps {
   summary?: string;
   /** An icon drawn directly before the summary text, such as a provider glyph beside a model name. */
   summaryLeading?: ReactNode;
+  /** Passive trailing element (such as a status pill) shown before the chevron; lets presses pass through to the row. */
+  trailing?: ReactNode;
   onPress: () => void;
   disabled?: boolean;
   /** Turns the chevron down, for a row whose children are revealed in place. */
@@ -57,12 +59,10 @@ export interface SettingsRowHeaderProps {
  * a trailing chevron. A collapsible row turns the chevron down; a row that opens a sheet keeps it
  * pointing right.
  *
- * The press target is a button laid under the row's content rather than wrapped around it, so a
- * control in the row is the button's sibling: a switch inside a button is invalid markup, and keys
- * pressed on the switch would also press the row. Everything drawn over the button lets presses
- * through to it. The label, icon and summary stay out of the accessibility tree, where the button's
- * label already names the row; the hint stays readable, since it carries the row's state.
- * Hover is tracked on the row itself, so it holds while the pointer is over the control.
+ * It is a `PressRow`, so a control in the row is the row button's sibling. The label, icon and
+ * summary stay out of the accessibility tree, where the button's label already names the row; the
+ * hint stays readable, since it carries the row's state. Hover is tracked on the row itself, so it
+ * holds while the pointer is over the control.
  *
  * The row is as tall as one holding a control whether or not it holds one, so a list where only
  * some rows carry a switch keeps one row height.
@@ -75,6 +75,7 @@ export function SettingsRowHeader({
   hintStatus,
   summary,
   summaryLeading,
+  trailing,
   onPress,
   disabled,
   expanded = false,
@@ -92,36 +93,70 @@ export function SettingsRowHeader({
   const hovered = pointerOver && !disabled;
   const rowStyle = useMemo(() => [layout.row, hovered && styles.hovered], [hovered, layout]);
   const chevronStyle = useMemo(
-    () => [styles.chevron, expanded && styles.chevronExpanded, styles.passThrough],
+    () => [styles.chevron, expanded && styles.chevronExpanded],
     [expanded],
   );
   // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
   // summary. A label alone keeps its one-line width and the summary truncates in what is left.
   const hinted = Boolean(hint || hintStatus);
-  const contentStyle = hinted ? settingsStyles.rowContent : styles.labelContent;
+  const contentStyle = hinted ? styles.contentRow : styles.labelContent;
+  const controlSlot = useMemo(
+    () =>
+      control ? (
+        <View style={styles.control}>
+          <ControlSizeProvider size={layout.controlSize}>{control}</ControlSizeProvider>
+        </View>
+      ) : null,
+    [control, layout.controlSize],
+  );
   return (
-    <View
+    <PressRow
+      {...webAccessibilityProps}
       style={rowStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       testID={testID}
+      accessibilityRole={external ? "link" : "button"}
+      accessibilityLabel={accessibilityLabel ?? (summary ? `${label}, ${summary}` : label)}
+      accessibilityState={accessibilityState}
+      disabled={disabled}
+      onPress={onPress}
+      pressTargetStyle={styles.pressTarget}
+      highlightStyle={styles.pressed}
+      contentStyle={contentStyle}
+      actions={controlSlot}
+      trailing={
+        <>
+          {trailing ? (
+            <View style={styles.trailingAccessory} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+              {trailing}
+            </View>
+          ) : null}
+          <RowTrailing
+            external={external}
+            hovered={hovered}
+            summary={summary}
+            summaryLeading={summaryLeading}
+            titleStyle={layout.title}
+          />
+          {external || disabled ? null : (
+            <View style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+              <ThemedChevron
+                size={ICON_SIZE.sm}
+                uniProps={hovered ? hoveredIconColorMapping : mutedIconColorMapping}
+              />
+            </View>
+          )}
+        </>
+      }
+      trailingStyle={hinted ? styles.hintedTrailingRow : styles.trailingRow}
     >
-      <PressHighlight
-        {...webAccessibilityProps}
-        accessibilityRole={external ? "link" : "button"}
-        accessibilityLabel={accessibilityLabel ?? (summary ? `${label}, ${summary}` : label)}
-        accessibilityState={accessibilityState}
-        disabled={disabled}
-        onPress={onPress}
-        style={styles.pressTarget}
-        highlightStyle={styles.pressed}
-      />
       {leading ? (
-        <View style={[styles.leading, styles.passThrough]} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+        <View style={styles.leading} {...HIDDEN_FROM_ASSISTIVE_TECH}>
           {leading}
         </View>
       ) : null}
-      <View style={[contentStyle, styles.passThrough]}>
+      <View style={styles.labelColumn}>
         <View {...HIDDEN_FROM_ASSISTIVE_TECH}>
           <SettingsRowTitle label={label} accessory={labelAccessory} />
         </View>
@@ -130,28 +165,7 @@ export function SettingsRowHeader({
         ) : null}
         {hint && !hintStatus ? <Text style={layout.hint}>{hint}</Text> : null}
       </View>
-      {control ? (
-        <View style={styles.control}>
-          <ControlSizeProvider size={layout.controlSize}>{control}</ControlSizeProvider>
-        </View>
-      ) : null}
-      <RowTrailing
-        hinted={hinted}
-        external={external}
-        hovered={hovered}
-        summary={summary}
-        summaryLeading={summaryLeading}
-        titleStyle={layout.title}
-      />
-      {external || disabled ? null : (
-        <View style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
-          <ThemedChevron
-            size={ICON_SIZE.sm}
-            uniProps={hovered ? hoveredIconColorMapping : mutedIconColorMapping}
-          />
-        </View>
-      )}
-    </View>
+    </PressRow>
   );
 }
 
@@ -163,24 +177,21 @@ const HIDDEN_FROM_ASSISTIVE_TECH = {
 
 /** The summary before the chevron, or the external link label in its place. */
 function RowTrailing({
-  hinted,
   external,
   hovered,
   summary,
   summaryLeading,
   titleStyle,
 }: {
-  hinted: boolean;
   external: boolean;
   hovered: boolean;
   summary: string | undefined;
   summaryLeading: ReactNode;
   titleStyle: SettingsRowLayout["title"];
 }) {
-  const style = hinted ? styles.hintedTrailing : styles.labelTrailing;
   const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
   return (
-    <View style={[style, styles.passThrough]} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+    <View style={styles.summaryLine} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
       {external ? <ExternalLinkLabel hovered={hovered}>{summary}</ExternalLinkLabel> : null}
       {!external && summaryLeading && summary ? (
@@ -200,7 +211,7 @@ function RowTrailing({
  * does not move when its value arrives or its work starts. A long error is cut to the line; the
  * row's detail says it in full.
  */
-function RowHintLine({
+export function RowHintLine({
   hint,
   status,
   hintStyle,
@@ -243,44 +254,73 @@ function HintPlaceholder() {
 
 const styles = StyleSheet.create((theme) => ({
   leading: {
+    flexShrink: 0,
     marginRight: theme.spacing[3],
     alignItems: "center",
     justifyContent: "center",
   },
   control: {
+    flexShrink: 0,
     marginRight: theme.spacing[3],
   },
-  // The button under the row's content; it fills the row, padding included.
+  trailingAccessory: {
+    marginRight: theme.spacing[2],
+    flexShrink: 0,
+  },
   pressTarget: {
-    ...StyleSheet.absoluteFill,
+    outlineOffset: -2,
   },
-  passThrough: {
-    pointerEvents: "none",
-  },
-  // The label keeps its one-line width and takes the free space; the summary truncates in what is
-  // left. Any shrink, even a fraction of a pixel, would wrap the label, so it does not shrink. The
-  // cap lets a long label wrap before it pushes the chevron off the row. Past the cap, the auto
-  // margin takes the rest of the row, so the control, summary and chevron stay together at the end.
+  // The label keeps its one-line width and the summary truncates in what is left. Any shrink,
+  // even a fraction of a pixel, would wrap the label, so it does not shrink. The cap lets a long
+  // label wrap before it pushes the chevron off the row. The auto right margin takes the rest of
+  // the row, so the control, summary and chevron stay together at the end. Keep `flexGrow` off
+  // both `labelContent` and `labelColumn`: under React Native's `YGErrataAll`
+  // (`Errata::StretchFlexBasis`), a growing child inside an auto-basis `flexDirection: "row"`
+  // container stretches the container's computed flex-basis to `maxWidth: "75%"` and crushes the
+  // trailing summary into the remaining 25%.
   labelContent: {
-    flexGrow: 1,
+    flexDirection: "row",
+    alignItems: "center",
     flexShrink: 0,
     maxWidth: "75%",
     paddingRight: theme.spacing[3],
     marginRight: "auto",
   },
-  labelTrailing: {
+  // Added to a settings row's content column, which holds the leading icon too.
+  contentRow: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: theme.spacing[3],
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  // Wraps inside the content's cap; the leading icon keeps its size.
+  labelColumn: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  trailingRow: {
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 1,
     minWidth: 0,
   },
   // A hinted row's column grows from zero width, so an unbounded summary would squeeze it to
-  // nothing and wrap the label one glyph per line. The summary keeps at most half the row.
-  hintedTrailing: {
+  // nothing and wrap the label one glyph per line. The trailing group (accessory, summary and
+  // chevron) keeps at most half the row. The cap sits on the group because the group is the row's
+  // child: a percentage inside the group resolves against the group, not the row.
+  hintedTrailingRow: {
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 1,
+    minWidth: 0,
     maxWidth: "50%",
+  },
+  summaryLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
   },
   hintLine: {
     flexDirection: "row",
@@ -292,6 +332,7 @@ const styles = StyleSheet.create((theme) => ({
   hintText: {
     marginTop: 0,
     flexShrink: 1,
+    minWidth: 0,
   },
   hintError: {
     color: theme.colors.statusDanger,
@@ -299,6 +340,7 @@ const styles = StyleSheet.create((theme) => ({
   errorDot: {
     width: 8,
     height: 8,
+    flexShrink: 0,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.statusDanger,
   },
@@ -312,12 +354,14 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   summaryLeading: {
+    flexShrink: 0,
     marginRight: theme.spacing[1.5],
     alignItems: "center",
     justifyContent: "center",
   },
   summary: {
     flexShrink: 1,
+    minWidth: 0,
     color: theme.colors.foregroundMuted,
     marginRight: theme.spacing[2],
   },
@@ -329,7 +373,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Optical: the chevron's ink sits about 4px inside its box whether it points right or down; this
   // puts the ink on the card's trailing rail, where the switch and the reports' refresh buttons end.
-  chevron: { marginRight: -theme.spacing[1] },
+  chevron: { flexShrink: 0, marginRight: -theme.spacing[1] },
   chevronExpanded: {
     transform: [{ rotate: "90deg" }],
   },

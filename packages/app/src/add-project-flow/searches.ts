@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useFetchQuery } from "@/data/query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { GithubRepositoryChoice } from "./model";
 import { resolveSearch, type SearchResult } from "./search-result";
 
@@ -19,8 +19,9 @@ export function useDirectorySearch(input: {
 }): SearchResult<string> {
   const { hostId } = input;
   const client = useHostRuntimeClient(hostId ?? "");
+  const isConnected = useHostRuntimeIsConnected(hostId ?? "");
   const debouncedQuery = useDebouncedValue(input.query, SEARCH_DEBOUNCE_MS);
-  const enabled = Boolean(client && input.enabled);
+  const enabled = Boolean(client && isConnected && input.enabled);
   const search = useFetchQuery({
     queryKey: ["add-project-flow-directories", hostId, debouncedQuery],
     queryFn: async () => {
@@ -64,8 +65,9 @@ export function useGithubRepositorySearch(input: {
 }): SearchResult<GithubRepositoryChoice> {
   const { hostId } = input;
   const client = useHostRuntimeClient(hostId ?? "");
+  const isConnected = useHostRuntimeIsConnected(hostId ?? "");
   const debouncedQuery = useDebouncedValue(input.query, SEARCH_DEBOUNCE_MS);
-  const enabled = Boolean(client && input.enabled);
+  const enabled = Boolean(client && isConnected && input.enabled);
   const search = useFetchQuery({
     queryKey: ["add-project-flow-github", hostId, debouncedQuery],
     queryFn: async () => {

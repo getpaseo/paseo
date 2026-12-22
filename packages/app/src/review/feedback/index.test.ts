@@ -269,3 +269,108 @@ describe("shared review submission ownership", () => {
     expect(first.model.getState().phase).toEqual({ kind: "idle" });
   });
 });
+
+describe("review feedback listener notifications", () => {
+  it("skips notifying subscribers when refresh produces an unchanged state", async () => {
+    let comments = [makeComment("first")];
+    let recipients = [makeRecipient("one")];
+    let connected = true;
+    let attachment = makeAttachment(comments);
+    const model = createReviewFeedback({
+      read: () => ({ comments, recipients, connected, attachment }),
+      send: async () => undefined,
+      clearSent: () => undefined,
+      failedMessage: () => "Failed",
+    });
+
+    let notifications = 0;
+    model.subscribe(() => {
+      notifications += 1;
+    });
+    const initial = model.getState();
+
+    // Fresh arrays/objects with identical derived ReviewFeedbackState must not notify.
+    comments = [makeComment("first")];
+    recipients = [makeRecipient("one")];
+    attachment = makeAttachment(comments);
+    model.refresh();
+    expect(notifications).toBe(0);
+    expect(model.getState()).toBe(initial);
+
+    const assertNotifies = async (
+      mutate: () => void | Promise<void>,
+      expected: Record<string, unknown>,
+    ) => {
+      const before = notifications;
+      await mutate();
+      expect(notifications).toBe(before + 1);
+      expect(model.getState()).toMatchObject(expected);
+    };
+
+    // Every mutable state field must notify once and reflect the new snapshot.
+    await assertNotifies(
+      () => {
+        comments = [makeComment("first"), makeComment("second")];
+        attachment = makeAttachment(comments);
+        model.refresh();
+      },
+      { commentCount: 2, sendableCommentCount: 2 },
+    );
+
+    await assertNotifies(
+      () => {
+        attachment = makeAttachment([makeComment("first")]);
+        model.refresh();
+      },
+      { commentCount: 2, sendableCommentCount: 1 },
+    );
+
+    await assertNotifies(
+      () => {
+        connected = false;
+        model.refresh();
+      },
+      { disabledReason: "disconnected", canSend: false },
+    );
+
+    await assertNotifies(
+      () => {
+        connected = true;
+        model.refresh();
+      },
+      { disabledReason: null, canSend: true },
+    );
+
+    await assertNotifies(
+      () => {
+        recipients = [makeRecipient("one"), makeRecipient("two")];
+        model.refresh();
+      },
+      { recipients: [makeRecipient("one"), makeRecipient("two")] },
+    );
+
+    await assertNotifies(
+      () => {
+        recipients = [makeRecipient("two"), makeRecipient("one")];
+        model.refresh();
+      },
+      { recipients: [makeRecipient("two"), makeRecipient("one")] },
+    );
+
+    const updatedRecipient = makeRecipient("two");
+    const recipientWithState = {
+      ...updatedRecipient,
+      tab: { ...updatedRecipient.tab, state: { v: 1 } },
+    };
+    await assertNotifies(
+      () => {
+        recipients = [recipientWithState, makeRecipient("one")];
+        model.refresh();
+      },
+      { recipients: [recipientWithState, makeRecipient("one")] },
+    );
+
+    await assertNotifies(() => model.press(), { phase: { kind: "choosing" } });
+    await assertNotifies(() => model.closeMenu(), { phase: { kind: "idle" } });
+  });
+});

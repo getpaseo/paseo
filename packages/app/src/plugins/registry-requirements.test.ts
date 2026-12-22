@@ -14,6 +14,7 @@ function registry(version: string) {
   const result = new PluginRegistry({
     localeSource: { getLocale: () => "en", subscribe: () => () => {} },
     version,
+    isExecutionApproved: null,
     createRuntime(installation) {
       starts++;
       return {
@@ -108,6 +109,27 @@ it("unloads on a requirement-only edit and recovers after correction", () => {
   expect(starts()).toBe(2);
   expect(result.getSnapshot().map(({ id }) => id)).toEqual(["example"]);
   expect(result.getEvaluationError("host", "example")).toBeUndefined();
+});
+
+it("unloads on a requirements.app-only edit", () => {
+  const { result, starts, cleanups } = registry("0.10.0");
+  const install = (app: string) =>
+    result.installCatalog(
+      "host",
+      [{ id: "example", clientBundle, requirements: { paseo: ">=0.8.0", app } }],
+      { client, audio },
+    );
+  install(">=0.10.0");
+  expect(result.getSnapshot().map(({ id }) => id)).toEqual(["example"]);
+  install(">=0.11.0");
+  expect(cleanups()).toBe(1);
+  expect(result.getSnapshot()).toEqual([]);
+  expect(result.getEvaluationError("host", "example")).toBe(
+    'Plugin "example" requires Paseo app >=0.11.0. Your app is 0.10.0. Use a compatible plugin version or update the app.',
+  );
+  install(">=0.10.0");
+  expect(starts()).toBe(2);
+  expect(result.getSnapshot().map(({ id }) => id)).toEqual(["example"]);
 });
 
 it("rejects the unreleased translation API on 0.12.0 before evaluating its imports", () => {
