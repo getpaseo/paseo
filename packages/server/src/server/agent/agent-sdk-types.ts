@@ -178,6 +178,8 @@ export interface ProviderSnapshotEntry {
   shownModels?: string[];
   /** Settings schema, non-secret values and secret presence for provider instances. */
   instanceSettings?: ProviderInstanceSettingsSnapshot;
+  /** A line to paste into a terminal on the host to sign this instance in. Holds no secret. */
+  signInCommand?: string;
 }
 
 export interface AgentCreateConfigParent {
@@ -1220,4 +1222,9 @@ export interface AgentClient {
    * shuts down. Must be idempotent.
    */
   shutdown?(): Promise<void>;
+  /**
+   * This client was replaced by one built from newer configuration. Release what it holds once no
+   * session runs on it. Unlike `shutdown`, it never ends a session or anything other clients share.
+   */
+  retire?(): void;
 }

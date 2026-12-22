@@ -15,6 +15,7 @@ import {
 } from "./internal/hook-adapter.js";
 import { missingRequiredSecrets } from "./internal/fields.js";
 import { createInProcessAdapter } from "./internal/in-process-adapter.js";
+import { formatSignInCommand } from "./internal/sign-in-command.js";
 import { createWorkerInstanceAdapter } from "./internal/worker-adapter.js";
 import type { WorkerInstanceCall, WorkerInstanceMetadata } from "./worker.js";
 import {
@@ -43,25 +44,34 @@ export type ProviderInstanceOverride = Readonly<
 >;
 
 /**
- * What the instance adds to a launch. The launcher layers it: inherited environment, then
- * `unsetEnv`, then `env`, then the user's explicit `agents.providers.<id>.env`.
+ * What the instance adds to a launch. The launcher layers it: the process environment and what the
+ * base provider configures, then `unsetEnv`, then `env`, then the user's explicit
+ * `agents.providers.<id>.env`.
  */
 export interface ProviderInstanceRuntime {
   env: Readonly<Record<string, string>>;
   unsetEnv: readonly string[];
   args: readonly string[];
-  credentialBindingKey?: string;
 }
 
 export interface ProviderInstancePort {
   /**
+   * The directory only this instance's launches are pointed at, known without launching. Undefined
+   * when the instance has no directory of its own or no resolve hook that can use it.
+   */
+  readonly directory: string | undefined;
+  /**
    * Resolve how the instance launches. Runs once and is shared by every caller until a secret
-   * changes; a failure is not remembered. Rejects with `ProviderInstanceConfigurationError` when
+   * changes, and never answers with what was resolved for replaced secrets; a failure is not
+   * remembered. Rejects with `ProviderInstanceConfigurationError` when
    * the settings are invalid or a required secret is missing.
    */
   resolveRuntime(): Promise<ProviderInstanceRuntime>;
-  /** The command a user runs in a terminal to sign this instance in, when the provider has one. */
-  signInCommand(): Promise<readonly string[] | undefined>;
+  /**
+   * The line a user pastes into a terminal to sign this instance in, when the provider has one. A
+   * command that would carry a secret is never offered.
+   */
+  signInCommand(): Promise<string | undefined>;
   /** What a client needs to edit this instance. Undefined when the provider declares no settings. */
   describeSettings(): Promise<ProviderInstanceSettingsSnapshot | undefined>;
   /** Store (string) or clear (null) secrets of declared secret fields. Returns which are set. */
@@ -133,6 +143,10 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   const secretKeys = fields.filter((field) => field.type === "secret").map((field) => field.key);
   const secretKeySet = new Set(secretKeys);
   let pending: Promise<ResolvedRuntime> | undefined;
+  // Moves on every secret change; what started under an earlier one is stale.
+  let secretsVersion = 0;
+  // Preparations write files, one at a time, so the newest secrets are the last ones written.
+  let preparing: Promise<unknown> = Promise.resolve();
   // Claimed on first use: building a port must not displace the one in service for this ID, since
   // a rebuilt registry keeps the old definition of every provider that did not change.
   let claimed: InstanceState | undefined;
@@ -187,24 +201,31 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     }
   }
 
-  async function resolve(): Promise<ResolvedRuntime> {
+  function prepareInOrder(ctx: ProviderInstanceContext, startedAt: number): Promise<void> {
+    const previous = preparing;
+    const run = (async () => {
+      await previous;
+      assertNotRemoved();
+      if (startedAt === secretsVersion) await adapter.prepare?.(ctx);
+    })();
+    preparing = run.catch(() => {});
+    return run;
+  }
+
+  async function resolve(startedAt: number): Promise<ResolvedRuntime> {
     const view = await readView();
     assertLaunchable(view);
     assertNotRemoved();
     const instanceDir = override.instanceDir ? await state().ensureDirectory() : undefined;
     const ctx = contextFrom(view, instanceDir);
     const resolved = (await adapter.resolve?.(ctx)) ?? {};
-    assertNotRemoved();
-    await adapter.prepare?.(ctx);
+    await prepareInOrder(ctx, startedAt);
     return {
       resolved,
       runtime: {
         env: resolved.env ?? {},
         unsetEnv: resolved.unsetEnv ?? [],
         args: resolved.args ?? [],
-        ...(resolved.credentialBindingKey
-          ? { credentialBindingKey: resolved.credentialBindingKey }
-          : {}),
       },
     };
   }
@@ -212,13 +233,38 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   function resolveOnce(): Promise<ResolvedRuntime> {
     assertNotRemoved();
     if (!pending) {
-      const attempt: Promise<ResolvedRuntime> = resolve().catch((error: unknown) => {
+      const attempt: Promise<ResolvedRuntime> = resolve(secretsVersion).catch((error: unknown) => {
         if (pending === attempt) pending = undefined;
         throw error;
       });
       pending = state().track(attempt);
     }
     return pending;
+  }
+
+  /** Resolve for the secrets stored now: an answer a secret change overtook is discarded. */
+  async function resolveCurrent(): Promise<ResolvedRuntime> {
+    for (;;) {
+      const startedAt = secretsVersion;
+      try {
+        const result = await resolveOnce();
+        if (startedAt === secretsVersion) return result;
+      } catch (error) {
+        if (startedAt === secretsVersion) throw error;
+      }
+    }
+  }
+
+  async function signInLine(
+    command: NonNullable<InstanceHookAdapter["signInCommand"]>,
+  ): Promise<string | undefined> {
+    const { resolved } = await resolveCurrent();
+    const view = await readView();
+    const argv = await command(contextFrom(view, instanceDirectory()), resolved);
+    const secrets = Object.values(view.secrets).filter((secret): secret is string => !!secret);
+    const carriesSecret = argv?.some((entry) => secrets.some((secret) => entry.includes(secret)));
+    if (!argv || carriesSecret) return undefined;
+    return formatSignInCommand(argv);
   }
 
   /**
@@ -257,20 +303,17 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   }
 
   return {
+    get directory() {
+      return override.instanceDir && adapter.resolve ? storage.directoryPath(id) : undefined;
+    },
+
     async resolveRuntime() {
-      return (await resolveOnce()).runtime;
+      return (await resolveCurrent()).runtime;
     },
 
     async signInCommand() {
       if (!adapter.signInCommand) return undefined;
-      const signInCommand = adapter.signInCommand;
-      return state().track(
-        (async () => {
-          const { resolved } = await resolveOnce();
-          const ctx = contextFrom(await readView(), instanceDirectory());
-          return signInCommand(ctx, resolved);
-        })(),
-      );
+      return state().track(signInLine(adapter.signInCommand));
     },
 
     async describeSettings() {
@@ -294,6 +337,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       return state().track(
         (async () => {
           await state().setSecrets(updates);
+          secretsVersion += 1;
           pending = undefined;
           return state().secretStatus(secretKeys);
         })(),

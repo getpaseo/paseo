@@ -82,6 +82,36 @@ describe.each(["claude", "codex"] as const)("%s instances", (base) => {
     await expect(client.fetchCatalog({ scope: "global" })).rejects.toThrow(/apiKey/);
   });
 
+  test("what the base provider configures stays under the instance's own settings", async () => {
+    vi.stubEnv("INSTANCE_AMBIENT", "ambient");
+    const registry = buildProviderRegistry(createTestLogger(), {
+      builtinInstanceHooks: { [base]: HOOKS },
+      instanceStorage: storage,
+      providerOverrides: {
+        [base]: {
+          env: { INSTANCE_AMBIENT: "base-key", INSTANCE_HOME: "/base-home", BASE_ONLY: "b" },
+        },
+        [instanceId]: {
+          extends: base,
+          label: "Work",
+          instanceDir: true,
+          env: { INSTANCE_KEY: "explicit" },
+        },
+      },
+    });
+    await registry[instanceId]!.instancePort!.setSecrets({ apiKey: "sk-work" });
+
+    const launch =
+      await registry[instanceId]!.createClient(createTestLogger()).resolveUsageLaunch?.();
+
+    expect(launch?.env).toMatchObject({
+      BASE_ONLY: "b",
+      INSTANCE_HOME: path.join(home, "providers", instanceId),
+      INSTANCE_KEY: "explicit",
+    });
+    expect(launch?.env).not.toHaveProperty("INSTANCE_AMBIENT");
+  });
+
   test("a provider without an instance port launches exactly as on main", async () => {
     const registry = buildProviderRegistry(createTestLogger(), {
       instanceStorage: storage,
@@ -96,5 +126,35 @@ describe.each(["claude", "codex"] as const)("%s instances", (base) => {
 
     expect(launch?.args).toEqual([]);
     expect(launch?.env).toMatchObject({ USER_ONLY: "u", INSTANCE_AMBIENT: "ambient" });
+  });
+});
+
+describe("native session stores", () => {
+  const codexHome: ProviderInstanceHooks = {
+    resolveInstance: (ctx) => ({ env: { CODEX_HOME: ctx.instanceDir ?? "" } }),
+  };
+
+  test("an instance with its own directory never shares the default Codex session store", async () => {
+    const home = await createTempDir("builtin-instances-store-");
+    const registry = buildProviderRegistry(createTestLogger(), {
+      builtinInstanceHooks: { codex: codexHome },
+      instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+      providerOverrides: {
+        "codex-work": { extends: "codex", label: "Work", instanceDir: true },
+        "codex-home": { extends: "codex", label: "Home", instanceDir: true },
+        "codex-shared": { extends: "codex", label: "Shared" },
+      },
+    });
+    const storeKey = (id: string) => {
+      const fromDefinition = registry[id]!.nativeSessionStoreKey?.();
+      // AgentManager asks the client first and the definition when the provider is disabled.
+      expect(registry[id]!.createClient(createTestLogger()).nativeSessionStoreKey?.()).toBe(
+        fromDefinition,
+      );
+      return fromDefinition;
+    };
+
+    expect(storeKey("codex-shared")).toBe(storeKey("codex"));
+    expect(new Set(["codex", "codex-work", "codex-home"].map(storeKey)).size).toBe(3);
   });
 });

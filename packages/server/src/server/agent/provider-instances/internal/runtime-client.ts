@@ -7,16 +7,24 @@ import {
 import type { ProviderCommand, ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import type { ProviderInstancePort, ProviderInstanceRuntime } from "../index.js";
 
-/** Add the instance's launch contribution under the settings the user already configured. */
+/**
+ * Add the instance's launch contribution to the settings the provider inherits. The environment is
+ * layered: inherited, then the instance's `unsetEnv`, then its `env`, then `explicitEnv`, which is
+ * what the user set on this instance itself.
+ */
 export function applyInstanceRuntime(
   settings: ProviderRuntimeSettings | undefined,
   runtime: ProviderInstanceRuntime,
+  explicitEnv: Readonly<Record<string, string>> = {},
 ): ProviderRuntimeSettings {
-  const env = { ...runtime.env, ...settings?.env };
+  const removed = new Set(runtime.unsetEnv);
+  const inherited = Object.fromEntries(
+    Object.entries(settings?.env ?? {}).filter(([name]) => !removed.has(name)),
+  );
   const unsetEnv = [...(settings?.unsetEnv ?? []), ...runtime.unsetEnv];
   return {
     ...settings,
-    ...(Object.keys(env).length > 0 ? { env } : {}),
+    env: { ...inherited, ...runtime.env, ...explicitEnv },
     ...(unsetEnv.length > 0 ? { unsetEnv } : {}),
     ...(runtime.args.length > 0 ? { command: appendArgs(settings?.command, runtime.args) } : {}),
   };
@@ -70,6 +78,7 @@ const MEMBER_PHASE: { [K in keyof AgentClient]-?: MemberPhase<K> } = {
   unarchiveNativeSession: "runtime",
   requireLaunchWrap: "runtime",
   shutdown: "static",
+  retire: "static",
   provider: "static",
   capabilities: "negotiated",
   catalogRefresh: "static",
@@ -87,12 +96,6 @@ export interface InstanceRuntimeClientOptions {
   port: ProviderInstancePort;
   /** Build the provider's client; `undefined` builds the one that only answers static questions. */
   createClient: (runtime: ProviderInstanceRuntime | undefined) => AgentClient;
-  /**
-   * Called once for each client a new runtime replaced. The wrapper never shuts it down itself:
-   * sessions started under the old runtime may still be running, and a built-in client's
-   * `shutdown()` ends every discovery. The provider releases it when it is idle.
-   */
-  retire?: (client: AgentClient) => void;
 }
 
 /**
@@ -100,7 +103,7 @@ export interface InstanceRuntimeClientOptions {
  * (a missing secret, invalid settings) fails every launching call and starts no process.
  */
 export function createInstanceRuntimeClient(options: InstanceRuntimeClientOptions): AgentClient {
-  const { port, createClient, retire } = options;
+  const { port, createClient } = options;
   const staticClient = createClient(undefined);
   // Only the client for the newest runtime is current; a new runtime retires the one before it.
   let launched: { runtime: ProviderInstanceRuntime; client: AgentClient } | undefined;
@@ -109,7 +112,7 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     const runtime = await port.resolveRuntime();
     if (launched?.runtime !== runtime) {
       // A new runtime means the settings or secrets changed; the client built on the old one is stale.
-      if (launched) retire?.(launched.client);
+      launched?.client.retire?.();
       launched = { runtime, client: createClient(runtime) };
     }
     return launched.client;
@@ -174,9 +177,19 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     get installation() {
       return installation();
     },
+    // Instances sharing a directory-less store keep the provider's key; one with its own never does.
+    get nativeSessionStoreKey() {
+      const { directory } = port;
+      if (directory && staticClient.nativeSessionStoreKey) return () => `instance:${directory}`;
+      return staticClient.nativeSessionStoreKey?.bind(staticClient);
+    },
     checkAvailability,
     async isAvailable(...args: Parameters<AgentClient["isAvailable"]>) {
       return (await checkAvailability(...args)).status === "available";
+    },
+    retire() {
+      staticClient.retire?.();
+      launched?.client.retire?.();
     },
     async shutdown() {
       await Promise.all([staticClient, launched?.client].map((client) => client?.shutdown?.()));

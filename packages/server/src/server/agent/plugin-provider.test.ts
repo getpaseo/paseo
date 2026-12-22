@@ -312,7 +312,7 @@ test("a replaced instance client keeps running its sessions and is shut down whe
   });
   const closedBefore = harness.closeCount();
 
-  definition.retireClient!(replaced);
+  replaced.retire!();
   expect(harness.closeCount()).toBe(closedBefore);
 
   await session.close();
@@ -329,7 +329,7 @@ test("a replaced instance client with no sessions is shut down at once", async (
   await replaced.isAvailable();
   const closedBefore = harness.closeCount();
 
-  definition.retireClient!(replaced);
+  replaced.retire!();
 
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
 });
@@ -349,7 +349,7 @@ test("a replaced instance client is shut down when its only session fails to ope
   const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
   await replaced.isAvailable();
   const closedBefore = harness.closeCount();
-  retireWhileOpening = () => definition.retireClient!(replaced);
+  retireWhileOpening = () => replaced.retire!();
 
   await expect(
     replaced.createSession({ provider: harness.registration.id, cwd: tmpdir() }),
@@ -1210,7 +1210,7 @@ test("a replaced instance client keeps its connection while a rewind of its only
     const rewind = session.revertConversation!({ messageId: "user-B" });
     await replayStarted.promise;
     // A key change replaces the client while the rewound session is between native bindings.
-    definition.retireClient!(client);
+    client.retire!();
     replayAllowed.resolve();
     await rewind;
 

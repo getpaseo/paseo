@@ -131,8 +131,6 @@ export interface ResolvedProviderInstance {
   unsetEnv?: readonly string[];
   /** Arguments added to the provider's launch command. */
   args?: readonly string[];
-  /** Instances that report the same key share one stored login and are signed in one at a time. */
-  credentialBindingKey?: string;
 }
 
 export interface ProviderInstanceHooks<
@@ -161,7 +159,11 @@ export interface ProviderInstanceHooks<
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,
   ): Promise<void>;
-  /** The command a user runs in a terminal to sign this instance in. */
+  /**
+   * The command a user runs in a terminal to sign this instance in. Leading `NAME=value` entries
+   * set its environment. Paseo shows it as one line to copy, and shows nothing when the command
+   * contains a secret.
+   */
   signInCommand?(
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,

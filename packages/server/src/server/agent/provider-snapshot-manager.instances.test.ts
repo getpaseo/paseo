@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plugin/server/provider";
@@ -314,5 +315,151 @@ describe("provider snapshot manager instances", () => {
       status: "error",
       instanceSettings: { secretStatus: { apiKey: false } },
     });
+  });
+
+  test("a disabled instance still describes its settings, and shows a saved secret at once", async () => {
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    manager.applyMutableProviderConfig({
+      work: { extends: "inst", label: "Work", enabled: false },
+    });
+    expect(await workEntry()).toMatchObject({
+      enabled: false,
+      status: "unavailable",
+      instanceSettings: { secretStatus: { apiKey: false } },
+    });
+
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+
+    const published = manager.getSnapshot().records.map((record) => record.entry);
+    expect(published.find((entry) => entry.provider === "work")).toMatchObject({
+      enabled: false,
+      instanceSettings: { secretStatus: { apiKey: true } },
+    });
+  });
+
+  test("an instance keeps its settings while it reloads and after a relabel", async () => {
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    await workEntry();
+
+    useInstance("inst", "Renamed");
+
+    const entry = manager.getSnapshot().records.find((r) => r.entry.provider === "work")?.entry;
+    expect(entry).toMatchObject({
+      label: "Renamed",
+      instanceSettings: { secretStatus: { apiKey: true } },
+    });
+    manager.invalidateProviders(["work"]);
+    expect(
+      manager.getSnapshot().records.find((r) => r.entry.provider === "work")?.entry,
+    ).toMatchObject({ status: "loading", instanceSettings: { secretStatus: { apiKey: true } } });
+  });
+
+  test("built-in providers take their instance hooks from the manager's options", async () => {
+    manager.destroy();
+    manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+      builtinInstanceHooks: { codex: hooks() },
+    });
+    manager.applyMutableProviderConfig({ codex: { enabled: false } });
+
+    const codex = (await manager.listProviders({ wait: true })).find((e) => e.provider === "codex");
+
+    expect(codex?.instanceSettings?.fields.map((field) => field.key)).toEqual(["apiKey"]);
+  });
+
+  test("an instance offers its sign-in command once it can resolve", async () => {
+    manager.replacePluginProviders([
+      plugin(
+        "inst",
+        hooks({ signInCommand: (ctx) => [`TOOL_HOME=${ctx.instanceDir}`, "tool", "login"] }),
+      ),
+    ]);
+    useInstance();
+    const unresolved = await workEntry();
+    expect(unresolved?.status).toBe("error");
+    expect(unresolved).not.toHaveProperty("signInCommand");
+
+    await manager.setInstanceSecrets("work", { apiKey: "sk-secret" });
+    const entry = await workEntry();
+
+    expect(entry?.status).toBe("ready");
+    expect(entry?.signInCommand).toContain(path.join(home, "providers", "work"));
+    expect(entry?.signInCommand).toContain("tool login");
+    expect(JSON.stringify(entry)).not.toContain("sk-secret");
+  });
+
+  test("a change to an instance's secrets names the providers whose usage is now stale", async () => {
+    const changed: string[][] = [];
+    manager.onInstanceSecretsChanged((providers) => changed.push([...providers]));
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    useInstance();
+
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+
+    expect(changed).toEqual([["work", "inst"]]);
+  });
+
+  test("a changed secret drops the saved catalogue the old one produced", async () => {
+    const catalogCachePath = path.join(home, "catalog-cache.json");
+    /** A catalogue that names the key it was read with, and cannot be read without one. */
+    const keyed: ProviderRegistration = {
+      ...plugin(
+        "inst",
+        hooks({
+          instanceSettings: {
+            schema: z.object({}),
+            fields: [{ type: "secret", key: "apiKey", label: "API key" }],
+          },
+        }),
+      ),
+      catalogRefresh: "on_demand",
+      connect: async (request) => {
+        const key = request.launch?.env.INSTANCE_KEY;
+        if (!key) throw new Error("sign in first");
+        return await catalogConnection({ model: key })(request);
+      },
+    };
+    const start = () => {
+      manager.destroy();
+      manager = new ProviderSnapshotManager({
+        logger: createTestLogger(),
+        instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+        catalogCachePath,
+      });
+      manager.replacePluginProviders([keyed]);
+      manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work" } });
+    };
+    start();
+    await manager.setInstanceSecrets("work", { apiKey: "sk-old" });
+    expect(await workEntry()).toMatchObject({ status: "ready", models: [{ id: "sk-old" }] });
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await manager.shutdown();
+    start();
+
+    expect(await workEntry()).toMatchObject({ status: "error" });
+  });
+
+  test("a config edit releases the client it replaces", async () => {
+    let closed = 0;
+    manager.replacePluginProviders([
+      {
+        ...plugin("inst", hooks()),
+        connect: catalogConnection({ onClose: () => (closed += 1) }),
+      },
+    ]);
+    const configure = (env: Record<string, string>) =>
+      manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work", env } });
+    configure({ EDIT: "1" });
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    await manager.getAgentManagerProviderState().clients.work.fetchCatalog({ scope: "global" });
+    const before = closed;
+
+    configure({ EDIT: "2" });
+
+    await expect.poll(() => closed, { timeout: 10_000 }).toBeGreaterThan(before);
   });
 });
