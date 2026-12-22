@@ -60,6 +60,8 @@ import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
+  type ClaudeEffortLevel,
+  isClaudeEffortLevel,
   parseClaudeCodeVersion,
   supportsClaudeMcpServersViaInitialize,
   supportsIndependentClaudeUltracode,
@@ -648,17 +650,12 @@ interface ClaudeAgentSessionOptions {
   resolveMcpServersLaunchVersion: (launch: ClaudeLaunchVersionProbe) => Promise<string | undefined>;
   getCatalogModels: () => readonly AgentModelDefinition[] | null;
   resolveModelCapabilities: (modelId: string | null | undefined) => ClaudeModelCapabilities;
-  learnContextWindow: (
-    runtimeModelId: string,
-    contextWindowMaxTokens: number,
-    configuredModelId?: string | null,
-  ) => void;
+  learnContextWindow: (runtimeModelId: string, contextWindowMaxTokens: number) => void;
   rewindSdk?: ClaudeRewindSdk;
 }
 
-type ClaudeThinkingEffort = "low" | "medium" | "high" | "xhigh" | "max";
 type ClaudeThinkingOption =
-  | ClaudeThinkingEffort
+  | ClaudeEffortLevel
   | typeof CLAUDE_DISABLED_THINKING_OPTION_ID
   | typeof CLAUDE_ULTRACODE_THINKING_OPTION_ID;
 
@@ -706,21 +703,11 @@ function extractSessionIdRaw(msg: {
   return "";
 }
 
-function isClaudeThinkingEffort(value: string | null | undefined): value is ClaudeThinkingEffort {
-  return (
-    value === "low" ||
-    value === "medium" ||
-    value === "high" ||
-    value === "xhigh" ||
-    value === "max"
-  );
-}
-
 function isClaudeThinkingOption(value: string | null | undefined): value is ClaudeThinkingOption {
   return (
     value === CLAUDE_DISABLED_THINKING_OPTION_ID ||
     value === CLAUDE_ULTRACODE_THINKING_OPTION_ID ||
-    isClaudeThinkingEffort(value)
+    isClaudeEffortLevel(value)
   );
 }
 
@@ -1999,8 +1986,8 @@ export class ClaudeAgentClient implements AgentClient {
       resolveMcpServersLaunchVersion: (launch) => this.resolveMcpServersLaunchVersion(launch),
       getCatalogModels: () => this.discoveredCatalog,
       resolveModelCapabilities: (modelId) => this.resolveModelCapabilities(modelId),
-      learnContextWindow: (runtimeModelId, contextWindowMaxTokens, configuredModelId) =>
-        this.learnContextWindow(runtimeModelId, contextWindowMaxTokens, configuredModelId),
+      learnContextWindow: (runtimeModelId, contextWindowMaxTokens) =>
+        this.learnContextWindow(runtimeModelId, contextWindowMaxTokens),
       rewindSdk: this.rewindSdk,
     });
   }
@@ -2035,8 +2022,8 @@ export class ClaudeAgentClient implements AgentClient {
       resolveMcpServersLaunchVersion: (launch) => this.resolveMcpServersLaunchVersion(launch),
       getCatalogModels: () => this.discoveredCatalog,
       resolveModelCapabilities: (modelId) => this.resolveModelCapabilities(modelId),
-      learnContextWindow: (runtimeModelId, contextWindowMaxTokens, configuredModelId) =>
-        this.learnContextWindow(runtimeModelId, contextWindowMaxTokens, configuredModelId),
+      learnContextWindow: (runtimeModelId, contextWindowMaxTokens) =>
+        this.learnContextWindow(runtimeModelId, contextWindowMaxTokens),
       rewindSdk: this.rewindSdk,
     });
     try {
@@ -2080,10 +2067,10 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   async fetchCatalog(
-    _options: FetchCatalogOptions,
+    options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
-    // Claude exposes a global catalog here; cwd/force are intentionally irrelevant.
+    // Claude exposes a global catalog here; cwd is intentionally irrelevant.
     await this.contextWindowStore.ready();
     const env = this.buildProviderEnv();
     const configDir = claudeConfigDir(env);
@@ -2148,7 +2135,11 @@ export class ClaudeAgentClient implements AgentClient {
       );
     }
 
-    this.discoveredCatalog = models;
+    // Background refreshes keep the previous ready catalog on incomplete probes; keep
+    // session guards and draft controls aligned with the catalog the picker retains.
+    if (!incomplete || options.force === true || this.discoveredCatalog === null) {
+      this.discoveredCatalog = models;
+    }
     return {
       models,
       modes: DEFAULT_MODES,
@@ -2195,43 +2186,11 @@ export class ClaudeAgentClient implements AgentClient {
     });
   }
 
-  private learnContextWindow(
-    runtimeModelId: string,
-    contextWindowMaxTokens: number,
-    configuredModelId?: string | null,
-  ): void {
-    const learnedIds = new Set<string>();
-    if (this.contextWindowStore.learn(runtimeModelId, contextWindowMaxTokens)) {
-      learnedIds.add(runtimeModelId.trim());
-    }
+  private learnContextWindow(runtimeModelId: string, contextWindowMaxTokens: number): void {
+    this.contextWindowStore.learn(runtimeModelId, contextWindowMaxTokens);
     const catalogId = resolveClaudeCatalogRuntimeModelId(runtimeModelId, this.discoveredCatalog);
-    if (
-      catalogId &&
-      catalogId !== runtimeModelId &&
-      this.contextWindowStore.learn(catalogId, contextWindowMaxTokens)
-    ) {
-      learnedIds.add(catalogId);
-    }
-    const trimmedConfigured = configuredModelId?.trim();
-    if (
-      trimmedConfigured &&
-      trimmedConfigured === catalogId &&
-      this.contextWindowStore.learn(trimmedConfigured, contextWindowMaxTokens)
-    ) {
-      learnedIds.add(trimmedConfigured);
-    }
-    if (learnedIds.size > 0 && this.discoveredCatalog) {
-      let updated = false;
-      const nextCatalog = this.discoveredCatalog.map((model) => {
-        if (model.contextWindowMaxTokens !== undefined || !learnedIds.has(model.id)) {
-          return model;
-        }
-        updated = true;
-        return { ...model, contextWindowMaxTokens: Math.round(contextWindowMaxTokens) };
-      });
-      if (updated) {
-        this.discoveredCatalog = nextCatalog;
-      }
+    if (catalogId && catalogId !== runtimeModelId) {
+      this.contextWindowStore.learn(catalogId, contextWindowMaxTokens);
     }
   }
 
@@ -2714,10 +2673,17 @@ class ClaudeContextUsageState {
     this.contextWindowMaxTokens = contextWindowMaxTokens;
   }
 
-  recordModelUsage(modelUsage: unknown, modelId: string | null | undefined): number | undefined {
+  recordModelUsage(
+    modelUsage: unknown,
+    modelId: string | null | undefined,
+    onReportedContextWindow?: (modelId: string, contextWindowMaxTokens: number) => void,
+  ): number | undefined {
     const contextWindowMaxTokens = extractContextWindowSize(modelUsage, modelId);
     if (contextWindowMaxTokens !== undefined) {
       this.contextWindowMaxTokens = contextWindowMaxTokens;
+      if (modelId) {
+        onReportedContextWindow?.(modelId, contextWindowMaxTokens);
+      }
     }
     return this.contextWindowMaxTokens;
   }
@@ -2761,6 +2727,7 @@ class ClaudeContextUsageState {
   buildResultUsage(
     message: SDKResultMessage,
     modelId: string | null | undefined,
+    onReportedContextWindow?: (modelId: string, contextWindowMaxTokens: number) => void,
   ): AgentUsage | undefined {
     try {
       if (!message.usage) {
@@ -2773,7 +2740,11 @@ class ClaudeContextUsageState {
         totalCostUsd: message.total_cost_usd,
       };
 
-      const modelContextWindowMaxTokens = this.recordModelUsage(message.modelUsage, modelId);
+      const modelContextWindowMaxTokens = this.recordModelUsage(
+        message.modelUsage,
+        modelId,
+        onReportedContextWindow,
+      );
       if (this.contextWindowMaxTokens !== undefined) {
         usage.contextWindowMaxTokens = this.contextWindowMaxTokens;
       } else if (modelContextWindowMaxTokens !== undefined) {
@@ -3545,7 +3516,7 @@ class ClaudeAgentSession implements AgentSession {
         ? "xhigh"
         : previousThinkingOptionId;
     if (!this.query || this.queryRestartNeeded) return false;
-    if (!isClaudeThinkingEffort(previousEffort) || !isClaudeThinkingEffort(effort)) {
+    if (!isClaudeEffortLevel(previousEffort) || !isClaudeEffortLevel(effort)) {
       return false;
     }
     try {
@@ -4690,7 +4661,7 @@ class ClaudeAgentSession implements AgentSession {
         effort: "xhigh",
       };
     }
-    if (thinkingOptionId && isClaudeThinkingEffort(thinkingOptionId)) {
+    if (thinkingOptionId && isClaudeEffortLevel(thinkingOptionId)) {
       return {
         thinking: { type: "adaptive", display: "summarized" },
         effort: thinkingOptionId,
@@ -6705,16 +6676,11 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private convertUsage(message: SDKResultMessage): AgentUsage | undefined {
-    const activeModelId = this.lastRuntimeModel ?? this.config.model;
-    const reportedWindow = extractContextWindowSize(message.modelUsage, activeModelId);
-    if (reportedWindow !== undefined && activeModelId) {
-      this.learnContextWindow(
-        activeModelId,
-        reportedWindow,
-        this.lastOptionsModel ?? this.config.model,
-      );
-    }
-    return this.contextUsage.buildResultUsage(message, activeModelId);
+    return this.contextUsage.buildResultUsage(
+      message,
+      this.lastRuntimeModel ?? this.config.model,
+      this.learnContextWindow,
+    );
   }
 
   private handlePermissionRequest: CanUseTool = async (

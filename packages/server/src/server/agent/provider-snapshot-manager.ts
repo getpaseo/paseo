@@ -349,7 +349,7 @@ export class ProviderSnapshotManager {
   readonly installations: ProviderInstallations;
   private pluginProvidersSettled = false;
   private readonly catalogCache: ProviderCatalogCache | null;
-  private readonly claudeContextWindowCachePath?: string;
+  private readonly claudeContextWindowCacheDir?: string;
   private readonly refreshSchedule: ProviderRefreshSchedule | null;
 
   constructor(options: ProviderSnapshotManagerOptions) {
@@ -358,8 +358,8 @@ export class ProviderSnapshotManager {
     this.catalogCache = options.catalogCachePath
       ? new ProviderCatalogCache(options.catalogCachePath, this.logger)
       : null;
-    this.claudeContextWindowCachePath = options.catalogCachePath
-      ? join(dirname(options.catalogCachePath), "claude-context-windows.json")
+    this.claudeContextWindowCacheDir = options.catalogCachePath
+      ? join(dirname(options.catalogCachePath), "claude-context-windows")
       : undefined;
     this.pluginProviders = new PluginAgentClientRegistry(
       options.logger.child({ module: "plugin-providers" }),
@@ -1342,7 +1342,7 @@ export class ProviderSnapshotManager {
       workspaceGitService: this.workspaceGitService,
       managedProcesses: this.managedProcesses,
       openCodeBridge: this.openCodeBridge,
-      claudeContextWindowCachePath: this.claudeContextWindowCachePath,
+      claudeContextWindowCacheDir: this.claudeContextWindowCacheDir,
       instanceStorage: this.instanceStorage,
       isDev: this.isDev,
     });

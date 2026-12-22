@@ -135,6 +135,7 @@ interface CatalogSynthesisContext {
   hasCapabilityMetadata: boolean;
   isFirstParty: boolean;
   isUnrestrictedFirstParty: boolean;
+  isFiveRowAliasFallback: boolean;
   allowFirstPartyManifestEnrichment: boolean;
   fastModeBlockedByEnv: boolean;
   independentUltracode: boolean;
@@ -180,12 +181,8 @@ export function synthesizeDiscoveredClaudeCatalog(
     }
   }
 
-  if (
-    ctx.isUnrestrictedFirstParty &&
-    !ctx.hasExplicitOverflow &&
-    isBuiltInAliasOnlyDiscovery(input.discovery.models)
-  ) {
-    appendFiveRowManifestFallback(definitions, deduped, ctx);
+  if (ctx.isFiveRowAliasFallback) {
+    appendFiveRowManifestFallback(definitions, ctx);
   }
 
   return definitions;
@@ -217,6 +214,7 @@ function createSynthesisContext(
     hasCapabilityMetadata,
     isFirstParty,
     isUnrestrictedFirstParty,
+    isFiveRowAliasFallback,
     allowFirstPartyManifestEnrichment:
       isUnrestrictedFirstParty && (hasExplicitOverflow || isFiveRowAliasFallback),
     fastModeBlockedByEnv:
@@ -333,15 +331,13 @@ function appendFirstPartyManifestEnrichment(
 
 function appendFiveRowManifestFallback(
   definitions: AgentModelDefinition[],
-  deduped: readonly MergedDiscoveredRow[],
   ctx: CatalogSynthesisContext,
 ): void {
-  const discoveredMaxByFamily = computeMaxVersionByFamily(deduped.map((row) => row.id));
   for (const entry of getClaudeManifestEntries(ctx.claudeCodeVersion)) {
     if (
       ctx.emittedIds.has(entry.id) ||
       ctx.normalizedDiscoveredManifestIds.has(entry.id) ||
-      isNewerThanDiscoveredFamily(entry.id, discoveredMaxByFamily)
+      isNewerThanDiscoveredFamily(entry.id, ctx.maxVersionByFamily)
     ) {
       continue;
     }
@@ -349,6 +345,7 @@ function appendFiveRowManifestFallback(
       claudeCodeVersion: ctx.claudeCodeVersion,
       isDefault: false,
       forceLegacy: true,
+      allowFastMode: !ctx.fastModeBlockedByEnv,
     });
     if (fallbackDef.contextWindowMaxTokens === undefined) {
       const learned = lookupLearnedContextWindow(fallbackDef.id, ctx.learnedContextWindows);
@@ -392,11 +389,15 @@ export function resolveClaudeModelCapabilities(
 
   const catalogModel = findCatalogModel(trimmed, options.catalogModels);
   if (catalogModel) {
+    const manifestWindow = findClaudeManifestEntry(trimmed, {
+      allowProviderPrefix: true,
+    })?.contextWindowMaxTokens;
     const contextWindowMaxTokens = trimmed.toLowerCase().endsWith("[1m]")
       ? 1_000_000
-      : (catalogModel.contextWindowMaxTokens ??
+      : (manifestWindow ??
         lookupLearnedContextWindow(trimmed, options.learnedContextWindows) ??
-        lookupLearnedContextWindow(catalogModel.id, options.learnedContextWindows));
+        lookupLearnedContextWindow(catalogModel.id, options.learnedContextWindows) ??
+        catalogModel.contextWindowMaxTokens);
     return {
       supportsFastMode: catalogModel.metadata?.supportsFastMode === true,
       supportsUltracode:

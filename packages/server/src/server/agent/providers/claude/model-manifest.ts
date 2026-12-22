@@ -1,6 +1,8 @@
 import type { AgentModelDefinition, AgentSelectOption } from "../../agent-sdk-types.js";
 
-export type ClaudeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+export const CLAUDE_ALL_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+export type ClaudeEffortLevel = (typeof CLAUDE_ALL_EFFORT_LEVELS)[number];
 
 export interface ClaudeModelManifestEntry {
   id: string;
@@ -18,13 +20,7 @@ export interface ClaudeModelManifestEntry {
   legacy?: boolean;
 }
 
-const CLAUDE_EFFORT_LEVEL_SET: ReadonlySet<string> = new Set<ClaudeEffortLevel>([
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-]);
+const CLAUDE_EFFORT_LEVEL_SET: ReadonlySet<string> = new Set(CLAUDE_ALL_EFFORT_LEVELS);
 
 export function isClaudeEffortLevel(value: unknown): value is ClaudeEffortLevel {
   return typeof value === "string" && CLAUDE_EFFORT_LEVEL_SET.has(value);
@@ -323,6 +319,7 @@ export function buildClaudeManifestModelDefinition(
     claudeCodeVersion?: string;
     isDefault?: boolean;
     forceLegacy?: boolean;
+    allowFastMode?: boolean;
   } = {},
 ): AgentModelDefinition {
   const thinkingOptions = buildClaudeThinkingOptions(
@@ -353,7 +350,7 @@ export function buildClaudeManifestModelDefinition(
     definition.thinkingOptions = thinkingOptions;
     definition.defaultThinkingOptionId = getDefaultThinkingOptionId(model);
   }
-  if (model.supportsFastMode === true) {
+  if (model.supportsFastMode === true && options.allowFastMode !== false) {
     definition.metadata = { supportsFastMode: true };
   }
   return definition;

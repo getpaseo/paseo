@@ -1241,6 +1241,88 @@ describe("Claude discovery-first catalog synthesis", () => {
     expect(models.some((m) => m.id.startsWith("claude-mythos-"))).toBe(false);
   });
 
+  it("suppresses Fast Mode across 5-row legacy fallback rows when fast_mode_disabled_reason blocks the environment", () => {
+    const models = synthesizeDiscoveredClaudeCatalog({
+      claudeCodeVersion: "2.1.354",
+      discovery: {
+        claudeCodeVersion: "2.1.354",
+        apiProvider: "firstParty",
+        fastModeDisabledReason: "disabled_by_env",
+        models: [
+          discoveredRow("default", "claude-opus-5-6", "Default (recommended)"),
+          discoveredRow("opus", "claude-opus-5-6", "Opus"),
+          discoveredRow("fable", "claude-fable-5-2", "Fable", { supportsFastMode: true }),
+          discoveredRow("sonnet", "claude-sonnet-5-6", "Sonnet"),
+          discoveredRow("haiku", "claude-haiku-5-5", "Haiku"),
+        ],
+      },
+    });
+    expect(models).not.toBeNull();
+    // Neither discovered rows (Fable 5.2) nor folded legacy manifest rows (Opus 5.5, Opus 5) may expose Fast Mode.
+    expect(
+      models?.find((m) => m.id === "claude-fable-5-2")?.metadata?.supportsFastMode,
+    ).toBeUndefined();
+    expect(
+      models?.find((m) => m.id === "claude-opus-5-5")?.metadata?.supportsFastMode,
+    ).toBeUndefined();
+    expect(
+      models?.find((m) => m.id === "claude-opus-5")?.metadata?.supportsFastMode,
+    ).toBeUndefined();
+  });
+
+  it("suppresses first-party enrichment independently for custom base URL and restricted settings.json", async () => {
+    const fiveRowDiscovery: ClaudeDiscoveryResult = {
+      claudeCodeVersion: "2.1.354",
+      apiProvider: "firstParty",
+      models: [
+        discoveredRow("default", "claude-opus-5-6", "Default (recommended)"),
+        discoveredRow("opus", "claude-opus-5-6", "Opus"),
+        discoveredRow("fable", "claude-fable-5-2", "Fable"),
+        discoveredRow("sonnet", "claude-sonnet-5-6", "Sonnet"),
+        discoveredRow("haiku", "claude-haiku-5-5", "Haiku"),
+      ],
+    };
+
+    const fetchWithSettings = async (settings: Record<string, unknown>) => {
+      const configDir = await createClaudeConfigDir(settings);
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+        discoverModels: async () => fiveRowDiscovery,
+      });
+      return await client.fetchCatalog({ scope: "global", force: false });
+    };
+
+    const unrestricted = await fetchWithSettings({});
+    expect(unrestricted.models.some((m) => m.id === "claude-opus-5-5")).toBe(true);
+    expect(unrestricted.models.some((m) => m.id === "claude-opus-4-8[1m]")).toBe(true);
+
+    const customBaseUrlOnly = await fetchWithSettings({
+      env: { ANTHROPIC_BASE_URL: "https://gateway.example.com" },
+    });
+    expect(customBaseUrlOnly.models.map((m) => m.id)).toEqual([
+      "claude-opus-5-6",
+      "claude-fable-5-2",
+      "claude-sonnet-5-6",
+      "claude-haiku-5-5",
+    ]);
+
+    const restrictedPickerOnly = await fetchWithSettings({
+      availableModels: [
+        "claude-opus-5-6",
+        "claude-fable-5-2",
+        "claude-sonnet-5-6",
+        "claude-haiku-5-5",
+      ],
+    });
+    expect(restrictedPickerOnly.models.map((m) => m.id)).toEqual([
+      "claude-opus-5-6",
+      "claude-fable-5-2",
+      "claude-sonnet-5-6",
+      "claude-haiku-5-5",
+    ]);
+  });
+
   it("preserves Bedrock and Vertex native IDs, ranks legacy by family version, and never injects first-party rows", () => {
     const bedrockModels = synthesizeDiscoveredClaudeCatalog({
       claudeCodeVersion: "2.1.354",
@@ -1625,7 +1707,7 @@ describe("Claude discovery-first catalog synthesis", () => {
     expect(formatClaudeModelLabelFromId("claude_4_5_haiku")).toBeNull();
   });
 
-  it("changes binary fingerprint when either the resolved binary or settings.json changes", async () => {
+  it("returns a stable opaque fingerprint that changes independently on settings and binary edits", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-fp-"));
     createdClaudeConfigDirs.push(dir);
     const binPath = path.join(dir, "claude");
@@ -1638,18 +1720,21 @@ describe("Claude discovery-first catalog synthesis", () => {
       runtimeSettings: { env: { CLAUDE_CONFIG_DIR: dir } },
     });
 
-    const fp1 = await client.getCatalogBinaryFingerprint();
-    expect(fp1).toContain("binary:");
-    expect(fp1).toContain("|settings:missing");
+    const initial = await client.getCatalogBinaryFingerprint();
+    expect(initial).toBeDefined();
+    expect(await client.getCatalogBinaryFingerprint()).toBe(initial);
 
     await fs.writeFile(settingsPath, JSON.stringify({ model: "claude-sonnet-5-6" }));
-    const fp2 = await client.getCatalogBinaryFingerprint();
-    expect(fp2).not.toBe(fp1);
-    expect(fp2).toContain("|settings:");
+    const afterSettingsCreate = await client.getCatalogBinaryFingerprint();
+    expect(afterSettingsCreate).toBeDefined();
+    expect(afterSettingsCreate).not.toBe(initial);
+    expect(await client.getCatalogBinaryFingerprint()).toBe(afterSettingsCreate);
 
     await fs.writeFile(binPath, "#!/bin/sh\necho 2.1.400-longer-binary\n");
-    const fp3 = await client.getCatalogBinaryFingerprint();
-    expect(fp3).not.toBe(fp2);
+    const afterBinaryUpgrade = await client.getCatalogBinaryFingerprint();
+    expect(afterBinaryUpgrade).toBeDefined();
+    expect(afterBinaryUpgrade).not.toBe(afterSettingsCreate);
+    expect(await client.getCatalogBinaryFingerprint()).toBe(afterBinaryUpgrade);
   });
 });
 

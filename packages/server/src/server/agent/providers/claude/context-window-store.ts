@@ -1,10 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
 
 import type { Logger } from "pino";
 import { z } from "zod";
 
+import { writePrivateFileAtomic } from "../../../private-files.js";
 import { STANDARD_BUILT_IN_CLAUDE_ALIASES, findClaudeManifestEntry } from "./model-manifest.js";
 
 const STORE_VERSION = 1 as const;
@@ -137,32 +136,24 @@ export class ClaudeContextWindowStore {
   private scheduleWrite(filePath: string): void {
     this.writeLane = this.writeLane
       .then(() => this.loadPromise)
-      .then(() => this.writeAtomically(filePath))
+      .then(() =>
+        writePrivateFileAtomic(
+          filePath,
+          `${JSON.stringify(
+            {
+              version: STORE_VERSION,
+              windows: Object.fromEntries(this.windows.entries()),
+            },
+            null,
+            2,
+          )}\n`,
+        ),
+      )
       .catch((error) => {
         this.logger.warn(
           { err: error, filePath },
           "Failed to persist Claude learned context windows cache",
         );
       });
-  }
-
-  private async writeAtomically(filePath: string): Promise<void> {
-    const payload = `${JSON.stringify(
-      {
-        version: STORE_VERSION,
-        windows: Object.fromEntries(this.windows.entries()),
-      },
-      null,
-      2,
-    )}\n`;
-    await mkdir(dirname(filePath), { recursive: true });
-    const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(tmpPath, payload, { encoding: "utf8", mode: 0o600 });
-      await rename(tmpPath, filePath);
-    } catch (error) {
-      await unlink(tmpPath).catch(() => undefined);
-      throw error;
-    }
   }
 }

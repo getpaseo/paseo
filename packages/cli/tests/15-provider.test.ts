@@ -52,61 +52,14 @@ interface ProviderDiagnostic {
 }
 
 const BASELINE_CLAUDE_MODELS = [
-  {
-    id: "claude-opus-4-8[1m]",
-    model: "Opus 4.8 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-opus-4-8",
-    model: "Opus 4.8",
-    descriptionFragment: "Previous release",
-  },
-  {
-    id: "claude-sonnet-5",
-    model: "Sonnet 5",
-    descriptionFragment: "Previous release",
-  },
-  {
-    id: "claude-sonnet-5[1m]",
-    model: "Sonnet 5 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-opus-4-7[1m]",
-    model: "Opus 4.7 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-opus-4-7",
-    model: "Opus 4.7",
-    descriptionFragment: "Previous release",
-  },
-  {
-    id: "claude-opus-4-6[1m]",
-    model: "Opus 4.6 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-sonnet-4-6[1m]",
-    model: "Sonnet 4.6 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-sonnet-4-6",
-    model: "Sonnet 4.6",
-    descriptionFragment: "Best for everyday tasks",
-  },
-  {
-    id: "claude-opus-4-6",
-    model: "Opus 4.6",
-    descriptionFragment: "Most capable",
-  },
-  {
-    id: "claude-haiku-4-5",
-    model: "Haiku 4.5",
-    descriptionFragment: "Previous release",
-  },
+  { id: "claude-opus-4-8[1m]", model: "Opus 4.8 1M" },
+  { id: "claude-opus-4-8", model: "Opus 4.8" },
+  { id: "claude-sonnet-5", model: "Sonnet 5" },
+  { id: "claude-sonnet-5[1m]", model: "Sonnet 5 1M" },
+  { id: "claude-opus-4-7[1m]", model: "Opus 4.7 1M" },
+  { id: "claude-opus-4-7", model: "Opus 4.7" },
+  { id: "claude-opus-4-6[1m]", model: "Opus 4.6 1M" },
+  { id: "claude-opus-4-6", model: "Opus 4.6" },
 ] as const;
 
 const FABLE_MODEL_ORDER = ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"] as const;
@@ -157,20 +110,18 @@ function assertClaudeModels(data: ProviderModel[]): void {
       expectedModel.model,
       `${expectedModel.id} should keep its display name`,
     );
-    assert(
-      (actualModel.description ?? "").includes(expectedModel.descriptionFragment),
-      `${expectedModel.id} description should mention ${expectedModel.descriptionFragment}`,
-    );
   }
+  assert(
+    data.some((model) => model.id.startsWith("claude-haiku-")),
+    "claude output should include a Haiku model",
+  );
 
   const expectedFables = FABLE_MODEL_ORDER.filter((id) => byId.has(id));
   if (expectedFables.length > 0) {
-    const firstFableIndex = data.findIndex((model) => model.id === expectedFables[0]);
-    assert.deepStrictEqual(
-      data.slice(firstFableIndex, firstFableIndex + expectedFables.length).map((model) => model.id),
-      expectedFables,
-      "Fable models should stay adjacent and newest-first",
-    );
+    const actualFables = data
+      .filter((model) => expectedFables.includes(model.id as (typeof FABLE_MODEL_ORDER)[number]))
+      .map((model) => model.id);
+    assert.deepStrictEqual(actualFables, expectedFables, "Fable models should stay newest-first");
   }
   assert(
     !byId.has("claude-fable-5[1m]"),

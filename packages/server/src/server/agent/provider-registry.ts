@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import path from "node:path";
 import type { Logger } from "pino";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
@@ -165,6 +167,7 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
     logger: Logger,
     runtimeSettings?: ProviderRuntimeSettings,
     providerInstance?: ProviderInstanceIdentity,
+    providerId?: string,
   ) => AgentClient;
   /**
    * Release a client that an instance's new runtime replaced, once nothing runs on it. Absent for
@@ -182,8 +185,8 @@ export interface BuildProviderRegistryOptions {
   isDev?: boolean;
   ompRuntime?: OmpRuntime;
   openCodeBridge?: OpenCodeBridge;
-  /** Optional path to persist passively learned Claude context windows across restarts. */
-  claudeContextWindowCachePath?: string;
+  /** Optional directory for per-profile persisted Claude context window caches. */
+  claudeContextWindowCacheDir?: string;
   /** Instance hooks of built-in providers, by provider id. */
   builtinInstanceHooks?: Record<string, ProviderInstanceHooks>;
   /** Where instance directories and secrets live. Without it, instances are not configurable. */
@@ -192,10 +195,11 @@ export interface BuildProviderRegistryOptions {
 
 interface ProviderClientFactoryOptions extends Pick<
   BuildProviderRegistryOptions,
-  "workspaceGitService" | "managedProcesses" | "ompRuntime" | "claudeContextWindowCachePath"
+  "workspaceGitService" | "managedProcesses" | "ompRuntime" | "claudeContextWindowCacheDir"
 > {
   openCodeBridge?: OpenCodeBridge;
   providerInstance?: ProviderInstanceIdentity;
+  providerId?: string;
 }
 
 type ProviderClientFactory = (
@@ -252,7 +256,11 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
     new ClaudeAgentClient({
       logger,
       runtimeSettings,
-      contextWindowCachePath: options?.claudeContextWindowCachePath,
+      contextWindowCachePath: resolveClaudeContextWindowCachePath(
+        options?.claudeContextWindowCacheDir,
+        options?.providerId ?? "claude",
+        runtimeSettings,
+      ),
     }),
   codex: (logger, runtimeSettings, options) =>
     new CodexAppServerAgentClient(logger, runtimeSettings, {
@@ -289,6 +297,24 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
   mock: (logger) => new MockLoadTestAgentClient(logger),
   "mock-slow": () => new MockSlowProviderClient(),
 };
+
+export function resolveClaudeContextWindowCachePath(
+  cacheDir: string | undefined,
+  providerId: string,
+  runtimeSettings: ProviderRuntimeSettings | undefined,
+): string | undefined {
+  if (!cacheDir) {
+    return undefined;
+  }
+  const sortedEnv = runtimeSettings?.env
+    ? Object.entries(runtimeSettings.env).sort(([a], [b]) => a.localeCompare(b))
+    : null;
+  const scopeHash = createHash("sha256")
+    .update(JSON.stringify([providerId, runtimeSettings?.command ?? null, sortedEnv]))
+    .digest("hex")
+    .slice(0, 16);
+  return path.join(cacheDir, `${scopeHash}.json`);
+}
 
 function getCursorACPCommand(
   runtimeSettings: ProviderRuntimeSettings | undefined,
@@ -944,7 +970,7 @@ function registerBuiltinProviders(
     | "managedProcesses"
     | "ompRuntime"
     | "openCodeBridge"
-    | "claudeContextWindowCachePath"
+    | "claudeContextWindowCacheDir"
     | "isDev"
     | "builtinInstanceHooks"
   >,
@@ -966,14 +992,15 @@ function registerBuiltinProviders(
       ...(hooks
         ? { createInstancePort: (input) => createInProcessInstancePort({ ...input, hooks }) }
         : {}),
-      createClient: (logger, runtimeSettings, providerInstance) =>
+      createClient: (logger, runtimeSettings, providerInstance, providerId) =>
         factory(logger, runtimeSettings, {
           workspaceGitService: options.workspaceGitService,
           managedProcesses: options.managedProcesses,
           ompRuntime: options.ompRuntime,
           openCodeBridge: options.openCodeBridge,
-          claudeContextWindowCachePath: options.claudeContextWindowCachePath,
+          claudeContextWindowCacheDir: options.claudeContextWindowCacheDir,
           providerInstance,
+          providerId: providerId ?? definition.id,
         }),
     });
   }
@@ -1061,7 +1088,7 @@ function resolveRegisteredProvider(input: {
       storage: input.instanceStorage,
     }),
     createBaseClient: (logger, settings) =>
-      definition.createClient(logger, settings, instanceIdentity),
+      definition.createClient(logger, settings, instanceIdentity, definition.id),
     retireBaseClient: definition.retireClient,
     contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
   };
@@ -1219,7 +1246,7 @@ function addDerivedProviders(
         storage: instanceStorage,
       }),
       createBaseClient: (logger, settings) =>
-        baseRegistered.createClient(logger, settings, instanceIdentity),
+        baseRegistered.createClient(logger, settings, instanceIdentity, providerId),
       retireBaseClient: baseRegistered.retireClient,
       contract: baseResolved.contract,
     });
@@ -1276,7 +1303,7 @@ export function buildProviderRegistry(
     managedProcesses: options?.managedProcesses,
     ompRuntime: options?.ompRuntime,
     openCodeBridge: options?.openCodeBridge,
-    claudeContextWindowCachePath: options?.claudeContextWindowCachePath,
+    claudeContextWindowCacheDir: options?.claudeContextWindowCacheDir,
     isDev: options?.isDev === true,
     builtinInstanceHooks: options?.builtinInstanceHooks,
   });

@@ -30,6 +30,7 @@ import {
 } from "./provider-snapshot-manager.js";
 import { raceProviderRefreshAbort } from "./provider-refresh-deadline.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
+import { ClaudeAgentClient } from "./providers/claude/agent.js";
 import { getClaudeModels } from "./providers/claude/models.js";
 import { catalogConnection } from "./test-utils/catalog-connection.js";
 
@@ -5392,6 +5393,83 @@ describe("peek", () => {
 
       await manager.getProvider({ provider: "claude", wait: true });
       expect(fetchCatalog).toHaveBeenCalledTimes(3);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
+  test("keeps Claude session guards and controls aligned with the picker after a failed background refresh", async () => {
+    const configDir = createWorkspaceDirectories(1, "claude-bg-incomplete")[0]!;
+    let failDiscovery = false;
+    const claudeClient = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      resolveBinary: async () => process.execPath,
+      resolveVersion: async () => "2.1.400",
+      discoverModels: async () => {
+        if (failDiscovery) {
+          throw new Error("Claude model discovery timed out");
+        }
+        return {
+          claudeCodeVersion: "2.1.400",
+          apiProvider: "firstParty",
+          models: [
+            {
+              value: "default",
+              resolvedModel: "claude-opus-5-7",
+              displayName: "Opus 5.7",
+              description: "Day-0 model",
+              supportsEffort: true,
+              supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+              supportsFastMode: true,
+              supportsThinkingOff: false,
+            },
+          ],
+        };
+      },
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: { claude: claudeClient },
+      providerOverrides: {
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+        pi: { enabled: false },
+        omp: { enabled: false },
+      },
+    });
+    try {
+      const initial = await manager.getProvider({ provider: "claude", wait: true });
+      expect(initial.models?.map((m) => m.id)).toEqual(["claude-opus-5-7"]);
+
+      // A later settings edit triggers a background refresh whose probe fails (incomplete);
+      // the snapshot manager keeps the previous picker rows.
+      failDiscovery = true;
+      writeFileSync(join(configDir, "settings.json"), JSON.stringify({ theme: "dark" }));
+      const retained = await manager.getProvider({ provider: "claude", wait: true });
+      expect(retained.models?.map((m) => m.id)).toEqual(["claude-opus-5-7"]);
+
+      // Controls and session guards must remain in sync with the retained picker catalog.
+      const controls = await claudeClient.listControls({
+        provider: "claude",
+        cwd: configDir,
+        model: "claude-opus-5-7",
+      });
+      expect(controls.controls.map((c) => c.key)).toEqual(["fast_mode", "ultracode"]);
+
+      const session = await claudeClient.createSession({
+        provider: "claude",
+        cwd: configDir,
+        model: "claude-opus-5-7",
+        providerOptions: { fast_mode: true },
+      });
+      try {
+        expect(session.openOptionsPatch).toEqual({});
+      } finally {
+        await session.close();
+      }
     } finally {
       await manager.shutdown();
       manager.destroy();
