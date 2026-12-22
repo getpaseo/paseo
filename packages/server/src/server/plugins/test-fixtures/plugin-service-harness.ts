@@ -1,3 +1,4 @@
+import path from "node:path";
 import pino from "pino";
 import { DaemonConfigStore } from "../../daemon-config-store.js";
 import { PluginService } from "../index.js";
@@ -58,6 +59,7 @@ export function bindTestSessionHost(service: PluginService): PluginService {
     return { closed };
   };
   service.bindPaseoSessionHost({
+    describeHost: () => ({ id: "plugin-service-test", label: "plugin-service-test" }),
     sendPluginNotification: () => ({ status: "delivered" }),
     attachPluginSocket,
     attachPluginScopedSocket: (pluginId, _caller, socket) => attachPluginSocket(pluginId, socket),
@@ -66,19 +68,32 @@ export function bindTestSessionHost(service: PluginService): PluginService {
 }
 
 /**
+ * Creates a PluginService over `store` that keeps its plugin data in `home`.
+ */
+export function createPluginTestServiceForStore({
+  home,
+  store,
+  daemonVersion = "0.4.0",
+  ...dependencies
+}: Partial<ConstructorParameters<typeof PluginService>[3]> & {
+  home: string;
+  store: DaemonConfigStore;
+  daemonVersion?: string;
+}): PluginService {
+  return new PluginService(pino({ level: "silent" }), store, daemonVersion, {
+    dataDirectory: path.join(home, "plugin-data"),
+    ...dependencies,
+  });
+}
+
+/**
  * Creates a PluginService configured for directory plugins with a bound test session host.
  */
 export function createPluginTestService(
   home: string,
   plugins: DirectoryPluginConfigs = {},
-  dependencies: ConstructorParameters<typeof PluginService>[3] = {},
+  dependencies: Partial<ConstructorParameters<typeof PluginService>[3]> = {},
 ): PluginService {
-  return bindTestSessionHost(
-    new PluginService(
-      pino({ level: "silent" }),
-      createPluginTestStore(home, plugins),
-      "0.4.0",
-      dependencies,
-    ),
-  );
+  const store = createPluginTestStore(home, plugins);
+  return bindTestSessionHost(createPluginTestServiceForStore({ home, store, ...dependencies }));
 }

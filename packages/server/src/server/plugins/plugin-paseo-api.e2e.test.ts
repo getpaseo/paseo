@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { EventEmitter, once } from "node:events";
 import { resolveDaemonVersion } from "../daemon-version.js";
+import { getHostName } from "../host-name.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "vitest";
@@ -247,6 +248,185 @@ export default function contribute(server: PluginServerContext) {
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
+  }
+}, 60_000);
+
+/** Installs a server-only plugin on a fresh daemon. `close` shuts down the client and daemon. */
+async function installServerPlugin({ id, source }: { id: string; source: string }) {
+  const pluginDirectory = await createTempDir(`${id}-plugin-`);
+  await writeFile(
+    path.join(pluginDirectory, "paseo-plugin.json"),
+    JSON.stringify({
+      id,
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(path.join(pluginDirectory, "index.server.ts"), source);
+
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.4.0",
+  });
+  const close = async () => {
+    await client.close();
+    await daemon.close();
+  };
+  try {
+    await client.connect();
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await expect(client.installDirectoryPlugin(pluginDirectory)).resolves.toMatchObject({
+      status: "running",
+    });
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return { pluginDirectory, daemon, client, close };
+}
+
+test("a server plugin reads its host and keeps its data directory across its lifecycle", async () => {
+  const source = `import { appendFile, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const remember = defineRpc({ name: "remember", input: z.object({ note: z.string() }), output: z.object({}) });
+const inspect = defineRpc({ name: "inspect", input: z.object({}), output: z.json() });
+
+export default async function contribute(server) {
+  const read = (name) => readFile(path.join(server.dataDir, name), "utf8").catch(() => "");
+  // Fails the load unless the directory exists before contribute runs.
+  await appendFile(path.join(server.dataDir, "starts.txt"), "start\\n");
+  const startedWith = await read("note.txt");
+  server.handle(remember, async ({ note }) => {
+    await writeFile(path.join(server.dataDir, "note.txt"), note);
+    return {};
+  });
+  server.handle(inspect, async (_input, { paseo }) => ({
+    host: server.host,
+    self: (await paseo.hosts.list()).self,
+    dataDir: server.dataDir,
+    startedWith,
+    starts: (await read("starts.txt")).split("\\n").filter(Boolean).length,
+    stops: (await read("stops.txt")).split("\\n").filter(Boolean).length,
+  }));
+  return () => appendFile(path.join(server.dataDir, "stops.txt"), "stop\\n");
+}`;
+
+  const { pluginDirectory, daemon, client, close } = await installServerPlugin({
+    id: "data-dir",
+    source,
+  });
+  const inspect = () => client.invokePluginRpc("data-dir", "inspect", {});
+
+  try {
+    const host = {
+      id: client.getLastServerInfoMessage()?.serverId,
+      label: getHostName(),
+    };
+    const dataDir = path.join(daemon.paseoHome, "plugin-data", "data-dir");
+    await expect(inspect()).resolves.toEqual({
+      host,
+      self: { serverId: host.id, label: host.label },
+      dataDir,
+      startedWith: "",
+      starts: 1,
+      stops: 0,
+    });
+    await client.invokePluginRpc("data-dir", "remember", { note: "kept" });
+
+    await client.reloadPlugin("data-dir");
+    await expect(inspect()).resolves.toMatchObject({ startedWith: "kept", starts: 2, stops: 1 });
+
+    await client.disablePlugin("data-dir");
+    await client.enablePlugin("data-dir");
+    await expect(inspect()).resolves.toMatchObject({ startedWith: "kept", starts: 3, stops: 2 });
+
+    await client.removePlugin("data-dir");
+    await client.installDirectoryPlugin(pluginDirectory);
+    await expect(inspect()).resolves.toMatchObject({ startedWith: "kept", starts: 4, stops: 3 });
+  } finally {
+    await close();
+  }
+}, 60_000);
+
+test("a call-scoped context.paseo kept after its handler returns says so", async () => {
+  const source = `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const retain = defineRpc({ name: "retain", input: z.object({}), output: z.object({}) });
+const reuse = defineRpc({ name: "reuse", input: z.object({}), output: z.record(z.string(), z.string()) });
+
+export default function contribute(server) {
+  let retained;
+  let agent;
+  let derived;
+  server.handle(retain, async (_input, { paseo }) => {
+    retained = paseo;
+    agent = paseo.agents.ref("agent");
+    derived = await paseo.hosts.client((await paseo.hosts.list()).self.serverId);
+    return {};
+  });
+  server.handle(reuse, async () => {
+    const calls = {
+      list: () => retained.agents.list(),
+      queue: () => retained.agents.ref("agent").send("hi", { activeTurnBehavior: "queue" }),
+      retainedHandle: () => agent.send("hi", { activeTurnBehavior: "queue" }),
+      observedList: () => retained.agents.list({ subscribe: {} }),
+      events: () => retained.observeEvents(["project.update"]),
+      listener: () => retained.projects.subscribe(() => {}),
+      hosts: () => retained.hosts.list(),
+      createWorkspace: () => retained.workspaces.create({ source: { kind: "directory", path: "/tmp" } }),
+      config: () => retained.config.get(),
+      providers: () => retained.providers.waitForReady(),
+      accounts: () => retained.access.accounts.list(),
+      createWithId: () => retained.workspaces.create({ source: { kind: "directory", path: "/tmp" }, workspaceId: "wks_chosen" }),
+      derivedHosts: () => derived.hosts.list(),
+      derivedConfig: () => derived.config.get(),
+    };
+    const failures = {};
+    for (const [name, call] of Object.entries(calls)) {
+      try {
+        await call();
+        failures[name] = "resolved";
+      } catch (error) {
+        failures[name] = error.message;
+      }
+    }
+    // The plugin's own client outlives every call.
+    await server.paseo.agents.list();
+    return failures;
+  });
+  return () => {};
+}`;
+
+  const { client, close } = await installServerPlugin({ id: "retained-paseo", source });
+
+  try {
+    await client.invokePluginRpc("retained-paseo", "retain", {});
+
+    const disposed =
+      "Caller-scoped context.paseo cannot be used after its handler returned; use the current handler's context.paseo or server.paseo.";
+    const failures = await client.invokePluginRpc("retained-paseo", "reuse", {});
+    expect(failures).toEqual({
+      list: disposed,
+      queue: disposed,
+      retainedHandle: disposed,
+      observedList: disposed,
+      events: disposed,
+      listener: disposed,
+      hosts: disposed,
+      createWorkspace: disposed,
+      config: disposed,
+      providers: disposed,
+      accounts: disposed,
+      createWithId: disposed,
+      derivedHosts: disposed,
+      derivedConfig: disposed,
+    });
+  } finally {
+    await close();
   }
 }, 60_000);
 
