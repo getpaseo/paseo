@@ -1,10 +1,16 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
+import type { AttachedAgentTool, PluginSessionsRuntime } from "../../plugins/agent-tools.js";
+import { AgentManager } from "../agent-manager.js";
+import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
+import { createPaseoToolCatalog } from "../tools/paseo-tools.js";
 import type { PaseoToolCatalog } from "../tools/types.js";
 import { OpenCodeAgentClient } from "./opencode-agent.js";
 import { OpenCodeBridge } from "./opencode/bridge.js";
@@ -170,6 +176,208 @@ describe("OpenCode bridge adapter", () => {
     await customMcp.close();
   });
 
+  test("gives wrapped sessions with plugin tools dedicated servers scoped to their caller", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-opencode-adapter-"));
+    const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
+    await bridge.start();
+    cleanups.push(async () => {
+      await bridge.close();
+      await rm(paseoHome, { recursive: true, force: true });
+    });
+    const runtime = new TestOpenCodeHarness();
+    const createdClient = new TestOpenCodeClient();
+    const resumedClient = new TestOpenCodeClient();
+    createdClient.sessionCreateResponse = { data: { id: "ses_wrapped_plugin" } };
+    runtime.enqueueClient(createdClient);
+    runtime.enqueueClient(resumedClient);
+    const client = new OpenCodeAgentClient(createTestLogger(), undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+      bridge,
+    });
+
+    const wrapped = await client.createSession(
+      { provider: "opencode", cwd: "/workspace/wrapped" },
+      {
+        agentId: "agent-wrapped-plugin",
+        env: { PASEO_AGENT_ID: "agent-wrapped-plugin" },
+        wrap: ["/opt/sandbox/bin/run", "--profile", "a b"],
+        paseoTools: createPluginCatalog("wrapped_plugin"),
+      },
+    );
+    const resumed = await client.resumeSession(
+      {
+        provider: "opencode",
+        sessionId: "ses_wrapped_resumed",
+        metadata: { cwd: "/workspace/resumed" },
+      },
+      undefined,
+      {
+        agentId: "agent-resumed-plugin",
+        env: { PASEO_AGENT_ID: "agent-resumed-plugin" },
+        wrap: ["/opt/sandbox/bin/run", "--profile", "c d"],
+        paseoTools: createPluginCatalog("resumed_plugin"),
+      },
+    );
+
+    expect(
+      runtime.acquisitions.map(({ kind, wrap, callerAgentId, env }) => ({
+        kind,
+        wrap,
+        callerAgentId,
+        env,
+      })),
+    ).toEqual([
+      {
+        kind: "dedicated",
+        wrap: ["/opt/sandbox/bin/run", "--profile", "a b"],
+        callerAgentId: "agent-wrapped-plugin",
+        env: { PASEO_AGENT_ID: "agent-wrapped-plugin" },
+      },
+      {
+        kind: "dedicated",
+        wrap: ["/opt/sandbox/bin/run", "--profile", "c d"],
+        callerAgentId: "agent-resumed-plugin",
+        env: { PASEO_AGENT_ID: "agent-resumed-plugin" },
+      },
+    ]);
+    await expect(readBridgeContext(bridge, "ses_wrapped_plugin")).resolves.toEqual({
+      env: { PASEO_AGENT_ID: "agent-wrapped-plugin" },
+    });
+    await expect(readBridgeContext(bridge, "ses_wrapped_resumed")).resolves.toEqual({
+      env: { PASEO_AGENT_ID: "agent-resumed-plugin" },
+    });
+    await wrapped.close();
+    await resumed.close();
+  });
+
+  test("rejects plugin tools when the launch has no caller agent ID", async () => {
+    const runtime = new TestOpenCodeHarness();
+    const client = new OpenCodeAgentClient(createTestLogger(), undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const pluginCatalog = createPluginCatalog("missing_caller");
+
+    await expect(
+      client.createSession(
+        { provider: "opencode", cwd: "/workspace/missing-caller" },
+        { env: { PASEO_AGENT_ID: "missing-caller" }, paseoTools: pluginCatalog },
+      ),
+    ).rejects.toThrow("Agent-scoped plugin tools require a caller agent ID");
+    await expect(
+      client.resumeSession(
+        {
+          provider: "opencode",
+          sessionId: "ses_missing_caller",
+          metadata: { cwd: "/workspace/missing-caller" },
+        },
+        undefined,
+        {
+          env: { PASEO_AGENT_ID: "missing-caller" },
+          wrap: ["/opt/sandbox/bin/run"],
+          paseoTools: pluginCatalog,
+        },
+      ),
+    ).rejects.toThrow("Agent-scoped plugin tools require a caller agent ID");
+    expect(runtime.acquisitions).toEqual([]);
+  });
+
+  test("fresh create flows agent.open.before plugin tools into a dedicated OpenCode server", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-opencode-adapter-"));
+    const workdir = path.join(paseoHome, "repo");
+    await mkdir(workdir);
+    const logger = createTestLogger();
+    const bridge = new OpenCodeBridge({ paseoHome, logger });
+    await bridge.start();
+    const runtime = new TestOpenCodeHarness();
+    const pluginClient = new TestOpenCodeClient();
+    pluginClient.sessionCreateResponse = { data: { id: "ses_fresh_plugin" } };
+    runtime.enqueueClient(pluginClient);
+
+    class AvailableOpenCodeAgentClient extends OpenCodeAgentClient {
+      override async isAvailable(): Promise<boolean> {
+        return true;
+      }
+    }
+    const client = new AvailableOpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+      bridge,
+    });
+
+    const pluginTool: AttachedAgentTool = {
+      name: "propose_chat_topic",
+      title: "Propose chat topic",
+      description: "Propose a topic for the current chat.",
+      inputSchema: {
+        type: "object",
+        properties: { topic: { type: "string" } },
+        required: ["topic"],
+      },
+      pluginId: "kontor",
+      pluginInstanceId: "kontor-1",
+    };
+    const attached = new Map<string, AttachedAgentTool[]>();
+    const pluginSessions: PluginSessionsRuntime = {
+      openSession: async (request) => {
+        if (request.purpose === "interactive") attached.set(request.agentId, [pluginTool]);
+        return { ...request, tools: [pluginTool], mcpServers: {}, mcpServerOwners: {} };
+      },
+      sessionLaunched: () => {},
+      sessionLaunchFailed: () => {},
+      refreshSession: async () => ({ stale: false }),
+      sessionTools: (agentId) => attached.get(agentId) ?? [],
+      closeSession: (agentId) => {
+        attached.delete(agentId);
+      },
+      callTool: async () => ({ isError: true, text: "No plugin tools" }),
+    };
+    const storage = new AgentStorage(path.join(paseoHome, "agents"), logger);
+    const providerSnapshotManager = new ProviderSnapshotManager({ logger });
+    const projectConfigStore = createTestProjectConfigStore();
+    let manager: AgentManager;
+    manager = new AgentManager({
+      clients: { opencode: client },
+      registry: storage,
+      logger,
+      pluginSessions,
+      paseoToolCatalogFactory: (context) =>
+        createPaseoToolCatalog({
+          agentManager: manager,
+          agentStorage: storage,
+          providerSnapshotManager,
+          projectConfigStore,
+          logger,
+          ...(context.callerAgentId ? { callerAgentId: context.callerAgentId } : {}),
+          ...(context.paseoToolPolicy ? { paseoToolPolicy: context.paseoToolPolicy } : {}),
+        }),
+    });
+    let agentId: string | undefined;
+    cleanups.push(async () => {
+      if (agentId) await ignoreCleanupFailure(manager.closeAgent(agentId));
+      await ignoreCleanupFailure(manager.flush());
+      await ignoreCleanupFailure(providerSnapshotManager.shutdown());
+      await bridge.close();
+      await ignoreCleanupFailure(storage.flush());
+      await rm(paseoHome, { recursive: true, force: true });
+    });
+
+    const agent = await manager.createAgent(
+      { provider: "opencode", cwd: workdir, model: "big-pickle" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    agentId = agent.id;
+
+    expect(manager.getPluginTools(agent.id).map((tool) => tool.name)).toEqual([
+      "propose_chat_topic",
+    ]);
+    expect(
+      runtime.acquisitions.map(({ kind, callerAgentId }) => ({ kind, callerAgentId })),
+    ).toEqual([{ kind: "dedicated", callerAgentId: agent.id }]);
+  });
+
   test("starts a wrapped session on its own server behind the wrap", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-opencode-adapter-"));
     const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
@@ -208,6 +416,14 @@ describe("OpenCode bridge adapter", () => {
     await shared.close();
   });
 });
+
+async function ignoreCleanupFailure(promise: Promise<unknown>): Promise<void> {
+  try {
+    await promise;
+  } catch {
+    // Cleanup keeps going so later teardown steps still run.
+  }
+}
 
 function createPluginCatalog(name: string): PaseoToolCatalog {
   const pluginTool = {

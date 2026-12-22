@@ -293,18 +293,20 @@ describe("OpenCodeServerManager generations", () => {
     expect(runtime.terminatedPorts).toEqual([4474]);
   });
 
-  test("passes a dedicated launch's caller agent ID to server environment decoration", async () => {
+  test("passes a wrapped dedicated launch's caller agent ID to server environment decoration", async () => {
     const decorations: Array<{ options: { callerAgentId?: string } | undefined }> = [];
-    const { manager } = createTestManager([4482, 4483], {
+    const { manager, runtime } = createTestManager([4482, 4483], {
       decorateServerEnv: (env, options) => {
         decorations.push({ options });
         return { ...env, DECORATED_CALLER: options?.callerAgentId ?? "shared" };
       },
     });
+    const wrap = ["/opt/sandbox/bin/run", "--profile", "a b"] as const;
 
     const shared = await manager.acquireCurrent();
     const dedicated = await manager.acquireDedicated({
       env: {},
+      wrap: [...wrap],
       callerAgentId: "agent-plugin",
     });
 
@@ -314,6 +316,7 @@ describe("OpenCodeServerManager generations", () => {
     ]);
     expect(shared.environment.DECORATED_CALLER).toBe("shared");
     expect(dedicated.environment.DECORATED_CALLER).toBe("agent-plugin");
+    expect(runtime.spawnCalls[1]?.options.wrap).toEqual([...wrap]);
     await shared.release();
     await dedicated.release();
   });
