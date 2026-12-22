@@ -78,6 +78,7 @@ import { fork } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
+import pLimit, { type LimitFunction } from "p-limit";
 import type pino from "pino";
 import {
   PROVIDER_CAPABILITIES,
@@ -282,6 +283,7 @@ interface LoadedPlugin {
   tunnelExposures: Map<string, RemoteTunnelExposure>;
   sessionSocket: PluginSessionSocket | null;
   sessionClosed: Promise<void> | null;
+  processExited: boolean;
 }
 
 /** The session socket a loaded plugin currently speaks through. */
@@ -341,7 +343,12 @@ interface PluginRuntimeDependencies {
   isPluginRequired?: (pluginId: string) => boolean;
   spawnChild?: () => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
+  /** How many plugin processes may be initializing at once. */
+  launchSlots?: LimitFunction;
 }
+
+// Plugin processes use the most memory while initializing, and daemons run under a memory cap.
+const DEFAULT_LAUNCH_CONCURRENCY = 4;
 
 interface PluginLogTail {
   entries: PluginLogEntry[];
@@ -520,6 +527,9 @@ function send(child: PluginChild, message: PluginProcessRequest): Promise<void> 
 export class PluginRuntime {
   readonly authentication: AuthenticationService;
   private readonly plugins = new Map<string, LoadedPlugin>();
+  /** Launched plugins waiting for their publish turn. They can be stopped like published ones. */
+  private readonly awaitingPublication = new Set<LoadedPlugin>();
+  private readonly launchSlots: LimitFunction;
   private readonly pendingEvents = new Set<Promise<void>>();
   private readonly logTails = new Map<string, PluginLogTail>();
   private readonly logger: pino.Logger;
@@ -542,6 +552,7 @@ export class PluginRuntime {
       logger: this.logger,
     });
     this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
+    this.launchSlots = dependencies.launchSlots ?? pLimit(DEFAULT_LAUNCH_CONCURRENCY);
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
       deliver: (notification) => this.requireSessionHost().sendPluginNotification(notification),
@@ -580,6 +591,7 @@ export class PluginRuntime {
     pluginId: string,
     configuredPath: string,
     canPublish: () => boolean = () => true,
+    publishTurn: Promise<unknown> = Promise.resolve(),
   ): Promise<void> {
     if (this.plugins.has(pluginId)) throw new Error(`Plugin is already running: ${pluginId}`);
     this.appendLog(pluginId, "stdout", "[paseo] Loading plugin");
@@ -593,21 +605,13 @@ export class PluginRuntime {
         throw error;
       },
     );
-    if (!canPublish()) {
-      await this.stopPlugin(loaded);
-      throw new Error(`Plugin start cancelled: ${pluginId}`);
-    }
-    try {
-      loaded.authenticationBridge?.publish(loaded.authenticationSources);
-    } catch (error) {
-      await this.stopPlugin(loaded);
-      throw error;
-    }
-    this.plugins.set(pluginId, loaded);
-    this.appendLog(pluginId, "stdout", "[paseo] Plugin ready");
+    await this.publishPlugin({ loaded, publishTurn, canPublish });
   }
 
-  async startBuiltinPlugin(input: { id: string; directory: string }): Promise<void> {
+  async startBuiltinPlugin(
+    input: { id: string; directory: string },
+    publishTurn: Promise<unknown> = Promise.resolve(),
+  ): Promise<void> {
     if (this.plugins.has(input.id)) throw new Error(`Plugin is already running: ${input.id}`);
     this.appendLog(input.id, "stdout", "[paseo] Loading plugin");
     const directory = path.resolve(input.directory);
@@ -623,14 +627,33 @@ export class PluginRuntime {
       bundle: "",
       clientBundle: bundles.clientBundle ?? "",
     });
+    await this.publishPlugin({ loaded, publishTurn, canPublish: () => true });
+  }
+
+  private async publishPlugin(input: {
+    loaded: LoadedPlugin;
+    publishTurn: Promise<unknown>;
+    canPublish: () => boolean;
+  }): Promise<void> {
+    const { loaded, publishTurn, canPublish } = input;
+    this.awaitingPublication.add(loaded);
+    await Promise.allSettled([publishTurn]);
+    // Whoever stopped the plugin while it waited has already removed it.
+    if (!this.awaitingPublication.delete(loaded)) {
+      throw new Error(`Plugin start cancelled: ${loaded.id}`);
+    }
     try {
+      // Another start of this ID can publish while this one waits.
+      if (this.plugins.has(loaded.id)) throw new Error(`Plugin is already running: ${loaded.id}`);
+      if (loaded.processExited) throw new Error(`Plugin process exited: ${loaded.id}`);
+      if (!canPublish()) throw new Error(`Plugin start cancelled: ${loaded.id}`);
       loaded.authenticationBridge?.publish(loaded.authenticationSources);
     } catch (error) {
       await this.stopPlugin(loaded);
       throw error;
     }
-    this.plugins.set(input.id, loaded);
-    this.appendLog(input.id, "stdout", "[paseo] Plugin ready");
+    this.plugins.set(loaded.id, loaded);
+    this.appendLog(loaded.id, "stdout", "[paseo] Plugin ready");
   }
 
   async validatePlugin(configuredPath: string): Promise<void> {
@@ -638,9 +661,12 @@ export class PluginRuntime {
   }
 
   async stopPluginById(pluginId: string): Promise<boolean> {
-    const loaded = this.plugins.get(pluginId);
+    const loaded =
+      this.plugins.get(pluginId) ??
+      [...this.awaitingPublication].find((waiting) => waiting.id === pluginId);
     if (!loaded) return false;
     this.plugins.delete(pluginId);
+    this.awaitingPublication.delete(loaded);
     this.notifications.clearPlugin(pluginId);
     this.rejectPending(loaded, `Plugin stopped: ${pluginId}`);
     await this.stopPlugin(loaded);
@@ -1725,8 +1751,9 @@ export class PluginRuntime {
   }
 
   async stopAll(): Promise<void> {
-    const loaded = [...this.plugins.values()];
+    const loaded = [...this.plugins.values(), ...this.awaitingPublication];
     this.plugins.clear();
+    this.awaitingPublication.clear();
     this.notifications.clearAll();
     for (const plugin of loaded) {
       this.rejectPending(plugin, `Plugin stopped: ${plugin.id}`);
@@ -1774,16 +1801,20 @@ export class PluginRuntime {
         tunnelExposures: new Map(),
         sessionSocket: null,
         sessionClosed: null,
+        processExited: false,
       };
     }
-    return this.launchPlugin({
-      pluginId,
-      name: manifest.name ?? pluginId,
-      pluginDirectory: directory,
-      requirements: manifest.requirements,
-      child: this.spawnChild(),
-      bundle: serverBundle,
-      clientBundle: bundles.clientBundle ?? "",
+    return this.launchSlots(async () => {
+      if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+      return this.launchPlugin({
+        pluginId,
+        name: manifest.name ?? pluginId,
+        pluginDirectory: directory,
+        requirements: manifest.requirements,
+        child: this.spawnChild(),
+        bundle: serverBundle,
+        clientBundle: bundles.clientBundle ?? "",
+      });
     });
   }
 
@@ -1819,6 +1850,7 @@ export class PluginRuntime {
     });
     let loaded: LoadedPlugin | null = null;
     let ready: Extract<PluginProcessMessage, { type: "ready" }>;
+    let childClosed = false;
     try {
       ready = await new Promise<Extract<PluginProcessMessage, { type: "ready" }>>(
         (resolve, reject) => {
@@ -1876,6 +1908,7 @@ export class PluginRuntime {
             }
           });
           child.on("close", () => {
+            childClosed = true;
             session.socket.peerClosed();
             if (!loaded) {
               fail(new Error(`Plugin ${pluginId} exited during initialization`));
@@ -1897,6 +1930,8 @@ export class PluginRuntime {
           }).catch(fail);
         },
       );
+      // "close" can follow "ready" before this resumes, too late to reject the wait above.
+      if (childClosed) throw new Error(`Plugin ${pluginId} exited during initialization`);
     } catch (error) {
       authenticationBridge.close();
       session.socket.close();
@@ -1934,6 +1969,7 @@ export class PluginRuntime {
       tunnelExposures: new Map(),
       sessionSocket: session.socket,
       sessionClosed: sessionAttachment.closed,
+      processExited: false,
     };
     session.plugin = loaded;
     this.logger.info(
@@ -2043,8 +2079,9 @@ export class PluginRuntime {
   }
 
   /**
-   * A published plugin whose process is still up. Anything else is either still
-   * loading or being torn down, and must not get a new session.
+   * A published plugin, or one in `awaitingPublication`, whose process is still
+   * up. Anything else is either still loading or being torn down, and must not
+   * get a new session.
    */
   private canReattachPluginSession(input: {
     session: PluginSessionBinding;
@@ -2052,8 +2089,11 @@ export class PluginRuntime {
     child: PluginChild;
   }): boolean {
     const { session, pluginId, child } = input;
+    const { plugin } = session;
     return (
-      session.plugin !== null && this.plugins.get(pluginId) === session.plugin && child.connected
+      plugin !== null &&
+      (this.plugins.get(pluginId) === plugin || this.awaitingPublication.has(plugin)) &&
+      child.connected
     );
   }
 
@@ -2438,6 +2478,7 @@ export class PluginRuntime {
   }
 
   private async handleChildClose(loaded: LoadedPlugin): Promise<void> {
+    loaded.processExited = true;
     loaded.sessionSocket?.peerClosed();
     const wasPublished = this.plugins.get(loaded.id) === loaded;
     loaded.authenticationBridge?.close();
@@ -2482,7 +2523,8 @@ export class PluginRuntime {
       this.appendLog(loaded.id, "stdout", "[paseo] Plugin stopped");
       return;
     }
-    if (child.killed) {
+    // A child that is already gone emits no further "close" to wait for.
+    if (child.killed || loaded.processExited) {
       sessionSocket.peerClosed();
       await sessionClosed;
       this.appendLog(loaded.id, "stdout", "[paseo] Plugin stopped");
