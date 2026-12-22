@@ -9,13 +9,14 @@ mod tests;
 
 use gpui::{Keystroke, Modifiers, Pixels, Point, ScrollDelta, Size};
 use paseo_ghostty_vt::{
-    Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseEncoder, MouseEvent,
+    Error, Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseEncoder, MouseEvent,
     MouseTracking, Pointer, SurfaceGeometry, Terminal, WheelDirection,
 };
+use rn_gpui_module::{log_error, ModuleError};
 
 use crate::session::{TerminalSession, Wheeled};
 use keys::{is_app_shortcut, physical_key, PhysicalKey};
-pub use keys::{AppShortcut, Intent, Platform};
+pub use keys::{AppShortcut, Intent, Platform, INTERRUPT};
 use wheel::WheelAccumulator;
 
 /// One wheel or trackpad event over the grid.
@@ -196,10 +197,8 @@ impl TerminalInput {
             pointer,
             any_button_pressed: false,
         };
-        self.mouse
-            .encode(terminal, &geometry, &event)
-            .map(|report| report.repeat(steps))
-            .unwrap_or_default()
+        let report = self.mouse.encode(terminal, &geometry, &event);
+        encoded("mouse", report).repeat(steps)
     }
 
     fn encode(&mut self, terminal: &Terminal, keystroke: &Keystroke, action: KeyAction) -> Vec<u8> {
@@ -245,7 +244,7 @@ impl TerminalInput {
             unshifted,
             composing: false,
         };
-        self.keys.encode(terminal, &event).unwrap_or_default()
+        encoded("key", self.keys.encode(terminal, &event))
     }
 
     /// Whether the modifiers make the key itself matter, not what the layout
@@ -253,6 +252,18 @@ impl TerminalInput {
     fn types_from_key_name(&self, modifiers: Modifiers) -> bool {
         modifiers.control || (self.platform == Platform::Mac && modifiers.alt)
     }
+}
+
+/// The bytes of an encoding, or none and a log line if it failed. The line says
+/// nothing about what was typed.
+fn encoded(operation: &str, result: Result<Vec<u8>, Error>) -> Vec<u8> {
+    result.unwrap_or_else(|error| {
+        log_error(
+            &format!("PaseoGhosttyTerminalView {operation} encoding"),
+            &ModuleError::new(error.to_string()),
+        );
+        Vec::new()
+    })
 }
 
 /// Where Ghostty's legacy encoding sends an escape sequence and Paseo's other

@@ -224,8 +224,11 @@ impl ViewerSlot {
 }
 
 impl State {
+    /// Wakes the viewers, unless a replay is still building the screen up.
     fn repaint(&mut self) {
-        self.viewers.iter_mut().for_each(ViewerSlot::wake);
+        if !self.replaying {
+            self.viewers.iter_mut().for_each(ViewerSlot::wake);
+        }
     }
 
     fn render_hold(&self) -> Option<HoldId> {
@@ -331,9 +334,7 @@ impl TerminalSession {
             Wheeled::Send(bytes) => bytes,
             Wheeled::Scroll(rows) => {
                 terminal.scroll_delta(rows);
-                if !state.replaying {
-                    state.repaint();
-                }
+                state.repaint();
                 Vec::new()
             }
         }
@@ -349,9 +350,7 @@ impl TerminalSession {
             return;
         }
         terminal.scroll_to_bottom();
-        if !state.replaying {
-            state.repaint();
-        }
+        state.repaint();
     }
 
     /// The viewport to paint, or `None` without a terminal.
@@ -376,9 +375,7 @@ impl TerminalSession {
         if let Some(terminal) = state.terminal.as_mut() {
             terminal.release_render_hold(id.hold);
         }
-        if !state.replaying {
-            state.repaint();
-        }
+        state.repaint();
     }
 
     fn change(
@@ -550,6 +547,20 @@ pub(crate) mod tests {
         assert!(wakeups.try_recv().is_ok());
         assert!(modes.alternate_screen);
         assert!(!modes.bracketed_paste);
+    }
+
+    #[test]
+    fn moving_the_viewport_during_a_replay_wakes_nobody() {
+        let (registry, session) = session();
+        let (_viewer, wakeups) = registry.attach("a", true);
+        let _ = wakeups.try_recv();
+        session.replay_begin();
+        session.write("line\r\n".repeat(100).as_bytes());
+
+        session.wheel(|_| Wheeled::Scroll(-3));
+        assert!(wakeups.try_recv().is_err());
+        session.scroll_to_bottom();
+        assert!(wakeups.try_recv().is_err());
     }
 
     #[test]

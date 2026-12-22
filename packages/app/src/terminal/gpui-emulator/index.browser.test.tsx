@@ -1,5 +1,5 @@
 import { DEFAULT_TERMINAL_INPUT_MODE_STATE } from "@getpaseo/protocol/terminal-input-mode";
-import React, { act, createRef, useImperativeHandle } from "react";
+import React, { act, createRef, useImperativeHandle, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -64,7 +64,12 @@ function createTerminalHost() {
   };
 
   function Surface(props: GhosttySurfaceProps) {
-    surface = props;
+    useLayoutEffect(() => {
+      surface = props;
+      return () => {
+        surface = null;
+      };
+    });
     useImperativeHandle(props.ref, () => handle, []);
     return null;
   }

@@ -12,7 +12,7 @@ use gpui::{
 use react_native_gpui::extensions::input::EditCommand;
 use react_native_gpui::extensions::InteractiveComponent;
 
-use crate::input::{AppShortcut, Intent, Platform, TerminalInput};
+use crate::input::{AppShortcut, Intent, Platform, TerminalInput, INTERRUPT};
 use crate::session::TerminalSession;
 use crate::surface::{SurfaceEvent, TerminalSurface};
 
@@ -150,7 +150,7 @@ impl Controller {
             }
             Intent::CopyOrInterrupt => {
                 if !self.copy_selection(cx) {
-                    self.type_bytes(&session, b"\x03".to_vec());
+                    self.type_bytes(&session, INTERRUPT.to_vec());
                 }
             }
             Intent::Send(bytes) => self.type_bytes(&session, bytes.to_vec()),

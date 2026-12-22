@@ -1,0 +1,37 @@
+[
+  { "chord": "cmd-left", "event": { "key": "ArrowLeft", "metaKey": true }, "sends": "\u0001" },
+  { "chord": "cmd-right", "event": { "key": "ArrowRight", "metaKey": true }, "sends": "\u0005" },
+  { "chord": "cmd-backspace", "event": { "key": "Backspace", "metaKey": true }, "sends": "\u0015" },
+  { "chord": "alt-left", "event": { "key": "ArrowLeft", "altKey": true }, "sends": "\u001bb" },
+  { "chord": "alt-right", "event": { "key": "ArrowRight", "altKey": true }, "sends": "\u001bf" },
+  { "chord": "left", "event": { "key": "ArrowLeft" }, "sends": null },
+  { "chord": "right", "event": { "key": "ArrowRight" }, "sends": null },
+  { "chord": "cmd-up", "event": { "key": "ArrowUp", "metaKey": true }, "sends": null },
+  { "chord": "alt-down", "event": { "key": "ArrowDown", "altKey": true }, "sends": null },
+  { "chord": "alt-backspace", "event": { "key": "Backspace", "altKey": true }, "sends": null },
+  {
+    "chord": "cmd-shift-right",
+    "event": { "key": "ArrowRight", "metaKey": true, "shiftKey": true },
+    "sends": null
+  },
+  {
+    "chord": "ctrl-cmd-right",
+    "event": { "key": "ArrowRight", "metaKey": true, "ctrlKey": true },
+    "sends": null
+  },
+  {
+    "chord": "alt-cmd-right",
+    "event": { "key": "ArrowRight", "metaKey": true, "altKey": true },
+    "sends": null
+  },
+  {
+    "chord": "alt-shift-left",
+    "event": { "key": "ArrowLeft", "altKey": true, "shiftKey": true },
+    "sends": null
+  },
+  {
+    "chord": "ctrl-alt-left",
+    "event": { "key": "ArrowLeft", "altKey": true, "ctrlKey": true },
+    "sends": null
+  }
+]

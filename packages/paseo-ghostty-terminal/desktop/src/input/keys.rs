@@ -47,7 +47,7 @@ pub struct PhysicalKey {
 pub enum Intent {
     Paste,
     Copy,
-    /// Copies the selection, and interrupts the program when there is none.
+    /// Copies the selection, and sends [`INTERRUPT`] when there is none.
     CopyOrInterrupt,
     /// Sends these bytes whatever the program's keyboard modes are.
     Send(&'static [u8]),
@@ -57,7 +57,7 @@ pub enum Intent {
 
 /// Ctrl+C is always the legacy byte, even under the Kitty keyboard protocol, as
 /// in Paseo's other terminals: the app also reads it to cancel an upload.
-const INTERRUPT: Intent = Intent::Send(b"\x03");
+pub const INTERRUPT: &[u8] = b"\x03";
 
 /// Whether the press is the terminal's, and if so what for. `None` leaves it to
 /// the app, the menu or an input method.
@@ -109,7 +109,7 @@ pub fn intent(
             }
         }
         if ctrl_only && name == "c" {
-            return Some(INTERRUPT);
+            return Some(Intent::Send(INTERRUPT));
         }
     } else {
         if mods.control && !mods.alt && name == "v" {

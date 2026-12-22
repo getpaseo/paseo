@@ -89,18 +89,24 @@ fn keys_follow_the_programs_keyboard_modes() {
     assert_eq!(sent(Linux, "\x1b[>1u", "shift-enter"), "\x1b[13;2u");
 }
 
+/// The cases Paseo's web terminal is held to as well.
 #[test]
 fn a_mac_keeps_its_line_editing_keys() {
-    for (source, bytes) in [
-        ("cmd-left", "\x01"),
-        ("cmd-right", "\x05"),
-        ("cmd-backspace", "\x15"),
-        ("alt-left", "\x1bb"),
-        ("alt-right", "\x1bf"),
-        ("ctrl-w", "\x17"),
-    ] {
-        assert_eq!(sent(Mac, "", source), bytes, "{source}");
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/mac-editing-keys.json")).unwrap();
+    let input = TerminalInput::new(Mac);
+
+    for case in cases.as_array().unwrap() {
+        let chord = case["chord"].as_str().unwrap();
+        // The parser only reads static strings.
+        let pressed = keystroke(chord.to_owned().leak());
+        let fixed = match input.intent(&pressed) {
+            Some(Intent::Send(bytes)) => Some(std::str::from_utf8(bytes).unwrap()),
+            _ => None,
+        };
+        assert_eq!(fixed, case["sends"].as_str(), "{chord}");
     }
+    assert_eq!(sent(Mac, "", "ctrl-w"), "\x17");
 }
 
 #[test]

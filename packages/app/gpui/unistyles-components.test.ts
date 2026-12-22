@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { transformSync } from "@babel/core";
 import { parse } from "@babel/parser";
 import { build } from "esbuild";
 import { describe, expect, test } from "vitest";
@@ -15,6 +16,21 @@ const REPO_ROOT = path.resolve(GPUI_DIR, "../../..");
 // every such path to this one adapter.
 const ADAPTER = path.join(GPUI_DIR, "adapters/unistyles-components.js");
 const NOT_REDIRECTED_FROM_REACT_NATIVE = new Set(["NativeText", "NativeView"]);
+const TEXT_INPUT_STATE = path.join(
+  GPUI_DIR,
+  "node_modules/@react-native-gpui/core/src-gpui/Libraries/Components/TextInput/TextInputState.desktop.js",
+);
+
+function withoutFlowTypes(file: string): string {
+  const stripped = transformSync(readFileSync(file, "utf8"), {
+    babelrc: false,
+    configFile: false,
+    parserOpts: { plugins: [["flow", { all: true }]] },
+    plugins: [require.resolve("@babel/plugin-transform-flow-strip-types")],
+  });
+  if (!stripped?.code) throw new Error(`Could not strip Flow types from ${file}`);
+  return stripped.code;
+}
 
 function unistylesWrappedComponents(): string[] {
   const unistylesRoot = path.dirname(require.resolve("react-native-unistyles/package.json"));
@@ -51,20 +67,26 @@ async function runAdapterModuleProbe(scriptBody: string) {
         path: "fake-react-native",
         namespace: "fake-rn",
       }));
+      // The focus state is the runtime's own. Only the two calls it makes into
+      // the renderer are stood in for.
       pluginBuild.onResolve({ filter: /\/TextInputState$/ }, () => ({
-        path: "fake-text-input-state",
-        namespace: "fake-focus",
+        path: TEXT_INPUT_STATE,
+        namespace: "flow",
       }));
-      pluginBuild.onLoad({ filter: /.*/, namespace: "fake-focus" }, () => ({
+      pluginBuild.onLoad({ filter: /.*/, namespace: "flow" }, () => ({
+        loader: "js",
+        resolveDir: path.dirname(TEXT_INPUT_STATE),
+        contents: withoutFlowTypes(TEXT_INPUT_STATE),
+      }));
+      pluginBuild.onResolve({ filter: /\/(codegenNativeCommands|RendererProxy)$/ }, () => ({
+        path: "renderer",
+        namespace: "renderer",
+      }));
+      pluginBuild.onLoad({ filter: /.*/, namespace: "renderer" }, () => ({
         loader: "js",
         contents: `
-          let focused = null;
-          export default {
-            currentlyFocusedInput: () => focused,
-            focusInput: (input) => {
-              focused = input;
-            },
-          };
+          export default () => ({ focus() {}, blur() {} });
+          export const findNodeHandle = () => null;
         `,
       }));
       pluginBuild.onLoad({ filter: /.*/, namespace: "fake-rn" }, () => ({

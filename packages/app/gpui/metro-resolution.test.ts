@@ -514,6 +514,23 @@ describe("GPUI Metro platform rule", () => {
     };
   }
 
+  // The Unistyles adapter publishes this module as `TextInput.State`.
+  test("the GPUI focus state is the runtime's desktop one", () => {
+    const resolve = createDesktopResolver();
+
+    expect(
+      resolve(
+        path.join(GPUI_DIR, "adapters/unistyles-components.js"),
+        "react-native/Libraries/Components/TextInput/TextInputState",
+      ),
+    ).toBe(
+      path.join(
+        GPUI_DIR,
+        "node_modules/@react-native-gpui/core/src-gpui/Libraries/Components/TextInput/TextInputState.desktop.js",
+      ),
+    );
+  });
+
   test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
     const { visited, bareImports } = walkGpuiImportGraph(
       path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx"),
