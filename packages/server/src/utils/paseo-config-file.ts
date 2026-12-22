@@ -1,5 +1,5 @@
 import { constants, type Stats } from "node:fs";
-import { lstat, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { link, lstat, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import pLimit from "p-limit";
@@ -740,25 +740,64 @@ export class ProjectConfigStore {
         if (Buffer.byteLength(content) > MAX_PASEO_CONFIG_BYTES) {
           return { ok: false, error: { code: "invalid_project_config" } };
         }
-        const tempPath = join(
-          root,
-          `.${PASEO_CONFIG_FILE_NAME}.${process.pid}.${randomUUID()}.tmp`,
-        );
+        const configPath = resolvePaseoConfigPath(root);
+        const tempBase = join(root, `.${PASEO_CONFIG_FILE_NAME}.${process.pid}.${randomUUID()}`);
+        const tempPath = `${tempBase}.tmp`;
+        // Holds the file moved aside, so an external write can't land between check and replace.
+        const previousPath = `${tempBase}.prev`;
+        let captured = false;
+        const restore = async () => {
+          // link() fails if an external writer created a newer paseo.json meanwhile; keep theirs.
+          await link(previousPath, configPath).catch(() => undefined);
+        };
         try {
           await writeFile(tempPath, content, { flag: "wx" });
           const savedStats = await stat(tempPath);
           const savedRevision = revision(savedStats);
-          const { stats: currentStats } = await inspect(root);
+          captured = await rename(configPath, previousPath).then(
+            () => true,
+            (error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return false;
+              throw error;
+            },
+          );
+          const currentStats = captured ? await stat(previousPath) : null;
           if (currentStats) admit(currentStats);
           const currentRevision = currentStats ? revision(currentStats) : null;
           if (!paseoConfigRevisionsEqual(currentRevision, input.expectedRevision)) {
             return { ok: false, error: { code: "stale_project_config", currentRevision } };
           }
-          // Serialized against daemon edits. External writers still have the existing
-          // optimistic stat/rename race; revision tokens remain mtime + size.
-          await rename(tempPath, resolvePaseoConfigPath(root));
+          try {
+            await link(tempPath, configPath);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            captured = false;
+            return {
+              ok: false,
+              error: {
+                code: "stale_project_config",
+                currentRevision: await statPaseoConfigPath(root),
+              },
+            };
+          }
+          // A writer that opened the old file before it moved aside may still have written to it.
+          if (
+            captured &&
+            fingerprint({ stats: await stat(previousPath) }) !==
+              fingerprint({ stats: currentStats })
+          ) {
+            await rename(previousPath, configPath);
+            captured = false;
+            return {
+              ok: false,
+              error: {
+                code: "stale_project_config",
+                currentRevision: await statPaseoConfigPath(root),
+              },
+            };
+          }
           // Remember what was saved without another read, so a late check right after the save
-          // still has a config to show. A rename that changes ctime only costs the next check a reload.
+          // still has a config to show. A link that changes ctime only costs the next check a reload.
           this.commitSnapshot({
             root,
             next: {
@@ -769,11 +808,14 @@ export class ProjectConfigStore {
             },
             notifyIfCold: true,
           });
+          captured = false;
           return { ok: true, config: parsed.data, revision: savedRevision };
         } catch {
           return { ok: false, error: { code: "write_failed" } };
         } finally {
+          if (captured) await restore();
           await rm(tempPath, { force: true }).catch(() => undefined);
+          await rm(previousPath, { force: true }).catch(() => undefined);
         }
       },
     });
