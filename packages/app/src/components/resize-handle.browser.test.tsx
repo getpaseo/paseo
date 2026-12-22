@@ -9,7 +9,7 @@ import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { mouse, resizeTo } from "@/test/resize";
+import { mouse, nextFrames, resizeTo } from "@/test/resize";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { SplitNode } from "@/stores/workspace-layout-store";
 import { SplitLayout } from "./split-layout";
@@ -315,11 +315,17 @@ describe("split divider", () => {
     try {
       await mouse("mouseMoved", x, y, 0);
       await mouse("mousePressed", x, y);
+      try {
+        window.scrollTo(80, 0);
+        expect(window.scrollX).toBe(80);
+        await expect.poll(() => window.scrollX).toBe(0);
+      } finally {
+        await mouse("mouseReleased", x, y);
+      }
       window.scrollTo(80, 0);
+      await nextFrames();
       expect(window.scrollX).toBe(80);
-      await expect.poll(() => window.scrollX).toBe(0);
     } finally {
-      await mouse("mouseReleased", x, y);
       window.scrollTo(0, 0);
       overflow.remove();
     }
