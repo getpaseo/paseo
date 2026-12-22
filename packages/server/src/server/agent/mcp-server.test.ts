@@ -7948,7 +7948,7 @@ describe("update_schedule MCP tool", () => {
       id: "schedule-1",
       provider: "codex/gpt-5.4",
       mode: "full-access",
-      cwd: "/home/user/project",
+      cwd: REPO_CWD,
       expiresIn: "1h",
     });
 
@@ -7959,7 +7959,7 @@ describe("update_schedule MCP tool", () => {
         provider: "codex",
         model: "gpt-5.4",
         modeId: "full-access",
-        cwd: "/home/user/project",
+        cwd: REPO_CWD,
       },
     });
     expect(updateInput?.expiresAt).toEqual(expect.any(String));
