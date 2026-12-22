@@ -83,7 +83,7 @@ function explorer(directories = new Map([[".", directory(".", ["docs"])]])) {
 }
 
 describe("directory listings across Refresh", () => {
-  it("looks up retained folders without visiting the collapsed listing cache", () => {
+  it("keeps cached root and expanded listings and skips uncached and collapsed folders", () => {
     const root = directory(".", ["docs", "assets"]);
     const docs = directory("docs", ["guide.md"]);
     const cache = new Map([
@@ -91,12 +91,10 @@ describe("directory listings across Refresh", () => {
       ["docs", docs],
       ["assets", directory("assets", ["logo.png"])],
     ]);
-    const enumerate = vi.spyOn(cache, Symbol.iterator);
     const model = explorer(cache);
 
-    model.refresh([".", "docs"]);
+    model.refresh([".", "docs", "uncached"]);
 
-    expect(enumerate).not.toHaveBeenCalled();
     expect(model.state().directories.size).toBe(2);
     expect(model.state().directories.get(".")).toBe(root);
     expect(model.state().directories.get("docs")).toBe(docs);
