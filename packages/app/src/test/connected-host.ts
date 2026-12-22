@@ -90,7 +90,7 @@ export async function connectHostRuntime(input: {
     deps: {
       getClientId: async () => "connected-host-test",
       createClient: () => client,
-      connectToDaemon: async () => ({ client, serverId, hostname: "host", signedInAnew: false }),
+      connectToDaemon: async () => ({ client, serverId, hostname: "host" }),
       mountClientHandlers: () => noop,
     },
   });

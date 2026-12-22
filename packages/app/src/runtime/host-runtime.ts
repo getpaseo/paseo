@@ -299,17 +299,15 @@ export interface HostRuntimeStorage {
 export interface AdoptedConnection {
   connectionId: string;
   existingClient: DaemonClient;
-  /** The client took a new login, so the credential the host was using is no longer needed. */
-  signedInAnew: boolean;
 }
 
 type PasswordSignIn =
-  | { status: "signed_in"; connectionId: string; client: DaemonClient; signedInAnew: boolean }
+  | { status: "signed_in"; connectionId: string; client: DaemonClient }
   | Exclude<HostPasswordSubmissionResult, { status: "online" }>;
 
 export interface HostRuntimeStartOptions {
   autoProbe?: boolean;
-  initialConnection?: Omit<AdoptedConnection, "signedInAnew">;
+  initialConnection?: AdoptedConnection;
 }
 
 const PROBE_TICK_MS = 2_000;
@@ -844,7 +842,7 @@ function createDefaultDeps(
         );
         try {
           await client.connect();
-          return { client, serverId: host.serverId, hostname: null, signedInAnew: false };
+          return { client, serverId: host.serverId, hostname: null };
         } catch (error) {
           await client.close();
           throw error;
@@ -1072,8 +1070,8 @@ export class HostRuntimeController {
       // Each connection gets its share of the time left, so one that hangs cannot use it all.
       const share = (deadline - Date.now()) / (connections.length - index);
       try {
-        const { signedInAnew } = await probeClient(client, share, attempt.signal);
-        return { status: "signed_in", connectionId: connection.id, client, signedInAnew };
+        await probeClient(client, share, attempt.signal);
+        return { status: "signed_in", connectionId: connection.id, client };
       } catch (error) {
         const rejection = getConnectionHelloRejection(error);
         if (rejection) return { status: "rejected", rejection };
@@ -1175,7 +1173,8 @@ export class HostRuntimeController {
     // Only a new login leaves the replaced credential unused, and until its key is stored a
     // relaunch still signs in with that one.
     const unused =
-      adopted.signedInAnew && (await this.deviceKeys.isAdmittedKeyStored(this.host.serverId));
+      adopted.existingClient.signedInAnew &&
+      (await this.deviceKeys.isAdmittedKeyStored(this.host.serverId));
     if (!unused) {
       await replaced.close().catch(() => undefined);
       return;
@@ -2314,17 +2313,12 @@ function withPassword(host: HostProfile, password: string): HostProfile {
   return password ? { ...rest, password } : rest;
 }
 
-/** A host with accounts keeps this device signed in by its key, so nothing there keeps a password. */
-function passwordAfterSignIn(input: {
-  probe: DaemonProbeResult<DaemonClient>;
-  invite: string | undefined;
-  password: string | undefined;
-}): { password: string | undefined; clearPassword: boolean } {
-  const { probe, invite, password } = input;
-  if (probe.client.getLastServerInfoMessage()?.features?.daemonAccounts === true) {
-    return { password: undefined, clearPassword: Boolean(invite || password) };
-  }
-  return { password, clearPassword: Boolean(invite && !password) };
+/**
+ * What a host keeps of a password it admitted. One with accounts keeps this device signed in by its
+ * key, so it keeps none; an older one needs it to connect again.
+ */
+function passwordToKeep(client: DaemonClient, admitted: string): string {
+  return client.getLastServerInfoMessage()?.features?.daemonAccounts === true ? "" : admitted;
 }
 
 async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
@@ -2760,14 +2754,7 @@ export class HostRuntimeStore {
         endpoint,
         useTls: input.useTls ?? false,
       },
-      ...(input.existingClient
-        ? {
-            adopt: {
-              client: input.existingClient,
-              signedInAnew: input.existingClient.signedInAnew,
-            },
-          }
-        : {}),
+      ...(input.existingClient ? { adopt: input.existingClient } : {}),
     });
   }
 
@@ -2830,14 +2817,15 @@ export class HostRuntimeStore {
       deviceKeys: this.deviceKeys,
     });
     const serverId = input.serverId || probe.serverId;
-    const saved = passwordAfterSignIn({ probe, invite, password });
+    const kept = passwordToKeep(probe.client, password ?? "");
     const profile = await this.upsertHostConnection({
       serverId,
       label: input.label ?? probe.hostname ?? undefined,
-      password: saved.password,
-      clearPassword: saved.clearPassword,
+      password: kept || undefined,
+      // A new login that keeps no password leaves a saved one unused.
+      clearPassword: !kept && Boolean(invite || password),
       connection,
-      adopt: { client: probe.client, signedInAnew: probe.signedInAnew },
+      adopt: probe.client,
     });
     return { profile, serverId, hostname: probe.hostname };
   }
@@ -3091,23 +3079,19 @@ export class HostRuntimeStore {
     const timeoutMs = options?.timeoutMs ?? DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS;
     const signIn = await controller.signInWithPassword(password, timeoutMs);
     if (signIn.status !== "signed_in") return signIn;
-    const { client, connectionId, signedInAnew } = signIn;
+    const { client, connectionId } = signIn;
     if (this.controllers.get(serverId) !== controller) {
       await client.close().catch(() => undefined);
       return { status: "failed", message: "Host not found" };
     }
 
-    const hasAccounts = client.getLastServerInfoMessage()?.features?.daemonAccounts === true;
+    const kept = passwordToKeep(client, password);
     const updatedAt = new Date().toISOString();
     const next = this.hosts.map((host) =>
-      host.serverId === serverId
-        ? { ...withPassword(host, hasAccounts ? "" : password), updatedAt }
-        : host,
+      host.serverId === serverId ? { ...withPassword(host, kept), updatedAt } : host,
     );
     this.setHostsAndSync(next, {
-      initialConnectionByServerId: new Map([
-        [serverId, { connectionId, existingClient: client, signedInAnew }],
-      ]),
+      initialConnectionByServerId: new Map([[serverId, { connectionId, existingClient: client }]]),
     });
     await this.persistHosts();
     await waitWithTimeout(controller.waitForHostUpdate(), timeoutMs);
@@ -3229,7 +3213,7 @@ export class HostRuntimeStore {
     connection: HostConnection;
     preferConnection?: boolean;
     /** A signed-in probe to keep as this connection's client. */
-    adopt?: { client: DaemonClient; signedInAnew: boolean };
+    adopt?: DaemonClient;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
     const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({
@@ -3248,14 +3232,7 @@ export class HostRuntimeStore {
     this.setHostsAndSync(next, {
       initialConnectionByServerId: input.adopt
         ? new Map([
-            [
-              input.serverId,
-              {
-                connectionId: input.connection.id,
-                existingClient: input.adopt.client,
-                signedInAnew: input.adopt.signedInAnew,
-              },
-            ],
+            [input.serverId, { connectionId: input.connection.id, existingClient: input.adopt }],
           ])
         : undefined,
     });

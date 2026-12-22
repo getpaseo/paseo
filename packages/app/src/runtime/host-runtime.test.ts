@@ -33,7 +33,6 @@ import { queryClient } from "@/data/query-client";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
 import { upsertDesktopDaemonConnection } from "./daemon-start-service";
 import {
-  type AdoptedConnection,
   buildRoutedProbeClientConfig,
   buildRuntimeClientConfig,
   HostRuntimeController,
@@ -485,18 +484,6 @@ function encodeOfferUrl(payload: unknown): string {
   return `https://app.paseo.sh/#offer=${encoded}`;
 }
 
-/** A probe that took no new login. */
-function probeResult(
-  result: Omit<DaemonProbeResult<DaemonClient>, "signedInAnew">,
-): DaemonProbeResult<DaemonClient> {
-  return { ...result, signedInAnew: false };
-}
-
-/** A connection handed over from a probe that redeemed no invitation. */
-function adoptedConnection(connection: Omit<AdoptedConnection, "signedInAnew">): AdoptedConnection {
-  return { ...connection, signedInAnew: false };
-}
-
 /**
  * A device key store of the test's own, and a daemon that redeems invitations into it, so no key a
  * test enrolls is seen by another test.
@@ -510,11 +497,12 @@ function enrollmentFixture() {
     /** How a current daemon answers a probe: one that carries an invitation redeems it. */
     async answerProbe(
       probe: Parameters<HostRuntimeControllerDeps["connectToDaemon"]>[0],
-      result: Omit<DaemonProbeResult<DaemonClient>, "signedInAnew">,
+      result: DaemonProbeResult<DaemonClient>,
     ): Promise<DaemonProbeResult<DaemonClient>> {
-      if (!probe.invite) return probeResult(result);
+      if (!probe.invite) return result;
       await keys.saveKeypair(result.serverId, keys.createKeypair());
-      return { ...result, signedInAnew: true };
+      (result.client as unknown as FakeDaemonClient).signedInAnew = true;
+      return result;
     },
   };
 }
@@ -546,11 +534,11 @@ function makeDeps(
       client.setConnectionState({ status: "connected" });
       client.ping = async () => ({ rttMs: readLatency() });
       createdClients.push(client);
-      return probeResult({
+      return {
         client: client as unknown as DaemonClient,
         serverId: host.serverId,
         hostname: host.label ?? null,
-      });
+      };
     },
     getClientId: async () => "cid_test_runtime",
   };
@@ -643,11 +631,11 @@ function createPairingStore(
         }
         const client = makeConnectedProbeClient(5);
         client.relaySecurityFloor = input.probeSecurityFloor;
-        return probeResult({
+        return {
           client: client as unknown as DaemonClient,
           serverId: input.serverIdForHost?.(host) ?? host.serverId,
           hostname: input.hostname ?? "paired",
-        });
+        };
       },
       getClientId: async () => "cid_pairing",
       readInitialConnectionHint: () => null,
@@ -780,12 +768,11 @@ describe("HostRuntimeController", () => {
       host,
       deps: {
         createClient: () => client as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: client as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async () => ({
+          client: client as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "app-version-gate",
         mountClientHandlers: () => {
           mounts++;
@@ -832,12 +819,11 @@ describe("HostRuntimeController", () => {
           createdClients.push({ client, connection });
           return client as unknown as DaemonClient;
         },
-        connectToDaemon: async ({ host, connection }) =>
-          probeResult({
-            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: connection.id,
-          }),
+        connectToDaemon: async ({ host, connection }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: connection.id,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -874,12 +860,11 @@ describe("HostRuntimeController", () => {
           createdClients.push(client);
           return client as unknown as DaemonClient;
         },
-        connectToDaemon: async ({ host, connection }) =>
-          probeResult({
-            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: connection.id,
-          }),
+        connectToDaemon: async ({ host, connection }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: connection.id,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -916,12 +901,11 @@ describe("HostRuntimeController", () => {
           createdClients.push({ client, connection });
           return client as unknown as DaemonClient;
         },
-        connectToDaemon: async ({ host, connection }) =>
-          probeResult({
-            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: connection.id,
-          }),
+        connectToDaemon: async ({ host, connection }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: connection.id,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -1013,12 +997,11 @@ describe("HostRuntimeController", () => {
       host,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host: hostProfile, connection }) =>
-          probeResult({
-            client: makeConnectedProbeClient(10) as unknown as DaemonClient,
-            serverId: hostProfile.serverId,
-            hostname: connection.id,
-          }),
+        connectToDaemon: async ({ host: hostProfile, connection }) => ({
+          client: makeConnectedProbeClient(10) as unknown as DaemonClient,
+          serverId: hostProfile.serverId,
+          hostname: connection.id,
+        }),
         getClientId: async () => "cid_runtime_stable",
         mountClientHandlers: (input) => lifecycle.mount(input),
       },
@@ -1078,11 +1061,11 @@ describe("HostRuntimeController", () => {
             client.ping = async () => ({ rttMs: await slowPing.promise });
           }
           clients.push(client);
-          return probeResult({
+          return {
             client: client as unknown as DaemonClient,
             serverId: hostProfile.serverId,
             hostname: hostProfile.label ?? null,
-          });
+          };
         },
         getClientId: async () => "cid_test_runtime",
       },
@@ -1132,11 +1115,11 @@ describe("HostRuntimeController", () => {
           if (typeof value !== "number") {
             throw new Error(`missing latency for ${connection.id}`);
           }
-          return probeResult({
+          return {
             client: makeConnectedProbeClient(value) as unknown as DaemonClient,
             serverId: hostProfile.serverId,
             hostname: hostProfile.label ?? null,
-          });
+          };
         },
         getClientId: async () => "cid_test_runtime",
       },
@@ -1217,11 +1200,11 @@ describe("HostRuntimeController", () => {
             relayProbeStarted.resolve();
             return slowRelayProbe.promise;
           }
-          return probeResult({
+          return {
             client: initialClient as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: null,
-          });
+          };
         },
       },
     });
@@ -1243,13 +1226,11 @@ describe("HostRuntimeController", () => {
       latencyMs: 14,
     });
 
-    slowRelayProbe.resolve(
-      probeResult({
-        client: relayClient as unknown as DaemonClient,
-        serverId: "srv_test",
-        hostname: null,
-      }),
-    );
+    slowRelayProbe.resolve({
+      client: relayClient as unknown as DaemonClient,
+      serverId: "srv_test",
+      hostname: null,
+    });
     await startPromise;
 
     expect(controller.getSnapshot().probeByConnectionId.get("direct:lan:6767")).toEqual({
@@ -1326,11 +1307,11 @@ describe("HostRuntimeController", () => {
         },
         connectToDaemon: async ({ connection }) => {
           probeAttempts.push(connection.id);
-          return probeResult({
+          return {
             client: makeConnectedProbeClient(10) as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label ?? null,
-          });
+          };
         },
         getClientId: async () => "cid_test_runtime",
       },
@@ -1394,11 +1375,11 @@ describe("HostRuntimeController", () => {
             }
             alternativeProbes += 1;
             if (alternativeProbes > 1) await slowAlternativeProbe.promise;
-            return probeResult({
+            return {
               client: makeConnectedProbeClient(60) as unknown as DaemonClient,
               serverId: host.serverId,
               hostname: host.label ?? null,
-            });
+            };
           },
           getClientId: async () => "cid_test_runtime",
         },
@@ -1468,11 +1449,11 @@ describe("HostRuntimeController", () => {
         connectToDaemon: async () => {
           alternativeProbes += 1;
           if (alternativeProbes > 1) await slowAlternativeProbe.promise;
-          return probeResult({
+          return {
             client: makeConnectedProbeClient(60) as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label ?? null,
-          });
+          };
         },
         getClientId: async () => "cid_test_runtime",
       },
@@ -1515,12 +1496,11 @@ describe("HostRuntimeController", () => {
         createClient: () => {
           throw new Error("should not create active client");
         },
-        connectToDaemon: async () =>
-          probeResult({
-            client: mismatchedClient as unknown as DaemonClient,
-            serverId: "srv_current",
-            hostname: "current host",
-          }),
+        connectToDaemon: async () => ({
+          client: mismatchedClient as unknown as DaemonClient,
+          serverId: "srv_current",
+          hostname: "current host",
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -2793,11 +2773,11 @@ describe("HostRuntimeController", () => {
           }
           const client = makeConnectedProbeClient(0.5);
           clients.push(client);
-          return probeResult({
+          return {
             client: client as unknown as DaemonClient,
             serverId: probeHost.serverId,
             hostname: probeHost.label ?? null,
-          });
+          };
         },
         getClientId: async () => "cid_password_ipc",
       },
@@ -3122,12 +3102,11 @@ describe("HostRuntimeController", () => {
         createdClients.push(client);
         return client as unknown as DaemonClient;
       },
-      connectToDaemon: async ({ host: hostProfile }) =>
-        probeResult({
-          client: makeConnectedProbeClient(10) as unknown as DaemonClient,
-          serverId: hostProfile.serverId,
-          hostname: hostProfile.label ?? null,
-        }),
+      connectToDaemon: async ({ host: hostProfile }) => ({
+        client: makeConnectedProbeClient(10) as unknown as DaemonClient,
+        serverId: hostProfile.serverId,
+        hostname: hostProfile.label ?? null,
+      }),
       getClientId: async () => "cid_test_runtime",
     };
     const controller = new HostRuntimeController({
@@ -3205,11 +3184,11 @@ describe("HostRuntimeController", () => {
             }
             throw new Error("unexpected probe call");
           };
-          return probeResult({
+          return {
             client: client as unknown as DaemonClient,
             serverId: hostProfile.serverId,
             hostname: hostProfile.label ?? null,
-          });
+          };
         },
         getClientId: async () => "cid_test_runtime",
       },
@@ -3252,11 +3231,11 @@ describe("HostRuntimeController", () => {
             await directProbe.promise;
             throw new Error("Direct connection unavailable");
           }
-          return probeResult({
+          return {
             client: client as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label,
-          });
+          };
         },
       },
     });
@@ -3313,11 +3292,11 @@ describe("HostRuntimeController", () => {
         },
         connectToDaemon: async ({ host: hostProfile }) => {
           const client = makeConnectedProbeClient(10);
-          return probeResult({
+          return {
             client: client as unknown as DaemonClient,
             serverId: hostProfile.serverId,
             hostname: hostProfile.label ?? null,
-          });
+          };
         },
         getClientId: async () => "cid_test_runtime",
       },
@@ -3370,12 +3349,11 @@ async function bootWithRegistry(registry: string): Promise<{
     storage,
     deps: {
       createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-      connectToDaemon: async ({ host }) =>
-        probeResult({
-          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-          serverId: host.serverId,
-          hostname: host.label ?? null,
-        }),
+      connectToDaemon: async ({ host }) => ({
+        client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+        serverId: host.serverId,
+        hostname: host.label ?? null,
+      }),
       getClientId: async () => "cid_test_runtime",
     },
     revokePushNotifications: async () => undefined,
@@ -3470,11 +3448,11 @@ describe("HostRuntimeStore", () => {
           } else {
             client = unrelated;
           }
-          return probeResult({
+          return {
             client: client as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label,
-          });
+          };
         },
       },
     });
@@ -3545,14 +3523,13 @@ describe("HostRuntimeStore", () => {
             (host.serverId === "srv_a"
               ? origin
               : new FakeDaemonClient()) as unknown as DaemonClient,
-          connectToDaemon: async ({ host }) =>
-            probeResult({
-              client: (host.serverId === "srv_a"
-                ? origin
-                : makeConnectedProbeClient(5)) as unknown as DaemonClient,
-              serverId: host.serverId,
-              hostname: host.label,
-            }),
+          connectToDaemon: async ({ host }) => ({
+            client: (host.serverId === "srv_a"
+              ? origin
+              : makeConnectedProbeClient(5)) as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: host.label,
+          }),
           getClientId: async () => "cid_fleet_candidates",
         },
       });
@@ -3682,14 +3659,13 @@ describe("HostRuntimeStore", () => {
       deps: {
         getClientId: async () => "cid_via_and_direct",
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host }) =>
-          probeResult({
-            client: (host.serverId === "srv_a"
-              ? origin
-              : makeConnectedProbeClient(5)) as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: host.label,
-          }),
+        connectToDaemon: async ({ host }) => ({
+          client: (host.serverId === "srv_a"
+            ? origin
+            : makeConnectedProbeClient(5)) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label,
+        }),
       },
     });
     try {
@@ -3765,17 +3741,17 @@ describe("HostRuntimeStore", () => {
         initialConnectionByServerId: new Map([
           [
             hostA.serverId,
-            adoptedConnection({
+            {
               connectionId: hostAConnection.id,
               existingClient: clientA as unknown as DaemonClient,
-            }),
+            },
           ],
           [
             hostB.serverId,
-            adoptedConnection({
+            {
               connectionId: hostBConnection.id,
               existingClient: clientB as unknown as DaemonClient,
-            }),
+            },
           ],
         ]),
       });
@@ -3960,12 +3936,11 @@ describe("HostRuntimeStore", () => {
       }),
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: hostProfile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: hostProfile.serverId,
-            hostname: hostProfile.label ?? null,
-          }),
+        connectToDaemon: async ({ host: hostProfile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: hostProfile.serverId,
+          hostname: hostProfile.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -4359,12 +4334,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: hostProfile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: hostProfile.serverId,
-            hostname: hostProfile.label ?? null,
-          }),
+        connectToDaemon: async ({ host: hostProfile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: hostProfile.serverId,
+          hostname: hostProfile.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -4402,12 +4376,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: hostProfile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: hostProfile.serverId,
-            hostname: hostProfile.label ?? null,
-          }),
+        connectToDaemon: async ({ host: hostProfile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: hostProfile.serverId,
+          hostname: hostProfile.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -4475,12 +4448,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: hostProfile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: hostProfile.serverId,
-            hostname: hostProfile.label ?? null,
-          }),
+        connectToDaemon: async ({ host: hostProfile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: hostProfile.serverId,
+          hostname: hostProfile.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -4520,12 +4492,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: hostProfile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: hostProfile.serverId,
-            hostname: hostProfile.label ?? null,
-          }),
+        connectToDaemon: async ({ host: hostProfile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: hostProfile.serverId,
+          hostname: hostProfile.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -4586,12 +4557,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: hostProfile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: hostProfile.serverId,
-            hostname: hostProfile.label ?? null,
-          }),
+        connectToDaemon: async ({ host: hostProfile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: hostProfile.serverId,
+          hostname: hostProfile.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -4671,12 +4641,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_paged_delta",
       },
     });
@@ -4771,12 +4740,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_pre_session",
       },
     });
@@ -4821,12 +4789,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_overlap",
       },
     });
@@ -4894,12 +4861,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_overlap_failure",
       },
     });
@@ -4959,12 +4925,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_stale_generation",
       },
     });
@@ -5031,12 +4996,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_buffered_stale_side_effects",
       },
     });
@@ -5118,12 +5082,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: hostProfile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: hostProfile.serverId,
-            hostname: hostProfile.label ?? null,
-          }),
+        connectToDaemon: async ({ host: hostProfile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: hostProfile.serverId,
+          hostname: hostProfile.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -5199,12 +5162,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: hostProfile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: hostProfile.serverId,
-            hostname: hostProfile.label ?? null,
-          }),
+        connectToDaemon: async ({ host: hostProfile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: hostProfile.serverId,
+          hostname: hostProfile.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -5304,12 +5266,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host }) =>
-          probeResult({
-            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: host.label ?? null,
-          }),
+        connectToDaemon: async ({ host }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -5338,12 +5299,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host }) =>
-          probeResult({
-            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: advertisedHostname,
-          }),
+        connectToDaemon: async ({ host }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: advertisedHostname,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
       storage: createMemoryHostRuntimeStorage(),
@@ -5373,12 +5333,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host }) =>
-          probeResult({
-            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: host.label ?? null,
-          }),
+        connectToDaemon: async ({ host }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label ?? null,
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -5419,11 +5378,11 @@ describe("HostRuntimeStore", () => {
         connectToDaemon: async ({ host, connection: probedConnection }) => {
           seenProbeHosts.push(host.serverId);
           expect(probedConnection).toEqual(connection);
-          return probeResult({
+          return {
             client: probeClient as unknown as DaemonClient,
             serverId: "srv_real_direct",
             hostname: "mbp",
-          });
+          };
         },
         getClientId: async () => "cid_test_runtime",
       },
@@ -5455,12 +5414,11 @@ describe("HostRuntimeStore", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-            serverId: "srv_real_direct",
-            hostname: "mbp",
-          }),
+        connectToDaemon: async () => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: "srv_real_direct",
+          hostname: "mbp",
+        }),
         getClientId: async () => "cid_test_runtime",
       },
     });
@@ -5931,11 +5889,11 @@ describe("HostRuntimeStore", () => {
               throw new DaemonAuthenticationError("password_required");
             }
             const client = makeConnectedProbeClient(5);
-            return probeResult({
+            return {
               client: client as unknown as DaemonClient,
               serverId: host.serverId,
               hostname: "MacBook Pro",
-            });
+            };
           },
           getClientId: async () => "cid_pairing",
           readInitialConnectionHint: () => null,
@@ -6017,11 +5975,11 @@ describe("HostRuntimeStore", () => {
           },
           connectToDaemon: async ({ host, connection }) => {
             dialedConnections.push(connection);
-            return probeResult({
+            return {
               client: makeConnectedProbeClient(5) as unknown as DaemonClient,
               serverId: host.serverId,
               hostname: "MacBook Pro",
-            });
+            };
           },
           getClientId: async () => "cid_pairing",
           readInitialConnectionHint: () => null,
@@ -6083,11 +6041,11 @@ describe("HostRuntimeStore", () => {
           },
           connectToDaemon: async ({ host, connection }) => {
             dialedConnections.push(connection);
-            return probeResult({
+            return {
               client: makeConnectedProbeClient(5) as unknown as DaemonClient,
               serverId: host.serverId,
               hostname: "MacBook Pro",
-            });
+            };
           },
           getClientId: async () => "cid_pairing",
           readInitialConnectionHint: () => null,
@@ -6541,11 +6499,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async () => {
           remoteProbeStarted = true;
-          return probeResult({
+          return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label,
-          });
+          };
         },
         getClientId: async () => "cid_remote_saved",
       },
@@ -6586,11 +6544,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         connectToDaemon: async ({ host: probeHost, connection }) => {
           expect(probeHost.password).toBeUndefined();
           probes.push(connection.id);
-          return probeResult({
+          return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label,
-          });
+          };
         },
         getClientId: async () => "cid_desktop_reopened",
       },
@@ -6617,12 +6575,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       storage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => client as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: client as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: host.label,
-          }),
+        connectToDaemon: async () => ({
+          client: client as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label,
+        }),
         getClientId: async () => "cid_changed_password",
       },
     });
@@ -6630,10 +6587,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       initialConnectionByServerId: new Map([
         [
           host.serverId,
-          adoptedConnection({
+          {
             connectionId: host.connections[0]!.id,
             existingClient: client as unknown as DaemonClient,
-          }),
+          },
         ],
       ]),
     });
@@ -6676,11 +6633,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           probeAttempts.push(connection.id);
           if (connection.type === "relay")
             throw new DaemonAuthenticationError("incorrect_password");
-          return probeResult({
+          return {
             client: directClient as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label,
-          });
+          };
         },
         getClientId: async () => "cid_rejected_relay_with_local_direct",
       },
@@ -6689,10 +6646,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       initialConnectionByServerId: new Map([
         [
           host.serverId,
-          adoptedConnection({
+          {
             connectionId: "relay:remote:443",
             existingClient: relayClient as unknown as DaemonClient,
-          }),
+          },
         ],
       ]),
     });
@@ -6786,11 +6743,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         connectToDaemon: async ({ host }) => {
           connectCalls += 1;
           if (connectCalls === 1) await firstProbe.promise;
-          return probeResult({
+          return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label ?? null,
-          });
+          };
         },
         getClientId: async () => "cid_test_removed_host",
       },
@@ -6815,11 +6772,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         connectToDaemon: async ({ host }) => {
           if (host.password !== "correct-password")
             throw new DaemonAuthenticationError("password_required");
-          return probeResult({
+          return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label,
-          });
+          };
         },
         getClientId: async () => "cid_test_password_setting",
       },
@@ -6862,11 +6819,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
               message: "Back in 5m",
             });
           }
-          return probeResult({
+          return {
             client: recoveredClient as unknown as DaemonClient,
             serverId: host.serverId,
             hostname: host.label,
-          });
+          };
         },
         getClientId: async () => "cid_maintenance",
       },
@@ -6875,10 +6832,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       initialConnectionByServerId: new Map([
         [
           host.serverId,
-          adoptedConnection({
+          {
             connectionId: "direct:maint:6767",
             existingClient: initialClient as unknown as DaemonClient,
-          }),
+          },
         ],
       ]),
     });
@@ -6948,11 +6905,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           if (currentHost.password !== activePassword) {
             throw new DaemonAuthenticationError("incorrect_password");
           }
-          return probeResult({
+          return {
             client: initialClient as unknown as DaemonClient,
             serverId: currentHost.serverId,
             hostname: currentHost.label,
-          });
+          };
         },
         getClientId: async () => "cid_pw_sheet",
       },
@@ -6998,12 +6955,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           client.connect = () => new Promise<void>(() => {});
           return client as unknown as DaemonClient;
         },
-        connectToDaemon: async ({ host: currentHost }) =>
-          probeResult({
-            client: initialClient as unknown as DaemonClient,
-            serverId: currentHost.serverId,
-            hostname: currentHost.label,
-          }),
+        connectToDaemon: async ({ host: currentHost }) => ({
+          client: initialClient as unknown as DaemonClient,
+          serverId: currentHost.serverId,
+          hostname: currentHost.label,
+        }),
         getClientId: async () => "cid_pw_timeout",
       },
     });
@@ -7048,12 +7004,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           }
           return client as unknown as DaemonClient;
         },
-        connectToDaemon: async ({ host: currentHost }) =>
-          probeResult({
-            client: initialClient as unknown as DaemonClient,
-            serverId: currentHost.serverId,
-            hostname: currentHost.label,
-          }),
+        connectToDaemon: async ({ host: currentHost }) => ({
+          client: initialClient as unknown as DaemonClient,
+          serverId: currentHost.serverId,
+          hostname: currentHost.label,
+        }),
         getClientId: async () => "cid_pw_supersede",
       },
     });
@@ -7115,17 +7070,17 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
             if (currentHost.password === "old-password") {
               throw new DaemonAuthenticationError("incorrect_password");
             }
-            return probeResult({
+            return {
               client: makeConnectedProbeClient(8) as unknown as DaemonClient,
               serverId: currentHost.serverId,
               hostname: currentHost.label,
-            });
+            };
           }
-          return probeResult({
+          return {
             client: initialClient as unknown as DaemonClient,
             serverId: currentHost.serverId,
             hostname: currentHost.label,
-          });
+          };
         },
         getClientId: async () => "cid_route_remove",
       },
@@ -7177,11 +7132,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host: currentHost, connection }) => {
           if (connection.type === "directTcp" && connection.endpoint === "active:6767") {
-            return probeResult({
+            return {
               client: activeClient as unknown as DaemonClient,
               serverId: currentHost.serverId,
               hostname: currentHost.label,
-            });
+            };
           }
           throw new Error("Connection refused");
         },
@@ -7260,11 +7215,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           if (connection.type === "directTcp") {
             seenProbes.push({ endpoint: connection.endpoint, useTls: connection.useTls });
           }
-          return probeResult({
+          return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,
             serverId: "srv_hint",
             hostname: "hint host",
-          });
+          };
         },
         getClientId: async () => "cid_test_runtime",
         readInitialConnectionHint: () => ({
@@ -7327,12 +7282,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       onHostTrustReset: (serverId) => resetHosts.push(serverId),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host }) =>
-          probeResult({
-            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: host.label ?? null,
-          }),
+        connectToDaemon: async ({ host }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label ?? null,
+        }),
         getClientId: async () => "cid_test_trust_reset",
       },
     });
@@ -7379,12 +7333,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           createCount += 1;
           return secondClient as unknown as DaemonClient;
         },
-        connectToDaemon: async () =>
-          probeResult({
-            client: firstClient as unknown as DaemonClient,
-            serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async () => ({
+          client: firstClient as unknown as DaemonClient,
+          serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_mbb_password",
       },
     });
@@ -7565,11 +7518,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           });
           try {
             await client.connect();
-            return probeResult({
+            return {
               client,
               serverId: currentHost.serverId,
               hostname: currentHost.label,
-            });
+            };
           } catch (error) {
             await client.close();
             throw error;
@@ -7684,12 +7637,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: profile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: profile.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async ({ host: profile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: profile.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_archive_reconcile",
       },
     });
@@ -7817,12 +7769,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const store = new HostRuntimeStore({
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
-        connectToDaemon: async ({ host: profile }) =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: profile.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async ({ host: profile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: profile.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_online_timeout",
       },
     });
@@ -7956,12 +7907,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       storage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async () =>
-          probeResult({
-            client: fakeClient as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: null,
-          }),
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
         getClientId: async () => "cid_test_provider_archive",
       },
     });
@@ -8368,7 +8318,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
               hostname: "Saved Host",
             };
             // A daemon that admits without redeeming leaves the invitation unused.
-            return redeemedInvite ? enrollment.answerProbe(probe, found) : probeResult(found);
+            return redeemedInvite ? enrollment.answerProbe(probe, found) : found;
           },
           getClientId: async () => "cid_online_invite",
         },
