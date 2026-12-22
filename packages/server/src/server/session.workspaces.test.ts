@@ -3900,7 +3900,7 @@ test.each([true, false])(
     session.emit = (message) => {
       if (isSessionOutboundMessage(message)) emitted.push(message);
     };
-    session.listAgentPayloads = async () => {
+    session.agentDirectory.listCandidates = async () => {
       if (++calls === 1) {
         ready.resolve();
         await resume.promise;
