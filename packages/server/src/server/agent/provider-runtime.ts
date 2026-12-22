@@ -8,12 +8,14 @@ import {
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { claudeInstanceHooks } from "./providers/claude/instance-hooks.js";
 import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
-import { OpenCodeBridge } from "./providers/opencode/bridge.js";
-import type { PaseoToolCatalog } from "./tools/types.js";
+import {
+  OpenCodeBridge,
+  type OpenCodeManifestCatalogFactory,
+} from "./providers/opencode/bridge.js";
 
 export interface AgentProviderRuntime {
   snapshotManager: ProviderSnapshotManager;
-  setPaseoToolCatalogFactory(factory: (() => Pick<PaseoToolCatalog, "tools">) | null): void;
+  setPaseoToolCatalogFactory(factory: OpenCodeManifestCatalogFactory | null): void;
   shutdown(): Promise<void>;
 }
 

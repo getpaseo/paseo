@@ -18,6 +18,7 @@ export class TestOpenCodeHarness implements OpenCodeServerManagerLike {
     kind: "current" | "new" | "dedicated" | "existing";
     env?: Record<string, string>;
     wrap?: OpenCodeDedicatedLaunch["wrap"];
+    callerAgentId?: string;
     url?: string;
     releaseCount: number;
   }> = [];
@@ -57,7 +58,12 @@ export class TestOpenCodeHarness implements OpenCodeServerManagerLike {
   }
 
   async acquireDedicated(launch: OpenCodeDedicatedLaunch): Promise<OpenCodeServerAcquisition> {
-    return this.recordAcquisition({ kind: "dedicated", env: launch.env, wrap: launch.wrap });
+    return this.recordAcquisition({
+      kind: "dedicated",
+      env: launch.env,
+      wrap: launch.wrap,
+      callerAgentId: launch.callerAgentId,
+    });
   }
 
   acquireExisting(url: string): OpenCodeServerAcquisition | null {
@@ -68,6 +74,7 @@ export class TestOpenCodeHarness implements OpenCodeServerManagerLike {
     kind: "current" | "new" | "dedicated" | "existing";
     env?: Record<string, string>;
     wrap?: OpenCodeDedicatedLaunch["wrap"];
+    callerAgentId?: string;
     url?: string;
   }): OpenCodeServerAcquisition {
     const acquisition = {
@@ -75,6 +82,7 @@ export class TestOpenCodeHarness implements OpenCodeServerManagerLike {
       releaseCount: 0,
       ...(input.env ? { env: input.env } : {}),
       ...(input.wrap ? { wrap: input.wrap } : {}),
+      ...(input.callerAgentId ? { callerAgentId: input.callerAgentId } : {}),
       ...(input.url ? { url: input.url } : {}),
     };
     this.acquisitions.push(acquisition);

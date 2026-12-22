@@ -68,10 +68,11 @@ function createCatalog(): PaseoToolCatalog {
 function readPluginOptions(env: Record<string, string>): {
   baseUrl: string;
   token: string;
+  callerAgentId?: string;
   pluginUrl: string;
 } {
   const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT) as {
-    plugin: Array<[string, { baseUrl: string; token: string }]>;
+    plugin: Array<[string, { baseUrl: string; token: string; callerAgentId?: string }]>;
   };
   const [pluginUrl, options] = config.plugin[0];
   return { ...options, pluginUrl };
@@ -229,6 +230,147 @@ describe("OpenCodeBridge", () => {
         await dispose();
       }
     } finally {
+      await bridge.close();
+    }
+  });
+
+  test("v1 plugin exposes caller-scoped plugin tools without leaking them to other sessions", async () => {
+    const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-opencode-v1-plugin-tools-"));
+    temporaryDirectories.push(paseoHome);
+    const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
+    const builtin = createCatalog();
+    const pluginTool = {
+      name: "plugin_action",
+      title: "Plugin action",
+      description: "Run a caller-scoped plugin action.",
+      inputSchema: { topic: z.string() },
+      group: "plugin" as const,
+      scope: "agent" as const,
+      permission: "workspace.write" as const,
+      async handler(input: unknown) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Plugin topic: ${z.object({ topic: z.string() }).parse(input).topic}`,
+            },
+          ],
+        };
+      },
+    };
+    const tools = new Map([...builtin.tools, [pluginTool.name, pluginTool] as const]);
+    const author: PaseoToolCatalog = {
+      tools,
+      getTool: (name) => tools.get(name),
+      executeTool: async (name, input, context) => {
+        const tool = tools.get(name);
+        if (!tool) throw new Error(`Unknown tool: ${name}`);
+        return await tool.handler(input, context ?? {});
+      },
+    };
+    bridge.setManifestCatalogFactory((callerAgentId) =>
+      callerAgentId === "agent-author" ? author : builtin,
+    );
+    await bridge.start();
+    const releaseAuthor = bridge.bindSession({
+      sessionId: "author-session",
+      env: {},
+      tools: author,
+    });
+    const releaseOther = bridge.bindSession({
+      sessionId: "other-session",
+      env: {},
+      tools: builtin,
+    });
+    const releaseDisabled = bridge.bindSession({ sessionId: "disabled-session", env: {} });
+    try {
+      const scopedOptions = readPluginOptions(
+        bridge.decorateServerEnv({}, { callerAgentId: "agent-author" }),
+      );
+      expect(scopedOptions.callerAgentId).toBe("agent-author");
+      const pluginModule = await import(scopedOptions.pluginUrl);
+      const scopedHooks = await pluginModule.default({}, scopedOptions);
+      expect(Object.keys(scopedHooks.tool)).toEqual(["paseo_echo_context", "paseo_plugin_action"]);
+      const asked: unknown[] = [];
+      await expect(
+        scopedHooks.tool.paseo_plugin_action.execute(
+          { topic: "opening chat" },
+          {
+            sessionID: "author-session",
+            ask: async (request: unknown) => void asked.push(request),
+          },
+        ),
+      ).resolves.toMatchObject({
+        output: "Plugin topic: opening chat",
+        metadata: { paseoTool: pluginTool.name },
+      });
+      expect(asked).toEqual([
+        {
+          permission: "paseo_plugin_action",
+          patterns: ["*"],
+          always: ["*"],
+          metadata: {},
+        },
+      ]);
+      await expect(
+        scopedHooks.tool.paseo_plugin_action.execute(
+          { topic: "other" },
+          { sessionID: "other-session", ask: async () => undefined },
+        ),
+      ).rejects.toThrow("Paseo tool not found: plugin_action");
+      await expect(
+        scopedHooks.tool.paseo_plugin_action.execute(
+          { topic: "disabled" },
+          { sessionID: "disabled-session", ask: async () => undefined },
+        ),
+      ).rejects.toThrow("Paseo tools are disabled for this session");
+
+      const sharedOptions = readPluginOptions(bridge.decorateServerEnv({}));
+      expect(sharedOptions.callerAgentId).toBeUndefined();
+      const sharedHooks = await pluginModule.default({}, sharedOptions);
+      expect(Object.keys(sharedHooks.tool)).toEqual(["paseo_echo_context"]);
+      await expect(
+        sharedHooks.tool.paseo_echo_context.execute(
+          { value: "shared" },
+          { sessionID: "other-session", ask: async () => undefined },
+        ),
+      ).resolves.toMatchObject({ output: "shared" });
+
+      const headers = { Authorization: `Bearer ${scopedOptions.token}` };
+      async function manifestFor(query: string) {
+        const response = await fetch(`${scopedOptions.baseUrl}/_internal/opencode/tools${query}`, {
+          headers,
+        });
+        return { status: response.status, body: await response.json() };
+      }
+      const scopedManifest = await manifestFor("?callerAgentId=agent-author");
+      expect(scopedManifest.status).toBe(200);
+      expect(
+        z
+          .object({ tools: z.array(z.object({ name: z.string() })) })
+          .parse(scopedManifest.body)
+          .tools.map((tool) => tool.name),
+      ).toEqual(["echo_context", "plugin_action"]);
+      const otherManifest = await manifestFor("?callerAgentId=agent-other");
+      expect(otherManifest.status).toBe(200);
+      expect(
+        z
+          .object({ tools: z.array(z.object({ name: z.string() })) })
+          .parse(otherManifest.body)
+          .tools.map((tool) => tool.name),
+      ).toEqual(["echo_context"]);
+      expect(await manifestFor("?callerAgentId=")).toEqual({
+        status: 400,
+        body: { error: "OpenCode tool manifest requires a non-empty callerAgentId" },
+      });
+      expect(await manifestFor("?sessionID=author-session&callerAgentId=agent-author")).toEqual({
+        status: 400,
+        body: { error: "OpenCode tool manifest accepts one of sessionID or callerAgentId" },
+      });
+    } finally {
+      releaseAuthor();
+      releaseOther();
+      releaseDisabled();
       await bridge.close();
     }
   });

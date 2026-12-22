@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import type { PaseoToolCatalog } from "../tools/types.js";
 import { OpenCodeAgentClient } from "./opencode-agent.js";
 import { OpenCodeBridge } from "./opencode/bridge.js";
 import {
@@ -69,6 +70,59 @@ describe("OpenCode bridge adapter", () => {
     await expect(readBridgeContext(bridge, "ses_first")).rejects.toThrow("404");
     await expect(readBridgeContext(bridge, "ses_second")).resolves.toBeDefined();
     await second.close();
+  });
+
+  test("gives agents with plugin tools a dedicated server scoped to their caller", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-opencode-adapter-"));
+    const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
+    await bridge.start();
+    cleanups.push(async () => {
+      await bridge.close();
+      await rm(paseoHome, { recursive: true, force: true });
+    });
+    const runtime = new TestOpenCodeHarness();
+    const sharedClient = new TestOpenCodeClient();
+    const pluginClient = new TestOpenCodeClient();
+    sharedClient.sessionCreateResponse = { data: { id: "ses_shared" } };
+    pluginClient.sessionCreateResponse = { data: { id: "ses_plugin" } };
+    runtime.enqueueClient(sharedClient);
+    runtime.enqueueClient(pluginClient);
+    const client = new OpenCodeAgentClient(createTestLogger(), undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+      bridge,
+    });
+
+    const shared = await client.createSession(
+      { provider: "opencode", cwd: "/workspace/shared" },
+      { agentId: "agent-shared", env: { PASEO_AGENT_ID: "agent-shared" } },
+    );
+    const withPlugin = await client.createSession(
+      { provider: "opencode", cwd: "/workspace/plugin" },
+      {
+        agentId: "agent-plugin",
+        env: { PASEO_AGENT_ID: "agent-plugin" },
+        paseoTools: createPluginCatalog("plugin_echo"),
+      },
+    );
+
+    expect(
+      runtime.acquisitions.map(({ kind, callerAgentId }) => ({
+        kind,
+        callerAgentId,
+      })),
+    ).toEqual([
+      { kind: "current", callerAgentId: undefined },
+      { kind: "dedicated", callerAgentId: "agent-plugin" },
+    ]);
+    await expect(readBridgeContext(bridge, "ses_shared")).resolves.toEqual({
+      env: { PASEO_AGENT_ID: "agent-shared" },
+    });
+    await expect(readBridgeContext(bridge, "ses_plugin")).resolves.toEqual({
+      env: { PASEO_AGENT_ID: "agent-plugin" },
+    });
+    await shared.close();
+    await withPlugin.close();
   });
 
   test("keeps process-scoped env and directory-scoped MCP on dedicated servers", async () => {
@@ -154,6 +208,31 @@ describe("OpenCode bridge adapter", () => {
     await shared.close();
   });
 });
+
+function createPluginCatalog(name: string): PaseoToolCatalog {
+  const pluginTool = {
+    name,
+    title: "Plugin tool",
+    description: "A caller-scoped plugin tool.",
+    inputSchema: {},
+    group: "plugin" as const,
+    scope: "agent" as const,
+    permission: "workspace.write" as const,
+    async handler() {
+      return { content: [{ type: "text", text: name }] };
+    },
+  };
+  const tools = new Map([[name, pluginTool]]);
+  return {
+    tools,
+    getTool: (toolName) => tools.get(toolName),
+    executeTool: async (toolName, input, context) => {
+      const tool = tools.get(toolName);
+      if (!tool) throw new Error(`Unknown tool: ${toolName}`);
+      return await tool.handler(input, context ?? {});
+    },
+  };
+}
 
 async function readBridgeContext(bridge: OpenCodeBridge, sessionId: string): Promise<unknown> {
   const decorated = bridge.decorateServerEnv({});

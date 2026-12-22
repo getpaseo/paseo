@@ -23,9 +23,12 @@ export default async function paseoPlugin(input, options) {
     return payload;
   };
 
+  const manifestQuery = options.callerAgentId
+    ? `?callerAgentId=${encodeURIComponent(options.callerAgentId)}`
+    : "";
   let manifest;
   try {
-    manifest = await request(`${INTERNAL_PREFIX}/tools`);
+    manifest = await request(`${INTERNAL_PREFIX}/tools${manifestQuery}`);
   } catch (error) {
     logPluginError("manifest", {}, error);
     throw error;

@@ -378,6 +378,25 @@ function requiresDedicatedOpenCodeServer(
   if (config.mcpServers && Object.keys(config.mcpServers).length > 0) return true;
   return Object.keys(launchContext?.env ?? {}).some((key) => !OPENCODE_SESSION_ENV_KEYS.has(key));
 }
+
+// OpenCode 1 registers plugin tools once per server and cannot filter them per session,
+// so an agent with plugin tools needs its own server and a caller-scoped manifest.
+function agentPluginToolCallerAgentId(launchContext?: AgentLaunchContext): string | undefined {
+  const tools = launchContext?.paseoTools?.tools;
+  if (!tools) return undefined;
+  let hasPluginTool = false;
+  for (const tool of tools.values()) {
+    if (tool.group === "plugin") {
+      hasPluginTool = true;
+      break;
+    }
+  }
+  if (!hasPluginTool) return undefined;
+  if (!launchContext?.agentId) {
+    throw new Error("Agent-scoped plugin tools require a caller agent ID");
+  }
+  return launchContext.agentId;
+}
 type OpenCodeMessageRole = "user" | "assistant";
 type OpenCodePersistedSession = OpenCodeSession | OpenCodeGlobalSession;
 
@@ -1489,7 +1508,7 @@ export class OpenCodeAgentClient implements AgentClient {
             createClient: (baseUrl) => this.createOpenCodeClient({ baseUrl, directory: "" }),
           }),
         decorateServerEnv: this.bridge
-          ? (env) => this.bridge?.decorateServerEnv(env) ?? env
+          ? (env, options) => this.bridge?.decorateServerEnv(env, options) ?? env
           : undefined,
       });
     this.resolveHomeDir = deps.resolveHomeDir ?? resolveOpenCodeHomeDir;
@@ -1650,13 +1669,19 @@ export class OpenCodeAgentClient implements AgentClient {
     config: OpenCodeAgentConfig,
     launchContext?: AgentLaunchContext,
   ): Promise<OpenCodeServerAcquisition> {
-    if (launchContext?.wrap)
-      return this.acquireWrappedServer(launchContext.wrap, launchContext.env);
+    const pluginCallerAgentId = agentPluginToolCallerAgentId(launchContext);
+    if (launchContext?.wrap) {
+      return this.acquireWrappedServer(launchContext.wrap, launchContext.env, pluginCallerAgentId);
+    }
     if (
-      launchContext?.env &&
-      (!this.bridge || requiresDedicatedOpenCodeServer(config, launchContext))
+      pluginCallerAgentId ||
+      (launchContext?.env &&
+        (!this.bridge || requiresDedicatedOpenCodeServer(config, launchContext)))
     ) {
-      return this.serverManager.acquireDedicated({ env: launchContext.env });
+      return this.serverManager.acquireDedicated({
+        env: launchContext?.env ?? {},
+        ...(pluginCallerAgentId ? { callerAgentId: pluginCallerAgentId } : {}),
+      });
     }
     return this.serverManager.acquireCurrent();
   }
@@ -1665,8 +1690,13 @@ export class OpenCodeAgentClient implements AgentClient {
   private acquireWrappedServer(
     wrap: LaunchWrap,
     env: Record<string, string> = {},
+    callerAgentId?: string,
   ): Promise<OpenCodeServerAcquisition> {
-    return this.serverManager.acquireDedicated({ env, wrap });
+    return this.serverManager.acquireDedicated({
+      env,
+      wrap,
+      ...(callerAgentId ? { callerAgentId } : {}),
+    });
   }
 
   private bindBridgeSession(

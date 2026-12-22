@@ -49,6 +49,11 @@ export interface OpenCodeServerAcquisition {
 export interface OpenCodeDedicatedLaunch {
   env: Record<string, string>;
   wrap?: LaunchWrap;
+  callerAgentId?: string;
+}
+
+export interface OpenCodeServerEnvOptions {
+  callerAgentId?: string;
 }
 
 export interface OpenCodeServerManagerLike {
@@ -93,7 +98,10 @@ export interface OpenCodeServerManagerOptions {
   resolveHomeDir?: () => string;
   spawnServerProcess?: OpenCodeServerProcessSpawner;
   createEventSource?: OpenCodeEventConsumerFactory;
-  decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
+  decorateServerEnv?: (
+    env: Record<string, string>,
+    options?: OpenCodeServerEnvOptions,
+  ) => Record<string, string>;
   /** How long the shared server stays up after its last release. */
   idleGraceMs?: number;
 }
@@ -181,7 +189,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private readonly resolveHomeDir: () => string;
   private readonly spawnServerProcess: OpenCodeServerProcessSpawner;
   private readonly createEventSource: OpenCodeEventConsumerFactory;
-  private readonly decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
+  private readonly decorateServerEnv?: (
+    env: Record<string, string>,
+    options?: OpenCodeServerEnvOptions,
+  ) => Record<string, string>;
 
   constructor(options: OpenCodeServerManagerOptions) {
     this.logger = options.logger;
@@ -469,6 +480,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         : process.env.OPENCODE_CONFIG_CONTENT);
     const bridgeEnv = this.decorateServerEnv?.(
       existingConfigContent ? { OPENCODE_CONFIG_CONTENT: existingConfigContent } : {},
+      options.launch?.callerAgentId ? { callerAgentId: options.launch.callerAgentId } : undefined,
     );
     const environment = createProviderEnv({
       baseEnv: this.baseEnv,

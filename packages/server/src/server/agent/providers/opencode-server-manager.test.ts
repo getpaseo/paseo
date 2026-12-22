@@ -293,6 +293,31 @@ describe("OpenCodeServerManager generations", () => {
     expect(runtime.terminatedPorts).toEqual([4474]);
   });
 
+  test("passes a dedicated launch's caller agent ID to server environment decoration", async () => {
+    const decorations: Array<{ options: { callerAgentId?: string } | undefined }> = [];
+    const { manager } = createTestManager([4482, 4483], {
+      decorateServerEnv: (env, options) => {
+        decorations.push({ options });
+        return { ...env, DECORATED_CALLER: options?.callerAgentId ?? "shared" };
+      },
+    });
+
+    const shared = await manager.acquireCurrent();
+    const dedicated = await manager.acquireDedicated({
+      env: {},
+      callerAgentId: "agent-plugin",
+    });
+
+    expect(decorations.map(({ options }) => options)).toEqual([
+      undefined,
+      { callerAgentId: "agent-plugin" },
+    ]);
+    expect(shared.environment.DECORATED_CALLER).toBe("shared");
+    expect(dedicated.environment.DECORATED_CALLER).toBe("agent-plugin");
+    await shared.release();
+    await dedicated.release();
+  });
+
   test("a dedicated server starts behind its session's wrap and the shared server does not", async () => {
     const { manager, runtime } = createTestManager([4477, 4478]);
 
@@ -627,6 +652,10 @@ function createTestManager(
     idleGraceMs?: number;
     termination?: Gate;
     portAllocation?: Gate;
+    decorateServerEnv?: (
+      env: Record<string, string>,
+      options?: { callerAgentId?: string },
+    ) => Record<string, string>;
   } = {},
 ): {
   manager: OpenCodeServerManager;
@@ -649,6 +678,7 @@ function createTestManager(
     portAllocator: portAllocation ? heldPortAllocator : runtime.allocatePort,
     resolveCommandPrefix: runtime.resolveCommandPrefix,
     ...(opencodeHomeDir ? { resolveHomeDir: () => opencodeHomeDir } : {}),
+    ...(options.decorateServerEnv ? { decorateServerEnv: options.decorateServerEnv } : {}),
     spawnServerProcess: runtime.spawnServerProcess,
     terminateProcess: async (target, terminateOptions) => {
       await options.termination?.hold();

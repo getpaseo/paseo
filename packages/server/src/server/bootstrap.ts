@@ -2094,7 +2094,19 @@ async function assemblePaseoDaemon({
   let mcpEnabled = config.mcpEnabled ?? true;
   const setAgentProviderToolsEnabled = (enabled: boolean) => {
     agentProviderRuntime.setPaseoToolCatalogFactory(
-      enabled ? () => createPaseoAgentToolManifest(createAgentToolHostDependencies({})) : null,
+      enabled
+        ? (callerAgentId?: string) =>
+            createPaseoAgentToolManifest(
+              createAgentToolHostDependencies(
+                callerAgentId
+                  ? {
+                      callerAgentId,
+                      paseoToolPolicy: agentManager.getPaseoToolPolicy(callerAgentId),
+                    }
+                  : {},
+              ),
+            )
+        : null,
     );
   };
   agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog);

@@ -68,6 +68,20 @@ interface BindOpenCodeSessionInput extends OpenCodeSessionBinding {
 interface OpenCodePluginOptions {
   baseUrl: string;
   token: string;
+  callerAgentId?: string;
+}
+
+export interface OpenCodeBridgeServerEnvOptions {
+  callerAgentId?: string;
+}
+
+export type OpenCodeManifestCatalogFactory = (
+  callerAgentId?: string,
+) => Pick<PaseoToolCatalog, "tools">;
+
+interface OpenCodeManifestQuery {
+  sessionId: string | null;
+  callerAgentId: string | null;
 }
 
 interface OpenCodeConfig {
@@ -85,7 +99,7 @@ export class OpenCodeBridge {
   private baseUrl: string | null = null;
   private pluginUrl: string | null = null;
   private v2PluginUrl: string | null = null;
-  private manifestCatalogFactory: (() => Pick<PaseoToolCatalog, "tools">) | null = null;
+  private manifestCatalogFactory: OpenCodeManifestCatalogFactory | null = null;
   private manifestCatalog: Pick<PaseoToolCatalog, "tools"> | null = null;
 
   constructor(options: OpenCodeBridgeOptions) {
@@ -118,7 +132,7 @@ export class OpenCodeBridge {
 
   // Building the catalog is synchronous schema work. Config changes only replace the
   // factory; the catalog is built when OpenCode asks for the unbound manifest.
-  setManifestCatalogFactory(factory: (() => Pick<PaseoToolCatalog, "tools">) | null): void {
+  setManifestCatalogFactory(factory: OpenCodeManifestCatalogFactory | null): void {
     this.manifestCatalogFactory = factory;
     this.manifestCatalog = null;
   }
@@ -145,11 +159,15 @@ export class OpenCodeBridge {
     return (this.sessions.get(sessionId)?.mcp?.tools.length ?? 0) > 0;
   }
 
-  decorateServerEnv(env: Record<string, string>): Record<string, string> {
+  decorateServerEnv(
+    env: Record<string, string>,
+    options: OpenCodeBridgeServerEnvOptions = {},
+  ): Record<string, string> {
     const pluginUrl = this.requirePluginUrl();
-    const options: OpenCodePluginOptions = {
+    const pluginOptions: OpenCodePluginOptions = {
       baseUrl: this.requireBaseUrl(),
       token: this.token,
+      ...(options.callerAgentId ? { callerAgentId: options.callerAgentId } : {}),
     };
     const config = parseOpenCodeConfig(env.OPENCODE_CONFIG_CONTENT);
     const plugins = config.plugin ?? [];
@@ -161,7 +179,7 @@ export class OpenCodeBridge {
       ...env,
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         ...config,
-        plugin: [...withoutBridge, [pluginUrl, options]],
+        plugin: [...withoutBridge, [pluginUrl, pluginOptions]],
       }),
     };
   }
@@ -208,7 +226,14 @@ export class OpenCodeBridge {
   private async dispatch(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", this.requireBaseUrl());
     if (request.method === "GET" && url.pathname === `${INTERNAL_PREFIX}/tools`) {
-      sendJson(response, 200, this.manifest(url.searchParams.get("sessionID")));
+      sendJson(
+        response,
+        200,
+        this.manifest({
+          sessionId: url.searchParams.get("sessionID"),
+          callerAgentId: url.searchParams.get("callerAgentId"),
+        }),
+      );
       return;
     }
 
@@ -260,9 +285,30 @@ export class OpenCodeBridge {
     sendJson(response, 404, { error: "Not found" });
   }
 
-  private manifest(sessionId: string | null) {
+  private manifest(query: OpenCodeManifestQuery) {
+    const { sessionId, callerAgentId } = query;
+    if (sessionId !== null && callerAgentId !== null) {
+      throw new OpenCodeBridgeClientError(
+        400,
+        "OpenCode tool manifest accepts one of sessionID or callerAgentId",
+      );
+    }
+    if (callerAgentId !== null && callerAgentId.trim() === "") {
+      throw new OpenCodeBridgeClientError(
+        400,
+        "OpenCode tool manifest requires a non-empty callerAgentId",
+      );
+    }
+    let catalog: Pick<PaseoToolCatalog, "tools"> | null | undefined;
+    if (sessionId !== null) {
+      catalog = this.readSessionCatalog(sessionId);
+    } else if (callerAgentId !== null) {
+      catalog = this.readCallerManifestCatalog(callerAgentId);
+    } else {
+      catalog = this.readManifestCatalog();
+    }
     return {
-      tools: this.serializeManifest(sessionId),
+      tools: this.serializeManifest(catalog),
       mcpTools: sessionId === null ? [] : (this.sessions.get(sessionId)?.mcp?.tools ?? []),
     };
   }
@@ -274,6 +320,11 @@ export class OpenCodeBridge {
     return this.manifestCatalog;
   }
 
+  private readCallerManifestCatalog(callerAgentId: string): Pick<PaseoToolCatalog, "tools"> | null {
+    if (!this.manifestCatalogFactory) return null;
+    return this.manifestCatalogFactory(callerAgentId);
+  }
+
   private readSessionCatalog(sessionId: string): Pick<PaseoToolCatalog, "tools"> | undefined {
     const binding = this.sessions.get(sessionId);
     if (!binding) {
@@ -282,9 +333,9 @@ export class OpenCodeBridge {
     return binding.tools;
   }
 
-  private serializeManifest(sessionId: string | null): Array<Record<string, unknown>> {
-    const catalog =
-      sessionId === null ? this.readManifestCatalog() : this.readSessionCatalog(sessionId);
+  private serializeManifest(
+    catalog: Pick<PaseoToolCatalog, "tools"> | null | undefined,
+  ): Array<Record<string, unknown>> {
     if (!catalog) return [];
     return [...catalog.tools.values()].map((tool) => {
       const definition: Record<string, unknown> = {
