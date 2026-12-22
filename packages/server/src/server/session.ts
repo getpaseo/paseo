@@ -3714,6 +3714,7 @@ export class Session {
       this.dispatchCreationMessage(msg, source) ??
       this.dispatchAgentDiscoveryMessage(msg) ??
       this.dispatchAgentLifecycleMessage(msg) ??
+      this.dispatchAgentAttentionMessage(msg) ??
       this.dispatchConfigMessage(msg, source) ??
       this.dispatchCheckoutMessage(msg) ??
       this.dispatchWorkspaceLifecycleMessage(msg) ??
@@ -4377,8 +4378,17 @@ export class Session {
         return this.handleCancelAgentRequest(msg.agentId, msg.requestId);
       case "agent_permission_response":
         return this.handleAgentPermissionResponse(msg.agentId, msg.requestId, msg.response);
+      default:
+        return undefined;
+    }
+  }
+
+  private dispatchAgentAttentionMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
       case "clear_agent_attention":
         return this.handleClearAgentAttention(msg.agentId, msg.requestId);
+      case "agent.mark_unread.request":
+        return this.handleAgentMarkUnreadRequest(msg);
       default:
         return undefined;
     }
@@ -10751,6 +10761,28 @@ export class Session {
                 .join("; "),
       },
     });
+  }
+
+  private async handleAgentMarkUnreadRequest(
+    request: Extract<SessionInboundMessage, { type: "agent.mark_unread.request" }>,
+  ): Promise<void> {
+    const { requestId, agentId } = request;
+    try {
+      if (!this.agentManager.getAgent(agentId) && !(await this.agentStorage.get(agentId))) {
+        throw new Error(`Agent not found: ${agentId}`);
+      }
+      await this.agentManager.markAgentUnread(agentId);
+      this.emit({
+        type: "agent.mark_unread.response",
+        payload: { requestId, agentId, success: true, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error, agentId }, "Failed to mark agent unread");
+      this.emit({
+        type: "agent.mark_unread.response",
+        payload: { requestId, agentId, success: false, error: getErrorMessage(error) },
+      });
+    }
   }
 
   private async handleWorkspaceMarkUnreadRequest(
