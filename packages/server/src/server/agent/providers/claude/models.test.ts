@@ -406,12 +406,14 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     );
   });
 
-  it("falls back to version-filtered manifest + settings on discovery failure and keeps ready catalog on incomplete background refresh", async () => {
+  it("falls back to version-filtered manifest + settings on discovery failure and keeps ready catalog and version on incomplete background refresh", async () => {
     const configDir = await createClaudeConfigDir({ model: "claude-opus-6-0" });
     let fail = false;
     const client = new ClaudeAgentClient({
       logger: createTestLogger(),
-      resolveVersion: async () => "2.1.293",
+      // Below 2.1.284 (independent Ultracode threshold) to prove a failed background refresh
+      // does not overwrite the accepted CLI version while keeping the ready catalog.
+      resolveVersion: async () => "2.1.280",
       runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
       discoverModels: async () => {
         if (fail) throw new Error("discovery unavailable");
@@ -439,7 +441,8 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       ).controls.map((c) => c.key),
     ).toEqual(["fast_mode", "ultracode"]);
 
-    // Incomplete background refresh returns manifest fallback but keeps active discovered controls.
+    // Incomplete background refresh returns manifest fallback but keeps active discovered controls
+    // AND accepted CLI version (Ultracode remains enabled despite 2.1.280 fallback version).
     fail = true;
     const failedBg = await client.fetchCatalog({ scope: "global", force: false });
     expect(failedBg.incomplete).toBe(true);
@@ -451,7 +454,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       ).controls.map((c) => c.key),
     ).toEqual(["fast_mode", "ultracode"]);
 
-    // Manual forced refresh updates the active catalog to the fallback when discovery fails.
+    // Manual forced refresh updates the active catalog and version to the fallback.
     const failedForce = await client.fetchCatalog({ scope: "global", force: true });
     expect(failedForce.incomplete).toBe(true);
     expect(
@@ -514,13 +517,15 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     ).toEqual(["ultracode"]);
   });
 
-  it("passes profile PATH to binary resolution without letting daemon PATH shadow it", async () => {
+  it("passes profile PATH through availability, version, and binary resolution without letting daemon PATH shadow or block it", async () => {
     const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-two-path-"));
     createdClaudeConfigDirs.push(rootDir);
+    const emptyDaemonBinDir = path.join(rootDir, "empty-daemon-bin");
     const daemonBinDir = path.join(rootDir, "daemon-bin");
     const profileBinDir = path.join(rootDir, "profile-bin");
     const configDir = path.join(rootDir, "config");
     await Promise.all([
+      fs.mkdir(emptyDaemonBinDir, { recursive: true }),
       fs.mkdir(daemonBinDir, { recursive: true }),
       fs.mkdir(profileBinDir, { recursive: true }),
       fs.mkdir(configDir, { recursive: true }),
@@ -538,21 +543,23 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         await fs.chmod(target, 0o755);
       }
     };
-    await writeFakeBin(daemonBin, "2.1.300");
-    await writeFakeBin(profileBin, "2.1.354");
+    await writeFakeBin(daemonBin, "2.1.300 (Claude Code)");
+    await writeFakeBin(profileBin, "2.1.354 (Claude Code)");
 
     const pathKey = process.env.Path !== undefined ? "Path" : "PATH";
-    const existingPath = process.env[pathKey] ?? "";
-    vi.stubEnv(pathKey, `${daemonBinDir}${path.delimiter}${existingPath}`);
+    const normalize = (p: string) => (isWin ? path.resolve(p).toLowerCase() : path.resolve(p));
+
+    // Profile-only installation: daemon PATH has no `claude` binary, only profile PATH does.
+    vi.stubEnv(pathKey, emptyDaemonBinDir);
     invalidateExecutableCache();
 
     let discoveredBinary: string | undefined;
-    const client = new ClaudeAgentClient({
+    const profileOnlyClient = new ClaudeAgentClient({
       logger: createTestLogger(),
       runtimeSettings: {
         env: {
           CLAUDE_CONFIG_DIR: configDir,
-          [pathKey]: `${profileBinDir}${path.delimiter}${existingPath}`,
+          [pathKey]: `${profileBinDir}${path.delimiter}${emptyDaemonBinDir}`,
         },
       },
       discoverModels: async ({ resolveBinary }) => {
@@ -566,13 +573,114 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     });
 
     try {
-      await client.fetchCatalog({ scope: "global", force: false });
+      await expect(profileOnlyClient.isAvailable()).resolves.toBe(true);
+      await profileOnlyClient.fetchCatalog({ scope: "global", force: false });
       expect(discoveredBinary).toBeDefined();
-      const normalize = (p: string) => (isWin ? path.resolve(p).toLowerCase() : path.resolve(p));
+      expect(normalize(discoveredBinary!)).toBe(normalize(profileBin));
+
+      // Two-binary case: profile PATH still wins over a different binary on daemon PATH.
+      const existingPath = process.env[pathKey] ?? "";
+      vi.stubEnv(pathKey, `${daemonBinDir}${path.delimiter}${existingPath}`);
+      invalidateExecutableCache();
+      discoveredBinary = undefined;
+      await expect(profileOnlyClient.isAvailable()).resolves.toBe(true);
+      await profileOnlyClient.fetchCatalog({ scope: "global", force: true });
+      expect(discoveredBinary).toBeDefined();
       expect(normalize(discoveredBinary!)).toBe(normalize(profileBin));
     } finally {
       invalidateExecutableCache();
     }
+  });
+
+  it("enforces settings.json picker restrictions and ANTHROPIC_BASE_URL through fetchCatalog without leaking native manifest rows", async () => {
+    const aliasOnlyRows = [
+      discoveredRow("default", "claude-opus-5-5", "Default (recommended)"),
+      discoveredRow("opus", "claude-opus-5-5", "Opus"),
+      discoveredRow("sonnet", "claude-sonnet-5-5", "Sonnet"),
+      discoveredRow("haiku", "claude-haiku-5-5", "Haiku"),
+    ];
+    const overflowRows = [
+      discoveredRow("default", "claude-opus-4-8", "Opus 4.8", { overflow: false }),
+      discoveredRow("claude-sonnet-4-6", undefined, "Sonnet 4.6", { overflow: true }),
+    ];
+
+    // 1. Control: unrestricted first-party settings fold in manifest legacy rows and [1m] siblings.
+    const unrestrictedDir = await createClaudeConfigDir({});
+    const unrestrictedClient = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: unrestrictedDir } },
+      discoverModels: async () => ({
+        claudeCodeVersion: "2.1.354",
+        apiProvider: "firstParty",
+        models: aliasOnlyRows,
+      }),
+    });
+    const unrestricted = await unrestrictedClient.fetchCatalog({ scope: "global", force: false });
+    expect(unrestricted.models.map((m) => m.id)).toContain("claude-opus-4-8[1m]");
+
+    // 2. settings.json `availableModels` blocks manifest fallback and [1m] sibling injection.
+    const restrictedDir = await createClaudeConfigDir({
+      availableModels: ["claude-opus-4-8", "claude-sonnet-4-6"],
+    });
+    const restrictedClient = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: restrictedDir } },
+      discoverModels: async () => ({
+        claudeCodeVersion: "2.1.354",
+        apiProvider: "firstParty",
+        models: overflowRows,
+      }),
+    });
+    const restricted = await restrictedClient.fetchCatalog({ scope: "global", force: false });
+    expect(restricted.models.map((m) => m.id)).toEqual(["claude-opus-4-8", "claude-sonnet-4-6"]);
+
+    // 3. Profile `env.ANTHROPIC_BASE_URL` blocks 5-row native manifest fallback.
+    const profileGatewayClient = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: {
+        env: {
+          CLAUDE_CONFIG_DIR: unrestrictedDir,
+          ANTHROPIC_BASE_URL: "https://gateway.example.com/anthropic",
+        },
+      },
+      discoverModels: async () => ({
+        claudeCodeVersion: "2.1.354",
+        apiProvider: "firstParty",
+        models: aliasOnlyRows,
+      }),
+    });
+    const profileGateway = await profileGatewayClient.fetchCatalog({
+      scope: "global",
+      force: false,
+    });
+    expect(profileGateway.models.map((m) => m.id)).toEqual([
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+    ]);
+
+    // 4. settings.json `env.ANTHROPIC_BASE_URL` also blocks 5-row native manifest fallback.
+    const settingsGatewayDir = await createClaudeConfigDir({
+      env: { ANTHROPIC_BASE_URL: "https://openrouter.example.com/api" },
+    });
+    const settingsGatewayClient = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: settingsGatewayDir } },
+      discoverModels: async () => ({
+        claudeCodeVersion: "2.1.354",
+        apiProvider: "firstParty",
+        models: aliasOnlyRows,
+      }),
+    });
+    const settingsGateway = await settingsGatewayClient.fetchCatalog({
+      scope: "global",
+      force: false,
+    });
+    expect(settingsGateway.models.map((m) => m.id)).toEqual([
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+    ]);
   });
 
   it("appends concrete models from Claude settings.json with thinking options", async () => {
@@ -1205,7 +1313,7 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
     }
   });
 
-  it("never leaks native manifest rows or [1m] siblings onto Bedrock, Vertex, or restricted gateways and ranks legacy by family when overflow is absent", () => {
+  it("never leaks native manifest rows or [1m] siblings onto Bedrock or Vertex and ranks legacy by family when overflow is absent", () => {
     const bedrock = synthesizeDiscoveredClaudeCatalog({
       discovery: {
         claudeCodeVersion: "2.1.354",
@@ -1238,36 +1346,29 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
     expect(bedrock[1]).toMatchObject({ legacy: true, contextWindowMaxTokens: 200_000 });
     expect(bedrock[2]?.thinkingOptions).toBeUndefined();
 
-    const gateway = synthesizeDiscoveredClaudeCatalog({
+    const vertex = synthesizeDiscoveredClaudeCatalog({
       discovery: {
         claudeCodeVersion: "2.1.354",
-        apiProvider: "firstParty",
+        apiProvider: "vertex",
         models: [
-          discoveredRow("opus", "claude-opus-5-5", "Opus"),
-          discoveredRow("sonnet", "claude-sonnet-5-5", "Sonnet"),
-          discoveredRow("haiku", "claude-haiku-5-5", "Haiku"),
+          discoveredRow("default", "claude-opus-5-5@20260401", "Default (recommended)", {
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+          }),
+          discoveredRow("claude-opus-4-8@20260101", undefined, "Opus 4.8", {
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+          }),
         ],
       },
-      isCustomGatewayEnv: true,
     })!;
-    expect(gateway.map((m) => m.id)).toEqual([
-      "claude-opus-5-5",
-      "claude-sonnet-5-5",
-      "claude-haiku-5-5",
+    expect(vertex.map((m) => m.id)).toEqual([
+      "claude-opus-5-5@20260401",
+      "claude-opus-4-8@20260101",
     ]);
-
-    const restricted = synthesizeDiscoveredClaudeCatalog({
-      discovery: {
-        claudeCodeVersion: "2.1.354",
-        apiProvider: "firstParty",
-        models: [
-          discoveredRow("default", "claude-opus-4-8", "Opus 4.8", { overflow: false }),
-          discoveredRow("claude-sonnet-4-6", undefined, "Sonnet 4.6", { overflow: true }),
-        ],
-      },
-      hasRestrictedSettings: true,
-    })!;
-    expect(restricted.map((m) => m.id)).toEqual(["claude-opus-4-8", "claude-sonnet-4-6"]);
+    expect(vertex[0]?.isDefault).toBe(true);
+    expect(vertex[0]?.legacy).toBeUndefined();
+    expect(vertex[1]?.legacy).toBe(true);
   });
 
   it("attaches canonical alias for dated first-party rows and resolves capabilities & runtime IDs from active catalog", () => {

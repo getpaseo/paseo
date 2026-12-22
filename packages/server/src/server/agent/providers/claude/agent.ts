@@ -186,6 +186,7 @@ import {
   createProviderEnv,
   createProviderEnvSpec,
   resolveProviderLaunch,
+  type ProviderLaunchAvailability,
   type ProviderRuntimeSettings,
   type ResolvedProviderLaunch,
 } from "../../provider-launch-config.js";
@@ -2066,7 +2067,7 @@ export class ClaudeAgentClient implements AgentClient {
       );
     }
 
-    const claudeCodeVersion = await this.resolveCatalogVersion(discovery, probeSeq, context);
+    const claudeCodeVersion = await this.resolveCatalogVersion(discovery, context);
 
     let models: AgentModelDefinition[] | null = null;
     if (discovery && discovery.models.length > 0) {
@@ -2093,11 +2094,16 @@ export class ClaudeAgentClient implements AgentClient {
       );
     }
 
-    if (
+    // Commit models and version under one acceptance gate so a failed background refresh
+    // that retains the previous catalog never mutates version-derived controls either.
+    const acceptCatalog =
       probeSeq === this.catalogProbeSeq &&
-      (!incomplete || options.force === true || this.discoveredCatalog === null)
-    ) {
+      (!incomplete || options.force === true || this.discoveredCatalog === null);
+    if (acceptCatalog) {
       this.discoveredCatalog = models;
+      if (claudeCodeVersion !== undefined || this.version === undefined) {
+        this.version = Promise.resolve(claudeCodeVersion);
+      }
     }
     return {
       models,
@@ -2109,26 +2115,19 @@ export class ClaudeAgentClient implements AgentClient {
 
   private async resolveCatalogVersion(
     discovery: Awaited<ReturnType<typeof discoverClaudeModels>> | undefined,
-    probeSeq: number,
     context?: ProviderRefreshContext,
   ): Promise<string | undefined> {
-    let claudeCodeVersion = discovery?.claudeCodeVersion;
-    if (!claudeCodeVersion) {
-      try {
-        claudeCodeVersion = await runProviderRefreshActivity(context, "version", () =>
-          this.resolveVersion(context?.signal),
-        );
-      } catch (error) {
-        this.logger.warn({ err: error }, "Failed to resolve Claude Code version for model catalog");
-      }
+    if (discovery?.claudeCodeVersion) {
+      return discovery.claudeCodeVersion;
     }
-    if (
-      probeSeq === this.catalogProbeSeq &&
-      (claudeCodeVersion !== undefined || this.version === undefined)
-    ) {
-      this.version = Promise.resolve(claudeCodeVersion);
+    try {
+      return await runProviderRefreshActivity(context, "version", () =>
+        this.resolveVersion(context?.signal),
+      );
+    } catch (error) {
+      this.logger.warn({ err: error }, "Failed to resolve Claude Code version for model catalog");
+      return undefined;
     }
-    return claudeCodeVersion;
   }
 
   async shutdown(): Promise<void> {
@@ -2263,21 +2262,19 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   async isAvailable(): Promise<boolean> {
-    const launch = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: "claude",
-    });
-    const availability = await checkProviderLaunchAvailable(launch);
+    const { availability } = await resolveClaudeLaunchAvailability(
+      this.runtimeSettings,
+      this.buildProviderEnv(),
+    );
     return availability.available;
   }
 
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     try {
-      const launch = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
-        defaultBinary: "claude",
-      });
-      const availability = await checkProviderLaunchAvailable(launch);
+      const { launch, availability } = await resolveClaudeLaunchAvailability(
+        this.runtimeSettings,
+        this.buildProviderEnv(),
+      );
       const auth = availability.available
         ? await resolveClaudeAuth(launch, availability, this.runtimeSettings)
         : null;
@@ -2344,35 +2341,35 @@ function normalizePathEnvForExecutableResolution(
   return { ...env, PATH: effectivePath };
 }
 
-async function resolveClaudeBinaryPath(
+async function resolveClaudeLaunchAvailability(
   runtimeSettings: ProviderRuntimeSettings | undefined,
   env: Record<string, string>,
-  options: { probe: boolean },
-): Promise<{ available: boolean; command: string; resolvedPath?: string }> {
+  options: { probe: boolean } = { probe: true },
+): Promise<{
+  launch: ResolvedProviderLaunch;
+  availability: ProviderLaunchAvailability;
+}> {
   const launch = await resolveProviderLaunch({
     commandConfig: runtimeSettings?.command,
     defaultBinary: "claude",
   });
   const resolutionEnv = normalizePathEnvForExecutableResolution(env, runtimeSettings?.env);
-  const availability = await checkProviderLaunchAvailable(
-    { ...launch, env: resolutionEnv },
-    undefined,
-    { probe: options.probe },
-  );
-  return {
-    available: availability.available,
-    command: launch.command,
-    resolvedPath: availability.resolvedPath ?? undefined,
-  };
+  const launchWithEnv: ResolvedProviderLaunch = { ...launch, env: resolutionEnv };
+  const availability = await checkProviderLaunchAvailable(launchWithEnv, undefined, {
+    probe: options.probe,
+  });
+  return { launch: launchWithEnv, availability };
 }
 
 async function resolveClaudeBinary(
   runtimeSettings: ProviderRuntimeSettings | undefined,
   env: Record<string, string>,
 ): Promise<string> {
-  const resolution = await resolveClaudeBinaryPath(runtimeSettings, env, { probe: true });
-  if (resolution.available) {
-    return resolution.resolvedPath ?? resolution.command;
+  const { launch, availability } = await resolveClaudeLaunchAvailability(runtimeSettings, env, {
+    probe: true,
+  });
+  if (availability.available) {
+    return availability.resolvedPath ?? launch.command;
   }
   throw new Error(
     "Claude binary not found. Install Claude Code (https://github.com/anthropics/claude-code) and ensure it is available in your shell PATH.",
@@ -2441,11 +2438,8 @@ export async function resolveClaudeCodeVersion(
 async function resolveInstalledClaude(
   runtimeSettings: ProviderRuntimeSettings | undefined,
 ): Promise<{ executable: string; args: string[] } | null> {
-  const launch = await resolveProviderLaunch({
-    commandConfig: runtimeSettings?.command,
-    defaultBinary: "claude",
-  });
-  const availability = await checkProviderLaunchAvailable(launch);
+  const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
+  const { launch, availability } = await resolveClaudeLaunchAvailability(runtimeSettings, env);
   if (!availability.available) return null;
   return { executable: availability.resolvedPath ?? launch.command, args: [...launch.args] };
 }
@@ -2958,6 +2952,7 @@ class ClaudeAgentSession implements AgentSession {
   private unboundAppendHash: string | null = null;
   private recentStderr = "";
   private invalidModeId: string | null = null;
+  private reconciledResumeThinkingOptionId: string | null | undefined;
   private closed = false;
   readonly openOptionsPatch: Record<string, unknown> = {};
 
@@ -2994,6 +2989,14 @@ class ClaudeAgentSession implements AgentSession {
         handle.metadata?.claudePromptSnapshot,
         handle.sessionId,
       );
+      // A saved session can carry `off` from an older catalog/CLI where the model still
+      // supported disabled thinking (e.g. Haiku 5.5). Reconcile on resume so the next turn
+      // runs with the model's fallback effort instead of throwing.
+      const reconciledThinking = this.resolveReconciledThinkingOption(this.config.model ?? null);
+      if (reconciledThinking !== undefined) {
+        this.config.thinkingOptionId = reconciledThinking ?? undefined;
+        this.reconciledResumeThinkingOptionId = reconciledThinking;
+      }
     } else {
       this.claudeSessionId = null;
       this.persistence = null;
@@ -3051,6 +3054,9 @@ class ClaudeAgentSession implements AgentSession {
       sessionId: this.claudeSessionId,
       model: this.lastOptionsModel ?? this.config.model ?? null,
       modeId: this.currentMode ?? null,
+      ...(this.reconciledResumeThinkingOptionId !== undefined
+        ? { thinkingOptionId: this.reconciledResumeThinkingOptionId }
+        : {}),
       ...(this.independentUltracode &&
       this.config.thinkingOptionId === CLAUDE_ULTRACODE_THINKING_OPTION_ID
         ? { thinkingOptionId: "xhigh" }
@@ -3433,6 +3439,7 @@ class ClaudeAgentSession implements AgentSession {
     );
     this.lastOptionsModel = normalizedModelId;
     this.lastRuntimeModel = null;
+    this.reconciledResumeThinkingOptionId = undefined;
     this.cachedRuntimeInfo = null;
     // Model change affects persistence metadata, so invalidate cached handle.
     this.persistence = null;
@@ -3475,6 +3482,7 @@ class ClaudeAgentSession implements AgentSession {
     } else {
       throw new Error(`Unknown thinking option: ${normalizedThinkingOptionId}`);
     }
+    this.reconciledResumeThinkingOptionId = undefined;
     this.cachedRuntimeInfo = null;
     // Thinking option is part of persistence metadata, so invalidate cached handle.
     this.persistence = null;

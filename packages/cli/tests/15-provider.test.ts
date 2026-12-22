@@ -292,10 +292,6 @@ try {
     console.log("Test 10: provider models --json outputs valid JSON");
     const data = await runProviderModelsJson("claude");
     assert(Array.isArray(data), "output should be an array");
-    assert(
-      data.every((m) => m.model && m.id),
-      "each model should have name and id",
-    );
     assertClaudeModels(data);
     claudeModelIdsFromJson = data.map((m) => m.id);
     console.log("✓ provider models --json outputs valid JSON\n");
