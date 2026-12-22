@@ -54,13 +54,7 @@ export function ProviderDetailPage({
         title={detail.label}
         titleTestID="provider-detail-title"
       />
-      {/* Keyed so one provider's half-typed settings never carry over to another's. */}
-      <ProviderDetail
-        key={provider}
-        serverId={serverId}
-        detail={detail}
-        onOpenProvider={onOpenProvider}
-      />
+      <ProviderDetail serverId={serverId} detail={detail} onOpenProvider={onOpenProvider} />
     </View>
   );
 }

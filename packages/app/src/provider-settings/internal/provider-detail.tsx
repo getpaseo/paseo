@@ -101,16 +101,19 @@ export function useProviderDetail({
  * Refresh sits with the model list, which is what it is most often pressed for. A provider that
  * lists no models of its own keeps it under Troubleshooting.
  */
-export function ProviderDetail({
-  serverId,
-  detail,
-  onOpenProvider,
-}: {
+export function ProviderDetail(props: ProviderDetailProps) {
+  // Keyed so that nothing typed for one account, a secret above all, reaches another.
+  return <AccountDetail key={`${props.serverId}:${props.detail.provider}`} {...props} />;
+}
+
+interface ProviderDetailProps {
   serverId: string;
   detail: ProviderDetailState;
   /** Opens another provider's detail in the same frame, as after duplicating this one. */
   onOpenProvider: (providerId: string) => void;
-}) {
+}
+
+function AccountDetail({ serverId, detail, onOpenProvider }: ProviderDetailProps) {
   const { provider, presence, label } = detail;
   const instances = useHostFeature(serverId, "providerInstances");
   const { refresh, isRefreshing } = useProvidersSnapshot(serverId);
