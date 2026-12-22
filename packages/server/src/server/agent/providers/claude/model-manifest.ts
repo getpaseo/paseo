@@ -478,9 +478,7 @@ export function normalizeClaudeManifestModelId(value: string | null | undefined)
 /**
  * Normalize a Claude Code runtime/config model string to a known manifest ID.
  * Runtime metadata may include provider prefixes such as Bedrock model IDs; feature
- * gates should use normalizeClaudeManifestModelId instead. The prefixed matches are
- * unanchored, so major-minor runs first: "claude-opus-5-5" would otherwise stop at the
- * "claude-opus-5" entry.
+ * gates should use normalizeClaudeManifestModelId instead.
  */
 export function normalizeClaudeRuntimeModelId(value: string | null | undefined): string | null {
   const normalizedManifestModelId = normalizeClaudeManifestModelId(value);
@@ -488,37 +486,20 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
     return normalizedManifestModelId;
   }
 
-  const trimmed = typeof value === "string" ? value.trim() : "";
-  if (!trimmed) {
+  if (typeof value !== "string") {
     return null;
   }
 
-  const runtimeMatch = trimmed.match(
-    /claude[-_ ](mythos|fable|opus|sonnet|haiku)[-_ ]+(\d+)[-.](\d+)(\[1m\])?/i,
-  );
-  if (runtimeMatch) {
-    const normalizedModelId = normalizeMajorMinorClaudeModelId(
-      runtimeMatch[1],
-      runtimeMatch[2],
-      runtimeMatch[3],
-      trimmed.toLowerCase().includes("[1m]"),
-    );
-    if (normalizedModelId) {
-      return normalizedModelId;
-    }
-  }
-
-  const singleSegmentMatch = trimmed.match(
-    /claude[-_ ](mythos|fable|opus|sonnet|haiku)[-_ ]+(\d+)(\[1m\])?/i,
-  );
-  if (!singleSegmentMatch) {
+  // Keep the numeric suffix intact so the manifest decides whether it dates a release.
+  const runtimeId = value.match(
+    /claude[-_ ](?:mythos|fable|opus|sonnet|haiku)[-_ ]+\d+(?:[-.]\d+)?/i,
+  )?.[0];
+  if (!runtimeId) {
     return null;
   }
 
-  return normalizeSingleSegmentClaudeModelId(
-    singleSegmentMatch[1],
-    singleSegmentMatch[2],
-    trimmed.toLowerCase().includes("[1m]"),
+  return normalizeClaudeManifestModelId(
+    value.toLowerCase().includes("[1m]") ? runtimeId + "[1m]" : runtimeId,
   );
 }
 
