@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 
-import { writeJsonFileAtomic } from "./atomic-file.js";
+import { renameWithWindowsRetry, writeJsonFileAtomic } from "./atomic-file.js";
 
 /**
  * The JSON files the workspace registry lived in before `paseo.db`.
@@ -29,6 +29,7 @@ export function workspaceRegistryFiles(paseoHome: string): WorkspaceRegistryFile
 export type WorkspaceRegistryStorageProblem =
   | "unreadable"
   | "migration_failed"
+  | "write_failed"
   | "already_migrated";
 
 export class WorkspaceRegistryStorageError extends Error {
@@ -52,6 +53,9 @@ function describeStorageProblem(
   }
   if (problem === "migration_failed") {
     return `Workspace registry ${filePath} could not be imported into paseo.db. No records were changed. Fix or remove the file, then restart the daemon.`;
+  }
+  if (problem === "write_failed") {
+    return `The workspace registry could not be written to paseo.db. The JSON files in ${dirname(filePath)} were not changed and still hold the workspaces. Keep them, fix the storage problem, then restart the daemon.`;
   }
   const restore = `Workspace registry ${filePath} was already moved into paseo.db, but this paseo.db does not hold it. Restore the paseo.db that goes with this home`;
   if (backupFile === null) return `${restore}, then restart the daemon.`;
@@ -178,7 +182,7 @@ async function findBackups(filePath: string): Promise<{ latest: string | null; n
 
 async function moveToBackup(filePath: string): Promise<void> {
   if (!(await exists(filePath))) return;
-  await fs.rename(filePath, (await findBackups(filePath)).next);
+  await renameWithWindowsRetry(filePath, (await findBackups(filePath)).next);
 }
 
 async function exists(filePath: string): Promise<boolean> {

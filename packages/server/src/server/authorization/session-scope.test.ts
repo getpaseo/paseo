@@ -220,6 +220,37 @@ function makeTestResolver(
   });
 }
 
+describe("ownership of a directory saved twice", () => {
+  const cwd = path.resolve("/srv/twice");
+  const createdAt = "2026-03-01T00:00:00.000Z";
+  const first = { id: "ws-a", projectId: "prj", cwd, createdAt };
+  const second = { id: "ws-b", projectId: "prj", cwd, createdAt };
+
+  test.each([
+    { listed: first, saved: second },
+    { listed: second, saved: first },
+  ])(
+    "gives equally old workspaces to the lower ID when $saved.id is only saved",
+    async ({ listed, saved }) => {
+      async function allows(workspaceId: string): Promise<boolean> {
+        const resolver = makeTestResolver(
+          new SessionAuthorization(["workspace.read"], { workspaceIds: [workspaceId] }),
+          { listWorkspaces: async () => [listed], peekWorkspacesAtSync: () => [saved] },
+        );
+        await resolver.refresh();
+        const result = await checkInboundScope(
+          { type: "checkout_status_request", requestId: "status", cwd },
+          resolver,
+        );
+        return result.allowed;
+      }
+
+      expect(await allows("ws-a")).toBe(true);
+      expect(await allows("ws-b")).toBe(false);
+    },
+  );
+});
+
 describe("filterOutboundScope worktree lists", () => {
   test("drops linked worktrees outside allowed pathPrefixes", async () => {
     const root = await makeTempRoot("paseo-wt-scope-");

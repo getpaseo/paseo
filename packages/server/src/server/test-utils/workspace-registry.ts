@@ -1,7 +1,7 @@
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import type { Logger } from "pino";
 
+import { readStoredWorkspaceJson } from "../../../../../scripts/copy-stored-workspaces.mjs";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   openDaemonDatabase,
@@ -91,17 +91,6 @@ export function explainQuery(
 
 /** The workspaces a daemon has stored in `paseoHome`, read without disturbing it. */
 export function readStoredWorkspaces(paseoHome: string): PersistedWorkspaceRecord[] {
-  const database = new DatabaseSync(path.join(paseoHome, "paseo.db"), {
-    readOnly: true,
-    // A running daemon holds the write lock for short stretches.
-    timeout: 5000,
-  });
-  try {
-    return database
-      .prepare("SELECT record_json FROM workspaces ORDER BY rowid")
-      .all()
-      .map((row) => JSON.parse((row as { record_json: string }).record_json));
-  } finally {
-    database.close();
-  }
+  const records = readStoredWorkspaceJson(path.join(paseoHome, "paseo.db")) ?? [];
+  return records.map((record) => JSON.parse(record));
 }

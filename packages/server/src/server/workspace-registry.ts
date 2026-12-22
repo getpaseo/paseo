@@ -151,7 +151,6 @@ export interface ArchivedWorkspaceQuery {
   limit: number;
 }
 
-/** Where a workspace is, without the rest of its record. */
 /** The records a label change can touch. */
 export interface WorkspaceLabelRecords {
   get(workspaceId: string): PersistedWorkspaceRecord | undefined;
@@ -207,6 +206,17 @@ export interface ProjectRegistry {
   subscribeToMutations?(listener: (mutation: ProjectMutation) => void | Promise<void>): () => void;
 }
 
+/** Oldest first. Workspaces created at the same instant are ordered by ID. */
+export function compareWorkspaceAge(
+  left: Pick<PersistedWorkspaceRecord, "createdAt" | "workspaceId">,
+  right: Pick<PersistedWorkspaceRecord, "createdAt" | "workspaceId">,
+): number {
+  return (
+    Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+    left.workspaceId.localeCompare(right.workspaceId)
+  );
+}
+
 export interface WorkspaceRegistry {
   initialize(): Promise<void>;
   /** Whether this home has stored workspaces before. Loads and imports nothing. */
@@ -222,15 +232,24 @@ export interface WorkspaceRegistry {
    * are not resolved, so pass the resolved spelling too.
    */
   listByDirectories(directories: readonly string[]): Promise<PersistedWorkspaceRecord[]>;
+  /**
+   * Every record that may be at one of `directories`: also through a link, or differing in case.
+   * The caller compares the paths. `oldestPerPlace` keeps only the oldest of the records sharing a
+   * `cwd` and `worktreeRoot`, which is enough to find the owner of a path.
+   */
+  listNearDirectories(
+    directories: readonly string[],
+    options?: { oldestPerPlace?: boolean },
+  ): Promise<PersistedWorkspaceRecord[]>;
   /** Records from a change request whose automation is still blocked. */
   listUntrusted(): Promise<PersistedWorkspaceRecord[]>;
   get(workspaceId: string): Promise<PersistedWorkspaceRecord | null>;
   peekSync?(workspaceId: string): PersistedWorkspaceRecord | null | undefined;
   /**
-   * `listByDirectories` for synchronous scope checks, without comparing case: the result can hold
-   * records that differ from `directories` only in case. Undefined before the registry loads.
+   * `listNearDirectories` with `oldestPerPlace`, for synchronous scope checks. Undefined before the
+   * registry loads.
    */
-  peekByDirectories?(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined;
+  peekNearDirectories?(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined;
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,

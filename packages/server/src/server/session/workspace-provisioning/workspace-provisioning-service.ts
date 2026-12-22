@@ -18,6 +18,7 @@ import {
   reconcileWorkspacePlacement,
 } from "../../workspace-registry-model.js";
 import {
+  compareWorkspaceAge,
   createPersistedWorkspaceRecord,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
@@ -628,11 +629,7 @@ export function createWorkspaceProvisioningService(deps: {
       .filter(
         (workspace) => !workspace.background && areEquivalentPaths(workspace.cwd, normalizedCwd),
       )
-      .sort(
-        (left, right) =>
-          Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
-          left.workspaceId.localeCompare(right.workspaceId),
-      );
+      .sort(compareWorkspaceAge);
     const active = workspaces.find((workspace) => !workspace.archivedAt);
     if (active) return active;
     const archived = workspaces.find((workspace) => workspace.archivedAt);

@@ -14153,6 +14153,7 @@ test("a scoped session is authorized from active and archived workspaces without
     scope: { pathPrefixes: [granted] },
     onMessage: (message) => emitted.push(message),
   });
+  workspaceRegistry.peekNearDirectories([root]);
   queries.length = 0;
 
   for (const workspaceId of ["ws-active", "ws-archived", "ws-outside"]) {
@@ -14192,6 +14193,7 @@ test("a path inside an archived workspace the session was not granted stays deni
   const repo = path.join(root, "repo");
   mkdirSync(path.join(repo, "private", "deep"), { recursive: true });
   mkdirSync(path.join(repo, "src"), { recursive: true });
+  mkdirSync(path.join(repo, "linked"), { recursive: true });
   const link = path.join(root, "link");
   symlinkSync(repo, link, process.platform === "win32" ? "junction" : "dir");
   const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
@@ -14202,6 +14204,13 @@ test("a path inside an archived workspace the session was not granted stays deni
     scopedWorkspace({
       workspaceId: "ws-private",
       cwd: path.join(repo, "private"),
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    }),
+  );
+  await workspaceRegistry.upsert(
+    scopedWorkspace({
+      workspaceId: "ws-private-linked",
+      cwd: path.join(link, "linked"),
       archivedAt: "2026-03-02T00:00:00.000Z",
     }),
   );
@@ -14216,17 +14225,56 @@ test("a path inside an archived workspace the session was not granted stays deni
     "inside-grant": path.join(repo, "src"),
     "nested-archive": path.join(repo, "private", "deep"),
     "nested-archive-by-link": path.join(link, "private", "deep"),
+    "archive-saved-by-link": path.join(repo, "linked"),
   };
   for (const [requestId, cwd] of Object.entries(requests)) {
     await session.handleMessage({ type: "checkout_status_request", cwd, requestId });
   }
 
-  const denied = emitted.flatMap((message) =>
-    message.type === "rpc_error" && message.payload.code === "access_denied"
-      ? [message.payload.requestId]
-      : [],
+  const answers = emitted.flatMap((message) => {
+    if (message.type === "checkout_status_response") {
+      return [[message.payload.requestId, "answered"]];
+    }
+    return message.type === "rpc_error" ? [[message.payload.requestId, message.payload.code]] : [];
+  });
+  expect(answers).toEqual([
+    ["inside-grant", "answered"],
+    ["nested-archive", "access_denied"],
+    ["nested-archive-by-link", "access_denied"],
+    ["archive-saved-by-link", "access_denied"],
+  ]);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a project grant covers an archived workspace saved through a link", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "session-scope-project-")));
+  const repo = path.join(root, "repo");
+  mkdirSync(path.join(repo, "src"), { recursive: true });
+  const link = path.join(root, "link");
+  symlinkSync(repo, link, process.platform === "win32" ? "junction" : "dir");
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
+  await workspaceRegistry.upsert(
+    scopedWorkspace({
+      workspaceId: "ws-archived",
+      cwd: link,
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    }),
   );
-  expect(denied).toEqual(["nested-archive", "nested-archive-by-link"]);
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    workspaceRegistry,
+    scope: { projectIds: ["prj-scope"] },
+    onMessage: (message) => emitted.push(message),
+  });
+
+  await session.handleMessage({
+    type: "checkout_status_request",
+    cwd: path.join(repo, "src"),
+    requestId: "status",
+  });
+
+  expect(findByType(emitted, "rpc_error")).toBeUndefined();
+  expect(findByType(emitted, "checkout_status_response")?.payload.requestId).toBe("status");
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -14254,5 +14302,6 @@ test("a grant for an archived workspace covers its own directory", async () => {
   await session.handleMessage({ type: "checkout_status_request", cwd: repo, requestId: "status" });
 
   expect(findByType(emitted, "rpc_error")).toBeUndefined();
+  expect(findByType(emitted, "checkout_status_response")?.payload.requestId).toBe("status");
   rmSync(root, { recursive: true, force: true });
 });

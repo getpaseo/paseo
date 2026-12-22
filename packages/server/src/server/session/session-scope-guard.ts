@@ -14,6 +14,7 @@ import {
   looksLikeDefiniteWindowsPath,
   selfAndAncestors,
 } from "../../utils/path.js";
+import { compareWorkspaceAge } from "../workspace-registry.js";
 
 export type ScheduleScopeTarget =
   | { readonly type: "agent"; readonly agentId: string }
@@ -124,8 +125,9 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     workspaces.get(workspaceId) ?? deps.peekWorkspaceSync?.(workspaceId);
   const getWorkspaceForPath = (candidatePath: string) => {
     const saved = deps.peekWorkspacesAtSync?.(enclosingSpellings(candidatePath)) ?? [];
-    const oldestFirst = [...workspaces.values(), ...saved].sort(
-      (left, right) => Date.parse(left.createdAt ?? "") - Date.parse(right.createdAt ?? "") || 0,
+    const age = ({ id, createdAt = "" }: WorkspaceScopeTarget) => ({ workspaceId: id, createdAt });
+    const oldestFirst = [...workspaces.values(), ...saved].sort((left, right) =>
+      compareWorkspaceAge(age(left), age(right)),
     );
     return bestMatchByPath(oldestFirst, (workspace) => workspace.cwd, candidatePath);
   };
@@ -162,22 +164,28 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     const workspace = getWorkspace(workspaceId);
     return workspace !== undefined && allowsWorkspace(workspace);
   };
-  const allowsRawPath = (candidatePath: string): boolean => {
-    if (!deps.authorization.allowsPath(candidatePath)) return false;
-    if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return true;
-    const workspace = getWorkspaceForPath(candidatePath);
-    if (workspace) return allowsWorkspace(workspace);
+  const allowsOwnedPath = (
+    candidatePath: string,
+    owner: WorkspaceScopeTarget | undefined,
+  ): boolean => {
+    if (owner) return allowsWorkspace(owner);
     const project = getProjectForPath(candidatePath);
     return project !== undefined && allowsProject(project);
   };
+  const allowsRawPath = (candidatePath: string): boolean => {
+    if (!deps.authorization.allowsPath(candidatePath)) return false;
+    if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return true;
+    return allowsOwnedPath(candidatePath, getWorkspaceForPath(candidatePath));
+  };
   const allowsCwdAndOptionalRelative = (cwd: string, relativePath?: string): boolean => {
-    if (!allowsRawPath(cwd)) return false;
+    if (!deps.authorization.allowsPath(cwd)) return false;
+    const constrained = deps.authorization.hasProjectOrWorkspaceConstraint();
+    const ownerWs = constrained ? getWorkspaceForPath(cwd) : undefined;
+    if (constrained && !allowsOwnedPath(cwd, ownerWs)) return false;
     if (relativePath === undefined || relativePath === "") return true;
     const resolved = nodePath.resolve(cwd, relativePath);
     if (!deps.authorization.allowsPath(resolved)) return false;
-    if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return true;
-    const ownerWs = getWorkspaceForPath(cwd);
-    if (ownerWs && !allowsWorkspace(ownerWs)) return false;
+    if (!constrained) return true;
     const targetWs = getWorkspaceForPath(resolved);
     if (targetWs) return allowsWorkspace(targetWs);
     return ownerWs !== undefined

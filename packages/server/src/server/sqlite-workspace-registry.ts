@@ -1,10 +1,5 @@
 import type { Logger } from "pino";
 
-import {
-  areEquivalentPaths,
-  looksLikeDefiniteWindowsPath,
-  normalizePathPreservingCase,
-} from "../utils/path.js";
 import { DatabaseClosedError, type DaemonDatabase } from "./database/index.js";
 import {
   existsLegacyWorkspaceRegistry,
@@ -41,7 +36,6 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
   private readonly logger: Logger;
   /** Unarchived records in registry order. Null until loaded. */
   private active: Map<string, PersistedWorkspaceRecord> | null = null;
-  /** Built on the first use after a write. */
   private loading: Promise<void> | null = null;
   private mutationQueue: Promise<void> = Promise.resolve();
   private mutationsBlockedUntilRestart = false;
@@ -104,28 +98,19 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
 
   async listByDirectories(directories: readonly string[]): Promise<PersistedWorkspaceRecord[]> {
     await this.initialize();
-    return this.readAtDirectories(directories).filter((record) =>
-      directories.some(
-        (directory) =>
-          areEquivalentPaths(record.cwd, directory) ||
-          (record.worktreeRoot !== null && areEquivalentPaths(record.worktreeRoot, directory)),
-      ),
-    );
+    return this.table.readByDirectories(directories);
   }
 
-  peekByDirectories(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined {
-    return this.peek(() => this.readAtDirectories(directories));
+  async listNearDirectories(
+    directories: readonly string[],
+    options?: { oldestPerPlace?: boolean },
+  ): Promise<PersistedWorkspaceRecord[]> {
+    await this.initialize();
+    return this.table.readNearDirectories(directories, options);
   }
 
-  /** Every record at one of `directories`, ignoring case. */
-  private readAtDirectories(directories: readonly string[]): PersistedWorkspaceRecord[] {
-    // SQLite folds the case of ASCII letters only; a Windows path folds every letter.
-    const foldsBeyondAscii = directories.some(
-      (directory) => looksLikeDefiniteWindowsPath(directory) && /\P{ASCII}/u.test(directory),
-    );
-    return foldsBeyondAscii
-      ? this.table.readAll()
-      : this.table.readByDirectoryKeys(directories.flatMap(directoryKeys));
+  peekNearDirectories(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined {
+    return this.peek(() => this.table.readNearDirectories(directories, { oldestPerPlace: true }));
   }
 
   /** A synchronous read, or undefined when there is no loaded database to answer it. */
@@ -245,7 +230,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
       if (!existing) return null;
       const record = PersistedWorkspaceRecordSchema.parse(updater(existing));
       const changed = JSON.stringify(record) !== this.table.getStoredJson(workspaceId);
-      if (changed) this.writeRows([record])();
+      if (changed) this.writeRows([record]);
       return { record, changed };
     });
     if (!updated) return null;
@@ -390,7 +375,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
           ? { autoArchivedChangeRequestUrl: context.autoArchivedChangeRequestUrl }
           : {}),
       });
-      this.writeRows([archived])();
+      this.writeRows([archived]);
       return archived;
     });
     if (!workspace) return false;
@@ -437,7 +422,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
       changed = staged.updates.map((record) => PersistedWorkspaceRecordSchema.parse(record));
       if (changed.length === 0 && !staged.forcePersist) return staged.result;
       await input.beforeWorkspaceWrite();
-      const show = changed.length > 0 ? this.writeRows(changed) : undefined;
+      const show = changed.length > 0 ? this.writeUnshown(changed) : undefined;
       await input.afterWorkspaceWrite();
       show?.();
       input.afterCommit();
@@ -484,7 +469,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
     try {
       this.table.importLegacy(records, marker);
     } catch (error) {
-      throw new WorkspaceRegistryStorageError(filePath, "migration_failed", { cause: error });
+      throw new WorkspaceRegistryStorageError(filePath, "write_failed", { cause: error });
     }
     if (legacy.found) {
       this.logger.info(
@@ -519,11 +504,10 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
 
   private async persist(record: PersistedWorkspaceRecord): Promise<void> {
     const parsed = PersistedWorkspaceRecordSchema.parse(record);
-    await this.mutate(() => this.writeRows([parsed])());
+    await this.mutate(() => this.writeRows([parsed]));
   }
 
-  /** Writes rows and returns the step that makes the active records show them. */
-  private writeRows(records: readonly PersistedWorkspaceRecord[]): () => void {
+  private writeRows(records: readonly PersistedWorkspaceRecord[]): void {
     const active = this.requireActive();
     // A record coming back from the archive belongs at its old place in registry order.
     const restores = records.some(
@@ -533,16 +517,25 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
         this.table.getStoredJson(record.workspaceId) !== null,
     );
     this.table.write(records);
+    if (restores) this.active = byWorkspaceId(this.table.readActive());
+    else this.showActive(records);
+  }
+
+  /** Writes label changes that no read sees until the returned step runs. */
+  private writeUnshown(records: readonly PersistedWorkspaceRecord[]): () => void {
+    const show = this.table.writeUnshown(records);
     return () => {
-      if (restores) {
-        this.active = byWorkspaceId(this.table.readActive());
-        return;
-      }
-      for (const record of records) {
-        if (record.archivedAt) active.delete(record.workspaceId);
-        else active.set(record.workspaceId, record);
-      }
+      show();
+      this.showActive(records);
     };
+  }
+
+  private showActive(records: readonly PersistedWorkspaceRecord[]): void {
+    const active = this.requireActive();
+    for (const record of records) {
+      if (record.archivedAt) active.delete(record.workspaceId);
+      else active.set(record.workspaceId, record);
+    }
   }
 
   private async mutate<TResult>(run: () => TResult | Promise<TResult>): Promise<TResult> {
@@ -596,19 +589,4 @@ function byWorkspaceId(
   records: readonly PersistedWorkspaceRecord[],
 ): Map<string, PersistedWorkspaceRecord> {
   return new Map(records.map((record) => [record.workspaceId, record]));
-}
-
-/** The spellings an equivalent directory can be stored under, as SQLite `LOWER` leaves them. */
-function directoryKeys(directory: string): string[] {
-  const windows = looksLikeDefiniteWindowsPath(directory);
-  const normalized = normalizePathPreservingCase(directory, windows);
-  const spellings = [directory, normalized, `${normalized}${windows ? "\\" : "/"}`];
-  if (windows) {
-    spellings.push(...spellings.map((spelling) => spelling.replaceAll("\\", "/")));
-  }
-  return [...new Set(spellings.map(lowerAsciiCase))];
-}
-
-function lowerAsciiCase(value: string): string {
-  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }

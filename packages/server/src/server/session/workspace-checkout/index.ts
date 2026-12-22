@@ -8,7 +8,11 @@ import {
   normalizePathForIdentityAsync,
   selfAndAncestors,
 } from "../../../utils/path.js";
-import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspace-registry.js";
+import {
+  compareWorkspaceAge,
+  type PersistedWorkspaceRecord,
+  type WorkspaceRegistry,
+} from "../../workspace-registry.js";
 
 const fallbackRealpath = promisify(realpathCallback);
 
@@ -27,24 +31,22 @@ async function resolveSavedPath(path: string): Promise<string> {
 
 /**
  * The records that can own the checkout at `cwd`, oldest first: every active one, and any saved at
- * `cwd`, its resolved path, or a directory above either.
+ * `cwd`, its resolved path, or a directory above either, through links. `oldestPerPlace` leaves
+ * out saved records that cannot win the match.
  */
 export async function listCheckoutCandidates(
-  registry: Pick<WorkspaceRegistry, "listActive" | "listByDirectories">,
+  registry: Pick<WorkspaceRegistry, "listActive" | "listNearDirectories">,
   cwd: string,
+  options?: { oldestPerPlace?: boolean },
 ): Promise<PersistedWorkspaceRecord[]> {
   const resolved = await resolveSavedPath(cwd).catch(() => cwd);
   const directories = new Set([cwd, resolved].flatMap(selfAndAncestors));
   const [active, saved] = await Promise.all([
     registry.listActive(),
-    registry.listByDirectories([...directories]),
+    registry.listNearDirectories([...directories], options),
   ]);
   const byId = new Map([...active, ...saved].map((record) => [record.workspaceId, record]));
-  return [...byId.values()].sort(
-    (left, right) =>
-      Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
-      left.workspaceId.localeCompare(right.workspaceId),
-  );
+  return [...byId.values()].sort(compareWorkspaceAge);
 }
 
 interface CheckoutScan<T> {

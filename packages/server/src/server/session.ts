@@ -3399,7 +3399,7 @@ export class Session {
         return live ? toScopeTarget(live) : undefined;
       },
       peekWorkspacesAtSync: (directories) =>
-        (this.workspaceRegistry.peekByDirectories?.(directories) ?? []).map(toScopeTarget),
+        (this.workspaceRegistry.peekNearDirectories?.(directories) ?? []).map(toScopeTarget),
       getAgentSync: (agentId) => {
         const live = this.agentManager.getAgent(agentId);
         return live ? { workspaceId: live.workspaceId, cwd: live.cwd } : undefined;
@@ -8404,7 +8404,9 @@ export class Session {
     const normalizedCwd = resolve(cwd);
     const matchingWorkspace = await findCheckoutMatchingWorkspace({
       normalizedCwd,
-      workspaces: await listCheckoutCandidates(this.workspaceRegistry, normalizedCwd),
+      workspaces: await listCheckoutCandidates(this.workspaceRegistry, normalizedCwd, {
+        oldestPerPlace: true,
+      }),
     });
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {

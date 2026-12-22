@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { areEquivalentPaths } from "../utils/path.js";
 import type { DaemonDatabase, SchemaModule, SqlValue, WriteSql } from "./database/index.js";
 import {
   PersistedWorkspaceRecordSchema,
@@ -7,6 +8,7 @@ import {
   type ArchivedWorkspaceRecord,
   type PersistedWorkspaceRecord,
 } from "./workspace-registry.js";
+import { WorkspaceDirectoryKeys } from "./workspace-directory-keys.js";
 
 // The `*_legacy_*_lower` indexes serve directory lookups and can be dropped once workspaces stop
 // being found by their directory. `LOWER` folds ASCII only.
@@ -78,9 +80,15 @@ interface RecordRow {
  * except the archived one.
  */
 export class WorkspaceRegistryTable {
+  /** Records written by `writeUnshown` and not yet shown, as they were before. */
+  private readonly unshown = new Map<string, PersistedWorkspaceRecord>();
+  private readonly directoryKeys = new WorkspaceDirectoryKeys(() => this.readStoredPaths());
+
   constructor(private readonly database: DaemonDatabase) {}
 
   get(workspaceId: string): PersistedWorkspaceRecord | null {
+    const unshown = this.unshown.get(workspaceId);
+    if (unshown) return unshown;
     const json = this.getStoredJson(workspaceId);
     return json === null ? null : parseRecord(json);
   }
@@ -120,16 +128,44 @@ export class WorkspaceRegistryTable {
     );
   }
 
-  /** Rows whose `cwd` or `worktreeRoot` is one of `keys`, ignoring ASCII case. */
-  readByDirectoryKeys(keys: readonly string[]): PersistedWorkspaceRecord[] {
-    const list = JSON.stringify(keys);
+  /** Records saved at a spelling of one of `directories`. Links are not followed. */
+  readByDirectories(directories: readonly string[]): PersistedWorkspaceRecord[] {
+    return this.readNearDirectories(directories).filter((record) =>
+      directories.some(
+        (directory) =>
+          areEquivalentPaths(record.cwd, directory) ||
+          (record.worktreeRoot !== null && areEquivalentPaths(record.worktreeRoot, directory)),
+      ),
+    );
+  }
+
+  /**
+   * Every record that may be at one of `directories`: also through a link, or differing in case.
+   * `oldestPerPlace` keeps the oldest of the records sharing a `cwd` and `worktreeRoot`, so a
+   * directory with a long history costs no more than one with a short one.
+   */
+  readNearDirectories(
+    directories: readonly string[],
+    options: { oldestPerPlace?: boolean } = {},
+  ): PersistedWorkspaceRecord[] {
+    const keys = JSON.stringify(this.directoryKeys.keysFor(directories));
+    const where =
+      "WHERE LOWER(json_extract(record_json, '$.cwd')) IN (SELECT value FROM json_each(?)) " +
+      "OR LOWER(json_extract(record_json, '$.worktreeRoot')) IN (SELECT value FROM json_each(?))";
+    if (!options.oldestPerPlace) {
+      return this.readRecords(
+        `SELECT record_json FROM workspaces ${where} ORDER BY +rowid`,
+        keys,
+        keys,
+      );
+    }
     return this.readRecords(
-      "SELECT record_json FROM workspaces " +
-        "WHERE LOWER(json_extract(record_json, '$.cwd')) IN (SELECT value FROM json_each(?)) " +
-        "OR LOWER(json_extract(record_json, '$.worktreeRoot')) IN (SELECT value FROM json_each(?)) " +
-        "ORDER BY +rowid",
-      list,
-      list,
+      "SELECT record_json FROM (SELECT record_json, rowid AS position, ROW_NUMBER() OVER (" +
+        "PARTITION BY json_extract(record_json, '$.cwd'), " +
+        "json_extract(record_json, '$.worktreeRoot') ORDER BY created_at, workspace_id) AS age " +
+        `FROM workspaces ${where}) WHERE age = 1 ORDER BY position`,
+      keys,
+      keys,
     );
   }
 
@@ -166,12 +202,33 @@ export class WorkspaceRegistryTable {
 
   write(records: readonly PersistedWorkspaceRecord[]): void {
     this.database.write((sql) => upsertRows(sql, records));
+    this.directoryKeys.learn(
+      records.flatMap(({ cwd, worktreeRoot }) => (worktreeRoot ? [cwd, worktreeRoot] : [cwd])),
+    );
+    for (const record of records) this.unshown.delete(record.workspaceId);
+  }
+
+  /**
+   * Writes records while every read keeps answering with the versions before, until the returned
+   * step runs or a record is written again. Only `labels` and `updatedAt` may differ: queries
+   * still filter and order by what is stored.
+   */
+  writeUnshown(records: readonly PersistedWorkspaceRecord[]): () => void {
+    for (const record of records) {
+      const before = this.get(record.workspaceId);
+      if (before) this.unshown.set(record.workspaceId, before);
+    }
+    this.database.write((sql) => upsertRows(sql, records));
+    return () => {
+      for (const record of records) this.unshown.delete(record.workspaceId);
+    };
   }
 
   delete(workspaceId: string): void {
     this.database.write((sql) => {
       sql.run("DELETE FROM workspaces WHERE workspace_id = ?", workspaceId);
     });
+    this.unshown.delete(workspaceId);
   }
 
   readLegacyImport(): LegacyImport | null {
@@ -196,10 +253,25 @@ export class WorkspaceRegistryTable {
     this.database.write((sql) => writeLegacyImport(sql, marker));
   }
 
+  /** Each distinct `cwd` and `worktreeRoot`. Walks the whole table. */
+  private readStoredPaths(): string[] {
+    return this.database
+      .read((sql) =>
+        sql.all<{ path: string | null }>(
+          "SELECT json_extract(record_json, '$.cwd') AS path FROM workspaces " +
+            "UNION SELECT json_extract(record_json, '$.worktreeRoot') FROM workspaces",
+        ),
+      )
+      .flatMap((row) => (row.path === null ? [] : [row.path]));
+  }
+
   private readRecords(query: string, ...params: SqlValue[]): PersistedWorkspaceRecord[] {
     return this.database
       .read((sql) => sql.all<RecordRow>(query, ...params))
-      .map((row) => parseRecord(row.record_json));
+      .map((row) => {
+        const record = parseRecord(row.record_json);
+        return this.unshown.get(record.workspaceId) ?? record;
+      });
   }
 }
 

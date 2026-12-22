@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
  * the target's `paseo.db` has to be given the rows directly.
  */
 export function copyStoredWorkspaces(sourceHome, targetHome) {
-  const records = readStoredWorkspaces(join(sourceHome, "paseo.db"));
+  const records = readStoredWorkspaceJson(join(sourceHome, "paseo.db"));
   if (records === null) {
     return;
   }
@@ -20,7 +20,11 @@ export function copyStoredWorkspaces(sourceHome, targetHome) {
   writeFileSync(join(targetHome, "projects", "workspaces.v2.json"), `[${records.join(",")}]`);
 }
 
-function readStoredWorkspaces(databasePath) {
+/**
+ * The stored records as JSON texts in registry order, read without disturbing a running daemon.
+ * Null if the database is missing or has not taken over the workspaces.
+ */
+export function readStoredWorkspaceJson(databasePath) {
   if (!existsSync(databasePath)) {
     return null;
   }

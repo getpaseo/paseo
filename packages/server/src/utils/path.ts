@@ -1,5 +1,5 @@
 import os from "node:os";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import nodePath from "node:path";
 
@@ -147,9 +147,30 @@ export function isPathInsideRoot(root: string, candidate: string): boolean {
 }
 
 export function normalizePathForIdentity(value: string): string {
+  return identifyPath(value, (path) => resolveRealpathVariants(path)[0]);
+}
+
+/**
+ * `normalizePathForIdentity` for many paths at once: a shared parent is resolved once, and a missing
+ * directory costs no thrown error.
+ */
+export function createPathIdentityResolver(): (value: string) => string {
+  const resolved = new Map<string, string | null>();
+  function lookup(path: string): string | null {
+    let target = resolved.get(path);
+    if (target === undefined) {
+      target = existsSync(path) ? (resolveRealpathVariants(path)[0] ?? null) : null;
+      resolved.set(path, target);
+    }
+    return target;
+  }
+  return (value) => identifyPath(value, lookup);
+}
+
+function identifyPath(value: string, lookup: (path: string) => string | null | undefined): string {
   for (const { path, tail } of identityAncestors(value)) {
-    const resolved = resolveRealpathVariants(path)[0];
-    if (resolved) return pathIdentity(resolved, tail);
+    const target = lookup(path);
+    if (target) return pathIdentity(target, tail);
   }
   return pathIdentity(value, []);
 }
