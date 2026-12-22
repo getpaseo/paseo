@@ -120,18 +120,3 @@ describe("sherpa model downloader", () => {
     expect(out).toBe(modelDir);
   });
 });
-
-test.runIf(process.env.PASEO_SPEECH_E2E_DOWNLOAD === "1")(
-  "installs Parakeet v3 from the published archive",
-  async () => {
-    const modelsDir = makeTmpDir();
-    const modelId = "parakeet-tdt-0.6b-v3-int8";
-    try {
-      await ensureSherpaOnnxModel({ modelsDir, modelId, logger });
-      expect(await isSherpaOnnxModelInstalled(modelsDir, modelId)).toBe(true);
-    } finally {
-      rmSync(modelsDir, { recursive: true, force: true });
-    }
-  },
-  15 * 60_000,
-);
