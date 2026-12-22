@@ -7052,6 +7052,80 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.syncHosts([]);
   });
 
+  /** A saved host with a direct and a relay connection, both waiting for its password. */
+  async function bootHostWantingPasswordOnBothConnections(
+    passwordClient: (attempt: number) => FakeDaemonClient,
+  ) {
+    const host = makeHost({ serverId: "srv_pw_routes" });
+    const attempted: string[] = [];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([host]),
+        "@paseo:e2e": "1",
+      }),
+      deps: {
+        createClient: ({ connection }) => {
+          attempted.push(connection.id);
+          return passwordClient(attempted.length) as unknown as DaemonClient;
+        },
+        connectToDaemon: async () => {
+          throw new DaemonAuthenticationError("password_required");
+        },
+        getClientId: async () => "cid_pw_routes",
+      },
+    });
+    store.boot();
+    await onceHostSnapshotMatches(store, host.serverId, (snapshot) =>
+      Boolean(snapshot?.helloRejection),
+    );
+    const connectionIds = host.connections.map((connection) => connection.id);
+    return { store, serverId: host.serverId, connectionIds, attempted };
+  }
+
+  it("submitHostPassword signs in over the other connection when the first one hangs", async () => {
+    const hanging = new FakeDaemonClient();
+    hanging.connect = () => new Promise<void>(() => {});
+    const answering = new FakeDaemonClient();
+    const { store, serverId, connectionIds, attempted } =
+      await bootHostWantingPasswordOnBothConnections((attempt) =>
+        attempt === 1 ? hanging : answering,
+      );
+    useHostRuntimeClock();
+
+    const submitted = store.submitHostPassword(serverId, "owner-password", { timeoutMs: 10_000 });
+    // Short of the whole timeout, so the first connection cannot have had all of it.
+    await vi.advanceTimersByTimeAsync(9_000);
+
+    expect([...attempted].sort()).toEqual([...connectionIds].sort());
+    await expect(submitted).resolves.toEqual({ status: "online" });
+    expect(store.getSnapshot(serverId)?.client).toBe(answering);
+    expect(store.getSnapshot(serverId)?.activeConnectionId).toBe(attempted[1]);
+    expect(hanging.getConnectionState()).toEqual({
+      status: "disconnected",
+      reason: "client_closed",
+    });
+    store.syncHosts([]);
+  });
+
+  it("submitHostPassword stops at a refused password without trying the other connection", async () => {
+    const refusing = new FakeDaemonClient();
+    refusing.connect = async () => {
+      throw new DaemonAuthenticationError("incorrect_password");
+    };
+    const { store, serverId, attempted } = await bootHostWantingPasswordOnBothConnections(
+      (attempt) => (attempt === 1 ? refusing : new FakeDaemonClient()),
+    );
+
+    const submitted = await store.submitHostPassword(serverId, "wrong-password");
+
+    expect(submitted).toEqual({
+      status: "rejected",
+      rejection: { reason: "incorrect_password", accepts: ["password"] },
+    });
+    expect(attempted).toHaveLength(1);
+    store.syncHosts([]);
+  });
+
   it("removing an active connection closes a hanging update attempt and switches to the remaining route", async () => {
     const initialClient = makeConnectedProbeClient(5);
     const hangingClients: FakeDaemonClient[] = [];
