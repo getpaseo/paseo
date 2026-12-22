@@ -3542,20 +3542,24 @@ function historySession(ids: string[], registeredProviders: string[]) {
 }
 
 test("a small history page leaves distant archives unprojected", async () => {
-  const ids = Array.from({ length: 1000 }, (_, i) => String(i).padStart(4, "0"));
-  const { session, emitted, projected } = historySession(ids, []);
-  session.updateClientCapabilities({ [CLIENT_CAPS.projectlessWorkspaces]: true });
-  await session.handleMessage({
-    type: "fetch_agent_history_request",
-    requestId: "small",
-    page: { limit: 2 },
-    sort: [{ key: "archived_at", direction: "desc" }],
-  });
-  const result = findByType(emitted, "fetch_agent_history_response");
-  expect(result?.payload.entries.map(({ agent }) => agent.id)).toEqual(ids.slice(0, 2));
-  expect(projected).toEqual(expect.arrayContaining(ids.slice(0, 2)));
-  expect(projected).not.toContain(ids.at(-1));
-  expect(projected.length).toBeLessThan(ids.length / 2);
+  async function firstPageProjectionCount(length: number) {
+    const ids = Array.from({ length }, (_, i) => String(i).padStart(4, "0"));
+    const { session, emitted, projected } = historySession(ids, []);
+    session.updateClientCapabilities({ [CLIENT_CAPS.projectlessWorkspaces]: true });
+    await session.handleMessage({
+      type: "fetch_agent_history_request",
+      requestId: "small",
+      page: { limit: 2 },
+      sort: [{ key: "archived_at", direction: "desc" }],
+    });
+    const result = findByType(emitted, "fetch_agent_history_response");
+    expect(result?.payload.entries.map(({ agent }) => agent.id)).toEqual(ids.slice(0, 2));
+    expect(projected).toEqual(expect.arrayContaining(ids.slice(0, 2)));
+    expect(projected).not.toContain(ids.at(-1));
+    return projected.length;
+  }
+  const small = await firstPageProjectionCount(100);
+  expect(await firstPageProjectionCount(1000)).toBe(small);
 });
 
 test("fetch_agent_history_request pages tied archives from an unavailable provider", async () => {
