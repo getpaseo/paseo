@@ -379,15 +379,16 @@ export function resolveClaudeModelCapabilities(
 ): ClaudeModelCapabilities {
   const capabilities = resolveReportedClaudeModelCapabilities(modelId, activeCatalog);
   const configured = configuredModels.find((model) => model.id === modelId?.trim());
-  const declared = new Set(configured?.thinkingOptions?.map((option) => option.id));
-  if (declared.size === 0) {
+  const declared = configured?.thinkingOptions?.map((option) => option.id) ?? [];
+  if (declared.length === 0) {
     return capabilities;
   }
   return {
     ...capabilities,
     supportsThinkingDisabled:
-      capabilities.supportsThinkingDisabled || declared.has(CLAUDE_DISABLED_THINKING_OPTION_ID),
-    supportsUltracode: capabilities.supportsUltracode || declared.has("xhigh"),
+      capabilities.supportsThinkingDisabled ||
+      declared.includes(CLAUDE_DISABLED_THINKING_OPTION_ID),
+    supportsUltracode: capabilities.supportsUltracode || supportsClaudeUltracodeEffort(declared),
   };
 }
 

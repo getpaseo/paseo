@@ -1087,36 +1087,51 @@ describe("configured Claude models in the provider registry", () => {
     });
   });
 
-  it("forgets the thinking options a later configured entry replaces", async () => {
-    const configDir = await createClaudeConfigDir({});
-    const fakeClaude = path.join(configDir, "claude.js");
-    await fs.writeFile(fakeClaude, `console.log("2.1.354 (Claude Code)");\n`);
-    // Opus 4.6 has no Extra High in Paseo's manifest.
-    const entry = (effort: string): ProviderProfileModel => ({
+  // Opus 4.6 has no Extra High in Paseo's manifest.
+  function opus46(effort: string): ProviderProfileModel {
+    return {
       id: "claude-opus-4-6",
       label: "Opus 4.6",
       thinkingOptions: [{ id: effort, label: effort }],
-    });
+    };
+  }
+
+  async function configureOpus46(
+    claudeCodeVersion: string,
+    lists: { models?: ProviderProfileModel[]; additionalModels?: ProviderProfileModel[] },
+  ) {
+    const configDir = await createClaudeConfigDir({});
+    const fakeClaude = path.join(configDir, "claude.js");
+    await fs.writeFile(fakeClaude, `console.log("${claudeCodeVersion} (Claude Code)");\n`);
     const registry = buildProviderRegistry(createTestLogger(), {
       providerOverrides: {
         claude: {
           command: [process.execPath, fakeClaude],
           env: { CLAUDE_CONFIG_DIR: configDir },
-          models: [entry("xhigh")],
-          additionalModels: [entry("high")],
+          ...lists,
         },
       },
     });
-
-    const catalog = registry.claude.applyCatalogConfig!({ models: [], modes: [] });
     const { controls } = await registry.claude.createClient(createTestLogger()).listControls!({
       provider: "claude",
       cwd: configDir,
       model: "claude-opus-4-6",
     });
+    return { registry, hasUltracode: controls.some((control) => control.key === "ultracode") };
+  }
+
+  it.each([
+    [
+      "a later additionalModels entry",
+      { models: [opus46("xhigh")], additionalModels: [opus46("high")] },
+    ],
+    ["a repeated ID in models", { models: [opus46("high"), opus46("xhigh")] }],
+  ])("ignores the thinking options discarded by %s", async (_case, lists) => {
+    const { registry, hasUltracode } = await configureOpus46("2.1.354", lists);
+    const catalog = registry.claude.applyCatalogConfig!({ models: [], modes: [] });
 
     expect(optionIds(catalog, "claude-opus-4-6")).toEqual(["high"]);
-    expect(controls.some((control) => control.key === "ultracode")).toBe(false);
+    expect(hasUltracode).toBe(false);
   });
 
   it.each([
@@ -1126,33 +1141,11 @@ describe("configured Claude models in the provider registry", () => {
   ])(
     "on Claude Code %s, a configured %s thinking option gives the Ultracode toggle: %s",
     async (claudeCodeVersion, topEffort, expected) => {
-      const configDir = await createClaudeConfigDir({});
-      const fakeClaude = path.join(configDir, "claude.js");
-      await fs.writeFile(fakeClaude, `console.log("${claudeCodeVersion} (Claude Code)");\n`);
-      const registry = buildProviderRegistry(createTestLogger(), {
-        providerOverrides: {
-          claude: {
-            command: [process.execPath, fakeClaude],
-            env: { CLAUDE_CONFIG_DIR: configDir },
-            // Opus 4.6 has no Extra High in Paseo's manifest.
-            additionalModels: [
-              {
-                id: "claude-opus-4-6",
-                label: "Opus 4.6",
-                thinkingOptions: [{ id: topEffort, label: topEffort }],
-              },
-            ],
-          },
-        },
+      const { hasUltracode } = await configureOpus46(claudeCodeVersion, {
+        additionalModels: [opus46(topEffort)],
       });
 
-      const { controls } = await registry.claude.createClient(createTestLogger()).listControls!({
-        provider: "claude",
-        cwd: configDir,
-        model: "claude-opus-4-6",
-      });
-
-      expect(controls.some((control) => control.key === "ultracode")).toBe(expected);
+      expect(hasUltracode).toBe(expected);
     },
   );
 });

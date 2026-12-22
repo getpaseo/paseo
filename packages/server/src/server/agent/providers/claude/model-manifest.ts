@@ -348,9 +348,7 @@ function resolveDefaultThinkingOptionId(
   return effortLevels[0];
 }
 
-export function supportsClaudeUltracodeEffort(
-  effortLevels?: readonly ClaudeEffortLevel[],
-): boolean {
+export function supportsClaudeUltracodeEffort(effortLevels?: readonly string[]): boolean {
   return effortLevels?.includes("xhigh") === true;
 }
 

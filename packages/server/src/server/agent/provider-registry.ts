@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import { normalizeAgentModelCatalog, type ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 
 import type {
@@ -876,12 +876,15 @@ function createResolvedProviderClient(
   provider: AgentProvider,
   resolved: ResolvedProvider,
 ): AgentClient {
-  // One entry per ID, a later one replacing the fields it sets, as in the catalog.
-  const configuredModels = mergeModelAdditions(
-    provider,
-    [],
-    [...resolved.profileModels, ...resolved.additionalModels],
-    (model) => mapModel(provider, model),
+  // What configuration declares per ID, by the same rules that build the catalog.
+  const declare: ConfiguredModelResolver = (model) => mapModel(provider, model);
+  const configuredModels = normalizeAgentModelCatalog(
+    mergeModelAdditions(
+      provider,
+      resolved.profileModels.map(declare),
+      resolved.additionalModels,
+      declare,
+    ),
   );
   const createBaseClient = (settings: ProviderRuntimeSettings | undefined): AgentClient => {
     const client = resolved.createBaseClient(logger, settings);
