@@ -36,7 +36,12 @@ export interface CliInstallationOptions {
     signal: AbortSignal;
   }): Promise<ProviderUpdateCheck>;
   /** The CLI's own update command. Left out when the CLI cannot update itself. */
-  update?: { args: string[]; successMessage: string };
+  update?: {
+    args: string[];
+    /** Selects the configured arguments to keep before the update subcommand. */
+    launchArgs?(cli: InstalledCli): string[];
+    successMessage: string;
+  };
 }
 
 function firstLine(output: string): string | undefined {
@@ -108,7 +113,7 @@ export function createCliInstallation(options: CliInstallationOptions): AgentCli
       return runUpdateCommand(
         {
           command: cli.command,
-          args: [...cli.args, ...update.args],
+          args: [...(update.launchArgs?.(cli) ?? cli.args), ...update.args],
           env: createProviderEnvSpec({ runtimeSettings }),
           successMessage: update.successMessage,
         },

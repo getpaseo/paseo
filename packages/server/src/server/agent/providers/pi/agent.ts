@@ -55,7 +55,7 @@ import {
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { StaleProviderSessionError } from "../../stale-provider-session-error.js";
-import { createCliInstallation } from "../cli-installation.js";
+import { createCliInstallation, type InstalledCli } from "../cli-installation.js";
 import {
   compareWithLatestRelease,
   fetchReleaseField,
@@ -2841,6 +2841,29 @@ export class PiRpcAgentSession implements AgentSession {
   }
 }
 
+function piUpdateLaunchArgs(cli: InstalledCli): string[] {
+  const basenameOnDisk = basename(cli.command);
+  const executableName =
+    process.platform === "win32" ? basenameOnDisk.toLowerCase() : basenameOnDisk;
+  // Preserve arguments for other executables, such as node or npx.
+  if (!/^pi(?:\.cmd|\.bat|\.exe)?$/.test(executableName)) {
+    return cli.args;
+  }
+
+  // Pi consumes --agent-dir before dispatching subcommands. It selects the settings
+  // used for self-update. Everything after -- is a message, even a literal --agent-dir.
+  const globals: string[] = [];
+  for (let index = 0; index < cli.args.length; index++) {
+    const argument = cli.args[index];
+    if (argument === "--") break;
+    if (argument !== "--agent-dir") continue;
+    const directory = cli.args[++index];
+    if (!directory) throw new Error("Pi --agent-dir requires a directory");
+    globals.push(argument, directory);
+  }
+  return globals;
+}
+
 export class PiRpcAgentClient implements AgentClient {
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
@@ -2872,7 +2895,11 @@ export class PiRpcAgentClient implements AgentClient {
           latest: await lookup({ executablePath: cli.command, signal }),
         }),
       // `--self` updates Pi itself and leaves installed Pi packages alone.
-      update: { args: ["update", "--self"], successMessage: updatedForNewAgents("Pi") },
+      update: {
+        args: ["update", "--self"],
+        launchArgs: piUpdateLaunchArgs,
+        successMessage: updatedForNewAgents("Pi"),
+      },
     });
   }
 
