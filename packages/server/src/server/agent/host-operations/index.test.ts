@@ -1,6 +1,7 @@
 import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 import { createRemoteHost } from "../test-utils/remote-host.js";
+import { remoteRoute } from "../test-utils/remote-route.js";
 
 import {
   createHostResolver,
@@ -1471,47 +1472,6 @@ test.each([
     expect(guidance).not.toContain(forbidden);
   },
 );
-
-function remoteRoute(
-  features: Record<string, boolean>,
-  receive: (
-    msg: Record<string, unknown>,
-    reply: (message: object) => void,
-    disconnect: () => void,
-  ) => void,
-  onClose?: () => void,
-): Parameters<typeof createToolHosts>[0]["openRoute"] {
-  return async ({ frame, ended }) => {
-    let closed = false;
-    const reply = (message: object) => {
-      if (!closed) void frame(JSON.stringify({ type: "session", message }));
-    };
-    const disconnect = () => {
-      if (closed) return;
-      closed = true;
-      ended("host_offline", "Host srv_remote disconnected");
-    };
-    return {
-      send(data: string | Uint8Array) {
-        if (closed) return;
-        const envelope = JSON.parse(
-          typeof data === "string" ? data : new TextDecoder().decode(data),
-        ) as { type: string; message?: Record<string, unknown> };
-        if (envelope.type === "hello") {
-          reply(serverInfo("srv_remote", features));
-          return;
-        }
-        const msg = envelope.message;
-        if (!msg) return;
-        receive(msg, reply, disconnect);
-      },
-      close() {
-        closed = true;
-        onClose?.();
-      },
-    };
-  };
-}
 
 test.each([
   { status: "offline", reason: "unreachable" },

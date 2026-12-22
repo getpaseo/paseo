@@ -2,10 +2,12 @@ import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import { createHostObservationResolver, createToolHosts } from "../host-operations/index.js";
 import { projectTestStoredAgent } from "./agent-projector.js";
+import { remoteRoute } from "./remote-route.js";
 
 const AGENT_ID = "ag_remote_1";
 const SERVER_ID = "srv_remote";
 const provider = "codex";
+const FEATURES = { ownedSubscriptions: true, backgroundWorkspaces: true };
 type HostStatus = "online" | "offline" | "connecting";
 
 /** A connected host with one agent, speaking the wire protocol in the order a daemon emits it. */
@@ -78,6 +80,20 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
     }),
   };
 
+  const route = remoteRoute(FEATURES, (message, reply, drop) => {
+    // Each connection replies on its own channel, so a new one becomes the host's link.
+    if (link?.reply !== reply) link = { reply, drop, receivesUpdates: false };
+    const respond = responses[String(message.type)];
+    if (!respond) return;
+    const prepare = () => {
+      const response = respond(message);
+      const payload = { requestId: message.requestId, ...response.payload };
+      return () => reply({ type: response.type, payload });
+    };
+    const hold = held.get(String(message.type)) ?? ((answer) => answer()());
+    hold(prepare);
+  });
+
   const hosts = createToolHosts(
     {
       async list() {
@@ -90,41 +106,9 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
         const connection = { lastOnlineAt: null, nextRetryAt: null, error: null };
         return { self, hosts: [{ ...ids, ...details, ...connection, status: hostStatus }] };
       },
-      openRoute: async ({ frame, ended }) => {
+      openRoute: async (connection) => {
         if (hostStatus !== "online") throw new Error("Host is offline");
-        let closed = false;
-        const reply = (message: object) => {
-          if (!closed) void frame(JSON.stringify({ type: "session", message }));
-        };
-        const drop = () => {
-          closed = true;
-          ended("host_offline", "Host disconnected");
-        };
-        link = { reply, drop, receivesUpdates: false };
-        return {
-          send(data: string | Uint8Array) {
-            const text = typeof data === "string" ? data : new TextDecoder().decode(data);
-            const { type, message } = JSON.parse(text);
-            if (type === "hello") {
-              const features = { ownedSubscriptions: true, backgroundWorkspaces: true };
-              const payload = { status: "server_info", serverId: SERVER_ID, features };
-              reply({ type: "status", payload: { ...payload, hostname: null, version: null } });
-              return;
-            }
-            const respond = responses[message?.type];
-            if (!respond) return;
-            const prepare = () => {
-              const response = respond(message);
-              const payload = { requestId: message.requestId, ...response.payload };
-              return () => reply({ type: response.type, payload });
-            };
-            const hold = held.get(message.type) ?? ((answer) => answer()());
-            hold(prepare);
-          },
-          close() {
-            closed = true;
-          },
-        };
+        return route(connection);
       },
     },
     [],
