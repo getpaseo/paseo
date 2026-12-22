@@ -1,22 +1,15 @@
-import { useContext, useEffect, useMemo, useRef, type ReactNode, type Ref } from "react";
+import { useContext, useEffect, useMemo, useRef, type Ref } from "react";
 import { Animated, useAnimatedValue, View, type ViewProps } from "react-native";
 import { useKeyboardAnimation } from "react-native-keyboard-controller";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { KeyboardTargetShiftContext, KeyboardTranslationContext } from "./context";
+import {
+  useBottomClearance,
+  useKeyboardShift,
+  KeyboardTargetShiftContext,
+  KeyboardTranslationContext,
+} from "./context";
 import { useKeyboardTranslationScope } from "./measure";
 import { resolveKeyboardLift } from "./policy";
-
-interface KeyboardTranslateViewProps extends ViewProps {
-  children: ReactNode;
-  enabled?: boolean;
-  /** Space below the view's resting position that the keyboard may fill before the view moves. */
-  bottomClearance?: number;
-  /**
-   * Distance the view rises beyond the keyboard's overlap of the safe area, so content
-   * resting on the safe-area boundary keeps this gap above the open keyboard.
-   */
-  keyboardGap?: number;
-}
+import type { KeyboardTranslateViewProps } from "./translate-props";
 
 /**
  * The view the native driver moves. Animated renders a driven transform from its JS-side
@@ -42,16 +35,21 @@ const DrivenFrame = Animated.createAnimatedComponent(RestingFrame);
 export function KeyboardTranslateView({
   children,
   enabled = true,
-  bottomClearance = 0,
+  localClearance,
+  bottomClearance: resolvedClearance,
   keyboardGap = 0,
   style,
   ...props
 }: KeyboardTranslateViewProps) {
-  const insets = useSafeAreaInsets();
+  const bottomClearance = useBottomClearance({
+    localClearance,
+    bottomClearance: resolvedClearance,
+  });
+  const { windowBottomInset } = useKeyboardShift();
   const { height, progress } = useKeyboardAnimation();
   // Mirrors resolveKeyboardLift on the native driver: `overlap` is the negated shift.
   const translateY = useMemo(() => {
-    const overlap = Animated.add(height, Animated.multiply(progress, insets.bottom));
+    const overlap = Animated.add(height, Animated.multiply(progress, windowBottomInset));
     const lift = Animated.add(overlap, bottomClearance).interpolate({
       inputRange: [-1, 0],
       outputRange: [-1, 0],
@@ -59,13 +57,13 @@ export function KeyboardTranslateView({
       extrapolateRight: "clamp",
     });
     if (!(keyboardGap > 0)) return lift;
-    const gap = overlap.interpolate({
+    const gap = lift.interpolate({
       inputRange: [-keyboardGap, 0],
       outputRange: [-keyboardGap, 0],
       extrapolate: "clamp",
     });
     return Animated.add(lift, gap);
-  }, [bottomClearance, height, insets.bottom, keyboardGap, progress]);
+  }, [bottomClearance, height, windowBottomInset, keyboardGap, progress]);
   const enabledValue = useAnimatedValue(enabled ? 1 : 0);
   const keyboardStyle = useMemo(
     () => ({ transform: [{ translateY: Animated.multiply(translateY, enabledValue) }] }),

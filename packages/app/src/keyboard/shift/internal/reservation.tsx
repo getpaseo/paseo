@@ -1,7 +1,7 @@
 import { useContext } from "react";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
-import { KeyboardTranslationContext, useKeyboardShift } from "./context";
-import { resolveKeyboardLift } from "./policy";
+import { KeyboardViewportClearance, KeyboardTranslationContext, useKeyboardShift } from "./context";
+import { resolveKeyboardLift, resolveKeyboardOverlap } from "./policy";
 
 /**
  * The space the keyboard covers, as a block sized by the keyboard's start and end events
@@ -11,7 +11,10 @@ import { resolveKeyboardLift } from "./policy";
  */
 export function KeyboardReservation() {
   const { layoutShift } = useKeyboardShift();
-  const reservation = useAnimatedStyle(() => ({ height: layoutShift.value }));
+  const clearance = useContext(KeyboardViewportClearance);
+  const reservation = useAnimatedStyle(() => ({
+    height: resolveKeyboardOverlap(layoutShift.value, clearance),
+  }));
   return <Animated.View style={reservation} />;
 }
 

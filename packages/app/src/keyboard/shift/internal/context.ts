@@ -1,3 +1,4 @@
+import { resolveBottomClearance } from "./policy";
 import { createContext, useContext } from "react";
 import type { View } from "react-native";
 import type { SharedValue } from "react-native-reanimated";
@@ -9,6 +10,7 @@ export interface KeyboardShiftContextValue {
   layoutShift: SharedValue<number>;
   isMoving: SharedValue<boolean>;
   bottomInset: SharedValue<number>;
+  windowBottomInset: number;
 }
 
 export const KeyboardShiftContext = createContext<KeyboardShiftContextValue | null>(null);
@@ -18,6 +20,8 @@ export const KeyboardShiftContext = createContext<KeyboardShiftContextValue | nu
  * above are not: it changes when a keyboard motion starts and ends, never per frame.
  */
 export const KeyboardTargetShiftContext = createContext(0);
+
+export const KeyboardViewportClearance = createContext(0);
 
 /** How the nearest KeyboardTranslateView moves its descendants with the keyboard. */
 export interface KeyboardTranslation {
@@ -56,4 +60,11 @@ export function useKeyboardShift(): KeyboardShiftContextValue {
     throw new Error("useKeyboardShift must be used inside KeyboardShiftProvider");
   }
   return context;
+}
+
+export function useBottomClearance(input: {
+  localClearance?: number;
+  bottomClearance?: number;
+}): number {
+  return resolveBottomClearance(useContext(KeyboardViewportClearance), input);
 }

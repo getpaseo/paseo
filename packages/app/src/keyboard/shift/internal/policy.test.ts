@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   shouldReconcileHiddenKeyboardEnd,
   resolveKeyboardLift,
+  resolveBottomClearance,
+  resolveViewportClearance,
   resolveKeyboardShift,
   reserveKeyboardLayoutShift,
 } from "./policy";
@@ -82,6 +84,13 @@ describe("resolveKeyboardShift", () => {
 });
 
 describe("resolveKeyboardLift", () => {
+  it("opens the gap only over the part of the keyboard covering the pane", () => {
+    const pane = { enabled: true, bottomClearance: 300, keyboardGap: 16 };
+    expect(resolveKeyboardLift({ ...pane, shift: 296 })).toBe(0);
+    expect(resolveKeyboardLift({ ...pane, shift: 308 })).toBe(16);
+    expect(resolveKeyboardLift({ ...pane, shift: 340 })).toBe(56);
+  });
+
   it("lifts a docked view by the whole shift", () => {
     expect(
       resolveKeyboardLift({ shift: 302, enabled: true, bottomClearance: 0, keyboardGap: 0 }),
@@ -141,4 +150,32 @@ describe("shouldReconcileHiddenKeyboardEnd", () => {
       }),
     ).toBe(false);
   });
+});
+
+it("measures panes from the window safe edge even inside a host that consumed the inset", () => {
+  const lift = (viewportBottom: number) =>
+    resolveKeyboardLift({
+      enabled: true,
+      shift: 296,
+      keyboardGap: 16,
+      bottomClearance: resolveViewportClearance({
+        windowHeight: 1000,
+        windowBottomInset: 24,
+        viewportBottom,
+      }),
+    });
+  expect(lift(976)).toBe(312);
+  expect(lift(600)).toBe(0);
+  expect(lift(720)).toBe(56);
+});
+
+it("replays an anchor's lift without adding the portal viewport clearance", () => {
+  const anchor = {
+    enabled: true,
+    keyboardGap: 16,
+    bottomClearance: resolveBottomClearance(100, { localClearance: 20 }),
+  };
+  expect(anchor.bottomClearance).toBe(120);
+  const replay = resolveBottomClearance(100, anchor);
+  expect(resolveKeyboardLift({ ...anchor, bottomClearance: replay, shift: 296 })).toBe(192);
 });

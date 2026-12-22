@@ -1,9 +1,12 @@
+import { resolveKeyboardLift, resolveKeyboardOverlap } from "@/keyboard/shift";
+
 interface ComposerGeometry {
   height: number;
   bottomInset: number;
   /** The keyboard also covers this space below its shift. */
   safeAreaBottom: number;
   keyboardShift: number;
+  bottomClearance: number;
   /** A docked composer rises this much beyond the keyboard shift; see the placement. */
   keyboardGap: number;
   centered: boolean;
@@ -19,15 +22,22 @@ export function resolveComposerCapacity(input: ComposerGeometry): number {
   // A centered form only translates by the keyboard overlap, so once the keyboard
   // reaches it the form sits on the keyboard and fits above it, not twice over.
   // A bottom-anchored composer pads the safe area inside its own capacity.
+  const { bottomClearance } = input;
   const available = input.centered
     ? Math.min(
         input.height - input.bottomInset,
-        input.height - input.safeAreaBottom - input.keyboardShift,
+        input.height -
+          input.safeAreaBottom -
+          resolveKeyboardOverlap(input.keyboardShift, bottomClearance),
       )
     : input.height -
       input.bottomInset -
-      input.keyboardShift -
-      Math.min(input.keyboardGap, input.keyboardShift);
+      resolveKeyboardLift({
+        shift: input.keyboardShift,
+        bottomClearance,
+        enabled: true,
+        keyboardGap: input.keyboardGap,
+      });
   return Math.max(0, available - 5);
 }
 
@@ -75,7 +85,10 @@ export function updateComposerCapacity(
     input.keyboardShift > 0 ? input.keyboardShift : (previous?.keyboardReserve ?? 0);
   return {
     keyboardReserve,
-    capacity: resolveComposerCapacity({ ...input, keyboardShift: keyboardReserve }),
+    capacity: resolveComposerCapacity({
+      ...input,
+      keyboardShift: keyboardReserve,
+    }),
   };
 }
 

@@ -6,9 +6,29 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HEADER_INNER_HEIGHT } from "@/constants/layout";
 import { resolveContentMaxWidth, useAppSettings } from "@/hooks/use-settings";
-import { KeyboardTranslateView } from "@/keyboard/shift";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
-import { View, type LayoutChangeEvent, type ViewProps, StyleSheet } from "react-native";
+import {
+  KeyboardTranslateView,
+  KeyboardViewportClearance,
+  resolveViewportClearance,
+  useKeyboardShift,
+} from "@/keyboard/shift";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  useWindowDimensions,
+  View,
+  type LayoutChangeEvent,
+  type ViewProps,
+  StyleSheet,
+} from "react-native";
 import { StyleSheet as ThemedStyleSheet } from "react-native-unistyles";
 import Animated, {
   useAnimatedStyle,
@@ -16,7 +36,6 @@ import Animated, {
   useAnimatedReaction,
   type SharedValue,
 } from "react-native-reanimated";
-import { useKeyboardShift } from "@/keyboard/shift";
 import {
   resolveCenteredClearance,
   resolveInlineComposerCapacity,
@@ -48,15 +67,33 @@ function ComposerViewport({
   fullscreen = false,
   ...props
 }: ComposerViewportProps) {
+  const viewport = useRef<View>(null);
+  const { height: windowHeight } = useWindowDimensions();
+  const { windowBottomInset: inset, layoutShift, bottomInset: safeAreaBottom } = useKeyboardShift();
+  const [clearance, setClearance] = useState(0);
+  const measureClearance = useCallback(() => {
+    const rect = viewport.current?.getBoundingClientRect();
+    // The window shift already excludes the bottom safe area.
+    if (rect)
+      setClearance(
+        resolveViewportClearance({
+          windowHeight,
+          windowBottomInset: inset,
+          viewportBottom: rect.bottom,
+        }),
+      );
+  }, [windowHeight, inset]);
+  // Rotation can deliver onLayout before the new window dimensions.
+  useLayoutEffect(measureClearance, [measureClearance]);
   const measuredHeight = useSharedValue(0);
   const sizing = useSharedValue<ComposerCapacity | undefined>(undefined);
-  const { layoutShift, bottomInset: safeAreaBottom } = useKeyboardShift();
   useAnimatedReaction(
     () => ({
       height: measuredHeight.value,
       bottomInset,
       safeAreaBottom: safeAreaBottom.value,
       keyboardShift: layoutShift.value,
+      bottomClearance: clearance,
       keyboardGap,
       centered,
     }),
@@ -64,19 +101,28 @@ function ComposerViewport({
       if (geometry.height <= 0) return;
       sizing.value = updateComposerCapacity(sizing.value, geometry);
     },
-    [],
+    [clearance],
   );
   const measureViewport = useCallback(
     (event: LayoutChangeEvent) => {
+      measureClearance();
       if (!fullscreen) measuredHeight.value = event.nativeEvent.layout.height;
       onLayout?.(event);
     },
-    [fullscreen, measuredHeight, onLayout],
+    [fullscreen, measuredHeight, onLayout, measureClearance],
   );
 
   return (
-    <View testID="composer-viewport" {...props} onLayout={measureViewport} collapsable={false}>
-      <ViewportSizing.Provider value={sizing}>{children}</ViewportSizing.Provider>
+    <View
+      ref={viewport}
+      testID="composer-viewport"
+      {...props}
+      onLayout={measureViewport}
+      collapsable={false}
+    >
+      <KeyboardViewportClearance.Provider value={clearance}>
+        <ViewportSizing.Provider value={sizing}>{children}</ViewportSizing.Provider>
+      </KeyboardViewportClearance.Provider>
     </View>
   );
 }
@@ -251,7 +297,7 @@ export function ComposerDock({
             fullscreen ? dockStyles.surface : [dockStyles.centered, { maxWidth: contentMaxWidth }]
           }
           enabled={!fullscreen}
-          bottomClearance={centeredClearance.value}
+          localClearance={centeredClearance.value}
           onLayout={centeredClearance.measureForm}
         >
           <ComposerViewportContent

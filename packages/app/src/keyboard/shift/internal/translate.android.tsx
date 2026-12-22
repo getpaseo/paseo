@@ -1,30 +1,24 @@
-import { useMemo, useRef, type ReactNode } from "react";
-import type { View, ViewProps } from "react-native";
+import { useMemo, useRef } from "react";
+import type { View } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
-import { KeyboardTranslationContext, useKeyboardShift } from "./context";
+import { useBottomClearance, KeyboardTranslationContext, useKeyboardShift } from "./context";
 import { useKeyboardTranslationScope } from "./measure";
 import { resolveKeyboardLift } from "./policy";
-
-interface KeyboardTranslateViewProps extends ViewProps {
-  children: ReactNode;
-  enabled?: boolean;
-  /** Space below the view's resting position that the keyboard may fill before the view moves. */
-  bottomClearance?: number;
-  /**
-   * Distance the view rises beyond the keyboard's overlap of the safe area, so content
-   * resting on the safe-area boundary keeps this gap above the open keyboard.
-   */
-  keyboardGap?: number;
-}
+import type { KeyboardTranslateViewProps } from "./translate-props";
 
 export function KeyboardTranslateView({
   children,
   enabled = true,
-  bottomClearance = 0,
+  localClearance,
+  bottomClearance: resolvedClearance,
   keyboardGap = 0,
   style,
   ...props
 }: KeyboardTranslateViewProps) {
+  const bottomClearance = useBottomClearance({
+    localClearance,
+    bottomClearance: resolvedClearance,
+  });
   const { shift } = useKeyboardShift();
   const frameRef = useRef<View>(null);
   const translation = useMemo(

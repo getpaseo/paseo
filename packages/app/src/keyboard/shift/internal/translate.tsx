@@ -1,17 +1,11 @@
-import type { ReactNode } from "react";
-import { View, type ViewProps } from "react-native";
-
-interface KeyboardTranslateViewProps extends ViewProps {
-  children: ReactNode;
-  enabled?: boolean;
-  bottomClearance?: number;
-  keyboardGap?: number;
-}
+import { View } from "react-native";
+import type { KeyboardTranslateViewProps } from "./translate-props";
 
 export function KeyboardTranslateView({
   children,
   enabled: _enabled,
   bottomClearance: _bottomClearance,
+  localClearance: _localClearance,
   keyboardGap: _keyboardGap,
   ...props
 }: KeyboardTranslateViewProps) {

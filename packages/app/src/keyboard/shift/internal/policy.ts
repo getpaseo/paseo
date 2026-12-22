@@ -32,6 +32,11 @@ export function resolveKeyboardShift(input: {
   return Math.max(0, input.rawKeyboardHeight - input.bottomInset);
 }
 
+export function resolveKeyboardOverlap(shift: number, bottomClearance: number): number {
+  "worklet";
+  return Math.max(0, shift - bottomClearance);
+}
+
 /** Distance a KeyboardTranslateView lifts its content for a given keyboard shift. */
 export function resolveKeyboardLift(input: {
   shift: number;
@@ -41,10 +46,8 @@ export function resolveKeyboardLift(input: {
 }): number {
   "worklet";
   if (!input.enabled) return 0;
-  // The gap opens over the shift's first points, so the view never rises at rest.
-  return (
-    Math.max(0, input.shift - input.bottomClearance) + Math.min(input.keyboardGap, input.shift)
-  );
+  const overlap = resolveKeyboardOverlap(input.shift, input.bottomClearance);
+  return overlap + Math.min(input.keyboardGap, overlap);
 }
 
 export function shouldReconcileHiddenKeyboardEnd(input: {
@@ -53,4 +56,19 @@ export function shouldReconcileHiddenKeyboardEnd(input: {
 }): boolean {
   "worklet";
   return !(input.height > 0) || !(input.progress > 0);
+}
+
+export function resolveViewportClearance(input: {
+  windowHeight: number;
+  windowBottomInset: number;
+  viewportBottom: number;
+}): number {
+  return Math.max(0, input.windowHeight - input.windowBottomInset - input.viewportBottom);
+}
+
+export function resolveBottomClearance(
+  viewport: number,
+  input: { localClearance?: number; bottomClearance?: number },
+) {
+  return input.bottomClearance ?? viewport + (input.localClearance ?? 0);
 }
