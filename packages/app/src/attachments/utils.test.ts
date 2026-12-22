@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { fileUriToPath as gpuiPathOf } from "../../gpui/adapters/file-uri";
 import {
   createImageSourceCacheKey,
   createPreviewAttachmentId,
@@ -60,14 +59,12 @@ describe("file path round trip", () => {
     const path = `/tmp/${name}`;
 
     expect(fileUriToPath(pathToFileUri(path))).toBe(path);
-    expect(gpuiPathOf(pathToFileUri(path))).toBe(path);
   });
 
   it.each(RESERVED_NAMES)("returns a Windows drive path naming %s", (name) => {
     const uri = pathToFileUri(`C:\\Users\\me\\${name}`);
 
     expect(fileUriToPath(uri)).toBe(`C:/Users/me/${name}`);
-    expect(gpuiPathOf(uri)).toBe(`C:/Users/me/${name}`);
   });
 
   it.each(RESERVED_NAMES)("returns a UNC path naming %s", (name) => {

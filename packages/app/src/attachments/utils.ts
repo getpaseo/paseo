@@ -1,5 +1,6 @@
 import { generateMessageId } from "@/types/stream";
 import { isAbsolutePath } from "@/utils/path";
+import { escapeFileUriText } from "./escape-file-uri-text";
 import { isRasterImageMimeType } from "./file-types";
 
 export function generateAttachmentId(): string {
@@ -119,12 +120,6 @@ export async function blobToBase64(blob: Blob): Promise<string> {
     });
     reader.readAsDataURL(blob);
   });
-}
-
-// `fileUriToPath` reads `%` as an escape, and native file APIs read `#` and `?` as the start of
-// a fragment or query. Text going into a `file://` URI escapes all three.
-function escapeFileUriText(text: string): string {
-  return text.replace(/[%#?]/g, (character) => encodeURIComponent(character));
 }
 
 export function pathToFileUri(path: string): string {
