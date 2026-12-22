@@ -655,10 +655,12 @@ authTest.describe("Provider authentication", () => {
       await selectWorkspaceThenReturn(authentication, workspace);
       const selection = await workspaceSelection(authentication);
       await signIn(authentication, "browser");
-      const attemptId = await recoveryId(authentication);
       await expect(
         authentication.page.getByRole("button", { name: "Check sign-in status", exact: true }),
       ).toBeVisible();
+      // The attempt shows before it is saved, so wait for the save.
+      await expect.poll(() => recoveryId(authentication)).not.toBeNull();
+      const attemptId = await recoveryId(authentication);
       await browserHandoff(authentication);
       await returnToProvider(authentication);
       await expect(

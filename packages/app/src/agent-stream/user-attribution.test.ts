@@ -207,6 +207,24 @@ describe("handing out authors", () => {
     );
   });
 
+  it("keeps the attribution of a shared thread while it grows", () => {
+    const thread = createThreadAttribution();
+    const messages = [prompt(ALEX)];
+    const first = thread.read({ messages, accounts, self: { ...MO } });
+    const grown = thread.read({ messages: [...messages, prompt(MO)], accounts, self: { ...MO } });
+
+    expect(grown).toBe(first);
+  });
+
+  it("keeps the attribution of a solo thread when the account list arrives", () => {
+    const thread = createThreadAttribution();
+    const messages = [prompt(MO)];
+    const before = thread.read({ messages, accounts: null, self: MO });
+    const after = thread.read({ messages, accounts: [account("owner", "Mo")], self: MO });
+
+    expect(after).toBe(before);
+  });
+
   it("gives a new object once the author's name changes", () => {
     const thread = createThreadAttribution();
     const messages = [prompt(ALEX)];

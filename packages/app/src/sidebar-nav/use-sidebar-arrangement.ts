@@ -1,14 +1,13 @@
-import { usePathname } from "expo-router";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useAppSettings } from "@/hooks/use-settings";
 import type { AppSettings } from "@/hooks/use-settings/storage";
+import { useRouteHostId } from "@/navigation/route-location";
 import { useInstalledPlugins } from "@/plugins/registry";
 import {
   getPluginContributionHosts,
   subscribePluginContributionHosts,
 } from "@/plugins/contribution-host";
-import { hostIdFromPathname } from "@/plugins/routes";
 import { groupPluginSidebarItems, scopePluginSidebarFooterGroup } from "@/plugins/sidebar-groups";
 import {
   arrangeSidebarItems,
@@ -40,7 +39,7 @@ function usePluginGroups(): {
   [Section in SidebarSection]: readonly SectionPluginGroups[Section][];
 } {
   const plugins = useInstalledPlugins();
-  const currentHostId = hostIdFromPathname(usePathname());
+  const currentHostId = useRouteHostId();
   const preferredHosts = useSyncExternalStore(
     subscribePluginContributionHosts,
     getPluginContributionHosts,

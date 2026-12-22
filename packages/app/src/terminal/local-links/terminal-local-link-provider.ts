@@ -4,21 +4,15 @@
  */
 
 import type { IBufferCell, IBufferRange, ILink, ILinkProvider, Terminal } from "@xterm/xterm";
-import type { InlinePathTarget } from "@/assistant-file-links";
+import type {
+  TerminalLocalFileLinkSource,
+  TerminalLocalFileLinkTarget,
+} from "@/components/terminal-emulator-contract";
 import {
   detectTerminalLocalLinks,
   type TerminalLinkSuffix,
   type TerminalParsedLink,
 } from "./terminal-local-link-parsing";
-
-export interface TerminalLocalFileLinkSource {
-  text: string;
-  path: string;
-  lineStart?: number;
-  lineEnd?: number;
-}
-
-export type TerminalLocalFileLinkTarget = InlinePathTarget;
 
 export interface TerminalLocalFileLinkProviderOptions {
   resolveLink: (source: TerminalLocalFileLinkSource) => Promise<TerminalLocalFileLinkTarget | null>;

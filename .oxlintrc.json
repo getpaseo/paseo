@@ -232,7 +232,8 @@
                 "statSync"
               ],
               // TODO: legacy realpath helpers still serve install-origin validation and other synchronous consumers; migrate remaining callers before removing them.
-              "utils/path.ts": ["realpathSync"]
+              // existsSync: synchronous ownership checks identify every saved workspace path once, and a probe is far cheaper than a thrown realpath error per missing one.
+              "utils/path.ts": ["existsSync", "realpathSync"]
             }
           }
         ]
@@ -509,7 +510,6 @@
               "server/config-web-ui.test.ts": ["mkdtemp", "rm"],
               "server/config.test.ts": ["mkdtemp", "rm"],
               "server/creation/creation.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/creation/index.test.ts": ["mkdtemp", "rm"],
               "server/daemon-client.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-config-store.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/agent-archive.native.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
@@ -690,7 +690,6 @@
               "server/mcp-server/internal/credential-store.test.ts": ["mkdtemp", "rm"],
               "server/mcp-server/internal/http-server.test.ts": ["mkdtemp", "rm"],
               "server/mcp-server/internal/signing-key.test.ts": ["mkdtemp", "rm"],
-              "server/message-receipts/index.test.ts": ["mkdtemp", "rm"],
               "server/migrations/backfill-workspace-id.migration.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -925,7 +924,6 @@
               "server/connected-hosts/link.test.ts",
               "server/daemon-e2e/acp-child-exit-recovery.e2e.test.ts",
               "server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts",
-              "server/daemon-e2e/agent-message-behaviors.test.ts",
               "server/daemon-e2e/agent-rpc-durability.e2e.test.ts",
               "server/daemon-e2e/agent-unarchive.e2e.test.ts",
               "server/daemon-e2e/checkout-diff-content.e2e.test.ts",
@@ -941,7 +939,6 @@
               "server/daemon-e2e/relay-transport.e2e.test.ts",
               "server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts",
               "server/diff/subscriptions.test.ts",
-              "server/file-observer/index.test.ts",
               "server/file-observer/internal/linux.test.ts",
               "server/file-observer/internal/native-recursive.test.ts",
               "server/hub/daemon-executions.test.ts",

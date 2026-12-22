@@ -2470,17 +2470,27 @@ export const fr: TranslationResources = {
     inviteRequired: {
       title: "Invitation requise",
       description:
-        "{{hostName}} n'accepte que les comptes invités. Demandez une invitation à un propriétaire.",
+        "Seuls les comptes invités peuvent utiliser {{hostName}}. Demandez une invitation à un propriétaire.",
     },
     accessRevoked: {
       title: "Accès révoqué",
       description:
         "Un propriétaire a retiré votre accès à cet hôte. Demandez-lui une nouvelle invitation.",
     },
-    deviceNotRecognized: {
-      title: "Appareil non reconnu",
+    deviceRevoked: {
+      title: "Accès de l'appareil révoqué",
       description:
-        "{{hostName}} ne reconnaît pas cet appareil. Demandez une nouvelle invitation à un propriétaire.",
+        "Cet appareil n'a plus accès à {{hostName}}. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    deviceNotVerified: {
+      title: "Échec de la vérification de l'appareil",
+      description:
+        "Cet appareil n'a pas pu être vérifié par {{hostName}}. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    inviteUsed: {
+      title: "Invitation déjà utilisée",
+      description:
+        "Cette invitation a déjà été utilisée ou annulée. Demandez-en une nouvelle à un propriétaire.",
     },
     inviteExpired: {
       title: "Invitation expirée",
@@ -2522,6 +2532,7 @@ export const fr: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "cet hôte",
     hostPassword: {
       title: "Mot de passe pour {{host}}",
       label: "Mot de passe de l’hôte",
