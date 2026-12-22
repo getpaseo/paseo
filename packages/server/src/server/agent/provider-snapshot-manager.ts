@@ -495,8 +495,6 @@ export class ProviderSnapshotManager {
       for (const provider of providers) target.bindings.delete(provider);
     }
     this.publishTargets(this.targets.keys(), providers);
-    // Never delayed: subscribers reload what an invalidation dropped.
-    this.notifySubscribers(this.targets.values(), providers);
   }
 
   async refreshSettingsSnapshot(
@@ -2103,6 +2101,7 @@ export class ProviderSnapshotManager {
     invalidatedProviders?: readonly AgentProvider[],
   ): void {
     if (this.destroyed) return;
+    const invalidated: Target[] = [];
     for (const cwd of cwds) {
       const target = this.targets.get(cwd)!;
       const records = this.generation.order.map((provider) => {
@@ -2118,14 +2117,18 @@ export class ProviderSnapshotManager {
         continue;
       const pending = (target.pending ??= { notified: target.snapshot });
       target.snapshot = { cwd, records };
-      // The caller of an invalidation notifies before it returns, so it needs no timer.
-      if (!invalidatedProviders?.length) {
+      // An empty list is still a config change, which is published at once.
+      if (invalidatedProviders) {
+        invalidated.push(target);
+      } else {
         pending.timer ??= setTimeout(
           () => this.notifySubscribers([target]),
           CHANGE_COALESCE_MS,
         ).unref();
       }
     }
+    // Never delayed: subscribers reload what an invalidation dropped.
+    this.notifySubscribers(invalidated, invalidatedProviders);
   }
 
   private notifySubscribers(

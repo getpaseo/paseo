@@ -5652,6 +5652,10 @@ describe("change notification coalescing", () => {
       providerOverrides,
       extraClients,
     });
+    onTestFinished(() => {
+      manager.destroy();
+      vi.useRealTimers();
+    });
     const changes: ProviderSnapshotTransition[] = [];
     manager.on("change", (change) => changes.push(change));
     return { manager, changes };
@@ -5675,20 +5679,15 @@ describe("change notification coalescing", () => {
       pi: catalogAfter("pi", 1_000),
     });
     const cwd = resolveSnapshotCwd("/tmp/coalesce");
-    try {
-      manager.getSnapshot(cwd);
-      await vi.advanceTimersByTimeAsync(40);
-      expect(summarize(changes)).toEqual([{ cwd, ready: ["claude", "codex", "copilot"] }]);
+    manager.getSnapshot(cwd);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(summarize(changes)).toEqual([{ cwd, ready: ["claude", "codex", "copilot"] }]);
 
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(summarize(changes.slice(1))).toEqual([
-        { cwd, ready: ["claude", "codex", "copilot", "pi"] },
-      ]);
-      expect(changes[1]!.previous).toBe(changes[0]!.current);
-    } finally {
-      manager.destroy();
-      vi.useRealTimers();
-    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(summarize(changes.slice(1))).toEqual([
+      { cwd, ready: ["claude", "codex", "copilot", "pi"] },
+    ]);
+    expect(changes[1]!.previous).toBe(changes[0]!.current);
   });
 
   test("gives each target its own window", async () => {
@@ -5700,20 +5699,15 @@ describe("change notification coalescing", () => {
     });
     const first = resolveSnapshotCwd("/tmp/coalesce-first");
     const second = resolveSnapshotCwd("/tmp/coalesce-second");
-    try {
-      manager.getSnapshot(first);
-      await vi.advanceTimersByTimeAsync(20);
-      manager.getSnapshot(second);
-      // The first window has closed and the second is still open.
-      await vi.advanceTimersByTimeAsync(16);
-      expect(summarize(changes)).toEqual([{ cwd: first, ready: ["copilot", "pi"] }]);
+    manager.getSnapshot(first);
+    await vi.advanceTimersByTimeAsync(20);
+    manager.getSnapshot(second);
+    // The first window has closed and the second is still open.
+    await vi.advanceTimersByTimeAsync(16);
+    expect(summarize(changes)).toEqual([{ cwd: first, ready: ["copilot", "pi"] }]);
 
-      await vi.advanceTimersByTimeAsync(20);
-      expect(summarize(changes.slice(1))).toEqual([{ cwd: second, ready: ["copilot", "pi"] }]);
-    } finally {
-      manager.destroy();
-      vi.useRealTimers();
-    }
+    await vi.advanceTimersByTimeAsync(20);
+    expect(summarize(changes.slice(1))).toEqual([{ cwd: second, ready: ["copilot", "pi"] }]);
   });
 
   /** Codex is published as ready. `failOnce` then leaves an unpublished error behind. */
@@ -5734,6 +5728,7 @@ describe("change notification coalescing", () => {
     // The other providers never settle, so only the window can publish.
     void manager.warmUpSnapshotForCwd({ cwd });
     await vi.advanceTimersByTimeAsync(25);
+    expect(summarize(changes)).toEqual([{ cwd, ready: ["codex"] }]);
     changes.length = 0;
     const failOnce = async () => {
       keyFails = true;
@@ -5747,35 +5742,25 @@ describe("change notification coalescing", () => {
   test("skips a change reverted within the window", async () => {
     const cwd = resolveSnapshotCwd("/tmp/coalesce-revert");
     const { manager, changes, failOnce } = await publishCodexWithUnstableKey(cwd);
-    try {
-      await failOnce();
-      void manager.warmUpSnapshotForCwd({ cwd });
-      await vi.advanceTimersByTimeAsync(25);
+    await failOnce();
+    void manager.warmUpSnapshotForCwd({ cwd });
+    await vi.advanceTimersByTimeAsync(25);
 
-      expect(changes).toEqual([]);
-    } finally {
-      manager.destroy();
-      vi.useRealTimers();
-    }
+    expect(changes).toEqual([]);
   });
 
   test("publishes a change before a read returns it, so a revert reaches that reader", async () => {
     const cwd = resolveSnapshotCwd("/tmp/coalesce-read");
     const { manager, changes, failOnce } = await publishCodexWithUnstableKey(cwd);
-    try {
-      await failOnce();
-      // This read also reloads, which brings codex back.
-      const seen = manager.getSnapshot(cwd);
-      expect(summarize(changes)).toEqual([{ cwd, ready: [] }]);
-      expect(changes[0]!.current).toBe(seen);
+    await failOnce();
+    // This read also reloads, which brings codex back.
+    const seen = manager.getSnapshot(cwd);
+    expect(summarize(changes)).toEqual([{ cwd, ready: [] }]);
+    expect(changes[0]!.current).toBe(seen);
 
-      await vi.advanceTimersByTimeAsync(25);
-      expect(summarize(changes.slice(1))).toEqual([{ cwd, ready: ["codex"] }]);
-      expect(changes[1]!.previous).toBe(seen);
-    } finally {
-      manager.destroy();
-      vi.useRealTimers();
-    }
+    await vi.advanceTimersByTimeAsync(25);
+    expect(summarize(changes.slice(1))).toEqual([{ cwd, ready: ["codex"] }]);
+    expect(changes[1]!.previous).toBe(seen);
   });
 
   test("notifies an invalidation at once, carrying the pending change", async () => {
@@ -5786,23 +5771,21 @@ describe("change notification coalescing", () => {
       pi: catalogAfter("pi", "never"),
     });
     const cwd = resolveSnapshotCwd("/tmp/coalesce-invalidate");
-    try {
-      const initial = manager.getSnapshot(cwd);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(changes).toEqual([]);
+    const initial = manager.getSnapshot(cwd);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(changes).toEqual([]);
 
-      manager.invalidateProviders(["claude"]);
-      expect(changes).toEqual([
-        { previous: initial, current: manager.getSnapshot(cwd), invalidatedProviders: ["claude"] },
-      ]);
-      expect(ready(changes[0]!.current)).toEqual(["codex"]);
+    manager.invalidateProviders(["claude"]);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toEqual({
+      previous: initial,
+      current: manager.getSnapshot(cwd),
+      invalidatedProviders: ["claude"],
+    });
+    expect(ready(changes[0]!.current)).toEqual(["codex"]);
 
-      await vi.advanceTimersByTimeAsync(100);
-      expect(changes).toHaveLength(1);
-    } finally {
-      manager.destroy();
-      vi.useRealTimers();
-    }
+    await vi.advanceTimersByTimeAsync(100);
+    expect(changes).toHaveLength(1);
   });
 
   test("shutdown cancels a pending notification", async () => {
@@ -5812,18 +5795,13 @@ describe("change notification coalescing", () => {
       copilot: catalogAfter("copilot", "never"),
       pi: catalogAfter("pi", "never"),
     });
-    try {
-      manager.getSnapshot("/tmp/coalesce-shutdown");
-      await vi.advanceTimersByTimeAsync(1);
+    manager.getSnapshot("/tmp/coalesce-shutdown");
+    await vi.advanceTimersByTimeAsync(1);
 
-      const stopped = manager.shutdown();
-      // Past the window and the grace shutdown gives probes that ignore the abort.
-      await vi.advanceTimersByTimeAsync(10_000);
-      await stopped;
-      expect(changes).toEqual([]);
-    } finally {
-      manager.destroy();
-      vi.useRealTimers();
-    }
+    const stopped = manager.shutdown();
+    // Past the window and the grace shutdown gives probes that ignore the abort.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await stopped;
+    expect(changes).toEqual([]);
   });
 });
