@@ -978,7 +978,6 @@ export class PluginService {
   ): Promise<void> {
     const canPublish = () => !this.stopping;
     await this.builtinPlugins.load(async (plugin, publishTurn) => {
-      if (!canPublish()) return;
       try {
         await this.retryAfterCompileTimeout(
           plugin.id,
@@ -988,10 +987,6 @@ export class PluginService {
           },
           canPublish,
         );
-        if (!canPublish()) {
-          await this.runtime.stopPluginById(plugin.id);
-          return;
-        }
         await this.publishContributions(plugin.id, plugin.directory, announceProviders);
       } catch (error) {
         this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");

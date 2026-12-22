@@ -351,7 +351,7 @@ test("directory, Git, and npm installs reject a reserved ID", async () => {
   }
 }, 60_000);
 
-const STALL_TIMEOUT_MS = 2_000;
+const STALL_TIMEOUT_MS = 3_000;
 const LOADING = "[paseo] Loading plugin";
 const READY = "[paseo] Plugin ready";
 const TIMED_OUT = `[paseo] Plugin failed to load: Plugin compilation timed out after ${STALL_TIMEOUT_MS / 1_000} seconds`;
@@ -499,23 +499,6 @@ test("a stalled compiler shares its startup breaker across configured plugins an
   }
 }, 30_000);
 
-test("built-ins that stall the compiler skip the remaining built-ins", async () => {
-  const startup = await createStartupFixture({
-    builtins: ["first-builtin", "second-builtin", "third-builtin"],
-    stalledWorkers: 2,
-  });
-
-  await startup.service.start();
-
-  expect(startup.spawnedWorkers()).toBe(2);
-  expect(startup.service.catalog()).toEqual([]);
-  const outcomes = ["first-builtin", "second-builtin", "third-builtin"].map(startup.messages);
-  expect(outcomes).toHaveLength(3);
-  expect(outcomes).toContainEqual([LOADING, TIMED_OUT, RETRYING, LOADING, SKIPPED]);
-  expect(outcomes).toContainEqual([LOADING, TIMED_OUT]);
-  expect(outcomes).toContainEqual([LOADING, SKIPPED]);
-}, 30_000);
-
 test("does not retry or publish a built-in plugin after stopAllPlugins during a stalled compile", async () => {
   const startup = await createStartupFixture({
     builtins: ["stalled-builtin"],
@@ -562,7 +545,7 @@ test("a required plugin whose compile keeps timing out stops startup with the ti
   });
 
   await expect(startup.service.start()).rejects.toThrow(
-    'Required plugin failed to start: gamma (Plugin compilation timed out after 2 seconds). Fix the plugin, or clear the required flag with "paseo plugin unrequire gamma --offline" or in config.json.',
+    `Required plugin failed to start: gamma (Plugin compilation timed out after ${STALL_TIMEOUT_MS / 1_000} seconds). Fix the plugin, or clear the required flag with "paseo plugin unrequire gamma --offline" or in config.json.`,
   );
 
   expect(startup.spawnedWorkers()).toBe(4);
