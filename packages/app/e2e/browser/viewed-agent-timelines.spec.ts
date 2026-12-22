@@ -528,6 +528,7 @@ test.describe("Viewed agent timelines", () => {
     const scenario = await seedViewedTimelineScenario();
     try {
       await openAgent(page, scenario, scenario.firstAgentId, { recordRenders: true });
+      await expectChatLoaded(page, scenario.firstAgentId);
       await test.step("Keep a hidden chat current without rendering or losing its draft", async () => {
         const composer = page.getByRole("textbox", { name: "Message agent..." });
         await composer.fill("Unsent draft survives hidden streaming");
