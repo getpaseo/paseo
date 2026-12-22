@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createAgentProviderRuntime } from "./provider-runtime.js";
 import { OpenCodeBridge } from "./providers/opencode/bridge.js";
@@ -33,6 +34,25 @@ describe("agent provider runtime", () => {
     expect(setManifestCatalogFactory).toHaveBeenCalledOnce();
     expect(setManifestCatalogFactory).toHaveBeenCalledWith(factory);
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  test("gives the built-in Claude and Codex providers their instance settings", async () => {
+    vi.spyOn(OpenCodeBridge.prototype, "start").mockResolvedValue();
+    vi.spyOn(OpenCodeBridge.prototype, "close").mockResolvedValue();
+    const disabled = ["claude", "codex", "copilot", "opencode", "pi", "omp"];
+    const runtime = await createAgentProviderRuntime({
+      paseoHome: await createTempDir("provider-runtime-"),
+      logger: createTestLogger(),
+      snapshotManager: {
+        providerOverrides: Object.fromEntries(disabled.map((id) => [id, { enabled: false }])),
+      },
+    });
+
+    const listed = await runtime.snapshotManager.listProviders({ wait: true });
+    await runtime.shutdown();
+
+    const configurable = listed.filter((entry) => entry.instanceSettings);
+    expect(configurable.map((entry) => entry.provider).sort()).toEqual(["claude", "codex"]);
   });
 
   test("closes the bridge when startup fails", async () => {
