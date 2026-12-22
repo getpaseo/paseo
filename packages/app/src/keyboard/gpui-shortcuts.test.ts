@@ -91,26 +91,28 @@ describe("GPUI keyboard shortcuts", () => {
 
   it("dispatches Cmd+Shift+W to close the focused pane on macOS regardless of key case or focus scope", () => {
     const shortcuts = attachGpuiShortcuts(true);
-
-    gpuiHardware.forwardGpuiKeyEvent(
-      gpuiKey("W", "KeyW", { metaKey: true, shiftKey: true }),
-      "down",
-    );
-    const releaseComposerFocus = focusSurfaces.declare("message-input");
     try {
       gpuiHardware.forwardGpuiKeyEvent(
-        gpuiKey("w", "KeyW", { metaKey: true, shiftKey: true }),
+        gpuiKey("W", "KeyW", { metaKey: true, shiftKey: true }),
         "down",
       );
-    } finally {
-      releaseComposerFocus();
-    }
+      const releaseComposerFocus = focusSurfaces.declare("message-input");
+      try {
+        gpuiHardware.forwardGpuiKeyEvent(
+          gpuiKey("w", "KeyW", { metaKey: true, shiftKey: true }),
+          "down",
+        );
+      } finally {
+        releaseComposerFocus();
+      }
 
-    expect(shortcuts.ranIds()).toEqual([
-      "paseo/workspace.pane.close",
-      "paseo/workspace.pane.close",
-    ]);
-    shortcuts.dispose();
+      expect(shortcuts.ranIds()).toEqual([
+        "paseo/workspace.pane.close",
+        "paseo/workspace.pane.close",
+      ]);
+    } finally {
+      shortcuts.dispose();
+    }
   });
 
   it("runs Ctrl shortcuts from the root view's key events on Linux and Windows", () => {
