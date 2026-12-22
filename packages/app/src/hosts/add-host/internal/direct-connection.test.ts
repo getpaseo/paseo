@@ -1,3 +1,4 @@
+import { encodeConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { describe, expect, it } from "vitest";
 import {
   canSwitchToForm,
@@ -25,14 +26,12 @@ const LABELS = {
 };
 const RELAY_LINK = "relay://relay.paseo.test:443/srv_abc?key=daemon-key&ssl=true";
 // The link `paseo daemon pair` prints first, next to the relay:// URI.
-const OFFER_LINK = `https://app.paseo.sh/#offer=${Buffer.from(
-  JSON.stringify({
-    v: 2,
-    serverId: "srv_offer",
-    daemonPublicKeyB64: "daemon-key",
-    relay: { endpoint: "relay.paseo.test:443" },
-  }),
-).toString("base64url")}`;
+const OFFER_LINK = `https://app.paseo.sh/#offer=${encodeConnectionOffer({
+  v: 2,
+  serverId: "srv_offer",
+  daemonPublicKeyB64: "daemon-key",
+  relay: { endpoint: "relay.paseo.test:443" },
+})}`;
 
 function form(fields: Partial<Omit<DirectConnectionForm, "mode">>): DirectConnectionInput {
   const { host = "", ...rest } = fields;

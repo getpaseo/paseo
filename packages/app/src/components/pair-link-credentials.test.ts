@@ -1,5 +1,11 @@
+import { encodeConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { describe, expect, it } from "vitest";
 import { PairingTargetTracker } from "./pair-link-credentials";
+
+function offerLink(host: { serverId: string; daemonPublicKeyB64: string; invite?: string }) {
+  const relay = { endpoint: "relay.example:443" };
+  return `https://app.paseo.sh/#offer=${encodeConnectionOffer({ v: 2, relay, ...host })}`;
+}
 
 describe("pairing target password", () => {
   it("clears the password and hides its input when switching hosts", () => {
@@ -18,17 +24,10 @@ describe("pairing target password", () => {
   });
 
   it("recognizes a different host in an offer link after an incomplete edit", () => {
-    const offer = Buffer.from(
-      JSON.stringify({
-        v: 2,
-        serverId: "srv_b",
-        daemonPublicKeyB64: "BBBB",
-        relay: { endpoint: "relay.example:443" },
-      }),
-    ).toString("base64url");
+    const offer = offerLink({ serverId: "srv_b", daemonPublicKeyB64: "BBBB" });
     const target = new PairingTargetTracker("relay://relay.example:443/srv_a?key=AAAA");
     expect(target.changeUrl("https://app.paseo.sh/#offer=")).toBe(false);
-    expect(target.changeUrl(`https://app.paseo.sh/#offer=${offer}`)).toBe(true);
+    expect(target.changeUrl(offer)).toBe(true);
   });
 
   it("treats another invite for the same direct host as another link", () => {
@@ -40,19 +39,11 @@ describe("pairing target password", () => {
   });
 
   it("treats another invite for the same paired host as another link", () => {
-    const offerLink = (invite: string) =>
-      `https://app.paseo.sh/#offer=${Buffer.from(
-        JSON.stringify({
-          v: 2,
-          serverId: "srv_a",
-          daemonPublicKeyB64: "AAAA",
-          relay: { endpoint: "relay.example:443" },
-          invite,
-        }),
-      ).toString("base64url")}`;
-    const target = new PairingTargetTracker(offerLink("inv_a"));
-    expect(target.changeUrl(offerLink("inv_a"))).toBe(false);
-    expect(target.changeUrl(offerLink("inv_b"))).toBe(true);
+    const invited = (invite: string) =>
+      offerLink({ serverId: "srv_a", daemonPublicKeyB64: "AAAA", invite });
+    const target = new PairingTargetTracker(invited("inv_a"));
+    expect(target.changeUrl(invited("inv_a"))).toBe(false);
+    expect(target.changeUrl(invited("inv_b"))).toBe(true);
   });
 
   it("treats the same host over plaintext and TLS as different hosts", () => {

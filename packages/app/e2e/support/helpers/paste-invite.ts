@@ -1,4 +1,6 @@
 import { expect, type Page } from "@playwright/test";
+import { expectThisDeviceListedOnce } from "./access-control";
+import { connectToConfirmedHost, hostConfirmation } from "./host-confirmation";
 import {
   chooseSomeoneElseAsCollaborator,
   closePairOrInviteSheet,
@@ -24,7 +26,7 @@ export async function expectSignedInAs(page: Page, account: string): Promise<voi
   const card = page.getByTestId("devices-your-account-card");
   // The name comes first in the row; the owner's role badge repeats the same word.
   await expect(card.getByText(account, { exact: true }).first()).toBeVisible();
-  await expect(card.getByText("This device", { exact: true })).toHaveCount(1);
+  await expectThisDeviceListedOnce(page);
 }
 
 /** Creates an invite on the open Devices page and returns the link the owner would send. */
@@ -50,8 +52,10 @@ export async function submitPastedLink(page: Page, link: string): Promise<void> 
 
 /** A link that adds a route to a saved host asks before the app connects through it. */
 export async function confirmNewRouteToHost(page: Page): Promise<void> {
-  await expect(page.getByText("Connect to this host?", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(
+    hostConfirmation(page).getByText("Connect to this host?", { exact: true }),
+  ).toBeVisible();
+  await connectToConfirmedHost(page);
 }
 
 export async function expectPastedLinkAccepted(page: Page): Promise<void> {

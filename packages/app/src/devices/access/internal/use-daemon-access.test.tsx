@@ -7,6 +7,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createAppDeviceKeyStore } from "@/devices/device-key-store";
 import { HostRuntimeStore, HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import { inMemoryDeviceKeyStorage } from "@/test-utils/device-key-storage";
 import { resolveAccessState, useDaemonAccess, type AccessSources } from "./use-daemon-access";
 
 type StatusData = NonNullable<AccessSources["statusData"]>;
@@ -101,20 +102,9 @@ async function savedKey(store: ReturnType<typeof createAppDeviceKeyStore>, serve
   return keypair.publicKeyB64;
 }
 
-function memoryDeviceKeys() {
-  const values = new Map<string, string>();
-  return createAppDeviceKeyStore({
-    storage: {
-      getItem: async (key) => values.get(key) ?? null,
-      setItem: async (key, value) => void values.set(key, value),
-      removeItem: async (key) => void values.delete(key),
-    },
-  });
-}
-
 describe("useDaemonAccess", () => {
   it("reads this device's key from the runtime it is rendered under", async () => {
-    const deviceKeys = memoryDeviceKeys();
+    const deviceKeys = createAppDeviceKeyStore(inMemoryDeviceKeyStorage());
     const ownKey = await savedKey(deviceKeys, "srv_injected");
     const store = new HostRuntimeStore({ deviceKeys });
     onTestFinished(() => store.dispose());
