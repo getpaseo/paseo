@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import { startAgentRun, type StartAgentRunOptions } from "../agent-prompt.js";
+import {
+  sendPreparedPromptToAgent,
+  startAgentRun,
+  type StartAgentRunOptions,
+} from "../agent-prompt.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
 import {
@@ -785,8 +789,8 @@ describe("AgentManager rewind run ownership", () => {
     };
     const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
     await chat.entered;
-    // Allow the I/O-backed reload to progress while the provider still owns the session.
-    for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    // A reload already in the lifecycle queue would close the session before this completes.
+    await chat.manager.clearAgentAttention(chat.agentId);
     chat.release();
     await Promise.all([rewind, reload]);
     expect(chat.order).toEqual(["rewind begins", "rewind ends", "close"]);
@@ -933,6 +937,31 @@ async function createSlowRewind(backend?: DeferredTimelineBackend) {
 }
 
 describe("a prompt sent while a rewind is underway", () => {
+  test("a prepared queued prompt waits through provider rewind before checking idle", async () => {
+    const chat = await createSlowRewind();
+    const storage = await createFlakyStorage();
+    // Load the cache before dispatch so the live agent and storage reads need no I/O.
+    await storage.get(chat.agentId);
+    const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
+    await chat.entered;
+    const sent = sendPreparedPromptToAgent({
+      agentManager: chat.manager,
+      agentStorage: storage,
+      agentId: chat.agentId,
+      prompt: "C",
+      idleOnly: true,
+      runOptions: { clientMessageId: "C" },
+      logger: createTestLogger(),
+    });
+    setImmediate(chat.release);
+    const [result] = await Promise.all([sent, rewind]);
+    expect(result.disposition).toBe("turn_started");
+    if (result.disposition === "turn_started") await result.started;
+    expect(chat.order).toEqual(["rewind begins", "rewind ends", "turn C"]);
+    expect(await chat.shown()).toEqual(["A", "C"]);
+    expect(chat.remembered()).toEqual(["A", "C"]);
+  });
+
   test.each(EVERY_SEND)("on an idle agent, a %s waits and joins the rewound chat", async (how) => {
     const chat = await createSlowRewind();
 
