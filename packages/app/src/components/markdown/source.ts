@@ -257,8 +257,10 @@ interface MarkdownSourceOptions {
 }
 
 /** Read-only because every mount that asks for the same source gets the same object. */
-export interface PreparedMarkdownSource extends Readonly<ReturnType<typeof linkMetadata>> {
+export interface PreparedMarkdownSource {
   readonly images: readonly MarkdownImage[];
+  readonly linkRecognition: Readonly<ReturnType<typeof linkMetadata>["linkRecognition"]>;
+  readonly linkSource: typeof markdownLinkSource;
   readonly render: ReturnType<typeof createRender>;
 }
 

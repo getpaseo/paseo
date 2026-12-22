@@ -1,5 +1,6 @@
 import React, { act, type ReactNode } from "react";
 import {
+  useWaitForWorkspaceSwitch,
   useWorkspaceSwitchControllerForTest,
   WorkspaceSwitchProvider,
 } from "@/mobile-panels/switch-cover";
@@ -14,8 +15,10 @@ const OVERRIDES = { prepare: () => noop, navigate: noop };
 /** Switches into `workspace` the way navigation does. Render the subject under `Provider`. */
 export function createSwitchDriver(workspace: WorkspaceRef) {
   let controller: WorkspaceSwitchController | null = null;
+  let waitForSwitch: (() => Promise<void>) | null = null;
   function Probe() {
     controller = useWorkspaceSwitchControllerForTest();
+    waitForSwitch = useWaitForWorkspaceSwitch();
     return null;
   }
   function mounted(): WorkspaceSwitchController {
@@ -37,17 +40,10 @@ export function createSwitchDriver(workspace: WorkspaceRef) {
       act(async () => {
         const opening = mounted().getOpeningDestination(workspace.serverId, workspace.workspaceId);
         if (!opening) throw new Error("no switch is in flight");
-        // The switch ends some time after the reveal, once that frame has painted.
-        const ended = new Promise<void>((resolve) => {
-          const stop = mounted().subscribeActivity(() => {
-            if (mounted().isActive()) return;
-            stop();
-            resolve();
-          });
-        });
         opening.laidOut();
         opening.present({ kind: "fallthrough", view: "chat" });
-        await ended;
+        // The switch ends some time after the reveal, once that frame has painted.
+        await waitForSwitch?.();
       }),
     cancel: () => act(async () => mounted().cancel()),
   };

@@ -293,8 +293,9 @@ describe("NativeStreamViewport", () => {
     const { afterPaint, visibilityEvents, render } = await placeListWithHeldFrame();
     const rowsAtPlacement = countRenderedRows();
 
+    visibilityEvents.length = 0;
     await render("agent-2");
-    expect(visibilityEvents.at(-1)).toBe(true);
+    expect(visibilityEvents).toEqual([true]);
     expect(afterPaint.scheduledCount()).toBe(1);
     act(() => afterPaint.run());
 
