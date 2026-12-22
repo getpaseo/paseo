@@ -220,6 +220,7 @@ export {
   signDeviceAuthChallenge,
   type DeviceKeypair,
   type DeviceKeyStore,
+  type PerDaemonDeviceKeyStore,
 } from "./device-auth.js";
 import type {
   AgentOptionControl,
@@ -9321,14 +9322,9 @@ export class DaemonClientCore {
       if (!saved) deviceKey.serverId ??= proof.serverId;
       this.sendDeviceProof(deviceKey.keypair, proof);
     } catch (error) {
-      if (this.transport !== transport) return;
-      const reason = error instanceof Error ? error.message : "Failed to read the device keypair";
-      this.lastErrorValue = reason;
-      this.disposeTransport(1011, reason);
-      this.scheduleReconnect({
-        reason,
-        event: "HELLO_PROOF_SEND_FAILED",
-        reasonCode: "transport_error",
+      this.abandonHandshake(transport, error, {
+        event: "DEVICE_KEY_READ_FAILED",
+        fallbackReason: "Failed to read the device keypair",
       });
     }
   }
@@ -9353,19 +9349,30 @@ export class DaemonClientCore {
     message: unknown,
   ): void {
     const transport = this.transport;
-    const failed = (error: unknown) => {
-      if (this.transport !== transport) return;
-      const reason = error instanceof Error ? error.message : `Failed to send ${type}`;
-      this.lastErrorValue = reason;
-      // A write failure leaves the socket open; close it before retrying or reporting failure.
-      this.disposeTransport(1011, reason);
-      this.scheduleReconnect({ reason, event: failureEvent, reasonCode: "transport_error" });
-    };
+    const failed = (error: unknown) =>
+      this.abandonHandshake(transport, error, {
+        event: failureEvent,
+        fallbackReason: `Failed to send ${type}`,
+      });
     try {
       this.sendJsonMessage(type, type, message).catch(failed);
     } catch (error) {
       failed(error);
     }
+  }
+
+  /** A handshake step that cannot finish ends the attempt through the normal reconnect path. */
+  private abandonHandshake(
+    transport: DaemonTransport | null,
+    error: unknown,
+    failure: { event: string; fallbackReason: string },
+  ): void {
+    if (this.transport !== transport) return;
+    const reason = error instanceof Error ? error.message : failure.fallbackReason;
+    this.lastErrorValue = reason;
+    // The socket is still open; close it before retrying or reporting the failure.
+    this.disposeTransport(1011, reason);
+    this.scheduleReconnect({ reason, event: failure.event, reasonCode: "transport_error" });
   }
 
   private buildHelloCapabilities(hasDeviceKey: boolean): Record<string, unknown> {
@@ -10182,9 +10189,10 @@ export class DaemonClientCore {
     this.lastServerInfoMessage = serverInfo;
     this.destinationServerId = serverInfo.serverId;
     this.connectionFailure = undefined;
-    // Before anyone hears about the connection, so a reconnect they start finds the key.
-    this.saveAdmittedDeviceKey(serverInfo.serverId);
     if (this.connectionState.status === "connecting") {
+      // Only on admission: a later server_info must not write back a key removed since. Saved before
+      // anyone hears about the connection, so a reconnect they start finds it.
+      this.saveAdmittedDeviceKey(serverInfo.serverId);
       this.clearConnectionAttempt();
       this.reconnectAttempt = 0;
       this.updateConnectionState({ status: "connected" }, { event: "HELLO_SERVER_INFO" });

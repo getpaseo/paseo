@@ -4,7 +4,7 @@ import {
   parseDeviceKeypairJson,
   serializeDeviceKeypairJson,
   type DeviceKeypair,
-  type DeviceKeyStore,
+  type PerDaemonDeviceKeyStore,
 } from "@getpaseo/client";
 import { isPlaceholderServerId } from "@/types/host-connection";
 
@@ -27,7 +27,9 @@ export interface AppDeviceKeyStoreDeps {
 }
 
 /** One key per host. A placeholder serverId names no host, so nothing is ever stored under one. */
-export interface AppDeviceKeyStore extends Required<DeviceKeyStore> {
+export interface AppDeviceKeyStore extends PerDaemonDeviceKeyStore {
+  /** Forgets this device's key on a host, for good. */
+  deleteKeypair(serverId: string): Promise<void>;
   /** This device's public key on a host, if it has one. Reading never creates one. */
   peekPublicKeyB64(serverId: string): Promise<string | null>;
   /**
@@ -37,67 +39,78 @@ export interface AppDeviceKeyStore extends Required<DeviceKeyStore> {
   migrateSharedKeypair(savedServerIds: readonly string[]): Promise<void>;
 }
 
+/** A key storage does not hold: waiting for its host to admit it, or not yet written. */
+interface UnsavedKey {
+  keypair: DeviceKeypair;
+  admitted: boolean;
+}
+
 export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceKeyStore {
   const { storage } = deps;
-  const saved = new Map<string, DeviceKeypair>();
-  // Sent to a host that has not admitted it yet. Connections racing to one host share it.
-  const minted = new Map<string, DeviceKeypair>();
+  // Only what storage lacks, so a key another tab removed is not used again from memory.
+  const unsaved = new Map<string, UnsavedKey>();
   // A connection still in flight when its host is removed must not write the key back.
   const forgotten = new Set<string>();
+  let pending: Promise<unknown> = Promise.resolve();
 
   const storageKey = (serverId: string) => `${HOST_KEYPAIR_STORAGE_PREFIX}${serverId}`;
   const forgottenEntry = (serverId: string, keypair: DeviceKeypair) =>
     `${serverId} ${keypair.publicKeyB64}`;
 
-  async function getKeypair(serverId: string): Promise<DeviceKeypair | null> {
-    const cached = saved.get(serverId);
-    if (cached) return cached;
-    const raw = await storage.getItem(storageKey(serverId));
-    // A save made while storage was being read is newer than what the read returned.
-    const savedMeanwhile = saved.get(serverId);
-    if (savedMeanwhile) return savedMeanwhile;
-    const stored = raw === null ? null : parseDeviceKeypairJson(raw);
-    if (!stored || forgotten.has(forgottenEntry(serverId, stored))) return null;
-    saved.set(serverId, stored);
-    return stored;
+  /** Operations run in call order, so a read never misses a save or delete made before it. */
+  function inOrder<T>(operation: () => Promise<T>): Promise<T> {
+    const result = pending.then(operation);
+    pending = result.catch(() => {});
+    return result;
   }
 
-  async function saveKeypair(serverId: string, keypair: DeviceKeypair): Promise<void> {
-    if (isPlaceholderServerId(serverId)) return;
-    if (forgotten.has(forgottenEntry(serverId, keypair))) return;
-    if (saved.get(serverId)?.publicKeyB64 === keypair.publicKeyB64) return;
-    // Memory first: a reconnect that starts before the write finishes must get this key.
-    saved.set(serverId, keypair);
-    try {
+  async function readAdmitted(serverId: string): Promise<DeviceKeypair | null> {
+    const held = unsaved.get(serverId);
+    if (held?.admitted) return held.keypair;
+    const raw = await storage.getItem(storageKey(serverId));
+    return raw === null ? null : parseDeviceKeypairJson(raw);
+  }
+
+  function getKeypair(serverId: string): Promise<DeviceKeypair | null> {
+    return inOrder(() => readAdmitted(serverId));
+  }
+
+  function saveKeypair(serverId: string, keypair: DeviceKeypair): Promise<void> {
+    return inOrder(async () => {
+      if (isPlaceholderServerId(serverId)) return;
+      if (forgotten.has(forgottenEntry(serverId, keypair))) return;
+      // Held until the write succeeds: the host has admitted this key, so it must not be lost.
+      unsaved.set(serverId, { keypair, admitted: true });
       await storage.setItem(storageKey(serverId), serializeDeviceKeypairJson(keypair));
-    } catch (error) {
-      // Not on disk, so the next admission has to write it again.
-      saved.delete(serverId);
-      throw error;
-    }
+      unsaved.delete(serverId);
+    });
   }
 
   return {
     getKeypair,
     saveKeypair,
-    async getOrCreateKeypair(serverId?: string): Promise<DeviceKeypair> {
-      if (serverId === undefined || isPlaceholderServerId(serverId)) {
-        return generateDeviceKeypair();
-      }
-      const existing = await getKeypair(serverId);
-      if (existing) return existing;
-      // No await between this lookup and the set, so concurrent callers mint once.
-      const pending = minted.get(serverId) ?? generateDeviceKeypair();
-      minted.set(serverId, pending);
-      return pending;
+    getOrCreateKeypair(serverId?: string): Promise<DeviceKeypair> {
+      return inOrder(async () => {
+        if (serverId === undefined || isPlaceholderServerId(serverId)) {
+          return generateDeviceKeypair();
+        }
+        const existing = (await readAdmitted(serverId)) ?? unsaved.get(serverId)?.keypair;
+        if (existing) return existing;
+        const keypair = generateDeviceKeypair();
+        unsaved.set(serverId, { keypair, admitted: false });
+        return keypair;
+      });
     },
-    async deleteKeypair(serverId: string): Promise<void> {
-      for (const keypair of [saved.get(serverId), minted.get(serverId)]) {
-        if (keypair) forgotten.add(forgottenEntry(serverId, keypair));
-      }
-      saved.delete(serverId);
-      minted.delete(serverId);
-      await storage.removeItem(storageKey(serverId));
+    deleteKeypair(serverId: string): Promise<void> {
+      return inOrder(async () => {
+        const held = unsaved.get(serverId)?.keypair;
+        const stored = await readAdmitted(serverId);
+        for (const keypair of [held, stored]) {
+          if (keypair) forgotten.add(forgottenEntry(serverId, keypair));
+        }
+        unsaved.delete(serverId);
+        await storage.removeItem(storageKey(serverId));
+      });
     },
     async peekPublicKeyB64(serverId: string): Promise<string | null> {
       return (await getKeypair(serverId))?.publicKeyB64 ?? null;

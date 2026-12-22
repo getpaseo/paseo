@@ -56,14 +56,59 @@ describe("createAppDeviceKeyStore", () => {
 
   it("gives a saved key to a reconnect that starts before the write finishes", async () => {
     const { storage } = inMemoryStorage();
+    const written = Promise.withResolvers<void>();
     const store = createAppDeviceKeyStore({
-      storage: { ...storage, setItem: () => new Promise<void>(() => {}) },
+      storage: {
+        ...storage,
+        setItem: async (key, value) => {
+          await written.promise;
+          await storage.setItem(key, value);
+        },
+      },
     });
     const keypair = generateDeviceKeypair();
 
-    void store.saveKeypair("srv_a", keypair);
+    const save = store.saveKeypair("srv_a", keypair);
+    const reconnect = store.getOrCreateKeypair("srv_a");
+    written.resolve();
+    await save;
 
+    expect((await reconnect).publicKeyB64).toBe(keypair.publicKeyB64);
+  });
+
+  it("keeps a key whose write failed, and writes it at the next admission", async () => {
+    const { storage } = inMemoryStorage();
+    let failures = 1;
+    const store = createAppDeviceKeyStore({
+      storage: {
+        ...storage,
+        setItem: async (key, value) => {
+          if (failures-- > 0) throw new Error("disk full");
+          await storage.setItem(key, value);
+        },
+      },
+    });
+    const keypair = generateDeviceKeypair();
+
+    await expect(store.saveKeypair("srv_a", keypair)).rejects.toThrow("disk full");
     expect((await store.getOrCreateKeypair("srv_a")).publicKeyB64).toBe(keypair.publicKeyB64);
+    await store.saveKeypair("srv_a", keypair);
+
+    const reloaded = createAppDeviceKeyStore({ storage });
+    expect(await reloaded.peekPublicKeyB64("srv_a")).toBe(keypair.publicKeyB64);
+  });
+
+  it("stops using a key that another tab removed", async () => {
+    const { storage } = inMemoryStorage();
+    const thisTab = createAppDeviceKeyStore({ storage });
+    const otherTab = createAppDeviceKeyStore({ storage });
+    const removed = await thisTab.getOrCreateKeypair("srv_a");
+    await thisTab.saveKeypair("srv_a", removed);
+
+    await otherTab.deleteKeypair("srv_a");
+
+    expect(await thisTab.getKeypair("srv_a")).toBeNull();
+    expect((await thisTab.getOrCreateKeypair("srv_a")).publicKeyB64).not.toBe(removed.publicKeyB64);
   });
 
   it("never stores a key for a connection that has no real serverId", async () => {
@@ -118,22 +163,26 @@ describe("createAppDeviceKeyStore", () => {
     expect(parseDeviceKeypairJson(items.get(SHARED_KEY)!)?.publicKeyB64).toBe(shared.publicKeyB64);
   });
 
-  it("runs an interrupted migration again", async () => {
+  it("finishes a migration that stopped partway through the saved hosts", async () => {
     const { items, storage } = inMemoryStorage();
     const shared = storeSharedKey(items);
     const failing = createAppDeviceKeyStore({
       storage: {
         ...storage,
-        setItem: async () => {
-          throw new Error("disk full");
+        setItem: async (key, value) => {
+          if (key.endsWith("srv_second")) throw new Error("disk full");
+          await storage.setItem(key, value);
         },
       },
     });
 
-    await expect(failing.migrateSharedKeypair(["srv_saved"])).rejects.toThrow("disk full");
+    await expect(failing.migrateSharedKeypair(["srv_first", "srv_second"])).rejects.toThrow(
+      "disk full",
+    );
     const relaunched = createAppDeviceKeyStore({ storage });
-    await relaunched.migrateSharedKeypair(["srv_saved"]);
+    await relaunched.migrateSharedKeypair(["srv_first", "srv_second"]);
 
-    expect(await relaunched.peekPublicKeyB64("srv_saved")).toBe(shared.publicKeyB64);
+    expect(await relaunched.peekPublicKeyB64("srv_first")).toBe(shared.publicKeyB64);
+    expect(await relaunched.peekPublicKeyB64("srv_second")).toBe(shared.publicKeyB64);
   });
 });

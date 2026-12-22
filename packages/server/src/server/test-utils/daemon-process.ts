@@ -11,7 +11,10 @@ process.send?.({
   serverId: daemon.daemon.getServerId(),
   daemonPublicKeyB64: publicKeyB64,
 });
-process.once("SIGTERM", async () => {
-  await daemon.close();
-  process.exit(0);
+// The parent disconnects to stop the daemon, which also covers a parent that died.
+await new Promise<void>((resolve) => {
+  process.once("disconnect", resolve);
+  process.once("SIGTERM", resolve);
 });
+await daemon.close();
+process.exit(0);

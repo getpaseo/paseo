@@ -13,27 +13,31 @@ export interface DeviceKeypair {
   readonly privateKeyBytes: Uint8Array;
 }
 
-/**
- * Where a client keeps the key it proves itself with. A store that keeps one key for every daemon
- * implements `getOrCreateKeypair` alone. A store that keeps one per daemon reads `serverId` and
- * implements the other methods.
- */
-export interface DeviceKeyStore {
+/** One key for every daemon. */
+interface SharedDeviceKeyStore {
+  getOrCreateKeypair(serverId?: string): Promise<DeviceKeypair>;
+  getKeypair?: never;
+  saveKeypair?: never;
+}
+
+/** One key per daemon. */
+export interface PerDaemonDeviceKeyStore {
   /**
-   * The key to send to `serverId`. A per-daemon store may return a new, unsaved key, and returns the
-   * same one to concurrent callers. `serverId` is absent when the client does not know it yet.
+   * The key to send to `serverId`. It may be new and unsaved, and concurrent callers get the same
+   * one. `serverId` is absent when the client does not know it yet.
    */
   getOrCreateKeypair(serverId?: string): Promise<DeviceKeypair>;
   /** The saved key for a daemon. Never creates one. */
-  getKeypair?(serverId: string): Promise<DeviceKeypair | null>;
+  getKeypair(serverId: string): Promise<DeviceKeypair | null>;
   /**
-   * Called each time a daemon admits the client. Implementations update what `getKeypair` returns
-   * before their first `await`, so an immediate reconnect finds the key.
+   * Called each time a daemon admits the client. A `getKeypair` made after this call returns the
+   * key, even before the returned promise settles.
    */
-  saveKeypair?(serverId: string, keypair: DeviceKeypair): Promise<void>;
-  /** Forgets the key for a daemon. The client never calls this: a refusal keeps the key. */
-  deleteKeypair?(serverId: string): Promise<void>;
+  saveKeypair(serverId: string, keypair: DeviceKeypair): Promise<void>;
 }
+
+/** Where a client keeps the key it proves itself with. A refusal never removes it. */
+export type DeviceKeyStore = SharedDeviceKeyStore | PerDaemonDeviceKeyStore;
 
 export function encodeBytesToBase64(bytes: Uint8Array): string {
   let binary = "";

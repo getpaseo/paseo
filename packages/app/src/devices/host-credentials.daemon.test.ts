@@ -2,6 +2,7 @@
  * Which key this device presents to which host, against a real daemon: its own SQLite, its relay
  * admission, and the app's real host runtime and storage.
  */
+import { once } from "node:events";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -21,10 +22,11 @@ import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { writeHostRegistry, type HostConnection } from "@/types/host-connection";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
-import { createAppDeviceKeyStore } from "./device-key-store";
+import { createAppDeviceKeyStore, type DeviceKeyStorage } from "./device-key-store";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const LEGACY_KEY = "@paseo:device-keypair-v1";
+const HOST_KEY_PREFIX = "@paseo:host-device-keypair-v1:";
 const TIMEOUT_MS = 60_000;
 const DAEMON_ENTRYPOINT = path.resolve(
   __dirname,
@@ -45,7 +47,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const app of apps.splice(0)) quit(app);
   await Promise.all(clients.splice(0).map((client) => client.close()));
-  await Promise.all(daemons.splice(0).map((daemon) => killProcessTree(daemon)));
+  await Promise.all(daemons.splice(0).map(stopDaemon));
   await Promise.all(relays.splice(0).map((relay) => relay.close()));
 });
 
@@ -59,9 +61,10 @@ const noReplica: ReplicaRowStore = {
   clear: async () => {},
 };
 
-/** One launch of the app over whatever is in storage. */
-async function launchApp(): Promise<HostRuntimeStore> {
+/** One launch of the app over whatever is in storage, holding nothing from an earlier launch. */
+async function launchApp(keyStorage: DeviceKeyStorage = AsyncStorage): Promise<HostRuntimeStore> {
   const app = new HostRuntimeStore({
+    deviceKeys: createAppDeviceKeyStore({ storage: keyStorage }),
     replicaRowStore: noReplica,
     revokePushNotifications: async () => {},
   });
@@ -99,6 +102,15 @@ async function bootDaemon(options: Record<string, unknown> = {}): Promise<TestDa
     );
   });
   return { ...ready, endpoint: `127.0.0.1:${ready.port}` };
+}
+
+async function stopDaemon(child: ReturnType<typeof spawnTsx>): Promise<void> {
+  if (!child.connected) return killProcessTree(child);
+  const exited = once(child, "exit");
+  const force = setTimeout(() => void killProcessTree(child), 10_000);
+  child.disconnect();
+  await exited;
+  clearTimeout(force);
 }
 
 async function connectClient(
@@ -265,6 +277,45 @@ describe("per-host device credentials", () => {
       expect(readded.serverId).toBe(daemon.serverId);
       expect(await persistedPublicKey(daemon.serverId)).toBe(enrolled);
       expect(await ownerDeviceKeys(await onlineClient(app, daemon.serverId))).toEqual([enrolled]);
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "keeps a redeemed invitation usable when the first write of its key fails",
+    async () => {
+      const daemon = await bootDaemon();
+      const admin = await connectClient(daemon.port, {
+        clientId: "cid_admin",
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+      });
+      await admin.setAccessPolicy({ mode: "protected" });
+      const invitation = await admin.createAccessInvitation({
+        targetKind: "new_account",
+        targetLabel: "Alice",
+        targetPermissions: ["daemon.read", "workspace.read"],
+      });
+      let failures = 1;
+      const app = await launchApp({
+        getItem: (key) => AsyncStorage.getItem(key),
+        removeItem: (key) => AsyncStorage.removeItem(key),
+        setItem: async (key, value) => {
+          if (key.startsWith(HOST_KEY_PREFIX) && failures-- > 0) throw new Error("disk full");
+          await AsyncStorage.setItem(key, value);
+        },
+      });
+
+      await app.probeAndUpsertDirectConnection({
+        endpoint: daemon.endpoint,
+        invite: invitation.token,
+      });
+      await app.probeAndUpsertDirectConnection({ endpoint: daemon.endpoint });
+
+      const client = await onlineClient(app, daemon.serverId);
+      expect(client.getLastServerInfoMessage()?.currentAccount?.label).toBe("Alice");
+      await vi.waitFor(async () =>
+        expect(await persistedPublicKey(daemon.serverId)).not.toBeNull(),
+      );
     },
     TIMEOUT_MS,
   );

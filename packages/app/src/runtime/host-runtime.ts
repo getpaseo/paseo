@@ -67,12 +67,16 @@ import {
 } from "@/utils/daemon-endpoints";
 import { resolveAppVersion } from "@/utils/app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
-import { getAppDeviceKeyStore } from "@/devices/device-key-store";
+import { getAppDeviceKeyStore, type AppDeviceKeyStore } from "@/devices/device-key-store";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
-import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
+import {
+  connectToDaemon,
+  getConnectionHelloRejection,
+  defaultDaemonConnectionDependencies,
+} from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
 import { RefusedInviteMemory } from "./refused-invite-memory";
 import { getOrCreateClientId } from "@/utils/client-id";
@@ -781,7 +785,9 @@ export function buildRuntimeClientConfig(input: {
 
 function createDefaultDeps(
   resolveOrigin: (serverId: string) => DaemonClient | null = () => null,
+  deviceKeys: AppDeviceKeyStore = getAppDeviceKeyStore(),
 ): HostRuntimeControllerDeps {
+  const getDeviceKeyStore = () => deviceKeys;
   const browserHostRegistration = getDesktopBrowserHostRegistration();
   const appCapabilities = {
     // The app lists, opens and resumes workspaces that belong to no project.
@@ -810,6 +816,7 @@ function createDefaultDeps(
           runtimeGeneration,
           capabilities: appCapabilities,
           getConnectedOrigin,
+          getDeviceKeyStore,
         }),
       ),
     connectToDaemon: async ({ host, connection, timeoutMs, invite }) => {
@@ -830,15 +837,19 @@ function createDefaultDeps(
           throw error;
         }
       }
-      return connectToDaemon(connection, {
-        ...(host.serverId ? { serverId: host.serverId } : {}),
-        ...(host.password ? { password: host.password } : {}),
-        ...(invite ? { invite } : {}),
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-        capabilities: appCapabilities,
-        trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
-        createPluginClientBundleStore: createHostPluginClientBundleStore,
-      });
+      return connectToDaemon(
+        connection,
+        {
+          ...(host.serverId ? { serverId: host.serverId } : {}),
+          ...(host.password ? { password: host.password } : {}),
+          ...(invite ? { invite } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          capabilities: appCapabilities,
+          trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
+          createPluginClientBundleStore: createHostPluginClientBundleStore,
+        },
+        { ...defaultDaemonConnectionDependencies, getDeviceKeyStore },
+      );
     },
     getClientId: () => getOrCreateClientId(),
     mountClientHandlers: ({ client, host }) => {
@@ -2242,6 +2253,7 @@ export class HostRuntimeStore {
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
   private deps: HostRuntimeControllerDeps;
+  private readonly deviceKeys: AppDeviceKeyStore;
   private lastConnectionStatusByServer = new Map<string, HostRuntimeConnectionStatus>();
   private lastOnlineEpochByServer = new Map<string, number>();
   private connectionStatusStartedAtByServer = new Map<string, number>();
@@ -2265,8 +2277,11 @@ export class HostRuntimeStore {
     replicaRowStore?: ReplicaRowStore;
     revokePushNotifications?: typeof revokePushNotifications;
     onHostTrustReset?: (serverId: string) => void;
+    deviceKeys?: AppDeviceKeyStore;
   }) {
-    this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
+    this.deviceKeys = input?.deviceKeys ?? getAppDeviceKeyStore();
+    this.deps =
+      input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId), this.deviceKeys);
     this.storage = input?.storage ?? AsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
@@ -2393,7 +2408,7 @@ export class HostRuntimeStore {
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
       await projectIconCache.restore();
       // Before any host connects: a host without its copy of the key would mint a new one.
-      await getAppDeviceKeyStore()
+      await this.deviceKeys
         .migrateSharedKeypair(profiles.map((profile) => profile.serverId))
         .catch((error) =>
           console.error("[HostRuntime] Failed to migrate the device keypair", error),
@@ -3013,7 +3028,7 @@ export class HostRuntimeStore {
     this.setHostsAndSync(remaining);
     await this.persistHosts();
     // Last: if saving the registry fails, the host that comes back still has its key.
-    await getAppDeviceKeyStore().deleteKeypair(serverId);
+    await this.deviceKeys.deleteKeypair(serverId);
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {
