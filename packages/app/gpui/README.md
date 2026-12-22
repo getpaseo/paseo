@@ -199,7 +199,7 @@ The following are not feature-parity claims:
 | Voice/camera/push/power inhibition | Unavailable. Requests either report the missing capability or use the app's existing unavailable-capability implementation.                                   |
 | Image conversion/image clipboard   | Unavailable. The picker accepts PNG/JPEG without conversion.                                                                                                  |
 | Mermaid/HTML/document previews     | Mermaid and HTML show source. Document previews report unavailable. No embedded browser backend.                                                              |
-| Terminals                          | The mobile view expects an Expo `PaseoTerminal` component. No GPUI implementation yet.                                                                        |
+| Terminals                          | No GPUI terminal yet. GPUI falls through to the mobile view, which expects an Expo `PaseoTerminal` component.                                                 |
 | Diffs                              | `surface.gpui.tsx` lays diff lines out with React Native views and text. No inline review, drag selection, or scroll-to-file yet.                             |
 | Plugins                            | The existing loader evaluates JS and injects host React/RN. No end-to-end plugin verification on GPUI yet.                                                    |
 | Other platforms                    | Linux x86_64 and macOS arm64 have been exercised. Windows remains unverified.                                                                                 |
@@ -213,12 +213,15 @@ does not establish memory usage or a size advantage over another renderer.
 
 Each experiment should preserve the real app and demonstrate a user workflow.
 
-1. **Native terminal.** Implement a GPUI component for the existing
-   [`PaseoTerminalView`](../modules/paseo-terminal/index.tsx) frame contract.
-   Keep the JS headless xterm emulator, transport, and frame generation initially.
+1. **Native terminal.** Add `terminal-emulator.gpui.tsx` beside
+   [`terminal-emulator.tsx`](../src/components/terminal-emulator.tsx), implementing
+   the raw byte-stream contract in
+   [`terminal-emulator-contract.ts`](../src/components/terminal-emulator-contract.ts)
+   with native `libghostty-vt` as the emulator. Do not port the mobile
+   `PaseoTerminalView`: its cell frames come from a headless xterm running in JS.
    Verify resize/replay, keyboard/IME/paste, scrollback/selection, and the existing
    Unicode corpus. [Terminal rendering](../../../docs/terminal-rendering.md)
-   explains why shaping must preserve xterm's cell columns.
+   describes the behavior to match.
 2. **Diff surface.** Keep `src/git/diff-document`'s model and review actions;
    add GPUI text measurement and painting instead of the Skia surface. Test
    unified/split views, wrapping, scrolling, selection, and inline reviews on

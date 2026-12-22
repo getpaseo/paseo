@@ -1,10 +1,8 @@
 import type { ITheme } from "@xterm/xterm";
 
-import type { Theme } from "@/styles/theme";
+import type { TerminalTheme } from "@/components/terminal-emulator-contract";
 
-type TerminalPalette = Theme["colors"]["terminal"];
-
-export function toXtermTheme(terminal: TerminalPalette): ITheme {
+export function toXtermTheme(terminal: TerminalTheme): ITheme {
   return {
     background: terminal.background,
     foreground: terminal.foreground,
