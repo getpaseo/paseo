@@ -1,4 +1,5 @@
 import { openTabInLayoutFocused } from "./workspace-layout-actions";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@react-native-async-storage/async-storage", () => {
@@ -168,6 +169,7 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
 
   const observed: string[][] = [];
   const sync = createViewedTimelineSync({
+    afterPaint: createManualAfterPaintScheduler(),
     replaceDemandedAgentIds: () => undefined,
     prepare: () => ({ withoutHistory: false, done: Promise.resolve() }),
     isArchived: () => false,

@@ -170,12 +170,14 @@ agent, so an agent the daemon has not loaded answers `behind` and resumes in tha
 A chat with no history, in memory or in a synchronous cache read, sends its `tail` fetch right after
 the subscribe request, without waiting for the response or for the rest of cache preparation. The
 daemon handles the two concurrently, so the fetch can read history before the subscription is
-attached, and a row appended in between reaches neither. After the response, the chat therefore reads
-once more, after the tail it applied. The chat does not wait on that read to be ready. The early
-fetch also needs a subscribe request with no cursors: with cursors the daemon answers after it
-attaches, and the client drops live rows for a subscription it does not know yet. A cache that can
-only be read asynchronously does not count as empty: the chat waits for the read and resumes from
-what it finds.
+attached, and a row appended in between reaches neither. After the response, the chat therefore
+reads once more, after the tail it applied. The chat does not wait on that read to be ready. The
+read waits until the chat is on screen and the frame showing the tail has painted, so it does not
+compete with list placement; a gap reported by a live row waits with it. A read that finds nothing
+new publishes and persists nothing. The early fetch also needs a subscribe request with no cursors:
+with cursors the daemon answers after it attaches, and the client drops live rows for a subscription
+it does not know yet. A cache that can only be read asynchronously does not count as empty: the chat
+waits for the read and resumes from what it finds.
 
 Cached history remains readable during recovery. The chat shows Reconnecting to host while the host
 is offline and until a reconnected chat's check answers, so an unchanged chat never shows a second

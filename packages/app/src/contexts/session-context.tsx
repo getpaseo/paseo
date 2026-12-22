@@ -36,6 +36,7 @@ import {
   toDaemonServerInfo,
   useSessionStore,
 } from "@/stores/session-store";
+import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { sendOsNotification } from "@/utils/os-notifications";
 import { getIsAppVisible } from "@/utils/app-visibility";
 import { derivePendingPermissionKey } from "@/utils/agent-snapshots";
@@ -298,6 +299,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       });
     };
     const sync = getHostRuntimeStore().createViewedTimelineOwner(serverId, {
+      afterPaint: afterPaintScheduler,
       canCheckFreshness: () =>
         client.getLastServerInfoMessage()?.features?.timelineFreshnessCheck === true,
       observe: (agentIds, cursors) => {

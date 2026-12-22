@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { DaemonClient, type DaemonTransport } from "@getpaseo/client/internal/daemon-client";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import {
@@ -202,9 +203,11 @@ class TimelineWorld {
   readonly forcedTimelineTailReplacements = new Set<string>();
   readonly reportedCurrent: TimelineCurrentReport[] = [];
   cacheGate: Deferred<void> | null = null;
+  readonly paint = createManualAfterPaintScheduler();
   /** Chats a synchronous cache read proved to have no history. */
   readonly withoutHistory = new Set<string>();
   readonly sync = createViewedTimelineSync({
+    afterPaint: this.paint,
     replaceDemandedAgentIds: () => undefined,
     onCatchUpEnded: (agentId) => {
       this.reportedCurrent.push({
@@ -1984,6 +1987,9 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     membership.succeed();
     world.cursors.set("agent-a", { epoch: "epoch-a", endSeq: 1 });
     fetch.respond({ hasNewer: false });
+    await runQueuedContinuations();
+    world.expectNoPendingFetch();
+    world.paint.run();
     // The tail may have been read before the attach, even though it answered after it.
     const afterAttach = await world.nextFetch("agent-a");
     expect(afterAttach.request).toMatchObject({
@@ -2011,6 +2017,9 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     world.expectNoPendingFetch();
 
     membership.succeed();
+    await runQueuedContinuations();
+    world.expectNoPendingFetch();
+    world.paint.run();
     const afterAttach = await world.nextFetch("agent-a");
     expect(afterAttach.request).toMatchObject({
       direction: "after",
@@ -2020,6 +2029,60 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     afterAttach.respond({ hasNewer: false });
     await runQueuedContinuations();
     world.expectNoPendingFetch();
+    world.sync.dispose();
+  });
+
+  async function awaitingPaint() {
+    const world = coldWorld();
+    world.show("pane", ["agent-a"]);
+    const membership = await world.nextMembership();
+    const tail = await world.nextFetch("agent-a");
+    membership.succeed();
+    world.cursors.set("agent-a", { epoch: "epoch-a", endSeq: 1 });
+    tail.respond({ hasNewer: false });
+    await runQueuedContinuations();
+    return world;
+  }
+
+  test("holds a live gap's read until paint as well", async () => {
+    const world = await awaitingPaint();
+
+    world.sync.recoverGap("agent-a", { epoch: "epoch-a", endSeq: 1 });
+    await runQueuedContinuations();
+    world.expectNoPendingFetch();
+
+    world.paint.run();
+    const afterPaint = await world.nextFetch("agent-a");
+    expect(afterPaint.request).toMatchObject({ direction: "after", cursor: { seq: 1 } });
+    world.expectNoPendingFetch();
+    world.sync.dispose();
+  });
+
+  test("cancels the scheduled read on switch-away and takes it on return", async () => {
+    const world = await awaitingPaint();
+    expect(world.paint.scheduledCount()).toBe(1);
+
+    world.show("pane", []);
+    expect(world.paint.scheduledCount()).toBe(0);
+    await runQueuedContinuations();
+    world.expectNoPendingFetch();
+
+    world.show("pane", ["agent-a"]);
+    world.expectNoPendingFetch();
+    world.paint.run();
+    expect((await world.nextFetch("agent-a")).request.direction).toBe("after");
+    world.sync.dispose();
+  });
+
+  test.each([
+    ["the sync is disposed", (world: TimelineWorld) => world.sync.dispose()],
+    ["the host disconnects", (world: TimelineWorld) => world.sync.setConnected(false)],
+  ])("cancels the scheduled read when %s", async (_name, leave) => {
+    const world = await awaitingPaint();
+
+    leave(world);
+
+    expect(world.paint.scheduledCount()).toBe(0);
     world.sync.dispose();
   });
 

@@ -1,4 +1,6 @@
 import { createStreamPresentation } from "@/agent-stream/presentation";
+import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { DatabaseSync } from "node:sqlite";
 import {
   createSetAgentInitializing,
@@ -125,6 +127,7 @@ function createOwner(
     release: async () => undefined,
   }),
   checksFreshness = false,
+  afterPaint: AfterPaintScheduler = afterPaintScheduler,
 ): ViewedTimelineOwner {
   const replica = createTimelineReplica({
     serverId: SERVER_ID,
@@ -137,6 +140,7 @@ function createOwner(
     replaceDemandedAgentIds: () => undefined,
     applyTurnLiveness,
     ports: {
+      afterPaint,
       canCheckFreshness: () => checksFreshness,
       observe,
       readCursor: () => {
@@ -314,6 +318,7 @@ describe("viewed timeline persistence", () => {
       replaceDemandedAgentIds: () => undefined,
       applyTurnLiveness: () => undefined,
       ports: {
+        afterPaint: afterPaintScheduler,
         canCheckFreshness: () => false,
         observe: () => ({ ready: Promise.resolve(), release: async () => undefined }),
         readCursor: () => undefined,
@@ -2005,6 +2010,7 @@ describe("create handoff lifetime", () => {
       replaceDemandedAgentIds: () => undefined,
       applyTurnLiveness: () => undefined,
       ports: {
+        afterPaint: afterPaintScheduler,
         canCheckFreshness: () => false,
         observe: () => ({ ready: Promise.resolve(), release: async () => undefined }),
         readCursor: () => undefined,
@@ -2105,6 +2111,7 @@ function openChat(
     replaceDemandedAgentIds: () => undefined,
     applyTurnLiveness: () => undefined,
     ports: {
+      afterPaint: afterPaintScheduler,
       canCheckFreshness: () => true,
       observe:
         options?.observe ?? (() => ({ ready: Promise.resolve(), release: async () => undefined })),
@@ -2863,6 +2870,7 @@ describe("timeline memory lifetime", () => {
       replaceDemandedAgentIds: () => undefined,
       applyTurnLiveness: () => undefined,
       ports: {
+        afterPaint: afterPaintScheduler,
         canCheckFreshness: () => false,
         observe: () => ({ ready: Promise.resolve(), release: async () => undefined }),
         readCursor: () => undefined,
@@ -3561,8 +3569,14 @@ describe("tail fetch for a chat with no cached history", () => {
     });
 
   // The host holds rows 1 to 3 when it reads the tail; row 4 is what a later read returns.
-  function openUncachedChat() {
+  function openUncachedChat({ appendedRows = 1 } = {}) {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const paint = createManualAfterPaintScheduler();
+    const commits: CachedTimeline[] = [];
+    const followUpPage = (): TimelineResponsePayload =>
+      appendedRows > 0
+        ? page("after", 4, 3 + appendedRows)
+        : { ...page("after", 4, 3), startCursor: null, endCursor: null };
     const attach = createDeferred();
     const answer = createDeferred();
     const requests: ProjectedTimelineForwardFetchPlan[] = [];
@@ -3575,7 +3589,7 @@ describe("tail fetch for a chat with no cached history", () => {
       {
         readTimeline: async () => undefined,
         readTimelineSync: () => null,
-        commitTimeline: () => undefined,
+        commitTimeline: (_serverId, _agentId, timeline) => commits.push(timeline),
       },
       undefined,
       (_agentId, request) =>
@@ -3587,8 +3601,7 @@ describe("tail fetch for a chat with no cached history", () => {
           fetch: async () => {
             requests.push(request);
             await answer.promise;
-            const response =
-              request.direction === "tail" ? page("tail", 1, 3) : page("after", 4, 4);
+            const response = request.direction === "tail" ? page("tail", 1, 3) : followUpPage();
             const outcome = owner.applyTimelineResponse(response);
             outcomes.push(outcome);
             if (outcome === "stale") throw new Error("Unexpected stale page");
@@ -3596,14 +3609,16 @@ describe("tail fetch for a chat with no cached history", () => {
           },
         }),
       () => ({ ready: attach.promise, release: async () => undefined }),
+      false,
+      paint,
     );
     owner.setConnected(true);
     owner.replaceVisibleAgentIds("test", [AGENT_ID]);
-    return { owner, attach, answer, requests, outcomes };
+    return { owner, attach, answer, requests, outcomes, paint, commits };
   }
 
   it("shows each live and fetched row once, in order", async () => {
-    const { owner, attach, answer, requests, outcomes } = openUncachedChat();
+    const { owner, attach, answer, requests, outcomes, paint } = openUncachedChat();
     try {
       liveReply(owner, 2);
       expect(requests).toMatchObject([{ direction: "tail" }]);
@@ -3612,6 +3627,8 @@ describe("tail fetch for a chat with no cached history", () => {
 
       attach.resolve();
       answer.resolve();
+      await expect.poll(() => paint.scheduledCount()).toBe(1);
+      paint.run();
       await expect.poll(() => outcomes).toEqual(["applied", "applied"]);
       expect(requests).toMatchObject([
         { direction: "tail" },
@@ -3634,7 +3651,7 @@ describe("tail fetch for a chat with no cached history", () => {
   });
 
   it("shows a row appended after the tail was read and before the attach", async () => {
-    const { owner, attach, answer, requests, outcomes } = openUncachedChat();
+    const { owner, attach, answer, requests, outcomes, paint } = openUncachedChat();
     try {
       answer.resolve();
       await expect.poll(() => owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
@@ -3642,12 +3659,75 @@ describe("tail fetch for a chat with no cached history", () => {
 
       // Row 4 was appended while nothing was attached, so no live event ever carries it.
       attach.resolve();
+      await expect.poll(() => paint.scheduledCount()).toBe(1);
+      expect(requests).toMatchObject([{ direction: "tail" }]);
+      paint.run();
       await expect.poll(() => outcomes).toEqual(["applied", "applied"]);
       expect(requests).toMatchObject([
         { direction: "tail" },
         { direction: "after", cursor: { epoch: "epoch-1", seq: 3 } },
       ]);
       expect(shownAssistantTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4"]);
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it("publishes and persists nothing when the follow-up read finds no new row", async () => {
+    const { owner, attach, answer, outcomes, paint, commits } = openUncachedChat({
+      appendedRows: 0,
+    });
+    try {
+      attach.resolve();
+      answer.resolve();
+      await expect.poll(() => paint.scheduledCount()).toBe(1);
+      const held = useSessionStore.getState();
+      const persisted = commits.length;
+
+      paint.run();
+      await expect.poll(() => outcomes).toEqual(["applied", "applied"]);
+
+      expect(useSessionStore.getState()).toBe(held);
+      expect(commits).toHaveLength(persisted);
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it.each([
+    [
+      "the host's history generation moved on",
+      () => useSessionStore.getState().bumpHistorySyncGeneration(SERVER_ID),
+    ],
+    [
+      "newer rows were still owed",
+      () =>
+        useSessionStore.getState().setAgentTimelineHasNewer(SERVER_ID, new Map([[AGENT_ID, true]])),
+    ],
+    [
+      "a turn was still unsettled",
+      () =>
+        useSessionStore
+          .getState()
+          .setAgentTimelineUnsettledTurn(SERVER_ID, AGENT_ID, { turnId: "turn", startedAt: null }),
+    ],
+  ])("publishes an empty page when %s", async (_name, leaveBehind) => {
+    const { owner, attach, answer, outcomes, paint, commits } = openUncachedChat({
+      appendedRows: 0,
+    });
+    try {
+      attach.resolve();
+      answer.resolve();
+      await expect.poll(() => paint.scheduledCount()).toBe(1);
+      leaveBehind();
+      const held = useSessionStore.getState();
+      const persisted = commits.length;
+
+      paint.run();
+      await expect.poll(() => outcomes).toEqual(["applied", "applied"]);
+
+      expect(useSessionStore.getState()).not.toBe(held);
+      expect(commits).toHaveLength(persisted + 1);
     } finally {
       owner.dispose();
     }

@@ -34,6 +34,7 @@ import {
   processTimelineResponse,
 } from "./session-stream-reducers";
 import { isTimelineResumeSnapshotAuthoritative } from "./timeline-sync-plan";
+import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { flushHeadToTail, replaceWithCanonicalStream } from "@/types/stream";
 import type { TurnLivenessTransition } from "./turn-liveness";
 
@@ -432,7 +433,7 @@ function applyAuthoritativeTimelineResponse(input: {
   payload: TimelineResponsePayload;
   cachedCursor?: AgentTimelineCursorState;
   recoverGap: (agentId: string, cursor: { epoch: string; endSeq: number }) => void;
-}): boolean {
+}): { changed: boolean } {
   const { serverId, payload } = input;
   const agentId = payload.agentId;
   const initKey = getInitKey(serverId, agentId);
@@ -456,7 +457,7 @@ function applyAuthoritativeTimelineResponse(input: {
   if (result.error) {
     if (result.clearInitializing) clearAgentInitializingFlag(serverId, agentId);
     if (result.initResolution === "reject") rejectInitDeferred(initKey, new Error(result.error));
-    return false;
+    return { changed: false };
   }
 
   const synchronized = isTimelineResumeSnapshotAuthoritative({
@@ -465,6 +466,7 @@ function applyAuthoritativeTimelineResponse(input: {
     error: payload.error,
   });
   const settledResult = settleRecoveredTurn({ session, payload, result, synchronized });
+  const held = useSessionStore.getState();
   commitProcessedTimeline({
     serverId,
     payload,
@@ -473,6 +475,7 @@ function applyAuthoritativeTimelineResponse(input: {
     currentCursor,
     synchronized,
   });
+  const changed = useSessionStore.getState() !== held;
   finalizeProcessedTimeline({
     serverId,
     agentId,
@@ -480,7 +483,7 @@ function applyAuthoritativeTimelineResponse(input: {
     result: settledResult,
     recoverGap: input.recoverGap,
   });
-  return true;
+  return { changed };
 }
 
 /**
@@ -557,6 +560,8 @@ export interface ViewedTimelineSyncPorts {
     options?: TimelineResponseApplyOptions,
   ): Promise<TimelinePageResult>;
   fetchLatestTail(agentId: string): Promise<void>;
+  /** Holds the read that follows an early fetch until the frame showing that fetch is on screen. */
+  afterPaint: AfterPaintScheduler;
   /**
    * The sync no longer owes this chat a catch-up: it reached current, or it left the
    * demanded set. Disconnect and backgrounding keep the obligation and do not report here.
@@ -738,13 +743,13 @@ export function createViewedTimelineOwner(input: {
     applyCurrentTimeline: (agentId) => {
       const cursor = input.replica.readCursor(agentId) ?? input.ports.readCursor(agentId);
       if (!cursor) return;
-      const accepted = applyAuthoritativeTimelineResponse({
+      const { changed } = applyAuthoritativeTimelineResponse({
         serverId: input.serverId,
         payload: buildCurrentTimelinePage(agentId, cursor),
         cachedCursor: input.replica.readRange(agentId),
         recoverGap: (id, gapCursor) => sync.recoverGap(id, gapCursor),
       });
-      if (accepted) input.replica.timelineUpdated(agentId);
+      if (changed) input.replica.timelineUpdated(agentId);
     },
     onCatchUpEnded: (agentId) =>
       useCreateFlowStore.getState().clearByAgent({ serverId: input.serverId, agentId }),
@@ -800,13 +805,13 @@ export function createViewedTimelineOwner(input: {
         return "overflow";
       }
       const payload = consumeForcedTimelineTailReplacement(receivedPayload, forcedTailReplacements);
-      const accepted = applyAuthoritativeTimelineResponse({
+      const { changed } = applyAuthoritativeTimelineResponse({
         serverId: input.serverId,
         payload,
         cachedCursor: input.replica.readRange(payload.agentId),
         recoverGap: (agentId, cursor) => sync.recoverGap(agentId, cursor),
       });
-      if (accepted) input.replica.timelineUpdated(payload.agentId);
+      if (changed) input.replica.timelineUpdated(payload.agentId);
       return "applied";
     },
     applyStreamEvent(agentId, event) {
@@ -985,6 +990,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   // Those that fetch without waiting for the attach. A row appended between that read and the
   // attach reaches neither path, so each owes another read that starts after the answer.
   const fetchedAhead = new Set<string>();
+  // Those reads that are waiting for paint, with their cancellers.
+  const readsAwaitingPaint = new Map<string, () => void>();
   let membershipGeneration = 0;
   let membershipNeedsRetry = false;
   let freshnessCheckOwed = false;
@@ -999,6 +1006,10 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const evicted = new Set<string>();
 
   const visibleAgentIds = () => normalizeAgentIds([...sources.values()].flat());
+  const isVisible = (agentId: string) => {
+    for (const agentIds of sources.values()) if (agentIds.includes(agentId)) return true;
+    return false;
+  };
 
   const rememberOpenedAgentIds = (agentIds: string[]) => {
     if (agentIds.length === 0) return;
@@ -1121,7 +1132,13 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     startOpenQuiet(agentId);
   };
 
+  const cancelReadAwaitingPaint = (agentId: string) => {
+    readsAwaitingPaint.get(agentId)?.();
+    readsAwaitingPaint.delete(agentId);
+  };
+
   const cancelCatchUp = (agentId: string) => {
+    cancelReadAwaitingPaint(agentId);
     catchUpGenerations.set(agentId, (catchUpGenerations.get(agentId) ?? 0) + 1);
     catchUps.delete(agentId);
     pendingCatchUps.delete(agentId);
@@ -1232,7 +1249,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     return hidden >= MAX_HIDDEN_CATCH_UPS;
   };
 
-  const startCatchUp = (
+  const runCatchUp = (
     agentId: string,
     options: {
       request?: CatchUpRequest;
@@ -1290,6 +1307,26 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       inFlightCatchUps.delete(attempt);
       startAcknowledgedCatchUps();
     });
+  };
+
+  // A hidden chat keeps the read owed and takes it when it is shown again.
+  const readAfterPaint = (agentId: string) => {
+    if (!isVisible(agentId) || readsAwaitingPaint.has(agentId)) return;
+    const cancel = ports.afterPaint.schedule(() => {
+      readsAwaitingPaint.delete(agentId);
+      runCatchUp(agentId, { request: pendingCatchUps.get(agentId), supersede: true });
+    });
+    readsAwaitingPaint.set(agentId, cancel);
+  };
+
+  const startCatchUp = (agentId: string, options: Parameters<typeof runCatchUp>[1] = {}) => {
+    // Whatever asks for the read after an early fetch, a live gap included, it follows the paint.
+    if (fetchedAhead.has(agentId) && catchUps.get(agentId)?.status === "complete") {
+      if (options.request) pendingCatchUps.set(agentId, options.request);
+      readAfterPaint(agentId);
+      return;
+    }
+    runCatchUp(agentId, options);
   };
 
   const startAcknowledgedCatchUps = () => {
@@ -1508,10 +1545,6 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     return isDesired(agentId) ? "pending" : "checking";
   };
 
-  const isVisible = (agentId: string) => {
-    for (const agentIds of sources.values()) if (agentIds.includes(agentId)) return true;
-    return false;
-  };
   const isResident = (agentId: string) =>
     isVisible(agentId) || (!evicted.has(agentId) && !ports.isArchived(agentId));
 
@@ -1557,6 +1590,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       markShown(normalized);
       if (normalized.length === 0) sources.delete(sourceId);
       else sources.set(sourceId, normalized);
+      for (const agentId of readsAwaitingPaint.keys()) {
+        if (!isVisible(agentId)) cancelReadAwaitingPaint(agentId);
+      }
       rememberOpenedAgentIds(normalized);
       publishVisibleMembership();
       if (active) {

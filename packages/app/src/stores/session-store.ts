@@ -618,13 +618,16 @@ function withUnsettledTurn(
   return next;
 }
 
-function withoutUnsettledTurn(
-  current: Map<string, UnsettledTurn>,
-  agentId: string,
-): Map<string, UnsettledTurn> {
-  if (!current.has(agentId)) return current;
+// Both keep the map's identity when nothing changes.
+function withEntry<V>(current: Map<string, V>, key: string, value: V): Map<string, V> {
+  if (current.has(key) && current.get(key) === value) return current;
+  return new Map(current).set(key, value);
+}
+
+function withoutEntry<V>(current: Map<string, V>, key: string): Map<string, V> {
+  if (!current.has(key)) return current;
   const next = new Map(current);
-  next.delete(agentId);
+  next.delete(key);
   return next;
 }
 
@@ -634,7 +637,7 @@ function commitUnsettledTurn(
   agentId: string,
   commit: { synchronized: boolean; unsettledTurn?: UnsettledTurn },
 ): Map<string, UnsettledTurn> {
-  if (commit.synchronized) return withoutUnsettledTurn(current, agentId);
+  if (commit.synchronized) return withoutEntry(current, agentId);
   if (commit.unsettledTurn) return withUnsettledTurn(current, agentId, commit.unsettledTurn);
   return current;
 }
@@ -1939,22 +1942,21 @@ export const useSessionStore = create<SessionStore>()(
           const session = prev.sessions[serverId];
           if (!session) return prev;
 
-          const nextTail = new Map(session.agentStreamTail);
-          nextTail.set(agentId, state.items);
-          const nextHead = new Map(session.agentStreamHead);
-          if (state.head.length > 0) nextHead.set(agentId, state.head);
-          else nextHead.delete(agentId);
-          const nextCursor = new Map(session.agentTimelineCursor);
-          if (state.range) nextCursor.set(agentId, state.range);
-          else nextCursor.delete(agentId);
-          const nextHasOlder = new Map(session.agentTimelineHasOlder);
-          if (state.older !== "unchanged") {
-            nextHasOlder.set(agentId, state.older === "available");
-          }
-          const nextHasNewer = new Map(session.agentTimelineHasNewer);
-          nextHasNewer.set(agentId, state.newer);
-          const nextAuthoritative = new Map(session.agentAuthoritativeHistoryApplied);
-          const nextSyncGeneration = new Map(session.agentHistorySyncGeneration);
+          const nextTail = withEntry(session.agentStreamTail, agentId, state.items);
+          const nextHead =
+            state.head.length > 0
+              ? withEntry(session.agentStreamHead, agentId, state.head)
+              : withoutEntry(session.agentStreamHead, agentId);
+          const nextCursor = state.range
+            ? withEntry(session.agentTimelineCursor, agentId, state.range)
+            : withoutEntry(session.agentTimelineCursor, agentId);
+          const nextHasOlder =
+            state.older === "unchanged"
+              ? session.agentTimelineHasOlder
+              : withEntry(session.agentTimelineHasOlder, agentId, state.older === "available");
+          const nextHasNewer = withEntry(session.agentTimelineHasNewer, agentId, state.newer);
+          let nextAuthoritative = session.agentAuthoritativeHistoryApplied;
+          let nextSyncGeneration = session.agentHistorySyncGeneration;
           const currentSubmissions = session.messageSubmissions.get(agentId) ?? [];
           const observedSubmissions = observeMessageSubmissionCanonical(
             currentSubmissions,
@@ -1970,36 +1972,44 @@ export const useSessionStore = create<SessionStore>()(
             }
           }
           if (state.synchronized) {
-            nextAuthoritative.set(agentId, true);
-            nextSyncGeneration.set(agentId, session.historySyncGeneration);
+            nextAuthoritative = withEntry(nextAuthoritative, agentId, true);
+            nextSyncGeneration = withEntry(
+              nextSyncGeneration,
+              agentId,
+              session.historySyncGeneration,
+            );
           }
           const agentTimelineUnsettledTurn = commitUnsettledTurn(
             session.agentTimelineUnsettledTurn,
             agentId,
             state,
           );
-          const tasks = latestTasksFromStream([...state.items, ...state.head]);
-          const agentTasks = new Map(session.agentTasks);
-          if (tasks.length > 0) agentTasks.set(agentId, tasks);
-          else agentTasks.delete(agentId);
+          const agentTasks = updateAgentTasks(
+            session.agentTasks,
+            agentId,
+            latestTasksFromStream([...state.items, ...state.head]),
+          );
+          const next = {
+            agentStreamTail: nextTail,
+            agentStreamHead: nextHead,
+            agentTasks,
+            agentTimelineCursor: nextCursor,
+            agentTimelineHasOlder: nextHasOlder,
+            agentTimelineHasNewer: nextHasNewer,
+            agentTimelineUnsettledTurn,
+            agentAuthoritativeHistoryApplied: nextAuthoritative,
+            agentHistorySyncGeneration: nextSyncGeneration,
+            messageSubmissions,
+          };
+          // A page that repeats what is held publishes nothing, so no subscriber runs for it.
+          const fields = Object.keys(next) as (keyof typeof next)[];
+          if (fields.every((field) => next[field] === session[field])) return prev;
 
           return {
             ...prev,
             sessions: {
               ...prev.sessions,
-              [serverId]: {
-                ...session,
-                agentStreamTail: nextTail,
-                agentStreamHead: nextHead,
-                agentTasks,
-                agentTimelineCursor: nextCursor,
-                agentTimelineHasOlder: nextHasOlder,
-                agentTimelineHasNewer: nextHasNewer,
-                agentTimelineUnsettledTurn,
-                agentAuthoritativeHistoryApplied: nextAuthoritative,
-                agentHistorySyncGeneration: nextSyncGeneration,
-                messageSubmissions,
-              },
+              [serverId]: { ...session, ...next },
             },
           };
         });
@@ -2012,7 +2022,7 @@ export const useSessionStore = create<SessionStore>()(
           const current = session.agentTimelineUnsettledTurn;
           const next = turn
             ? withUnsettledTurn(current, agentId, turn)
-            : withoutUnsettledTurn(current, agentId);
+            : withoutEntry(current, agentId);
           if (next === current) return prev;
           return {
             ...prev,
