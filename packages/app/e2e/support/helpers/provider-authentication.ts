@@ -5,18 +5,19 @@ import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { test as base, expect, type Page } from "../fixtures";
 import { connectDaemonClient } from "./daemon-client-loader";
+import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { gotoAppShell, openSettings } from "./app";
 import { leaveProviderDetail, openProviderDetail, openSettingsHostSection } from "./settings";
 import { getServerId } from "./server-id";
 import type { CreatedWorkspace } from "./with-workspace";
-import { daemonWsRoutePattern } from "./daemon-port";
 
 export interface AuthenticationJourney {
   page: Page;
   client: DaemonClient;
   browserUrl: string;
+  gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>;
 }
-export const test = base.extend<{ authentication: AuthenticationJourney }>({
+export const authTest = base.extend<{ authentication: AuthenticationJourney }>({
   authentication: async ({ page }, provide) => {
     const client = await connectDaemonClient<DaemonClient>({ clientIdPrefix: "authentication-qa" });
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-auth-app-"));
@@ -45,12 +46,13 @@ export const test = base.extend<{ authentication: AuthenticationJourney }>({
         operation: "browser-url",
         url: browserUrl,
       });
+      const gate = await installDaemonWebSocketGate(page);
       await page.setViewportSize({ width: 1400, height: 1000 });
       await gotoAppShell(page);
       await openSettings(page);
       await openSettingsHostSection(page, getServerId(), "providers");
       await openProviderAccount(page);
-      await provide({ page, client, browserUrl });
+      await provide({ page, client, browserUrl, gate });
     } finally {
       await client.removePlugin("second-consumer").catch(() => undefined);
       await client.removePlugin("authentication-fixture").catch(() => undefined);
@@ -118,17 +120,6 @@ export async function reconnect(journey: AuthenticationJourney) {
   await expectProviderAccount(journey.page);
   await expect(journey.page.getByText("Approve browser sign-in", { exact: true })).toBeVisible();
 }
-export async function capture(journey: AuthenticationJourney, name: string) {
-  await expect(journey.page.getByText("Test synthetic source", { exact: true })).toBeInViewport({
-    ratio: 1,
-  });
-  await expect(async () => {
-    await journey.page.screenshot({
-      path: path.join(tmpdir(), `plugin-auth-app-${name}.png`),
-      animations: "disabled",
-    });
-  }).toPass({ timeout: 5000 });
-}
 export async function compact(journey: AuthenticationJourney) {
   await journey.page.setViewportSize({ width: 390, height: 844 });
   await expect(journey.page.getByText("Test synthetic source", { exact: true })).toBeVisible();
@@ -155,22 +146,7 @@ export async function loseNextAuthenticationReply(
   journey: AuthenticationJourney,
   operation: "input" | "cancel",
 ) {
-  let lost = false;
-  await journey.page.routeWebSocket(daemonWsRoutePattern(), (socket) => {
-    const server = socket.connectToServer();
-    server.onMessage((message) => {
-      if (!lost && message.toString().includes(`"authentication.${operation}.response"`)) {
-        lost = true;
-        socket.close();
-        server.close();
-        return;
-      }
-      socket.send(message);
-    });
-  });
-  await journey.page.reload();
-  await expectProviderAccount(journey.page);
-  return () => lost;
+  return journey.gate.dropConnectionOnNextServerMessage(`authentication.${operation}.response`);
 }
 async function storedReceipts(journey: AuthenticationJourney) {
   const stored = await journey.page.evaluate(() =>
@@ -205,25 +181,11 @@ export async function revoke(journey: AuthenticationJourney) {
 }
 
 export async function holdNextAnswer(journey: AuthenticationJourney) {
-  let held: (() => void) | undefined;
-  let entered!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  await journey.page.routeWebSocket(daemonWsRoutePattern(), (socket) => {
-    const server = socket.connectToServer();
-    socket.onMessage((message) => {
-      if (!held && message.toString().includes('"authentication.input.request"')) {
-        held = () => server.send(message);
-        entered();
-        return;
-      }
-      server.send(message);
-    });
-  });
-  await journey.page.reload();
-  await expectProviderAccount(journey.page);
-  return { pending, release: () => held?.() };
+  journey.gate.holdNextClientRequest("authentication.input.request");
+  return {
+    pending: journey.gate.waitForHeldClientRequest(),
+    release: () => journey.gate.releaseHeldClientRequest(),
+  };
 }
 export async function configureIndependentProvider(journey: AuthenticationJourney) {
   await journey.client.patchDaemonConfig({
@@ -341,48 +303,22 @@ export async function expectEnvOverrideWithoutKey(journey: AuthenticationJourney
   );
 }
 
-export async function injectUnknownAuthActionOnAttempt(page: Page) {
-  const inject = (raw: string) => {
-    try {
-      const parsed = JSON.parse(raw) as {
-        type?: string;
-        message?: {
-          type?: string;
-          payload?: { attempt?: { step?: { actions?: unknown[] } } };
-        };
-      };
-      if (parsed.type !== "session" || !parsed.message) return raw;
-      const msgType = parsed.message.type;
-      if (
-        msgType !== "authentication.attempt.update" &&
-        msgType !== "authentication.observe_attempt.response"
-      ) {
-        return raw;
-      }
-      const actions = parsed.message.payload?.attempt?.step?.actions;
-      if (Array.isArray(actions)) {
-        actions.push({ type: "future_action_v99", title: "Should be skipped cleanly" });
-        return JSON.stringify(parsed);
-      }
-      return raw;
-    } catch {
-      return raw;
+export async function injectUnknownAuthActionOnAttempt(journey: AuthenticationJourney) {
+  let injected = false;
+  journey.gate.setServerMessageTransformer((message) => {
+    if (
+      message.type !== "authentication.attempt.update" &&
+      message.type !== "authentication.observe_attempt.response"
+    ) {
+      return false;
     }
-  };
-
-  await page.routeWebSocket(daemonWsRoutePattern(), (socket) => {
-    const server = socket.connectToServer();
-    server.onMessage((message) => {
-      if (typeof message === "string") {
-        socket.send(inject(message));
-        return;
-      }
-      socket.send(message);
-    });
-    socket.onMessage((message) => {
-      server.send(message);
-    });
+    const actions = (
+      message.payload as { attempt?: { step?: { actions?: unknown[] } } } | undefined
+    )?.attempt?.step?.actions;
+    if (!Array.isArray(actions)) return false;
+    actions.push({ type: "future_action_v99", title: "Should be skipped cleanly" });
+    injected = true;
+    return true;
   });
-  await page.reload();
-  await expectProviderAccount(page);
+  return () => injected;
 }

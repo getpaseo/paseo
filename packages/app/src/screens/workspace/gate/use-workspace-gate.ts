@@ -178,8 +178,7 @@ export function useWorkspaceGate(
   const pendingOpenTarget = usePendingWorkspaceOpenTarget(workspaceKey);
   const archive = useArchivedWorkspace(descriptor ? null : workspace);
   const recovery = useWorkspaceRecovery({
-    serverId,
-    workspaceId,
+    workspace,
     enabled: shouldInspectWorkspaceRecovery({
       hasHydratedWorkspaces,
       workspace: descriptor,

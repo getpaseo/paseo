@@ -287,7 +287,8 @@ export interface WorkspaceTabSnapshot {
   activeAgentIds: Iterable<string>;
   /** In the order their tabs open: oldest agent first. */
   autoOpenAgentIds: Iterable<string>;
-  foreignAgentIds?: Iterable<string>;
+  /** Agents another workspace owns. A predicate, because the host can have thousands. */
+  foreignAgentIds?: { has(agentId: string): boolean };
   knownTerminalIds?: Iterable<string>;
   standaloneTerminalIds: Iterable<string>;
   hasActivePendingTerminalCreate?: boolean;
@@ -1261,6 +1262,14 @@ export function findPaneById(root: SplitNode, paneId: string | null | undefined)
     }
   }
   return null;
+}
+
+const NO_PANE_TABS: readonly WorkspaceTab[] = [];
+
+/** One pane's tabs by reference, so reading an unchanged layout again returns the same array. */
+export function findPaneTabs(root: SplitNode, paneId: string): readonly WorkspaceTab[] {
+  const pane = findPaneById(root, paneId) as SplitPaneInternal | null;
+  return pane?.tabs ?? NO_PANE_TABS;
 }
 
 export function findPaneContainingTab(root: SplitNode, tabId: string): SplitPane | null {
@@ -2657,7 +2666,6 @@ export function reconcileWorkspaceTabs(
   const hiddenAgentIds = new Set(state.hiddenAgentIds ?? []);
   const activeAgentIds = normalizeStringSet(snapshot.activeAgentIds);
   const autoOpenAgentIds = normalizeStringSet(snapshot.autoOpenAgentIds);
-  const foreignAgentIds = normalizeStringSet(snapshot.foreignAgentIds ?? []);
   // Explicit opens survive absent directory entries, but not known foreign ownership.
   // Once an agent joins this workspace's active directory, normal archive rules apply.
   const pinnedAgentIds = new Set(
@@ -2665,7 +2673,7 @@ export function reconcileWorkspaceTabs(
       if (!snapshot.agentsHydrated) {
         return true;
       }
-      return !activeAgentIds.has(agentId) && !foreignAgentIds.has(agentId);
+      return !activeAgentIds.has(agentId) && !snapshot.foreignAgentIds?.has(agentId);
     }),
   );
   const standaloneTerminalIds = normalizeStringSet(snapshot.standaloneTerminalIds);

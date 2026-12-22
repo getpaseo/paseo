@@ -4,6 +4,7 @@ import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { resolveWorkspaceRecoveryModel, type WorkspaceRecoveryController } from "./model";
 
 export type { WorkspaceRecoveryController, WorkspaceRecoveryModel } from "./model";
@@ -26,17 +27,17 @@ function waitForMinimumRecoveryLoadingTime(): Promise<void> {
 }
 
 export function useWorkspaceRecovery(input: {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   enabled: boolean;
 }): WorkspaceRecoveryController {
-  const client = useHostRuntimeClient(input.serverId);
-  const isConnected = useHostRuntimeIsConnected(input.serverId);
-  const serverInfo = useSessionStore((store) => store.sessions[input.serverId]?.serverInfo ?? null);
+  const { serverId, workspaceId } = input.workspace;
+  const client = useHostRuntimeClient(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const serverInfo = useSessionStore((store) => store.sessions[serverId]?.serverInfo ?? null);
   const supportsRecovery = serverInfo?.features?.workspaceRecovery === true;
 
   const inspection = useFetchQuery({
-    queryKey: ["workspaceRecovery", input.serverId, input.workspaceId],
+    queryKey: ["workspaceRecovery", serverId, workspaceId],
     dataShape: "value",
     staleTimeMs: 5_000,
     enabled: Boolean(input.enabled && client && isConnected && supportsRecovery),
@@ -44,21 +45,26 @@ export function useWorkspaceRecovery(input: {
       if (!client) {
         throw new Error("The host client is unavailable.");
       }
-      return client.inspectWorkspaceRecovery(input.workspaceId);
+      return client.inspectWorkspaceRecovery(workspaceId);
     },
     retry: false,
   });
 
   const unarchiveMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (target: WorkspaceRef) => {
       if (!client || !isConnected) {
         throw new Error("The host disconnected before the workspace could be unarchived.");
       }
       await waitForRecoveryLoadingPresentation();
       await waitForMinimumRecoveryLoadingTime();
-      await client.restoreWorkspace(input.workspaceId);
+      await client.restoreWorkspace(target.workspaceId);
     },
   });
+  // The mutation outlives a change of workspace, so only the one it unarchives reads its status.
+  const isOwnUnarchive = unarchiveMutation.variables === input.workspace;
+  const isUnarchiving = isOwnUnarchive && unarchiveMutation.isPending;
+  const unarchiveError =
+    isOwnUnarchive && unarchiveMutation.isError ? toErrorMessage(unarchiveMutation.error) : null;
 
   const state = useMemo(
     () =>
@@ -73,10 +79,7 @@ export function useWorkspaceRecovery(input: {
           error: inspection.isError ? toErrorMessage(inspection.error) : null,
           data: inspection.data,
         },
-        unarchive: {
-          pending: unarchiveMutation.isPending,
-          error: unarchiveMutation.isError ? toErrorMessage(unarchiveMutation.error) : null,
-        },
+        unarchive: { pending: isUnarchiving, error: unarchiveError },
       }),
     [
       client,
@@ -86,17 +89,16 @@ export function useWorkspaceRecovery(input: {
       inspection.isError,
       inspection.isPending,
       isConnected,
-      unarchiveMutation.error,
-      unarchiveMutation.isError,
-      unarchiveMutation.isPending,
+      isUnarchiving,
+      unarchiveError,
       serverInfo,
       supportsRecovery,
     ],
   );
 
   const unarchive = useCallback(() => {
-    unarchiveMutation.mutate();
-  }, [unarchiveMutation]);
+    unarchiveMutation.mutate(input.workspace);
+  }, [input.workspace, unarchiveMutation]);
   const retryInspection = useCallback(() => {
     void inspection.refetch();
   }, [inspection]);

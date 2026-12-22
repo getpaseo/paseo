@@ -26,9 +26,9 @@ const CONNECTION_ORDER: readonly InviteConnection[] = ["relay", "direct", "tails
 
 /** How the host admits a connection that has no invite. */
 export interface InviteAdmission {
-  /** Protection is off: an address alone lets a new device in. */
+  /** Access control is off: an address alone lets a new device in. */
   protectionOff: boolean;
-  /** Protection is off, but the relay still asks for an invite. */
+  /** Access control is off, but the relay still asks for an invite. */
   relayRequiresAuth: boolean;
   passwordConfigured: boolean;
 }
@@ -94,7 +94,7 @@ interface InviteFormFields {
   submitError: InviteSubmitError | null;
   /**
    * A collaborator link is going over a route that also lets an uninvited device in as owner, so
-   * the role limits nothing until Protection is on.
+   * the role limits nothing until access control is on.
    */
   openRouteWarning: boolean;
   canSubmit: boolean;

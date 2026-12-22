@@ -23,15 +23,52 @@ enum Source {
     Embedded(Arc<Image>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFit {
+    Contain,
+    Cover,
+    Fill,
+    ScaleDown,
+}
+
+impl ImageFit {
+    /// Maps Markdown `image.resizeMode` to the image fit, matching the web/native contract.
+    pub fn from_resize_mode(resize_mode: &str, default_cover: bool) -> Self {
+        match resize_mode {
+            "contain" => Self::Contain,
+            "cover" => Self::Cover,
+            "stretch" => Self::Fill,
+            "center" | "none" => Self::ScaleDown,
+            "" if default_cover => Self::Cover,
+            "" => Self::Contain,
+            _ => Self::Cover,
+        }
+    }
+
+    fn to_gpui(self) -> ObjectFit {
+        match self {
+            Self::Contain => ObjectFit::Contain,
+            Self::Cover => ObjectFit::Cover,
+            Self::Fill => ObjectFit::Fill,
+            Self::ScaleDown => ObjectFit::ScaleDown,
+        }
+    }
+}
+
 impl ImageSource {
     /// The picture GPUI loads and paints for this source, fitted inside its box.
     pub fn picture(&self) -> gpui::Img {
+        self.picture_with_fit(ImageFit::Contain)
+    }
+
+    /// The picture GPUI loads and paints for this source with an explicit fit.
+    pub fn picture_with_fit(&self, fit: ImageFit) -> gpui::Img {
         let picture = match &self.0 {
             Source::Remote(uri) => img(SharedUri::from(uri.clone())),
             Source::File(path) => img(path.clone()),
             Source::Embedded(image) => img(image.clone()),
         };
-        picture.object_fit(ObjectFit::Contain)
+        picture.object_fit(fit.to_gpui())
     }
 }
 
@@ -179,5 +216,25 @@ mod tests {
         ] {
             assert_eq!(resolve_image_source(url), None, "{url:?} must not load");
         }
+    }
+
+    #[test]
+    fn resize_modes_map_to_expected_object_fits() {
+        assert_eq!(
+            ImageFit::from_resize_mode("contain", false),
+            ImageFit::Contain
+        );
+        assert_eq!(ImageFit::from_resize_mode("cover", false), ImageFit::Cover);
+        assert_eq!(ImageFit::from_resize_mode("stretch", false), ImageFit::Fill);
+        assert_eq!(
+            ImageFit::from_resize_mode("center", false),
+            ImageFit::ScaleDown
+        );
+        assert_eq!(
+            ImageFit::from_resize_mode("none", false),
+            ImageFit::ScaleDown
+        );
+        assert_eq!(ImageFit::from_resize_mode("", false), ImageFit::Contain);
+        assert_eq!(ImageFit::from_resize_mode("", true), ImageFit::Cover);
     }
 }
