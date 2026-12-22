@@ -319,67 +319,79 @@ export function connectAndProbe(
     },
   });
 
-  return new Promise<DaemonProbeResult<DaemonProbeClient>>((resolve, reject) => {
-    const timer = setTimeout(() => {
+  return probeClient(client, timeoutMs).then((host) => ({ client, ...host, redeemedInvite }));
+}
+
+function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
+  const reason = normalizeNonEmptyString(error instanceof Error ? error.message : String(error));
+  const lastError = normalizeNonEmptyString(client.lastError);
+  const legacyAuthFailure = getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
+  const helloRejection =
+    getDaemonHelloRejection(error) ??
+    client.helloRejection ??
+    (legacyAuthFailure
+      ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
+      : null);
+  const authFailureReason = deriveAuthFailureReason(helloRejection);
+  const message = helloRejection
+    ? createHelloRejectedError(helloRejection).message
+    : pickBestReason(reason, lastError);
+  void client.close().catch(() => undefined);
+  return new DaemonConnectionTestError(message, {
+    reason,
+    lastError,
+    helloRejection,
+    authFailureReason,
+  });
+}
+
+/**
+ * Connects `client`, giving up after `timeoutMs` or once `signal` aborts. A client that fails is
+ * closed, and the error says why.
+ */
+export function probeClient(
+  client: DaemonProbeClient,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ serverId: string; hostname: string | null }> {
+  return new Promise((resolve, reject) => {
+    function giveUp(message: string) {
+      settle();
       void client.close().catch(() => undefined);
       reject(
-        new DaemonConnectionTestError("Connection timed out", {
-          reason: "Connection timed out",
+        new DaemonConnectionTestError(message, {
+          reason: message,
           lastError: client.lastError ?? null,
         }),
       );
-    }, timeoutMs);
+    }
+    const abort = () => giveUp("Connection attempt ended");
+    const timer = setTimeout(() => giveUp("Connection timed out"), timeoutMs);
+    function settle() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    }
+    if (signal?.aborted) {
+      abort();
+      return;
+    }
+    signal?.addEventListener("abort", abort, { once: true });
 
     void client
       .connect()
       .then(() => {
-        clearTimeout(timer);
+        settle();
         const serverInfo = client.getLastServerInfoMessage();
         if (!serverInfo) {
-          void client.close().catch(() => undefined);
-          reject(
-            new DaemonConnectionTestError("Missing server info message", {
-              reason: "Missing server info message",
-              lastError: client.lastError ?? null,
-            }),
-          );
+          giveUp("Missing server info message");
           return;
         }
-        resolve({
-          client,
-          serverId: serverInfo.serverId,
-          hostname: serverInfo.hostname,
-          redeemedInvite,
-        });
+        resolve({ serverId: serverInfo.serverId, hostname: serverInfo.hostname });
         return;
       })
       .catch((error) => {
-        clearTimeout(timer);
-        const reason = normalizeNonEmptyString(
-          error instanceof Error ? error.message : String(error),
-        );
-        const lastError = normalizeNonEmptyString(client.lastError);
-        const legacyAuthFailure =
-          getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
-        const helloRejection =
-          getDaemonHelloRejection(error) ??
-          client.helloRejection ??
-          (legacyAuthFailure
-            ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
-            : null);
-        const authFailureReason = deriveAuthFailureReason(helloRejection);
-        const message = helloRejection
-          ? createHelloRejectedError(helloRejection).message
-          : pickBestReason(reason, lastError);
-        void client.close().catch(() => undefined);
-        reject(
-          new DaemonConnectionTestError(message, {
-            reason,
-            lastError,
-            helloRejection,
-            authFailureReason,
-          }),
-        );
+        settle();
+        reject(closeAndDescribeFailure(client, error));
       });
   });
 }

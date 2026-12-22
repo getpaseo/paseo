@@ -77,6 +77,7 @@ import {
   defaultDaemonConnectionDependencies,
   getConnectionHelloRejection,
   type DaemonProbeResult,
+  probeClient,
 } from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
 import { revokeCredentialAndClose } from "./revoke-credential";
@@ -1074,13 +1075,12 @@ export class HostRuntimeController {
       // Each connection gets its share of the time left, so one that hangs cannot use it all.
       const share = (deadline - Date.now()) / (connections.length - index);
       try {
-        await connectWithin(client, share, attempt.signal);
+        await probeClient(client, share, attempt.signal);
         return { status: "signed_in", connectionId: connection.id, client };
       } catch (error) {
-        const rejection = getConnectionHelloRejection(error) ?? clientHelloRejection(client);
-        await client.close().catch(() => undefined);
+        const rejection = getConnectionHelloRejection(error);
         if (rejection) return { status: "rejected", rejection };
-        message = client.lastError ?? "";
+        message = error instanceof Error ? error.message : String(error);
       }
     }
     return { status: "failed", message };
@@ -2123,7 +2123,11 @@ export class HostRuntimeController {
       this.deps.mountClientHandlers?.({ client, host: this.host, connection }) ?? null;
     this.unsubscribeClientStatus = client.subscribeConnectionStatus((state) => {
       if (this.activeClient !== client) return;
-      const clientRejection = clientHelloRejection(client);
+      const clientRejection =
+        client.helloRejection ??
+        (client.authFailureReason
+          ? normalizeHelloRejection({ reason: client.authFailureReason, accepts: ["password"] })
+          : null);
       if (clientRejection) {
         void this.failActiveConnection({
           client,
@@ -2305,14 +2309,6 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Why the host refused this client, including hosts that only close the socket to say so. */
-function clientHelloRejection(client: DaemonClient): DaemonHelloRejection | null {
-  if (client.helloRejection) return client.helloRejection;
-  return client.authFailureReason
-    ? normalizeHelloRejection({ reason: client.authFailureReason, accepts: ["password"] })
-    : null;
-}
-
 function withPassword(host: HostProfile, password: string): HostProfile {
   const { password: _previous, ...rest } = host;
   return password ? { ...rest, password } : rest;
@@ -2346,28 +2342,6 @@ function resolveAdoptedSignIn(input: {
     clearPassword: Boolean(invite || password),
     signedInAnew: probe.redeemedInvite || signedInByPassword,
   };
-}
-
-/** Connects, or rejects once `timeoutMs` passes or `signal` aborts. The caller closes the client. */
-async function connectWithin(
-  client: DaemonClient,
-  timeoutMs: number,
-  signal: AbortSignal,
-): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let abort: (() => void) | undefined;
-  const ended = new Promise<never>((_resolve, reject) => {
-    abort = () => reject(new Error("Connection attempt ended"));
-    signal.addEventListener("abort", abort);
-    timer = setTimeout(abort, timeoutMs);
-  });
-  try {
-    if (signal.aborted) throw new Error("Connection attempt ended");
-    await Promise.race([client.connect(), ended]);
-  } finally {
-    clearTimeout(timer);
-    if (abort) signal.removeEventListener("abort", abort);
-  }
 }
 
 async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {

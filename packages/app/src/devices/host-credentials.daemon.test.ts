@@ -18,7 +18,12 @@ import { startDaemonProcess } from "@/test-utils/daemon-process";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { useSessionStore } from "@/stores/session-store";
 import { defaultHostAppearance } from "@/hosts/appearance";
-import { readHostRegistry, writeHostRegistry, type HostConnection } from "@/types/host-connection";
+import {
+  readHostRegistry,
+  writeHostRegistry,
+  type HostConnection,
+  type HostProfile,
+} from "@/types/host-connection";
 import {
   connectToDaemon,
   defaultDaemonConnectionDependencies,
@@ -29,7 +34,7 @@ import {
   type AppDeviceKeyStore,
   type DeviceKeyStorage,
 } from "./device-key-store";
-import { shouldSyncHostProfilePassword } from "./daemon-password-form-model";
+import { daemonPasswordChange } from "./daemon-password-form-model";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const LEGACY_KEY = "@paseo:device-keypair-v1";
@@ -196,8 +201,14 @@ async function persistedPassword(serverId: string): Promise<string | undefined> 
 }
 
 async function expectNoSavedPassword(app: HostRuntimeStore, serverId: string): Promise<void> {
-  expect(app.getHosts().find((host) => host.serverId === serverId)?.password).toBeUndefined();
-  await vi.waitFor(async () => expect(await persistedPassword(serverId)).toBeUndefined());
+  expectHostWithoutPassword(app.getHosts(), serverId);
+  await vi.waitFor(async () => expectHostWithoutPassword((await savedRegistry()).hosts, serverId));
+}
+
+function expectHostWithoutPassword(hosts: readonly HostProfile[], serverId: string): void {
+  const host = hosts.find((entry) => entry.serverId === serverId);
+  expect(host).toBeDefined();
+  expect(host?.password).toBeUndefined();
 }
 
 /** A registry written by a build that kept the password on an account-enabled host. */
@@ -207,31 +218,33 @@ async function seedSavedPassword(serverId: string, password: string): Promise<vo
   await AsyncStorage.setItem(REGISTRY_KEY, JSON.stringify(writeHostRegistry(hosts, unreadable)));
 }
 
-/** What the password sheet does: change the password, then decide whether this app keeps it. */
+/** The password sheet's submit. */
 async function changePasswordFromSheet(
   app: HostRuntimeStore,
   serverId: string,
   input: { password: string; currentPassword?: string },
 ): Promise<void> {
-  const client = await onlineClient(app, serverId);
-  await client.setDaemonPassword(input);
-  const serverInfo = client.getLastServerInfoMessage();
-  const sync = shouldSyncHostProfilePassword({
-    localCredentialAuth: serverInfo?.localCredentialAuth === true,
-    daemonAccounts: serverInfo?.features?.daemonAccounts === true,
+  await daemonPasswordChange({
+    client: await onlineClient(app, serverId),
+    payload: input,
     connections: app.getHosts().find((host) => host.serverId === serverId)!.connections,
-  });
-  if (sync) await app.setHostPassword(serverId, input.password);
+    saveHostPassword: (password) => app.setHostPassword(serverId, password),
+  }).apply();
 }
 
 async function bootPasswordDaemon(password: string) {
+  return (await bootAdministeredPasswordDaemon(password)).daemon;
+}
+
+/** The admin is the Owner device that set the password. */
+async function bootAdministeredPasswordDaemon(password: string) {
   const daemon = await bootDaemon();
   const admin = await connectClient(daemon.port, {
     clientId: "cid_admin",
     deviceKeyStore: createMemoryDeviceKeyStore(),
   });
   await admin.setDaemonPassword({ password });
-  return daemon;
+  return { daemon, admin };
 }
 
 async function signInWithPassword(
@@ -585,6 +598,29 @@ describe("the daemon password as an Owner login", () => {
       });
       expect(collaboratorAgain.getLastServerInfoMessage()?.currentAccount?.label).toBe("demo");
       expect(currentAccountId(secondDeviceAgain)).toBe("owner");
+      quit(app);
+      const relaunched = await launchApp();
+      expect(currentAccountId(await onlineClient(relaunched, daemon.serverId))).toBe("owner");
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "keeps an enrolled device's key when it adds the host again while the host is open",
+    async () => {
+      const { daemon, admin } = await bootAdministeredPasswordDaemon("first");
+      await saveHost(daemon.serverId, [directConnection(daemon.endpoint)]);
+      const app = await launchApp();
+      await signInWithPassword(app, daemon.serverId, "first");
+      const enrolledKey = await persistedPublicKey(daemon.serverId);
+      await admin.setDaemonPassword({ password: null, currentPassword: "first" });
+      await admin.setAccessPolicy({ mode: "open" });
+
+      await app.probeAndUpsertDirectConnection({ endpoint: daemon.endpoint, password: "typed" });
+
+      expect(await persistedPublicKey(daemon.serverId)).toBe(enrolledKey);
+      await expectNoSavedPassword(app, daemon.serverId);
+      await admin.setAccessPolicy({ mode: "protected" });
       quit(app);
       const relaunched = await launchApp();
       expect(currentAccountId(await onlineClient(relaunched, daemon.serverId))).toBe("owner");

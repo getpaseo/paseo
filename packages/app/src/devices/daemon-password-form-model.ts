@@ -1,3 +1,4 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { isLoopbackEndpoint } from "@/hosts/connection-display";
 import type { HostConnection } from "@/types/host-connection";
 
@@ -121,6 +122,39 @@ export function shouldSyncHostProfilePassword(input: {
     return true;
   }
   return input.connections.some((connection) => !isLocalOnlyHostConnection(connection));
+}
+
+/** The password sheet's change: on the host, then in this device's saved copy. */
+export function daemonPasswordChange(input: {
+  client: Pick<DaemonClient, "setDaemonPassword" | "getLastServerInfoMessage">;
+  payload: { password: string | null; currentPassword?: string };
+  connections: readonly HostConnection[];
+  saveHostPassword(password: string): Promise<void>;
+}) {
+  const { client, payload, connections, saveHostPassword } = input;
+
+  function changeOnHost() {
+    return client.setDaemonPassword(payload);
+  }
+
+  // Saving reconnects the host and retires `client`, so it comes last.
+  async function saveOnThisDevice(): Promise<void> {
+    const serverInfo = client.getLastServerInfoMessage();
+    const sync = shouldSyncHostProfilePassword({
+      localCredentialAuth: serverInfo?.localCredentialAuth === true,
+      daemonAccounts: serverInfo?.features?.daemonAccounts === true,
+      connections,
+    });
+    if (sync) await saveHostPassword(payload.password ?? "");
+  }
+
+  async function apply() {
+    const result = await changeOnHost();
+    await saveOnThisDevice();
+    return result;
+  }
+
+  return { changeOnHost, saveOnThisDevice, apply };
 }
 
 const EMPTY_FIELD_ERRORS: DaemonPasswordFormFieldErrors = {

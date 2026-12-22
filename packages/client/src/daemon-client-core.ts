@@ -2164,7 +2164,11 @@ export class DaemonClientCore {
   }
 
   private async openConnectionAttempt(
-    trigger: "CONNECT_REQUEST" | "STALE_CONNECT_ON_FOREGROUND" | "HOST_KEY_RETRY",
+    trigger:
+      | "CONNECT_REQUEST"
+      | "STALE_CONNECT_ON_FOREGROUND"
+      | "HOST_KEY_RETRY"
+      | "OPEN_HOST_RETRY",
   ): Promise<void> {
     if (trigger !== "HOST_KEY_RETRY") this.retriedWithHostKey = false;
     // This attempt supersedes any retry the last disconnect scheduled. Left
@@ -10208,6 +10212,18 @@ export class DaemonClientCore {
     );
   }
 
+  /**
+   * An open host admits without checking the password, and names no credential. A daemon too old to
+   * report one omits the field instead.
+   */
+  private passwordEnrolledNothing(serverInfo: ServerInfoStatusPayload): boolean {
+    return (
+      this.helloDeviceKey?.enrolling === true &&
+      this.pendingPassword !== undefined &&
+      serverInfo.currentCredentialId === null
+    );
+  }
+
   private saveAdmittedDeviceKey(serverInfo: ServerInfoStatusPayload, proved: boolean): void {
     const { serverId } = serverInfo;
     const deviceKey = this.helloDeviceKey;
@@ -10233,6 +10249,12 @@ export class DaemonClientCore {
     }
     const proved = this.signedChallengeServerId !== null;
     this.signedChallengeServerId = null;
+    if (this.connectionState.status === "connecting" && this.passwordEnrolledNothing(serverInfo)) {
+      // The session runs on a key nothing will keep, so sign in again with the saved one.
+      this.pendingPassword = undefined;
+      void this.openConnectionAttempt("OPEN_HOST_RETRY");
+      return false;
+    }
     // Only an account in server_info shows the daemon redeemed the invitation; an older daemon
     // ignores the field, and the token must stay usable.
     if (

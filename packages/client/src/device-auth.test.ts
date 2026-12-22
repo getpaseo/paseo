@@ -25,6 +25,8 @@ function createFakeDeviceAuthTransport(options: {
   legacyDaemon?: { omitCurrentAccount?: boolean };
   /** Accepts the proof but names no account in server_info. */
   omitAccountAfterProof?: boolean;
+  /** Admits without enrolling anything, as a host with access control off does. */
+  openHost?: boolean;
   features?: Record<string, boolean>;
   failProofSend?: "throw" | "reject";
   rejectWith?: { reason: string; accepts?: string[]; message?: string; closeCode?: number };
@@ -57,6 +59,7 @@ function createFakeDeviceAuthTransport(options: {
         ...(withCurrentAccount
           ? { currentAccount: { id: "acc_alice", label: "Alice", avatarRevision: null } }
           : {}),
+        ...(options.openHost ? { currentCredentialId: null } : {}),
         features: {
           ownedSubscriptions: true,
           daemonAccounts: true,
@@ -675,6 +678,34 @@ describe("DaemonClient device authentication and access SDK", () => {
     expect(reconnect.device.publicKeyB64).toBe(signIn.device.publicKeyB64);
     expect(saved.get("srv_test_123")?.publicKeyB64).toBe(signIn.device.publicKeyB64);
     expect(JSON.stringify(dialed[1])).not.toContain("owner-password");
+  });
+
+  it("keeps the saved key when the host is open and takes no password", async () => {
+    const previous = generateDeviceKeypair();
+    const saved = new Map([["srv_test_123", previous]]);
+    const hellos: { auth?: unknown; device: { publicKeyB64: string } }[] = [];
+    const fake = createFakeDeviceAuthTransport({
+      openHost: true,
+      onHello: (hello) => hellos.push(hello as (typeof hellos)[number]),
+    });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_open",
+      serverId: "srv_test_123",
+      deviceKeyStore: createPerDaemonStore(saved),
+      deviceAuthMode: "enroll",
+      password: "owner-password",
+      transportFactory: fake.factory,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+
+    await client.connect();
+
+    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous.publicKeyB64);
+    expect(hellos).toHaveLength(2);
+    expect(hellos[1].auth).toBeUndefined();
+    expect(hellos[1].device.publicKeyB64).toBe(previous.publicKeyB64);
   });
 
   it.each([

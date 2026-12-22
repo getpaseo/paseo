@@ -4355,8 +4355,9 @@ export class VoiceAssistantWebSocketServer {
 
   private isProtectedPendingExempt(ws: WebSocketLike, pending: PendingConnection): boolean {
     return (
-      // A device handshake is judged against the new policy once its proof arrives.
-      pending.challengeState !== undefined ||
+      // A device sign-in that nothing has admitted yet is judged against the new policy once its
+      // proof arrives.
+      (pending.challengeState !== undefined && pending.admission === null) ||
       Boolean(pending.admission?.credentialId) ||
       pending.admission?.authMethod === "local_credential" ||
       pending.admission?.authMethod === "hub" ||
