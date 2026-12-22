@@ -2,15 +2,19 @@ import type { SendShortcut } from "@/hooks/use-settings";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
-import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
 
 export function resolveActiveSendBehavior(
   sendBehavior: SendBehavior,
   hasPendingPermission: boolean,
+  hostHasMessageQueue: boolean,
 ): SendBehavior {
-  return sendBehavior === "queue" && hasPendingPermission ? "interrupt" : sendBehavior;
+  if (sendBehavior !== "queue") return sendBehavior;
+  if (hasPendingPermission) return "interrupt";
+  // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
+  // Steering keeps the running turn alive on a host that cannot hold the message.
+  return hostHasMessageQueue ? "queue" : "steer";
 }
 
 interface ComposerSurfaceState {
@@ -56,6 +60,7 @@ interface SendActionContext {
 }
 
 interface DictationTranscriptContext {
+  isSubmitDisabled: boolean;
   value: string;
   defaultSendBehavior: SendBehavior;
   isAgentRunning: boolean;
@@ -72,12 +77,8 @@ export function applyDictationTranscript(text: string, ctx: DictationTranscriptC
   const shouldPad = ctx.value.length > 0 && !/\s$/.test(ctx.value);
   const nextValue = `${ctx.value}${shouldPad ? " " : ""}${text}`;
 
-  if (!ctx.autoSend) {
-    ctx.replaceText(nextValue);
-    return;
-  }
-
   ctx.replaceText(nextValue);
+  if (!ctx.autoSend || ctx.isSubmitDisabled) return;
 
   if (ctx.defaultSendBehavior === "queue" && ctx.isAgentRunning && ctx.onQueue) {
     ctx.onQueue({ text: nextValue, attachments: ctx.attachments, cwd: ctx.cwd });
@@ -93,7 +94,21 @@ export function applyDictationTranscript(text: string, ctx: DictationTranscriptC
   });
 }
 
+/** What the composer's keyboard actions ask the message input to do. */
+export type MessageInputKeyboardActionKind =
+  | "focus"
+  | "send"
+  | "dictation-toggle"
+  | "dictation-cancel"
+  | "dictation-confirm"
+  | "voice-toggle"
+  | "voice-mute-toggle"
+  | "mode-cycle"
+  | "model-toggle"
+  | "effort-cycle";
+
 interface MessageInputKeyboardActions {
+  discardEmptyResult: (() => void) | null;
   focusInput: () => void;
   isDictationRecording: () => boolean;
   markTranscriptForSend: () => void;
@@ -179,6 +194,11 @@ export function runMessageInputKeyboardAction(
   action: MessageInputKeyboardActionKind,
   actions: MessageInputKeyboardActions,
 ): boolean {
+  if (actions.discardEmptyResult) {
+    if (action === "dictation-confirm") return false;
+    if (action === "dictation-cancel") actions.discardEmptyResult();
+    return true;
+  }
   if (action === "focus") {
     actions.focusInput();
     return true;
@@ -254,6 +274,14 @@ export function resolveComposerSurfaceText(
   return replacement.key === appliedReplacementKey ? liveText : replacement.text;
 }
 
+/**
+ * The prompt editor's reset key. A loaded draft starts a fresh undo history; a rewrite of the text
+ * the user is editing stays one undo step in it.
+ */
+export function resolvePromptResetKey(currentKey: string, replacement: TextReplacement): string {
+  return replacement.kind === "replace" ? currentKey : replacement.key;
+}
+
 /** A retained caret must fit the text the remounted editor shows. */
 export function resolveRetainedSelection(
   retained: { start: number; end: number },
@@ -262,4 +290,32 @@ export function resolveRetainedSelection(
   const end = Math.min(Math.max(retained.end, 0), textLength);
   const start = Math.min(Math.max(retained.start, 0), end);
   return { start, end };
+}
+
+/**
+ * Whether plain Enter (or Mod+Enter) submits from the composer. Requires a runtime
+ * with configurable desktop send keys plus a hardware keyboard or Electron host,
+ * regardless of window width.
+ */
+export function resolveShouldSubmitOnEnter(input: {
+  supportsConfigurableComposerSendKeys: boolean;
+  hasHardwareKeyboard: boolean;
+  isElectron: boolean;
+}): boolean {
+  return (
+    input.supportsConfigurableComposerSendKeys && (input.hasHardwareKeyboard || input.isElectron)
+  );
+}
+
+/**
+ * On non-web desktop runtimes (GPUI), setting `submitBehavior="submit"` sends on plain Return
+ * while Shift+Return inserts a newline. Web handles Return in `onKeyPress` instead.
+ */
+export function resolveComposerSubmitBehavior(
+  shouldSubmitOnEnter: boolean,
+  sendShortcut: SendShortcut,
+  isWebRuntime: boolean,
+): "submit" | undefined {
+  if (!shouldSubmitOnEnter || sendShortcut !== "enter" || isWebRuntime) return undefined;
+  return "submit";
 }

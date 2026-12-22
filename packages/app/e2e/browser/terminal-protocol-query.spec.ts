@@ -4,8 +4,15 @@ import path from "node:path";
 import type { Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { holdFileUploadResponse } from "../support/helpers/file-upload-gate";
+import { gotoWorkspace } from "../support/helpers/launcher";
 import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
-import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
+import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
+import {
+  TerminalE2EHarness,
+  expectTerminalBufferLine,
+  terminalInput,
+  visibleTerminal,
+} from "../support/helpers/terminal-dsl";
 import { getTerminalBufferText, waitForTerminalContent } from "../support/helpers/terminal-perf";
 
 const OSC11_CAPTURE_SCRIPT = `
@@ -16,19 +23,142 @@ function finish() {
   process.exit(0);
 }
 
-process.stdout.write("\\x1b]11;?\\x07");
+// Raw mode before the query: a reply that arrives while the tty still echoes
+// would be printed on the capture line as a second "]11;rgb:".
 if (process.stdin.isTTY) {
   process.stdin.setRawMode(true);
 }
 process.stdin.resume();
 process.stdin.on("data", (chunk) => {
   captured = Buffer.concat([captured, chunk]);
-  if (captured.includes(Buffer.from("rgb:"))) {
-    finish();
-  }
 });
+process.stdout.write("\\x1b]11;?\\x07");
 setTimeout(finish, 700);
 `;
+
+// What Pi does on startup: ask for all 16 ANSI palette colors, then send DA1 as a sentinel.
+const OSC4_CAPTURE_SCRIPT = `
+let captured = Buffer.alloc(0);
+
+if (process.stdin.isTTY) {
+  process.stdin.setRawMode(true);
+}
+process.stdin.resume();
+process.stdin.on("data", (chunk) => {
+  captured = Buffer.concat([captured, chunk]);
+});
+let query = "";
+for (let index = 0; index < 16; index += 1) {
+  query += "\\x1b]4;" + index + ";?\\x07";
+}
+process.stdout.write(query + "\\x1b[c");
+setTimeout(() => {
+  process.stdout.write("PASEO_OSC4_CAPTURE:" + JSON.stringify(captured.toString("latin1")) + "\\n");
+  process.exit(0);
+}, 700);
+`;
+
+const TERMINAL_PALETTE_PROBE_SCRIPT = `
+process.stdin.setRawMode(true);
+process.stdin.resume();
+const mode = process.argv[2];
+let buf = "";
+const timer = setTimeout(() => {
+  process.stdout.write("PROBE_TIMEOUT:" + mode + ":" + buf.replace(/\\x1b/g, "ESC") + "\\n");
+  process.exit(2);
+}, 5000);
+
+if (mode === "osc") {
+  const code = process.argv[3];
+  process.stdin.on("data", (chunk) => {
+    buf += chunk.toString("binary");
+    const match = buf.match(new RegExp("\\\\x1b\\\\]" + code + ";rgb:[0-9a-f/]+\\\\x1b\\\\\\\\"));
+    if (!match) return;
+    clearTimeout(timer);
+    process.stdout.write("OSC_COLOR_OK:" + code + ":" + match[0].replace(/\\x1b/g, "ESC") + "\\n");
+    process.exit(0);
+  });
+  process.stdout.write("\\x1b]" + code + ";?\\x07");
+} else if (mode === "dsr996") {
+  process.stdin.on("data", (chunk) => {
+    buf += chunk.toString("binary");
+    const match = buf.match(/\\x1b\\[\\?997;([12])n/);
+    if (!match) return;
+    clearTimeout(timer);
+    process.stdout.write("DSR996_OK:" + match[1] + "\\n");
+    process.exit(0);
+  });
+  process.stdout.write("\\x1b[?996n");
+} else if (mode === "watch2031") {
+  clearTimeout(timer);
+  process.stdin.on("data", (chunk) => {
+    buf += chunk.toString("binary");
+    if (buf.includes("Q")) {
+      process.stdout.write("\\x1b[?2031lWATCH2031_DONE\\n");
+      process.exit(0);
+    }
+    let match;
+    while ((match = buf.match(/\\x1b\\[\\?997;([12])n/))) {
+      process.stdout.write("WATCH2031_EVENT:" + match[1] + "\\n");
+      buf = buf.slice(match.index + match[0].length);
+    }
+  });
+  process.stdout.write("\\x1b[?2031hWATCH2031_READY\\n");
+}
+`;
+
+const TERMINAL_PALETTE_SCENARIOS = {
+  light: {
+    label: "Light",
+    colorFgBg: "0;15",
+    schemeCode: "2",
+    colors: {
+      10: "rgb:1a1a/1a1a/1e1e",
+      11: "rgb:ffff/ffff/ffff",
+      12: "rgb:1a1a/1a1a/1e1e",
+    },
+  },
+  dark: {
+    label: "Dark",
+    colorFgBg: "15;0",
+    schemeCode: "1",
+    colors: {
+      10: "rgb:fafa/fafa/fafa",
+      11: "rgb:1818/1b1b/1a1a",
+      12: "rgb:fafa/fafa/fafa",
+    },
+  },
+} as const;
+
+type TerminalPaletteScenario =
+  (typeof TERMINAL_PALETTE_SCENARIOS)[keyof typeof TERMINAL_PALETTE_SCENARIOS];
+
+async function selectAppThemeInApp(
+  page: Page,
+  label: TerminalPaletteScenario["label"],
+): Promise<void> {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByTestId("settings-sidebar")).toBeVisible();
+  await openSettingsSection(page, "appearance");
+
+  const themeRadio = page.getByRole("radio", { name: label, exact: true });
+  await themeRadio.click();
+  await expect(themeRadio).toBeChecked();
+  await clickSettingsBackToWorkspace(page);
+}
+
+function collectBrowserOsc11Replies(page: Page): string[] {
+  const replies: string[] = [];
+  page.on("websocket", (ws) => {
+    ws.on("framesent", ({ payload }) => {
+      const text = typeof payload === "string" ? payload : payload.toString("latin1");
+      if (text.includes("]11;rgb:")) {
+        replies.push(text);
+      }
+    });
+  });
+  return replies;
+}
 
 // A TUI stand-in: turns on bracketed paste, reads every quoted path in each
 // bracketed paste, and echoes typed lines, so the PTY output proves what reached
@@ -76,16 +206,6 @@ function pngBytes(seed: number): Buffer {
 function fileRead(bytes: Buffer, location: "upload" | "local"): string {
   const digest = createHash("sha256").update(bytes).digest("hex");
   return `FILE_READ:${digest}:${location}`;
-}
-
-// Inactive terminal tabs retain their surfaces, and another page opening a terminal in
-// the same workspace adds a tab here too. Only the selected tab's surface is visible.
-function terminalSurface(page: Page) {
-  return page.getByTestId("terminal-surface").filter({ visible: true });
-}
-
-function terminalInput(page: Page) {
-  return terminalSurface(page).locator(".xterm-helper-textarea");
 }
 
 async function pasteImage(page: Page, bytes: Buffer): Promise<void> {
@@ -138,7 +258,7 @@ async function dropFiles(page: Page, files: DroppedFile[]): Promise<void> {
 
 /** The shared "Drop files here" overlay of the zone around the terminal. */
 function terminalDropOverlay(page: Page) {
-  return terminalSurface(page)
+  return visibleTerminal(page)
     .locator("xpath=ancestor::*[.//*[@data-testid='file-drop-backdrop']][1]")
     .getByTestId("file-drop-backdrop");
 }
@@ -158,6 +278,11 @@ test.describe("Terminal protocol queries", () => {
   test.beforeAll(async () => {
     harness = await TerminalE2EHarness.create({ tempPrefix: "terminal-protocol-query-" });
     await writeFile(path.join(harness.tempRepo.path, "osc11-capture.cjs"), OSC11_CAPTURE_SCRIPT);
+    await writeFile(path.join(harness.tempRepo.path, "osc4-capture.cjs"), OSC4_CAPTURE_SCRIPT);
+    await writeFile(
+      path.join(harness.tempRepo.path, "palette-probe.cjs"),
+      TERMINAL_PALETTE_PROBE_SCRIPT,
+    );
     await writeFile(path.join(harness.tempRepo.path, "file-receiver.cjs"), FILE_RECEIVER_SCRIPT);
   });
 
@@ -165,24 +290,131 @@ test.describe("Terminal protocol queries", () => {
     await harness?.cleanup();
   });
 
-  test("does not send browser OSC 11 color-query replies back to the PTY", async ({ page }) => {
-    const terminalInstance = await harness.createTerminal({ name: "osc11-query" });
+  // Waits for a command typed after the capture. A stray browser reply would reach the PTY
+  // ahead of it, so it would be on screen by the time the command's output is.
+  async function expectShellCaughtUp(page: Page, marker: string): Promise<void> {
+    await harness.terminalSurface(page).pressSequentially(`echo ${marker}\n`, { delay: 0 });
+    await expectTerminalBufferLine(page, marker);
+  }
+
+  async function runCaptureScript(page: Page, script: string, label: string): Promise<string> {
+    await harness.terminalSurface(page).pressSequentially(`node ${script}\n`, { delay: 0 });
+    await waitForTerminalContent(page, (text) => text.includes(label), 10_000);
+    await expectShellCaughtUp(page, `AFTER_${script.slice(0, 4)}`);
+    const text = await getTerminalBufferText(page);
+    return text.slice(text.indexOf(label));
+  }
+
+  test("does not send browser color-query replies back to the PTY", async ({ page }) => {
+    const browserOscReplies = collectBrowserOsc11Replies(page);
+
+    const terminalInstance = await harness.createTerminal({ name: "color-queries" });
     try {
       await harness.openTerminal(page, { terminalId: terminalInstance.id });
       await harness.setupPrompt(page);
 
-      const terminal = harness.terminalSurface(page);
-      await terminal.pressSequentially("node osc11-capture.cjs\n", { delay: 0 });
+      await test.step("an OSC 11 query gets exactly the daemon's reply", async () => {
+        const output = await runCaptureScript(page, "osc11-capture.cjs", "PASEO_OSC11_CAPTURE:");
+        const [captureLine = "", ...rest] = output.split("\n");
+        expect(captureLine.match(/\]11;rgb:[0-9a-f/]+/g) ?? []).toHaveLength(1);
+        expect(browserOscReplies).toEqual([]);
+        expect(rest.join("\n")).not.toContain("rgb:");
+      });
 
-      await waitForTerminalContent(page, (text) => text.includes("PASEO_OSC11_CAPTURE:"), 10_000);
-      await page.waitForTimeout(500);
-
-      const text = await getTerminalBufferText(page);
-
-      expect(text).toContain("rgb:0b0b/0b0b/0b0b");
-      expect(text).not.toContain("rgb:ffff/ffff/ffff");
+      await test.step("an OSC 4 palette query gets no color reply", async () => {
+        const output = await runCaptureScript(page, "osc4-capture.cjs", "PASEO_OSC4_CAPTURE:");
+        expect(output).not.toContain("rgb:");
+      });
     } finally {
       await harness.killTerminal(terminalInstance.id);
+    }
+  });
+
+  test("reports Light and Dark palettes through OSC 10/11/12, COLORFGBG, DSR 996/997, and live DEC 2031 toggles", async ({
+    page,
+  }) => {
+    const createAppTerminal = async (): Promise<string> => {
+      const terminalId = await harness.openNewTerminal(page);
+      const surface = visibleTerminal(page);
+      await expect(surface).toBeVisible({ timeout: 20_000 });
+      await surface.click();
+      const readyTag = `READY_${Date.now()}`;
+      await surface.pressSequentially(`echo ${readyTag}\n`, { delay: 0 });
+      await expectTerminalOutput(terminalId, readyTag);
+      return terminalId;
+    };
+
+    const runProbe = async (args: string) => {
+      // Send each probe in one input event. Typing the runner's Node path character
+      // by character 13 times can consume the whole test timeout on CI.
+      await terminalInput(page).focus();
+      await page.keyboard.insertText(`"${process.execPath}" palette-probe.cjs ${args}`);
+      await page.keyboard.press("Enter");
+    };
+
+    const expectColorFgBg = async (
+      terminalId: string,
+      scenario: TerminalPaletteScenario,
+    ): Promise<void> => {
+      await visibleTerminal(page).click();
+      await visibleTerminal(page).pressSequentially('echo "CFGBG=$COLORFGBG"\n', { delay: 0 });
+      await expectTerminalOutput(terminalId, `CFGBG=${scenario.colorFgBg}`);
+    };
+
+    const runPaletteChecks = async (
+      terminalId: string,
+      scenario: TerminalPaletteScenario,
+    ): Promise<void> => {
+      await visibleTerminal(page).click();
+      for (const code of [10, 11, 12] as const) {
+        await runProbe(`osc ${code}`);
+        await expectTerminalOutput(
+          terminalId,
+          `OSC_COLOR_OK:${code}:ESC]${code};${scenario.colors[code]}ESC\\`,
+        );
+      }
+      await runProbe("dsr996");
+      await expectTerminalOutput(terminalId, `DSR996_OK:${scenario.schemeCode}`);
+    };
+
+    // 1. Open workspace once, switch to Light in-app, and create a fresh Light terminal.
+    await gotoWorkspace(page, harness.workspaceId);
+    await selectAppThemeInApp(page, "Light");
+    const lightTerminalId = await createAppTerminal();
+    const terminalIds = [lightTerminalId];
+    try {
+      await expectColorFgBg(lightTerminalId, TERMINAL_PALETTE_SCENARIOS.light);
+      await runPaletteChecks(lightTerminalId, TERMINAL_PALETTE_SCENARIOS.light);
+
+      // 2. Start DEC 2031 watcher in that running Light terminal, then toggle Light -> Dark -> Light.
+      await runProbe("watch2031");
+      await expectTerminalOutput(lightTerminalId, "WATCH2031_READY");
+
+      await selectAppThemeInApp(page, "Dark");
+      await expectTerminalOutput(lightTerminalId, "WATCH2031_EVENT:1");
+
+      await selectAppThemeInApp(page, "Light");
+      await expectTerminalOutput(lightTerminalId, "WATCH2031_EVENT:2");
+
+      // Stop watcher, toggle to Dark, and verify live OSC 10/11/12 + DSR 996 update on the same PTY.
+      await visibleTerminal(page).click();
+      await visibleTerminal(page).pressSequentially("Q", { delay: 0 });
+      await expectTerminalOutput(lightTerminalId, "WATCH2031_DONE");
+      // One report per switch: a second responder would deliver each switch twice.
+      expect(watch2031Events(await terminalOutput(lightTerminalId))).toEqual(["1", "2"]);
+
+      await selectAppThemeInApp(page, "Dark");
+      await runPaletteChecks(lightTerminalId, TERMINAL_PALETTE_SCENARIOS.dark);
+
+      // 3. Fresh Dark terminal reports Dark OSC 10/11/12, COLORFGBG=15;0, and DSR 996 -> dark (1).
+      const darkTerminalId = await createAppTerminal();
+      terminalIds.push(darkTerminalId);
+      await expectColorFgBg(darkTerminalId, TERMINAL_PALETTE_SCENARIOS.dark);
+      await runPaletteChecks(darkTerminalId, TERMINAL_PALETTE_SCENARIOS.dark);
+    } finally {
+      for (const terminalId of terminalIds) {
+        await harness.killTerminal(terminalId);
+      }
     }
   });
 
@@ -203,6 +435,10 @@ test.describe("Terminal protocol queries", () => {
     return capture.lines.join("").replace(/\s/g, "");
   }
 
+  function watch2031Events(output: string): string[] {
+    return [...output.matchAll(/WATCH2031_EVENT:([12])/g)].map(([, scheme]) => scheme);
+  }
+
   async function expectTerminalOutput(terminalId: string, text: string): Promise<void> {
     await expect.poll(() => terminalOutput(terminalId), { timeout: 10_000 }).toContain(text);
   }
@@ -218,65 +454,51 @@ test.describe("Terminal protocol queries", () => {
 
   // Exactly one ASCII space after each quoted path and nothing else between them,
   // so the paths stay separate shell words.
-  async function expectSeparatePastedPaths(terminalId: string): Promise<void> {
-    await expect.poll(() => pastedText(terminalId)).toMatch(/^'[^']+' '[^']+' $/);
+  async function expectSeparatePastedPaths(terminalId: string, count: number): Promise<void> {
+    await expect.poll(() => pastedText(terminalId)).toMatch(new RegExp(`^(?:'[^']+' ){${count}}$`));
   }
 
-  test("pastes images from two panes into their own terminals as uploaded host files", async ({
-    page,
-  }) => {
+  test("uploads pasted and dropped files to a host on another machine", async ({ page }) => {
     const secondPage = await page.context().newPage();
-    const first = await openFileReceiver(page, "image-paste-a");
-    const second = await openFileReceiver(secondPage, "image-paste-b");
-    try {
-      await Promise.all([pasteImage(page, pngBytes(1)), pasteImage(secondPage, pngBytes(2))]);
-
-      await expectTerminalOutput(first.id, fileRead(pngBytes(1), "upload"));
-      await expectTerminalOutput(second.id, fileRead(pngBytes(2), "upload"));
-      expect(await terminalOutput(first.id)).not.toContain(fileRead(pngBytes(2), "upload"));
-      expect(await terminalOutput(second.id)).not.toContain(fileRead(pngBytes(1), "upload"));
-    } finally {
-      await secondPage.close();
-      await harness.killTerminal(first.id);
-      await harness.killTerminal(second.id);
-    }
-  });
-
-  test("uploads dropped files of any type when the host is another machine", async ({ page }) => {
-    const terminal = await openFileReceiver(page, "file-drop-remote");
-    const files = [
+    const first = await openFileReceiver(page, "file-remote-a");
+    const second = await openFileReceiver(secondPage, "file-remote-b");
+    const dropped = [
       { name: "shot.png", type: "image/png", bytes: pngBytes(3) },
       { name: "notes.txt", type: "text/plain", bytes: Buffer.from("remote notes") },
     ];
     try {
-      await dragFilesOver(page, files);
-      await expect(terminalDropOverlay(page)).toHaveCSS("opacity", "1");
-      await expect(terminalDropOverlay(page)).toHaveText("Drop files here");
+      await test.step("images pasted in two panes reach their own terminals", async () => {
+        await Promise.all([pasteImage(page, pngBytes(1)), pasteImage(secondPage, pngBytes(2))]);
+        await expectTerminalOutput(first.id, fileRead(pngBytes(1), "upload"));
+        await expectTerminalOutput(second.id, fileRead(pngBytes(2), "upload"));
+        expect(await terminalOutput(first.id)).not.toContain(fileRead(pngBytes(2), "upload"));
+        expect(await terminalOutput(second.id)).not.toContain(fileRead(pngBytes(1), "upload"));
+        await secondPage.close();
+      });
 
-      await dropFiles(page, files);
-      await expect(terminalDropOverlay(page)).toHaveCSS("opacity", "0");
+      await test.step("dropped files of any type are uploaded", async () => {
+        await dragFilesOver(page, dropped);
+        // The overlay stays mounted; its opacity is the only sign of whether it is showing.
+        await expect(terminalDropOverlay(page)).toHaveCSS("opacity", "1");
+        await expect(terminalDropOverlay(page)).toHaveText("Drop files here");
 
-      await expectTerminalOutput(terminal.id, fileRead(pngBytes(3), "upload"));
-      await expectTerminalOutput(terminal.id, fileRead(Buffer.from("remote notes"), "upload"));
-      await expectSeparatePastedPaths(terminal.id);
+        await dropFiles(page, dropped);
+        await expect(terminalDropOverlay(page)).toHaveCSS("opacity", "0");
+        await expectTerminalOutput(first.id, fileRead(pngBytes(3), "upload"));
+        await expectTerminalOutput(first.id, fileRead(Buffer.from("remote notes"), "upload"));
+      });
+
+      await test.step("the paths of a following drop stay separate", async () => {
+        const later = { name: "later.txt", type: "text/plain", bytes: Buffer.from("later drop") };
+        await dropFiles(page, [later]);
+        await expectTerminalOutput(first.id, fileRead(later.bytes, "upload"));
+        // One pasted image, two dropped files, then one more.
+        await expectSeparatePastedPaths(first.id, 4);
+      });
     } finally {
-      await harness.killTerminal(terminal.id);
-    }
-  });
-
-  test("keeps the paths of two consecutive drops to another machine apart", async ({ page }) => {
-    const terminal = await openFileReceiver(page, "file-drop-remote-twice");
-    const first = { name: "first.png", type: "image/png", bytes: pngBytes(10) };
-    const second = { name: "second.txt", type: "text/plain", bytes: Buffer.from("second drop") };
-    try {
-      await dropFiles(page, [first]);
-      await expectTerminalOutput(terminal.id, fileRead(first.bytes, "upload"));
-      await dropFiles(page, [second]);
-      await expectTerminalOutput(terminal.id, fileRead(second.bytes, "upload"));
-
-      await expectSeparatePastedPaths(terminal.id);
-    } finally {
-      await harness.killTerminal(terminal.id);
+      await secondPage.close();
+      await harness.killTerminal(first.id);
+      await harness.killTerminal(second.id);
     }
   });
 

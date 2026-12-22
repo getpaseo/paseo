@@ -59,8 +59,11 @@ function installation(
     })),
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     assistantSelectionActions: [],
@@ -68,6 +71,8 @@ function installation(
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    notificationOpenHandlers: [],
+    chatFooterItems: [],
   };
 }
 

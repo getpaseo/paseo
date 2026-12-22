@@ -133,6 +133,109 @@ describe("workspace agent visibility", () => {
     expect(restored.getState().pinnedAgentIdsByWorkspace["srv:ws-b"]).toBeUndefined();
   });
 
+  it("lists auto-opened agents in the order they were created", () => {
+    const first = makeAgent({
+      id: "f1f89db6",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:00:00.000Z"),
+    });
+    const second = makeAgent({
+      id: "ea982679",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:01:00.000Z"),
+    });
+    const third = makeAgent({
+      id: "215ba7aa",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:02:00.000Z"),
+    });
+    const result = deriveWorkspaceAgentVisibility({
+      workspaceId: WORKSPACE_ID,
+      sessionAgents: new Map([
+        [third.id, third],
+        [first.id, first],
+        [second.id, second],
+      ]),
+    });
+
+    expect([...result.autoOpenAgentIds]).toEqual([first.id, second.id, third.id]);
+  });
+
+  it("sorts only eligible auto-open candidates without reading createdAt on 17,000 unrelated host agents", () => {
+    let unrelatedCreatedAtReads = 0;
+    const sessionAgents = new Map<string, Agent>();
+    for (let i = 0; i < 17_000; i += 1) {
+      const id = `unrelated-${i}`;
+      const unrelated = makeAgent({
+        id,
+        cwd: "/other",
+        workspaceId: `ws-other-${i % 200}`,
+      });
+      Object.defineProperty(unrelated, "createdAt", {
+        enumerable: true,
+        get() {
+          unrelatedCreatedAtReads += 1;
+          return new Date("2026-03-04T00:00:00.000Z");
+        },
+      });
+      sessionAgents.set(id, unrelated);
+    }
+
+    const tieB = makeAgent({
+      id: "agent-b",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:01:00.000Z"),
+    });
+    const tieA = makeAgent({
+      id: "agent-a",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:01:00.000Z"),
+    });
+    const earliest = makeAgent({
+      id: "agent-z",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:00:00.000Z"),
+    });
+    const subagent = makeAgent({
+      id: "subagent-1",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      parentAgentId: earliest.id,
+      createdAt: new Date("2026-03-03T00:00:00.000Z"),
+    });
+    const background = makeAgent({
+      id: "bg-1",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      background: true,
+      createdAt: new Date("2026-03-02T00:00:00.000Z"),
+    });
+
+    sessionAgents.set(tieB.id, tieB);
+    sessionAgents.set(subagent.id, subagent);
+    sessionAgents.set(tieA.id, tieA);
+    sessionAgents.set(background.id, background);
+    sessionAgents.set(earliest.id, earliest);
+
+    const result = deriveWorkspaceAgentVisibility({
+      workspaceId: WORKSPACE_ID,
+      sessionAgents,
+    });
+
+    expect(unrelatedCreatedAtReads).toBe(0);
+    expect([...result.autoOpenAgentIds]).toEqual([earliest.id, tieA.id, tieB.id]);
+    expect(result.activeAgentIds).toEqual(
+      new Set([earliest.id, tieA.id, tieB.id, subagent.id, background.id]),
+    );
+    expect(result.foreignAgentIds.size).toBe(17_000);
+  });
+
   it("keeps a background agent active without auto-opening its tab", () => {
     const visible = makeAgent({ id: "visible", cwd: "/repo", workspaceId: WORKSPACE_ID });
     const classifier = makeAgent({

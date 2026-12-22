@@ -5,10 +5,11 @@ import path from "node:path";
 import { expect, type Dialog, type Page } from "@playwright/test";
 import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
-import { buildOpenProjectRoute } from "@/utils/host-routes";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { startIsolatedHostDaemon, type IsolatedHostDaemon } from "./isolated-host-daemon";
+import { getServerId } from "./server-id";
 import {
   addDirectHostFromSettings,
   goBackInSettings,
@@ -126,7 +127,7 @@ export async function openAgentSkillsSettings(
 ): Promise<void> {
   await gotoAppShell(page);
   if (options.compact) {
-    await openCompactSettings(page, buildOpenProjectRoute());
+    await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
   } else {
     await openSettings(page);
   }
@@ -134,9 +135,13 @@ export async function openAgentSkillsSettings(
     host: "127.0.0.1",
     port: sandbox.daemon.port,
   });
-  if (options.compact) await goBackInSettings(page);
+  if (options.compact) {
+    // Adding a host opens its client host detail page; back once goes to Hosts, back again returns to the Settings root.
+    await goBackInSettings(page);
+    await goBackInSettings(page);
+  }
   await selectSettingsHost(page, sandbox.daemon.serverId);
-  await openHostSection(page, sandbox.daemon.serverId, "agents");
+  await openHostSection(page, sandbox.daemon.serverId, "tools");
   await expect(page.getByTestId("host-agent-skills-card")).toBeVisible();
 }
 

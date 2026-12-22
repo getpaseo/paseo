@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Portal, PortalHost } from "@gorhom/portal";
 import { StyleSheet, View } from "react-native";
+import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { IconButtonChromeProvider } from "@/components/ui/icon-button-chrome";
 import { useWindowLayout } from "./context";
@@ -29,6 +30,7 @@ export function WindowLayoutActions({
     <Portal hostName={HOST}>
       <View
         testID="workspace-vertical-actions"
+        dataSet={WINDOW_OVERLAY_HOST_DATASET}
         style={[
           styles.bar,
           { left: bar.x, top: bar.y, width: bar.width, height: bar.height },

@@ -38,6 +38,7 @@ import {
   submitNewWorkspacePrompt,
 } from "../support/helpers/new-workspace";
 import {
+  checkoutBranch,
   commitLocalOnly,
   createTempGitRepo,
   readRepoRef,
@@ -55,7 +56,7 @@ import {
 import { getServerId } from "../support/helpers/server-id";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
-import { chooseAddProjectMethod, expectAddProjectPage } from "../support/helpers/add-project-flow";
+import { expectAddProjectTab } from "../support/helpers/add-project-flow";
 import { seedSavedSettingsHosts } from "../support/helpers/settings";
 import {
   expectSidebarWorkspaceSelected,
@@ -291,8 +292,7 @@ test.describe("New workspace flow", () => {
       await expect(addProject).toContainText(/(?:⌘|Ctrl\+)O/);
       await addProject.click();
 
-      await expectAddProjectPage(page, "method");
-      await chooseAddProjectMethod(page, "directory-search");
+      await expectAddProjectTab(page, "existing");
     } finally {
       await repo.cleanup();
     }
@@ -817,6 +817,34 @@ test.describe("New workspace flow", () => {
       }
     });
 
+    test("branches off the repository default when the checkout is on a feature branch", async ({
+      page,
+    }) => {
+      const tempRepo = await createTempGitRepo("ref-default-feature-", {
+        withRemote: true,
+        branches: ["main", "feature/unrelated"],
+      });
+
+      try {
+        const originHead = readRepoRef(tempRepo.path, "refs/remotes/origin/main");
+        checkoutBranch(tempRepo.path, "feature/unrelated");
+        const featureHead = commitLocalOnly(tempRepo.path, "feature work");
+
+        const openedProject = await openWorktreeComposerForRepo(page, tempRepo.path);
+        await expectPickerSelected(page, "main");
+        const created = await createWorktreeAndRead(page, openedProject);
+
+        expect(created.branchInfo.hasAncestor(originHead)).toBe(true);
+        expect(created.branchInfo.hasAncestor(featureHead)).toBe(false);
+        expect(await readWorktreeBaseMetadata(created.workspaceDirectory)).toEqual({
+          baseRefName: "main",
+          baseRef: "refs/remotes/origin/main",
+        });
+      } finally {
+        await tempRepo.cleanup();
+      }
+    });
+
     test("branches off the local ref when the local row is chosen explicitly", async ({
       page,
     }, testInfo) => {
@@ -865,7 +893,7 @@ test.describe("New workspace flow", () => {
         // tracks gets its own row rather than silently sharing origin's. Two rows reading
         // "main" is the ambiguity this whole change exists to remove.
         await expectStartingRefRows(page, [
-          "main (upstream), upstream branch",
+          "main (upstream), default branch",
           "main, origin branch",
         ]);
         await expectPickerSelected(page, "main (upstream)");

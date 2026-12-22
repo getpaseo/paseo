@@ -5,25 +5,72 @@ import { ensurePrivateDirectory } from "./private-files.js";
 import { join } from "node:path";
 import { uptime } from "node:os";
 import { getHostName } from "./host-name.js";
-import { z } from "zod";
 
-export const pidLockInfoSchema = z.object({
-  pid: z.number().int().positive(),
-  startedAt: z.string(),
-  hostname: z.string(),
-  uid: z.number(),
-  listen: z.string().nullable(),
-  serverId: z.string().nullable().optional(),
-  desktopManaged: z.boolean().optional(),
-  heartbeat: z.literal(true).optional(),
-  bootId: z.string().optional(),
-});
+export interface PidLockInfo {
+  pid: number;
+  startedAt: string;
+  hostname: string;
+  uid: number;
+  listen: string | null;
+  ownerEndpoint?: string;
+  serverId?: string | null;
+  desktopManaged?: boolean;
+  heartbeat?: true;
+  bootId?: string;
+}
 
-export interface PidLockInfo extends z.infer<typeof pidLockInfoSchema> {}
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
+
+function isOptionalNullableString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function parseOptionalPidLockFields(
+  record: Record<string, unknown>,
+): Pick<
+  PidLockInfo,
+  "ownerEndpoint" | "serverId" | "desktopManaged" | "heartbeat" | "bootId"
+> | null {
+  if (!isOptionalNullableString(record.serverId)) return null;
+  if (record.desktopManaged !== undefined && typeof record.desktopManaged !== "boolean") {
+    return null;
+  }
+  if (record.heartbeat !== undefined && record.heartbeat !== true) return null;
+  if (!isOptionalString(record.ownerEndpoint)) return null;
+  if (!isOptionalString(record.bootId)) return null;
+
+  return {
+    ...(record.serverId !== undefined ? { serverId: record.serverId } : {}),
+    ...(record.desktopManaged !== undefined ? { desktopManaged: record.desktopManaged } : {}),
+    ...(record.heartbeat !== undefined ? { heartbeat: record.heartbeat } : {}),
+    ...(record.ownerEndpoint ? { ownerEndpoint: record.ownerEndpoint } : {}),
+    ...(record.bootId !== undefined ? { bootId: record.bootId } : {}),
+  };
+}
 
 function parsePidLockInfo(raw: unknown): PidLockInfo | null {
-  const result = pidLockInfoSchema.safeParse(raw);
-  return result.success ? result.data : null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.pid !== "number" || !Number.isInteger(record.pid) || record.pid <= 0) {
+    return null;
+  }
+  if (typeof record.startedAt !== "string" || typeof record.hostname !== "string") return null;
+  if (typeof record.uid !== "number" || !Number.isFinite(record.uid)) return null;
+  if (record.listen !== null && typeof record.listen !== "string") return null;
+
+  const optional = parseOptionalPidLockFields(record);
+  if (!optional) return null;
+
+  return {
+    pid: record.pid,
+    startedAt: record.startedAt,
+    hostname: record.hostname,
+    uid: record.uid,
+    listen: record.listen,
+    ...optional,
+  };
 }
 
 function isErrnoException(err: unknown): err is NodeJS.ErrnoException {
@@ -105,8 +152,17 @@ export function writtenDuringThisBoot(stamp: {
  * however alive its PID looks.
  */
 export function isPidLockOwnerRunning(lock: PidLockInfo): boolean {
-  if (!writtenDuringThisBoot(lock)) return false;
-  return isPidRunning(lock.pid);
+  return isStampedProcessRunning(lock);
+}
+
+/** Whether the process that stamped a record with its PID during this boot is still running. */
+export function isStampedProcessRunning(stamp: {
+  pid: number;
+  startedAt: string;
+  bootId?: string | null;
+}): boolean {
+  if (!writtenDuringThisBoot(stamp)) return false;
+  return isPidRunning(stamp.pid);
 }
 
 function getPidFilePath(paseoHome: string): string {
@@ -357,7 +413,9 @@ export function startPidLockHeartbeat(
 
 export async function updatePidLock(
   paseoHome: string,
-  patch: { listen: string; serverId: string } | { listen: null; serverId: null },
+  patch:
+    | { listen: string; serverId: string; ownerEndpoint?: string }
+    | { listen: null; serverId: null; ownerEndpoint?: undefined },
   options?: { ownerPid?: number },
 ): Promise<void> {
   const pidPath = getPidFilePath(paseoHome);
@@ -375,9 +433,12 @@ export async function updatePidLock(
       );
     }
 
+    const { ownerEndpoint: _previousOwnerEndpoint, ...baseLock } = existingLock;
     const updatedLock: PidLockInfo = {
-      ...existingLock,
-      ...patch,
+      ...baseLock,
+      listen: patch.listen,
+      serverId: patch.serverId,
+      ...(patch.listen && patch.ownerEndpoint ? { ownerEndpoint: patch.ownerEndpoint } : {}),
     };
     await fd.truncate(0);
     await fd.writeFile(JSON.stringify(updatedLock));

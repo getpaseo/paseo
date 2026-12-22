@@ -1,11 +1,12 @@
 import { resolveDaemonVersion } from "../daemon-version.js";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, onTestFinished, test } from "vitest";
 import { createPaseoClient, type PaseoClient } from "@getpaseo/client";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { runPaseoCli } from "../test-utils/cli.js";
 
 let daemon: TestPaseoDaemon;
 let client: DaemonClient;
@@ -13,19 +14,87 @@ let cwd: string;
 let sdk: PaseoClient;
 
 beforeEach(async () => {
-  cwd = await mkdtemp(path.join(tmpdir(), "terminal-workspace-sdk-"));
-  daemon = await createTestPaseoDaemon();
-  client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  await client.connect();
-  sdk = createPaseoClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  await sdk.connect();
+  cwd = await createTempDir("terminal-workspace-sdk-");
+  const nextDaemon = await createTestPaseoDaemon();
+  onTestFinished(() => nextDaemon.close());
+  daemon = nextDaemon;
+
+  const nextClient = new DaemonClient({ url: `ws://127.0.0.1:${nextDaemon.port}/ws` });
+  onTestFinished(() => nextClient.close());
+  await nextClient.connect();
+  client = nextClient;
+
+  const nextSdk = createPaseoClient({ url: `ws://127.0.0.1:${nextDaemon.port}/ws` });
+  onTestFinished(() => nextSdk.close());
+  await nextSdk.connect();
+  sdk = nextSdk;
 });
 
-afterEach(async () => {
-  await client.close();
-  await sdk.close();
-  await daemon.close();
-  await rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+async function createQuietTerminal() {
+  const workspaceId = await createWorkspace("CLI capture");
+  return sdk.terminals.create({
+    workspaceId,
+    command: process.execPath,
+    args: ["-e", "process.stdin.resume()"],
+    size: { rows: 10, cols: 40 },
+  });
+}
+
+test.each([
+  ["--end", "4503599627370496.5"],
+  ["--start", "1.0000000000000001"],
+  ["--end", "4.5035996273704965e15"],
+  ["--end", "1e-324"],
+  ["--end", "10e-1"],
+  ["--start", "1.5"],
+  ["--end", "1.5"],
+  ["--start", "1abc"],
+  ["--end", "1abc"],
+  ["--start", ""],
+  ["--end", ""],
+  ["--start", "9007199254740993"],
+  ["--end", "9007199254740993"],
+])("CLI terminal capture rejects %s %j", async (flag, value) => {
+  const terminal = await createQuietTerminal();
+  try {
+    const result = await runPaseoCli({
+      daemon,
+      args: ["terminal", "capture", terminal.id, flag, value, "--json"],
+    });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+    expect(JSON.parse(result.stderr)).toEqual({
+      error: {
+        code: "INVALID_LINE_NUMBER",
+        message: `Invalid ${flag} value: ${value}`,
+        details: "Use an integer line number.",
+      },
+    });
+  } finally {
+    await terminal.kill();
+  }
+});
+
+test.each([
+  { args: [], lineCount: 10 },
+  { args: ["--start", "0", "--end", "1"], lineCount: 2 },
+  { args: ["--start", "-2", "--end", "-1"], lineCount: 2 },
+  { args: ["--scrollback", "--start", "7", "--end", "1"], lineCount: 2 },
+])("CLI terminal capture preserves valid ranges $args", async ({ args, lineCount }) => {
+  const terminal = await createQuietTerminal();
+  try {
+    const result = await runPaseoCli({
+      daemon,
+      args: ["terminal", "capture", terminal.id, ...args, "--json"],
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      terminalId: terminal.id,
+      lines: Array.from({ length: lineCount }, () => ""),
+      totalLines: 10,
+    });
+  } finally {
+    await terminal.kill();
+  }
 });
 
 test("SDK and workspace handles preserve ownership and actual process directories", async () => {
@@ -37,7 +106,7 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   const b = await sdk.workspaces.ref(second).terminals.create({ name: "Feature", cwd: nested });
   const c = await sdk.terminals.create({
     workspaceId: second,
-    cwd: daemon.staticDir,
+    cwd: daemon.workDir,
     name: "Outside",
   });
   expect(a.current()).toEqual({ id: a.id, workspaceId: first, cwd, name: "Main" });
@@ -45,7 +114,7 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   expect(c.current()).toEqual({
     id: c.id,
     workspaceId: second,
-    cwd: daemon.staticDir,
+    cwd: daemon.workDir,
     name: "Outside",
   });
   const result = await sdk.workspaces.ref(second).terminals.list({ requestId: "feature-list" });
@@ -197,7 +266,12 @@ test("script status started and stopped by one client reaches every subscribed c
   await writeFile(
     path.join(cwd, "paseo.json"),
     JSON.stringify({
-      scripts: { sleeper: { type: "script", command: 'node -e "setInterval(() => {}, 60000)"' } },
+      scripts: {
+        sleeper: {
+          type: "script",
+          command: `node -e "require('node:fs').writeFileSync('sleeper.pid', String(process.pid)); setInterval(() => {}, 60000)"`,
+        },
+      },
     }),
   );
   const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
@@ -216,10 +290,20 @@ test("script status started and stopped by one client reaches every subscribed c
     expect((await client.startWorkspaceScript(workspaceId, "sleeper")).error).toBeNull();
     await expect.poll(() => actorSeen.at(-1)).toBe("running");
     await expect.poll(() => observerSeen.at(-1)).toBe("running");
+    const pidFile = path.join(cwd, "sleeper.pid");
+    await expect
+      .poll(async () => Number(await readFile(pidFile, "utf8").catch(() => "0")), {
+        timeout: 10_000,
+      })
+      .toBeGreaterThan(0);
+    const pid = Number(await readFile(pidFile, "utf8"));
 
     expect((await client.stopWorkspaceScript(workspaceId, "sleeper")).error).toBeNull();
     await expect.poll(() => actorSeen.at(-1)).toBe("stopped");
     await expect.poll(() => observerSeen.at(-1)).toBe("stopped");
+    // On Windows the PTY kill ends the shell at once and the script's own process a moment
+    // later, while it still holds cwd; the stop is complete once the program has exited.
+    await expect.poll(() => isFixtureProcessRunning(pid), { timeout: 15_000 }).toBe(false);
     expect(bystanderEvents).not.toContain("script_status_update");
   } finally {
     await observer.close();
@@ -364,13 +448,20 @@ test("terminal collection reports workspace script ownership after runtime regis
     },
   });
   try {
-    expect((await client.startWorkspaceScript(workspaceId, "sleeper")).error).toBeNull();
+    const started = await client.startWorkspaceScript(workspaceId, "sleeper");
+    expect(started.error).toBeNull();
+    const terminalId = started.terminalId;
     await expect
-      .poll(() =>
-        terminals.some((terminal) => terminal.workspaceId === workspaceId && terminal.isScript),
+      .poll(
+        () =>
+          terminals.map((terminal) => ({
+            id: terminal.id,
+            workspaceId: terminal.workspaceId,
+            isScript: terminal.isScript,
+          })),
+        { timeout: 10_000 },
       )
-      .toBe(true);
-    const terminalId = terminals.find((terminal) => terminal.workspaceId === workspaceId)!.id;
+      .toContainEqual({ id: terminalId, workspaceId, isScript: true });
     const pidFile = path.join(cwd, "sleeper.pid");
     await expect
       .poll(async () => Number(await readFile(pidFile, "utf8")), { timeout: 10_000 })
@@ -398,3 +489,49 @@ function isFixtureProcessRunning(pid: number): boolean {
     throw error;
   }
 }
+
+async function observeWorkspaceScriptNames(
+  daemonClient: DaemonClient,
+): Promise<Map<string, string[]>> {
+  const scriptNames = new Map<string, string[]>();
+  daemonClient.subscribe((event) => {
+    if (event.type !== "workspace_update" || event.payload.kind !== "upsert") return;
+    const names = event.payload.workspace.scripts.map((script) => script.scriptName);
+    scriptNames.set(event.workspaceId, names);
+  });
+  await daemonClient.fetchWorkspaces({ subscribe: {} });
+  return scriptNames;
+}
+
+test("editing paseo.json refreshes every subscribed client for each workspace sharing a directory", async () => {
+  const first = await createWorkspace("First workspace");
+  const second = await createWorkspace("Second workspace");
+  const registry = path.join(daemon.paseoHome, "projects", "workspaces.v2.json");
+  const originalRegistry = await readFile(registry, "utf8");
+  const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  await observer.connect();
+  try {
+    const seen = await Promise.all([client, observer].map(observeWorkspaceScriptNames));
+    const expectScripts = (names: string[]) =>
+      expect
+        .poll(() => seen.map((scriptNames) => [scriptNames.get(first), scriptNames.get(second)]), {
+          timeout: 10_000,
+        })
+        .toEqual([
+          [names, names],
+          [names, names],
+        ]);
+
+    await writeFile(
+      path.join(cwd, "paseo.json"),
+      JSON.stringify({ scripts: { build: { command: "npm run build" } } }),
+    );
+    await expectScripts(["build"]);
+    await rm(path.join(cwd, "paseo.json"));
+    await expectScripts([]);
+    expect(await readFile(registry, "utf8")).toBe(originalRegistry);
+    expect((await client.listTerminals()).terminals).toEqual([]);
+  } finally {
+    await observer.close();
+  }
+});

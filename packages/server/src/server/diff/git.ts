@@ -5,14 +5,14 @@ import { HighlightSources } from "./sources.js";
 import {
   prepareAllChangesIndex,
   PER_FILE_DIFF_MAX_BYTES,
-  GIT_PATCH_FORMAT_ARGS,
+  buildGitPatchArgs,
   inspectUntrackedFile,
   snapshotComparisonIndex,
   resolveCheckoutDiffBase,
   type CheckoutDiffCompare,
 } from "../../utils/checkout-git.js";
 import { lstat, readFile, readlink } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { DiffEndpoint, DiffSubscribeRequest } from "@getpaseo/protocol/messages";
 import type { DiffEntry, DiffBody } from "@getpaseo/protocol/binary-frames/index";
 import { runGitCommand, type GitCommandOptions } from "../../utils/run-git-command.js";
@@ -290,15 +290,13 @@ async function readComparisonList(
       const result =
         file.source.kind === "untracked"
           ? await runGitCommand(
-              [
-                "diff",
+              buildGitPatchArgs("diff", [
                 "--no-index",
                 "--no-textconv",
-                ...GIT_PATCH_FORMAT_ARGS,
                 "--",
                 "/dev/null",
                 file.entry.path,
-              ],
+              ]),
               {
                 ...options,
                 acceptExitCodes: [0, 1],
@@ -444,13 +442,34 @@ async function readWorktreeContent({
   if (value.isSymbolicLink())
     return { hashed: false, literal: `symlink:${await readlink(absolutePath)}` };
   if (value.isDirectory() && (header[0] === ":160000" || header[1] === "160000")) {
-    const submodule = await runGitCommand(
-      ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"],
-      { cwd: absolutePath, envOverlay: { GIT_OPTIONAL_LOCKS: "0" } },
-    );
-    return { hashed: false, literal: `submodule:${submodule.stdout}` };
+    return { hashed: false, literal: await readSubmoduleIdentity(path, absolutePath, options) };
   }
   return { hashed: value.isFile() && text, literal: null };
+}
+
+// An uninitialized submodule has no `.git`; running git there would discover
+// whichever repository sits above it. Its content is the commit the index
+// records. Pinning GIT_DIR keeps an initialized submodule's status on its own `.git`.
+async function readSubmoduleIdentity(
+  path: string,
+  submodulePath: string,
+  options: GitCommandOptions,
+): Promise<string> {
+  try {
+    await lstat(join(submodulePath, ".git"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const recorded = await runGitCommand(["rev-parse", "--verify", "--quiet", `:0:${path}`], {
+      ...options,
+      acceptExitCodes: [0, 1],
+    });
+    return `submodule-uninitialized:${recorded.stdout.trim()}`;
+  }
+  const status = await runGitCommand(
+    ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"],
+    { cwd: submodulePath, envOverlay: { GIT_DIR: ".git", GIT_OPTIONAL_LOCKS: "0" } },
+  );
+  return `submodule:${status.stdout}`;
 }
 
 function diffArguments(compare: Compare, baseSha: string, headSha: string): string[] {
@@ -458,7 +477,7 @@ function diffArguments(compare: Compare, baseSha: string, headSha: string): stri
   if (compare.base.kind !== "index") revisions.push(baseSha);
   if (compare.head.kind === "rev") revisions.push(headSha);
   if (compare.head.kind === "index") revisions.unshift("--cached");
-  const args = ["diff", ...GIT_PATCH_FORMAT_ARGS, "--no-textconv", "-M", ...revisions];
+  const args = buildGitPatchArgs("diff", ["--no-textconv", "-M", ...revisions]);
   if (compare.ignoreWhitespace) args.push("-w");
   return args;
 }

@@ -1,29 +1,15 @@
 import { execFileSync } from "child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   getCommitFileDiff,
   listCheckoutCommits,
   getCheckoutStatus,
   getCheckoutDiff,
 } from "./checkout-git.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { writePaseoWorktreeMetadata } from "./worktree-metadata.js";
-
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function makeTempDir(): string {
-  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "checkout-commits-test-")));
-  tempDirs.push(dir);
-  return dir;
-}
 
 function git(args: string[], cwd?: string): void {
   execFileSync("git", args, cwd ? { cwd } : {});
@@ -82,7 +68,7 @@ function importLinearHistory({
 }
 
 function initRepoOnMain(): { repoDir: string; tempDir: string } {
-  const tempDir = makeTempDir();
+  const tempDir = createTempDirSync("checkout-commits-test-");
   const repoDir = join(tempDir, "repo");
   mkdirSync(repoDir, { recursive: true });
   git(["init", "-b", "main"], repoDir);
@@ -164,10 +150,14 @@ describe("listCheckoutCommits", () => {
 
   it("shows recent history on the base branch", async () => {
     const { repoDir } = initRepoOnMain();
+    git(["config", "log.showRoot", "false"], repoDir);
     const { baseRef, commits } = await listCheckoutCommits({ cwd: repoDir });
     expect(baseRef).toBeNull();
     expect(commits.map((entry) => entry.subject)).toEqual(["initial"]);
     expect(commits[0]?.isOnBase).toBe(true);
+    expect(commits[0]?.files).toEqual([
+      { path: "README.md", additions: 1, deletions: 0, status: "added" },
+    ]);
   });
 
   it("keeps recent history when the saved base branch no longer exists", async () => {
@@ -323,6 +313,80 @@ describe("listCheckoutCommits", () => {
     ]);
   });
 
+  it("preserves literal rename arrows in commit file paths", async () => {
+    const { repoDir } = initRepoOnMain();
+    const file = "one => two.txt";
+    const nestedFile = "{old => new}.txt";
+    const paths = [file, `reports/${nestedFile}`];
+    const gitOutput = (args: string[], input?: string): string =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", input }).trim();
+
+    // Write tree objects directly because Windows cannot check out these names.
+    const blob = gitOutput(["rev-parse", "HEAD:README.md"]);
+    const reportsTree = gitOutput(["mktree"], `100644 blob ${blob}\t${nestedFile}\n`);
+    const tree = gitOutput(
+      ["mktree"],
+      [
+        `100644 blob ${blob}\tREADME.md`,
+        `100644 blob ${blob}\t${file}`,
+        `040000 tree ${reportsTree}\treports`,
+        "",
+      ].join("\n"),
+    );
+    const sha = gitOutput([
+      "-c",
+      "commit.gpgsign=false",
+      "commit-tree",
+      tree,
+      "-p",
+      "HEAD",
+      "-m",
+      "Add reports",
+    ]);
+    git(["update-ref", "HEAD", sha], repoDir);
+
+    const { commits } = await listCheckoutCommits({ cwd: repoDir });
+    expect(commits[0]?.files).toEqual(
+      paths.map((path) => ({ path, status: "added", additions: 1, deletions: 0 })),
+    );
+  });
+
+  it("lists signed commits when Git is configured to show signatures", async () => {
+    const { repoDir } = initRepoOnMain();
+    git(["config", "log.showSignature", "true"], repoDir);
+    git(
+      ["config", "gpg.ssh.allowedSignersFile", join(repoDir, "missing-allowed-signers")],
+      repoDir,
+    );
+    writeFileSync(join(repoDir, "signed.txt"), "signed change\n");
+    git(["add", "signed.txt"], repoDir);
+    const gitOutput = (args: string[], input?: string) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", input }).trim();
+    const tree = gitOutput(["write-tree"]);
+    const parent = gitOutput(["rev-parse", "HEAD"]);
+    // The signature header triggers a Git diagnostic without needing a signing key.
+    const commitObject = [
+      `tree ${tree}`,
+      `parent ${parent}`,
+      "author Test User <test@test.com> 1700000000 +0000",
+      "committer Test User <test@test.com> 1700000000 +0000",
+      "gpgsig -----BEGIN SSH SIGNATURE-----",
+      " AA==",
+      " -----END SSH SIGNATURE-----",
+      "",
+      "Signed fixture",
+      "",
+    ].join("\n");
+    const sha = gitOutput(["hash-object", "-t", "commit", "-w", "--stdin"], commitObject);
+    git(["update-ref", "HEAD", sha], repoDir);
+
+    const { commits } = await listCheckoutCommits({ cwd: repoDir });
+    expect(commits.map((entry) => entry.sha)).toEqual([sha, parent]);
+    expect(commits[0]?.files).toEqual([
+      { path: "signed.txt", status: "added", additions: 1, deletions: 0 },
+    ]);
+  });
+
   it("classifies renamed files with status renamed and correct destination path", async () => {
     const { repoDir } = initRepoOnMain();
     git(["checkout", "-b", "feature"], repoDir);
@@ -426,7 +490,7 @@ it("compares tag-based worktrees in status, history and legacy diff modes", asyn
 });
 
 it("announces a usable comparison base while checked out on the base branch", async () => {
-  const cwd = makeTempDir();
+  const cwd = createTempDirSync("checkout-commits-test-");
   git(["init", "-b", "main"], cwd);
   git(["config", "user.name", "Test"], cwd);
   git(["config", "user.email", "test@example.com"], cwd);

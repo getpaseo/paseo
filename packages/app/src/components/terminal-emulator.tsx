@@ -21,7 +21,7 @@ import { useDOMImperativeHandle, type DOMImperativeFactory } from "expo/dom";
 import "@xterm/xterm/css/xterm.css";
 import type { ITheme } from "@xterm/xterm";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
-import type { PendingTerminalModifiers } from "../utils/terminal-keys";
+import type { PendingTerminalModifiers, TerminalDataInput } from "../utils/terminal-keys";
 import {
   TerminalEmulatorRuntime,
   type TerminalOutputData,
@@ -117,7 +117,7 @@ interface TerminalEmulatorProps {
   onSwipeRight?: () => void;
   onFindRequest?: () => void;
   onFindResult?: (result: TerminalFindResult) => void;
-  onInput?: (data: string) => Promise<void> | void;
+  onInput?: (input: TerminalDataInput) => Promise<void> | void;
   onFocus?: () => Promise<void> | void;
   onResize?: (input: {
     rows: number;
@@ -142,6 +142,7 @@ interface TerminalEmulatorProps {
     target: TerminalLocalFileLinkTarget,
     disposition: "main" | "side",
   ) => Promise<void> | void;
+  onOpenExternalUrl?: (url: string) => Promise<void> | void;
   onRendererReadyChange?: (change: TerminalRendererReadyChange) => void;
   onFilePaste?: (file: Promise<TerminalFile | null>) => void;
   pendingModifiers?: PendingTerminalModifiers;
@@ -171,7 +172,7 @@ export default function TerminalEmulator({
   onSwipeRight,
   onFindRequest,
   onFindResult,
-  onInput,
+  onInput: onDataInput,
   onFocus,
   onResize,
   onTerminalKey,
@@ -179,12 +180,17 @@ export default function TerminalEmulator({
   onInputModeChange,
   onResolveLocalFileLink,
   onOpenLocalFileLink,
+  onOpenExternalUrl,
   onRendererReadyChange,
   onFilePaste,
   pendingModifiers = { ctrl: false, shift: false, alt: false },
   focusRequestToken = 0,
   resizeRequestToken = 0,
 }: TerminalEmulatorProps) {
+  const onInput = useCallback(
+    (data: string) => onDataInput?.({ data, source: "terminal" }),
+    [onDataInput],
+  );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const runtimeRef = useRef<TerminalEmulatorRuntime | null>(null);
@@ -212,6 +218,7 @@ export default function TerminalEmulator({
     onInputModeChange,
     onResolveLocalFileLink,
     onOpenLocalFileLink,
+    onOpenExternalUrl: onOpenExternalUrl ?? openExternalUrl,
     onFilePaste,
   });
   mountCallbacksRef.current = {
@@ -224,6 +231,7 @@ export default function TerminalEmulator({
     onInputModeChange,
     onResolveLocalFileLink,
     onOpenLocalFileLink,
+    onOpenExternalUrl: onOpenExternalUrl ?? openExternalUrl,
     onFilePaste,
   };
   const pendingModifiersRef = useRef(pendingModifiers);
@@ -459,7 +467,6 @@ export default function TerminalEmulator({
     runtime.setCallbacks({
       callbacks: {
         ...mountCallbacksRef.current,
-        onOpenExternalUrl: openExternalUrl,
       },
     });
     runtime.setPendingModifiers({ pendingModifiers: pendingModifiersRef.current });
@@ -496,7 +503,7 @@ export default function TerminalEmulator({
         onResolveLocalFileLink,
         onOpenLocalFileLink,
         onFilePaste,
-        onOpenExternalUrl: openExternalUrl,
+        onOpenExternalUrl: onOpenExternalUrl ?? openExternalUrl,
       },
     });
   }, [
@@ -505,6 +512,7 @@ export default function TerminalEmulator({
     onFindResult,
     onInput,
     onInputModeChange,
+    onOpenExternalUrl,
     onOpenLocalFileLink,
     onPendingModifiersConsumed,
     onResolveLocalFileLink,
@@ -627,6 +635,7 @@ export default function TerminalEmulator({
   return (
     <div
       ref={rootRef}
+      data-pmono=""
       data-testid={testId}
       data-terminal-scrollbar-root="true"
       style={rootDivStyle}

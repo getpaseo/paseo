@@ -6,7 +6,8 @@ import type {
   OutputSchema,
   CommandError,
 } from "../../output/index.js";
-import { fetchAgentTimelineItems, formatAgentActivityTranscript } from "./logs.js";
+import { curateAgentActivity } from "@getpaseo/server/agent-activity";
+import { fetchAgentTimelineItems } from "./logs.js";
 import { parseDuration } from "../../utils/duration.js";
 
 /** Result type for agent wait command */
@@ -50,7 +51,7 @@ async function getRecentActivityTranscript(
     const timelineItems = await fetchAgentTimelineItems(client, agentId, {
       timeoutMs: WAIT_ACTIVITY_PREVIEW_TIMEOUT_MS,
     });
-    return formatAgentActivityTranscript(timelineItems, WAIT_ACTIVITY_PREVIEW_COUNT);
+    return curateAgentActivity(timelineItems, { maxItems: WAIT_ACTIVITY_PREVIEW_COUNT });
   } catch {
     return null;
   }

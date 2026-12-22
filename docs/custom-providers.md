@@ -57,7 +57,7 @@ base provider's options unless it sets its own options record.
 }
 ```
 
-See the [SDK provider options guide](../public-docs/sdk/provider-options.md) for
+See the [SDK provider options guide](../public-docs/reference/sdk.md#provider-options) for
 per-agent examples and provider-specific keys.
 
 ---
@@ -79,7 +79,7 @@ per-agent examples and provider-specific keys.
 
 ## Extending a built-in provider
 
-Use `extends` to create a new provider entry that inherits from a built-in provider (claude, codex, copilot, opencode, pi, omp). The new provider gets its own entry in the provider list, with its own label, environment, and model definitions.
+Use `extends` to create a new provider entry that inherits from a registered provider: a built-in (claude, codex, copilot, opencode, pi, omp) or a plugin provider. The new provider gets its own entry in the provider list, with its own label, environment, and model definitions.
 
 ```json
 {
@@ -101,7 +101,7 @@ Use `extends` to create a new provider entry that inherits from a built-in provi
 
 Required fields for custom providers:
 
-- `extends` — which built-in provider to inherit from (or `"acp"`)
+- `extends` — which registered provider to inherit from (or `"acp"`)
 - `label` — display name in the UI
 
 See [Codex with a custom OpenAI-compatible endpoint](#codex-with-a-custom-openai-compatible-endpoint) below for the dedicated Codex example.
@@ -133,7 +133,9 @@ A configured URL takes precedence even when unreachable; Paseo reports the conne
 
 An explicitly configured server needs the bridge installed separately. Connect once and start a session: the setup error gives the local package directory. Copy that directory to the server's OpenCode global `plugins` directory, then retry. For a server on another machine, set `PASEO_OPENCODE_BRIDGE_PORT` in the Paseo OpenCode provider environment before starting Paseo, and set `PASEO_OPENCODE_BRIDGE_URL` to the URL the OpenCode server can use to reach that port. For example, an SSH reverse tunnel can expose the Paseo loopback port on the OpenCode host. The bridge token is exchanged through the OpenCode connection and is not written into the plugin package.
 
-OpenCode's custom MCP registrations are shared by all sessions in a location. Paseo rejects custom MCP servers and per-agent process environment overrides on a reused server rather than applying them to other sessions or ignoring them. Session identity is applied to each session's shell environment. A Paseo-owned helper supports custom process and MCP settings; it is selected when there is no explicit URL or healthy registered service.
+Agent MCP servers and per-agent environment work on a reused server with OpenCode 2.0.29 or newer. Paseo connects each agent's MCP servers itself and shows their tools only to that agent and its subagents. Other agents in the same directory and your own OpenCode sessions do not see them. The agent's environment applies to its shell commands, its subagents, and its stdio MCP servers.
+
+The provider `env` configures the OpenCode process. When it sets variables other than the connection variables above and `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, or `OPENCODE_CONFIG_DIR`, Paseo ignores a registered service and starts its own helper. With an explicit URL, Paseo reports those variables as an error.
 
 ---
 
@@ -514,7 +516,7 @@ The [Agent Client Protocol (ACP)](https://agentclientprotocol.com) is an open st
 
 ACP agents communicate over JSON-RPC 2.0 on stdio. Paseo spawns the agent process and talks to it through stdin/stdout.
 
-Paseo also ships an in-app ACP provider catalog for common agents, including CodeWhale, Cursor, DeepAgents, DimCode, Gemini CLI, Hermes, Qwen Code, and Kimi Code. Most catalog entries create the same `extends: "acp"` provider config shown below. Hoplite activates its [bundled provider](plugins.md#built-in-plugins) instead.
+Paseo also ships an in-app ACP provider catalog for common agents, including CodeWhale, Cursor, DeepAgents, DimCode, Gemini CLI, Hermes, Qwen Code, and Kimi Code. Most catalog entries create the same `extends: "acp"` provider config shown below. Goose, Hermes, and Hoplite activate their [bundled providers](plugins.md#built-in-plugins) instead. An existing `extends: "acp"` entry for goose or Hermes migrates to the bundled provider on load and keeps a custom command. Hermes agents saved with the old adapter resume with their mode translated (`plugins/hermes-provider/server/legacy-modes.ts`).
 
 ### Adding a generic ACP provider
 
@@ -627,32 +629,6 @@ ACP probes use short timeouts and browser-suppression environment variables so a
 
 Ref: [Gemini CLI ACP mode docs](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/acp-mode.md)
 
-### Example: Hermes (Nous Research)
-
-[Hermes](https://github.com/NousResearch/hermes-agent) is an open-source coding agent by Nous Research with persistent memory and multi-provider LLM support. It supports ACP via the `acp` subcommand.
-
-1. Install: `curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash`
-2. Install ACP support: `pip install -e '.[acp]'`
-3. Configure Hermes credentials in `~/.hermes/`
-4. Add to config.json:
-
-```json
-{
-  "agents": {
-    "providers": {
-      "hermes": {
-        "extends": "acp",
-        "label": "Hermes",
-        "description": "Nous Research self-improving AI agent",
-        "command": ["hermes", "acp"]
-      }
-    }
-  }
-}
-```
-
-Ref: [Hermes ACP docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp)
-
 ### How ACP providers work in Paseo
 
 When you launch an agent with an ACP provider:
@@ -730,6 +706,40 @@ Example: relabel a discovered model without replacing the full list:
 
 When an `additionalModels` entry has the same `id` as a discovered model, it updates that model in place.
 
+#### Thinking options on static ACP models
+
+When you set `models`, Paseo replaces the discovered models and their thinking options. To show the effort picker, add `thinkingOptions` to each static model that supports it.
+
+Look for the ACP setting in the `thought_level` category. The setting ID might be `reasoning_effort`. For each choice, copy its `value` into `thinkingOptions[].id`. For example, if the High choice has the value `high`, use `high` as its ID.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "my-agent": {
+        "extends": "acp",
+        "label": "My Agent",
+        "command": ["my-agent", "--acp"],
+        "models": [
+          {
+            "id": "smart-model",
+            "label": "Smart",
+            "isDefault": true,
+            "thinkingOptions": [
+              { "id": "off", "label": "Off" },
+              { "id": "low", "label": "Low" },
+              { "id": "high", "label": "High", "isDefault": true }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+When you select High, Paseo sends `high` to the ACP agent as the value of that setting. To keep a discovered model's thinking options, use `additionalModels` instead of replacing the full list with `models`.
+
 ---
 
 ## Provider override reference
@@ -738,7 +748,7 @@ Every entry under `agents.providers` accepts these fields:
 
 | Field              | Type                      | Required          | Description                                                        |
 | ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------ |
-| `extends`          | `string`                  | Yes (custom only) | Built-in provider ID to inherit from, or `"acp"`                   |
+| `extends`          | `string`                  | Yes (custom only) | Registered provider ID to inherit from, or `"acp"`                 |
 | `label`            | `string`                  | Yes (custom only) | Display name in the UI                                             |
 | `description`      | `string`                  | No                | Short description shown in the UI                                  |
 | `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                 |
@@ -804,7 +814,7 @@ Use `disallowedTools` to disable unsupported tools:
 
 ### Valid `extends` values
 
-Built-in providers: `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`
+Any registered provider: the built-ins `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`, or a plugin provider's ID. A profile inherits its base's runtime settings, host services, `options` and icon. An unknown base puts only that profile in an error state.
 
 Special value: `acp` — creates a generic ACP provider (requires `command`)
 
@@ -853,12 +863,6 @@ A config.json with multiple custom providers:
         "extends": "acp",
         "label": "Google Gemini",
         "command": ["gemini", "--acp"]
-      },
-
-      "hermes": {
-        "extends": "acp",
-        "label": "Hermes",
-        "command": ["hermes", "acp"]
       }
     }
   }

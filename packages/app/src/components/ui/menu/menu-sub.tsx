@@ -5,10 +5,11 @@ import {
   useRef,
   type PropsWithChildren,
   type ReactElement,
+  type RefObject,
 } from "react";
 import { Text, View, type PointerEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronRight } from "lucide-react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import type { Theme } from "@/styles/theme";
 import { useMenuContext, useMenuDepth } from "./menu-context";
 import { isSubPageOpen } from "./menu-navigation";
@@ -53,6 +54,56 @@ export function MenuSubTrigger({
   disabled?: boolean;
   testID?: string;
 }>): ReactElement {
+  const { anchorRef, isOpen, open, anchorProps } = useMenuSubTrigger({ id, disabled });
+
+  const trailing = useMemo(
+    () => <MenuSubTrailing value={value} indicator={indicator} />,
+    [value, indicator],
+  );
+
+  return (
+    <View ref={anchorRef} collapsable={false} {...anchorProps}>
+      <MenuItem
+        active={isOpen}
+        closeOnSelect={false}
+        disabled={disabled}
+        onSelect={open}
+        leading={leading}
+        trailing={trailing}
+        testID={testID}
+      >
+        {children}
+      </MenuItem>
+    </View>
+  );
+}
+
+export interface MenuSubTriggerBinding {
+  /** Goes on the `View` the flyout anchors to. Span the surface's width so the flyout clears it. */
+  anchorRef: RefObject<View | null>;
+  /** Spread on that same `View`: hover intent on web popovers, nothing elsewhere. */
+  anchorProps: {
+    onPointerEnter?: (event: PointerEvent) => void;
+    onPointerLeave?: (event: PointerEvent) => void;
+  };
+  /** The page this trigger leads to is open. */
+  isOpen: boolean;
+  /** Opens the page. Call it from the row's press. */
+  open: () => void;
+}
+
+/**
+ * The wiring behind `MenuSubTrigger`, for a row that cannot be drawn as a `MenuItem`, such as a
+ * compact sub-row under a custom header. The row keeps the engine's anchor, hover intent and
+ * page navigation; only its look is its own.
+ */
+export function useMenuSubTrigger({
+  id,
+  disabled = false,
+}: {
+  id: string;
+  disabled?: boolean;
+}): MenuSubTriggerBinding {
   const menu = useMenuContext("MenuSubTrigger");
   const depth = useMenuDepth();
   const { registerSubAnchor, hoverOpen, hoverClose, cancelHoverClose } =
@@ -64,11 +115,12 @@ export function MenuSubTrigger({
   }, [id, registerSubAnchor]);
 
   const isOpen = isSubPageOpen(menu.path, { id, depth });
-  const isPopover = menu.presentation === "popover";
+  const tracksHover = menu.presentation === "popover" && !disabled;
+  const { openSub } = menu;
 
-  const handleSelect = useCallback(() => {
-    menu.openSub({ id, depth });
-  }, [menu, id, depth]);
+  const open = useCallback(() => {
+    openSub({ id, depth });
+  }, [openSub, id, depth]);
 
   const handlePointerEnter = useCallback(
     (event: PointerEvent) => {
@@ -87,31 +139,13 @@ export function MenuSubTrigger({
     [hoverClose, depth],
   );
 
-  const trailing = useMemo(
-    () => <MenuSubTrailing value={value} indicator={indicator} />,
-    [value, indicator],
+  const anchorProps = useMemo(
+    () =>
+      tracksHover ? { onPointerEnter: handlePointerEnter, onPointerLeave: handlePointerLeave } : {},
+    [tracksHover, handlePointerEnter, handlePointerLeave],
   );
 
-  return (
-    <View
-      ref={anchorRef}
-      collapsable={false}
-      onPointerEnter={isPopover && !disabled ? handlePointerEnter : undefined}
-      onPointerLeave={isPopover && !disabled ? handlePointerLeave : undefined}
-    >
-      <MenuItem
-        active={isOpen}
-        closeOnSelect={false}
-        disabled={disabled}
-        onSelect={handleSelect}
-        leading={leading}
-        trailing={trailing}
-        testID={testID}
-      >
-        {children}
-      </MenuItem>
-    </View>
-  );
+  return { anchorRef, anchorProps, isOpen, open };
 }
 
 function MenuSubTrailing({

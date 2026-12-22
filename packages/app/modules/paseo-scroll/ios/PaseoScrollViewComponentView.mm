@@ -8,7 +8,8 @@
 using namespace facebook::react;
 
 /**
- * React Native's scroll view with three maintainVisibleContentPosition corrections.
+ * React Native's scroll view with maintainVisibleContentPosition corrections and initial
+ * end-pinning.
  *
  * An anchor removed by the mount it anchors. React Native picks the anchor before the mount and
  * moves the offset by the anchor's movement after it. When the mount removes that view, its frame
@@ -63,6 +64,8 @@ using namespace facebook::react;
 - (instancetype)initWithFrame:(CGRect)frame
 {
   if (self = [super initWithFrame:frame]) {
+    // The iOS status-bar tap region can overlap app header buttons (#11027).
+    self.scrollView.scrollsToTop = NO;
 #if defined(__IPHONE_26_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0
     if (@available(iOS 26.0, *)) {
       UIScrollView *scrollView = self.scrollView;
@@ -100,14 +103,29 @@ using namespace facebook::react;
   }
   if (![self didClampOffsetDuringMount]) {
     [super mountingTransactionDidMount:transaction withSurfaceTelemetry:surfaceTelemetry];
+    if ([self isInitialEndPinActive]) {
+      [self pinToContentEnd];
+    }
     return;
   }
   UIScrollView *scrollView = self.scrollView;
   scrollView.contentOffset = _offsetBeforeMount;
   [super mountingTransactionDidMount:transaction withSurfaceTelemetry:surfaceTelemetry];
+  if ([self isInitialEndPinActive]) {
+    [self pinToContentEnd];
+    return;
+  }
   CGFloat y = MAX(MIN(scrollView.contentOffset.y, [self maxOffsetY]), -scrollView.adjustedContentInset.top);
   if (y != scrollView.contentOffset.y) {
     scrollView.contentOffset = CGPointMake(scrollView.contentOffset.x, y);
+  }
+}
+
+- (void)layoutSubviews
+{
+  [super layoutSubviews];
+  if ([self isInitialEndPinActive]) {
+    [self pinToContentEnd];
   }
 }
 
@@ -132,7 +150,7 @@ using namespace facebook::react;
   if (!props.maintainVisibleContentPosition || scrollView.contentSize.width > self.frame.size.width) {
     return nil;
   }
-  NSArray<UIView *> *children = [self contentView].subviews;
+  NSArray<UIView *> *children = [self paseoScrollContentView].subviews;
   NSUInteger first = props.maintainVisibleContentPosition.value().minIndexForVisible;
   for (NSUInteger index = first; index < children.count; ++index) {
     UIView *child = children[index];
@@ -149,7 +167,38 @@ using namespace facebook::react;
       [((RCTViewComponentView *)view).nativeId isEqualToString:@"paseo-end-pin"];
 }
 
-- (UIView *)contentView
+- (BOOL)isInitialEndPin:(UIView *)view
+{
+  return [view isKindOfClass:[RCTViewComponentView class]] &&
+      [((RCTViewComponentView *)view).nativeId isEqualToString:@"paseo-initial-end-pin"];
+}
+
+- (BOOL)isInitialEndPinActive
+{
+  NSArray<UIView *> *children = [self paseoScrollContentView].subviews;
+  return children.count > 0 && [self isInitialEndPin:children[0]];
+}
+
+- (void)pinToContentEnd
+{
+  UIScrollView *scrollView = self.scrollView;
+  if (scrollView.isDragging || scrollView.isDecelerating) {
+    return;
+  }
+  if (scrollView.bounds.size.height <= 0 || scrollView.contentSize.height <= 0) {
+    return;
+  }
+  CGFloat maxY = [self maxOffsetY];
+  if (ABS(scrollView.contentOffset.y - maxY) > 0.5) {
+    scrollView.contentOffset = CGPointMake(scrollView.contentOffset.x, maxY);
+  }
+}
+
+// Not `contentView`: that name would override RCTViewComponentView's getter, which
+// react-native-gesture-handler reads to pick the view a gesture binds to. Bound to the content
+// child, a bottom sheet's scroll gesture loses its pairing with the scroll view, so body drags
+// neither expand the sheet nor scroll the list until the sheet is at its top detent.
+- (UIView *)paseoScrollContentView
 {
   for (UIView *child in self.containerView.subviews) {
     if (![child conformsToProtocol:@protocol(RCTCustomPullToRefreshViewProtocol)]) {

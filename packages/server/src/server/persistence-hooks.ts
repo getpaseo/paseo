@@ -132,28 +132,6 @@ export function resolveStoredAgentUpdatedAt(record: StoredAgentRecord): string {
   return timestamps[0].raw;
 }
 
-export function extractTimestamps(record: StoredAgentRecord): {
-  createdAt: Date;
-  updatedAt: Date;
-  lastUserMessageAt: Date | null;
-  labels?: Record<string, string>;
-  metadata?: StoredAgentRecord["metadata"];
-  workspaceId?: string;
-  owner?: StoredAgentRecord["owner"];
-  background?: boolean;
-} {
-  return {
-    createdAt: new Date(record.createdAt),
-    updatedAt: new Date(resolveStoredAgentUpdatedAt(record)),
-    lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
-    labels: record.labels,
-    metadata: record.metadata,
-    workspaceId: record.workspaceId,
-    owner: record.owner,
-    background: record.background,
-  };
-}
-
 /**
  * Unread state survives a resume. Attention is set by the agent finishing or failing and
  * cleared by the user reading the chat (`workspace.clear_attention`); reloading the runtime
@@ -168,6 +146,27 @@ export function extractAttention(record: StoredAgentRecord): AttentionState {
     attentionReason: record.attentionReason,
     attentionTimestamp: new Date(record.attentionTimestamp),
   };
+}
+
+/**
+ * A client resumes with the handle it was sent, and the wire leaves out Claude's prompt
+ * snapshot receipt. Take the receipt only from the stored record of the same native session,
+ * never from the client. Providers that extend Claude store it under their own id.
+ */
+export function withStoredClaudePromptSnapshot(
+  handle: AgentPersistenceHandle,
+  stored: StoredAgentRecord["persistence"],
+): AgentPersistenceHandle {
+  const { claudePromptSnapshot: clientReceipt, ...metadata } = handle.metadata ?? {};
+  const receipt =
+    stored?.provider === handle.provider && stored.sessionId === handle.sessionId
+      ? stored.metadata?.claudePromptSnapshot
+      : undefined;
+  if (receipt !== undefined) {
+    return { ...handle, metadata: { ...metadata, claudePromptSnapshot: receipt } };
+  }
+  if (clientReceipt === undefined) return handle;
+  return { ...handle, metadata };
 }
 
 export function toAgentPersistenceHandle(

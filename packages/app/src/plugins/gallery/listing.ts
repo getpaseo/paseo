@@ -1,6 +1,11 @@
 import type { PluginListItem } from "@getpaseo/protocol/messages";
 import {
+  pluginFirstMediaImage,
+  pluginLocalizedMedia,
+  pluginLocalizedOverview,
+  pluginLocalizedText,
   pluginMediaKind,
+  type PluginListingDetail,
   type PluginListingIndex,
   type PluginListing,
 } from "@getpaseo/protocol/plugin-registry";
@@ -16,15 +21,12 @@ export interface DirectoryFilter {
 
 /** The listing's name and description in the reader's language, falling back to English. */
 export function listingText(listing: PluginListing, language: string) {
-  const translation = listing.translations?.[language] ?? listing.translations?.[baseTag(language)];
-  return {
-    name: translation?.name ?? listing.name,
-    description: translation?.description ?? listing.description,
-  };
+  return pluginLocalizedText(listing, language);
 }
 
-function baseTag(language: string): string {
-  return language.split("-")[0] ?? language;
+/** The listing's overview in the reader's language, falling back to English `readme`. */
+export function listingOverview(listing: PluginListingDetail, language: string): string {
+  return pluginLocalizedOverview(listing, language).overview.trim();
 }
 
 export function listingAuthor(listing: PluginListing): string {
@@ -46,9 +48,17 @@ export function listingSource(listing: PluginListing): string {
   return listing.artifact.package ?? listing.repository.url;
 }
 
-/** Image media in display order. Videos are left to the website. */
-export function listingImages(listing: PluginListing): string[] {
+/** Image media in display order for `language`, falling back to default images when localized media is video-only. */
+export function listingImages(listing: PluginListing, language: string): string[] {
+  const media = pluginLocalizedMedia(listing, language);
+  const images = media.filter((url) => pluginMediaKind(url) === "image");
+  if (images.length > 0 || media === listing.media) return images;
   return listing.media.filter((url) => pluginMediaKind(url) === "image");
+}
+
+/** First image URL for a card thumbnail in `language`, falling back to default media if localized media is video-only. */
+export function listingFirstImage(listing: PluginListing, language: string): string | undefined {
+  return pluginFirstMediaImage({ plugin: listing, locale: language });
 }
 
 /** "1.1k" style counts: one decimal below ten thousand, whole thousands above. */
@@ -56,6 +66,18 @@ export function formatInstallCount(count: number): string {
   if (count < 1000) return String(count);
   if (count < 10_000) return `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k`;
   return `${Math.round(count / 1000)}k`;
+}
+
+/** Formats an ISO timestamp like "Sep 26, 2026" in UTC, falling back to YYYY-MM-DD. */
+export function formatPluginDate(iso: string): string {
+  const timestamp = Date.parse(iso);
+  if (Number.isNaN(timestamp)) return iso.slice(0, 10);
+  return new Date(timestamp).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 }
 
 /** The registry listing an installed plugin came from, if it came from one. */

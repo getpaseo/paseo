@@ -1,14 +1,14 @@
 import { z } from "zod";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
 import {
-  createCachedCliPathResolver,
+  createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
   defaultResolveRemoteUrl,
   parseCliJsonOutput,
   probeHostViaCliAuthStatus,
+  runWithResolvedCliPath,
   ForgeCommandError,
   type ForgeCommandFailureParams,
 } from "./forge-cli-command.js";
@@ -18,6 +18,8 @@ import {
   normalizeForgeSearchKinds,
   isOnDefaultBranch,
   parseOptionalTime,
+  resolveForgeRemoteUrl,
+  resolveForgeRemoteUrlOrLoad,
 } from "./forge-service.js";
 import type {
   CheckDetails,
@@ -97,6 +99,7 @@ export class GlabCommandError extends ForgeCommandError {
 export interface GlabCommandRunnerOptions {
   cwd: string;
   envOverlay?: Record<string, string>;
+  executablePath?: string;
 }
 
 export interface GlabCommandResult {
@@ -121,8 +124,11 @@ export interface CreateGitLabServiceOptions {
 const GitLabPipelineSchema = z
   .object({
     id: z.number().optional(),
+    project_id: z.number().nullable().optional(),
     status: z.string().optional(),
-    web_url: z.string().optional(),
+    ref: z.string().nullable().optional(),
+    sha: z.string().nullable().optional(),
+    web_url: z.string().nullable().optional(),
   })
   .passthrough();
 
@@ -138,16 +144,26 @@ const GitLabPipelineJobSchema = z
   })
   .passthrough();
 
-const GitLabPipelineDetailsSchema = z
+const GitLabPipelineMetadataSchema = z
   .object({
     id: z.number(),
     status: z.string(),
     ref: z.string().nullable().optional(),
     sha: z.string().nullable().optional(),
     web_url: z.string().nullable().optional(),
-    jobs: z.array(GitLabPipelineJobSchema).optional().default([]),
   })
   .passthrough();
+
+type GitLabPipelineJob = z.infer<typeof GitLabPipelineJobSchema>;
+
+interface GitLabPipelineDetails {
+  id: number;
+  status: string;
+  ref?: string | null;
+  sha?: string | null;
+  web_url?: string | null;
+  jobs: GitLabPipelineJob[];
+}
 
 const GitLabMergeRequestSchema = z
   .object({
@@ -173,7 +189,7 @@ const GitLabMergeRequestSchema = z
     description: z.string().nullable().optional(),
     labels: z.array(z.string()).optional(),
     updated_at: z.string().optional(),
-    references: z.object({ full: z.string().optional() }).passthrough().optional(),
+    references: z.object({ full: z.string().optional() }).passthrough().nullable().optional(),
     head_pipeline: GitLabPipelineSchema.nullable().optional(),
   })
   .passthrough();
@@ -273,10 +289,8 @@ type GitLabDiscussion = z.infer<typeof GitLabDiscussionSchema>;
 type GitLabApprovals = z.infer<typeof GitLabApprovalsSchema>;
 
 const TIMELINE_PAGE_SIZE = 100;
-
-async function resolveGlabPath(): Promise<string | null> {
-  return findExecutable("glab");
-}
+const PIPELINE_JOBS_PAGE_SIZE = 100;
+const MAX_PIPELINE_JOBS_PAGES = 10;
 
 const glabCliRunner = createForgeCliRunner({
   binary: "glab",
@@ -608,7 +622,27 @@ const PULL_REQUEST_CHECK_STATUS_BY_PIPELINE_JOB_STATUS = {
   unknown: "pending",
 } as const satisfies Record<PipelineJobStatus, PullRequestCheck["status"]>;
 
-function toPullRequestCheck(job: z.infer<typeof GitLabPipelineJobSchema>): PullRequestCheck {
+function isCrossRepositoryMergeRequest(mr: GitLabMergeRequest): boolean {
+  if (mr.source_project_id == null || mr.target_project_id == null) {
+    throw new Error(
+      `Cannot tell whether merge request !${mr.iid} comes from a fork: glab returned no source or target project id`,
+    );
+  }
+  return mr.source_project_id !== mr.target_project_id;
+}
+
+function resolvePipelineProjectRef(mr: GitLabMergeRequest): string {
+  if (mr.head_pipeline?.project_id != null) {
+    return String(mr.head_pipeline.project_id);
+  }
+  if (mr.target_project_id != null) {
+    return String(mr.target_project_id);
+  }
+  const projectPath = extractProjectPath(mr.references?.full);
+  return projectPath ? encodeURIComponent(projectPath) : ":fullpath";
+}
+
+function toPullRequestCheck(job: GitLabPipelineJob): PullRequestCheck {
   const rawStatus = job.status.toLowerCase();
   const allowFailure = job.allow_failure ?? false;
 
@@ -635,9 +669,7 @@ function toPullRequestCheck(job: z.infer<typeof GitLabPipelineJobSchema>): PullR
   };
 }
 
-function toPullRequestChecks(
-  pipeline: z.infer<typeof GitLabPipelineDetailsSchema>,
-): PullRequestCheck[] {
+function toPullRequestChecks(pipeline: GitLabPipelineDetails): PullRequestCheck[] {
   return [...pipeline.jobs].sort((a, b) => a.id - b.id).map(toPullRequestCheck);
 }
 
@@ -668,7 +700,7 @@ function aggregateStageStatus(jobs: PipelineJob[]): PipelineJobStatus {
   return "unknown";
 }
 
-function toPipelineDetails(pipeline: z.infer<typeof GitLabPipelineDetailsSchema>): PipelineDetails {
+function toPipelineDetails(pipeline: GitLabPipelineDetails): PipelineDetails {
   // glab returns jobs newest-first; ascending id restores creation order.
   const jobs: PipelineJob[] = [...pipeline.jobs]
     .sort((a, b) => a.id - b.id)
@@ -709,7 +741,7 @@ function toPipelineDetails(pipeline: z.infer<typeof GitLabPipelineDetailsSchema>
   };
 }
 
-function toCheckDetails(pipeline: z.infer<typeof GitLabPipelineDetailsSchema>): CheckDetails {
+function toCheckDetails(pipeline: GitLabPipelineDetails): CheckDetails {
   return {
     checkRunId: pipeline.id,
     workflowRunId: null,
@@ -787,8 +819,9 @@ function assertSafeGlabPositional(value: string): void {
   }
 }
 
+// Some self-managed GitLab instances print merge request URLs without the `/-/` segment.
 function extractMergeRequestUrl(stdout: string): string | null {
-  const match = stdout.match(/https?:\/\/\S+\/-\/merge_requests\/\d+/);
+  const match = stdout.match(/https?:\/\/\S+?\/(?:-\/)?merge_requests\/\d+/);
   return match ? match[0] : null;
 }
 
@@ -926,19 +959,19 @@ function gitLabNumberQuery(query: string | undefined): string | null {
 
 export function createGitLabService(options: CreateGitLabServiceOptions = {}): ForgeService {
   const runner = options.runner ?? runGlabCommand;
-  const resolveGlab = createCachedCliPathResolver(options.resolveGlabPath ?? resolveGlabPath);
+  const resolveGlab = createForgeCliPathResolver("glab", options.resolveGlabPath);
   const resolveRemoteUrl = options.resolveRemoteUrl ?? defaultResolveRemoteUrl;
 
   async function runRaw(
     args: string[],
     runOptions: GlabCommandRunnerOptions,
   ): Promise<GlabCommandResult> {
-    const glabPath = await resolveGlab();
-    if (!glabPath) {
-      throw new GlabCliMissingError();
-    }
     try {
-      return await runner(args, runOptions);
+      return await runWithResolvedCliPath({
+        resolvePath: resolveGlab,
+        createMissingError: () => new GlabCliMissingError(),
+        run: (glabPath) => runner(args, { ...runOptions, executablePath: glabPath }),
+      });
     } catch (error) {
       throw glabCliRunner.normalizeError(error, { args, cwd: runOptions.cwd });
     }
@@ -1091,6 +1124,47 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     pipelineStatus: string | null;
   }
 
+  async function fetchPipelineJobs(
+    cwd: string,
+    projectRef: string,
+    pipelineId: number,
+  ): Promise<GitLabPipelineJob[]> {
+    const jobsById = new Map<number, GitLabPipelineJob>();
+    for (let page = 1; page <= MAX_PIPELINE_JOBS_PAGES; page += 1) {
+      const batch = await runJson(
+        [
+          "api",
+          `projects/${projectRef}/pipelines/${pipelineId}/jobs?per_page=${PIPELINE_JOBS_PAGE_SIZE}&page=${page}`,
+        ],
+        { cwd },
+        z.array(GitLabPipelineJobSchema),
+      );
+      for (const job of batch) {
+        jobsById.set(job.id, job);
+      }
+      if (batch.length < PIPELINE_JOBS_PAGE_SIZE) {
+        break;
+      }
+    }
+    return [...jobsById.values()];
+  }
+
+  async function fetchPipelineDetails(
+    cwd: string,
+    projectRef: string,
+    pipelineId: number,
+  ): Promise<GitLabPipelineDetails> {
+    const [pipeline, jobs] = await Promise.all([
+      runJson(
+        ["api", `projects/${projectRef}/pipelines/${pipelineId}`],
+        { cwd },
+        GitLabPipelineMetadataSchema,
+      ),
+      fetchPipelineJobs(cwd, projectRef, pipelineId),
+    ]);
+    return { ...pipeline, jobs };
+  }
+
   async function fetchPipelineChecks(
     cwd: string,
     mr: GitLabMergeRequest,
@@ -1099,10 +1173,10 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
       return { checks: [], pipelineStatus: null };
     }
     try {
-      const pipeline = await runJson(
-        ["ci", "get", "--merge-request", String(mr.iid), "--with-job-details", "-F", "json"],
-        { cwd },
-        GitLabPipelineDetailsSchema,
+      const pipeline = await fetchPipelineDetails(
+        cwd,
+        resolvePipelineProjectRef(mr),
+        mr.head_pipeline.id,
       );
       return { checks: toPullRequestChecks(pipeline), pipelineStatus: pipeline.status };
     } catch (error) {
@@ -1166,15 +1240,19 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     return issues.map(toIssueSummary);
   }
 
-  async function readOriginProject(cwd: string) {
-    const remoteUrl = await resolveRemoteUrl(cwd);
+  async function readOriginProject(input: { cwd: string; remoteUrl?: string | null }) {
+    const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+      cwd: input.cwd,
+      remoteUrl: input.remoteUrl,
+      loadRemoteUrl: resolveRemoteUrl,
+    });
     const projectPath = remoteUrl ? parseGitRemoteLocation(remoteUrl)?.path : null;
     if (!projectPath) {
       return null;
     }
     return runJson(
       ["api", `projects/${encodeURIComponent(projectPath)}`],
-      { cwd: cwd },
+      { cwd: input.cwd },
       GitLabProjectSchema,
     );
   }
@@ -1185,13 +1263,25 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
       if (!glabPath) {
         return false;
       }
-      const remoteUrl = await resolveRemoteUrl(input.cwd);
+      const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        loadRemoteUrl: resolveRemoteUrl,
+      });
       const host = remoteUrl ? parseGitLabHostFromRemoteUrl(remoteUrl) : null;
       if (!host) {
         return false;
       }
       try {
-        await runner(["auth", "status", "--hostname", host], { cwd: input.cwd });
+        await runWithResolvedCliPath({
+          resolvePath: resolveGlab,
+          createMissingError: () => new GlabCliMissingError(),
+          run: (resolvedPath) =>
+            runner(["auth", "status", "--hostname", host], {
+              cwd: input.cwd,
+              executablePath: resolvedPath,
+            }),
+        });
         return true;
       } catch {
         return false;
@@ -1199,7 +1289,7 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     },
 
     async getReferenceRepository(input): Promise<string | null> {
-      const project = await readOriginProject(input.cwd);
+      const project = await readOriginProject({ cwd: input.cwd, remoteUrl: input.remoteUrl });
       return project?.forked_from_project?.path_with_namespace ?? null;
     },
 
@@ -1210,7 +1300,10 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
           return null;
         }
         if (mapMergeRequestState(mr.state) !== "open") {
-          const project = await readOriginProject(input.cwd).catch(() => null);
+          const project = await readOriginProject({
+            cwd: input.cwd,
+            remoteUrl: resolveForgeRemoteUrl(input),
+          }).catch(() => null);
           if (isOnDefaultBranch(input, project?.default_branch)) {
             return null;
           }
@@ -1258,12 +1351,7 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
         headOwnerLogin: null,
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
-        isCrossRepository:
-          mr.source_project_id !== undefined &&
-          mr.source_project_id !== null &&
-          mr.target_project_id !== undefined &&
-          mr.target_project_id !== null &&
-          mr.source_project_id !== mr.target_project_id,
+        isCrossRepository: isCrossRepositoryMergeRequest(mr),
         headRefKind: "branch",
       };
     },
@@ -1370,25 +1458,29 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     },
 
     /**
-     * Fetches a pipeline's stages/jobs for the drill-down. Addressing it by MR
-     * iid uses `glab ci get --merge-request`, which requires a recent glab
-     * (roughly 1.40+); on an older CLI the command errors and the drill-down
-     * surfaces that failure. The `--pipeline-id` path works on older glab.
+     * Fetches a pipeline's stages and jobs via the GitLab REST API. When an MR
+     * iid is provided, reads the MR first and queries `head_pipeline.project_id`
+     * directly: `glab ci get --merge-request` queries the target project for the
+     * pipeline id and 404s on fork pipelines. Falls back to `:fullpath` when
+     * addressed by pipeline id alone.
      */
     async getCheckDetails(input: GetCheckDetailsOptions): Promise<CheckDetails> {
-      // Prefer addressing the change request's head pipeline by iid: glab then
-      // resolves a fork/detached MR pipeline in its source project, which
-      // `--pipeline-id` run in the checkout's target project would 404 on. Fall
-      // back to the pipeline id when no iid is available.
-      const selector =
-        input.changeRequestNumber !== undefined
-          ? ["--merge-request", String(input.changeRequestNumber)]
-          : ["--pipeline-id", String(input.checkRunId)];
-      const pipeline = await runJson(
-        ["ci", "get", ...selector, "--with-job-details", "-F", "json"],
-        { cwd: input.cwd },
-        GitLabPipelineDetailsSchema,
-      );
+      if (input.changeRequestNumber !== undefined) {
+        const mr = await viewMergeRequest(input.cwd, String(input.changeRequestNumber));
+        if (mr.head_pipeline?.id === undefined) {
+          throw new Error(`No pipeline found for merge request !${mr.iid}`);
+        }
+        const pipeline = await fetchPipelineDetails(
+          input.cwd,
+          resolvePipelineProjectRef(mr),
+          mr.head_pipeline.id,
+        );
+        return toCheckDetails(pipeline);
+      }
+      if (input.checkRunId === undefined) {
+        throw new Error("GitLab getCheckDetails requires a changeRequestNumber or checkRunId");
+      }
+      const pipeline = await fetchPipelineDetails(input.cwd, ":fullpath", input.checkRunId);
       return toCheckDetails(pipeline);
     },
 

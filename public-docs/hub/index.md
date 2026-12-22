@@ -3,7 +3,7 @@ title: Hub
 description: Automate coding agents on your Paseo daemons from GitHub, Linear, Slack, Discord, schedules, and webhooks.
 nav: Overview
 order: 60
-category: Hub
+category: Getting started
 ---
 
 # Hub

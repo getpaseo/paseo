@@ -263,11 +263,13 @@ function runWorker(argv: string[]): void {
   }
 
   function terminalMetadata(session: LocalTerminalSession) {
+    const defaultColors = session.getDefaultColors?.();
     return {
       ...session.getSize(),
       createdAt: session.createdAt,
       hasOutput: session.hasOutput(),
       title: session.getTitle(),
+      ...(defaultColors ? { defaultColors } : {}),
     };
   }
 
@@ -546,6 +548,17 @@ function runWorker(argv: string[]): void {
       case "setActivity": {
         await manager.setTerminalActivity(message.terminalId, message.state);
         sendToController({ type: "response", requestId: message.requestId, ok: true });
+        return;
+      }
+
+      case "setTitle": {
+        const renamed = await manager.setTerminalTitle(message.terminalId, message.title);
+        sendToController({
+          type: "response",
+          requestId: message.requestId,
+          ok: true,
+          result: renamed,
+        });
         return;
       }
 

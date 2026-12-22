@@ -68,41 +68,61 @@ vi.mock("@/components/adaptive-modal-sheet", async () => {
       children,
     );
   };
-  // Mirrors production AdaptiveTextInput: native-owned input seeded by
-  // initialValue, remounted (via key) when resetKey changes so the new
-  // initialValue takes effect.
-  const AdaptiveTextInput = ReactModule.forwardRef<HTMLInputElement, Record<string, unknown>>(
-    (props, ref) => {
-      const p = props as {
-        initialValue?: string;
-        defaultValue?: string;
-        editable?: boolean;
-        maxLength?: number;
-        testID?: string;
-        onChangeText?: (next: string) => void;
-        onSubmitEditing?: () => void;
-      };
-      adaptiveInputState.latestProps = {
-        onChangeText: p.onChangeText,
-        onSubmitEditing: p.onSubmitEditing,
-      };
-      return ReactModule.createElement("input", {
-        ref,
-        defaultValue: p.initialValue ?? p.defaultValue ?? "",
-        disabled: p.editable === false,
-        maxLength: p.maxLength,
-        "data-testid": p.testID,
-        onChange: (e: { target: { value: string } }) => p.onChangeText?.(e.target.value),
-        onKeyDown: (e: { key: string; preventDefault: () => void }) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            p.onSubmitEditing?.();
-          }
-        },
-      });
-    },
-  );
-  return { AdaptiveModalSheet, AdaptiveTextInput };
+  return { AdaptiveModalSheet };
+});
+
+vi.mock("@/components/ui/form-field", async () => {
+  const ReactModule = await import("react");
+  const FormTextInput = ReactModule.forwardRef<unknown, Record<string, unknown>>((props, ref) => {
+    const p = props as {
+      initialValue?: string;
+      defaultValue?: string;
+      editable?: boolean;
+      maxLength?: number;
+      testID?: string;
+      onChangeText?: (next: string) => void;
+      onSubmitEditing?: () => void;
+    };
+    const inputRef = ReactModule.useRef<HTMLInputElement | null>(null);
+    ReactModule.useImperativeHandle(ref, () => ({
+      focus: () => inputRef.current?.focus(),
+      blur: () => inputRef.current?.blur(),
+      isFocused: () => document.activeElement === inputRef.current,
+      getText: () => inputRef.current?.value ?? "",
+      replaceText: (text: string, selection?: { start: number; end: number }) => {
+        if (inputRef.current) {
+          inputRef.current.value = text;
+          if (selection) inputRef.current.setSelectionRange(selection.start, selection.end);
+        }
+      },
+      setSelection: (selection: { start: number; end: number }) => {
+        inputRef.current?.setSelectionRange(selection.start, selection.end);
+      },
+      reset: () => {
+        if (inputRef.current) inputRef.current.value = "";
+      },
+      getNativeRef: () => inputRef.current,
+    }));
+    adaptiveInputState.latestProps = {
+      onChangeText: p.onChangeText,
+      onSubmitEditing: p.onSubmitEditing,
+    };
+    return ReactModule.createElement("input", {
+      ref: inputRef,
+      defaultValue: p.initialValue ?? p.defaultValue ?? "",
+      disabled: p.editable === false,
+      maxLength: p.maxLength,
+      "data-testid": p.testID,
+      onChange: (e: { target: { value: string } }) => p.onChangeText?.(e.target.value),
+      onKeyDown: (e: { key: string; preventDefault: () => void }) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          p.onSubmitEditing?.();
+        }
+      },
+    });
+  });
+  return { FormTextInput };
 });
 
 vi.mock("@/components/ui/button", async () => {

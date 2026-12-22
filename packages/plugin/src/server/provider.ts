@@ -1,5 +1,14 @@
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { z } from "zod";
+import {
+  AGENT_MODE_PERMISSION_TIERS,
+  type AgentModePermissionTier,
+  type JsonValue,
+  type McpToolIdentity,
+} from "@getpaseo/protocol/agent-types";
+import { z, type ZodType } from "zod";
+import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
+import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
+
+export type { McpToolIdentity, ProviderConfigField };
 
 export const PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -12,7 +21,9 @@ export const PROVIDER_CAPABILITIES = [
   "session.can_stop_runtime",
   "session.archive",
   "session.configure",
+  "session.launch_wrap",
   "session.list",
+  "session.metrics",
   "session.persistence",
   "session.revert.both",
   "session.revert.conversation",
@@ -21,27 +32,140 @@ export const PROVIDER_CAPABILITIES = [
   "session.unarchive",
   "permission",
   "permission.tool_policy",
+  "request.cancel",
   "timeline.plugin",
 ] as const;
 
 export type ProviderCapability = (typeof PROVIDER_CAPABILITIES)[number];
 
-export interface ProviderRegistration {
+export const ProviderCatalogRefreshModeSchema = z.enum(["background", "on_demand"]);
+
+export type ProviderCatalogRefreshMode = z.infer<typeof ProviderCatalogRefreshModeSchema>;
+
+export const ProviderClientInfoSchema = z
+  .object({
+    name: z.string().min(1),
+    title: z.string().min(1).optional(),
+    version: z.string().min(1),
+  })
+  .strip();
+
+export type ProviderClientInfo = z.infer<typeof ProviderClientInfoSchema>;
+
+interface ProviderRegistrationBase {
   /** Activate only while agents.providers contains this provider ID, independently of enabled. */
   requiresConfiguration?: boolean;
+  /**
+   * How Paseo refreshes this provider's model/mode catalog:
+   * - `"background"`: refreshes passively on open and on the background timer (default for direct providers).
+   * - `"on_demand"`: discovers once when uncached or when the binary changes, caches on disk across restarts, and skips the background timer (default for ACP providers).
+   */
+  catalogRefresh?: ProviderCatalogRefreshMode;
+  authentication?: { sourceId: string; credentialType?: string };
   /** Equal keys share discovery within this provider. Include effective configuration and execution environment. */
   getCatalogCacheKey?(options: ProviderCatalogOptions): Promise<string | undefined>;
-  /** Default executable and arguments; the daemon resolves overrides before status/connect. */
-  command?: readonly [string, ...string[]];
+  /**
+   * Sessions can run behind an `agent.open.before` wrap: the connection offers `session.launch_wrap`
+   * and spawns each session as `[...config.wrap, command, ...args]`. Paseo publishes it on the
+   * provider snapshot before the first connection.
+   */
+  launchWrap?: boolean;
   status?(request: ProviderStatusRequest): Promise<ProviderStatus>;
   id: string;
   label: string;
   description?: string;
   /** Plugin-directory-relative path to a self-contained SVG file. */
   icon?: string;
+  /** http(s) page that helps users set up and troubleshoot the provider. Paseo opens it. */
+  docsUrl?: string;
   /** How users install the provider's CLI and which version they run. Every member is optional. */
   installation?: ProviderInstallation;
   connect(request: ProviderConnectRequest): Promise<ProviderConnection>;
+}
+
+/** Default executable and arguments; the daemon resolves overrides before status/connect. */
+type ProviderLaunchCommand = readonly [string, ...string[]];
+
+export type ProviderRegistration = ProviderRegistrationBase &
+  (
+    | { command?: ProviderLaunchCommand; instance?: undefined }
+    | {
+        /** Instances add their arguments to this command, so a provider with instances declares one. */
+        command: ProviderLaunchCommand;
+        /**
+         * Make this provider configurable per instance. Users can add more instances of it, each
+         * with its own settings, secrets and (when it opts in) directory.
+         */
+        instance: ProviderInstanceHooks;
+      }
+  );
+
+/** What Paseo hands every instance hook. One instance is one configured copy of a provider. */
+export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
+  /** The ID the user's configuration gives this instance. */
+  readonly id: string;
+  /** The ID of the registered provider this instance extends. */
+  readonly baseProvider: string;
+  /**
+   * The instance's own directory: absolute, no trailing slash, mode 0700. It keeps the daemon home's own spelling,
+   * so a consumer that needs one Unicode form (for example, to hash the path) normalizes it.
+   * Absent unless the user's configuration turns it on.
+   */
+  readonly instanceDir?: string;
+  /** Non-secret values, already validated by `instanceSettings.schema`. */
+  readonly settings: S;
+  /**
+   * Stored secrets by field key. Only `secret` fields appear here, and only the ones that are
+   * visible and set, so check a key before using it.
+   */
+  readonly secrets: Readonly<Record<string, string | undefined>>;
+  /** The environment the user configured explicitly for this instance. It wins over `resolveInstance`. */
+  readonly env: Readonly<Record<string, string>>;
+}
+
+/** How one instance launches, layered over the daemon's environment. */
+export interface ResolvedProviderInstance {
+  /** Added to the environment. The user's explicit `env` still wins. */
+  env?: Readonly<Record<string, string>>;
+  /** Removed from the environment first, so an ambient login cannot leak into this instance. */
+  unsetEnv?: readonly string[];
+  /** Arguments added to the provider's launch command. */
+  args?: readonly string[];
+  /** Instances that report the same key share one stored login and are signed in one at a time. */
+  credentialBindingKey?: string;
+}
+
+export interface ProviderInstanceHooks<
+  S extends Record<string, JsonValue> = Record<string, JsonValue>,
+> {
+  /** The settings users can edit. Secret fields are stored apart from the configuration. */
+  instanceSettings?: {
+    fields: readonly ProviderConfigField[];
+    schema: ZodType<S>;
+  };
+  /**
+   * Decide how the instance launches. Runs lazily, once per configuration. A required, visible
+   * `secret` field with no stored value stops the launch before this runs.
+   */
+  resolveInstance?(
+    ctx: ProviderInstanceContext<S>,
+  ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;
+  /** Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use. */
+  prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
+  /**
+   * Remove what the instance left outside `instanceDir`. Paseo then removes the directory and
+   * secrets. It runs even when the instance can no longer launch, such as after its key was
+   * cleared; `resolved` is then empty.
+   */
+  cleanupInstance?(
+    ctx: ProviderInstanceContext<S>,
+    resolved: ResolvedProviderInstance,
+  ): Promise<void>;
+  /** The command a user runs in a terminal to sign this instance in. */
+  signInCommand?(
+    ctx: ProviderInstanceContext<S>,
+    resolved: ResolvedProviderInstance,
+  ): Promise<readonly string[] | undefined> | readonly string[] | undefined;
 }
 
 export interface ProviderInstallation {
@@ -158,6 +282,7 @@ export type ProviderStatus = z.infer<typeof ProviderStatusSchema>;
 
 export interface ProviderConnectRequest {
   launch?: ProviderLaunch;
+  clientInfo?: ProviderClientInfo;
   versions: readonly number[];
   capabilities: readonly string[];
 }
@@ -209,6 +334,8 @@ export interface ProviderSessionConfig {
   providerOptions?: Readonly<Record<string, unknown>>;
   title?: string;
   persist: boolean;
+  /** Spawn the session as `[...wrap, command, ...args]`. Sent only with `session.launch_wrap`. */
+  wrap?: readonly [string, ...string[]];
 }
 
 export interface ProviderConfigChanges {
@@ -365,6 +492,11 @@ export type ProviderInput =
       sessionId: string;
       changes: ProviderConfigChanges;
     }
+  /**
+   * Rewind to the supplied `token`. Completing the request (`request.completed`) guarantees the
+   * plugin rewound to that exact point (removing that prompt and everything after it for
+   * `"conversation"` and `"both"`).
+   */
   | {
       type: "session.revert";
       requestId: string;
@@ -375,7 +507,13 @@ export type ProviderInput =
   | { type: "session.archive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.unarchive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.can_stop_runtime"; requestId: string; sessionId: string }
-  | { type: "session.close"; requestId: string; sessionId: string };
+  | { type: "session.close"; requestId: string; sessionId: string }
+  /**
+   * Paseo stopped waiting for the request with this `requestId`, such as a catalogue refresh that
+   * passed its deadline. Stop its work and release what it started; Paseo ignores later events for
+   * it. Sent only when the connection offers `request.cancel`.
+   */
+  | { type: "request.cancel"; requestId: string };
 
 export interface ProviderThinkingOption {
   id: string;
@@ -398,12 +536,16 @@ export interface ProviderModel {
   defaultThinkingOptionId?: string;
 }
 
+export type ProviderModePermissionTier = AgentModePermissionTier;
+
 export interface ProviderMode {
   id: string;
   label: string;
   description?: string;
   icon?: string;
   colorTier?: string;
+  /** Security tier used for MCP mode-ceiling checks; independent of display `colorTier` and `isUnattended`. */
+  permissionTier?: ProviderModePermissionTier;
   isUnattended?: boolean;
 }
 
@@ -516,6 +658,8 @@ export interface ProviderPermissionAction {
 export interface ProviderPermissionRequest {
   id: string;
   name: string;
+  /** Set when the request is for an MCP tool. */
+  mcp?: McpToolIdentity;
   kind: "tool" | "plan" | "question" | "mode" | "other";
   title?: string;
   description?: string;
@@ -547,6 +691,17 @@ export interface ProviderUsage {
   totalCostUsd?: number;
   contextWindowMaxTokens?: number;
   contextWindowUsedTokens?: number;
+}
+
+/**
+ * One row of provider-owned detail about a session or a turn. Format `value` for
+ * reading: Paseo shows it as given.
+ */
+export interface ProviderMetric {
+  label: string;
+  value: string;
+  /** Colors the value. Omit it for an ordinary value. */
+  tone?: "default" | "ok" | "warning" | "danger";
 }
 
 interface ProviderTimelineIdentity {
@@ -636,6 +791,8 @@ type ProviderToolCallItem = ProviderTimelineIdentity & {
   type: "tool_call";
   callId: string;
   name: string;
+  /** Set when the call is to an MCP tool. */
+  mcp?: McpToolIdentity;
   detail: ProviderToolCallDetail;
   metadata?: Readonly<Record<string, JsonValue>>;
 } & (
@@ -724,8 +881,19 @@ export type ProviderEvent =
       turnId: string;
       state: "started" | "completed" | "failed" | "canceled";
       error?: ProviderError;
+      /** Shown on the turn's footer. Read when `state` is `"completed"`. */
+      metrics?: readonly ProviderMetric[];
     }
   | { type: "session.usage"; sessionId: string; turnId?: string; usage: ProviderUsage }
+  | {
+      type: "session.metrics";
+      sessionId: string;
+      /**
+       * Replaces the metrics shown for the session. An empty list clears them. Publish only when
+       * `session.metrics` was negotiated: a Paseo that does not offer it rejects this event.
+       */
+      metrics: readonly ProviderMetric[];
+    }
   | { type: "session.config"; sessionId: string; config: ProviderConfigState }
   | { type: "session.commands"; sessionId: string; commands: ProviderCommand[] }
   | { type: "session.permission"; sessionId: string; request: ProviderPermissionRequest }
@@ -769,6 +937,8 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
   switch (input.type) {
     case "session.can_stop_runtime":
       return ["session.can_stop_runtime"];
+    case "request.cancel":
+      return ["request.cancel"];
     case "catalog":
     case "session.interrupt":
     case "session.close":
@@ -779,6 +949,7 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
       const capabilities: ProviderCapability[] = [];
       if (input.persistence) capabilities.push("session.persistence");
       if (input.config.toolPolicy) capabilities.push("permission.tool_policy");
+      if (input.config.wrap) capabilities.push("session.launch_wrap");
       return capabilities;
     }
     case "session.prompt":
@@ -824,7 +995,7 @@ const mcpServerSchema = z.discriminatedUnion("type", [
       env: z.record(z.string(), z.string()).optional(),
       alwaysLoad: z.boolean().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("http"),
@@ -832,7 +1003,7 @@ const mcpServerSchema = z.discriminatedUnion("type", [
       headers: z.record(z.string(), z.string()).optional(),
       alwaysLoad: z.boolean().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("sse"),
@@ -840,15 +1011,15 @@ const mcpServerSchema = z.discriminatedUnion("type", [
       headers: z.record(z.string(), z.string()).optional(),
       alwaysLoad: z.boolean().optional(),
     })
-    .strict(),
+    .strip(),
 ]);
 const toolPolicySchema = z
   .object({
     preapproved: z.array(
-      z.object({ kind: z.literal("mcp"), server: idSchema, tool: idSchema }).strict(),
+      z.object({ kind: z.literal("mcp"), server: idSchema, tool: idSchema }).strip(),
     ),
   })
-  .strict();
+  .strip();
 const providerPermissionResponseSchema: z.ZodType<ProviderPermissionResponse> =
   z.discriminatedUnion("behavior", [
     z
@@ -882,8 +1053,9 @@ const sessionConfigSchema = z
     providerOptions: z.record(z.string(), z.unknown()).optional(),
     title: z.string().optional(),
     persist: z.boolean(),
+    wrap: z.tuple([z.string().min(1)], z.string()).optional(),
   })
-  .strict();
+  .strip();
 const externalResourceSchema = z
   .object({
     provider: z.string(),
@@ -904,8 +1076,8 @@ const reviewContextLineSchema = z
   })
   .strip();
 const providerContentSchema: z.ZodType<ProviderContent> = z.union([
-  z.object({ type: z.literal("text"), text: z.string() }).strict(),
-  z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() }).strict(),
+  z.object({ type: z.literal("text"), text: z.string() }).strip(),
+  z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() }).strip(),
   z
     .object({
       type: z.literal("forge_change_request"),
@@ -1005,14 +1177,14 @@ const promptSchema = z
   .object({
     clientMessageId: idSchema,
     delivery: z.enum(["auto", "steer"]),
-    input: z.union([
-      z.object({ type: z.literal("message"), content: z.array(providerContentSchema) }).strict(),
-      z.object({ type: z.literal("command"), name: idSchema, arguments: z.string() }).strict(),
+    input: z.discriminatedUnion("type", [
+      z.object({ type: z.literal("message"), content: z.array(providerContentSchema) }).strip(),
+      z.object({ type: z.literal("command"), name: idSchema, arguments: z.string() }).strip(),
     ]),
     outputSchema: z.json().optional(),
     clearPendingPermissions: z.boolean().optional(),
   })
-  .strict();
+  .strip();
 const configChangesSchema = z
   .object({
     model: z.string().nullable().optional(),
@@ -1021,12 +1193,10 @@ const configChangesSchema = z
     providerOptions: jsonObjectSchema.optional(),
     settings: jsonObjectSchema.optional(),
   })
-  .strict();
+  .strip();
 
 export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnion("type", [
-  z
-    .object({ type: z.literal("catalog"), requestId: idSchema, cwd: z.string().optional() })
-    .strict(),
+  z.object({ type: z.literal("catalog"), requestId: idSchema, cwd: z.string().optional() }).strip(),
   z
     .object({
       type: z.literal("sessions"),
@@ -1035,7 +1205,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       cwd: z.string().optional(),
       limit: z.number().int().positive().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.open"),
@@ -1045,13 +1215,13 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       persistence: persistenceSchema.optional(),
       history: z.enum(["replay", "skip"]),
     })
-    .strict(),
+    .strip(),
   z
     .object({ type: z.literal("session.prompt"), sessionId: idSchema, prompt: promptSchema })
-    .strict(),
+    .strip(),
   z
     .object({ type: z.literal("session.interrupt"), requestId: idSchema, sessionId: idSchema })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.permission"),
@@ -1059,7 +1229,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       permissionId: idSchema,
       response: providerPermissionResponseSchema,
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.configure"),
@@ -1067,7 +1237,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       sessionId: idSchema,
       changes: configChangesSchema,
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.revert"),
@@ -1076,31 +1246,33 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       token: z.json(),
       scope: z.enum(["conversation", "files", "both"]),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.archive"),
       requestId: idSchema,
       persistence: persistenceSchema,
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.unarchive"),
       requestId: idSchema,
       persistence: persistenceSchema,
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("session.can_stop_runtime"),
       requestId: idSchema,
       sessionId: idSchema,
     })
-    .strict(),
-  z.object({ type: z.literal("session.close"), requestId: idSchema, sessionId: idSchema }).strict(),
+    .strip(),
+  z.object({ type: z.literal("session.close"), requestId: idSchema, sessionId: idSchema }).strip(),
+  z.object({ type: z.literal("request.cancel"), requestId: idSchema }).strip(),
 ]);
 
+const modePermissionTierSchema = z.enum(AGENT_MODE_PERMISSION_TIERS);
 const modeSchema = z
   .object({
     id: idSchema,
@@ -1108,6 +1280,7 @@ const modeSchema = z
     description: z.string().optional(),
     icon: z.string().optional(),
     colorTier: z.string().optional(),
+    permissionTier: modePermissionTierSchema.optional(),
     isUnattended: z.boolean().optional(),
   })
   .strip();
@@ -1230,6 +1403,13 @@ const usageSchema = z
     totalCostUsd: z.number().optional(),
     contextWindowMaxTokens: z.number().optional(),
     contextWindowUsedTokens: z.number().optional(),
+  })
+  .strip();
+const metricSchema = z
+  .object({
+    label: z.string(),
+    value: z.string(),
+    tone: z.enum(["default", "ok", "warning", "danger"]).optional(),
   })
   .strip();
 const worktreeCommandSchema = z
@@ -1356,12 +1536,14 @@ const toolCallDetailSchema: z.ZodType<ProviderToolCallDetail> = z.discriminatedU
   z.object({ type: z.literal("plan"), text: z.string() }).strip(),
   z.object({ type: z.literal("unknown"), input: z.json(), output: z.json() }).strip(),
 ]);
+const mcpToolIdentitySchema = z.object({ server: z.string(), tool: z.string() }).strip();
 const timelineIdentityShape = { id: idSchema, revertToken: z.json().optional() };
 const toolCallBaseShape = {
   ...timelineIdentityShape,
   type: z.literal("tool_call"),
   callId: idSchema,
   name: z.string(),
+  mcp: mcpToolIdentitySchema.optional(),
   detail: toolCallDetailSchema,
   metadata: jsonObjectSchema.optional(),
 };
@@ -1447,6 +1629,7 @@ const providerPermissionRequestSchema: z.ZodType<ProviderPermissionRequest> = z
   .object({
     id: idSchema,
     name: z.string(),
+    mcp: mcpToolIdentitySchema.optional(),
     kind: z.enum(["tool", "plan", "question", "mode", "other"]),
     title: z.string().optional(),
     description: z.string().optional(),
@@ -1537,7 +1720,7 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       type: z.literal("session.prompt_result"),
       sessionId: idSchema,
       clientMessageId: idSchema,
-      result: z.union([
+      result: z.discriminatedUnion("type", [
         z.object({ type: z.literal("turn"), turnId: idSchema }).strip(),
         z.object({ type: z.literal("steer"), turnId: idSchema }).strip(),
         z.object({ type: z.literal("completed") }).strip(),
@@ -1552,6 +1735,7 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       turnId: idSchema,
       state: z.enum(["started", "completed", "failed", "canceled"]),
       error: providerErrorSchema.optional(),
+      metrics: z.array(metricSchema).optional(),
     })
     .strip(),
   z
@@ -1560,6 +1744,13 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       sessionId: idSchema,
       turnId: idSchema.optional(),
       usage: usageSchema,
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.metrics"),
+      sessionId: idSchema,
+      metrics: z.array(metricSchema),
     })
     .strip(),
   z
@@ -1598,3 +1789,25 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
     })
     .strip(),
 ]);
+
+// The daemon and a plugin are built against different versions of this package, so both readers
+// ignore keys they do not know and skip list elements of a kind they do not know. New behavior a
+// reader must not ignore is negotiated through provider capabilities.
+
+/** Reads input from Paseo. Throws when it is not valid input this plugin understands. */
+export function parseProviderInput(input: unknown): ProviderInput {
+  const result = safeParseSkippingUnknownVariants(ProviderInputSchema, input);
+  if (!result.success) throw result.error;
+  return result.data;
+}
+
+/**
+ * Reads an event from a provider. Returns `null` for an event of a kind this Paseo does not know,
+ * which the caller drops; throws when the event is malformed.
+ */
+export function parseProviderEvent(event: unknown): ProviderEvent | null {
+  const result = safeParseSkippingUnknownVariants(ProviderEventSchema, event);
+  if (result.success) return result.data;
+  if (result.unknownVariant) return null;
+  throw result.error;
+}

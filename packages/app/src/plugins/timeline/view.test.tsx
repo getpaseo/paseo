@@ -38,6 +38,7 @@ vi.mock("../icons", () => ({
   pluginIconComponent: () => () => null,
 }));
 
+import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { PluginTimelineItemView } from "./view";
 
@@ -109,11 +110,13 @@ const daemonClient = {} as DaemonClient;
 beforeEach(() => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  pluginExecutionApprovals.setDecision("host-1", "reports", "approved");
 });
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   for (const container of containers.splice(0)) container.remove();
   pluginRegistry.removeHost("host-1");
+  pluginExecutionApprovals.clearHost("host-1");
   selectedHost.client = null;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

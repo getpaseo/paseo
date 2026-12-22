@@ -189,4 +189,28 @@ describe("backfillWorkspaceIdForLegacyAgents", () => {
     expect(migrated).toBe(0);
     expect((await agentStorage.get("legacy-agent"))?.workspaceId).toBeUndefined();
   });
+
+  test("reads no workspaces when every agent already has an owner", async () => {
+    await workspaceRegistry.upsert(workspaceRecord("/tmp/repo", "ws-repo"));
+    await seedLegacyAgent("/tmp/repo", "stamped-agent");
+    await agentStorage.upsert({
+      ...(await agentStorage.get("stamped-agent"))!,
+      workspaceId: "ws-repo",
+    });
+    let workspaceListings = 0;
+
+    const migrated = await backfillWorkspaceIdForLegacyAgents({
+      agentStorage,
+      workspaceRegistry: {
+        listAll: () => {
+          workspaceListings += 1;
+          return workspaceRegistry.listAll();
+        },
+      },
+      logger: createTestLogger(),
+    });
+
+    expect(migrated).toBe(0);
+    expect(workspaceListings).toBe(0);
+  });
 });
