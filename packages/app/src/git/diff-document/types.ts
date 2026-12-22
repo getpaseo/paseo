@@ -3,8 +3,19 @@ import type { InlineReviewActions } from "@/review";
 import type { ReviewableDiffTarget } from "@/utils/diff-layout";
 import type { DiffHorizontalOffsets } from "./horizontal-offsets";
 
+/** A line of a diff, found again whatever the heights of the lines above it. */
+export interface ScrollPosition {
+  path: string;
+  /** -1 for the file's header. */
+  rowIndex: number;
+  /** How far below the row, or the header, the top of the viewport sits. */
+  into: number;
+}
+
 export interface DiffScrollState {
   verticalOffset: number;
+  /** Set by the surface whose line heights are not known until mounted. */
+  verticalPosition?: ScrollPosition;
   horizontalOffsets: DiffHorizontalOffsets;
 }
 

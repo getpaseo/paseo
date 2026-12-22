@@ -7,11 +7,13 @@ import {
   type DaemonAuthFailureReason,
   type DaemonHelloRejection,
 } from "@getpaseo/client/internal/daemon-client";
-import type { DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClientConfig, DeviceKeyStore } from "@getpaseo/client/internal/daemon-client";
 import type { HostConnection } from "@/types/host-connection";
 import { createAppFrameCodecs } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
+import { isLocalIpcConnection } from "@/utils/connection-selection";
+import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { getOrCreateClientId } from "./client-id";
 import { resolveAppVersion } from "./app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
@@ -38,6 +40,7 @@ export interface DaemonProbeClient {
 export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient> {
   createLogger: typeof createHostLogger;
   getClientId(): Promise<string>;
+  getDeviceKeyStore?: () => DeviceKeyStore;
   resolveAppVersion(): string | null;
   resolveClientIdentity?: typeof resolveAppClientIdentity;
   createDesktopTransportFactory(): DaemonClientConfig["transportFactory"] | null;
@@ -45,15 +48,41 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
   createClient(config: DaemonClientConfig): TClient;
 }
 
-const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
+export const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
   createLogger: createHostLogger,
   getClientId: getOrCreateClientId,
+  getDeviceKeyStore: getAppDeviceKeyStore,
   resolveAppVersion,
   resolveClientIdentity: resolveAppClientIdentity,
   createDesktopTransportFactory: createDesktopDaemonTransportFactory,
   buildDesktopTransportUrl: buildDesktopDaemonTransportUrl,
   createClient: (config) => new DaemonClient(config),
 };
+
+function buildRelayClientConfig(input: {
+  connection: Extract<HostConnection, { type: "relay" }>;
+  serverId: string | undefined;
+  base: Omit<DaemonClientConfig, "url">;
+}): DaemonClientConfig {
+  if (!input.serverId) {
+    throw new Error("serverId is required to probe a relay connection");
+  }
+  const { connection, serverId, base } = input;
+  return {
+    ...base,
+    url: buildRelayWebSocketUrl({
+      endpoint: connection.relayEndpoint,
+      useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+      serverId,
+      ...(connection.routeId ? { routeId: connection.routeId } : {}),
+    }),
+    e2ee: {
+      enabled: true,
+      daemonPublicKeyB64: connection.daemonPublicKeyB64,
+      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
+    },
+  };
+}
 
 function buildRemoteSshClientConfig(input: {
   connection: Extract<HostConnection, { type: "remoteSsh" }>;
@@ -151,18 +180,59 @@ export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailur
   return getDaemonAuthFailureReason(error);
 }
 
+interface ClientConfigOptions {
+  capabilities?: DaemonClientConfig["capabilities"];
+  trace?: DaemonClientConfig["trace"];
+  createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+  password?: string;
+  invite?: string;
+}
+
+interface BaseClientConfigInput {
+  clientId: string;
+  deviceKeyStore: DeviceKeyStore | undefined;
+  appIdentity: ReturnType<typeof resolveAppClientIdentity>;
+  appVersion: string | null;
+  connection: HostConnection;
+  desktopTransportFactory: DaemonClientConfig["transportFactory"] | null;
+  serverId?: string;
+  options: ClientConfigOptions;
+}
+
+function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientConfig, "url"> {
+  const { options, connection, desktopTransportFactory } = input;
+  const usesDesktopBridge = connection.type === "directSocket" || connection.type === "directPipe";
+  return {
+    clientId: input.clientId,
+    clientType: input.appIdentity.clientType,
+    clientInfo: input.appIdentity.clientInfo,
+    appVersion: input.appVersion ?? undefined,
+    suppressSendErrors: true,
+    webSocketFactory: createAppWebSocketFactory(),
+    frameCodecs: createAppFrameCodecs(),
+    reconnect: { enabled: false },
+    password: options.password,
+    ...(input.deviceKeyStore ? { deviceKeyStore: input.deviceKeyStore } : {}),
+    // Each invitation enrolls its own key: the saved one belongs to the account it already signs in.
+    ...(options.invite ? { invite: options.invite, deviceAuthMode: "enroll" as const } : {}),
+    ...(input.serverId ? { serverId: input.serverId } : {}),
+    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
+    createPluginClientBundleStore: options.createPluginClientBundleStore,
+    ...(usesDesktopBridge && desktopTransportFactory
+      ? { transportFactory: desktopTransportFactory }
+      : {}),
+  };
+}
+
 export async function buildClientConfig(
   connection: HostConnection,
   serverId?: string,
-  options: {
-    capabilities?: DaemonClientConfig["capabilities"];
-    trace?: DaemonClientConfig["trace"];
-    createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
-    password?: string;
-  } = {},
+  options: ClientConfigOptions = {},
   deps: Pick<
     DaemonConnectionDependencies<DaemonProbeClient>,
     | "getClientId"
+    | "getDeviceKeyStore"
     | "resolveAppVersion"
     | "resolveClientIdentity"
     | "createDesktopTransportFactory"
@@ -172,26 +242,17 @@ export async function buildClientConfig(
   if (connection.type === "routed")
     throw new Error("Routed host connections are resolved by HostRuntime");
   const clientId = await deps.getClientId();
-  const appIdentity = (deps.resolveClientIdentity ?? resolveAppClientIdentity)();
   const desktopTransportFactory = deps.createDesktopTransportFactory();
-  const base = {
+  const base = buildBaseClientConfig({
     clientId,
-    clientType: appIdentity.clientType,
-    clientInfo: appIdentity.clientInfo,
-    appVersion: deps.resolveAppVersion() ?? undefined,
-    suppressSendErrors: true,
-    webSocketFactory: createAppWebSocketFactory(),
-    frameCodecs: createAppFrameCodecs(),
-    reconnect: { enabled: false },
-    password: options.password,
-    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
-    ...(options.trace ? { trace: options.trace } : {}),
-    createPluginClientBundleStore: options.createPluginClientBundleStore,
-    ...((connection.type === "directSocket" || connection.type === "directPipe") &&
-    desktopTransportFactory
-      ? { transportFactory: desktopTransportFactory }
-      : {}),
-  };
+    deviceKeyStore: isLocalIpcConnection(connection) ? undefined : deps.getDeviceKeyStore?.(),
+    appIdentity: (deps.resolveClientIdentity ?? resolveAppClientIdentity)(),
+    appVersion: deps.resolveAppVersion(),
+    connection,
+    desktopTransportFactory,
+    serverId,
+    options,
+  });
 
   if (connection.type === "directSocket" || connection.type === "directPipe") {
     return {
@@ -219,34 +280,26 @@ export async function buildClientConfig(
     };
   }
 
-  if (!serverId) {
-    throw new Error("serverId is required to probe a relay connection");
-  }
+  return buildRelayClientConfig({ connection, serverId, base });
+}
 
-  return {
-    ...base,
-    url: buildRelayWebSocketUrl({
-      endpoint: connection.relayEndpoint,
-      useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
-      serverId,
-    }),
-    e2ee: {
-      enabled: true,
-      daemonPublicKeyB64: connection.daemonPublicKeyB64,
-      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
-    },
-  };
+export interface DaemonProbeResult<TClient extends DaemonProbeClient> {
+  client: TClient;
+  serverId: string;
+  hostname: string | null;
+  /** The daemon took the invitation. An older one admits the connection and leaves it unused. */
+  redeemedInvite: boolean;
 }
 
 export function connectAndProbe(
   config: DaemonClientConfig,
   timeoutMs: number,
-): Promise<{ client: DaemonClient; serverId: string; hostname: string | null }>;
+): Promise<DaemonProbeResult<DaemonClient>>;
 export function connectAndProbe<TClient extends DaemonProbeClient>(
   config: DaemonClientConfig,
   timeoutMs: number,
   deps: Pick<DaemonConnectionDependencies<TClient>, "createClient">,
-): Promise<{ client: TClient; serverId: string; hostname: string | null }>;
+): Promise<DaemonProbeResult<TClient>>;
 export function connectAndProbe(
   config: DaemonClientConfig,
   timeoutMs: number,
@@ -254,79 +307,85 @@ export function connectAndProbe(
     DaemonConnectionDependencies<DaemonProbeClient>,
     "createClient"
   > = defaultDaemonConnectionDependencies,
-): Promise<{ client: DaemonProbeClient; serverId: string; hostname: string | null }> {
-  const client = deps.createClient(config);
+): Promise<DaemonProbeResult<DaemonProbeClient>> {
+  let redeemedInvite = false;
+  const client = deps.createClient({
+    ...config,
+    onInviteConsumed: () => {
+      redeemedInvite = true;
+    },
+  });
 
-  return new Promise<{ client: DaemonProbeClient; serverId: string; hostname: string | null }>(
-    (resolve, reject) => {
-      const timer = setTimeout(() => {
-        void client.close().catch(() => undefined);
-        reject(
-          new DaemonConnectionTestError("Connection timed out", {
-            reason: "Connection timed out",
-            lastError: client.lastError ?? null,
-          }),
-        );
-      }, timeoutMs);
+  return new Promise<DaemonProbeResult<DaemonProbeClient>>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      void client.close().catch(() => undefined);
+      reject(
+        new DaemonConnectionTestError("Connection timed out", {
+          reason: "Connection timed out",
+          lastError: client.lastError ?? null,
+        }),
+      );
+    }, timeoutMs);
 
-      void client
-        .connect()
-        .then(() => {
-          clearTimeout(timer);
-          const serverInfo = client.getLastServerInfoMessage();
-          if (!serverInfo) {
-            void client.close().catch(() => undefined);
-            reject(
-              new DaemonConnectionTestError("Missing server info message", {
-                reason: "Missing server info message",
-                lastError: client.lastError ?? null,
-              }),
-            );
-            return;
-          }
-          resolve({
-            client,
-            serverId: serverInfo.serverId,
-            hostname: serverInfo.hostname,
-          });
-          return;
-        })
-        .catch((error) => {
-          clearTimeout(timer);
-          const reason = normalizeNonEmptyString(
-            error instanceof Error ? error.message : String(error),
-          );
-          const lastError = normalizeNonEmptyString(client.lastError);
-          const legacyAuthFailure =
-            getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
-          const helloRejection =
-            getDaemonHelloRejection(error) ??
-            client.helloRejection ??
-            (legacyAuthFailure
-              ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
-              : null);
-          const authFailureReason = deriveAuthFailureReason(helloRejection);
-          const message = helloRejection
-            ? createHelloRejectedError(helloRejection).message
-            : pickBestReason(reason, lastError);
+    void client
+      .connect()
+      .then(() => {
+        clearTimeout(timer);
+        const serverInfo = client.getLastServerInfoMessage();
+        if (!serverInfo) {
           void client.close().catch(() => undefined);
           reject(
-            new DaemonConnectionTestError(message, {
-              reason,
-              lastError,
-              helloRejection,
-              authFailureReason,
+            new DaemonConnectionTestError("Missing server info message", {
+              reason: "Missing server info message",
+              lastError: client.lastError ?? null,
             }),
           );
+          return;
+        }
+        resolve({
+          client,
+          serverId: serverInfo.serverId,
+          hostname: serverInfo.hostname,
+          redeemedInvite,
         });
-    },
-  );
+        return;
+      })
+      .catch((error) => {
+        clearTimeout(timer);
+        const reason = normalizeNonEmptyString(
+          error instanceof Error ? error.message : String(error),
+        );
+        const lastError = normalizeNonEmptyString(client.lastError);
+        const legacyAuthFailure =
+          getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
+        const helloRejection =
+          getDaemonHelloRejection(error) ??
+          client.helloRejection ??
+          (legacyAuthFailure
+            ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
+            : null);
+        const authFailureReason = deriveAuthFailureReason(helloRejection);
+        const message = helloRejection
+          ? createHelloRejectedError(helloRejection).message
+          : pickBestReason(reason, lastError);
+        void client.close().catch(() => undefined);
+        reject(
+          new DaemonConnectionTestError(message, {
+            reason,
+            lastError,
+            helloRejection,
+            authFailureReason,
+          }),
+        );
+      });
+  });
 }
 
 interface ProbeOptions {
   serverId?: string;
   timeoutMs?: number;
   password?: string;
+  invite?: string;
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
@@ -342,17 +401,17 @@ function resolveTimeout(connection: HostConnection, options?: ProbeOptions): num
 export function connectToDaemon(
   connection: HostConnection,
   options?: ProbeOptions,
-): Promise<{ client: DaemonClient; serverId: string; hostname: string | null }>;
+): Promise<DaemonProbeResult<DaemonClient>>;
 export function connectToDaemon<TClient extends DaemonProbeClient>(
   connection: HostConnection,
   options: ProbeOptions | undefined,
   deps: DaemonConnectionDependencies<TClient>,
-): Promise<{ client: TClient; serverId: string; hostname: string | null }>;
+): Promise<DaemonProbeResult<TClient>>;
 export async function connectToDaemon(
   connection: HostConnection,
   options?: ProbeOptions,
   deps: DaemonConnectionDependencies<DaemonProbeClient> = defaultDaemonConnectionDependencies,
-): Promise<{ client: DaemonProbeClient; serverId: string; hostname: string | null }> {
+): Promise<DaemonProbeResult<DaemonProbeClient>> {
   const config = await buildClientConfig(connection, options?.serverId, options, deps);
   let serverId = options?.serverId;
   config.logger = deps.createLogger(() => serverId);

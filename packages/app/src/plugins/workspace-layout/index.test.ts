@@ -19,7 +19,11 @@ import {
   selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
-import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import {
+  seedSessionHostClient,
+  seedSessionHosts,
+  seedSessionWorkspaces,
+} from "@/test/seed-session";
 import { workspaceRef } from "@/workspace/ref";
 import { createPluginAgentActionContext, createPluginWorkspaceActionContext } from "../actions";
 import { createPluginClientStateSource } from "../client-state/source";
@@ -52,6 +56,22 @@ function createFakeDaemon() {
   return {
     archived,
     client: {
+      clientId: "layout-test-client",
+      helloRejection: null,
+      authFailureReason: null,
+      lastError: null,
+      getConnectionState: () => ({ status: "connected" }),
+      getLastLivenessRttMs: () => 1,
+      measureLatency: async () => 1,
+      setReconnectEnabled: () => undefined,
+      close: async () => undefined,
+      subscribeConnectionStatus: (listener: (state: { status: "connected" }) => void) => {
+        listener({ status: "connected" });
+        return () => undefined;
+      },
+      getLastServerInfoMessage: () => null,
+      subscribeRawMessages: () => () => undefined,
+      on: () => () => undefined,
       observeEvents: () => ({
         ready: Promise.resolve({ subscriptionId: "events" }),
         subscribe: () => () => undefined,
@@ -229,10 +249,34 @@ let leaveScreen = () => {};
 
 /** The app's navigation, showing a workspace of a host, or a screen that is not a workspace. */
 function showScreen(workspaceId: string | null, serverId = SERVER_ID): void {
-  const route = workspaceId
-    ? { name: "workspace/[workspaceId]/index", params: { serverId, workspaceId } }
-    : { name: "settings/[section]", params: {} };
-  const container = { isReady: () => true, getCurrentRoute: () => route };
+  const rootState = workspaceId
+    ? {
+        index: 0,
+        routes: [
+          {
+            name: "h/[serverId]",
+            params: { serverId },
+            state: {
+              index: 0,
+              routes: [
+                {
+                  name: "workspace/[workspaceId]/index",
+                  params: { serverId, workspaceId },
+                },
+              ],
+            },
+          },
+        ],
+      }
+    : {
+        index: 0,
+        routes: [{ name: "settings/[section]", params: {} }],
+      };
+  const container = {
+    isReady: () => true,
+    getRootState: () => rootState,
+    getState: () => rootState,
+  };
   leaveScreen();
   leaveScreen = registerWorkspaceRouteNavigationRef({
     current: container,
@@ -263,7 +307,7 @@ beforeEach(async () => {
   await vi.waitFor(() =>
     expect(useSessionStore.getState().sessions[SERVER_ID]?.hasRestoredCachedDirectory).toBe(true),
   );
-  useSessionStore.getState().updateSessionClient(SERVER_ID, daemon.client);
+  await seedSessionHostClient(SERVER_ID, daemon.client);
   seedSessionWorkspaces(SERVER_ID, new Map([[WORKSPACE_ID, descriptor()]]));
   install();
   showScreen(WORKSPACE_ID);
@@ -320,6 +364,17 @@ describe("reading the layout", () => {
 
     layout.open(file("src/a.ts"));
     expect(layout.get()).not.toBe(before);
+  });
+
+  it("notifies an approved observer when another plugin is blocked without registry changes", () => {
+    const layout = handle();
+    const { tabId } = layout.open({ panelId: "other/board" });
+    expect(tab(layout, tabId).title).toBe("board");
+    const titles: string[] = [];
+    const unsubscribe = layout.subscribe(() => titles.push(tab(layout, tabId).title));
+    pluginExecutionApprovals.setDecision(SERVER_ID, "other", "declined");
+    unsubscribe();
+    expect(titles).toEqual(["Blocked on this device"]);
   });
 
   it("reports changes to subscribers, including titles and unsaved work", () => {

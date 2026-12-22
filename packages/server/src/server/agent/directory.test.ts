@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { buildStoredAgentPayload } from "./agent-projections.js";
-import { AgentStorage } from "./agent-storage.js";
-import { AgentDirectory, type BackgroundVisibility } from "./directory.js";
+import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import { AgentDirectory, createFetchAgentsPager, type BackgroundVisibility } from "./directory.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 
 const NOW = "2026-03-01T12:00:00.000Z";
@@ -15,6 +15,8 @@ const NOW = "2026-03-01T12:00:00.000Z";
 let home: string;
 let storage: AgentStorage;
 let directory: AgentDirectory;
+let registeredProviders: string[];
+let projected: string[];
 
 function workspace(workspaceId: string, background: boolean): PersistedWorkspaceRecord {
   return {
@@ -46,6 +48,8 @@ beforeEach(async () => {
   await storage.upsert({ ...base, id: "in-background-workspace", workspaceId: "hidden" });
   await storage.upsert({ ...base, id: "internal", workspaceId: "open", internal: true });
   const workspaces = [workspace("open", false), workspace("hidden", true)];
+  registeredProviders = ["codex"];
+  projected = [];
   directory = new AgentDirectory({
     storage,
     manager: { listAgents: () => [] },
@@ -55,10 +59,12 @@ beforeEach(async () => {
     projectLive: () => {
       throw new Error("No live agents in this suite");
     },
-    projectStored: (record) =>
-      buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+    projectStored: (record, providers) => {
+      projected.push(record.id);
+      return projectTestStoredAgent(record, { validProviders: providers });
+    },
     isProviderVisible: () => true,
-    isStoredProviderAvailable: () => true,
+    registeredProviders: () => registeredProviders,
   });
 });
 
@@ -70,8 +76,60 @@ async function listedIds(includeBackground: BackgroundVisibility): Promise<strin
   return (await directory.list({ includeBackground })).map((agent) => agent.id).toSorted();
 }
 
+test("paging candidates only project the selected stored row, once per request", async () => {
+  const rows = await directory.listCandidates({ includeBackground: true });
+  const row = rows.find((candidate) => candidate.id === "visible")!;
+  expect(row.workspaceId).toBe("open");
+  expect(projected).toEqual([]);
+  expect(row.snapshot()).toBe(row.snapshot());
+  expect(projected).toEqual(["visible"]);
+});
+
+test("archived status priorities match projected rows without projecting the archive", async () => {
+  const record = (await storage.get("visible"))!;
+  for (const [lastStatus, attentionReason, requiresAttention] of [
+    ["idle", "permission", true],
+    ["idle", "permission", false],
+    ["error", "error", true],
+    ["running", null, false],
+    ["initializing", null, false],
+    ["closed", null, false],
+  ] as const) {
+    const stored = {
+      ...record,
+      archivedAt: NOW,
+      lastStatus,
+      attentionReason,
+      requiresAttention,
+    };
+    const full = projectTestStoredAgent(stored, {
+      validProviders: ["codex"],
+      backgroundWork: { count: 3 },
+      waitingOn: 2,
+    });
+    expect(full.backgroundWork).toBeUndefined();
+    expect(full.waitingOn).toBeUndefined();
+    await storage.upsert(stored);
+    const [row] = await directory.listCandidates({ includeArchived: true });
+    expect(row.archivedAt).toBe(NOW);
+    const pager = createFetchAgentsPager();
+    const sort = [{ key: "status_priority", direction: "asc" }] as const;
+    expect(pager.encode(row, sort)).toBe(pager.encode(full, sort));
+    expect(projected).toEqual([]);
+  }
+});
+
 test("default lists hide agents that are background or live in a background workspace", async () => {
   expect(await listedIds(false)).toEqual(["visible"]);
+});
+
+test("each list uses the current provider registry, including history of unavailable providers", async () => {
+  expect(await listedIds(false)).toEqual(["visible"]);
+  registeredProviders = [];
+  expect(await listedIds(false)).toEqual([]);
+  expect(
+    (await directory.list({ includeUnavailablePersisted: true })).map((agent) => agent.id),
+  ).toEqual(["visible"]);
 });
 
 test("inclusive lists show every background agent", async () => {
@@ -260,9 +318,9 @@ async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promi
         throw new Error("No live agents");
       },
       projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex", "claude"], (_provider, own) => own ?? {}),
+        projectTestStoredAgent(record, { validProviders: ["codex", "claude"] }),
       isProviderVisible: () => true,
-      isStoredProviderAvailable: () => true,
+      registeredProviders: () => ["codex", "claude"],
     });
 
     await run(queryDir);
@@ -420,10 +478,9 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       projectLive: () => {
         throw new Error("No live agents");
       },
-      projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+      projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
       isProviderVisible: () => true,
-      isStoredProviderAvailable: () => true,
+      registeredProviders: () => ["codex", "claude"],
     });
 
     // Without query: updated_at desc (matching fetch_agents_request), cursor pagination, and bounded placement resolution

@@ -1,4 +1,4 @@
-import { getAssistantReply, type StreamItem } from "@/types/stream";
+import { getAssistantReply, type StreamItem, type TimelinePosition } from "@/types/stream";
 
 /** The daemon's timeline cursor; the row's anchor stays in the client. */
 interface TimelineBoundaryCursor {
@@ -14,16 +14,23 @@ export function resolveAssistantTurnForkBoundary(input: {
   items: readonly StreamItem[];
   startIndex: number;
   supportsTimelineCursor: boolean;
+  nextTurnCursor?: TimelinePosition;
 }): AssistantTurnForkBoundary | undefined {
-  const reply = getAssistantReply(input.items[input.startIndex]);
-  if (!reply) {
-    return undefined;
-  }
-  if (input.supportsTimelineCursor && reply.timelineCursor) {
+  const item = input.items[input.startIndex];
+  const messageId = getAssistantReply(item)?.messageId;
+  const cursor = item?.timelineCursor;
+  if (input.supportsTimelineCursor && cursor) {
+    // A row updated in place can stay above the next prompt while its seq advances past it.
+    // The daemon accepts only seqEnd, so anchorSeq cannot pin the original snapshot.
+    const next = input.nextTurnCursor;
+    if (next) {
+      const crossesBoundary = next.epoch !== cursor.epoch || cursor.seq >= next.anchorSeq;
+      if (crossesBoundary) return undefined;
+    }
     return {
-      boundaryCursor: { epoch: reply.timelineCursor.epoch, seq: reply.timelineCursor.seq },
-      ...(reply.messageId ? { boundaryMessageId: reply.messageId } : {}),
+      boundaryCursor: { epoch: cursor.epoch, seq: cursor.seq },
+      ...(messageId ? { boundaryMessageId: messageId } : {}),
     };
   }
-  return reply.messageId ? { boundaryMessageId: reply.messageId } : undefined;
+  return messageId ? { boundaryMessageId: messageId } : undefined;
 }

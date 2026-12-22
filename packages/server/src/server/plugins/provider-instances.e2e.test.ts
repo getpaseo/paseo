@@ -1,0 +1,297 @@
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
+import { DaemonClient } from "../test-utils/daemon-client.js";
+import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { resolveDaemonVersion } from "../daemon-version.js";
+
+const PLUGIN_ID = "instance-fixture-plugin";
+const BASE_PROVIDER = "instance-fixture";
+const WORK_PROVIDER = "instance-work";
+const isPosix = process.platform !== "win32";
+
+async function createInstanceFixturePlugin(root: string, logPath: string): Promise<string> {
+  const directory = path.join(root, "plugin");
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({
+      id: PLUGIN_ID,
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(
+    path.join(directory, "index.server.ts"),
+    `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import type {
+  ProviderEvent,
+  ProviderInput,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
+
+const LOG = ${JSON.stringify(logPath)};
+const log = (entry: unknown) => appendFileSync(LOG, JSON.stringify(entry) + "\\n");
+const CAPABILITIES = ["prompt.message", "session.persistence"];
+
+const provider: ProviderRegistration = {
+  id: ${JSON.stringify(BASE_PROVIDER)},
+  label: "Instance fixture",
+  command: [${JSON.stringify(process.execPath)}],
+  // A shared catalogue key is resolved before any launch, so a missing secret must still surface its settings.
+  async getCatalogCacheKey() { return "instance-fixture-shared"; },
+  instance: {
+    instanceSettings: {
+      // The schema, not the field descriptor, decides that an unset mode means API key.
+      schema: z.object({ mode: z.enum(["login", "api_key"]).default("api_key"), region: z.string().default("eu") }),
+      fields: [
+        {
+          type: "select",
+          key: "mode",
+          label: "Sign-in",
+          options: [
+            { value: "login", label: "Login" },
+            { value: "api_key", label: "API key" },
+          ],
+        },
+        { type: "text", key: "region", label: "Region" },
+        {
+          type: "secret",
+          key: "apiKey",
+          label: "API key",
+          required: true,
+          visibleWhen: { key: "mode", equals: "api_key" },
+        },
+        { type: "secret", key: "token", label: "Token" },
+      ],
+    },
+    resolveInstance: (ctx) => ({
+      env: {
+        FIXTURE_ID: ctx.id,
+        FIXTURE_DIR: ctx.instanceDir ?? "",
+        FIXTURE_REGION: String(ctx.settings.region),
+        FIXTURE_KEY: ctx.secrets.apiKey ?? "",
+        FIXTURE_SHARED: "hook",
+      },
+      unsetEnv: ["FIXTURE_AMBIENT"],
+      args: ["--fixture-home", ctx.instanceDir ?? "none"],
+    }),
+    prepareInstance: async (ctx) => {
+      if (ctx.instanceDir) writeFileSync(path.join(ctx.instanceDir, "prepared"), "yes");
+    },
+    cleanupInstance: async (ctx) => {
+      log({ cleanup: ctx.id, dirExisted: ctx.instanceDir ? existsSync(ctx.instanceDir) : false });
+    },
+  },
+  async connect(request) {
+    const { command, args, env } = request.launch;
+    log({ connect: { command, args, env: Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("FIXTURE_"))) } });
+    let listener: ((event: ProviderEvent) => void) | null = null;
+    const emit = (event: ProviderEvent) => listener?.(event);
+    return {
+      version: 1,
+      capabilities: CAPABILITIES,
+      async send(input: ProviderInput) {
+        if (input.type === "catalog") {
+          emit({
+            type: "catalog",
+            requestId: input.requestId,
+            catalog: { models: [{ id: "fixture-model", label: "Fixture" }], modes: [], thinkingOptions: [], defaultModel: "fixture-model" },
+          });
+        }
+        if ("requestId" in input) emit({ type: "request.completed", requestId: input.requestId });
+      },
+      onEvent(next: (event: ProviderEvent) => void) {
+        listener = next;
+        return () => {
+          if (listener === next) listener = null;
+        };
+      },
+      async close() {},
+    };
+  },
+};
+
+export default function contribute(server: { registerProvider(p: ProviderRegistration): void }) {
+  server.registerProvider(provider);
+  return () => undefined;
+}`,
+  );
+  return directory;
+}
+
+interface ConnectLog {
+  connect?: { command: string; args: string[]; env: Record<string, string> };
+  cleanup?: string;
+  dirExisted?: boolean;
+}
+
+async function readLog(logPath: string): Promise<ConnectLog[]> {
+  const text = await readFile(logPath, "utf8");
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as ConnectLog);
+}
+
+test("a plugin provider's instance fails closed without its secret, then launches layered and cleans up on delete", async () => {
+  const root = await createTempDir("plugin-provider-instances-");
+  const logPath = path.join(root, "calls.log");
+  const pluginDirectory = await createInstanceFixturePlugin(root, logPath);
+  // The plugin appends to this file when it connects; an unreadable log must fail the test, not look empty.
+  await writeFile(logPath, "");
+  vi.stubEnv("FIXTURE_AMBIENT", "ambient-login");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const daemon = await createTestPaseoDaemon({
+    paseoHomeRoot: path.join(root, "daemon"),
+    workDir: path.join(root, "static"),
+    pluginsEnabled: true,
+    plugins: { [PLUGIN_ID]: { source: "directory", path: pluginDirectory, enabled: true } },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.9.1",
+  });
+  onTestFinished(async () => {
+    await client.close();
+    await daemon.close();
+  });
+  await client.connect();
+
+  async function snapshotEntry(provider: string) {
+    const snapshot = await client.getProvidersSnapshot();
+    return snapshot.entries.find((entry) => entry.provider === provider);
+  }
+  const workEntry = () => snapshotEntry(WORK_PROVIDER);
+  const settledWorkEntry = () => settledEntry(WORK_PROVIDER);
+  async function settledEntry(provider: string) {
+    let entry = await snapshotEntry(provider);
+    await expect
+      .poll(
+        async () => {
+          entry = await snapshotEntry(provider);
+          return entry?.status;
+        },
+        { timeout: 20_000 },
+      )
+      .toMatch(/^(ready|error|unavailable)$/);
+    return entry;
+  }
+
+  // The user adds an instance that needs an API key it does not have yet.
+  await client.patchDaemonConfig({
+    providers: {
+      [WORK_PROVIDER]: {
+        extends: BASE_PROVIDER,
+        label: "Instance fixture (Work)",
+        instanceDir: true,
+        instanceSettings: { region: "us" },
+        env: { FIXTURE_SHARED: "user" },
+      },
+    },
+  });
+
+  const failed = await settledWorkEntry();
+  expect(failed).toMatchObject({
+    status: "error",
+    error: expect.stringContaining("apiKey"),
+    instanceSettings: {
+      values: { region: "us" },
+      secretStatus: { apiKey: false, token: false },
+    },
+  });
+  expect(failed?.instanceSettings?.fields.map((field) => field.key)).toEqual([
+    "mode",
+    "region",
+    "apiKey",
+    "token",
+  ]);
+  // Both the base provider and the instance need an API key, so neither may connect without one.
+  // The base provider's check is separate from the instance's, so wait for it to settle too.
+  await settledEntry(BASE_PROVIDER);
+  expect((await readLog(logPath)).filter((entry) => entry.connect)).toEqual([]);
+
+  // Saving the secret never echoes it, and the next check launches the instance.
+  const saved = await client.setProviderInstanceSecrets(WORK_PROVIDER, {
+    apiKey: "sk-test-secret",
+    token: "tok-test-secret",
+  });
+  expect(saved).toMatchObject({
+    provider: WORK_PROVIDER,
+    secretStatus: { apiKey: true, token: true },
+    error: null,
+  });
+  expect(JSON.stringify(saved)).not.toContain("sk-test-secret");
+  expect(JSON.stringify(saved)).not.toContain("tok-test-secret");
+  expect(
+    await client.setProviderInstanceSecrets("no-such-provider", { apiKey: "x" }),
+  ).toMatchObject({
+    secretStatus: null,
+    error: expect.stringContaining("no-such-provider"),
+  });
+
+  await expect.poll(async () => (await workEntry())?.status, { timeout: 20_000 }).toBe("ready");
+  const ready = await workEntry();
+  expect(ready?.instanceSettings?.secretStatus).toEqual({ apiKey: true, token: true });
+  expect(JSON.stringify(ready)).not.toContain("sk-test-secret");
+
+  const instanceDir = path.join(daemon.paseoHome, "providers", WORK_PROVIDER);
+  if (isPosix) expect((await stat(instanceDir)).mode & 0o777).toBe(0o700);
+  expect(await readFile(path.join(instanceDir, "prepared"), "utf8")).toBe("yes");
+  const launched = (await readLog(logPath)).find(
+    (entry) => entry.connect?.env.FIXTURE_ID === WORK_PROVIDER,
+  )?.connect;
+  expect(launched?.args).toEqual(["--fixture-home", instanceDir]);
+  expect(launched?.env).toMatchObject({
+    FIXTURE_DIR: instanceDir,
+    FIXTURE_REGION: "us",
+    FIXTURE_KEY: "sk-test-secret",
+    FIXTURE_SHARED: "user",
+  });
+  expect(launched?.env).not.toHaveProperty("FIXTURE_AMBIENT");
+
+  // The secret lives in its own private file, never in config.json.
+  const secretsPath = path.join(daemon.paseoHome, "provider-secrets.json");
+  if (isPosix) expect((await stat(secretsPath)).mode & 0o777).toBe(0o600);
+  expect(await readFile(path.join(daemon.paseoHome, "config.json"), "utf8")).not.toContain(
+    "sk-test-secret",
+  );
+
+  // Deleting the instance runs the provider's cleanup, then removes its directory and secrets,
+  // even after the user cleared the key the instance needs to launch.
+  expect(await client.setProviderInstanceSecrets(WORK_PROVIDER, { apiKey: null })).toMatchObject({
+    secretStatus: { apiKey: false, token: true },
+    error: null,
+  });
+  await client.patchDaemonConfig({ removeProviders: [WORK_PROVIDER] });
+  await expect
+    .poll(async () => (await readLog(logPath)).find((entry) => entry.cleanup === WORK_PROVIDER), {
+      timeout: 20_000,
+    })
+    .toEqual({ cleanup: WORK_PROVIDER, dirExisted: true });
+  await expect
+    .poll(
+      async () =>
+        stat(instanceDir).then(
+          () => "present",
+          (error: NodeJS.ErrnoException) => error.code,
+        ),
+      { timeout: 20_000 },
+    )
+    .toBe("ENOENT");
+  expect(await workEntry()).toBeUndefined();
+
+  // The token was never cleared by the user, so only deleting the instance can have removed it:
+  // the same instance, created again, starts with neither key.
+  await client.patchDaemonConfig({
+    providers: { [WORK_PROVIDER]: { extends: BASE_PROVIDER, label: "Instance fixture (Work)" } },
+  });
+  await expect
+    .poll(async () => (await workEntry())?.instanceSettings?.secretStatus, { timeout: 20_000 })
+    .toEqual({ apiKey: false, token: false });
+});

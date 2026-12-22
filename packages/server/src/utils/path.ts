@@ -1,5 +1,5 @@
 import os from "node:os";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import nodePath from "node:path";
 
@@ -25,6 +25,18 @@ export function expandTilde(path: string): string {
  * case-folds only when comparing as Windows. It does not resolve symlinks or
  * check whether either path exists.
  */
+/** `path` and every directory above it. */
+export function selfAndAncestors(path: string): string[] {
+  const platformPath = looksLikeDefiniteWindowsPath(path) ? nodePath.win32 : nodePath;
+  const paths = [path];
+  let parent = platformPath.dirname(path);
+  while (parent !== paths[paths.length - 1]) {
+    paths.push(parent);
+    parent = platformPath.dirname(parent);
+  }
+  return paths;
+}
+
 export function areEquivalentPaths(left: string, right: string): boolean {
   const compareAsWindows = shouldCompareAsWindows(left, right);
   return (
@@ -134,9 +146,54 @@ export function isPathInsideRoot(root: string, candidate: string): boolean {
   return getRelativePathInsideRoot(root, candidate) !== null;
 }
 
-export function normalizePathForIdentity(value: string): string {
-  const canonicalPath = resolveNearestExistingAncestorRealpath(value);
-  return normalizePathForComparison(canonicalPath, looksLikeDefiniteWindowsPath(canonicalPath));
+/** Binds the resolver, so the normalizer stays unary and can be passed to `map`. */
+export function createPathIdentityNormalizer(
+  resolver: SyncRealpath = realpathSync,
+): (value: string) => string {
+  return (value) => identifyPath(value, (path) => resolveSyncRealpath(path, resolver));
+}
+
+export const normalizePathForIdentity = createPathIdentityNormalizer();
+
+/**
+ * `normalizePathForIdentity` for many paths at once: a shared parent is resolved once, and a missing
+ * directory costs no thrown error.
+ */
+export function createPathIdentityResolver(
+  resolver: SyncRealpath = realpathSync,
+): (value: string) => string {
+  const resolved = new Map<string, string | null>();
+  function lookup(path: string): string | null {
+    let target = resolved.get(path);
+    if (target === undefined) {
+      target = existsSync(path) ? resolveSyncRealpath(path, resolver) : null;
+      resolved.set(path, target);
+    }
+    return target;
+  }
+  return (value) => identifyPath(value, lookup);
+}
+
+function identifyPath(value: string, lookup: (path: string) => string | null): string {
+  for (const { path, tail } of identityAncestors(value)) {
+    const target = lookup(path);
+    if (target) return pathIdentity(target, tail);
+  }
+  return pathIdentity(value, []);
+}
+
+export async function normalizePathForIdentityAsync({
+  value,
+  lookup,
+}: {
+  value: string;
+  lookup: (path: string) => Promise<string | null>;
+}): Promise<string> {
+  for (const { path, tail } of identityAncestors(value)) {
+    const resolved = await lookup(path);
+    if (resolved) return pathIdentity(resolved, tail);
+  }
+  return pathIdentity(value, []);
 }
 
 /**
@@ -162,12 +219,15 @@ export function getRealpathAwareRelativePath(root: string, candidate: string): s
 export async function getRealpathAwareRelativePathAsync({
   root,
   candidate,
+  resolvedRoot: preResolvedRoot,
 }: {
   root: string;
   candidate: string;
+  /** Optional already-resolved `realpath(root)` to avoid repeating the root syscall on hot paths. */
+  resolvedRoot?: string | null;
 }): Promise<string | null> {
   const [resolvedRoot, resolvedCandidate] = await Promise.all([
-    resolveAsyncRealpath(root),
+    preResolvedRoot !== undefined ? preResolvedRoot : resolveAsyncRealpath(root),
     resolveAsyncRealpath(candidate),
   ]);
   if (resolvedRoot !== null && resolvedCandidate !== null) {
@@ -241,39 +301,50 @@ async function resolveAsyncRealpath(value: string): Promise<string | null> {
   }
 }
 
+/**
+ * Both spellings, so containment can match either: `realpathSync` keeps the requested casing on
+ * case-insensitive filesystems, and the two can disagree about `..` after a symlink.
+ */
 function resolveRealpathVariants(value: string): string[] {
-  const variants: string[] = [];
-  try {
-    variants.push(realpathSync.native(value));
-  } catch {
-    // Path may not exist, or the platform may reject this link flavor.
-  }
-  try {
-    variants.push(realpathSync(value));
-  } catch {
-    // Keep string-only comparison as the fallback.
-  }
-  return variants;
+  const variants = [tryRealpath(realpathSync.native, value), tryRealpath(realpathSync, value)];
+  return variants.filter((variant) => variant !== null);
 }
 
-function resolveNearestExistingAncestorRealpath(value: string): string {
-  if (process.platform !== "win32" && looksLikeDefiniteWindowsPath(value)) {
-    return value;
+export interface SyncRealpath {
+  (path: string): string;
+  native(path: string): string;
+}
+
+/** One canonical spelling. The slower JavaScript resolver runs only when the native one fails. */
+function resolveSyncRealpath(value: string, resolver: SyncRealpath): string | null {
+  return tryRealpath(resolver.native, value) ?? tryRealpath(resolver, value);
+}
+
+function tryRealpath(resolve: (path: string) => string, value: string): string | null {
+  try {
+    return resolve(value);
+  } catch {
+    // Path may not exist, or the platform may reject this link flavor.
+    return null;
   }
+}
+
+function* identityAncestors(value: string) {
+  if (process.platform !== "win32" && looksLikeDefiniteWindowsPath(value)) return;
   const tail: string[] = [];
-  let current = value;
+  let path = value;
   while (true) {
-    const resolved = resolveRealpathVariants(current)[0];
-    if (resolved) {
-      return tail.length === 0 ? resolved : nodePath.join(resolved, ...tail.toReversed());
-    }
-    const parent = nodePath.dirname(current);
-    if (parent === current) {
-      return value;
-    }
-    tail.push(nodePath.basename(current));
-    current = parent;
+    yield { path, tail };
+    const parent = nodePath.dirname(path);
+    if (parent === path) return;
+    tail.push(nodePath.basename(path));
+    path = parent;
   }
+}
+
+function pathIdentity(root: string, tail: readonly string[]): string {
+  const canonical = tail.length === 0 ? root : nodePath.join(root, ...tail.toReversed());
+  return normalizePathForComparison(canonical, looksLikeDefiniteWindowsPath(canonical));
 }
 
 function shouldCompareAsWindows(left: string, right: string): boolean {

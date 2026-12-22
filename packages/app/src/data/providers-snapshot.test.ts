@@ -101,6 +101,14 @@ const entries: ProviderSnapshotEntry[] = [
       { provider: "test-provider", id: "test-model", label: "Test model", thinkingOptions: [] },
     ],
   },
+  {
+    provider: "claude-work",
+    extends: "claude",
+    status: "ready",
+    enabled: true,
+    source: "custom",
+    label: "Claude (Work)",
+  },
 ];
 const snapshot = {
   requestId: "test-request",
@@ -144,6 +152,9 @@ describe("provider fetch with runtime abort signals", () => {
         expect(providerSnapshotIcons.getState().get(serverId)?.get("test-provider")).toEqual(
           entries[0].iconSvg,
         );
+        expect(providerSnapshotIcons.getState().get(serverId)?.get("claude-work")).toEqual({
+          extends: "claude",
+        });
       } finally {
         queryClient.clear();
         replaceProviderSnapshotIcons(serverId, []);

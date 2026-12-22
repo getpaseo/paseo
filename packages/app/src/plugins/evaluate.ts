@@ -332,10 +332,15 @@ export function runPluginClientBundle(
     removals.add(remove);
     return remove;
   }
-  function addSidebarItem(
-    section: PluginSidebarSection,
-    contribution: PluginSidebarItemContribution,
-  ): PluginCleanup {
+  function addSidebarItem({
+    section,
+    contribution,
+    presentation,
+  }: {
+    section: PluginSidebarSection;
+    contribution: PluginSidebarItemContribution;
+    presentation?: "icon";
+  }): PluginCleanup {
     const ids = sidebarItemIds[section];
     const normalizedId = requireId(contribution.id, `sidebar ${section} item id`);
     if (ids.has(normalizedId))
@@ -348,7 +353,7 @@ export function runPluginClientBundle(
     ids.add(normalizedId);
     return register(
       collector.sidebarItems[section],
-      { id: normalizedId, title, Component: contribution.Component },
+      { id: normalizedId, title, Component: contribution.Component, presentation },
       () => ids.delete(normalizedId),
     );
   }
@@ -512,10 +517,13 @@ export function runPluginClientBundle(
       );
     },
     addSidebarHeaderItem(contribution: PluginSidebarItemContribution) {
-      return addSidebarItem("header", contribution);
+      return addSidebarItem({ section: "header", contribution });
+    },
+    addSidebarFooterIcon(contribution: PluginSidebarItemContribution) {
+      return addSidebarItem({ section: "footer", contribution, presentation: "icon" });
     },
     addSidebarFooterItem(contribution: PluginSidebarItemContribution) {
-      return addSidebarItem("footer", contribution);
+      return addSidebarItem({ section: "footer", contribution });
     },
     addWorkspaceRowBadgeItem(contribution: PluginWorkspaceRowBadgeItemContribution) {
       const itemId = requireId(contribution.id, "workspace row badge item id");
