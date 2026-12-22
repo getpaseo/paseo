@@ -3,6 +3,7 @@ import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import type { AgentSubscriptions } from "./agent/agent-subscriptions/index.js";
 import {
   AgentDirectory,
   agentQueryMatchClass,
@@ -81,6 +82,7 @@ import {
   ArchivedWorkspaceHead,
   serializeAgentStreamEvent,
   type AgentSnapshotPayload,
+  type AgentSubscriptionReceiptPayload,
   type AgentAttachment,
   type FirstAgentContext,
   type QueuedProviderSwitch,
@@ -664,6 +666,7 @@ export interface SessionOptions {
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   agentMessages: AgentMessageDelivery;
+  agentSubscriptions?: Pick<AgentSubscriptions, "listReceipts">;
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
@@ -1127,6 +1130,8 @@ export class Session {
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   private readonly agentMessages: AgentMessageDelivery;
+  private readonly agentSubscriptions: Pick<AgentSubscriptions, "listReceipts"> | undefined;
+  private readonly serverId: string | undefined;
   private readonly agentQueue: AgentQueueBackend;
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
@@ -1232,6 +1237,8 @@ export class Session {
     this.paseoHome = paseoHome;
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
+    this.agentSubscriptions = options.agentSubscriptions;
+    this.serverId = options.serverId;
     this.ownsAgentQueue = !options.agentQueue;
     this.agentQueue = this.resolveAgentQueue(options);
     this.ownsArchiveHeads = !options.archiveHeads;
@@ -3756,7 +3763,8 @@ export class Session {
     return (
       this.dispatchAgentRewindMessage(msg, source) ??
       this.dispatchAgentRelationshipMessage(msg) ??
-      this.dispatchAgentTimelineMessage(msg, source)
+      this.dispatchAgentTimelineMessage(msg, source) ??
+      this.dispatchAgentReceiptsMessage(msg)
     );
   }
 
@@ -4348,6 +4356,65 @@ export class Session {
         return this.handleWorkspaceCreation(msg, source);
       default:
         return undefined;
+    }
+  }
+
+  private dispatchAgentReceiptsMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    if (msg.type !== "agent.finish_receipts.list.request") return undefined;
+    return this.handleAgentFinishReceiptsListRequest(msg);
+  }
+
+  private async handleAgentFinishReceiptsListRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.finish_receipts.list.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.agentSubscriptions) throw new Error("Agent subscriptions are not configured");
+      const limit = msg.limit ?? 100;
+      const offset = msg.offset ?? 0;
+      const rows = await this.agentSubscriptions.listReceipts({
+        ...(msg.subscriberAgentId !== undefined
+          ? { subscriberAgentId: msg.subscriberAgentId }
+          : {}),
+        ...(msg.targetAgentId !== undefined ? { targetAgentId: msg.targetAgentId } : {}),
+        ...(msg.serverId !== undefined
+          ? { targetServerId: msg.serverId === this.serverId ? null : msg.serverId }
+          : {}),
+        ...(msg.turnId !== undefined ? { turnId: msg.turnId } : {}),
+        limit: limit + 1,
+        offset,
+        excludeInternal: true,
+      });
+      const receipts = rows.slice(0, limit).map((receipt) => {
+        const delivered: AgentSubscriptionReceiptPayload = {
+          subscriberAgentId: receipt.subscriberAgentId,
+          targetAgentId: receipt.targetAgentId,
+          turnId: receipt.turnId,
+          reason: receipt.reason,
+          messageId: receipt.messageId,
+          deliveredAt: receipt.deliveredAt,
+        };
+        if (receipt.targetServerId !== null) delivered.serverId = receipt.targetServerId;
+        return delivered;
+      });
+      this.emit({
+        type: "agent.finish_receipts.list.response",
+        payload: {
+          requestId: msg.requestId,
+          receipts,
+          hasMore: rows.length > limit,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.finish_receipts.list.response",
+        payload: {
+          requestId: msg.requestId,
+          receipts: [],
+          hasMore: false,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
     }
   }
 

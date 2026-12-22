@@ -1835,6 +1835,12 @@ async function assemblePaseoDaemon({
       const record = await agentStorage.get(agentId);
       return record ? !record.archivedAt : Boolean(agentManager.getAgent(agentId));
     },
+    isInternal: async (agentId) => {
+      const live = agentManager.getAgent(agentId);
+      if (live) return live.internal === true;
+      const record = await agentStorage.get(agentId);
+      return record ? record.internal === true : null;
+    },
     ...createSubscriptionObservation({
       agentManager,
       agentStorage,
@@ -2467,6 +2473,7 @@ async function assemblePaseoDaemon({
               agentMessageQueueStore,
               mcpServer,
               workspaceArchiveFactory,
+              agentSubscriptions,
               projectIconStore,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
