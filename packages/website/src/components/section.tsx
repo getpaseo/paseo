@@ -12,7 +12,7 @@ const GAP_CLASS = {
   strip: "mt-16 md:mt-24 lg:mt-30",
 } as const;
 
-export type SectionGap = keyof typeof GAP_CLASS;
+type SectionGap = keyof typeof GAP_CLASS;
 
 /** The space between two parts of one section. */
 export const PART_GAP_CLASS = "mt-14 md:mt-16 lg:mt-22";

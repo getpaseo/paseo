@@ -1,6 +1,4 @@
-export { ClaudeIcon, CodexIcon, SourceControlIcon } from "./icons";
-export { ToolCallRow } from "./chat";
-export type { ToolCall } from "./script";
+export { CodexIcon } from "./icons";
 export { DesktopMockup } from "./desktop";
 export { PhoneFrame } from "./mobile/frame";
 export { MobileChat } from "./mobile/chat";

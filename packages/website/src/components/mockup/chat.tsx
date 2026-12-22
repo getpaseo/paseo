@@ -102,7 +102,7 @@ function ToolCallIcon({ kind }: { kind: ToolCall["kind"] }) {
  * all muted and in the UI font. A Paseo call that targets another machine ends
  * with that host's badge, which the app's row does not draw.
  */
-export function ToolCallRow({ call }: { call: ToolCall }) {
+function ToolCallRow({ call }: { call: ToolCall }) {
   return (
     <div className="flex items-center gap-[8px] py-[5px] text-[12.5px] leading-[18px] text-mock-fg-muted">
       <span className="shrink-0">
