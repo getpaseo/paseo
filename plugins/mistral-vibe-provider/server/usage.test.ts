@@ -785,44 +785,40 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
 describe("mistral vibe cross-platform OIDC store precedence", () => {
   const stores = useCredentialStores();
 
-  it("macOS: prefers Keychain over an older SSH fallback entry", async () => {
-    const newerKeychain = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "mac-kc" });
-    const olderFallback = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "mac-fb" });
-    stores.setOidcKeyring(newerKeychain.json);
-    stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: olderFallback.json });
-    expect(await discoveredBearer(stores, stores.environment({ platform: "darwin" }))).toBe(
-      newerKeychain.idToken,
-    );
-  });
-
-  it("macOS: prefers a newer SSH fallback entry over a stale Keychain entry", async () => {
-    const olderKeychain = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "mac-kc" });
-    const newerFallback = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "mac-fb" });
-    stores.setOidcKeyring(olderKeychain.json);
-    stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: newerFallback.json });
-    expect(await discoveredBearer(stores, stores.environment({ platform: "darwin" }))).toBe(
-      newerFallback.idToken,
-    );
-  });
-
-  it("Linux: prefers Secret Service over an older fallback entry", async () => {
-    const newerKeyring = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "lin-kr" });
-    const olderFallback = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "lin-fb" });
-    stores.setOidcKeyring(newerKeyring.json);
-    stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: olderFallback.json });
-    expect(await discoveredBearer(stores, stores.environment({ platform: "linux" }))).toBe(
-      newerKeyring.idToken,
-    );
-  });
-
-  it("Linux: prefers a newer fallback entry over a stale Secret Service entry", async () => {
-    const olderKeyring = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "lin-kr" });
-    const newerFallback = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "lin-fb" });
-    stores.setOidcKeyring(olderKeyring.json);
-    stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: newerFallback.json });
-    expect(await discoveredBearer(stores, stores.environment({ platform: "linux" }))).toBe(
-      newerFallback.idToken,
-    );
+  it.each([
+    {
+      name: "macOS: prefers Keychain over an older SSH fallback entry",
+      platform: "darwin" as const,
+      winner: "keyring" as const,
+    },
+    {
+      name: "macOS: prefers a newer SSH fallback entry over a stale Keychain entry",
+      platform: "darwin" as const,
+      winner: "fallback" as const,
+    },
+    {
+      name: "Linux: prefers Secret Service over an older fallback entry",
+      platform: "linux" as const,
+      winner: "keyring" as const,
+    },
+    {
+      name: "Linux: prefers a newer fallback entry over a stale Secret Service entry",
+      platform: "linux" as const,
+      winner: "fallback" as const,
+    },
+  ])("$name", async ({ platform, winner }) => {
+    const keyringBundle = makeOidcBundle({
+      iat: winner === "keyring" ? FIXED_NOW_S - 10 : FIXED_NOW_S - 200,
+      nonce: `${platform}-kr`,
+    });
+    const fallbackBundle = makeOidcBundle({
+      iat: winner === "fallback" ? FIXED_NOW_S - 10 : FIXED_NOW_S - 200,
+      nonce: `${platform}-fb`,
+    });
+    stores.setOidcKeyring(keyringBundle.json);
+    stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: fallbackBundle.json });
+    const expected = winner === "keyring" ? keyringBundle.idToken : fallbackBundle.idToken;
+    expect(await discoveredBearer(stores, stores.environment({ platform }))).toBe(expected);
   });
 
   it("Linux without keyring: prefers a strictly newer plain entry over an older fallback entry", async () => {

@@ -539,12 +539,10 @@ function oidcSubjectKey(
 }
 
 function oidcAccountKey(
-  tokens: Pick<OidcTokens, "issuer" | "client_id" | "audience" | "subject" | "tenant">,
-  overrides: Pick<OidcLookup, "organizationId" | "workspaceId">,
+  tokens: Pick<OidcTokens, "issuer" | "client_id" | "audience" | "subject">,
+  organizationId: string,
+  workspaceScope: string,
 ): string {
-  const knownTenant = selectKnownOidcTenant(tokens, overrides);
-  const organizationId = knownTenant?.organizationId ?? "";
-  const workspaceScope = organizationId ? "" : (overrides.workspaceId ?? "");
   return hashAccountKey(
     `mistral-vibe:oidc:${JSON.stringify([...oidcIdentityParts(tokens), organizationId, workspaceScope])}`,
   );
@@ -594,7 +592,9 @@ async function discoverOidcAccount(
   const tokens = await readOidcTokens(lookup, env, variables);
   if (!tokens) return undefined;
   const knownTenant = selectKnownOidcTenant(tokens, lookup);
-  const key = oidcAccountKey(tokens, lookup);
+  const organizationId = knownTenant?.organizationId ?? "";
+  const workspaceScope = organizationId ? "" : (lookup.workspaceId ?? "");
+  const key = oidcAccountKey(tokens, organizationId, workspaceScope);
   const label = jwtEmail(tokens.id_token);
   const input: OidcUsageInput = {
     store: "oidc",
