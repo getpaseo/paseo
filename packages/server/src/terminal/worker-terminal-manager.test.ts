@@ -16,7 +16,6 @@ import { afterEach, expect, it } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import { EventEmitter } from "node:events";
 import {
-  chmodSync,
   closeSync,
   existsSync,
   openSync,
@@ -24,11 +23,10 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { access } from "node:fs/promises";
 import { basename, delimiter, join } from "node:path";
 import pino from "pino";
 import {
@@ -130,6 +128,13 @@ async function waitForCondition(
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+}
+
+function collectUnhandledRejections(): { reasons: unknown[]; stop: () => void } {
+  const reasons: unknown[] = [];
+  const collect = (reason: unknown) => reasons.push(reason);
+  process.on("unhandledRejection", collect);
+  return { reasons, stop: () => process.off("unhandledRejection", collect) };
 }
 
 async function readReplay(manager: DaemonTerminalManager, id: string) {
@@ -928,20 +933,16 @@ it("does not surface fire-and-forget send timeouts as unhandled rejections", asy
   const session = manager.getTerminal("terminal-1");
   expect(session).toBeDefined();
 
-  const unhandledRejections: unknown[] = [];
-  const onUnhandledRejection = (reason: unknown) => {
-    unhandledRejections.push(reason);
-  };
-  process.on("unhandledRejection", onUnhandledRejection);
+  const rejections = collectUnhandledRejections();
   try {
     session?.send({ type: "input", data: "x" });
     await new Promise((resolve) => setTimeout(resolve, 25));
   } finally {
-    process.off("unhandledRejection", onUnhandledRejection);
+    rejections.stop();
   }
 
   expect(worker.sentMessages.some((message) => message.type === "send")).toBe(true);
-  expect(unhandledRejections).toEqual([]);
+  expect(rejections.reasons).toEqual([]);
 });
 
 it("keeps registered cwd env inheritance behind the worker manager interface", async () => {
@@ -3544,125 +3545,99 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
   }
 }, 90000);
 
-// A draining worker with no terminals is let go as soon as it is adopted. `onReleased` runs
-// before the daemon first looks for the worker's record.
-async function releaseDrainedWorker(input: {
-  paseoHome: string;
-  onReleased: (recordPath: string) => void;
-}): Promise<{ warnings: string[]; stop: () => void }> {
-  const { paseoHome } = input;
+// Starts a daemon on a home whose previous-protocol worker has no terminals: it is adopted as
+// draining and released at once, and the daemon probes `checkRecordAccess` for its record.
+async function withDrainedWorker(
+  options: { paseoHome: string; checkRecordAccess: (recordPath: string) => Promise<void> },
+  run: (drained: { recordPath: string; warnings: string[] }) => Promise<void>,
+): Promise<void> {
+  const { paseoHome, checkRecordAccess } = options;
   const recordId = "drained-worker";
-  const socketPath = join(paseoHome, "drained.sock");
+  const socketPath = isPlatform("win32")
+    ? `\\\\.\\pipe\\paseo-drained-${basename(paseoHome)}`
+    : join(paseoHome, "drained.sock");
   const fakeWorker = await spawnStrandableWorker({ socketPath, recordId });
-  writeTerminalWorkerRecord(paseoHome, {
-    recordId,
-    pid: fakeWorker.pid,
-    bootId: currentBootId(),
-    createdAt: new Date().toISOString(),
-    protocolVersion: TERMINAL_WORKER_PROTOCOL_VERSION - 1,
-    paseoVersion: "0.0.0-test",
-    socketPath,
-    secret: "drained-worker-secret",
-    terminals: [],
-  });
-  const warnings: string[] = [];
-  const logger = pino(
-    { level: "info" },
-    {
-      write(line: string) {
-        const entry = JSON.parse(line) as { level: number; msg: string };
-        if (entry.level === pino.levels.values.warn) warnings.push(entry.msg);
-        if (entry.msg === "Released drained terminal worker") {
-          input.onReleased(terminalWorkerRecordPath(paseoHome, fakeWorker.pid));
-        }
-      },
-    },
-  );
-  manager = await startWorkerTerminalManager({
-    paseoHome,
-    paseoVersion: "0.0.0-test",
-    logger,
-    eagerLaunch: false,
-  });
-  return { warnings, stop: fakeWorker.kill };
+  try {
+    const recordPath = writeTerminalWorkerRecord(paseoHome, {
+      recordId,
+      pid: fakeWorker.pid,
+      bootId: currentBootId(),
+      createdAt: new Date().toISOString(),
+      protocolVersion: TERMINAL_WORKER_PROTOCOL_VERSION - 1,
+      paseoVersion: "0.0.0-test",
+      socketPath,
+      secret: "drained-worker-secret",
+      terminals: [],
+    });
+    const warnings: string[] = [];
+    manager = await startWorkerTerminalManager({
+      paseoHome,
+      paseoVersion: "0.0.0-test",
+      logger: pino(
+        { level: "warn" },
+        { write: (line: string) => warnings.push((JSON.parse(line) as { msg: string }).msg) },
+      ),
+      eagerLaunch: false,
+      checkRecordAccess,
+    });
+    await run({ recordPath, warnings });
+  } finally {
+    fakeWorker.kill();
+    await waitForProcessExit(
+      { kind: "child-process", child: fakeWorker.child },
+      { timeoutMs: 5_000 },
+    ).catch(() => {});
+  }
 }
 
-function collectUnhandledRejections(): { reasons: unknown[]; stop: () => void } {
-  const reasons: unknown[] = [];
-  const collect = (reason: unknown) => reasons.push(reason);
-  process.on("unhandledRejection", collect);
-  return { reasons, stop: () => process.off("unhandledRejection", collect) };
+function accessError(code: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(`${code}: access`), { code });
 }
 
-// Windows ignores these permissions and root bypasses them.
-it.skipIf(isPlatform("win32") || process.getuid?.() === 0)(
-  "keeps waiting on a drained worker record it cannot access, then prunes once it is gone",
-  async () => {
-    const paseoHome = createTemporaryHome();
-    const unusedCopy = join(terminalWorkerDirectory(paseoHome), ".tmp-unused-copy");
-    const locked = join(paseoHome, "locked");
-    let recordPath = "";
-    const rejections = collectUnhandledRejections();
-    let worker: Awaited<ReturnType<typeof releaseDrainedWorker>> | undefined;
-    try {
-      worker = await releaseDrainedWorker({
-        paseoHome,
-        onReleased: (path) => {
-          recordPath = path;
-          mkdirSync(unusedCopy);
-          mkdirSync(locked);
-          renameSync(recordPath, join(locked, "record.json"));
-          symlinkSync(join(locked, "record.json"), recordPath);
-          chmodSync(locked, 0o000);
-        },
-      });
-      await waitForCondition(() => recordPath !== "", 5000);
-      // Several polls of the record.
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      expect(rejections.reasons).toEqual([]);
+it("keeps waiting on a drained worker record it cannot access, then prunes once it is gone", async () => {
+  const paseoHome = createTemporaryHome();
+  const unusedCopy = join(terminalWorkerDirectory(paseoHome), ".tmp-unused-copy");
+  let locked = true;
+  let lockedProbes = 0;
+  const checkRecordAccess = async (recordPath: string) => {
+    if (!locked) return access(recordPath);
+    // Created after the startup prune, so only the prune that follows the wait removes it.
+    mkdirSync(unusedCopy, { recursive: true });
+    lockedProbes += 1;
+    throw accessError("EPERM");
+  };
+  const rejections = collectUnhandledRejections();
+  try {
+    await withDrainedWorker({ paseoHome, checkRecordAccess }, async ({ recordPath }) => {
+      await waitForCondition(() => lockedProbes >= 2, 5000);
       expect(existsSync(unusedCopy)).toBe(true);
 
-      chmodSync(locked, 0o700);
       rmSync(recordPath);
+      locked = false;
       await waitForCondition(() => !existsSync(unusedCopy), 5000);
-    } finally {
-      if (existsSync(locked)) chmodSync(locked, 0o700);
-      rejections.stop();
-      worker?.stop();
-    }
-  },
-);
+    });
+    expect(rejections.reasons).toEqual([]);
+  } finally {
+    rejections.stop();
+  }
+}, 30000);
 
-it.skipIf(isPlatform("win32"))(
-  "logs a failed cleanup after a drained worker instead of rejecting",
-  async () => {
-    const paseoHome = createTemporaryHome();
-    let recordPath = "";
-    const rejections = collectUnhandledRejections();
-    let worker: Awaited<ReturnType<typeof releaseDrainedWorker>> | undefined;
-    try {
-      worker = await releaseDrainedWorker({
-        paseoHome,
-        onReleased: (path) => {
-          recordPath = path;
-          // A symlink to itself: access() fails with ELOOP, which never clears.
-          rmSync(recordPath);
-          symlinkSync(recordPath, recordPath);
-        },
-      });
-      const { warnings } = worker;
-      await waitForCondition(() => warnings.length > 0 || rejections.reasons.length > 0, 5000);
-
-      expect(rejections.reasons).toEqual([]);
-      expect(warnings).toEqual(["Cannot clean up after a drained terminal worker"]);
-    } finally {
-      if (recordPath) rmSync(recordPath, { force: true });
-      rejections.stop();
-      worker?.stop();
-    }
-  },
-);
+it("logs a failed cleanup after a drained worker instead of rejecting", async () => {
+  const paseoHome = createTemporaryHome();
+  const checkRecordAccess = () => Promise.reject(accessError("EIO"));
+  const rejections = collectUnhandledRejections();
+  try {
+    await withDrainedWorker({ paseoHome, checkRecordAccess }, async ({ warnings }) => {
+      await waitForCondition(
+        () => warnings.includes("Cannot clean up after a drained terminal worker"),
+        5000,
+      );
+    });
+    expect(rejections.reasons).toEqual([]);
+  } finally {
+    rejections.stop();
+  }
+}, 30000);
 
 it.skipIf(!isPlatform("win32"))(
   "observes terminal program survival after a worker hard crash",

@@ -1008,6 +1008,8 @@ export interface StartWorkerTerminalManagerOptions {
    * is created (existing workers are still adopted). Production leaves this true.
    */
   eagerLaunch?: boolean;
+  /** Probes whether a drained worker's record is still there. Defaults to `fs.access`. */
+  checkRecordAccess?: (recordPath: string) => Promise<void>;
 }
 
 // The current worker plus one draining a previous protocol. Every live worker counts,
@@ -1126,6 +1128,7 @@ export async function startWorkerTerminalManager(
     const removed = await waitForTerminalWorkerRecordRemoval({
       recordPath: terminalWorkerRecordPath(options.paseoHome, workerPid),
       timeoutMs: DRAINED_WORKER_EXIT_TIMEOUT_MS,
+      checkAccess: options.checkRecordAccess,
     });
     if (removed) {
       await prune();
