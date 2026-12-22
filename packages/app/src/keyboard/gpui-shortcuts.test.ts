@@ -5,8 +5,10 @@ import { createWorkspaceSwitcherSession } from "@/workspace-switcher/internal/se
 import { focusSurfaces } from "./internal/focus-surfaces";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { overlays } from "./internal/overlays";
+import type { ClaimedShortcut } from "./internal/sources/hardware";
 import { createHardwareKeyboardSource } from "./internal/sources/native";
 import * as gpuiHardware from "./internal/sources/hardware.gpui";
+import type { ShortcutOverrides } from "./shortcut-override-store";
 
 // The `nativeEvent` GPUI gives a root view's `onKeyDown`: web key names, the
 // physical `code`, and `metaKey` for Command on macOS.
@@ -26,19 +28,22 @@ function gpuiKey(
   };
 }
 
-function attachGpuiShortcuts(isMac: boolean) {
-  const core = createRecordingCoreRegistries();
+const gpuiKeySource = {
+  claimPolicy: gpuiHardware.hardwareKeyboardClaimPolicy,
+  subscribe: gpuiHardware.subscribeHardwareKeyboard,
+  setOverlayKeys: gpuiHardware.setHardwareKeyboardOverlayKeys,
+  setClaimedShortcuts: gpuiHardware.setHardwareKeyboardClaimedShortcuts,
+};
+
+function attachGpuiShortcuts(isMac: boolean, overrides: ShortcutOverrides = {}) {
+  const core = createRecordingCoreRegistries(overrides);
   const pipeline = createKeyboardPipeline({
     getContext: () => ({ isMac, usesDesktopBindings: true, commandCenterOpen: false }),
     keybindings: core.keybindings,
     isCapturing: () => false,
     overlays,
   });
-  const source = createHardwareKeyboardSource({
-    subscribe: gpuiHardware.subscribeHardwareKeyboard,
-    setOverlayKeys: gpuiHardware.setHardwareKeyboardOverlayKeys,
-    setClaimedShortcuts: gpuiHardware.setHardwareKeyboardClaimedShortcuts,
-  });
+  const source = createHardwareKeyboardSource(gpuiKeySource);
   const detach = source.attach({
     keyDown: (input) => pipeline.keyDown(input),
     keyUp: () => {},
@@ -48,6 +53,13 @@ function attachGpuiShortcuts(isMac: boolean) {
     activeScopes: () => [],
     subscribeScopes: () => () => {},
   });
+  source.publishPolicy({
+    bindings: core.keybindings.getBindings(),
+    chordState: { step: 0, candidateIds: [] },
+    isMac,
+    usesDesktopBindings: true,
+    enabled: true,
+  });
   return {
     ranIds: core.ranIds,
     dispose() {
@@ -55,6 +67,32 @@ function attachGpuiShortcuts(isMac: boolean) {
       pipeline.dispose();
     },
   };
+}
+
+/** What a terminal view focused in this window is told to leave to the app. */
+function terminalViewClaims(isMac: boolean, overrides: ShortcutOverrides = {}) {
+  const releaseTerminal = focusSurfaces.declare("terminal");
+  const shortcuts = attachGpuiShortcuts(isMac, overrides);
+  let claims: readonly ClaimedShortcut[] = [];
+  const unsubscribe = gpuiHardware.subscribeHardwareKeyboardClaimedShortcuts((next) => {
+    claims = next;
+  });
+  const names = claims.map((claim) =>
+    [
+      claim.ctrl && "Ctrl",
+      claim.meta && "Meta",
+      claim.alt && "Alt",
+      claim.shift && "Shift",
+      claim.code,
+    ]
+      .filter(Boolean)
+      .join("+"),
+  );
+  shortcuts.dispose();
+  const afterDetach = claims;
+  unsubscribe();
+  releaseTerminal();
+  return { names, afterDetach };
 }
 
 function workspaceCandidate(id: string): SwitcherWorkspaceCandidate {
@@ -125,6 +163,31 @@ describe("GPUI keyboard shortcuts", () => {
     shortcuts.dispose();
   });
 
+  it("hands a focused terminal view the Cmd shortcuts on macOS", () => {
+    const { names, afterDetach } = terminalViewClaims(true);
+
+    expect(names).toEqual(expect.arrayContaining(["Meta+KeyK", "Meta+KeyW", "Meta+Digit1"]));
+    expect(names).not.toContain("Meta+KeyC");
+    expect(names).not.toContain("Meta+KeyV");
+    expect(afterDetach).toEqual([]);
+  });
+
+  it("leaves a focused terminal view its Ctrl keys on Linux and Windows", () => {
+    const { names } = terminalViewClaims(false);
+
+    expect(names).toEqual(expect.arrayContaining(["Ctrl+Backquote", "Alt+Digit1"]));
+    for (const terminalKey of ["Ctrl+KeyC", "Ctrl+KeyK", "Ctrl+KeyW"]) {
+      expect(names).not.toContain(terminalKey);
+    }
+  });
+
+  it("hands a focused terminal view the user's rebound shortcut", () => {
+    const { names } = terminalViewClaims(true, { "command-center-toggle-cmd-k-mac": "Cmd+J" });
+
+    expect(names).toContain("Meta+KeyJ");
+    expect(names).not.toContain("Meta+KeyK");
+  });
+
   it("stops delivering keys once the shortcut source detaches", () => {
     const shortcuts = attachGpuiShortcuts(true);
     shortcuts.dispose();
@@ -143,11 +206,7 @@ describe("GPUI keyboard shortcuts", () => {
     const session = createWorkspaceSwitcherSession({
       onCommit: (target) => committed.push(target.workspaceId),
     });
-    const detach = createHardwareKeyboardSource({
-      subscribe: gpuiHardware.subscribeHardwareKeyboard,
-      setOverlayKeys: gpuiHardware.setHardwareKeyboardOverlayKeys,
-      setClaimedShortcuts: gpuiHardware.setHardwareKeyboardClaimedShortcuts,
-    }).attach({
+    const detach = createHardwareKeyboardSource(gpuiKeySource).attach({
       keyDown: () => {},
       keyUp: (event) => session.handleKeyUp(event),
       blur: () => {},
