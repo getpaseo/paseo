@@ -29,6 +29,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Animated from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
 import { SortableInlineList } from "@/components/sortable-inline-list";
+import type { WorkspaceTabDragData } from "@/components/workspace-tab-drag-session";
 import type {
   DraggableListDragHandleProps,
   DraggableRenderItemInfo,
@@ -291,8 +292,17 @@ export type TabPresentationResolver = (
   render: (presentation: WorkspaceTabPresentation, name: string) => ReactElement,
 ) => ReactElement;
 
-function tabKeyExtractor(item: TabStripItem) {
+export function tabKeyExtractor(item: TabStripItem) {
   return `${item.tab.key}:${item.tab.kind}`;
+}
+
+/** A drag names its tab by id; the list names its items by key. */
+export function resolveTabItemKey(
+  tabs: readonly TabStripItem[],
+  tabId: string | null,
+): string | null {
+  const match = tabs.find((item) => item.tab.tabId === tabId);
+  return match ? tabKeyExtractor(match) : null;
 }
 
 export interface TabStripProps {
@@ -306,7 +316,6 @@ export interface TabStripProps {
   isFocused?: boolean;
   onSelect: (tabId: string) => void;
   onClose: (tabId: string) => Promise<void> | void;
-  onReorder: (tabIds: string[]) => void;
   /** The tab's context menu content. */
   renderMenu: (tab: WorkspaceTabDescriptor, context: TabMenuContext) => ReactNode;
   /** A richer tooltip body than the tab's name, or null to show the name. */
@@ -698,7 +707,6 @@ export function TabStrip({
   isFocused = false,
   onSelect,
   onClose,
-  onReorder,
   renderMenu,
   renderTooltip,
   renderNewTabMenu,
@@ -743,21 +751,19 @@ export function TabStrip({
     layout.requiresHorizontalScrollFallback,
     activeTabKey,
   );
-
-  const handleDragEnd = useCallback(
-    (nextTabs: TabStripItem[]) => {
-      onReorder(nextTabs.map((item) => item.tab.tabId));
-    },
-    [onReorder],
+  const activeDragKey = useMemo(
+    () => resolveTabItemKey(tabs, activeDragTabId),
+    [activeDragTabId, tabs],
   );
 
   const getTabDragData = useMemo(() => {
     if (!paneId) return undefined;
-    return (tab: TabStripItem) => ({
-      kind: "workspace-tab" as const,
-      paneId,
-      tabId: tab.tab.tabId,
-    });
+    return (tab: TabStripItem) =>
+      ({
+        kind: "workspace-tab",
+        paneId,
+        tabId: tab.tab.tabId,
+      }) satisfies WorkspaceTabDragData;
   }, [paneId]);
 
   const sortableItemStyle = useMemo(
@@ -840,11 +846,8 @@ export function TabStrip({
     <SortableInlineList
       data={tabs}
       keyExtractor={tabKeyExtractor}
-      useDragHandle
-      disabled={!externalDndContext && tabs.length < 2}
-      onDragEnd={handleDragEnd}
       externalDndContext={externalDndContext}
-      activeId={activeDragTabId}
+      activeId={activeDragKey}
       getItemData={getTabDragData}
       itemStyle={sortableItemStyle}
       renderItem={renderTab}
