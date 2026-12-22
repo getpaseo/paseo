@@ -2025,7 +2025,7 @@ export default function contribute(client: PluginClientContext) {
 | `openScreen` | 在该界面所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。需要高于 0.19.1 的 Paseo 应用；请在 [`requirements.app`](#requirements) 中声明应用版本要求，或在旧版应用上先检查 `typeof openScreen === "function"`。                                       |
 | `navigation` | 可选的客户端导航。`openAgent({ agentId, serverId? })` 和 `openWorkspace({ workspaceId, serverId? })` 在 `serverId` 上打开目标，省略时在所选主机上打开。`openBrowser({ url, workspaceId, serverId? })` 仅在 Electron 上可用；见[链接和浏览器](#external-links-and-workspace-browsers)。 |
 
-**未发布的 API。** 向 `openAgent` 传入 `seq`，可以将聊天滚动到用户的某条提示：它是 [`agent.timeline.refetch()`](/docs/reference/sdk#timeline-handle) 返回的 `user_message` 条目的 `seqStart`。需要时会先加载更早的历史。不支持聊天大纲的主机只打开智能体，不滚动。发布插件前，请将 `requirements.paseo` 设为引入 `seq` 的版本。
+**未发布的 API。** 向 `openAgent` 传入 `seq`，可以将聊天滚动到用户的某条提示：它是 [`agent.timeline.refetch()`](/docs/reference/sdk#timeline-handle) 返回的 `user_message` 条目的 `seqStart`。需要时会先加载更早的历史。不支持聊天大纲的主机只打开智能体，不滚动。`seq` 不是非负整数时会抛出错误。通知点击处理函数的 `navigation.openAgent` 也接受 `seq`。发布插件前，请将 `requirements.paseo` 设为引入 `seq` 的版本。
 
 ```ts
 const { entries } = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail" });

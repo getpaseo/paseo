@@ -447,7 +447,7 @@ describe("NativeStreamViewport", () => {
     expect(effectiveOpacity(firstRow!)).toBe(1);
   });
 
-  it("scrolls a list following its end to a message", async () => {
+  it("scrolls a list following its end to a message, then lets go", async () => {
     const viewportRef = createRef<StreamViewportHandle | null>();
     await act(async () => {
       root.render(
@@ -461,12 +461,28 @@ describe("NativeStreamViewport", () => {
         }),
       );
     });
+    const find = (testId: string) => host.querySelector(`[data-testid="${testId}"]`)!;
+    const offset = () =>
+      find("native-row-msg-10").getBoundingClientRect().top -
+      find("agent-chat-scroll").getBoundingClientRect().top;
+
+    // Past the scroll end that React Native Web reports after 100ms, and past the jump's timeout.
+    const waitForScrollEnd = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await waitForCommitsToStop();
+    };
 
     act(() => viewportRef.current?.scrollToMessage?.("msg-10"));
+    await waitForScrollEnd();
+    expect(offset()).toBe(32);
+    // The second jump has nothing to scroll.
+    act(() => viewportRef.current?.scrollToMessage?.("msg-10"));
+    await waitForScrollEnd();
+    expect(offset()).toBe(32);
 
-    const top = (testId: string) =>
-      host.querySelector(`[data-testid="${testId}"]`)?.getBoundingClientRect().top ?? 0;
-    await expect.poll(() => top("native-row-msg-10") - top("agent-chat-scroll")).toBe(32);
+    find("agent-chat-scroll").scrollTop += 200;
+    await waitForScrollEnd();
+    expect(offset()).toBe(-168);
   });
 
   it("commits nothing while a reader scrolls between the thresholds", async () => {

@@ -577,6 +577,12 @@ function NativeStreamViewport(
     if (index < 0 || isMounted) setJumpMessageId(null);
   });
   useLayoutEffect(() => landJump(null), [isEndPinned, isListPlaced, jumpMessageId, landJump]);
+  // A jump to where the list already is fires no scroll event, so nothing else would end it.
+  useEffect(() => {
+    if (jumpMessageId === null || !isListPlaced) return;
+    const timeout = setTimeout(() => setJumpMessageId(null), 1000);
+    return () => clearTimeout(timeout);
+  }, [isListPlaced, jumpMessageId]);
   // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
   // not holding the offset (docs/agent-stream-disclosure.md).
   const listContentContainerStyle = useMemo(

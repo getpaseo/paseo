@@ -2485,8 +2485,10 @@ if (navigation?.supportsFocusHost) {
 **Unreleased API.** Pass `seq` to `openAgent` to scroll the chat to one of the user's prompts: the
 `seqStart` of a `user_message` entry from
 [`agent.timeline.refetch()`](/docs/reference/sdk#timeline-handle). Older history loads first when
-needed. A host without the Chat outline opens the agent without scrolling. Set `requirements.paseo`
-to the release that introduces `seq` before publishing your plugin.
+needed. A host without the Chat outline opens the agent without scrolling. A `seq` that is not a
+non-negative integer throws. [Notification handlers](#handle-notification-taps-on-the-client) accept
+`seq` too. Set `requirements.paseo` to the release that introduces `seq` before publishing your
+plugin.
 
 ```ts
 const { entries } = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail" });
