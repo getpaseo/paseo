@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, writeFile, rm, chmod } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile, chmod } from "node:fs/promises";
 import { join } from "node:path";
+import { createTempDir } from "../test-utils/temp-dir.js";
 
 import {
   buildBackgroundFetchEnvOverlay,
@@ -145,7 +145,7 @@ describe("buildBackgroundFetchEnvOverlay", () => {
 
 describe("workspace Git remote refs", () => {
   test("runs the complete fetch through the supplied Git runner", async () => {
-    const objectsDir = await mkdtemp(join(tmpdir(), "paseo-fetch-objects-"));
+    const objectsDir = await createTempDir("paseo-fetch-objects-");
     const commands: string[][] = [];
     const fetchOverlays: Array<Record<string, string | undefined> | undefined> = [];
     let refRead = 0;
@@ -167,22 +167,18 @@ describe("workspace Git remote refs", () => {
       return { stdout, stderr: "", truncated: false, exitCode: 0, signal: null };
     };
 
-    try {
-      await expect(
-        fetchWorkspaceGitRemote("/repo", { onRefSnapshot() {} }, run),
-      ).resolves.toMatchObject({
-        changes: [{ kind: "moved", ref: "origin/main", beforeOid: oldOid, afterOid: newOid }],
-        error: null,
-      });
-      // The command sequence after the first fetch depends on the installed Git (see
-      // git-quarantined-fetch.test.ts); every Git stages the first transfer.
-      expect(fetchOverlays[0]?.GIT_OBJECT_DIRECTORY).toContain("tmp_objdir-paseo-fetch-");
-      const subcommands = commands.map(gitSubcommand);
-      expect(subcommands[0]).toBe("for-each-ref");
-      expect(subcommands.at(-1)).toBe("for-each-ref");
-    } finally {
-      await rm(objectsDir, { recursive: true, force: true });
-    }
+    await expect(
+      fetchWorkspaceGitRemote("/repo", { onRefSnapshot() {} }, run),
+    ).resolves.toMatchObject({
+      changes: [{ kind: "moved", ref: "origin/main", beforeOid: oldOid, afterOid: newOid }],
+      error: null,
+    });
+    // The command sequence after the first fetch depends on the installed Git (see
+    // git-quarantined-fetch.test.ts); every Git stages the first transfer.
+    expect(fetchOverlays[0]?.GIT_OBJECT_DIRECTORY).toContain("tmp_objdir-paseo-fetch-");
+    const subcommands = commands.map(gitSubcommand);
+    expect(subcommands[0]).toBe("for-each-ref");
+    expect(subcommands.at(-1)).toBe("for-each-ref");
   });
 
   test("parses refs for semantic before/after comparison", () => {
@@ -266,7 +262,7 @@ async function withAuthenticatedRemote(
     expectedOid: string;
   }) => Promise<void>,
 ): Promise<void> {
-  const root = await mkdtemp(join(tmpdir(), "paseo-fetch-auth-"));
+  const root = await createTempDir("paseo-fetch-auth-");
   const cwd = join(root, "checkout");
   const remote = join(root, "remote.git");
   const emptyConfig = join(root, "gitconfig");
@@ -337,7 +333,6 @@ async function withAuthenticatedRemote(
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -505,7 +500,7 @@ interface LocalRemoteFixture {
 async function withLocalRemote(
   verify: (fixture: LocalRemoteFixture) => Promise<void>,
 ): Promise<void> {
-  const root = await mkdtemp(join(tmpdir(), "paseo-fetch-local-"));
+  const root = await createTempDir("paseo-fetch-local-");
   const config = join(root, "gitconfig");
   await writeFile(
     config,
@@ -530,11 +525,7 @@ async function withLocalRemote(
       ...options,
       env: { ...options.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" },
     });
-  try {
-    await verify({ root, clone, remote, work, git, run });
-  } finally {
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
+  await verify({ root, clone, remote, work, git, run });
 }
 
 async function expectObjectStoreClean(clone: string): Promise<void> {

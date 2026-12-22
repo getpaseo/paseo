@@ -34,7 +34,8 @@ inlined at bundle time. The app's normal connection/authentication rules apply.
 
 You also need Rust stable through rustup, CMake, Ninja, Clang, Linux X11/Wayland
 development libraries, and Vulkan. The tested Linux x86_64 host already had
-most build tools; it additionally needed `libxkbcommon-x11-dev`. A clean-machine
+most build tools; it additionally needed `libxkbcommon-x11-dev`. Microphone capture links ALSA, so
+install `libasound2-dev` (Debian, Ubuntu) or `alsa-lib-devel` (Fedora). A clean-machine
 prerequisite check is still needed. The first native build downloads dependencies
 and builds Rust/C++; allow several minutes and several GB of disk.
 
@@ -76,14 +77,22 @@ notarized or signed with Developer ID. Copy it out of the mounted DMG before tes
 address is fixed at bundle time, and the installer does not include a daemon.
 Native terminals and diff rendering remain unsupported.
 
+The CLI does not yet apply `bundle.macos.infoPlist` from `desktop/desktop.json`, so the
+packaged app has no `NSMicrophoneUsageDescription` and macOS refuses the microphone
+without asking. Merge the keys and re-sign before testing dictation or sharing the app:
+
+```sh
+node scripts/gpui.mjs apply-macos-info-plist --adhoc-resign "<path to Paseo GPUI.app>"
+```
+
 Check the installed bundle before sharing it:
 
 ```sh
 node packages/app/gpui/verify-macos-package.mjs "/Applications/Paseo GPUI.app"
 ```
 
-This checks the sealed signature, ad-hoc library-loading entitlement, and the
-minimum macOS version of each bundled dylib. A successful launch on a Mac with
+This checks the sealed signature, ad-hoc library-loading entitlement, microphone
+usage description and entitlement, and the minimum macOS version of each bundled dylib. A successful launch on a Mac with
 SIP disabled does not test Team ID library validation; verify the signing policy
 and use a Mac with SIP enabled for distribution launch acceptance.
 
@@ -190,7 +199,7 @@ The following are not feature-parity claims:
 | Voice/camera/push/power inhibition | Unavailable. Requests either report the missing capability or use the app's existing unavailable-capability implementation.                                   |
 | Image conversion/image clipboard   | Unavailable. The picker accepts PNG/JPEG without conversion.                                                                                                  |
 | Mermaid/HTML/document previews     | Mermaid and HTML show source. Document previews report unavailable. No embedded browser backend.                                                              |
-| Terminals                          | The mobile view expects an Expo `PaseoTerminal` component. No GPUI implementation yet.                                                                        |
+| Terminals                          | No GPUI terminal yet. GPUI falls through to the mobile view, which expects an Expo `PaseoTerminal` component.                                                 |
 | Diffs                              | `surface.gpui.tsx` lays diff lines out with React Native views and text. No inline review, drag selection, or scroll-to-file yet.                             |
 | Plugins                            | The existing loader evaluates JS and injects host React/RN. No end-to-end plugin verification on GPUI yet.                                                    |
 | Other platforms                    | Linux x86_64 and macOS arm64 have been exercised. Windows remains unverified.                                                                                 |
@@ -204,12 +213,15 @@ does not establish memory usage or a size advantage over another renderer.
 
 Each experiment should preserve the real app and demonstrate a user workflow.
 
-1. **Native terminal.** Implement a GPUI component for the existing
-   [`PaseoTerminalView`](../modules/paseo-terminal/index.tsx) frame contract.
-   Keep the JS headless xterm emulator, transport, and frame generation initially.
+1. **Native terminal.** Add `terminal-emulator.gpui.tsx` beside
+   [`terminal-emulator.tsx`](../src/components/terminal-emulator.tsx), implementing
+   the raw byte-stream contract in
+   [`terminal-emulator-contract.ts`](../src/components/terminal-emulator-contract.ts)
+   with native `libghostty-vt` as the emulator. Do not port the mobile
+   `PaseoTerminalView`: its cell frames come from a headless xterm running in JS.
    Verify resize/replay, keyboard/IME/paste, scrollback/selection, and the existing
    Unicode corpus. [Terminal rendering](../../../docs/terminal-rendering.md)
-   explains why shaping must preserve xterm's cell columns.
+   describes the behavior to match.
 2. **Diff surface.** Keep `src/git/diff-document`'s model and review actions;
    add GPUI text measurement and painting instead of the Skia surface. Test
    unified/split views, wrapping, scrolling, selection, and inline reviews on
@@ -342,6 +354,11 @@ the same way and set `PASEO_GPUI_TEST_SCENE=pane-surface` for `pane-surface.nati
 not report a node's cursor, so also launch the binary with `RUST_LOG=react_native_gpui::style=debug`, redirect
 its output to a file, and pass that path as `PASEO_GPUI_TEST_APP_LOG`. The renderer prints each cursor it
 resolves there, and the scene gives a cursor to the resize handle alone. No daemon is needed.
+
+For tab drag and drop, run the full app against an isolated daemon with a disposable workspace listed
+first in the sidebar, then set `PASEO_GPUI_TEST_SCENE=tab-drag` for `tab-drag.native.test.ts`. It
+rearranges tabs and expects a single pane to start with. Run it after upgrading the renderer: it checks
+that a drop still arrives before the dragged tab's drag end. CI does not run it.
 
 On macOS, test WebSocket cleanup against a compiled native executable:
 
