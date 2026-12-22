@@ -525,7 +525,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         force: false,
       });
 
-      expect(models.find((model) => model.isDefault)?.id).toBe("claude-opus-5-5");
+      expect(models.find((model) => model.isDefault)?.id).toBe("claude-opus-5-6");
       expect(models.map((model) => model.id)).toContain("claude-fable-5");
     } finally {
       await fs.rm(emptyConfigDir, { recursive: true, force: true });
@@ -1617,12 +1617,15 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
-  test.each([{ reportedVersion: "2.1.300" }, { reportedVersion: undefined }])(
+  test.each([
+    { reportedVersion: "2.1.300", deliveryPhrase: "over stdin" },
+    { reportedVersion: undefined, deliveryPhrase: "from the initialize request" },
+  ])(
     "retries without external MCP servers when an unreadable wrapper hits the SDK old-version initialize error (version=$reportedVersion)",
-    async ({ reportedVersion }) => {
+    async ({ reportedVersion, deliveryPhrase }) => {
       const versionPart = reportedVersion ? ` (version ${reportedVersion})` : "";
       const sdkError = new Error(
-        `This Claude Code${versionPart} is too old to read MCP servers from the initialize request, so it started without them. The session was ended and no further prompt was sent. Use the Claude Code bundled with this SDK, update the one you start (pathToClaudeCodeExecutable or spawnClaudeCodeProcess) to at least the bundled version, or set mcpServersDelivery: 'argv', which puts the servers' env and headers on Claude Code's command line, where other users of the machine can read them.`,
+        `This Claude Code${versionPart} is too old to read MCP servers ${deliveryPhrase}, so the session was ended and no further prompt was sent. Update the Claude Code you start through pathToClaudeCodeExecutable or spawnClaudeCodeProcess to 2.1.326 or newer, stop setting those options to use the bundled one, or set mcpServersDelivery: 'argv', which puts the servers' env and headers on Claude Code's command line, where other users of the machine can read them.`,
       );
       const launches: Array<{ options: Record<string, unknown> }> = [];
       const fallbackMock = createQueryMock();
@@ -2392,6 +2395,8 @@ describe("ClaudeAgentSession features", () => {
 
   test.each([
     ["supported model", "claude-opus-4-8", { type: "disabled" }, undefined],
+    ["Opus 5.6", "claude-opus-5-6", { type: "adaptive", display: "summarized" }, "medium"],
+    ["Sonnet 5.6", "claude-sonnet-5-6", { type: "adaptive", display: "summarized" }, "medium"],
     ["Mythos 5.1", "claude-mythos-5-1", { type: "adaptive", display: "summarized" }, "high"],
     ["Fable 5.2", "claude-fable-5-2", { type: "adaptive", display: "summarized" }, "medium"],
     ["Mythos 5.2", "claude-mythos-5-2", { type: "adaptive", display: "summarized" }, "medium"],
@@ -2442,25 +2447,28 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
-  test("rejects disabled thinking on Sonnet 5.5, which only runs with adaptive thinking", async () => {
-    const { queryFactory } = createQueryMock();
-    const client = new ClaudeAgentClient({
-      logger,
-      queryFactory,
-      resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.createSession({
-      provider: "claude",
-      cwd: process.cwd(),
-      model: "claude-sonnet-5-5",
-    });
+  test.each(["claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5"])(
+    "rejects disabled thinking on %s, which only runs with adaptive thinking",
+    async (model) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model,
+      });
 
-    await expect(session.setThinkingOption?.("off")).rejects.toThrow(
-      "Thinking option 'off' is not available for model 'claude-sonnet-5-5'",
-    );
+      await expect(session.setThinkingOption?.("off")).rejects.toThrow(
+        `Thinking option 'off' is not available for model '${model}'`,
+      );
 
-    await session.close();
-  });
+      await session.close();
+    },
+  );
 
   test("opens an incompatible disabled-thinking config without wedging and rejects it on prompt send", async () => {
     const { queryFactory } = createQueryMock();
@@ -2751,7 +2759,7 @@ describe("ClaudeAgentSession features", () => {
         agentId,
         { workspaceId: undefined },
       );
-      await manager.setAgentOptions(agentId, { fast_mode: true });
+      await manager.applyAgentConfig(agentId, { options: { fast_mode: true } });
       await manager.closeAgent(agentId);
       await manager.flush();
       await storage.flush();
