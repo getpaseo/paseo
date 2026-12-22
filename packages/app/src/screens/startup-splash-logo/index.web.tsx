@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import { View } from "react-native";
 import {
   DESKTOP_SPLASH_LOGO_SIZE,
+  DESKTOP_SPLASH_SHIMMER_WAVE_WIDTH,
   SPLASH_SHIMMER_DURATION_MS,
   SPLASH_SHIMMER_PEAK_WIDTH,
   type StartupSplashLogoProps,
@@ -54,7 +55,7 @@ export function StartupSplashLogo({ color }: StartupSplashLogoProps) {
       WebkitMaskRepeat: "no-repeat",
       WebkitMaskPosition: "center",
       background: buildWebSplashShimmerGradient(color),
-      backgroundSize: `${DESKTOP_SPLASH_LOGO_SIZE + SPLASH_SHIMMER_PEAK_WIDTH * 2}px ${DESKTOP_SPLASH_LOGO_SIZE}px`,
+      backgroundSize: `${DESKTOP_SPLASH_SHIMMER_WAVE_WIDTH}px ${DESKTOP_SPLASH_LOGO_SIZE}px`,
       animationName: WEB_SPLASH_SHIMMER_ANIMATION_NAME,
       animationDuration: `${SPLASH_SHIMMER_DURATION_MS}ms`,
       animationTimingFunction: "linear",

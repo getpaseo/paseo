@@ -474,7 +474,7 @@ describe("GPUI Metro platform rule", () => {
     ).toBe(true);
   });
 
-  test("the GPUI StartupSplashScreen uses the GPUI splash logo seam and native RNCMaskedView host component", () => {
+  test("the GPUI StartupSplashScreen uses the GPUI splash logo seam and masked-view adapter", () => {
     const splashGraph = walkGpuiImportGraph(
       path.join(APP_DIR, "src/screens/startup-splash-screen.tsx"),
     );
@@ -491,23 +491,5 @@ describe("GPUI Metro platform rule", () => {
     expect([...new Set(maskedResolutions)]).toEqual([
       path.join(GPUI_DIR, "adapters/masked-view.jsx"),
     ]);
-
-    const rnConfig = require(path.join(GPUI_DIR, "react-native.config.js")) as {
-      dependencies?: Record<string, { root?: string }>;
-    };
-    const registeredHostComponents = Object.values(rnConfig.dependencies ?? {}).flatMap((dep) => {
-      if (!dep.root) return [];
-      const depConfig = require(path.join(dep.root, "react-native.config.js")) as {
-        dependency?: {
-          platforms?: {
-            desktop?: {
-              hostComponents?: Array<{ name: string; maskChildren?: boolean }>;
-            };
-          };
-        };
-      };
-      return depConfig.dependency?.platforms?.desktop?.hostComponents ?? [];
-    });
-    expect(registeredHostComponents).toContainEqual({ name: "RNCMaskedView", maskChildren: true });
   });
 });

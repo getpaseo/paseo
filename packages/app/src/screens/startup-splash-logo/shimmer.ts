@@ -43,6 +43,18 @@ function formatLinearGradient(color: string, stops: readonly SplashShimmerStop[]
   return `linear-gradient(90deg, ${renderedStops.join(", ")})`;
 }
 
+export function getSplashShimmerWaveWidth(
+  logoSize: number,
+  peakWidth: number = SPLASH_SHIMMER_PEAK_WIDTH,
+): number {
+  return logoSize + peakWidth * 2;
+}
+
+export const DESKTOP_SPLASH_SHIMMER_WAVE_WIDTH = getSplashShimmerWaveWidth(
+  DESKTOP_SPLASH_LOGO_SIZE,
+  SPLASH_SHIMMER_PEAK_WIDTH,
+);
+
 /**
  * Computes a seamless horizontal gradient strip and its stop positions for a logo of `logoSize`:
  * `[0, logoSize]` and `[waveWidth, stripWidth]` are solid foreground color, while the shimmer
@@ -53,7 +65,7 @@ export function getSplashShimmerStrip(
   logoSize: number,
   peakWidth: number = SPLASH_SHIMMER_PEAK_WIDTH,
 ): SplashShimmerStrip {
-  const waveWidth = logoSize + peakWidth * 2;
+  const waveWidth = getSplashShimmerWaveWidth(logoSize, peakWidth);
   const stripWidth = logoSize + waveWidth;
   // Round up so each solid endcap always covers at least one full logo width at the loop boundary.
   const capPct = ceilPercent((logoSize / stripWidth) * 100);
