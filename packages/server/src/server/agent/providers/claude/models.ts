@@ -6,6 +6,8 @@ import type { AgentModelDefinition } from "../../agent-sdk-types.js";
 import type { ClaudeDiscoveryResult, DiscoveredClaudeModel } from "./model-discovery.js";
 import {
   CLAUDE_MODEL_FAMILIES,
+  CLAUDE_DISABLED_THINKING_OPTION_ID,
+  CLAUDE_ULTRACODE_THINKING_OPTION_ID,
   STANDARD_BUILT_IN_CLAUDE_ALIASES,
   type ClaudeEffortLevel,
   type ClaudeModelCapabilities,
@@ -21,6 +23,7 @@ import {
   getClaudeManifestEntries,
   getClaudeManifestModels,
   getClaudeManifestOneMillionSibling,
+  isListedClaudeModel,
   isStandardFirstPartyClaudeId,
   normalizeClaudeManifestModelId,
   normalizeClaudeRuntimeModelId as normalizeClaudeManifestRuntimeModelId,
@@ -113,30 +116,39 @@ export function getClaudeModels(claudeCodeVersion?: string): AgentModelDefinitio
 
 function resolveConfiguredClaudeModelWithCapabilities(
   model: AgentModelDefinition,
-  claudeCodeVersion?: string,
+  independentUltracode: boolean,
 ): { model: AgentModelDefinition; capabilities: ClaudeModelCapabilities } {
   const manifestEntry = findClaudeManifestEntry(model.id);
   const capabilities = manifestEntry
     ? capabilitiesFromManifestEntry(manifestEntry)
     : createClaudeModelCapabilities({
         effortLevels: getClaudeCustomModelEffortLevels(model.id),
+        supportsThinkingDisabled: !isListedClaudeModel(model.id),
         contextWindowMaxTokens: resolveClaudeContextWindow(model.id),
       });
   if (model.thinkingOptions !== undefined) {
     return { model, capabilities };
   }
-  const thinkingOptions = buildClaudeModelThinkingOptions(
-    capabilities,
-    supportsIndependentClaudeUltracode(claudeCodeVersion),
-  );
+  const thinkingOptions = buildClaudeModelThinkingOptions(capabilities, independentUltracode);
   return {
     model: thinkingOptions ? { ...model, thinkingOptions } : model,
     capabilities,
   };
 }
 
-export function resolveConfiguredClaudeModel(model: AgentModelDefinition): AgentModelDefinition {
-  return resolveConfiguredClaudeModelWithCapabilities(model).model;
+/**
+ * Fill in thinking options for a configured model the catalog does not list. The catalog was
+ * encoded for one Claude Code version, and also arrives from disk without that version, so read
+ * from its rows whether Ultracode is a thinking option there.
+ */
+export function resolveConfiguredClaudeModel(
+  model: AgentModelDefinition,
+  catalogModels: readonly AgentModelDefinition[] = [],
+): AgentModelDefinition {
+  const ultracodeIsThinkingOption = catalogModels.some((row) =>
+    row.thinkingOptions?.some((option) => option.id === CLAUDE_ULTRACODE_THINKING_OPTION_ID),
+  );
+  return resolveConfiguredClaudeModelWithCapabilities(model, !ultracodeIsThinkingOption).model;
 }
 
 export function findClaudeModel(
@@ -355,10 +367,33 @@ function appendBuiltInAliasManifestFallback(ctx: CatalogSynthesisContext): void 
  * Resolve runtime capabilities (Fast Mode, Ultracode, Thinking Off, fallback thinking,
  * context window) from the active resolved catalog's capability record, falling back to
  * the manifest before first discovery or for models absent from the current catalog.
+ * Thinking options declared in provider configuration add to what the model is known to take.
  */
 export function resolveClaudeModelCapabilities(
   modelId: string | null | undefined,
   activeCatalog?: ResolvedClaudeCatalog | null,
+  configuredModels: readonly AgentModelDefinition[] = [],
+): ClaudeModelCapabilities {
+  const capabilities = resolveReportedClaudeModelCapabilities(modelId, activeCatalog);
+  const declared = new Set(
+    configuredModels
+      .filter((model) => model.id === modelId?.trim())
+      .flatMap((model) => model.thinkingOptions?.map((option) => option.id) ?? []),
+  );
+  if (declared.size === 0) {
+    return capabilities;
+  }
+  return {
+    ...capabilities,
+    supportsThinkingDisabled:
+      capabilities.supportsThinkingDisabled || declared.has(CLAUDE_DISABLED_THINKING_OPTION_ID),
+    supportsUltracode: capabilities.supportsUltracode || declared.has("xhigh"),
+  };
+}
+
+function resolveReportedClaudeModelCapabilities(
+  modelId: string | null | undefined,
+  activeCatalog: ResolvedClaudeCatalog | null | undefined,
 ): ClaudeModelCapabilities {
   const trimmed = typeof modelId === "string" ? modelId.trim() : "";
   if (!trimmed) {
@@ -384,14 +419,21 @@ export function resolveClaudeModelCapabilities(
     return capabilitiesFromManifestEntry(firstPartyEntry);
   }
   const runtimeEntry = findClaudeManifestEntry(trimmed, { allowProviderPrefix: true });
+  if (!runtimeEntry) {
+    return createClaudeModelCapabilities({
+      effortLevels: getClaudeCustomModelEffortLevels(trimmed),
+      supportsThinkingDisabled: true,
+      contextWindowMaxTokens: resolveClaudeContextWindow(trimmed),
+    });
+  }
   return {
     fallbackThinkingOptionId: undefined,
     supportsThinkingDisabled: false,
     supportsFastMode: false,
-    supportsUltracode: supportsClaudeUltracodeEffort(runtimeEntry?.effortLevels),
+    supportsUltracode: supportsClaudeUltracodeEffort(runtimeEntry.effortLevels),
     contextWindowMaxTokens: resolveClaudeContextWindow(
       trimmed,
-      runtimeEntry?.contextWindowMaxTokens,
+      runtimeEntry.contextWindowMaxTokens,
     ),
   };
 }
@@ -431,7 +473,7 @@ export async function resolveClaudeFallbackCatalog(
     }
     const { model: resolved, capabilities } = resolveConfiguredClaudeModelWithCapabilities(
       model,
-      claudeCodeVersion,
+      supportsIndependentClaudeUltracode(claudeCodeVersion),
     );
     registerClaudeCatalogModel(catalog, resolved, capabilities);
   }
@@ -658,7 +700,8 @@ function resolveRowEffortLevels(
   if (row.supportsEffort === false) {
     return undefined;
   }
-  if (hasCapabilityMetadata) {
+  // Next to rows that report capabilities, a listed model reporting none has no effort levels.
+  if (hasCapabilityMetadata && isListedClaudeModel(row.id)) {
     return undefined;
   }
   return manifestEntry?.effortLevels ?? getClaudeCustomModelEffortLevels(row.id);
@@ -672,6 +715,9 @@ function resolveRowSupportsThinkingDisabled(
 ): boolean {
   if (row.supportsThinkingOff !== undefined) {
     return row.supportsThinkingOff;
+  }
+  if (!isListedClaudeModel(row.id)) {
+    return true;
   }
   if (!hasCapabilityMetadata) {
     return isUnrestrictedFirstParty && manifestEntry?.supportsThinkingDisabled === true;

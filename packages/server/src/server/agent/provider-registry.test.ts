@@ -12,9 +12,11 @@ import type {
 
 const CLAUDE_CUSTOM_THINKING_FIELDS = {
   thinkingOptions: [
+    { id: "off", label: "Off" },
     { id: "low", label: "Low" },
     { id: "medium", label: "Medium" },
     { id: "high", label: "High", isDefault: true },
+    { id: "xhigh", label: "Extra High", metadata: { replacesThinkingOptionId: "ultracode" } },
     { id: "max", label: "Max" },
   ],
   defaultThinkingOptionId: "high",
@@ -116,8 +118,11 @@ vi.mock("./providers/claude/agent.js", async () => {
         };
       }
 
-      resolveConfiguredModel(model: AgentModelDefinition): AgentModelDefinition {
-        return resolveConfiguredClaudeModel(model);
+      resolveConfiguredModel(
+        model: AgentModelDefinition,
+        catalogModels: readonly AgentModelDefinition[],
+      ): AgentModelDefinition {
+        return resolveConfiguredClaudeModel(model, catalogModels);
       }
 
       async isAvailable(): Promise<boolean> {
@@ -1384,7 +1389,6 @@ describe("model merging", () => {
         id: "shared-model",
         label: "Profile Label",
         description: "Runtime description",
-        ...CLAUDE_CUSTOM_THINKING_FIELDS,
         metadata: {
           source: "runtime",
         },
@@ -1598,6 +1602,7 @@ describe("model merging", () => {
         id: "claude-fable-5[1m]",
         label: "Fable 5",
         isSelectable: false,
+        ...CLAUDE_CUSTOM_THINKING_FIELDS,
       },
     ]);
     const registry = buildProviderRegistry(logger, {

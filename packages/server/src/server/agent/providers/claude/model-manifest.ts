@@ -662,11 +662,20 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
   );
 }
 
+/** Whether the manifest knows the model, including behind a provider prefix. */
+export function isListedClaudeModel(modelId: string | null | undefined): boolean {
+  return findClaudeManifestEntry(modelId, { allowProviderPrefix: true }) !== undefined;
+}
+
+/** A model the manifest does not list gets every level; Claude Code rejects what it cannot run. */
 export function getClaudeCustomModelEffortLevels(
   modelId?: string | null,
 ): readonly ClaudeEffortLevel[] {
   const runtimeEntry = findClaudeManifestEntry(modelId, { allowProviderPrefix: true });
-  return supportsClaudeUltracodeEffort(runtimeEntry?.effortLevels)
+  if (!runtimeEntry) {
+    return CLAUDE_ALL_EFFORT_LEVELS;
+  }
+  return supportsClaudeUltracodeEffort(runtimeEntry.effortLevels)
     ? CLAUDE_EFFORT_LEVELS.xhigh
     : CLAUDE_EFFORT_LEVELS.standard;
 }
