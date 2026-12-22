@@ -1194,6 +1194,21 @@ describe("parseStoredAgentRecord structural validator parity", () => {
     updatedAt: "2026-03-01T00:00:00.000Z",
   };
 
+  test("keeps the fields that have no hand-written validator", () => {
+    const parsed = parseStoredAgentRecord({
+      ...minimalBase,
+      lastSettledTurnId: "turn-1",
+      archivedQueueIds: ["message-1"],
+      lastCommands: [{ name: "plan", description: "Plan", argumentHint: "", kind: "command" }],
+    });
+    expect(parsed.lastSettledTurnId).toBe("turn-1");
+    expect(parsed.archivedQueueIds).toEqual(["message-1"]);
+    expect(parsed.lastCommands?.[0]?.name).toBe("plan");
+    expect(() => parseStoredAgentRecord({ ...minimalBase, archivedQueueIds: [""] })).toThrow(
+      ZodError,
+    );
+  });
+
   test("fills defaults and preserves missing optional fields", () => {
     const parsed = parseStoredAgentRecord(minimalBase);
     expect(parsed).toEqual({

@@ -24,6 +24,7 @@ import {
   createTestCreationService,
   findByType,
 } from "./test-utils/session-stubs.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
@@ -34,6 +35,7 @@ function createMinimalSession(options?: {
   targetedMessages?: Array<{ source: object; message: SessionOutboundMessage }>;
   agentManager?: Record<string, unknown>;
   agentStorage?: Record<string, unknown>;
+  projectRegistry?: Record<string, unknown>;
   workspaceRegistry?: Record<string, unknown>;
   workspaceGitObserver?: Record<string, unknown>;
 }) {
@@ -65,6 +67,7 @@ function createMinimalSession(options?: {
       getAgentWaitingOn: () => 0,
       ...options?.agentManager,
     }),
+    projectConfigStore: createTestProjectConfigStore(),
     agentStorage: asAgentStorage({
       get: async () => undefined,
       list: async () => [],
@@ -77,6 +80,7 @@ function createMinimalSession(options?: {
     projectRegistry: {
       list: async () => [],
       get: async () => undefined,
+      ...options?.projectRegistry,
     } as unknown as SessionOptions["projectRegistry"],
     workspaceRegistry: {
       get: async () => undefined,
@@ -314,6 +318,7 @@ describe("Session hot-path optimizations", () => {
     });
 
     const { session, messages } = createMinimalSession({
+      projectRegistry: { get: async () => project, list: async () => [project] },
       workspaceRegistry: {
         get: async (id: string) => (id === workspace.workspaceId ? workspace : undefined),
         listActive: async () => [workspace],

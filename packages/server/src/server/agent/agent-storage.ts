@@ -752,6 +752,57 @@ function assignAgentConfigAndControls(
   return true;
 }
 
+const HAND_VALIDATED_FIELDS: ReadonlySet<string> = new Set([
+  "id",
+  "provider",
+  "cwd",
+  "createdAt",
+  "updatedAt",
+  "labels",
+  "metadata",
+  "lastStatus",
+  "owner",
+  "workspaceId",
+  "lastActivityAt",
+  "lastUserMessageAt",
+  "title",
+  "resumeOnStartup",
+  "lastModeId",
+  "lastError",
+  "requiresAttention",
+  "attentionReason",
+  "attentionTimestamp",
+  "internal",
+  "background",
+  "archivedAt",
+  "launchEnv",
+  "runtimeInfo",
+  "persistence",
+  "previousSessions",
+  "sessionMetrics",
+  "config",
+  "controls",
+  "features",
+]);
+
+/** Every other stored field goes through its own schema, so a new field is never dropped. */
+const SCHEMA_VALIDATED_FIELDS = Object.entries(RAW_STORED_AGENT_SCHEMA.shape).filter(
+  ([key]) => !HAND_VALIDATED_FIELDS.has(key),
+);
+
+function assignSchemaValidatedFields(
+  out: Record<string, unknown>,
+  value: Record<string, unknown>,
+): boolean {
+  for (const [key, schema] of SCHEMA_VALIDATED_FIELDS) {
+    if (!(key in value)) continue;
+    const parsed = schema.safeParse(value[key]);
+    if (!parsed.success) return false;
+    out[key] = parsed.data;
+  }
+  return true;
+}
+
 function parseStoredAgentRecordFast(value: unknown): StoredAgentRecord | typeof INVALID {
   if (!isPlainRecord(value)) return INVALID;
 
@@ -799,6 +850,7 @@ function parseStoredAgentRecordFast(value: unknown): StoredAgentRecord | typeof 
   if (
     !assignAgentScalarOptionalFields(out, value) ||
     !assignAgentNestedOptionalFields(out, value) ||
+    !assignSchemaValidatedFields(out, value) ||
     !assignAgentConfigAndControls(out, value, validatedOwner)
   ) {
     return INVALID;
