@@ -187,39 +187,41 @@ describe("NativeStreamViewport", () => {
     return act(async () => {
       root.render(
         <Shell>
-          <View style={FILL}>
-            {options.strategy.render({
-              agentId: options.agentId,
-              ...mountedHistory(options.rows),
-              renderers: {
-                renderHistoryVirtualizedRow: () => null,
-                renderHistoryMountedRow: (item) => (
-                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                ),
-                renderLiveHeadRow: (item) => (
-                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                ),
-                renderLiveAuxiliary: () => null,
-              },
-              listEmptyComponent: null,
-              viewportRef,
-              routeBottomAnchorRequest: null,
-              isAuthoritativeHistoryReady: true,
-              isInitialHistoryLoading: false,
-              revealInitialHistory: true,
-              onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
-              onNearBottomChange: options.onNearBottomChange ?? (() => {}),
-              onNearHistoryStart: loadNoHistory,
-              isLoadingOlderHistory: false,
-              hasOlderHistory: false,
-              olderHistoryProgressKey: null,
-              scrollEnabled: true,
-              listStyle: FILL,
-              baseListContentContainerStyle: undefined,
-              forwardListContentContainerStyle: undefined,
-              contentMaxWidth: undefined,
-            })}
-          </View>
+          <Profiler id="timeline" onRender={countCommit}>
+            <View style={FILL}>
+              {options.strategy.render({
+                agentId: options.agentId,
+                ...mountedHistory(options.rows),
+                renderers: {
+                  renderHistoryVirtualizedRow: () => null,
+                  renderHistoryMountedRow: (item) => (
+                    <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                  ),
+                  renderLiveHeadRow: (item) => (
+                    <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                  ),
+                  renderLiveAuxiliary: () => null,
+                },
+                listEmptyComponent: null,
+                viewportRef,
+                routeBottomAnchorRequest: null,
+                isAuthoritativeHistoryReady: true,
+                isInitialHistoryLoading: false,
+                revealInitialHistory: true,
+                onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+                onNearBottomChange: options.onNearBottomChange ?? (() => {}),
+                onNearHistoryStart: loadNoHistory,
+                isLoadingOlderHistory: false,
+                hasOlderHistory: false,
+                olderHistoryProgressKey: null,
+                scrollEnabled: true,
+                listStyle: FILL,
+                baseListContentContainerStyle: undefined,
+                forwardListContentContainerStyle: undefined,
+                contentMaxWidth: undefined,
+              })}
+            </View>
+          </Profiler>
         </Shell>,
       );
     });
@@ -275,17 +277,11 @@ describe("NativeStreamViewport", () => {
     return { afterPaint, visibilityEvents, render };
   }
 
-  async function settleFrames() {
-    await act(async () => {
-      for (let frame = 0; frame < 20; frame += 1) await nextFrame();
-    });
-  }
-
   it("reports the placed list at once and widens it only after that frame paints", async () => {
     const { afterPaint } = await placeListWithHeldFrame();
     const rowsAtPlacement = countRenderedRows();
     expect(afterPaint.scheduledCount()).toBe(1);
-    await settleFrames();
+    await waitForCommitsToStop();
     expect(countRenderedRows()).toBe(rowsAtPlacement);
 
     act(() => afterPaint.run());
