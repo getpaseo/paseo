@@ -263,12 +263,16 @@ function checkInvitationEligibility<Row extends { consumed_at: string | null; ex
   nowMs: number,
 ):
   | { ok: true; row: Row }
-  | { ok: false; reason: "invalid_invite" | "invite_expired"; message: string } {
-  if (!row || row.consumed_at !== null) {
+  | { ok: false; reason: "invalid_invite" | "invite_expired" | "invite_used"; message: string } {
+  if (!row) {
+    return { ok: false, reason: "invalid_invite", message: "Invitation is invalid" };
+  }
+  // Redeeming and cancelling an invitation both consume it.
+  if (row.consumed_at !== null) {
     return {
       ok: false,
-      reason: "invalid_invite",
-      message: "Invitation is invalid or already used",
+      reason: "invite_used",
+      message: "Invitation was already used or cancelled",
     };
   }
   const expiresAtMs = Date.parse(row.expires_at);
@@ -993,7 +997,7 @@ export class AccessStore {
           nowIso,
         );
         if (consumed.changes !== 1) {
-          throw new InviteRollbackError("invalid_invite", "Invitation is invalid or already used");
+          throw new InviteRollbackError("invite_used", "Invitation was already used or cancelled");
         }
 
         const issuer = sql.get<AccountRow>(

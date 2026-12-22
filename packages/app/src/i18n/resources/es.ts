@@ -2453,16 +2453,25 @@ export const es: TranslationResources = {
     inviteRequired: {
       title: "Invitación requerida",
       description:
-        "{{hostName}} solo acepta cuentas invitadas. Pide una invitación a un propietario.",
+        "Solo las cuentas invitadas pueden usar {{hostName}}. Pide una invitación a un propietario.",
     },
     accessRevoked: {
       title: "Acceso revocado",
       description: "Un propietario eliminó tu acceso a este host. Pídele una nueva invitación.",
     },
-    deviceNotRecognized: {
-      title: "Dispositivo no reconocido",
+    deviceRevoked: {
+      title: "Acceso del dispositivo revocado",
       description:
-        "{{hostName}} no reconoce este dispositivo. Pide una nueva invitación a un propietario.",
+        "Este dispositivo ya no tiene acceso a {{hostName}}. Pide una nueva invitación a un propietario.",
+    },
+    deviceNotVerified: {
+      title: "No se pudo verificar el dispositivo",
+      description:
+        "No se pudo verificar este dispositivo en {{hostName}}. Pide una nueva invitación a un propietario.",
+    },
+    inviteUsed: {
+      title: "Invitación ya usada",
+      description: "Esta invitación ya se usó o se canceló. Pide una nueva a un propietario.",
     },
     inviteExpired: {
       title: "Invitación caducada",
@@ -2503,6 +2512,7 @@ export const es: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "este host",
     hostPassword: {
       title: "Contraseña de {{host}}",
       label: "Contraseña del host",

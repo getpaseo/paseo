@@ -278,7 +278,7 @@ describe("resolveHostRefusal", () => {
     it("asks for an invite when the host only accepts invited accounts", () => {
       expect(resolve("auth_required", ["device_auth", "invite"])).toEqual({
         title: "Invite required",
-        description: "devbox only accepts invited accounts. Ask an owner for an invite.",
+        description: "Only invited accounts can use devbox. Ask an owner for an invite.",
         hostMessage: null,
         shortStatus: "Invite required",
         primaryAction: { kind: "pair_link" },
@@ -307,8 +307,13 @@ describe("resolveHostRefusal", () => {
     it.each([
       [
         "invalid_credential",
-        "Device not recognized",
-        "devbox does not recognize this device. Ask an owner for a new invite.",
+        "Device verification failed",
+        "This device could not be verified by devbox. Ask an owner for a new invite.",
+      ],
+      [
+        "invite_used",
+        "Invite already used",
+        "This invite was already used or cancelled. Ask an owner for a new one.",
       ],
       [
         "invite_expired",
@@ -331,12 +336,25 @@ describe("resolveHostRefusal", () => {
       });
     });
 
+    it("says a revoked device had its access removed", () => {
+      expect(resolve("credential_revoked", ["device_auth", "invite"])).toEqual({
+        title: "Device access revoked",
+        description: "This device no longer has access to devbox. Ask an owner for a new invite.",
+        hostMessage: null,
+        shortStatus: "Access revoked",
+        primaryAction: { kind: "pair_link" },
+        secondaryActions: [],
+      });
+    });
+
     it.each([
       "account_revoked",
       "auth_required",
       "invalid_credential",
       "invite_expired",
       "invalid_invite",
+      "invite_used",
+      "credential_revoked",
     ])("never asks to update Paseo for %s", (reason) => {
       const presentation = resolve(reason, ["device_auth", "invite", "password"]);
       expect(presentation.title).not.toBe("Update Paseo to connect");
@@ -349,6 +367,8 @@ describe("resolveHostRefusal", () => {
         "invalid_credential",
         "invite_expired",
         "invalid_invite",
+        "invite_used",
+        "credential_revoked",
       ]) {
         expect(isPasswordRefusal({ reason, accepts: ["invite", "password"] })).toBe(false);
         expect(isPasswordRefusal({ reason, accepts: ["password"] })).toBe(false);
@@ -475,6 +495,8 @@ describe("resolveHostRefusal", () => {
       "invalid_credential",
       "invite_expired",
       "invalid_invite",
+      "invite_used",
+      "credential_revoked",
       "password_required",
       "incorrect_password",
       "incompatible_protocol",

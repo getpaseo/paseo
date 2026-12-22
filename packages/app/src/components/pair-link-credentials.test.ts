@@ -31,17 +31,33 @@ describe("pairing target password", () => {
     expect(target.changeUrl(`https://app.paseo.sh/#offer=${offer}`)).toBe(true);
   });
 
-  it("treats an invited direct link as its own host", () => {
+  it("treats another invite for the same direct host as another link", () => {
     const first = "tcp://100.87.114.102:33367?invite=inv_a";
     const target = new PairingTargetTracker(first);
-    expect(target.changeUrl("tcp://100.87.114.102:33367?invite=inv_b")).toBe(false);
-    expect(target.changeUrl("tcp://100.87.114.103:33367?invite=inv_a")).toBe(true);
+    expect(target.changeUrl(`${first} `)).toBe(false);
+    expect(target.changeUrl("tcp://100.87.114.102:33367?invite=inv_b")).toBe(true);
+    expect(target.changeUrl("tcp://100.87.114.103:33367?invite=inv_b")).toBe(true);
+  });
+
+  it("treats another invite for the same paired host as another link", () => {
+    const offerLink = (invite: string) =>
+      `https://app.paseo.sh/#offer=${Buffer.from(
+        JSON.stringify({
+          v: 2,
+          serverId: "srv_a",
+          daemonPublicKeyB64: "AAAA",
+          relay: { endpoint: "relay.example:443" },
+          invite,
+        }),
+      ).toString("base64url")}`;
+    const target = new PairingTargetTracker(offerLink("inv_a"));
+    expect(target.changeUrl(offerLink("inv_a"))).toBe(false);
+    expect(target.changeUrl(offerLink("inv_b"))).toBe(true);
   });
 
   it("treats the same host over plaintext and TLS as different hosts", () => {
     const target = new PairingTargetTracker("tcp://100.87.114.102:33367?invite=inv_a");
     expect(target.changeUrl("tcp://100.87.114.102:33367?ssl=true&invite=inv_a")).toBe(true);
-    expect(target.changeUrl("tcp://100.87.114.102:33367?ssl=true&invite=inv_b")).toBe(false);
-    expect(target.changeUrl("tcp://100.87.114.102:33367?invite=inv_b")).toBe(true);
+    expect(target.changeUrl("tcp://100.87.114.102:33367?invite=inv_a")).toBe(true);
   });
 });

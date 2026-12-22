@@ -73,8 +73,10 @@ const HELLO_REJECTION_CODES: Readonly<Record<string, string>> = {
   "Incorrect password": "AUTH_FAILED",
   "Authentication required": "PAIRING_REQUIRED",
   "Device credential rejected": "PAIRING_REQUIRED",
+  "Device access revoked": "PAIRING_REQUIRED",
   "Invalid invite": "INVITE_REJECTED",
   "Invite expired": "INVITE_REJECTED",
+  "Invite already used": "INVITE_REJECTED",
   "Account revoked": "ACCOUNT_REVOKED",
 };
 

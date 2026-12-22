@@ -12,6 +12,7 @@ import {
   promptForPassword,
   resolveConnection,
   switchMode,
+  resolveFriendlyHostName,
   uriHostLabel,
   type DirectConnectionForm,
   type DirectConnectionInput,
@@ -623,9 +624,9 @@ describe("invited tcp:// links with an encoded query key", () => {
 describe("password prompt", () => {
   it("asks for the host's password and keeps it while the target stays the same", () => {
     const prompted = editPromptPassword(promptForPassword(uri("tcp://h:7000")), "pw");
-    expect(prompted).toMatchObject({ prompt: { host: "h:7000", password: "pw" } });
+    expect(prompted).toMatchObject({ prompt: { password: "pw" } });
     expect(editUri(prompted, "tcp://h:7000?foo=bar")).toMatchObject({
-      prompt: { host: "h:7000", password: "pw" },
+      prompt: { password: "pw" },
     });
     expect(editUri(prompted, "tcp://h:70")).toMatchObject({ prompt: null });
   });
@@ -637,7 +638,7 @@ describe("password prompt", () => {
     expect(plaintext).toMatchObject({ prompt: null });
     expect(resolveConnection(plaintext, LABELS)).not.toHaveProperty("password");
     expect(editUri(prompted, "tcp://h:7000?ssl=true&invite=inv_other")).toMatchObject({
-      prompt: { password: "pw" },
+      prompt: null,
     });
   });
 
@@ -655,7 +656,7 @@ describe("password prompt", () => {
     const mixed = `tcp://h:7000?ssl=true&invite=inv_abc#${OFFER_LINK.split("#")[1]}`;
     const prompted = editPromptPassword(promptForPassword(uri(mixed)), "pw");
 
-    expect(prompted).toMatchObject({ prompt: { host: "h:7000", password: "pw" } });
+    expect(prompted).toMatchObject({ prompt: { password: "pw" } });
     expect(resolveConnection(prompted, LABELS)).toMatchObject({
       kind: "direct",
       endpoint: "h:7000",
@@ -670,12 +671,9 @@ describe("password prompt", () => {
 
   it("keeps the prompt while the URI is incomplete", () => {
     const prompted = promptForPassword(uri("tcp://h:7000"));
-    expect(editUri(prompted, "tcp://")).toMatchObject({ prompt: { host: "h:7000" } });
-  });
-
-  it("names a relay host by its server id", () => {
-    expect(promptForPassword(uri(RELAY_LINK))).toMatchObject({ prompt: { host: "srv_abc" } });
-    expect(promptForPassword(uri(OFFER_LINK))).toMatchObject({ prompt: { host: "srv_offer" } });
+    expect(editUri(prompted, "tcp://")).toMatchObject({
+      prompt: { target: "direct:h:7000:plain:" },
+    });
   });
 
   it("keeps a typed password when the host asks again", () => {
@@ -759,5 +757,28 @@ describe("resolving the connection", () => {
     expect(uriHostLabel(relayWithPassword)).toBe("srv_abc");
     expect(uriHostLabel(OFFER_LINK)).toBe("srv_offer");
     expect(uriHostLabel("relay://invalid?password=top-secret")).toBeNull();
+  });
+});
+
+describe("the name shown for a link's host", () => {
+  const saved = [
+    { serverId: "srv_offer", label: "Studio" },
+    { serverId: "srv_abc", label: "srv_abc" },
+  ];
+
+  it("is the saved name of a host a pairing link names by id", () => {
+    expect(resolveFriendlyHostName(OFFER_LINK, saved)).toBe("Studio");
+  });
+
+  it("is the address of a direct link", () => {
+    expect(resolveFriendlyHostName("tcp://10.0.0.2:6767?invite=inv_a", saved)).toBe(
+      "10.0.0.2:6767",
+    );
+  });
+
+  it("is nothing when only a server id is known", () => {
+    expect(resolveFriendlyHostName(OFFER_LINK, [])).toBeNull();
+    expect(resolveFriendlyHostName("relay://relay.example:443/srv_abc?key=AAAA", saved)).toBeNull();
+    expect(resolveFriendlyHostName("not a link", saved)).toBeNull();
   });
 });

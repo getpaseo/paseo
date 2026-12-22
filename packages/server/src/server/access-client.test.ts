@@ -11,6 +11,7 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import { createFileDeviceKeyStore, CLIENT_KEYPAIR_FILENAME } from "@getpaseo/client/node";
 import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
+import { hashDaemonPassword } from "./auth.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
 const PNG_1X1_B64 = Buffer.from([
@@ -216,9 +217,9 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     await aliceDisconnectPromise;
     await expect
       .poll(() => aliceReconnectClient.helloRejection?.reason, { timeout: 10_000 })
-      .toBe("invalid_credential");
+      .toBe("credential_revoked");
 
-    // Fresh attempt with the revoked credential receives invalid_credential and stops reconnects
+    // Fresh attempt with the revoked credential receives credential_revoked and stops reconnects
     const rejectedClient = new DaemonClient({
       url: wsUrl,
       clientId: "cid_alice_revoked_cred",
@@ -228,7 +229,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     clients.push(rejectedClient);
     const err = await rejectedClient.connect().catch((caught: unknown) => caught);
     expect(err).toBeInstanceOf(DaemonHelloRejectedError);
-    expect((err as DaemonHelloRejectedError).reason).toBe("invalid_credential");
+    expect((err as DaemonHelloRejectedError).reason).toBe("credential_revoked");
 
     // Revoke Alice's account too
     const accRevoke = await ownerClient.revokeAccessAccount(aliceAccountId!);
@@ -253,6 +254,56 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     clients.push(client);
 
     await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
+  });
+
+  test("a spent invite and a revoked device are each named, and only the device may fall back to a password", async () => {
+    const daemon = await createTestPaseoDaemon({
+      auth: { password: hashDaemonPassword("host-password") },
+    });
+    daemons.push(daemon);
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const open = (options: Partial<ConstructorParameters<typeof DaemonClient>[0]>) => {
+      const client = new DaemonClient({
+        url: wsUrl,
+        clientId: `cid_${clients.length}`,
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        reconnect: { enabled: false },
+        ...options,
+      });
+      clients.push(client);
+      return client;
+    };
+    const refusalOf = (client: DaemonClient) =>
+      client.connect().then(
+        () => null,
+        (error: unknown) => error as DaemonHelloRejectedError,
+      );
+
+    const owner = open({ password: "host-password" });
+    await owner.connect();
+    const invite = await owner.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Alice",
+      targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
+    });
+    const aliceKeys = createMemoryDeviceKeyStore();
+    const alice = open({ deviceKeyStore: aliceKeys, invite: invite.token });
+    await alice.connect();
+    const credentialId = alice.getLastServerInfoMessage()?.currentCredentialId;
+    expect(credentialId).toMatch(/^cred_/);
+
+    expect(await refusalOf(open({ invite: invite.token }))).toMatchObject({
+      reason: "invite_used",
+      accepts: ["invite"],
+      message: "Invite already used",
+    });
+
+    await owner.revokeAccessCredential(credentialId!);
+    expect(await refusalOf(open({ deviceKeyStore: aliceKeys }))).toMatchObject({
+      reason: "credential_revoked",
+      accepts: ["password", "device_auth", "invite"],
+      message: "Device access revoked",
+    });
   });
 
   test("stops reconnect loops on non-retryable hello.rejected (auth_required, invalid_invite) against real daemon", async () => {

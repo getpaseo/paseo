@@ -1,5 +1,13 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { type PropsWithChildren } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { resolveAccessState, type AccessSources } from "./use-daemon-access";
+import { createAppDeviceKeyStore, getAppDeviceKeyStore } from "@/devices/device-key-store";
+import { HostRuntimeStore, HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import { resolveAccessState, useDaemonAccess, type AccessSources } from "./use-daemon-access";
 
 type StatusData = NonNullable<AccessSources["statusData"]>;
 
@@ -84,5 +92,49 @@ describe("resolveAccessState", () => {
         }),
       ).status,
     ).toBe("ready");
+  });
+});
+
+async function savedKey(store: ReturnType<typeof createAppDeviceKeyStore>, serverId: string) {
+  const keypair = store.perDaemon.createKeypair();
+  await store.perDaemon.saveKeypair(serverId, keypair);
+  return keypair.publicKeyB64;
+}
+
+function memoryDeviceKeys() {
+  const values = new Map<string, string>();
+  return createAppDeviceKeyStore({
+    storage: {
+      getItem: async (key) => values.get(key) ?? null,
+      setItem: async (key, value) => void values.set(key, value),
+      removeItem: async (key) => void values.delete(key),
+    },
+  });
+}
+
+describe("useDaemonAccess", () => {
+  it("reads this device's key from the runtime it is rendered under", async () => {
+    const deviceKeys = memoryDeviceKeys();
+    const ownKey = await savedKey(deviceKeys, "srv_injected");
+    await savedKey(getAppDeviceKeyStore(), "srv_injected");
+    const store = new HostRuntimeStore({ deviceKeys });
+    const queryClient = new QueryClient();
+    function Providers({ children }: PropsWithChildren) {
+      return (
+        <QueryClientProvider client={queryClient}>
+          <HostRuntimeStoreProvider store={store}>{children}</HostRuntimeStoreProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    const { result, unmount } = renderHook(() => useDaemonAccess("srv_injected", false), {
+      wrapper: Providers,
+    });
+
+    await waitFor(() =>
+      expect(result.current.deviceKey).toEqual({ status: "ready", publicKeyB64: ownKey }),
+    );
+    unmount();
+    store.dispose();
   });
 });

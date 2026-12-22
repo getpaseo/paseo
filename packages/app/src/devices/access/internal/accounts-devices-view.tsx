@@ -45,6 +45,7 @@ function buildModel(data: DevicesData, access: DaemonAccess, nowMs: number) {
         : null,
     clients: data.clients,
     deviceKey,
+    currentCredentialId: data.serverInfo?.currentCredentialId ?? null,
     nowMs,
   });
 }

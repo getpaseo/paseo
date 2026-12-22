@@ -48,6 +48,8 @@ export interface DevicesScreenInput {
   access: AccessSnapshot | null;
   clients: LiveClients;
   deviceKey: DeviceKeyState;
+  /** The credential this connection was admitted with. Null without one, or on an older host. */
+  currentCredentialId: string | null;
   nowMs: number;
 }
 
@@ -225,14 +227,16 @@ function buildDeviceView(
   accountId: string,
   context: Context,
 ): DeviceView {
-  const { clients, deviceKey } = context;
+  const { clients, deviceKey, currentCredentialId } = context;
   const sessions = clients.status === "ready" ? clients.sessions : null;
   const liveSession = sessions?.find((session) => session.credentialId === credential.id);
   const keyMatches =
     deviceKey.status === "ready" &&
     deviceKey.publicKeyB64 !== null &&
     credential.publicKeyB64 === deviceKey.publicKeyB64;
-  const isThisDevice = keyMatches || liveSession?.isCurrentSession === true;
+  const isThisDevice = currentCredentialId
+    ? credential.id === currentCredentialId
+    : keyMatches || liveSession?.isCurrentSession === true;
   // A session kept with no sockets is a device that dropped and has not come back yet.
   const isConnected = (liveSession !== undefined && liveSession.socketCount > 0) || isThisDevice;
   let presence: DevicePresence = "unknown";
@@ -247,7 +251,9 @@ function buildDeviceView(
     // Revoking the device in use locks the user out, and so does revoking it before this device
     // knows which one it is.
     canRevoke:
-      deviceKey.status === "ready" && !isThisDevice && mayChangeAccount(context, accountId),
+      (currentCredentialId !== null || deviceKey.status === "ready") &&
+      !isThisDevice &&
+      mayChangeAccount(context, accountId),
   };
 }
 

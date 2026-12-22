@@ -130,6 +130,7 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
 
   return {
     perDaemon: {
+      createKeypair: mintKeypair,
       getKeypair,
       saveKeypair(serverId: string, keypair: DeviceKeypair): Promise<void> {
         return inOrder(async () => {

@@ -78,7 +78,7 @@ import {
   getConnectionHelloRejection,
 } from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
-import { RefusedInviteMemory } from "./refused-invite-memory";
+import { revokeCredentialAndClose } from "./revoke-credential";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
 import { readValidatedString } from "@/storage/validated-storage";
@@ -151,7 +151,7 @@ export type HostRegistryStatus = "loading" | "ready";
 export interface LinkPairing {
   /** Probes the linked host and saves it. Connection and password errors throw. */
   submit(link: string, password?: string): Promise<LinkPairingResult>;
-  /** Redeems an invite the caller already read from a `tcp://` link, through the same retry memory. */
+  /** Redeems an invite the caller already read from a `tcp://` link. */
   submitDirectInvite(
     target: { endpoint: string; useTls: boolean; invite: string },
     password?: string,
@@ -295,12 +295,15 @@ export interface HostRuntimeStorage {
   removeItem: (key: string) => Promise<void>;
 }
 
+/** A client that already signed in, to be used as the host's connection. */
+export interface AdoptedConnection {
+  connectionId: string;
+  existingClient: DaemonClient;
+}
+
 export interface HostRuntimeStartOptions {
   autoProbe?: boolean;
-  initialConnection?: {
-    connectionId: string;
-    existingClient: DaemonClient;
-  };
+  initialConnection?: AdoptedConnection;
 }
 
 const PROBE_TICK_MS = 2_000;
@@ -1018,17 +1021,24 @@ export class HostRuntimeController {
   }
 
   /**
-   * Marks the enrollment boundary for this host: invalidates any in-flight pre-enrollment
-   * probes or unestablished active client attempts, clears stale refusals, and runs a fresh
-   * probe cycle.
+   * Switches to the client that redeemed an invitation, even when the host is already online. The
+   * invitation may sign in another account, so everything learned before it is dropped.
    */
-  onEnrolled(host?: HostProfile): Promise<void> {
-    return this.enqueueHostUpdate(host ?? this.host, { enrolled: true });
+  onEnrolled(host: HostProfile, enrolled: AdoptedConnection): Promise<void> {
+    return this.enqueueHostUpdate(host, enrolled);
   }
 
-  private enqueueHostUpdate(host: HostProfile, options?: { enrolled?: boolean }): Promise<void> {
+  /** Stops this runtime for good and asks the host to revoke the credential it was using. */
+  async stopAndRevokeCredential(): Promise<void> {
+    // Released first, so the host closing the revoked socket is not reported as a refusal.
+    const client = this.releaseActiveClient();
+    await this.stop();
+    if (client) await revokeCredentialAndClose(client);
+  }
+
+  private enqueueHostUpdate(host: HostProfile, enrolled?: AdoptedConnection): Promise<void> {
     const updateVersion = ++this.hostUpdateVersion;
-    const run = this.performUpdateHost(host, updateVersion, options).finally(() => {
+    const run = this.performUpdateHost(host, updateVersion, enrolled).finally(() => {
       if (this.hostUpdateInFlight === run) {
         this.hostUpdateInFlight = null;
       }
@@ -1059,7 +1069,6 @@ export class HostRuntimeController {
   private async reconcileActiveClientAfterHostUpdate(input: {
     previousHost: HostProfile;
     updateVersion: number;
-    enrolled: boolean;
     passwordChanged: boolean;
   }): Promise<void> {
     const activeConnectionId = this.snapshot.activeConnectionId;
@@ -1068,9 +1077,7 @@ export class HostRuntimeController {
     const removedActiveConnection = Boolean(
       activeConnectionId && previousActiveConnection && !nextActiveConnection,
     );
-    const stalePreEnrollmentClient =
-      input.enrolled && this.activeClient !== null && this.snapshot.connectionStatus !== "online";
-    if (removedActiveConnection || stalePreEnrollmentClient) {
+    if (removedActiveConnection) {
       const switchVersion = ++this.switchRequestVersion;
       await this.disposePreviousActiveClient();
       if (!this.isCurrentHostUpdate(input.updateVersion)) return;
@@ -1096,14 +1103,21 @@ export class HostRuntimeController {
     });
   }
 
+  private async switchToEnrolledClient(enrolled: AdoptedConnection): Promise<void> {
+    const replaced = this.releaseActiveClient();
+    await this.switchToConnection(enrolled);
+    if (!replaced) return;
+    // This device no longer holds the replaced credential's key.
+    await revokeCredentialAndClose(replaced, { replacedBy: enrolled.existingClient });
+  }
+
   private async performUpdateHost(
     host: HostProfile,
     updateVersion: number,
-    options?: { enrolled?: boolean },
+    enrolled?: AdoptedConnection,
   ): Promise<void> {
-    const enrolled = options?.enrolled ?? false;
     const passwordChanged = this.host.password !== host.password;
-    if (this.shouldResetProbesForUpdate(host, enrolled, passwordChanged)) {
+    if (this.shouldResetProbesForUpdate(host, Boolean(enrolled), passwordChanged)) {
       this.resetProbeState();
       this.resetSwitchCandidate();
       this.resetInactiveOnlineProbeBackoff();
@@ -1111,12 +1125,15 @@ export class HostRuntimeController {
     const previousHost = this.host;
     this.host = host;
     this.trackConnectionFirstSeen();
-    await this.reconcileActiveClientAfterHostUpdate({
-      previousHost,
-      updateVersion,
-      enrolled,
-      passwordChanged,
-    });
+    if (enrolled) {
+      await this.switchToEnrolledClient(enrolled);
+    } else {
+      await this.reconcileActiveClientAfterHostUpdate({
+        previousHost,
+        updateVersion,
+        passwordChanged,
+      });
+    }
     if (!this.isCurrentHostUpdate(updateVersion)) return;
     await this.runProbeCycleNow();
   }
@@ -1839,7 +1856,8 @@ export class HostRuntimeController {
     }
   }
 
-  private async disposePreviousActiveClient(): Promise<void> {
+  /** Detaches the active client from this runtime without closing it. */
+  private releaseActiveClient(): DaemonClient | null {
     if (this.unsubscribeClientStatus) {
       this.unsubscribeClientStatus();
       this.unsubscribeClientStatus = null;
@@ -1848,11 +1866,15 @@ export class HostRuntimeController {
       this.unsubscribeClientHandlers();
       this.unsubscribeClientHandlers = null;
     }
-    if (this.activeClient) {
-      const previousClient = this.activeClient;
-      this.activeClient = null;
-      await previousClient.close().catch(() => undefined);
-    }
+    const client = this.activeClient;
+    this.activeClient = null;
+    return client;
+  }
+
+  private async disposePreviousActiveClient(): Promise<void> {
+    await this.releaseActiveClient()
+      ?.close()
+      .catch(() => undefined);
   }
 
   private buildAgentDirectoryStatusPatch(): Partial<HostRuntimeSnapshotPatch> {
@@ -2194,11 +2216,6 @@ function parseOfferConnectionUrl(input: string): { offer: ConnectionOffer; passw
   if (!encoded) throw new Error("Offer payload is empty");
   const payload = decodeOfferFragmentPayload(encoded);
   return { offer: ConnectionOfferSchema.parse(payload) };
-}
-
-function withInvite(offer: ConnectionOffer, invite: string | undefined): ConnectionOffer {
-  const { invite: _sent, ...rest } = offer;
-  return invite ? { ...rest, invite } : rest;
 }
 
 export function hasConfiguredLocalDaemonOverride(): boolean {
@@ -2751,17 +2768,14 @@ export class HostRuntimeStore {
    */
   beginLinkPairing(): LinkPairing {
     let approvedOffer: ConnectionOffer | null = null;
-    const refusedInvites = new RefusedInviteMemory();
     const submitDirectInvite: LinkPairing["submitDirectInvite"] = async (target, password) => {
       const { endpoint, useTls, invite } = target;
-      const result = await refusedInvites.attempt(invite, password, (sentInvite) =>
-        this.probeAndUpsertDirectConnection({
-          endpoint,
-          useTls,
-          ...(sentInvite ? { invite: sentInvite } : {}),
-          password,
-        }),
-      );
+      const result = await this.probeAndUpsertDirectConnection({
+        endpoint,
+        useTls,
+        invite,
+        password,
+      });
       return { status: "connected", ...result };
     };
     return {
@@ -2777,9 +2791,7 @@ export class HostRuntimeStore {
           approvedOffer = offer;
         }
         const effectivePassword = password ?? linkPassword;
-        const result = await refusedInvites.attempt(offer.invite, effectivePassword, (sentInvite) =>
-          this.probeAndUpsertOffer(withInvite(offer, sentInvite), effectivePassword),
-        );
+        const result = await this.probeAndUpsertOffer(offer, effectivePassword);
         return { status: "connected", ...result };
       },
     };
@@ -2815,7 +2827,6 @@ export class HostRuntimeStore {
     offer: ConnectionOffer,
     label?: string,
     password?: string,
-    options?: { clearPassword?: boolean; enrolled?: boolean },
   ): Promise<HostProfile> {
     const connection = relayConnectionFromOffer(offer);
     if (!connection.daemonPublicKeyB64) {
@@ -2824,8 +2835,6 @@ export class HostRuntimeStore {
     const profile = await this.upsertHostConnection({
       serverId: offer.serverId,
       label,
-      clearPassword: options?.clearPassword,
-      enrolled: options?.enrolled,
       connection,
     });
     if (password) {
@@ -2878,10 +2887,16 @@ export class HostRuntimeStore {
       ...(offer.invite ? { invite: offer.invite } : {}),
       deviceKeys: this.deviceKeys,
     });
-    await client.close().catch(() => undefined);
-    const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password, {
+    // The probe is already signed in, so it becomes the host's connection: it is the only client
+    // that redeemed the invitation.
+    const profile = await this.upsertHostConnection({
+      serverId: offer.serverId,
+      label: hostname ?? undefined,
+      password,
       clearPassword: Boolean(offer.invite && !password),
       enrolled: Boolean(offer.invite),
+      connection,
+      existingClient: client,
     });
     return { profile, serverId: offer.serverId, hostname };
   }
@@ -3027,8 +3042,14 @@ export class HostRuntimeStore {
     this.setHostsAndSync(next);
   }
 
+  /** This device's public key on a host, if it has one. */
+  peekPublicKeyB64(serverId: string): Promise<string | null> {
+    return this.deviceKeys.peekPublicKeyB64(serverId);
+  }
+
   async removeHost(serverId: string): Promise<void> {
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
+    await this.controllers.get(serverId)?.stopAndRevokeCredential();
     this.onHostTrustReset(serverId);
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
@@ -3120,10 +3141,7 @@ export class HostRuntimeStore {
     hosts: HostProfile[],
     options?: {
       enrolledServerIds?: ReadonlySet<string>;
-      initialConnectionByServerId?: Map<
-        string,
-        { connectionId: string; existingClient: DaemonClient }
-      >;
+      initialConnectionByServerId?: Map<string, AdoptedConnection>;
     },
   ): void {
     this.hosts = hosts;
@@ -3166,10 +3184,7 @@ export class HostRuntimeStore {
     hosts: HostProfile[],
     options?: {
       enrolledServerIds?: ReadonlySet<string>;
-      initialConnectionByServerId?: Map<
-        string,
-        { connectionId: string; existingClient: DaemonClient }
-      >;
+      initialConnectionByServerId?: Map<string, AdoptedConnection>;
     },
   ): void {
     this.replicaCache.setHosts(hosts.map((host) => host.serverId));
@@ -3201,11 +3216,11 @@ export class HostRuntimeStore {
       const initialConnection = options?.initialConnectionByServerId?.get(host.serverId);
       const existing = this.controllers.get(host.serverId);
       if (existing) {
-        if (options?.enrolledServerIds?.has(host.serverId)) {
-          void existing.onEnrolled(host);
-        } else {
-          void existing.updateHost(host);
+        if (initialConnection && options?.enrolledServerIds?.has(host.serverId)) {
+          void existing.onEnrolled(host, initialConnection);
+          continue;
         }
+        void existing.updateHost(host);
         if (initialConnection) {
           void existing.activateConnection(initialConnection).catch(() => {
             void initialConnection.existingClient.close().catch(() => undefined);

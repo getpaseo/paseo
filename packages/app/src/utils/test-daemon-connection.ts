@@ -213,7 +213,8 @@ function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientC
     reconnect: { enabled: false },
     password: options.password,
     ...(input.deviceKeyStore ? { deviceKeyStore: input.deviceKeyStore } : {}),
-    ...(options.invite ? { invite: options.invite } : {}),
+    // Each invitation enrolls its own key: the saved one belongs to the account it already signs in.
+    ...(options.invite ? { invite: options.invite, deviceAuthMode: "enroll" as const } : {}),
     ...(input.serverId ? { serverId: input.serverId } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.trace ? { trace: options.trace } : {}),

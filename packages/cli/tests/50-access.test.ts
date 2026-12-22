@@ -235,6 +235,28 @@ try {
   }
 
   {
+    console.log("Test 7b: a revoked device is told to pair again");
+    const casey = parseJson<InviteView>(
+      await owner("invite", "--account", "Casey", "--role", "collaborator", "--json"),
+    );
+    const caseyHome = await mkdtemp(join(tmpdir(), "paseo-access-casey-"));
+    const paired = await remote(caseyHome, `${tcp}?invite=${casey.token}`, "ls", "--json");
+    assert.strictEqual(paired.exitCode, 0, paired.stderr);
+    const device = parseJson<ListView>(await owner("ls", "--json")).accounts.find(
+      (account) => account.label === "Casey",
+    )?.devices[0];
+    assert.ok(device, "Casey enrolled one device");
+    assert.strictEqual(
+      parseJson<RevokeView>(await owner("revoke", device.id, "--json")).revoked,
+      true,
+    );
+    const reconnect = await remote(caseyHome, tcp, "ls", "--json");
+    assert.strictEqual(parseError(reconnect).code, "PAIRING_REQUIRED");
+    await rm(caseyHome, { recursive: true, force: true });
+    console.log("✓ revoked device\n");
+  }
+
+  {
     console.log("Test 8: disable reopens direct connections and leaves the relay invite-only");
     const disabled = parseJson<PolicyView>(await owner("disable", "--json"));
     assert.strictEqual(disabled.mode, "open");

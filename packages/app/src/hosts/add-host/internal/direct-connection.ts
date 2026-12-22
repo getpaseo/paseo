@@ -17,6 +17,7 @@ import {
   readDirectInviteLink,
   serializeConnectionUri,
 } from "@/utils/daemon-endpoints";
+import type { HostProfile } from "@/types/host-connection";
 
 /**
  * What the Direct connection step holds. The mode is the input: a hidden mode keeps no values,
@@ -38,7 +39,7 @@ export interface DirectConnectionUri {
   mode: "uri";
   uri: string;
   /** The password a host asked for after Connect. Null until a host rejects the connection. */
-  prompt: { host: string; target: string | null; password: string } | null;
+  prompt: { target: string | null; password: string } | null;
 }
 
 export type ResolvedDirectConnection =
@@ -190,7 +191,6 @@ export function promptForPassword(input: DirectConnectionInput): DirectConnectio
   return {
     ...input,
     prompt: {
-      host: uriHostLabel(input.uri) ?? "host",
       target: connectionLinkTarget(input.uri),
       password: "",
     },
@@ -324,6 +324,20 @@ function uriToForm(uri: string): DirectConnectionForm {
     useTls: resolveDirectSchemeTls(address.scheme, address.sslParam) ?? false,
     password: address.password ?? "",
   };
+}
+
+/**
+ * What to call the host a link points to. A direct address is itself. A pairing link only carries a
+ * server id, so it takes the saved host's name, or null when there is none.
+ */
+export function resolveFriendlyHostName(
+  uri: string,
+  hosts: readonly Pick<HostProfile, "serverId" | "label">[],
+): string | null {
+  const address = uriHostLabel(uri);
+  if (!address || !isPairingLink(uri.trim())) return address;
+  const host = hosts.find((candidate) => candidate.serverId === address);
+  return host && host.label !== host.serverId ? host.label : null;
 }
 
 export function uriHostLabel(uri: string): string | null {

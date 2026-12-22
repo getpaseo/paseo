@@ -117,6 +117,7 @@ function build(overrides: Partial<DevicesScreenInput> = {}): DevicesScreenModel 
     access: snapshot(),
     clients: { status: "ready", sessions: [] },
     deviceKey: { status: "ready", publicKeyB64: "key-mac" },
+    currentCredentialId: null,
     nowMs: NOW,
     ...overrides,
   });
@@ -151,6 +152,7 @@ describe("screen mode", () => {
         access: null,
         clients: { status: "loading" },
         deviceKey: { status: "loading" },
+        currentCredentialId: null,
         nowMs: NOW,
       }),
     ).toBeNull();
@@ -385,6 +387,31 @@ describe("what the caller may change", () => {
       expect(device.canRevoke).toBe(false);
     },
   );
+});
+
+describe("this device", () => {
+  const accounts = [
+    account("owner", [credential("mac", "owner"), credential("phone", "owner")], {
+      permissions: OWNER_PERMISSIONS,
+    }),
+  ];
+
+  function thisDevices(overrides: Partial<DevicesScreenInput>) {
+    return protectedModel({ access: snapshot({ accounts }), ...overrides })
+      .yourAccount.devices.filter((device) => device.isThisDevice)
+      .map((device) => device.credentialId);
+  }
+
+  it("is the credential the host admitted this connection with, whatever key is saved", () => {
+    expect(thisDevices({ currentCredentialId: "phone" })).toEqual(["phone"]);
+    expect(thisDevices({ currentCredentialId: "phone", deviceKey: { status: "loading" } })).toEqual(
+      ["phone"],
+    );
+  });
+
+  it("is found by the saved key when the host does not name the credential", () => {
+    expect(thisDevices({ currentCredentialId: null })).toEqual(["mac"]);
+  });
 });
 
 describe("device presence", () => {
