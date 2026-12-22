@@ -84,6 +84,10 @@ describe("local file attachment store", () => {
         `/cache/preview-assets/reserved${fileName.slice(fileName.lastIndexOf("."))}`,
       );
       await expect(store.readBytes({ attachment })).resolves.toEqual(bytes);
+      // Without a storage key the store rebuilds the URI from the id and file name.
+      await expect(store.find?.({ id: "reserved", fileName })).resolves.toMatchObject({
+        storageKey: attachment.storageKey,
+      });
 
       await store.garbageCollect({ referencedIds: new Set() });
       expect(fileSystem.files.size).toBe(0);
