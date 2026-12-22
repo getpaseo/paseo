@@ -8,12 +8,15 @@ export async function startInPublishOrder<Item>(input: {
   /** What the first item waits for before publishing. */
   after?: Promise<unknown>;
 }): Promise<void> {
-  let publishTurn = input.after ?? Promise.resolve();
-  await Promise.all(
-    input.items.map((item) => {
-      const starting = input.start(item, publishTurn);
-      publishTurn = Promise.allSettled([publishTurn, starting]);
-      return starting;
-    }),
-  );
+  // A turn never rejects: it says that the earlier items are done, not that they succeeded.
+  let publishTurn: Promise<unknown> = Promise.allSettled([input.after]);
+  const starts = input.items.map((item) => {
+    const starting = input.start(item, publishTurn);
+    publishTurn = Promise.allSettled([publishTurn, starting]);
+    return starting;
+  });
+  // Every start settles before a failure is reported, so none publishes after the caller moved on.
+  const outcomes = await Promise.allSettled(starts);
+  const failed = outcomes.find((outcome) => outcome.status === "rejected");
+  if (failed) throw failed.reason;
 }

@@ -2975,6 +2975,30 @@ describe("startup fan-out", () => {
     await service.stopAllPlugins();
   });
 
+  it("rolls back and stops a built-in that fails while publishing", async () => {
+    const gated = createGatedRuntime(
+      { core: agent("core-agent", "Core"), broken: agent("broken-agent", "Broken") },
+      // The second claim on a usage source fails after that plugin's provider was added.
+      { usageSources: ["core", "broken"] },
+    );
+    for (const id of ["core", "broken"]) gated.finish(id);
+    const service = createService(
+      await createHome(),
+      {},
+      {
+        runtime: gated.runtime,
+        builtinPlugins: new BuiltinPluginLoader("/builtin", ["core", "broken"]),
+      },
+    );
+    const announced = announcedProviderIds(service);
+
+    await service.start();
+
+    expect(announced).toEqual([["core-agent"]]);
+    expect(catalogIds(service)).toEqual(["core"]);
+    await service.stopAllPlugins();
+  });
+
   it("keeps duplicate usage sources and tunnel providers with the plugin listed first", async () => {
     const ids = ["usage-first", "usage-second", "tunnel-first", "tunnel-second"];
     const gated = createGatedRuntime(
@@ -3098,9 +3122,15 @@ export default function contribute() {
   return () => {};
 }`,
     );
+    // Fails only once the port is recorded, so the shutdown cannot outrun the listener.
     const guard = await createPlugin(
       "guard",
-      `export default function contribute() { throw new Error("guard exploded"); }`,
+      `import { existsSync } from "node:fs";
+export default function contribute() {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  while (!existsSync(${JSON.stringify(portFile)})) Atomics.wait(pause, 0, 0, 10);
+  throw new Error("guard exploded");
+}`,
     );
     const service = createService(home, {
       optional: { source: "directory", path: optional },

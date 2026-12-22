@@ -941,9 +941,7 @@ export class PluginService {
     await this.builtinPlugins.load(async (plugin, publishTurn) => {
       try {
         await this.runtime.startBuiltinPlugin?.(plugin, publishTurn);
-        await this.publishProviderRegistrations(plugin.id, plugin.directory, announceProviders);
-        this.publishUsageSources(plugin.id);
-        this.publishTunnelProviders(plugin.id);
+        await this.publishContributions(plugin.id, plugin.directory, announceProviders);
       } catch (error) {
         this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");
       }
@@ -1043,14 +1041,25 @@ export class PluginService {
       () => this.canPublish(pluginId),
       group?.publishTurn,
     );
+    await this.publishContributions(pluginId, sourcePath, group?.announceProviders);
+  }
+
+  /**
+   * Publishes what a started plugin contributes, all of it or none: a failure withdraws the rest and
+   * stops the plugin. A group start passes `announceProviders`, so listeners never see the half of it.
+   */
+  private async publishContributions(
+    pluginId: string,
+    pluginDirectory: string,
+    announceProviders?: () => void,
+  ): Promise<void> {
     try {
-      await this.publishProviderRegistrations(pluginId, sourcePath, group?.announceProviders);
+      await this.publishProviderRegistrations(pluginId, pluginDirectory, announceProviders);
       this.publishUsageSources(pluginId);
       this.publishTunnelProviders(pluginId);
     } catch (error) {
       try {
-        // A group start announces the rollback with the rest, never a half-started registry.
-        this.removeProviderRegistrations(pluginId, group?.announceProviders);
+        this.removeProviderRegistrations(pluginId, announceProviders);
         this.removeUsageSources(pluginId);
         await this.removeTunnelProviders(pluginId);
       } finally {

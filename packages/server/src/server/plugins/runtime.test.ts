@@ -1,6 +1,7 @@
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import path from "node:path";
@@ -66,6 +67,18 @@ function spawnObservedPluginProcess(onMessage: (message: unknown) => void) {
   return child;
 }
 
+// The runtime's own child contract, so a change to it fails the fake.
+type PluginChild = ReturnType<
+  NonNullable<NonNullable<ConstructorParameters<typeof PluginRuntime>[2]>["spawnChild"]>
+>;
+
+type ReloadChild = PluginChild & {
+  stdout: PassThrough;
+  stderr: PassThrough;
+  emitMessage(message: unknown): void;
+  exit(): void;
+};
+
 function createReloadChild(
   name: string,
   events: string[],
@@ -73,23 +86,26 @@ function createReloadChild(
   providers: Array<{ id: string; label: string }> = [],
   // Extra fields of the ready message. Returning a promise holds the child in initialization.
   ready: (pluginId: string) => object | Promise<object> = () => ({}),
-) {
-  const listeners = new Map<string, Array<(message: never) => void>>();
-  const emit = (event: string, message: unknown) => {
-    for (const listener of listeners.get(event) ?? []) listener(message as never);
+): ReloadChild {
+  const emitter = new EventEmitter();
+  const emitMessage = (message: unknown) => {
+    emitter.emit("message", message);
   };
-  return {
+  const emitClose = (code: number | null, signal: NodeJS.Signals | null) => {
+    emitter.emit("close", code, signal);
+  };
+  return Object.assign(emitter, {
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     connected: true,
     killed: false,
-    send(message: { type: string; pluginId?: string }, callback?: (error: Error | null) => void) {
+    send(message: Parameters<PluginChild["send"]>[0], callback?: (error: Error | null) => void) {
       callback?.(null);
       if (message.type === "initialize") {
         events.push(`start:${name}`);
         queueMicrotask(async () => {
-          const extra = await ready(message.pluginId!);
-          emit("message", { type: "ready", methods, providers, ...extra });
+          const extra = await ready(message.pluginId);
+          emitMessage({ type: "ready", methods, providers, ...extra });
         });
       }
       if (message.type === "shutdown") {
@@ -97,7 +113,7 @@ function createReloadChild(
         this.connected = false;
         queueMicrotask(() => {
           events.push(`exit:${name}`);
-          emit("close", null);
+          emitClose(0, null);
         });
       }
       return true;
@@ -105,26 +121,18 @@ function createReloadChild(
     kill() {
       this.killed = true;
       this.connected = false;
-      queueMicrotask(() => emit("close", null));
+      queueMicrotask(() => emitClose(null, "SIGTERM"));
       return true;
     },
     disconnect() {
       this.connected = false;
     },
-    on(event: string, listener: (message: never) => void) {
-      const registered = listeners.get(event) ?? [];
-      registered.push(listener);
-      listeners.set(event, registered);
-      return this;
-    },
-    emitMessage(message: unknown) {
-      emit("message", message);
-    },
+    emitMessage,
     exit() {
       this.connected = false;
-      emit("close", null);
+      emitClose(1, null);
     },
-  };
+  });
 }
 
 function sha256(text: string | undefined): string {
@@ -2825,7 +2833,7 @@ describe("open-hook launch wrap across plugins", () => {
         return { ...input, wrap: ["/opt/safehouse/bin/safehouse", "--profile", "a b"] };
       }),
     ];
-    const runtime = createTestRuntime({ spawnChild: () => children.shift()! as never });
+    const runtime = createTestRuntime({ spawnChild: () => children.shift()! });
     await runtime.startPlugin("zerosub", await createPlugin("zerosub", "export default {}"));
     await runtime.startPlugin(
       "paseo-safehouse",
@@ -2906,7 +2914,7 @@ describe("worktree manager & tunnel output evolvability", () => {
       "worktree.remove": { type: "removed", reclaimedBytes: 1024 },
       "worktree.restore": { type: "restored", path: "/repo/.wt/a", reattached: true },
     });
-    const runtime = createTestRuntime({ spawnChild: () => child as never });
+    const runtime = createTestRuntime({ spawnChild: () => child });
     await runtime.startPlugin("wt-manager", await createPlugin("wt-manager", "export default {}"));
     try {
       await expect(
@@ -3075,7 +3083,7 @@ describe("startup publication order", () => {
         return ready(pluginId);
       });
       children.push(child);
-      return child as never;
+      return child;
     };
     return { events, launched, children, spawnChild };
   }
@@ -3181,6 +3189,53 @@ describe("startup publication order", () => {
 
     await rejected;
     expect(runtime.catalog()).toEqual([]);
+  }, 20_000);
+
+  it("fails a start whose process exits right behind its ready message", async () => {
+    const child = createReloadChild("gone", []);
+    const send = child.send.bind(child);
+    child.send = (message, callback) => {
+      if (message.type !== "initialize") return send(message, callback);
+      callback?.(null);
+      // Both arrive before the launch resumes from its wait for "ready".
+      queueMicrotask(() => {
+        child.emitMessage({ type: "ready", methods: [], providers: [] });
+        child.exit();
+      });
+      return true;
+    };
+    const sessions = createTrackedSessionHost();
+    const runtime = createTestRuntime({ spawnChild: () => child, sessionHost: sessions.host });
+    const directory = await createPlugin("gone", source);
+
+    await expect(runtime.startPlugin("gone", directory)).rejects.toThrow(
+      "Plugin gone exited during initialization",
+    );
+
+    expect(runtime.catalog()).toEqual([]);
+    expect(sessions.active.size).toBe(0);
+    await runtime.stopAll();
+  }, 20_000);
+
+  it("stops a second copy of a plugin instead of replacing the published one", async () => {
+    const fake = createChildren();
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const directory = await createPlugin("twice", source);
+
+    const outcomes = await Promise.allSettled([
+      runtime.startPlugin("twice", directory),
+      runtime.startPlugin("twice", directory),
+    ]);
+
+    try {
+      expect(outcomes.filter(({ status }) => status === "rejected")).toMatchObject([
+        { reason: { message: "Plugin is already running: twice" } },
+      ]);
+      expect(fake.events).toEqual(["start:child", "start:child", "shutdown:child", "exit:child"]);
+      expect(runtime.catalog().map(({ id }) => id)).toEqual(["twice"]);
+    } finally {
+      await runtime.stopAll();
+    }
   }, 20_000);
 
   it("initializes no more plugin processes at once than the launch limit", async () => {

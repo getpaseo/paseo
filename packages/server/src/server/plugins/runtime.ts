@@ -635,6 +635,8 @@ export class PluginRuntime {
       throw new Error(`Plugin start cancelled: ${loaded.id}`);
     }
     try {
+      // Another start of this ID can publish while this one waits.
+      if (this.plugins.has(loaded.id)) throw new Error(`Plugin is already running: ${loaded.id}`);
       if (loaded.processExited) throw new Error(`Plugin process exited: ${loaded.id}`);
       if (!canPublish()) throw new Error(`Plugin start cancelled: ${loaded.id}`);
       loaded.authenticationBridge?.publish(loaded.authenticationSources);
@@ -1840,6 +1842,7 @@ export class PluginRuntime {
     });
     let loaded: LoadedPlugin | null = null;
     let ready: Extract<PluginProcessMessage, { type: "ready" }>;
+    let childClosed = false;
     try {
       ready = await new Promise<Extract<PluginProcessMessage, { type: "ready" }>>(
         (resolve, reject) => {
@@ -1894,6 +1897,7 @@ export class PluginRuntime {
             }
           });
           child.on("close", () => {
+            childClosed = true;
             session.socket.peerClosed();
             if (!loaded) {
               fail(new Error(`Plugin ${pluginId} exited during initialization`));
@@ -1913,6 +1917,8 @@ export class PluginRuntime {
           }).catch(fail);
         },
       );
+      // "close" can follow "ready" before this resumes, too late to reject the wait above.
+      if (childClosed) throw new Error(`Plugin ${pluginId} exited during initialization`);
     } catch (error) {
       authenticationBridge.close();
       session.socket.close();
@@ -2060,8 +2066,9 @@ export class PluginRuntime {
   }
 
   /**
-   * A published plugin whose process is still up. Anything else is either still
-   * loading or being torn down, and must not get a new session.
+   * A published plugin, or one in `awaitingPublication`, whose process is still
+   * up. Anything else is either still loading or being torn down, and must not
+   * get a new session.
    */
   private canReattachPluginSession(input: {
     session: PluginSessionBinding;
