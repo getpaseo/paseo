@@ -30,8 +30,13 @@ test("built output compiles and starts every listed built-in", async () => {
     await readFile(path.join(repoRoot, "packages/server/package.json"), "utf8"),
   );
   const settingsDirectory = await mkdtemp(path.join(os.tmpdir(), "builtin-dist-settings-"));
-  const runtime = new PluginRuntime(pino({ level: "silent" }), version, { settingsDirectory });
+  const dataDirectory = await mkdtemp(path.join(os.tmpdir(), "builtin-dist-data-"));
+  const runtime = new PluginRuntime(pino({ level: "silent" }), version, {
+    settingsDirectory,
+    dataDirectory,
+  });
   runtime.bindPaseoSessionHost({
+    describeHost: () => ({ id: "builtin-dist-test", label: "builtin-dist-test" }),
     async attachPluginSocket(_pluginId, socket) {
       const closed = new Promise((resolve) => socket.once("close", resolve));
       socket.on("message", (data) => {
@@ -79,5 +84,6 @@ test("built output compiles and starts every listed built-in", async () => {
   } finally {
     await runtime.stopAll();
     await rm(settingsDirectory, { recursive: true, force: true });
+    await rm(dataDirectory, { recursive: true, force: true });
   }
 });

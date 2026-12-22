@@ -790,7 +790,9 @@ export function TabStrip({
       return (
         <TabSlot
           key={`${item.tab.key}:${item.tab.kind}`}
-          item={item}
+          tab={item.tab}
+          isActive={item.isActive}
+          isClosing={item.isClosing}
           resolvePresentation={resolvePresentation}
           isFocused={isFocused}
           isDragging={isActive}
@@ -903,8 +905,10 @@ export function TabStrip({
   );
 }
 
-function TabSlot({
-  item,
+const TabSlot = React.memo(function TabSlot({
+  tab,
+  isActive,
+  isClosing,
   resolvePresentation,
   isFocused,
   isDragging,
@@ -920,7 +924,9 @@ function TabSlot({
   showDropIndicatorBefore,
   showDropIndicatorAfter,
 }: {
-  item: TabStripItem;
+  tab: WorkspaceTabDescriptor;
+  isActive: boolean;
+  isClosing: boolean;
   resolvePresentation: TabPresentationResolver;
   isFocused: boolean;
   isDragging: boolean;
@@ -941,17 +947,17 @@ function TabSlot({
       {showDropIndicatorBefore ? (
         <View style={[styles.tabDropIndicator, styles.tabDropIndicatorBefore]} />
       ) : null}
-      {resolvePresentation(item.tab, (presentation, name) => (
+      {resolvePresentation(tab, (presentation, name) => (
         <TabChip
-          tab={item.tab}
+          tab={tab}
           index={index}
           tabCount={tabCount}
-          isActive={item.isActive}
+          isActive={isActive}
           isDragging={isDragging}
           isFocused={isFocused}
           allowCloseButton={allowCloseButton}
           rail={rail}
-          isClosingTab={item.isClosing}
+          isClosingTab={isClosing}
           presentation={presentation}
           name={name}
           onSelect={onSelect}
@@ -966,7 +972,7 @@ function TabSlot({
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   tabsContainer: {

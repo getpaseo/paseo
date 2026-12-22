@@ -35,6 +35,28 @@ async function fixture(root: string, id: string, client = false): Promise<string
   return directory;
 }
 
+test("starts every built-in at once and hands out publish turns in list order", async () => {
+  const ids = ["first", "second", "third"];
+  const gates = new Map(ids.map((id) => [id, Promise.withResolvers<void>()]));
+  const begun: string[] = [];
+  const published: string[] = [];
+  const loading = new BuiltinPluginLoader("/builtin", ids).load(async ({ id }, publishTurn) => {
+    begun.push(id);
+    await gates.get(id)!.promise;
+    await publishTurn;
+    published.push(id);
+  });
+
+  expect(begun).toEqual(ids);
+  gates.get("third")!.resolve();
+  gates.get("second")!.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(published).toEqual([]);
+  gates.get("first")!.resolve();
+  await loading;
+  expect(published).toEqual(ids);
+});
+
 test("listed built-ins resolve to matching manifests and compile", async () => {
   const root = resolveBuiltinPluginsRoot();
   for (const id of builtinPlugins) {

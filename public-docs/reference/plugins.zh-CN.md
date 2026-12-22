@@ -979,6 +979,31 @@ export default function contribute(client: PluginClientContext) {
 
 清理函数可以是异步的。请释放插件创建的计时器、监听器、套接字和其他资源。重新加载、停用和移除会销毁受影响的插件安装。停止服务端插件还会关闭它的 daemon 会话并停止其子进程。客户端安装遵循[主机与生命周期](#hosts-and-lifecycle)中的规则，包括在暂时断开连接时保留安装。
 
+### 服务端入口 {#server-entry}
+
+**尚未发布的 API。** 发布插件前，请将 `requirements.paseo` 设置为首次包含 `server.dataDir`、`server.host` 和异步服务端入口的版本。
+
+服务端入口可以是 `async` 函数。请在注册处理函数之前，在这里加载已保存的状态或打开数据库：
+
+```ts
+// index.server.ts
+import { appendFile } from "node:fs/promises";
+import path from "node:path";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+
+export default async function contribute(server: PluginServerContext) {
+  const log = path.join(server.dataDir, "starts.log");
+  await appendFile(log, `${new Date().toISOString()} ${server.host.id}\n`);
+  return () => {};
+}
+```
+
+Paseo 会等返回的 Promise 完成后才认为插件已就绪。Promise 被拒绝，或结果不是清理函数时，插件加载失败。入口最多运行 30 秒，daemon 启动也会等它完成，因此请把耗时的网络操作放到后台执行。
+
+`server.dataDir` 是插件在此 daemon 上的可写目录 `<PASEO_HOME>/plugin-data/<pluginId>`，在服务端入口运行之前就已存在。Paseo 从不删除它：重新加载、停用、更新和移除之后它都会保留，因此用相同插件 ID 重新安装时可以读到原有数据。
+
+`server.host` 是运行该插件的 daemon 的 `{ id, label }`。`id` 与客户端代码读到的 `host.id` 相同。`label` 是 `paseo.hosts.list()` 报告的主机名称。每个应用都可以重命名自己保存的主机，因此客户端的 `host.label` 可能不同。
+
 ## 通知 {#notifications}
 
 **需要 Paseo 0.18**。在服务端钩子、RPC 处理函数或后台监听器中调用 `server.notifications.send()`，或在 [Agent 工具](#attach-tools-to-agents) 中通过 `AgentToolContext` 的 `notifications.send()` 调用，可在用户当前活跃的桌面/Web 客户端上发送系统通知，或在用户离开时发送移动端推送通知。
@@ -4292,7 +4317,7 @@ export default function contribute(server: PluginServerContext) {
 
 输入和输出在两端都会校验。RPC 名称以小写字母开头，由小写字母、数字、点、连字符或下划线组成。`useRpc()` 返回一个带类型的异步函数。请求状态、缓存和变更请使用 TanStack Query。
 
-后端处理函数以 `{ paseo }` 的形式收到同样的 `PaseoApi`。它们的连接属于子进程，并在插件停止时关闭。在插件代码订阅之前，它不会订阅时间线或目录事件。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。后端代码可以使用 Node API 以及安装在插件目录中的依赖。
+后端处理函数以 `{ paseo }` 的形式收到同样的 `PaseoApi`。RPC 和订阅处理函数中的 `context.paseo` 以调用方账户的身份运行，并且只在本次调用内有效：直到 RPC 处理函数返回，或订阅被释放。之后对它或对从它得到的句柄的调用会以 `Caller-scoped context.paseo cannot be used after its handler returned` 失败。后台定时器、webhook 等超出单次调用的工作请使用 `server.paseo`，它以插件自己的服务账户身份运行，并在插件停止时关闭。在插件代码订阅之前，它不会订阅时间线或目录事件。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。后端代码可以使用 Node API 以及安装在插件目录中的依赖。
 
 ## 从 daemon 推送事件 {#subscriptions}
 
