@@ -737,6 +737,13 @@ export interface SessionState {
   historySyncGeneration: number;
   agentHistorySyncGeneration: Map<string, number>;
   agentAuthoritativeHistoryApplied: Map<string, boolean>;
+  /**
+   * How many mounted views render each chat's transcript, shown or not. A mounted chat keeps its
+   * transcript; the count lives here so it outlasts a replaced timeline owner.
+   */
+  mountedAgentTimelines: Map<string, number>;
+  /** Chats in the order they were last shown, as the previous timeline owner left them. */
+  shownAgentTimelines: readonly string[];
   agentCachedTimelineRestored: Map<string, boolean>;
 
   // Initializing agents (used for UI loading state)
@@ -843,6 +850,9 @@ interface SessionStoreActions {
   clearAgentStreamHead: (serverId: string, agentId: string) => void;
   /** Drops every piece of one chat's resident transcript: rows, cursors, paging and sync marks. */
   releaseAgentTimeline: (serverId: string, agentId: string) => void;
+  /** Records a mounted view of one chat's transcript. Call the result when it unmounts. */
+  mountAgentTimeline: (serverId: string, agentId: string) => () => void;
+  rememberShownAgentTimelines: (serverId: string, agentIds: readonly string[]) => void;
   setAgentTimelineCursor: (
     serverId: string,
     state:
@@ -999,6 +1009,8 @@ function createInitialSessionState(
     historySyncGeneration: 0,
     agentHistorySyncGeneration: new Map(),
     agentAuthoritativeHistoryApplied: new Map(),
+    mountedAgentTimelines: new Map(),
+    shownAgentTimelines: [],
     agentCachedTimelineRestored: new Map(),
     initializingAgents: new Map(),
     agents: new Map(),
@@ -1707,6 +1719,42 @@ export const useSessionStore = create<SessionStore>()(
           }
           if (!next) return prev;
           return { ...prev, sessions: { ...prev.sessions, [serverId]: next } };
+        });
+      },
+
+      mountAgentTimeline: (serverId, agentId) => {
+        const count = (delta: number) => {
+          set((prev) => {
+            const session = prev.sessions[serverId];
+            if (!session) return prev;
+            const mounted = new Map(session.mountedAgentTimelines);
+            const views = (mounted.get(agentId) ?? 0) + delta;
+            if (views > 0) mounted.set(agentId, views);
+            else mounted.delete(agentId);
+            return {
+              ...prev,
+              sessions: {
+                ...prev.sessions,
+                [serverId]: { ...session, mountedAgentTimelines: mounted },
+              },
+            };
+          });
+        };
+        count(1);
+        return () => count(-1);
+      },
+
+      rememberShownAgentTimelines: (serverId, agentIds) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) return prev;
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, shownAgentTimelines: agentIds },
+            },
+          };
         });
       },
 
