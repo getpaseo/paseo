@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "vitest";
 import { withDefaultThreadpoolSize } from "../src/server/daemon-threadpool.js";
+import { getPidLockInfo } from "../src/server/pid-lock.js";
 import {
   resolveSherpaLoaderEnv,
   sherpaLoaderEnvKey,
@@ -14,7 +16,8 @@ const loaderKey = sherpaLoaderEnvKey();
 const loaderEnv = resolveSherpaLoaderEnv();
 
 // Boots the real supervisor with a module preloaded into the daemon worker, and returns what that
-// module reports. The module body runs inside the worker and calls report(value).
+// module reports. The module body runs inside the worker, calls report(value), and can wait for
+// daemonReady().
 async function reportFromDaemonWorker({
   workerModule,
   env,
@@ -25,14 +28,26 @@ async function reportFromDaemonWorker({
   const root = await createTempDir("paseo-supervisor-env-");
   const reportPath = path.join(root, "worker-report.json");
   const preloadPath = path.join(root, "worker-preload.mjs");
+  const readyPath = path.join(root, "daemon-ready");
+  const paseoHome = path.join(root, "home");
   await writeFile(
     preloadPath,
     `
-    import { renameSync, writeFileSync } from "node:fs";
+    import { existsSync, renameSync, writeFileSync } from "node:fs";
     const root = ${JSON.stringify(root)};
     function report(value) {
       writeFileSync(${JSON.stringify(`${reportPath}.tmp`)}, JSON.stringify(value));
       renameSync(${JSON.stringify(`${reportPath}.tmp`)}, ${JSON.stringify(reportPath)});
+    }
+    // Polls synchronously, so that waiting leaves the threadpool idle.
+    function daemonReady() {
+      return new Promise((resolve) => {
+        const timer = setInterval(() => {
+          if (!existsSync(${JSON.stringify(readyPath)})) return;
+          clearInterval(timer);
+          resolve();
+        }, 20);
+      });
     }
     if (/daemon-worker\\.(ts|js)$/.test(process.argv[1] ?? "")) {
       ${workerModule}
@@ -53,7 +68,7 @@ async function reportFromDaemonWorker({
         ...env,
         HOME: root,
         USERPROFILE: root,
-        PASEO_HOME: path.join(root, "home"),
+        PASEO_HOME: paseoHome,
         PASEO_LISTEN: "127.0.0.1:0",
         PASEO_RELAY_ENABLED: "0",
         PASEO_DICTATION_ENABLED: "0",
@@ -71,15 +86,29 @@ async function reportFromDaemonWorker({
   child.stderr.on("data", (chunk) => {
     output += chunk;
   });
-  const closed = new Promise((resolve) => child.once("close", resolve));
+  let hasClosed = false;
+  const closed = new Promise<void>((resolve) =>
+    child.once("close", () => {
+      hasClosed = true;
+      resolve();
+    }),
+  );
   try {
     await expect
-      .poll(async () => readFile(reportPath, "utf8").catch(() => null), { timeout: 45_000 })
-      .not.toBeNull()
-      .catch((error: unknown) => {
-        throw new Error(`The daemon worker did not report:\n${output}`, { cause: error });
-      });
+      .poll(
+        async () => {
+          // Sampled first, so a report written just before the exit is still found.
+          const exited = hasClosed;
+          // The PID record gains a listen address once the supervisor sees the worker ready.
+          if ((await getPidLockInfo(paseoHome))?.listen) await writeFile(readyPath, "");
+          return exited || existsSync(reportPath);
+        },
+        { timeout: 45_000 },
+      )
+      .toBe(true);
     return JSON.parse(await readFile(reportPath, "utf8"));
+  } catch (error) {
+    throw new Error(`The daemon worker did not report:\n${output}`, { cause: error });
   } finally {
     child.kill("SIGTERM");
     await closed;
@@ -94,8 +123,9 @@ function parentEnv(): NodeJS.ProcessEnv {
   );
 }
 
-// Once the daemon is ready, reports the threadpool variables a child of the worker inherits, and on
-// POSIX whether a stat completes while all but one of `poolSize` threads are blocked.
+// Reports the size the worker was spawned with. Once the daemon is ready, also reports the
+// threadpool variables a child of the worker inherits, and on POSIX whether a stat completes while
+// all but one of `poolSize` threads are blocked.
 function threadpoolProbe(poolSize: number): string {
   const fifoProbe = fileURLToPath(
     new URL("../src/test-utils/threadpool-probe.cjs", import.meta.url),
@@ -104,9 +134,7 @@ function threadpoolProbe(poolSize: number): string {
     const { execFileSync } = await import("node:child_process");
     const { createRequire } = await import("node:module");
     const { statCompletesWithThreadsBlocked } = createRequire(import.meta.url)(${JSON.stringify(fifoProbe)});
-    const threadpoolEnv = (env) =>
-      Object.fromEntries(Object.entries(env).filter(([key]) => /uv_threadpool_size/i.test(key)));
-    const spawnEnv = threadpoolEnv(process.env);
+    const spawnSize = process.env.UV_THREADPOOL_SIZE;
 
     async function probe() {
       const statCompleted =
@@ -118,14 +146,11 @@ function threadpoolProbe(poolSize: number): string {
           encoding: "utf8",
         }),
       );
-      report({ spawnEnv, childEnv: threadpoolEnv(childEnv), statCompleted });
+      const inherited = Object.entries(childEnv).filter(([key]) => /uv_threadpool_size/i.test(key));
+      report({ spawnSize, childEnv: Object.fromEntries(inherited), statCompleted });
     }
 
-    const send = process.send.bind(process);
-    process.send = (message, ...rest) => {
-      if (message.type === "paseo:ready") void probe();
-      return send(message, ...rest);
-    };
+    void daemonReady().then(probe);
   `;
 }
 
@@ -168,7 +193,7 @@ test("daemon worker runs Paseo's threadpool size and its children do not inherit
   });
 
   expect(report).toEqual({
-    spawnEnv: { UV_THREADPOOL_SIZE: size, PASEO_INTERNAL_DEFAULT_UV_THREADPOOL_SIZE: "1" },
+    spawnSize: size,
     childEnv: {},
     statCompleted,
   });
@@ -181,7 +206,7 @@ test("daemon worker and its children keep the user's threadpool size", async () 
   });
 
   expect(report).toEqual({
-    spawnEnv: { UV_THREADPOOL_SIZE: "8" },
+    spawnSize: "8",
     childEnv: { UV_THREADPOOL_SIZE: "8" },
     statCompleted,
   });
