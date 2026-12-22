@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
@@ -15,6 +16,8 @@ import {
   type UseDictationOptions,
   type UseDictationResult,
 } from "./use-dictation.shared";
+
+const KEEP_AWAKE_TAG = "paseo:dictation";
 
 export function awaitsDictationDecision(status: DictationStatus) {
   return status.kind === "failed" || status.kind === "empty";
@@ -76,6 +79,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   // duration is used for UI only; no need to mirror into a ref.
 
+  const keepAwakeId = useId();
+  const keepAwakeSeqRef = useRef(0);
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptGuardRef = useRef(new AttemptGuard());
   const actionGateRef = useRef<{ starting: boolean; confirming: boolean; cancelling: boolean }>({
@@ -466,6 +471,41 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setStatus({ kind: "idle" });
     clearStreamingState();
   }, [clearStreamingState, stopDurationTracking]);
+
+  useEffect(() => {
+    if (!isRecording) {
+      return;
+    }
+
+    keepAwakeSeqRef.current += 1;
+    const tag = `${KEEP_AWAKE_TAG}:${keepAwakeId}:${keepAwakeSeqRef.current}`;
+    let released = false;
+    let acquired = false;
+
+    async function acquireKeepAwake() {
+      try {
+        await activateKeepAwakeAsync(tag);
+      } catch (err) {
+        console.warn("[useDictation] Failed to activate keep-awake:", err);
+        return;
+      }
+
+      if (released) {
+        await deactivateKeepAwake(tag).catch(() => undefined);
+        return;
+      }
+      acquired = true;
+    }
+
+    void acquireKeepAwake();
+
+    return () => {
+      released = true;
+      if (acquired) {
+        void deactivateKeepAwake(tag).catch(() => undefined);
+      }
+    };
+  }, [isRecording, keepAwakeId]);
 
   useEffect(() => {
     const attemptGuard = attemptGuardRef.current;
