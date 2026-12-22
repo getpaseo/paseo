@@ -18,7 +18,7 @@ import { ShellLayoutProvider } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type Agent } from "@/stores/session-store";
-import { TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
+import { createTestIdleAgent } from "@/test/agent";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
@@ -56,37 +56,13 @@ const TEST_LAUNCHER: NewTabLauncher = {
   launch: NOOP,
 };
 
-function makeAgent(id: string, title: string): Agent {
-  const now = new Date();
-  return {
+function makeAgent(id: string, title: string) {
+  return createTestIdleAgent({
     serverId: SERVER_ID,
     id,
-    provider: "claude",
-    status: "idle",
-    cwd: "/repo/paseo",
     workspaceId: WORKSPACE.workspaceId,
     title,
-    model: null,
-    turn: TURN_LIVENESS_IDLE,
-    createdAt: now,
-    updatedAt: now,
-    lastUserMessageAt: null,
-    lastActivityAt: now,
-    persistence: null,
-    parentAgentId: null,
-    labels: {},
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: false,
-      supportsReasoningStream: false,
-      supportsToolInvocations: true,
-    },
-    currentModeId: "default",
-    availableModes: [],
-    pendingPermissions: [],
-  };
+  });
 }
 
 function seedAgentSession(agents: Agent[]) {

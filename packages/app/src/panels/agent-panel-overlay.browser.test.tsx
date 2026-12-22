@@ -15,10 +15,10 @@ import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { useSessionStore, type Agent } from "@/stores/session-store";
+import { useSessionStore } from "@/stores/session-store";
+import { createTestIdleAgent } from "@/test/agent";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 import { testPane } from "@/test/pane";
-import { TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
@@ -60,42 +60,19 @@ const PENDING_TIMELINE: ViewedTimelineOwner = {
   flushStreamAgent: NOOP,
 };
 
-function makeAgent(): Agent {
-  const now = new Date();
-  return {
+function makeAgent() {
+  return createTestIdleAgent({
     serverId: SERVER_ID,
     id: AGENT_ID,
-    provider: "claude",
-    status: "idle",
-    cwd: "/repo/paseo",
     workspaceId: WORKSPACE.workspaceId,
     title: "Cold History Agent",
-    turn: TURN_LIVENESS_IDLE,
     model: "claude-opus-4-6",
     runtimeInfo: {
       provider: "claude",
       sessionId: null,
       model: "claude-opus-4-6",
     },
-    createdAt: now,
-    updatedAt: now,
-    lastUserMessageAt: null,
-    lastActivityAt: now,
-    persistence: null,
-    parentAgentId: null,
-    labels: {},
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: false,
-      supportsReasoningStream: false,
-      supportsToolInvocations: true,
-    },
-    currentModeId: "default",
-    availableModes: [],
-    pendingPermissions: [],
-  };
+  });
 }
 
 let container: HTMLDivElement | null = null;
