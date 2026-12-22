@@ -12,6 +12,7 @@
  */
 import {
   contrastRatio,
+  hexColorWithAlpha,
   isTranslucentHexColor,
   mixHexColors,
   paintHexOver,
@@ -64,6 +65,14 @@ const TERTIARY_TEXT_FLOOR = 2.55;
 // step from that border toward the foreground so focus stays legible without borrowing `surface4`.
 const BORDER_FOCUS_STEP = 1.3;
 
+/**
+ * `borderFocusStrong`, for the one focused surface that must read above every other focused
+ * frame: the composer's edge in vim's Insert and Replace mode, where typing goes. It is
+ * `borderFocus` one small step further toward the foreground, so it is a bit more present than a
+ * composer without vim.
+ */
+export const INSERT_FOCUS_STEP = 1.12;
+
 // 3-rung translucent border ladder calibrated against `surface0` so seams, interactive/floating
 // control edges, and focused frames keep a consistent calm weight across the sidebar, page, and
 // raised surfaces without per-theme hex overrides.
@@ -72,10 +81,30 @@ const BORDER_STEPS = {
   light: { border: 1.12, borderAccent: 1.2, borderFocus: 1.44 },
 } as const;
 
+// The block cursor of a vim editor, translucent foreground so it reads on every surface and
+// over a selection band. `on` is the shade the cursor rests on, above the selection's weight,
+// so the cursor stays visible on the head of a Visual selection; `dim` is the other blink phase.
+const CURSOR_BLOCK_ALPHA = {
+  dark: { on: 0.32, dim: 0.16 },
+  light: { on: 0.28, dim: 0.14 },
+} as const;
+
+/** The two cursor-block colors of a theme; see `CURSOR_BLOCK_ALPHA`. */
+export function deriveCursorBlock(foreground: string, scheme: ColorScheme) {
+  // A plugin theme may give its foreground with an alpha channel; the cursor brings its own.
+  const ink = mixHexColors(foreground, foreground, 0);
+  const { on, dim } = CURSOR_BLOCK_ALPHA[scheme];
+  return {
+    cursorBlock: hexColorWithAlpha(ink, on),
+    cursorBlockDim: hexColorWithAlpha(ink, dim),
+  };
+}
+
 export interface BorderLadder {
   border: string;
   borderAccent: string;
   borderFocus: string;
+  borderFocusStrong: string;
 }
 
 function deriveStates({
@@ -166,17 +195,22 @@ export function deriveBorderLadder({
   border?: string;
   borderAccent?: string;
 }): BorderLadder {
+  const fieldSurface = paintHexOver(surface0, surface1);
+  const controlSurface = paintHexOver(surface0, surface2);
+  const borderFocus = borderAccent
+    ? deriveBorderFocus(borderAccent, foreground, fieldSurface, controlSurface)
+    : translucentStep(surface0, foreground, BORDER_STEPS[scheme].borderFocus);
   return {
     border: border ?? deriveBorder(surface0, foreground, scheme),
     borderAccent: borderAccent ?? deriveBorderAccent(surface0, foreground, scheme),
-    borderFocus: borderAccent
-      ? deriveBorderFocus(
-          borderAccent,
-          foreground,
-          paintHexOver(surface0, surface1),
-          paintHexOver(surface0, surface2),
-        )
-      : translucentStep(surface0, foreground, BORDER_STEPS[scheme].borderFocus),
+    borderFocus,
+    borderFocusStrong: deriveBorderFocus(
+      borderFocus,
+      foreground,
+      fieldSurface,
+      controlSurface,
+      INSERT_FOCUS_STEP,
+    ),
   };
 }
 
@@ -223,7 +257,7 @@ function closestToForeground(candidates: readonly string[], foreground: string):
 }
 
 /**
- * Neutral focus border stepped from `borderAccent` toward `foreground`.
+ * Neutral focus border stepped from `borderAccent` toward `foreground`, by `step`.
  *
  * When `borderAccent` is translucent, the focus border stays translucent (calibrated against
  * `surface1`) so it scales cleanly over both `surface1` (composer) and `surface2` (`SearchField`,
@@ -236,12 +270,30 @@ export function deriveBorderFocus(
   foreground: string,
   surface1: string,
   surface2: string,
+  step = BORDER_FOCUS_STEP,
 ): string {
-  if (isTranslucentHexColor(borderAccent)) {
-    const painted = paintHexOver(surface1, borderAccent);
-    const target = stepContrast(painted, foreground, BORDER_FOCUS_STEP);
+  const painted = paintedToken(surface1, borderAccent);
+  if (painted) {
+    const target = stepContrast(painted, foreground, step);
     return translucentStep(surface1, foreground, contrastRatio(surface1, target));
   }
   const base = closestToForeground([borderAccent, surface1, surface2], foreground);
-  return stepContrast(base, foreground, BORDER_FOCUS_STEP);
+  return stepContrast(base, foreground, step);
+}
+
+/**
+ * A translucent token, as `#rrggbbaa` or `rgba()`, once painted over `surface`; null for an
+ * opaque colour.
+ */
+function paintedToken(surface: string, token: string): string | null {
+  const rgba = /^rgba\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/.exec(token);
+  if (rgba) {
+    const [red, green, blue, alpha] = rgba.slice(1).map(Number);
+    if (alpha >= 1) return null;
+    const ink = `#${[red, green, blue]
+      .map((channel) => Math.round(channel).toString(16).padStart(2, "0"))
+      .join("")}`;
+    return mixHexColors(surface, ink, alpha);
+  }
+  return isTranslucentHexColor(token) ? paintHexOver(surface, token) : null;
 }

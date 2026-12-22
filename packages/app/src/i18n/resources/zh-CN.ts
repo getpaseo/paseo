@@ -3219,6 +3219,9 @@ export const zhCN: TranslationResources = {
         removeSuccess: "已删除配置文件“{{name}}”。",
         removeError: "无法删除浏览器配置文件。",
       },
+      composer: "输入框",
+      composerVimKeybindings: "Vim 按键",
+      composerVimHint: "普通模式下 Enter 发送。只有在普通模式下 Escape 才会中断。",
       defaultSend: {
         label: "默认发送",
         descriptions: {

@@ -3,6 +3,7 @@ import { isWeb } from "@/constants/platform";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/themes";
 import {
   deriveBorderLadder,
+  deriveCursorBlock,
   derivePageSurfaceStates,
   deriveSurfaceStates,
   deriveTreeGuide,
@@ -331,6 +332,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     ...lightStatusColors,
     ...lightStatusTints,
     ...lightStatusDotColors,
+    ...deriveCursorBlock(tint.foreground, "light"),
 
     terminal: {
       background: tint.surface0,
@@ -475,6 +477,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     ring,
 
     ...darkDiffColors,
+    ...deriveCursorBlock(foreground, "dark"),
     ...darkStatusColors,
     ...darkStatusTints,
     ...darkStatusDotColors,

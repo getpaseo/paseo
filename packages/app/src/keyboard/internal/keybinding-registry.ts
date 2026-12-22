@@ -594,10 +594,17 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     return declared.some((combo) => combo.code === "Digit");
   }
 
-  /** Dispatches `binding`'s action; whether the action took the key. */
+  /** Dispatches `binding`'s action with the key that fired it; whether the action took the key. */
   function dispatchBinding(binding: EffectiveKeybinding, event: KeyboardShortcutInput): boolean {
     const index = suppliesIndex(binding) ? (parseDigit(event) ?? undefined) : undefined;
-    return actions.dispatch(binding.actionId, index !== undefined ? { index } : undefined);
+    const modifiers = (["shift", "ctrl", "alt", "meta"] as const).filter(
+      (modifier) => event[`${modifier}Key`],
+    );
+    return actions.dispatch(binding.actionId, {
+      ...(index !== undefined ? { index } : {}),
+      key: event.key,
+      ...(modifiers.length > 0 ? { modifiers } : {}),
+    });
   }
 
   function handledBy(binding: EffectiveKeybinding): KeybindingDispatchResult {

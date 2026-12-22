@@ -1,13 +1,23 @@
 import type { Editor, EditorOptions } from "@tiptap/core";
 import { splitBlock } from "@tiptap/pm/commands";
 import type { Node } from "@tiptap/pm/model";
-import { EditorState, type Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
-import type { EditorView } from "@tiptap/pm/view";
+import {
+  EditorState,
+  Plugin,
+  PluginKey,
+  type Selection,
+  TextSelection,
+  type Transaction,
+} from "@tiptap/pm/state";
+import { redoDepth, redo as redoHistory, undoDepth, undo as undoHistory } from "@tiptap/pm/history";
+import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
+import { Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { findTextChange, normalizeLineBreaks, normalizeSelection } from "../prompt/text-change";
 import type {
   PromptEditorHandle,
+  PromptModalEditing,
   PromptEditorProps,
   PromptKeyEvent,
   PromptPaste,
@@ -31,9 +41,17 @@ import {
 } from "./prompt-document.web";
 import { retokenize, TokenBehavior, TokenNode, type TokenHost } from "./prompt-tokens.web";
 import {
+  BLOCK_CURSOR_CLASS,
+  BLOCK_CURSOR_EMPTY_CLASS,
+  BLOCK_CURSOR_ON_CLASS,
+  BLOCK_CURSOR_PILL_CLASS,
   installPromptEditorStyles,
   PROMPT_EDITOR_CLASS,
   promptEditorStyle,
+  VISUAL_CLASS,
+  VISUAL_LAYER_CLASS,
+  VISUAL_ON_CLASS,
+  VISUAL_PILL_CLASS,
 } from "./prompt-editor-styles.web";
 
 // One mounted prompt editor: the engine instance, what the caller has been told, and the work held
@@ -70,8 +88,289 @@ function promptExtensions(host: TokenHost) {
     EditGrouping,
     TokenNode.configure({ host }),
     TokenBehavior.configure({ host }),
+    ModalEditing,
   ];
 }
+
+interface ModalEditingState {
+  editing: PromptModalEditing;
+  /** Counts selection changes, so the cursor's blink restarts as the cursor moves. */
+  blink: number;
+}
+
+const modalEditingKey = new PluginKey<ModalEditingState>("paseoPromptModalEditing");
+
+/** A block one cell wide, for a cursor on an empty line, where there is no character to cover. */
+function emptyBlockCursor(): HTMLElement {
+  const block = document.createElement("span");
+  block.className = `${BLOCK_CURSOR_CLASS} ${BLOCK_CURSOR_EMPTY_CLASS}`;
+  return block;
+}
+
+function blockCursorClass(blink: number): string {
+  return `${BLOCK_CURSOR_CLASS} ${blink % 2 === 0 ? "blink-a" : "blink-b"}`;
+}
+
+/**
+ * The cursor as a block on the character after the caret. In Visual mode it sits on the head of
+ * the selection, as it does in the file editor's vim mode; the selection itself is painted by
+ * the layer below, not by decorations, because text decorations stop at the last glyph.
+ */
+function modalDecorations(state: EditorState, { editing, blink }: ModalEditingState) {
+  const selection = editing.selection;
+  const decorations: Decoration[] = [];
+  if (selection) {
+    // A selected pill takes the shading on its chip, which would otherwise hide the band.
+    const { from, to } = selectionAt(state.doc, selection);
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type.name === TokenNode.name && pos >= from && pos + node.nodeSize <= to) {
+        decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: VISUAL_PILL_CLASS }));
+      }
+      return true;
+    });
+  }
+  if (editing.cursor === "block") {
+    // In Visual mode the cursor rests on a character of the selection; otherwise on the caret.
+    const pos = selection
+      ? selectionAt(state.doc, { start: selection.head, end: selection.head }).from
+      : state.selection.head;
+    const node = state.doc.nodeAt(pos);
+    if (node && node.type.name === TokenNode.name) {
+      // The cursor rests on a pill: the whole chip is the block.
+      decorations.push(
+        Decoration.node(pos, pos + node.nodeSize, {
+          class: `${blockCursorClass(blink)} ${BLOCK_CURSOR_PILL_CLASS}`,
+        }),
+      );
+      return DecorationSet.create(state.doc, decorations);
+    }
+    const after = state.doc.resolve(pos).nodeAfter;
+    if (after?.isText && after.text) {
+      // A character outside the BMP takes two UTF-16 units.
+      const width = /^[\uD800-\uDBFF]/.test(after.text) && after.text.length > 1 ? 2 : 1;
+      decorations.push(Decoration.inline(pos, pos + width, { class: blockCursorClass(blink) }));
+    } else {
+      decorations.push(
+        Decoration.widget(pos, emptyBlockCursor, { side: -1, key: `cursor-${pos}` }),
+      );
+    }
+  }
+  return decorations.length > 0 ? DecorationSet.create(state.doc, decorations) : null;
+}
+
+/** One highlighted band: one visual line of the selection. */
+interface Band {
+  top: number;
+  left: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * Paints the Visual selection as Vim does (see `selectionBands`): over
+ * the selected text and nothing beyond it, a linewise selection included.
+ */
+function paintSelection(
+  view: EditorView,
+  layer: HTMLElement,
+  selection: PromptModalEditing["selection"],
+): void {
+  const host = view.dom.parentElement;
+  if (!host) return;
+  const editor = view.dom.getBoundingClientRect();
+  const origin = host.getBoundingClientRect();
+  // The layer covers the editor's box and clips to it, since the editor scrolls its own content.
+  Object.assign(layer.style, {
+    left: `${editor.left - origin.left}px`,
+    top: `${editor.top - origin.top}px`,
+    width: `${editor.width}px`,
+    height: `${editor.height}px`,
+  });
+  layer.replaceChildren();
+  if (!selection) return;
+  const { doc } = view.state;
+  const range = selectionAt(doc, selection);
+  for (const band of selectionBands(view, range.from, range.to)) {
+    const rect = document.createElement("div");
+    rect.className = VISUAL_CLASS;
+    Object.assign(rect.style, {
+      left: `${band.left - editor.left}px`,
+      top: `${band.top - editor.top}px`,
+      width: `${band.right - band.left}px`,
+      height: `${band.bottom - band.top}px`,
+    });
+    layer.append(rect);
+  }
+}
+
+/** The width of the cell an empty selected line counts as, relative to the font size. */
+const EMPTY_LINE_CELL_EM = 0.6;
+
+/**
+ * The bands of the selection `[from, to)`: one band per visual line over the selected text, and
+ * nothing beyond it: no cell for a selected line break, and never the rest of the row. A
+ * linewise selection is the text of its lines; an empty line is the one cell its cursor rests on.
+ */
+function selectionBands(view: EditorView, from: number, to: number): Band[] {
+  const bands: Band[] = [];
+  const { doc } = view.state;
+  const rest = (pos: number): Band | null => {
+    const point = view.coordsAtPos(pos);
+    if (!point) return null;
+    const cell = parseFloat(getComputedStyle(view.dom).fontSize) * EMPTY_LINE_CELL_EM;
+    return { top: point.top, left: point.left, right: point.left + cell, bottom: point.bottom };
+  };
+  if (from === to) {
+    // A linewise selection of an empty line: the one cell its cursor rests on.
+    const block = doc.resolve(from).parent;
+    if (block.isTextblock && block.content.size === 0) {
+      const band = rest(from);
+      if (band) bands.push(band);
+    }
+    return bands;
+  }
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isTextblock) return true;
+    const contentStart = pos + 1;
+    const contentEnd = pos + node.nodeSize - 1;
+    const start = Math.max(from, contentStart);
+    const end = Math.min(to, contentEnd);
+    // One band per visual line. The block's box and its text line box overlap, and inline
+    // nodes split a line into several rectangles; rectangles that share a line merge.
+    const lines: Band[] = [];
+    if (start === end) {
+      // An empty line is selected as the one cell its cursor rests on; a line with text that
+      // the selection only touches shows its cursor, which the editor draws.
+      const band = node.content.size === 0 ? rest(start) : null;
+      if (band) lines.push(band);
+    }
+    const range = document.createRange();
+    if (start !== end) {
+      const a = view.domAtPos(start);
+      const b = view.domAtPos(end);
+      range.setStart(a.node, a.offset);
+      range.setEnd(b.node, b.offset);
+    }
+    for (const rect of start === end ? [] : Array.from(range.getClientRects())) {
+      if (rect.width === 0 && rect.height === 0) continue;
+      const line = lines.find(
+        (candidate) => rect.top < candidate.bottom && rect.bottom > candidate.top,
+      );
+      if (line) {
+        line.left = Math.min(line.left, rect.left);
+        line.right = Math.max(line.right, rect.right);
+        line.top = Math.min(line.top, rect.top);
+        line.bottom = Math.max(line.bottom, rect.bottom);
+      } else {
+        lines.push({ top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom });
+      }
+    }
+    lines.sort((x, y) => x.top - y.top);
+    bands.push(...lines);
+    return false;
+  });
+  return bands;
+}
+
+const ModalEditing = Extension.create({
+  name: "promptModalEditing",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<ModalEditingState>({
+        key: modalEditingKey,
+        state: {
+          init: () => ({ editing: { cursor: "caret" }, blink: 0 }),
+          apply(transaction, value) {
+            const editing = transaction.getMeta(modalEditingKey) as PromptModalEditing | undefined;
+            if (editing) return { editing, blink: value.blink };
+            return transaction.selectionSet ? { ...value, blink: value.blink + 1 } : value;
+          },
+        },
+        props: {
+          decorations(state) {
+            const modal = modalEditingKey.getState(state);
+            return modal ? modalDecorations(state, modal) : null;
+          },
+          /**
+           * The block cursor takes no text that reaches the editor outside the modal editor's key
+           * path. On Windows AltGr arrives as Ctrl+Alt, so `@ { } [ ]` come as `<C-A-…>` keys vim
+           * has no command for, and dead keys land here too; inserted, they would edit in Normal
+           * mode. A paste is its own event and still goes in.
+           */
+          handleTextInput(view) {
+            return modalEditingKey.getState(view.state)?.editing.cursor === "block";
+          },
+        },
+        view(editorView) {
+          const host = editorView.dom.parentElement;
+          if (!host) return {};
+          const editing = () =>
+            modalEditingKey.getState(editorView.state)?.editing ?? { cursor: "caret" as const };
+          // Without a Visual selection there is nothing to paint, so nothing is measured: the
+          // cost of this plugin with vim off is two class toggles per update.
+          let layer: HTMLElement | null = null;
+          let frame = 0;
+          let observer: ResizeObserver | null = null;
+          const paint = () => {
+            frame = 0;
+            const current = editing();
+            editorView.dom.classList.toggle(BLOCK_CURSOR_ON_CLASS, current.cursor === "block");
+            const selection = current.selection;
+            editorView.dom.classList.toggle(VISUAL_ON_CLASS, Boolean(selection));
+            // An empty linewise selection is the one cell of its empty line, so it is painted too.
+            if (!layer || !selection) {
+              if (layer?.childElementCount) layer.replaceChildren();
+              return;
+            }
+            paintSelection(editorView, layer, selection);
+          };
+          const schedule = () => {
+            if (!frame) frame = requestAnimationFrame(paint);
+          };
+          const onScroll = () => schedule();
+          const attach = () => {
+            // The layer sits under the editable element, which is positioned against the host.
+            // TipTap's EditorContent moves all of the host's children when the editor is mounted
+            // into a new host, so the layer follows the editable element across remounts.
+            host.style.position = "relative";
+            layer = document.createElement("div");
+            layer.className = VISUAL_LAYER_CLASS;
+            layer.setAttribute("aria-hidden", "true");
+            host.insertBefore(layer, editorView.dom);
+            // Scrolling and resizing move the text under the layer.
+            editorView.dom.addEventListener("scroll", onScroll);
+            observer = new ResizeObserver(schedule);
+            observer.observe(editorView.dom);
+          };
+          const detach = () => {
+            editorView.dom.removeEventListener("scroll", onScroll);
+            observer?.disconnect();
+            observer = null;
+            layer?.remove();
+            layer = null;
+            host.style.position = "";
+          };
+          // An editor mounted while a selection exists starts with its layer.
+          if (editing().selection) attach();
+          paint();
+          return {
+            update: (_view: EditorView, previous: EditorState) => {
+              const had = Boolean(modalEditingKey.getState(previous)?.editing.selection);
+              const has = Boolean(editing().selection);
+              if (has && !had) attach();
+              else if (!has && had) detach();
+              paint();
+            },
+            destroy: () => {
+              cancelAnimationFrame(frame);
+              detach();
+            },
+          };
+        },
+      }),
+    ];
+  },
+});
 
 function readPaste(clipboard: DataTransfer | null): PromptPaste {
   return {
@@ -260,6 +559,30 @@ export class PromptSession {
               view.state.tr.setSelection(selectionAt(view.state.doc, selection)),
             ),
         }),
+      // An undo dispatches like a user edit, not a programmatic one, so the caller is told of the
+      // new text; the composer's draft and its vim layer both depend on that.
+      undo: () =>
+        this.whenReady({
+          replacesText: false,
+          leaves: (last) => last,
+          run: (view) => {
+            undoHistory(view.state, view.dispatch);
+          },
+        }),
+      redo: () =>
+        this.whenReady({
+          replacesText: false,
+          leaves: (last) => last,
+          run: (view) => {
+            redoHistory(view.state, view.dispatch);
+          },
+        }),
+      historyDepth: () => {
+        const view = this.view;
+        return view
+          ? { undo: undoDepth(view.state), redo: redoDepth(view.state) }
+          : { undo: 0, redo: 0 };
+      },
       reset: () => this.loadWhenReady(""),
     };
   }
@@ -328,6 +651,15 @@ export class PromptSession {
       this.loadWhenReady(this.props.initialText);
     }
     if (props.tokenize !== previous.tokenize) this.readTokens(view);
+    // A prop, so the cursor and the highlight survive the editor mounting again.
+    if (props.modalEditing !== previous.modalEditing) {
+      const editing = props.modalEditing ?? { cursor: "caret" };
+      this.whenReady({
+        replacesText: false,
+        leaves: (last) => last,
+        run: (session) => session.dispatch(session.state.tr.setMeta(modalEditingKey, editing)),
+      });
+    }
   }
 
   private tokensOf(text: string): readonly PromptToken[] {

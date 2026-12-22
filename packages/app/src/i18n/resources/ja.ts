@@ -3240,6 +3240,10 @@ export const ja: TranslationResources = {
         removeSuccess: "プロファイル「{{name}}」を削除しました。",
         removeError: "ブラウザープロファイルを削除できませんでした。",
       },
+      composer: "入力欄",
+      composerVimKeybindings: "Vim キーバインド",
+      composerVimHint:
+        "ノーマルモードではEnterで送信します。Escapeで中断できるのはノーマルモードだけです。",
       defaultSend: {
         label: "デフォルトの送信",
         descriptions: {

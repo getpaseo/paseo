@@ -12,7 +12,7 @@ A mounted surface supplies behavior with `useActionHandler(actionId, handler, { 
 
 A handler declines only by returning `{ handled: false }` synchronously. Any other return, including a promise, counts as handled. Express which handler wins with `enabled` and scopes, not with mount order.
 
-Finite variants are separate actions: `workspace.tab.next` and `workspace.tab.previous`, one action per `message-input.*` operation. Only a binding declared with `Digit` supplies data, as `index`. It keeps supplying the pressed digit when an override narrows it to one digit, because Settings saved captured digits literally before it captured number groups.
+Finite variants are separate actions: `workspace.tab.next` and `workspace.tab.previous`, one action per `message-input.*` operation. Every keyboard dispatch names the key that fired it (`key`, with any `modifiers`), and only a binding declared with `Digit` supplies data, as `index`. It keeps supplying the pressed digit when an override narrows it to one digit, because Settings saved captured digits literally before it captured number groups.
 
 ## Action scopes
 
@@ -172,7 +172,13 @@ its DOM-derived scope.
 
 Escape interrupts an agent only in the message input or an unclaimed surface.
 A focused terminal excludes that binding. The source leaves terminal Escape alone;
-terminal Escape/Ctrl forwarding is a separate feature.
+terminal Escape/Ctrl forwarding is a separate feature. With the composer's vim
+keybindings on, Escape first leaves Insert, Replace or Visual mode, and interrupts only
+from Normal mode with no command half-typed. The `agent-interrupt` binding keeps
+`preventDefault: false`, so an Escape the composer takes still reaches the editor. Only a
+plain Escape goes to vim: another key bound to interrupt, Escape with a modifier, or the
+button interrupts in every mode. Plain Enter sends from Normal mode, Enter after a
+half-typed command goes to vim, and Insert mode follows the send shortcut.
 
 Terminal arrows never pass through the shortcut pipeline. The Android hardware
 module claims them while the terminal's native input (`nativeID`) owns the focus,

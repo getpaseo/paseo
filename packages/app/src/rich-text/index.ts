@@ -3,7 +3,9 @@
 
 export { PromptEditor } from "./prompt/prompt-editor";
 export type {
+  PromptCursorStyle,
   PromptEditorAppearance,
+  PromptModalEditing,
   PromptEditorHandle,
   PromptEditorProps,
   PromptKeyEvent,

@@ -3283,6 +3283,9 @@ export const ko: TranslationResources = {
         removeSuccess: "{{name}} 프로필을 제거했습니다.",
         removeError: "브라우저 프로필을 제거하지 못했습니다.",
       },
+      composer: "입력창",
+      composerVimKeybindings: "Vim 키 바인딩",
+      composerVimHint: "일반 모드에서는 Enter로 전송합니다. Escape는 일반 모드에서만 중단합니다.",
       defaultSend: {
         label: "기본 전송",
         descriptions: {

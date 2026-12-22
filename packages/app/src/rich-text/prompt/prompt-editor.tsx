@@ -102,6 +102,9 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
         selectionRef.current = selection;
         inputRef.current?.setSelection(selection);
       },
+      undo: () => {},
+      redo: () => {},
+      historyDepth: () => ({ undo: 0, redo: 0 }),
       reset: () => {
         selectionRef.current = endOf("");
         setMeasuredText("");

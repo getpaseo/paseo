@@ -13,6 +13,10 @@ function press(
   return {
     key,
     hasModifier: options.hasModifier ?? false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    metaKey: false,
     preventDefault: () => undefined,
     input: { text, selection: { start: caret, end: options.selectionEnd ?? caret } },
   };

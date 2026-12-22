@@ -3274,6 +3274,9 @@ export const es: TranslationResources = {
         removeSuccess: "Perfil {{name}} eliminado.",
         removeError: "No se pudo eliminar el perfil del navegador.",
       },
+      composer: "Cuadro de texto",
+      composerVimKeybindings: "Atajos de Vim",
+      composerVimHint: "Enter envía en el modo Normal. Escape solo interrumpe en el modo Normal.",
       defaultSend: {
         label: "Envío predeterminado",
         descriptions: {

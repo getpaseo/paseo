@@ -3340,6 +3340,9 @@ export const fr: TranslationResources = {
         removeSuccess: "Profil {{name}} supprimé.",
         removeError: "Impossible de supprimer le profil de navigateur.",
       },
+      composer: "Zone de saisie",
+      composerVimKeybindings: "Raccourcis Vim",
+      composerVimHint: "Entrée envoie en mode Normal. Échap n’interrompt qu’en mode Normal.",
       defaultSend: {
         label: "Envoi par défaut",
         descriptions: {

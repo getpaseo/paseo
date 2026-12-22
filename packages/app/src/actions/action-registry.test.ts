@@ -462,6 +462,21 @@ describe("ActionRegistry mounted handlers", () => {
     registry.dispatch("inbox/item.open", { index: 3 });
     expect(invocations).toEqual([{ actionId: "inbox/item.open", owner: null, index: 3 }]);
   });
+
+  it("passes the key and its modifiers through, and leaves both out of a keyless dispatch", () => {
+    const { registry } = createHarness();
+    const invocations: ActionInvocation[] = [];
+    registry.registerHandler("inbox/item.open", (invocation) => {
+      invocations.push(invocation);
+    });
+    registry.dispatch("inbox/item.open", { key: "Escape", modifiers: ["shift"] });
+    registry.dispatch("inbox/item.open");
+    // Strict: a keyless dispatch must not carry `key: undefined`.
+    expect(invocations).toStrictEqual([
+      { actionId: "inbox/item.open", owner: null, key: "Escape", modifiers: ["shift"] },
+      { actionId: "inbox/item.open", owner: null },
+    ]);
+  });
 });
 
 describe("ActionRegistry errors", () => {

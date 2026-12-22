@@ -290,6 +290,48 @@ describe("KeybindingRegistry index", () => {
   });
 });
 
+describe("KeybindingRegistry key", () => {
+  it("names the key that fired the binding, so an action can tell its keys apart", () => {
+    const { registry, actions, press } = createHarness();
+    const invocations: ActionInvocation[] = [];
+    actions.registerHandler("paseo/agent.interrupt", (invocation) => {
+      invocations.push(invocation);
+    });
+    registry.registerBinding({
+      id: "interrupt",
+      actionId: "paseo/agent.interrupt",
+      combo: "F8",
+    });
+
+    press({ key: "F8", code: "F8" });
+
+    expect(invocations).toStrictEqual([
+      { actionId: "paseo/agent.interrupt", owner: null, key: "F8" },
+    ]);
+    registry.dispose();
+  });
+
+  it("names the modifiers held for that press, and leaves them out for a bare key", () => {
+    const { registry, actions, press } = createHarness();
+    const invocations: ActionInvocation[] = [];
+    actions.registerHandler("paseo/agent.interrupt", (invocation) => {
+      invocations.push(invocation);
+    });
+    registry.registerBinding({
+      id: "interrupt",
+      actionId: "paseo/agent.interrupt",
+      combo: "Shift+Escape",
+    });
+
+    press({ key: "Escape", code: "Escape", shiftKey: true });
+
+    expect(invocations).toStrictEqual([
+      { actionId: "paseo/agent.interrupt", owner: null, key: "Escape", modifiers: ["shift"] },
+    ]);
+    registry.dispose();
+  });
+});
+
 describe("KeybindingRegistry registration identity", () => {
   it("merges two owners of one binding id, and removing either leaves the other", () => {
     for (const [removed, remaining] of [

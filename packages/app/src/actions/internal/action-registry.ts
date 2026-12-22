@@ -43,6 +43,13 @@ export interface ActionInvocation {
   readonly owner: string | null;
   /** A position the caller picked, such as the third item. */
   readonly index?: number;
+  /**
+   * The `KeyboardEvent.key` of the press that fired the binding. A menu, button or Command Center
+   * dispatch has none, so an action that treats one of its keys specially can tell them apart.
+   */
+  readonly key?: string;
+  /** The modifier keys held for that press, as `shift`, `ctrl`, `alt` and `meta`; none is left out. */
+  readonly modifiers?: readonly string[];
 }
 
 /** Return this, synchronously, to pass the action on to the next handler or `run`. */
@@ -106,6 +113,8 @@ export interface ActionRegistryOptions {
 
 export interface ActionDispatchInput extends ScopeVisibilityOptions {
   index?: number;
+  key?: string;
+  modifiers?: readonly string[];
 }
 
 export interface ActionRegistry {
@@ -276,6 +285,8 @@ export function createActionRegistry(options: ActionRegistryOptions): ActionRegi
       actionId,
       owner,
       ...(input?.index !== undefined ? { index: input.index } : {}),
+      ...(input?.key !== undefined ? { key: input.key } : {}),
+      ...(input?.modifiers?.length ? { modifiers: input.modifiers } : {}),
     };
   }
 

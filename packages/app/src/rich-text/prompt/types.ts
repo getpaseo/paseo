@@ -1,5 +1,18 @@
 import type { ReactElement, Ref } from "react";
 
+export type PromptCursorStyle = "caret" | "block";
+
+/**
+ * What a modal editor, such as vim mode, shows: its cursor as a block, and a Visual selection
+ * drawn as a highlight instead of the editor's own selection. The native text input shows none
+ * of it.
+ */
+export interface PromptModalEditing {
+  cursor: PromptCursorStyle;
+  /** The highlighted range in the prompt, with the offset the cursor rests on. */
+  selection?: { start: number; end: number; head: number; linewise: boolean };
+}
+
 /** UTF-16 offsets into the prompt string. */
 export interface PromptSelection {
   start: number;
@@ -68,6 +81,12 @@ export interface PromptEditorAppearance {
   caretColor: string;
   /** Applied on the web. The native text input keeps the platform's selection color. */
   selectionColor: string;
+  /**
+   * The block a modal editor draws on the character after its caret, in Normal mode, and its
+   * dimmer shade between blinks. Applied on the web; unset leaves the caret as it is.
+   */
+  blockCursorColor?: string;
+  blockCursorDimColor?: string;
 }
 
 /**
@@ -93,6 +112,11 @@ export interface PromptEditorHandle {
    */
   replaceText(text: string, selection?: PromptSelection, options?: PromptReplaceOptions): void;
   setSelection(selection: PromptSelection): void;
+  /** Steps the editor's undo history. The native text input keeps its own and does nothing. */
+  undo(): void;
+  redo(): void;
+  /** How many steps the editor's undo and redo stacks hold; both zero on the native text input. */
+  historyDepth(): { undo: number; redo: number };
   /** Clears text and undo history. Keeps focus intent. */
   reset(): void;
 }
@@ -111,6 +135,8 @@ interface PromptEditorBaseProps {
   maxHeight: number;
   /** Fills its container and ignores the height bounds. */
   fullscreen: boolean;
+  /** Shows a modal editor's cursor and selection. Omit for the plain editor. */
+  modalEditing?: PromptModalEditing;
   appearance: PromptEditorAppearance;
   /**
    * Space kept clear at the end of every line for controls the caller draws over the editor.

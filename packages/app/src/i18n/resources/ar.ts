@@ -3275,6 +3275,9 @@ export const ar: TranslationResources = {
         removeSuccess: "تمت إزالة الملف {{name}}.",
         removeError: "تعذر إزالة ملف المتصفح.",
       },
+      composer: "مربّع الكتابة",
+      composerVimKeybindings: "اختصارات Vim",
+      composerVimHint: "يرسل Enter في الوضع العادي. لا يوقف Escape التشغيل إلا في الوضع العادي.",
       defaultSend: {
         label: "إرسال افتراضي",
         descriptions: {

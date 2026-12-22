@@ -90,6 +90,7 @@ import type { NativePastedFile } from "@/composer/native-pasted-image";
 import {
   PromptEditor,
   type PromptEditorAppearance,
+  type PromptModalEditing,
   type PromptEditorHandle,
   type PromptKeyEvent,
   type PromptPaste,
@@ -148,6 +149,10 @@ export interface ComposerKeyPressEvent {
   key: string;
   /** Shift, Alt, Ctrl, or Meta was held. */
   hasModifier: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
   preventDefault: () => void;
   input: ComposerInputSnapshot;
 }
@@ -213,7 +218,11 @@ export interface MessageInputProps {
   onFocusChange?: (focused: boolean) => void;
   onHeightChange?: (height: number) => void;
   /** Extra styles merged onto the input wrapper (e.g. elevated background). */
-  inputWrapperStyle?: import("react-native").ViewStyle;
+  inputWrapperStyle?: import("react-native").StyleProp<import("react-native").ViewStyle>;
+  /** Shows a modal editor's block cursor and Visual selection, as vim mode does. */
+  modalEditing?: PromptModalEditing;
+  /** Plain Enter sends whatever the send shortcut says, as vim mode's Normal mode wants. */
+  plainEnterSends?: boolean;
   /** Content rendered inside the bordered input surface, above the text input (e.g. attachment pills). */
   attachmentSlot?: React.ReactNode;
   /** What this composer is for. See `@/composer/input-mode` for what each mode implies. */
@@ -237,6 +246,11 @@ export interface MessageInputRef {
   replaceText: (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => void;
   /** Clamped to the text the input holds. */
   setSelection: (selection: PromptSelection) => void;
+  /** Steps the editor's own undo history, where the platform has one. */
+  undo: () => void;
+  redo: () => void;
+  /** How many steps the editor's undo and redo stacks hold. */
+  historyDepth: () => { undo: number; redo: number };
   runKeyboardAction: (action: MessageInputKeyboardActionKind) => boolean;
 }
 
@@ -434,6 +448,7 @@ interface DesktopKeyPressContext {
   onKeyPressCallback: ((event: ComposerKeyPressEvent) => boolean) | undefined;
   submitOnEnter: boolean;
   sendShortcut: SendShortcut;
+  plainEnterSends: boolean;
   isAgentRunning: boolean;
   onQueue: ((payload: MessagePayload) => void) | undefined;
   isSubmitDisabled: boolean;
@@ -450,6 +465,10 @@ function handleDesktopKeyPressImpl(event: PromptKeyEvent, ctx: DesktopKeyPressCo
     const handled = ctx.onKeyPressCallback({
       key: event.key,
       hasModifier: shiftKey || metaKey || ctrlKey || altKey,
+      ctrlKey,
+      shiftKey,
+      altKey,
+      metaKey,
       preventDefault: () => event.preventDefault(),
       input: event.snapshot,
     });
@@ -461,6 +480,7 @@ function handleDesktopKeyPressImpl(event: PromptKeyEvent, ctx: DesktopKeyPressCo
   const action = resolveMessageInputEnterAction({
     submitOnEnter: ctx.submitOnEnter,
     sendShortcut: ctx.sendShortcut,
+    plainEnterSends: ctx.plainEnterSends,
     shiftKey,
     metaKey,
     ctrlKey,
@@ -692,6 +712,9 @@ function promptAppearance(theme: Theme, fontFamily: string): PromptEditorAppeara
     placeholderColor: theme.colors.foregroundExtraMuted,
     caretColor: theme.colors.foreground,
     selectionColor: theme.colors.terminal.selectionBackground,
+    // Vim mode's block cursor.
+    blockCursorColor: theme.colors.cursorBlock,
+    blockCursorDimColor: theme.colors.cursorBlockDim,
   };
 }
 
@@ -726,6 +749,7 @@ interface ComposerTextSurfaceProps {
   onPasteError: (message: string) => void;
   fullscreen: boolean;
   compact: boolean;
+  modalEditing: PromptModalEditing | undefined;
   onRenderedLinesChange: (lines: number) => void;
   focusHintVisible: boolean;
   focusInputKeys: ShortcutChord | null | undefined;
@@ -794,6 +818,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         onBlur={props.onBlur}
         onRenderedLinesChange={props.compact ? props.onRenderedLinesChange : undefined}
         tokenize={props.tokenize}
+        modalEditing={props.modalEditing}
         renderToken={props.tokenize ? renderPromptToken : undefined}
       />
       {shouldShowFocusHint ? (
@@ -1181,13 +1206,15 @@ interface ResolvedMessageInputProps {
   onSelectionChangeCallback: ((selection: { start: number; end: number }) => void) | undefined;
   onFocusChange: ((focused: boolean) => void) | undefined;
   onHeightChange: ((height: number) => void) | undefined;
-  inputWrapperStyle: import("react-native").ViewStyle | undefined;
+  inputWrapperStyle: import("react-native").StyleProp<import("react-native").ViewStyle>;
   attachmentSlot: React.ReactNode;
   inputMode: ComposerInputMode;
   readOnly: boolean;
   textReplacement: TextReplacement;
   submitLabel: string | undefined;
   tokenize: PromptTokenizer | undefined;
+  modalEditing: PromptModalEditing | undefined;
+  plainEnterSends: boolean;
 }
 
 function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInputProps {
@@ -1238,6 +1265,8 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     textReplacement: props.textReplacement,
     submitLabel: props.submitLabel,
     tokenize: props.tokenize,
+    modalEditing: props.modalEditing,
+    plainEnterSends: props.plainEnterSends ?? false,
   };
 }
 
@@ -1322,6 +1351,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       textReplacement,
       submitLabel,
       tokenize,
+      modalEditing,
+      plainEnterSends,
     } = resolveMessageInputProps(props);
     const { isPaneFocused } = useComposerKeyboardScope();
     const mode = resolveComposerInputMode(inputMode);
@@ -1453,6 +1484,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       getText: () => textInputRef.current?.getText() ?? valueRef.current,
       getInputSnapshot: readInputSnapshot,
       replaceText,
+      undo: () => textInputRef.current?.undo(),
+      redo: () => textInputRef.current?.redo(),
+      historyDepth: () => textInputRef.current?.historyDepth() ?? { undo: 0, redo: 0 },
       setSelection: (selection) => {
         const text = textInputRef.current?.getText() ?? valueRef.current;
         const clamped = resolveRetainedSelection(selection, text.length);
@@ -1875,6 +1909,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           onKeyPressCallback,
           submitOnEnter: shouldSubmitOnEnter,
           sendShortcut,
+          plainEnterSends,
           isAgentRunning,
           onQueue,
           isSubmitDisabled,
@@ -1888,6 +1923,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         onKeyPressCallback,
         shouldSubmitOnEnter,
         sendShortcut,
+        plainEnterSends,
         isAgentRunning,
         onQueue,
         isSubmitDisabled,
@@ -2171,6 +2207,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             compact={isCompact}
             onRenderedLinesChange={setRenderedLines}
             tokenize={tokenize}
+            modalEditing={modalEditing}
             focusHintVisible={
               !isFullscreen &&
               supportsConfigurableComposerSendKeys &&
@@ -2214,6 +2251,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         value,
         focusInputKeys,
         tokenize,
+        modalEditing,
       ],
     );
     const leadingEdge = resolveComposerLeadingEdge({

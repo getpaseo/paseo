@@ -509,6 +509,167 @@ describe("resolveMessageInputEnterAction", () => {
     ).toBe("default-send");
   });
 
+  describe("plainEnterSends, as vim's Normal mode wants", () => {
+    const shortcuts = ["enter", "mod-enter"] as const;
+    function sendActions() {
+      const calls: string[] = [];
+      return {
+        calls,
+        handleSendMessage: () => calls.push("send"),
+        handleQueueMessage: () => calls.push("queue"),
+        onQueue: () => undefined,
+      };
+    }
+
+    it.each(shortcuts)("sends on plain Enter with the %s shortcut", (sendShortcut) => {
+      expect(
+        resolveMessageInputEnterAction(enterContext({ plainEnterSends: true, sendShortcut })),
+      ).toBe("default-send");
+    });
+
+    it.each(shortcuts)(
+      "still returns null for Shift+Enter with the %s shortcut",
+      (sendShortcut) => {
+        expect(
+          resolveMessageInputEnterAction(
+            enterContext({ plainEnterSends: true, sendShortcut, shiftKey: true }),
+          ),
+        ).toBeNull();
+        expect(
+          resolveMessageInputEnterAction(
+            enterContext({ plainEnterSends: true, sendShortcut, shiftKey: true, metaKey: true }),
+          ),
+        ).toBeNull();
+      },
+    );
+
+    it.each(shortcuts)("keeps Mod+Enter a send while idle with the %s shortcut", (sendShortcut) => {
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({ plainEnterSends: true, sendShortcut, metaKey: true }),
+        ),
+      ).toBe("default-send");
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({ plainEnterSends: true, sendShortcut, ctrlKey: true }),
+        ),
+      ).toBe("default-send");
+    });
+
+    it("keeps Mod+Enter the alternate action while the agent runs when Enter sends", () => {
+      // Mod+Enter queues while a turn runs; without a queue handler it is a plain send.
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({ plainEnterSends: true, metaKey: true, isAgentRunning: true }),
+        ),
+      ).toBe("alternate-send");
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({ plainEnterSends: true, ctrlKey: true, isAgentRunning: true }),
+        ),
+      ).toBe("alternate-send");
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({
+            plainEnterSends: true,
+            metaKey: true,
+            isAgentRunning: true,
+            onQueue: undefined,
+          }),
+        ),
+      ).toBe("default-send");
+    });
+
+    it("keeps Mod+Enter the default send while the agent runs when Mod+Enter sends", () => {
+      // The send behavior decides between queue and steer, as for any default send.
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({
+            plainEnterSends: true,
+            sendShortcut: "mod-enter",
+            metaKey: true,
+            isAgentRunning: true,
+          }),
+        ),
+      ).toBe("default-send");
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({
+            plainEnterSends: true,
+            sendShortcut: "mod-enter",
+            ctrlKey: true,
+            isAgentRunning: true,
+          }),
+        ),
+      ).toBe("default-send");
+    });
+
+    it("yields to a disabled submit, for plain and modifier Enter alike", () => {
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({ plainEnterSends: true, submitOnEnter: false }),
+        ),
+      ).toBeNull();
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({ plainEnterSends: true, submitOnEnter: false, metaKey: true }),
+        ),
+      ).toBeNull();
+    });
+
+    it("changes nothing while off", () => {
+      // Enter sends: plain Enter sends and Mod+Enter queues while a turn runs.
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({ plainEnterSends: false, isAgentRunning: true }),
+        ),
+      ).toBe("default-send");
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({ plainEnterSends: false, metaKey: true, isAgentRunning: true }),
+        ),
+      ).toBe("alternate-send");
+      // Mod+Enter sends: plain Enter is a newline and Mod+Enter is the default send.
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({ plainEnterSends: false, sendShortcut: "mod-enter", isAgentRunning: true }),
+        ),
+      ).toBeNull();
+      expect(
+        resolveMessageInputEnterAction(
+          enterContext({
+            plainEnterSends: false,
+            sendShortcut: "mod-enter",
+            metaKey: true,
+            isAgentRunning: true,
+          }),
+        ),
+      ).toBe("default-send");
+    });
+
+    it.each([{ defaultSendBehavior: "queue" }, { defaultSendBehavior: "steer" }] as const)(
+      "queues through the default send action on plain Enter while running, with $defaultSendBehavior selected",
+      ({ defaultSendBehavior }) => {
+        const sendAction = sendActions();
+        expect(
+          resolveMessageInputEnterAction(
+            enterContext({ plainEnterSends: true, isAgentRunning: true }),
+          ),
+        ).toBe("default-send");
+
+        runDefaultSendAction({
+          defaultSendBehavior,
+          isAgentRunning: true,
+          onQueue: sendAction.onQueue,
+          handleSendMessage: sendAction.handleSendMessage,
+          handleQueueMessage: sendAction.handleQueueMessage,
+        });
+
+        expect(sendAction.calls).toEqual([defaultSendBehavior === "queue" ? "queue" : "send"]);
+      },
+    );
+  });
+
   describe("composed with the send actions", () => {
     function actions() {
       const calls: string[] = [];
