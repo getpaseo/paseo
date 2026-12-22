@@ -12172,13 +12172,12 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     t.tool("worker", "in_progress");
     await t.send("A");
     await t.received("A");
-    t.respond(0);
-    t.respond(1);
-    // Observable checkpoint: wait for a post-prompt update and advance past settleDelayMs
-    // so the turn is deterministically in deferred state before B is sent.
-    await t.reply("Waiting on worker", false);
+    // Drive both initial responses and drainNotifications under the same fake clock so
+    // the turn is guaranteed to be in deferred state before B is sent.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
+      t.respond(0);
+      t.respond(1);
       await vi.advanceTimersByTimeAsync(500);
       expect(t.ends()).toEqual([]);
     } finally {
@@ -12212,10 +12211,19 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     await t.received("A");
     t.respond(0);
     await t.reply("Steer reply", false);
-    t.tool("worker", "completed");
-    // Emit the steer's end_turn and the background reply back-to-back with no delay.
+    // Emit steer end_turn, worker completion, and the first background chunk back-to-back,
+    // then stream the continuation chunk after deferred mode starts so both stay one message.
     t.respond(1);
-    t.notify(textChunk("Background result", "agent_message_chunk"));
+    t.tool("worker", "completed");
+    t.notify(textChunk("Background ", "agent_message_chunk"));
+    await waitForEvent(
+      t.events,
+      (e) =>
+        e.type === "timeline.item" &&
+        e.item.type === "assistant_message" &&
+        e.item.text === "Background ",
+    );
+    t.notify(textChunk("result", "agent_message_chunk"));
     t.notify({ sessionUpdate: "usage_update", used: 200, size: 1000 });
     await t.expectEnd("completed");
     const messages = t.assistantMessages();
@@ -12224,7 +12232,7 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     expect(steerMessage).toBeDefined();
     expect(backgroundMessage).toBeDefined();
     expect(backgroundMessage?.id).not.toBe(steerMessage?.id);
-    expect(messages.some((m) => m.text.includes("Steer replyBackground result"))).toBe(false);
+    expect(messages.some((m) => m.text.includes("Steer replyBackground"))).toBe(false);
   });
 
   it("reports accepted unsent steers before session.runtime_failed on unexpected transport close", async () => {
@@ -12516,8 +12524,8 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
   it("retains a transformer failure from the steer when the original finishes normally", async () => {
     const t = await openTurn([
       {
-        turnEnd: ({ lastAssistantMessage }) =>
-          lastAssistantMessage === "executor error"
+        turnEnd: ({ stopReason, lastAssistantMessage }) =>
+          stopReason === "end_turn" && lastAssistantMessage === "executor error"
             ? { state: "failed", error: { message: "executor error" } }
             : null,
       },
@@ -12525,8 +12533,8 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     await t.send("A");
     await t.received("A");
     await t.reply("executor error");
-    t.respond(1);
-    t.respond(0);
+    t.respond(1, "end_turn");
+    t.respond(0, "max_tokens");
     await t.expectEnd("failed");
     expect(t.ends()).toMatchObject([{ error: { message: "executor error" } }]);
   });

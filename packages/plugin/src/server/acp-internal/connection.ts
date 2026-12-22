@@ -2826,8 +2826,17 @@ class AcpRuntime {
     const latest = active.latestSteerReply;
     active.latestSteerReply = null;
     if (latest?.outcome) active.outcome = mergeTurnOutcome(active.outcome, latest.outcome);
-    // Keep a later background reply separate from an unlabelled steer response.
-    if (latest && active.deferred && active.replyState === "idle") this.fallbackChunkIds.clear();
+    // Keep a later background reply separate from an unlabelled steer response, without
+    // resetting a fresh fallback ID already opened for a post-response chunk during drain.
+    if (
+      latest &&
+      active.deferred &&
+      active.replyState === "idle" &&
+      active.postWireFallbackClearedSeq !== active.lastPromptResponseWireSeq
+    ) {
+      this.fallbackChunkIds.clear();
+      active.postWireFallbackClearedSeq = active.lastPromptResponseWireSeq;
+    }
     if (!active.deferred) active.onDrained?.();
     else if (active.outcome) this.finishDeferredTurn(active, active.outcome);
     else this.scheduleDeferredSettle();
@@ -2842,7 +2851,13 @@ class AcpRuntime {
     let outcome = active.outcome;
     const deferred = !outcome && this.shouldDeferTurn(active);
     if (deferred) {
-      this.fallbackChunkIds.clear();
+      if (
+        !this.steerPendingPrompt ||
+        active.postWireFallbackClearedSeq !== active.lastPromptResponseWireSeq
+      ) {
+        this.fallbackChunkIds.clear();
+        active.postWireFallbackClearedSeq = active.lastPromptResponseWireSeq;
+      }
       outcome = await new Promise<DeferredTurnOutcome>((resolve) => {
         active.deferred = { timer: null, resolve };
         this.scheduleDeferredSettle();
