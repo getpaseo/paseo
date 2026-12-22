@@ -305,9 +305,9 @@ impl MouseEncoder {
         let size = ffi::GhosttyMouseEncoderSize {
             size: std::mem::size_of::<ffi::GhosttyMouseEncoderSize>(),
             screen_width: geometry.screen_width,
-            screen_height: geometry.screen_height,
-            cell_width: geometry.cell_width,
-            cell_height: geometry.cell_height,
+            screen_height: geometry.screen_height.get(),
+            cell_width: geometry.cell_width.get(),
+            cell_height: geometry.cell_height.get(),
             padding_top: geometry.padding_top,
             padding_bottom: geometry.padding_bottom,
             padding_left: geometry.padding_left,

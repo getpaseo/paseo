@@ -4,7 +4,7 @@ use paseo_ghostty_vt::{
     Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseButton, MouseEncoder, MouseEvent,
     Pointer, SurfaceGeometry, Terminal,
 };
-use support::terminal;
+use support::{pixels, terminal};
 
 fn key(key: Key, mods: Mods, text: &str) -> KeyEvent<'_> {
     KeyEvent {
@@ -214,9 +214,9 @@ fn text_longer_than_the_first_buffer_is_sent_whole() {
 
 const GEOMETRY: SurfaceGeometry = SurfaceGeometry {
     screen_width: 200,
-    screen_height: 60,
-    cell_width: 10,
-    cell_height: 20,
+    screen_height: pixels(60),
+    cell_width: pixels(10),
+    cell_height: pixels(20),
     padding_top: 0,
     padding_bottom: 0,
     padding_left: 0,

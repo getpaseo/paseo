@@ -1,14 +1,17 @@
 //! The pixel space pointers arrive in, shared by mouse reporting and selection.
 
+use std::num::NonZeroU32;
+
 use crate::ffi;
 
-/// Where the grid sits on the surface, in pixels. Cells must not be zero-sized.
-#[derive(Clone, Copy, Debug, Default)]
+/// Where the grid sits on the surface, in pixels. A view that has not been laid
+/// out has no geometry.
+#[derive(Clone, Copy, Debug)]
 pub struct SurfaceGeometry {
     pub screen_width: u32,
-    pub screen_height: u32,
-    pub cell_width: u32,
-    pub cell_height: u32,
+    pub screen_height: NonZeroU32,
+    pub cell_width: NonZeroU32,
+    pub cell_height: NonZeroU32,
     pub padding_top: u32,
     pub padding_bottom: u32,
     pub padding_left: u32,
@@ -32,8 +35,8 @@ impl SurfaceGeometry {
         rows: u16,
     ) -> ffi::GhosttyPointCoordinate {
         // A float cast saturates, so left of or above the grid is cell zero.
-        let index = |position: f32, padding: u32, size: u32| {
-            ((position - padding as f32) / size.max(1) as f32) as u16
+        let index = |position: f32, padding: u32, size: NonZeroU32| {
+            ((position - padding as f32) / size.get() as f32) as u16
         };
         ffi::GhosttyPointCoordinate {
             x: index(pointer.x, self.padding_left, self.cell_width).min(cols - 1),

@@ -1,13 +1,13 @@
 mod support;
 
 use paseo_ghostty_vt::{Autoscroll, Click, Dirty, Pointer, SurfaceGeometry, Terminal};
-use support::{screen, terminal, write_lines};
+use support::{pixels, screen, terminal, write_lines};
 
 const GEOMETRY: SurfaceGeometry = SurfaceGeometry {
     screen_width: 200,
-    screen_height: 80,
-    cell_width: 10,
-    cell_height: 20,
+    screen_height: pixels(80),
+    cell_width: pixels(10),
+    cell_height: pixels(20),
     padding_top: 0,
     padding_bottom: 0,
     padding_left: 0,

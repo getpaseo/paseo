@@ -235,9 +235,9 @@ impl Selection<'_> {
     ) {
         let geometry = ffi::GhosttySelectionGestureGeometry {
             columns: u32::from(self.terminal.cols()),
-            cell_width: geometry.cell_width.max(1),
+            cell_width: geometry.cell_width.get(),
             padding_left: geometry.padding_left,
-            screen_height: geometry.screen_height.max(1),
+            screen_height: geometry.screen_height.get(),
         };
         set(event, GestureOption::GEOMETRY, &geometry);
         set(event, GestureOption::RECTANGLE, &rectangle);
