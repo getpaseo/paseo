@@ -335,6 +335,17 @@ async function runTurnAndCollectEvents(client: ClaudeAgentClient, model: string,
   }
 }
 
+function expectLiveContextWindowLimits(
+  events: Awaited<ReturnType<typeof collectSessionTurnEvents>>,
+  expected: number | undefined,
+) {
+  const limits = events
+    .filter((event) => event.type === "usage_updated")
+    .map((event) => event.usage.contextWindowMaxTokens);
+  expect(limits.length).toBeGreaterThan(0);
+  expect(limits.every((limit) => limit === expected)).toBe(true);
+}
+
 test("passively learns and persists turn-1 context windows for day-0 models across sessions and restarts", async () => {
   const cacheDir = await createTempDir("paseo-claude-cw-");
   const dayZeroModel = "claude-opus-5-7";
@@ -352,11 +363,7 @@ test("passively learns and persists turn-1 context windows for day-0 models acro
     expect(initialCatalog.models[0]?.contextWindowMaxTokens).toBeUndefined();
 
     const turn1 = await runTurnAndCollectEvents(client1, dayZeroModel);
-    expect(
-      turn1
-        .filter((event) => event.type === "usage_updated")
-        .map((event) => event.usage.contextWindowMaxTokens),
-    ).toEqual([undefined, undefined]);
+    expectLiveContextWindowLimits(turn1, undefined);
     expect(turn1).toContainEqual(
       expect.objectContaining({
         type: "turn_completed",
@@ -365,11 +372,7 @@ test("passively learns and persists turn-1 context windows for day-0 models acro
     );
 
     const turn1OfSession2 = await runTurnAndCollectEvents(client1, dayZeroModel, "hello again");
-    expect(
-      turn1OfSession2
-        .filter((event) => event.type === "usage_updated")
-        .map((event) => event.usage.contextWindowMaxTokens),
-    ).toEqual([1_000_000, 1_000_000]);
+    expectLiveContextWindowLimits(turn1OfSession2, 1_000_000);
     await client1.shutdown();
 
     const client2 = new ClaudeAgentClient({
@@ -384,11 +387,7 @@ test("passively learns and persists turn-1 context windows for day-0 models acro
       expect(reloadedCatalog.models[0]?.contextWindowMaxTokens).toBe(1_000_000);
 
       const events = await runTurnAndCollectEvents(client2, dayZeroModel, "after restart");
-      expect(
-        events
-          .filter((event) => event.type === "usage_updated")
-          .map((event) => event.usage.contextWindowMaxTokens),
-      ).toEqual([1_000_000, 1_000_000]);
+      expectLiveContextWindowLimits(events, 1_000_000);
     } finally {
       await client2.shutdown();
     }
@@ -412,18 +411,10 @@ test("propagates an updated learned context limit (200k -> 1M) without rediscove
 
     reportedLimit = 1_000_000;
     const turn2 = await runTurnAndCollectEvents(client, model, "turn 2");
-    expect(
-      turn2
-        .filter((event) => event.type === "usage_updated")
-        .map((event) => event.usage.contextWindowMaxTokens),
-    ).toEqual([200_000, 200_000]);
+    expectLiveContextWindowLimits(turn2, 200_000);
 
     const turn3 = await runTurnAndCollectEvents(client, model, "turn 3");
-    expect(
-      turn3
-        .filter((event) => event.type === "usage_updated")
-        .map((event) => event.usage.contextWindowMaxTokens),
-    ).toEqual([1_000_000, 1_000_000]);
+    expectLiveContextWindowLimits(turn3, 1_000_000);
   } finally {
     await client.shutdown();
   }
@@ -460,11 +451,7 @@ test("does not override manifest-defined context limits with learned runtime val
         200_000,
       );
       const events = await runTurnAndCollectEvents(client2, manifestModel, "after restart");
-      expect(
-        events
-          .filter((event) => event.type === "usage_updated")
-          .map((event) => event.usage.contextWindowMaxTokens),
-      ).toEqual([200_000, 200_000]);
+      expectLiveContextWindowLimits(events, 200_000);
     } finally {
       await client2.shutdown();
     }

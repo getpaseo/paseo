@@ -2695,13 +2695,18 @@ function readClaudeParentToolUseId(message: SDKMessage): string | null {
 
 class ClaudeContextUsageState {
   private contextWindowMaxTokens: number | undefined;
+  private readonly onLearnContextWindow: (modelId: string, contextWindowMaxTokens: number) => void;
   private streamRequestInputUsage: StreamRequestInputUsage | undefined;
   private streamRequestOutputTokens: number | undefined;
   private compactedContextWindowUsedTokens: number | undefined;
   private completedResultTurns = 0;
 
-  constructor(initialContextWindowMaxTokens?: number) {
+  constructor(
+    initialContextWindowMaxTokens: number | undefined,
+    onLearnContextWindow: (modelId: string, contextWindowMaxTokens: number) => void,
+  ) {
     this.contextWindowMaxTokens = initialContextWindowMaxTokens;
+    this.onLearnContextWindow = onLearnContextWindow;
   }
 
   beginTurn(): void {
@@ -2714,16 +2719,12 @@ class ClaudeContextUsageState {
     this.contextWindowMaxTokens = contextWindowMaxTokens;
   }
 
-  recordModelUsage(
-    modelUsage: unknown,
-    modelId: string | null | undefined,
-    onLearnContextWindow?: (modelId: string, contextWindowMaxTokens: number) => void,
-  ): number | undefined {
+  recordModelUsage(modelUsage: unknown, modelId: string | null | undefined): number | undefined {
     const contextWindowMaxTokens = extractContextWindowSize(modelUsage, modelId);
     if (contextWindowMaxTokens !== undefined) {
       this.contextWindowMaxTokens = contextWindowMaxTokens;
-      if (modelId && onLearnContextWindow) {
-        onLearnContextWindow(modelId, contextWindowMaxTokens);
+      if (modelId) {
+        this.onLearnContextWindow(modelId, contextWindowMaxTokens);
       }
     }
     return this.contextWindowMaxTokens;
@@ -2768,7 +2769,6 @@ class ClaudeContextUsageState {
   buildResultUsage(
     message: SDKResultMessage,
     modelId: string | null | undefined,
-    onLearnContextWindow?: (modelId: string, contextWindowMaxTokens: number) => void,
   ): AgentUsage | undefined {
     try {
       if (!message.usage) {
@@ -2781,11 +2781,7 @@ class ClaudeContextUsageState {
         totalCostUsd: message.total_cost_usd,
       };
 
-      const modelContextWindowMaxTokens = this.recordModelUsage(
-        message.modelUsage,
-        modelId,
-        onLearnContextWindow,
-      );
+      const modelContextWindowMaxTokens = this.recordModelUsage(message.modelUsage, modelId);
       if (this.contextWindowMaxTokens !== undefined) {
         usage.contextWindowMaxTokens = this.contextWindowMaxTokens;
       } else if (modelContextWindowMaxTokens !== undefined) {
@@ -3024,6 +3020,7 @@ class ClaudeAgentSession implements AgentSession {
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.contextUsage = new ClaudeContextUsageState(
       this.catalog.resolveCapabilities(this.config.model).contextWindowMaxTokens,
+      this.catalog.learnContextWindow,
     );
     const handle = options.handle;
 
@@ -6714,11 +6711,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private convertUsage(message: SDKResultMessage): AgentUsage | undefined {
-    return this.contextUsage.buildResultUsage(
-      message,
-      this.lastRuntimeModel ?? this.config.model,
-      this.catalog.learnContextWindow,
-    );
+    return this.contextUsage.buildResultUsage(message, this.lastRuntimeModel ?? this.config.model);
   }
 
   private handlePermissionRequest: CanUseTool = async (
