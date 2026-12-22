@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers/promises";
+import { readFileStamp } from "../../../../utils/file-stamp.js";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
@@ -1923,6 +1924,8 @@ export class ClaudeAgentClient implements AgentClient {
   ) => Promise<string | null>;
   private version: Promise<string | undefined> | undefined;
   private catalogProbeSeq = 0;
+  /** Set by the first probe with a refresh context. From then on only accepted results commit. */
+  private hasSnapshotManager = false;
   private activeCatalog: ResolvedClaudeCatalog | null = null;
   private readonly lookupLatestRelease: LatestReleaseLookup;
   private readonly rewindSdk: ClaudeRewindSdk;
@@ -2045,8 +2048,11 @@ export class ClaudeAgentClient implements AgentClient {
     const { availability } = await resolveClaudeLaunchAvailability(this.runtimeSettings, env, {
       probe: false,
     });
-    const files = [availability.resolvedPath, path.join(claudeConfigDir(env), "settings.json")];
-    return JSON.stringify(await Promise.all(files.map(readFileStamp)));
+    const stamps = await Promise.all([
+      availability.resolvedPath ? readFileStamp(availability.resolvedPath) : undefined,
+      readFileStamp(path.join(claudeConfigDir(env), "settings.json")),
+    ]);
+    return JSON.stringify(stamps);
   }
 
   async fetchCatalog(
@@ -2055,6 +2061,7 @@ export class ClaudeAgentClient implements AgentClient {
   ): Promise<ProviderCatalog> {
     // Claude exposes a global catalog here; cwd is intentionally irrelevant.
     const probeSeq = ++this.catalogProbeSeq;
+    if (context) this.hasSnapshotManager = true;
     const env = this.buildProviderEnv();
     const configDir = claudeConfigDir(env);
 
@@ -2112,10 +2119,11 @@ export class ClaudeAgentClient implements AgentClient {
         this.version = Promise.resolve(claudeCodeVersion);
       }
     };
-    // With a context the snapshot manager decides what is accepted. A direct caller has nobody
-    // to decide, so keep its latest probe unless that would downgrade to a fallback.
+    // The snapshot manager, when there is one, decides what is accepted: a direct read such as
+    // default-model selection must not move controls away from the picker. A standalone caller
+    // has nobody to decide, so keep its latest probe unless that would downgrade to a fallback.
     if (
-      !context &&
+      !this.hasSnapshotManager &&
       probeSeq === this.catalogProbeSeq &&
       (!incomplete || options.force === true || this.activeCatalog === null)
     ) {
@@ -2360,16 +2368,6 @@ async function resolveClaudeBinary(
   throw new Error(
     "Claude binary not found. Install Claude Code (https://github.com/anthropics/claude-code) and ensure it is available in your shell PATH.",
   );
-}
-
-async function readFileStamp(filePath: string | null): Promise<string | null> {
-  if (!filePath) return null;
-  try {
-    const { mtimeMs, size } = await promises.stat(filePath);
-    return `${mtimeMs}:${size}`;
-  } catch {
-    return null;
-  }
 }
 
 const CLAUDE_INSTALL_URL = "https://code.claude.com/docs/en/setup#install-claude-code";

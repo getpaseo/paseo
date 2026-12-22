@@ -299,6 +299,9 @@ interface ProbeResult {
   onPublished?: () => void;
 }
 
+/** `unchanged` is a result accepted without altering the published rows. */
+type PublishOutcome = "published" | "unchanged" | "discarded";
+
 interface RegistryGeneration {
   definitions: Record<AgentProvider, ProviderDefinition>;
   order: readonly AgentProvider[];
@@ -1737,7 +1740,7 @@ export class ProviderSnapshotManager {
             initial,
             client,
             publish: (entry, { incomplete, binaryFingerprint, onPublished }) => {
-              if (!isCurrent()) return false;
+              if (!isCurrent()) return "discarded";
               // Recorded for failures too: they wait for another change or the scheduled refresh.
               current.binaryFingerprint = binaryFingerprint;
               const result = identifyEntry(structuredClone(entry));
@@ -1777,7 +1780,7 @@ export class ProviderSnapshotManager {
                     active: entry.status === "ready",
                   });
                 }
-                return false;
+                return failedRefresh ? "discarded" : "unchanged";
               }
               current.result = result;
               if (isGlobal && (entry.status === "ready" || entry.status === "unavailable")) {
@@ -1787,7 +1790,7 @@ export class ProviderSnapshotManager {
                 });
               }
               this.publishTargets(boundTargets);
-              return true;
+              return "published";
             },
           }),
         );
@@ -1901,7 +1904,7 @@ export class ProviderSnapshotManager {
     definition: ProviderDefinition;
     initial: ProviderSnapshotEntry;
     client: AgentClient;
-    publish: (entry: ProviderSnapshotEntry, result: ProbeResult) => boolean;
+    publish: (entry: ProviderSnapshotEntry, result: ProbeResult) => PublishOutcome;
   }): Promise<void> {
     const {
       cacheKey,
@@ -2020,7 +2023,7 @@ export class ProviderSnapshotManager {
         );
       }
       const fetchedAt = new Date().toISOString();
-      const published = setEntry(
+      const publication = setEntry(
         {
           ...base,
           defaultModeId:
@@ -2038,9 +2041,10 @@ export class ProviderSnapshotManager {
           onPublished: rawCatalog.onPublished,
         },
       );
-      // A catalog from a retired generation must not become the saved one.
+      // A catalog from a retired generation must not become the saved one. An unchanged one is
+      // saved again, so the fingerprint on disk matches the files it was last read from.
       if (
-        published &&
+        publication !== "discarded" &&
         this.catalogCache &&
         discovered &&
         rawCatalog.incomplete !== true &&
@@ -2063,7 +2067,7 @@ export class ProviderSnapshotManager {
         { ...base, status: "error", enabled: true, error: toErrorMessage(error) },
         { incomplete: false },
       );
-      if (emitted) {
+      if (emitted === "published") {
         this.logger.warn(
           { err: error, provider, target: catalogOptions },
           "Failed to refresh provider snapshot",

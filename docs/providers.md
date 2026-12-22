@@ -255,7 +255,8 @@ an update. The app keeps its snapshot query until an update arrives, so opening 
 daemon read. A shim or wrapper that stays the same file across upgrades waits for the next refresh.
 
 A provider whose sessions read the catalogue back commits it in `ProviderCatalog.onPublished`, which
-the manager calls only for a result it accepts. Committing inside `fetchCatalog` lets a probe that
+the manager calls only for a result it accepts. Once the manager has probed a client, a read without a
+refresh context, such as default-model selection, commits nothing either. Committing inside `fetchCatalog` lets a probe that
 finishes late, or whose result is rejected, change sessions and controls while the picker keeps the
 newer rows.
 
