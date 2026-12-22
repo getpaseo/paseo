@@ -34,6 +34,7 @@ import {
   resolveGitDirsFromAncestors,
   resolveGitDirsFromWorktreeRoot,
 } from "./index.js";
+import { RACY_WRITE_MARGIN_MS } from "./internal/file-stamp.js";
 
 function requireDefined<T>(value: T | null | undefined, label: string): T {
   if (value === null || value === undefined) {
@@ -83,6 +84,22 @@ function buildBulkBranchUpdates(count: number, headOid: string): string {
     lines.push(`create refs/heads/bulk-${String(i).padStart(3, "0")} ${headOid}`);
   }
   return `${lines.join("\n")}\n`;
+}
+
+function createOverlayGitEnv(envOverlay: NodeJS.ProcessEnv): {
+  readonly env: NodeJS.ProcessEnv;
+  readonly runGit: RunGitCommand;
+} {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...envOverlay };
+  const runGit: RunGitCommand = (args, runOptions) =>
+    runGitCommand(args, {
+      ...runOptions,
+      envOverlay: {
+        ...runOptions?.envOverlay,
+        ...envOverlay,
+      },
+    });
+  return { env, runGit };
 }
 
 function makeUnreadableRestorer(filePath: string): () => void {
@@ -648,22 +665,11 @@ describe("git-metadata parity matrix", () => {
       const globalConfigPath = join(tempDir, "global.gitconfig");
       writeFileSync(globalConfigPath, "");
 
-      const testEnv: NodeJS.ProcessEnv = {
-        ...process.env,
+      const { env: testEnv, runGit: runWithTestEnv } = createOverlayGitEnv({
         GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
         GIT_CONFIG_GLOBAL: globalConfigPath,
         GIT_CONFIG_NOSYSTEM: "1",
-      };
-      const runWithTestEnv: RunGitCommand = (args, opts) =>
-        runGitCommand(args, {
-          ...opts,
-          envOverlay: {
-            ...opts.envOverlay,
-            GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
-            GIT_CONFIG_GLOBAL: globalConfigPath,
-            GIT_CONFIG_NOSYSTEM: "1",
-          },
-        });
+      });
 
       const reader = createGitMetadataReader({ env: testEnv });
 
@@ -1108,20 +1114,10 @@ describe("git-metadata parity matrix", () => {
       const globalCfgPath = join(tempDir, "custom-global.gitconfig");
       writeFileSync(globalCfgPath, "[paseo]\n\tglobalKey = initial\n");
 
-      const envWithGlobal: NodeJS.ProcessEnv = {
-        ...process.env,
+      const { env: envWithGlobal, runGit: runWithGlobalEnv } = createOverlayGitEnv({
         GIT_CONFIG_GLOBAL: globalCfgPath,
         GIT_CONFIG_NOSYSTEM: "1",
-      };
-      const runWithGlobalEnv: RunGitCommand = (args, opts) =>
-        runGitCommand(args, {
-          ...opts,
-          envOverlay: {
-            ...opts?.envOverlay,
-            GIT_CONFIG_GLOBAL: globalCfgPath,
-            GIT_CONFIG_NOSYSTEM: "1",
-          },
-        });
+      });
 
       const reader = createGitMetadataReader({ env: envWithGlobal });
       const dirs = requireDefined(
@@ -2169,8 +2165,6 @@ describe("git-metadata parity matrix", () => {
   });
 
   describe("racy-window anchor clock consistency across ticking clocks", () => {
-    const RACY_MARGIN_MS = 2_000;
-
     function fileNewestMs(filePath: string): number {
       const info = statSync(filePath);
       return Math.max(info.mtimeMs, info.ctimeMs);
@@ -2193,8 +2187,8 @@ describe("git-metadata parity matrix", () => {
      * `olderMs + RACY_MARGIN_MS` when `startBoundaryCrossing()` is called.
      */
     function createBoundaryClock(olderMs: number) {
-      const beforeBoundaryMs = olderMs + RACY_MARGIN_MS - 5;
-      const afterBoundaryMs = olderMs + RACY_MARGIN_MS + 5;
+      const beforeBoundaryMs = olderMs + RACY_WRITE_MARGIN_MS - 5;
+      const afterBoundaryMs = olderMs + RACY_WRITE_MARGIN_MS + 5;
       let fixedMs = beforeBoundaryMs;
       let crossingArmed = false;
       let crossed = false;
@@ -2231,19 +2225,10 @@ describe("git-metadata parity matrix", () => {
       const olderMs = fileNewestMs(configPath);
       bumpNewerFilesPast(olderMs, [join(input.repoDir, ".git", "config")]);
 
-      const envOverlay: NodeJS.ProcessEnv = {
+      const { env, runGit: envRunGit } = createOverlayGitEnv({
         GIT_CONFIG_GLOBAL: configPath,
         GIT_CONFIG_NOSYSTEM: "1",
-      };
-      const env: NodeJS.ProcessEnv = { ...process.env, ...envOverlay };
-      const envRunGit: RunGitCommand = (args, runOptions) =>
-        runGitCommand(args, {
-          ...runOptions,
-          envOverlay: {
-            ...runOptions?.envOverlay,
-            ...envOverlay,
-          },
-        });
+      });
       const clock = createBoundaryClock(olderMs);
       const reader = createGitMetadataReader({ env, now: clock.now });
       const dirs = requireDefined(
@@ -2366,7 +2351,7 @@ describe("git-metadata parity matrix", () => {
       expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(0);
 
       // Step 3: Aged read triggers matchOrUpgradeAnchoredStamp upgrade to non-racy stamp.
-      clock.set(olderMs + RACY_MARGIN_MS + 5_000);
+      clock.set(olderMs + RACY_WRITE_MARGIN_MS + 5_000);
       startGitCommandMetrics();
       const upgradedRefs = await reader.readRefsSnapshot(repoDir, dirs, {
         runGit: runGitCommand,
@@ -2432,10 +2417,15 @@ describe("git-metadata parity matrix", () => {
       const bigCfg2 = await bigFixture.reader.readConfig(repoDir, bigFixture.dirs, {
         runGit: bigFixture.envRunGit,
       });
+      // Read 2 aged out and cached the >64 KiB file, so Read 3 must hit cache (0 extra spawns).
+      const bigCfg3 = await bigFixture.reader.readConfig(repoDir, bigFixture.dirs, {
+        runGit: bigFixture.envRunGit,
+      });
       const bigMetrics = stopGitCommandMetrics();
 
       expect(bigCfg1?.get("paseo.big")).toBe("yes");
       expect(bigCfg2?.get("paseo.big")).toBe("yes");
+      expect(bigCfg3?.get("paseo.big")).toBe("yes");
       expect(countCommands(bigMetrics, "config")).toBe(2);
     });
   });
