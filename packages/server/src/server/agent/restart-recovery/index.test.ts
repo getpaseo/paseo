@@ -460,9 +460,15 @@ test("rejects a slot lease a timer cannot honour", async () => {
 /**
  * A restarted daemon with two interrupted agents and one resume slot, recovered the way the
  * daemon does it. "blocker" holds the slot so "queued" is still waiting.
- * `restoredMessage` is one "queued" had not received when the daemon stopped.
+ * `restoredMessage` is one "queued" had not received when the daemon stopped. `schedule` replaces
+ * the message queue's timers.
  */
-async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}) {
+async function restartWithQueuedAgent(
+  options: {
+    restoredMessage?: string;
+    schedule?: Parameters<typeof createTestAgentMessages>[0]["schedule"];
+  } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
   const logger = createTestLogger();
   const agentStorage = new AgentStorage(join(root, "agents"), logger);
@@ -514,7 +520,13 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
       held: false,
     });
   }
-  const agentMessages = createTestAgentMessages({ agentManager, agentStorage, logger, store });
+  const agentMessages = createTestAgentMessages({
+    agentManager,
+    agentStorage,
+    logger,
+    store,
+    schedule: options.schedule,
+  });
   let holding = false;
   const blockerHeld = gate();
   // Assembled as the daemon assembles it.
@@ -732,19 +744,22 @@ test("overlapping stops of a queued agent announce one stop", async () => {
 });
 
 test("a queued message stays the replacement across a restart before it is sent", async () => {
-  const daemon = await restartWithQueuedAgent();
-  // Another agent's message waits out a quiet window, so the daemon stops before sending it.
+  // The quiet window never closes, so the daemon stops before sending the message.
+  const daemon = await restartWithQueuedAgent({ schedule: () => () => undefined });
   await daemon.agentMessages.enqueue({
     recipientId: daemon.queuedId,
     text: "Do something else",
     source: { kind: "agent-message", agentId: daemon.blockerId },
   });
+  expect((await daemon.agentMessages.list(daemon.queuedId)).items).toMatchObject([
+    { text: "Do something else" },
+  ]);
 
   daemon.recovery.close();
   await daemon.agentMessages.close();
   await daemon.recovery.captureRunningAgents();
 
-  expect((await daemon.agentStorage.get(daemon.queuedId))?.resumeOnStartup).toBeFalsy();
+  expect(await daemon.agentStorage.get(daemon.queuedId)).toMatchObject({ resumeOnStartup: false });
 });
 
 test.each([

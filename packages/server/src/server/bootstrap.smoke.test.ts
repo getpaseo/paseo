@@ -107,6 +107,49 @@ async function listenOnIpv6LoopbackOnly(): Promise<{ server: NetServer; port: nu
   throw new Error("No port is free on both loopback addresses");
 }
 
+/** Leaves a Hub enrollment for startup to finish. The Hub replies once `answered` resolves. */
+async function leavePendingHubEnrollment(
+  paseoHome: string,
+  answered: () => Promise<void>,
+): Promise<HubRelationshipRemote> {
+  await mkdir(paseoHome, { recursive: true });
+  await writeFile(
+    path.join(paseoHome, "hub-relationship.json"),
+    `${JSON.stringify({
+      version: 1,
+      state: "pending",
+      relationship: {
+        daemonId: "daemon-pending-enrollment",
+        idempotencyKey: "enrollment-pending",
+        hubOrigin: "https://hub.test",
+        createdAt: "2026-07-31T00:00:00.000Z",
+        scopes: ["hub.execution.*"],
+      },
+      credential: { secret: "credential" },
+      enrollment: { token: "enrollment-token" },
+      identity: { serverId: "server-pending-enrollment", daemonPublicKey: "public-key" },
+    })}\n`,
+    "utf-8",
+  );
+  return {
+    async enroll(input: HubEnrollment): Promise<HubEnrollmentResult> {
+      await answered();
+      return {
+        daemonId: input.daemonId,
+        permissions: input.permissions,
+        webSocketUrl: "wss://hub.test/daemon",
+      };
+    },
+    async updatePermissions(input) {
+      return { permissions: input.permissions };
+    },
+    async revoke(_input: HubRevocation): Promise<void> {},
+    openSocket(_input: HubSocketCredentials, _events: HubSocketEvents): HubSocketConnection {
+      return { close: () => undefined };
+    },
+  };
+}
+
 describe("paseo daemon bootstrap", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -1077,52 +1120,8 @@ describe("paseo daemon bootstrap", () => {
   test("relay config changes during Hub enrollment reach the live runtime", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-relay-startup-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
-    await mkdir(paseoHome, { recursive: true });
-    await writeFile(
-      path.join(paseoHome, "hub-relationship.json"),
-      `${JSON.stringify({
-        version: 1,
-        state: "pending",
-        relationship: {
-          daemonId: "daemon-startup-race",
-          idempotencyKey: "enrollment-startup-race",
-          hubOrigin: "https://hub.test",
-          createdAt: "2026-07-31T00:00:00.000Z",
-          scopes: ["hub.execution.*"],
-        },
-        credential: { secret: "credential" },
-        enrollment: { token: "enrollment-token" },
-        identity: { serverId: "server-startup-race", daemonPublicKey: "public-key" },
-      })}\n`,
-      "utf-8",
-    );
-
-    let markEnrollmentStarted: () => void = () => undefined;
-    const enrollmentStarted = new Promise<void>((resolve) => {
-      markEnrollmentStarted = resolve;
-    });
-    let releaseEnrollment: () => void = () => undefined;
-    const enrollmentReleased = new Promise<void>((resolve) => {
-      releaseEnrollment = resolve;
-    });
-    const remote: HubRelationshipRemote = {
-      async enroll(input: HubEnrollment): Promise<HubEnrollmentResult> {
-        markEnrollmentStarted();
-        await enrollmentReleased;
-        return {
-          daemonId: input.daemonId,
-          permissions: input.permissions,
-          webSocketUrl: "wss://hub.test/daemon",
-        };
-      },
-      async updatePermissions(input) {
-        return { permissions: input.permissions };
-      },
-      async revoke(_input: HubRevocation): Promise<void> {},
-      openSocket(_input: HubSocketCredentials, _events: HubSocketEvents): HubSocketConnection {
-        return { close: () => undefined };
-      },
-    };
+    const enrollment = gate();
+    const remote = await leavePendingHubEnrollment(paseoHome, () => enrollment.pass());
     const config: PaseoDaemonConfig = {
       listen: "127.0.0.1:0",
       paseoHome,
@@ -1148,7 +1147,7 @@ describe("paseo daemon bootstrap", () => {
     let client: DaemonClient | null = null;
 
     try {
-      await enrollmentStarted;
+      await enrollment.entered;
       const listenTarget = daemon.getListenTarget();
       if (!listenTarget || listenTarget.type !== "tcp") {
         throw new Error("Expected daemon TCP listener during Hub enrollment");
@@ -1159,13 +1158,13 @@ describe("paseo daemon bootstrap", () => {
       });
       await client.connect();
       await client.patchDaemonConfig({ relay: { enabled: true } });
-      releaseEnrollment();
+      enrollment.release();
       await starting;
 
       const status = await client.getDaemonStatus();
       expect(status.relay?.enabled).toBe(true);
     } finally {
-      releaseEnrollment();
+      enrollment.release();
       await starting.catch(() => undefined);
       await client?.close().catch(() => undefined);
       await daemon.stop().catch(() => undefined);
@@ -1192,25 +1191,6 @@ describe("paseo daemon bootstrap", () => {
         }),
       );
     }
-    await writeFile(
-      path.join(paseoHome, "hub-relationship.json"),
-      `${JSON.stringify({
-        version: 1,
-        state: "pending",
-        relationship: {
-          daemonId: "daemon-resume-rollback",
-          idempotencyKey: "enrollment-resume-rollback",
-          hubOrigin: "https://hub.test",
-          createdAt,
-          scopes: ["hub.execution.*"],
-        },
-        credential: { secret: "credential" },
-        enrollment: { token: "enrollment-token" },
-        identity: { serverId: "server-resume-rollback", daemonPublicKey: "public-key" },
-      })}\n`,
-      "utf-8",
-    );
-
     let loading = 0;
     const loads = gate();
     const codex = createTestAgentClient("codex", {
@@ -1246,22 +1226,8 @@ describe("paseo daemon bootstrap", () => {
         builtinPlugins: new BuiltinPluginLoader(undefined, []),
         lazyTerminalWorker: true,
         speechService,
-        hubRelationshipRemote: {
-          // Startup waits for this enrollment, so every resume slot is taken when it goes on.
-          async enroll(input) {
-            await loads.entered;
-            return {
-              daemonId: input.daemonId,
-              permissions: input.permissions,
-              webSocketUrl: "wss://hub.test/daemon",
-            };
-          },
-          async updatePermissions(input) {
-            return { permissions: input.permissions };
-          },
-          async revoke() {},
-          openSocket: () => ({ close: () => undefined }),
-        },
+        // Startup waits for this enrollment, so every resume slot is taken when it goes on.
+        hubRelationshipRemote: await leavePendingHubEnrollment(paseoHome, () => loads.entered),
       },
     );
     onTestFinished(async () => {
