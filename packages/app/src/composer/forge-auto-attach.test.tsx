@@ -80,6 +80,7 @@ interface SearchCall {
 }
 
 interface HarnessInput {
+  enabled?: boolean;
   initialAttachments?: UserComposerAttachment[];
   initialCwd?: string;
   initialText?: string;
@@ -137,6 +138,7 @@ function useHarness(client: ForgeSearchClient, input: HarnessInput = {}) {
     input.initialAttachments ?? [],
   );
   const autoAttach = useComposerForgeAutoAttach({
+    enabled: input.enabled ?? true,
     text,
     remoteUrl: input.remote ?? remoteUrl,
     attachments,
@@ -187,6 +189,27 @@ describe("useComposerForgeAutoAttach", () => {
     expect(result.current.attachments).toEqual([{ kind: "forge_change_request", item: pr101 }]);
     expect(result.current.isResolving).toBe(false);
     expect(client.calls).toEqual([{ cwd, query: "101", limit: 20 }]);
+    vi.useRealTimers();
+  });
+
+  it("leaves pasted links as text in a composer that takes no attachments", async () => {
+    vi.useFakeTimers();
+    const client = createSearchClient([pr101]);
+    const onChangeRequestDetected = vi.fn();
+    const { result } = renderHook(
+      () => useHarness(client, { enabled: false, onChangeRequestDetected }),
+      { wrapper: createWrapper() },
+    );
+
+    act(() => {
+      result.current.setText("Please review https://github.com/acme/paseo/pull/101");
+    });
+    expect(result.current.isResolving).toBe(false);
+    await flushDebounce();
+
+    expect(result.current.attachments).toEqual([]);
+    expect(onChangeRequestDetected).not.toHaveBeenCalled();
+    expect(client.calls).toEqual([]);
     vi.useRealTimers();
   });
 

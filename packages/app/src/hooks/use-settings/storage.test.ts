@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
+import { DEFAULT_NOTIFICATION_PREFERENCES } from "@getpaseo/protocol/notification-preferences";
 import {
   APP_SETTINGS_KEY,
   APP_SETTINGS_QUERY_KEY,
@@ -27,6 +28,26 @@ import {
 import { DEFAULT_CONTENT_MAX_WIDTH, THEME_OPTIONS } from "@/styles/theme";
 
 const LEGACY_SETTINGS_KEY = "@paseo:settings";
+
+const MOCHA_SNAPSHOT = {
+  id: "catppuccin/theme/mocha",
+  serverId: "host-a",
+  contribution: {
+    id: "mocha",
+    name: "Catppuccin Mocha",
+    appearance: "dark" as const,
+    colors: {
+      background: "#1e1e2e",
+      foreground: "#cdd6f4",
+      raised: "#313244",
+      control: "#45475a",
+      border: "#45475a",
+      accent: "#cba6f7",
+      mutedForeground: "#a6adc8",
+      ring: "#6c7086",
+    },
+  },
+};
 
 function makeDeps(
   overrides: {
@@ -99,6 +120,9 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.theme).toBe("dark");
     expect(result.sendBehavior).toBe(DEFAULT_CLIENT_SETTINGS.sendBehavior);
     expect(result.sidebarRowItems.host).toBe(false);
+    // Settings saved before the item existed show the count.
+    expect(result.sidebarRowItems.waitingCount).toBe(true);
+    expect(result.sidebarRowItems.heartbeats).toBe(true);
     expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual(stored);
   });
   it("migrates a stored interrupt to steer and persists it", async () => {
@@ -331,7 +355,7 @@ describe("loadAppSettingsFromStorage", () => {
       pins: null,
       serverId: null,
       cardOrder: [],
-      cardsOff: [],
+      cardVisibility: {},
     });
 
     const deps = makeDeps({
@@ -357,7 +381,7 @@ describe("loadAppSettingsFromStorage", () => {
       ],
       serverId: "server",
       cardOrder: [],
-      cardsOff: [],
+      cardVisibility: {},
     });
   });
 
@@ -374,7 +398,7 @@ describe("loadAppSettingsFromStorage", () => {
       pins: [],
       serverId: "server",
       cardOrder: [],
-      cardsOff: [],
+      cardVisibility: {},
     });
   });
 
@@ -396,7 +420,7 @@ describe("loadAppSettingsFromStorage", () => {
       pins: [{ sourceId: "claude", windowId: "weekly" }],
       serverId: null,
       cardOrder: [],
-      cardsOff: [],
+      cardVisibility: {},
     });
   });
 
@@ -485,7 +509,7 @@ describe("loadAppSettingsFromStorage", () => {
         [LEGACY_SETTINGS_KEY]: JSON.stringify({
           theme: "dark",
           manageBuiltInDaemon: false,
-          releaseChannel: "beta",
+          releaseChannel: "nightly",
         }),
       }),
     });
@@ -500,7 +524,7 @@ describe("loadAppSettingsFromStorage", () => {
     });
     expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual({
       manageBuiltInDaemon: false,
-      releaseChannel: "beta",
+      releaseChannel: "nightly",
       ...result,
     });
   });
@@ -655,7 +679,8 @@ describe("loadSettingsFromStorage", () => {
     const desktop = createFakeDesktopBridge({
       isElectron: true,
       settings: {
-        releaseChannel: "beta",
+        releaseChannel: "nightly",
+        updates: { mode: "automatic" },
         notifications: { playSound: true },
         daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
       },
@@ -665,7 +690,7 @@ describe("loadSettingsFromStorage", () => {
         [APP_SETTINGS_KEY]: JSON.stringify({
           theme: "light",
           manageBuiltInDaemon: false,
-          releaseChannel: "beta",
+          releaseChannel: "nightly",
         }),
       }),
       desktop,
@@ -674,7 +699,7 @@ describe("loadSettingsFromStorage", () => {
     const result = await loadSettingsFromStorage(deps);
 
     expect(desktop.migrationsApplied).toEqual([
-      { manageBuiltInDaemon: false, releaseChannel: "beta" },
+      { manageBuiltInDaemon: false, releaseChannel: "nightly" },
     ]);
     expect(result).toEqual({
       ...DEFAULT_APP_SETTINGS,
@@ -682,7 +707,7 @@ describe("loadSettingsFromStorage", () => {
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
       chatDisplay: "full",
       manageBuiltInDaemon: false,
-      releaseChannel: "beta",
+      releaseChannel: "nightly",
     });
   });
 
@@ -782,19 +807,91 @@ describe("saveAppSettings", () => {
     });
   });
 
-  it("persists a selected plugin theme", async () => {
+  it("persists a selected plugin theme with its palette", async () => {
     const deps = makeDeps();
     const queryClient = new QueryClient();
 
     await saveAppSettings({
       queryClient,
-      updates: { theme: "plugin", pluginThemeId: "catppuccin/theme/mocha" },
+      updates: {
+        theme: "plugin",
+        pluginThemeId: MOCHA_SNAPSHOT.id,
+        pluginThemeSnapshot: MOCHA_SNAPSHOT,
+      },
       deps,
     });
 
     const loaded = await loadAppSettingsFromStorage(deps);
     expect(loaded.theme).toBe("plugin");
-    expect(loaded.pluginThemeId).toBe("catppuccin/theme/mocha");
+    expect(loaded.pluginThemeId).toBe(MOCHA_SNAPSHOT.id);
+    expect(loaded.pluginThemeSnapshot).toEqual(MOCHA_SNAPSHOT);
+  });
+
+  // A translated theme name is resolved without the length limit of a plain name, so the snapshot
+  // must keep the resolved text as it was, or a start falls back to the default colors.
+  it("keeps a plugin palette whose resolved name is long and padded", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    const snapshot = {
+      ...MOCHA_SNAPSHOT,
+      contribution: { ...MOCHA_SNAPSHOT.contribution, name: ` ${"Catppuccin Mocha ".repeat(5)}` },
+    };
+
+    await saveAppSettings({
+      queryClient,
+      updates: { theme: "plugin", pluginThemeId: snapshot.id, pluginThemeSnapshot: snapshot },
+      deps,
+    });
+
+    const loaded = await loadAppSettingsFromStorage(deps);
+    expect(loaded.pluginThemeSnapshot).toEqual(snapshot);
+  });
+
+  it("clears pluginThemeSnapshot when switching to a built-in theme", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+
+    await saveAppSettings({
+      queryClient,
+      updates: {
+        theme: "plugin",
+        pluginThemeId: MOCHA_SNAPSHOT.id,
+        pluginThemeSnapshot: MOCHA_SNAPSHOT,
+      },
+      deps,
+    });
+    await saveAppSettings({
+      queryClient,
+      updates: { theme: "dark" },
+      deps,
+    });
+
+    const loaded = await loadAppSettingsFromStorage(deps);
+    expect(loaded.theme).toBe("dark");
+    expect(loaded.pluginThemeSnapshot).toBeNull();
+  });
+
+  it("drops a stored plugin palette that no longer parses and keeps the selection", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({
+          theme: "plugin",
+          pluginThemeId: MOCHA_SNAPSHOT.id,
+          pluginThemeSnapshot: {
+            ...MOCHA_SNAPSHOT,
+            contribution: {
+              ...MOCHA_SNAPSHOT.contribution,
+              colors: { ...MOCHA_SNAPSHOT.contribution.colors, background: "mauve" },
+            },
+          },
+        }),
+      }),
+    });
+
+    const loaded = await loadAppSettingsFromStorage(deps);
+    expect(loaded.theme).toBe("plugin");
+    expect(loaded.pluginThemeId).toBe(MOCHA_SNAPSHOT.id);
+    expect(loaded.pluginThemeSnapshot).toBeNull();
   });
 
   // The row items are written as one object through one strict schema, so an item the schema
@@ -1121,49 +1218,64 @@ describe("parseClampedFontSize", () => {
   });
 });
 
-describe("content max width", () => {
-  it("follows the current default until the user picks a width", async () => {
+describe("content width", () => {
+  it("uses the default width when no preference is saved", async () => {
     const deps = makeDeps();
     const queryClient = new QueryClient();
 
     await saveAppSettings({ queryClient, updates: { codeFontSize: 14 }, deps });
 
-    const stored = JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null");
-    expect(stored.contentMaxWidth).toBeNull();
-    expect(resolveContentMaxWidth(await loadAppSettingsFromStorage(deps))).toBe(
-      DEFAULT_CONTENT_MAX_WIDTH,
-    );
+    const settings = await loadAppSettingsFromStorage(deps);
+    expect(settings.contentWidth).toBe("default");
+    expect(resolveContentMaxWidth(settings)).toBe(DEFAULT_CONTENT_MAX_WIDTH);
   });
 
-  it("keeps a picked width and returns to the default when reset", async () => {
+  it.each([
+    ["wide", 1200],
+    ["full", undefined],
+    ["default", DEFAULT_CONTENT_MAX_WIDTH],
+  ] as const)("persists the %s preset and resolves its width", async (contentWidth, expected) => {
     const deps = makeDeps();
     const queryClient = new QueryClient();
+    await saveAppSettings({ queryClient, updates: { contentWidth }, deps });
 
-    await saveAppSettings({ queryClient, updates: { contentMaxWidth: 1600 }, deps });
-    expect(resolveContentMaxWidth(await loadAppSettingsFromStorage(deps))).toBe(1600);
-
-    await saveAppSettings({ queryClient, updates: { contentMaxWidth: null }, deps });
-    expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null").contentMaxWidth).toBe(
-      null,
-    );
-    expect(resolveContentMaxWidth(await loadAppSettingsFromStorage(deps))).toBe(
-      DEFAULT_CONTENT_MAX_WIDTH,
-    );
+    const settings = await loadAppSettingsFromStorage(deps);
+    expect(settings.contentWidth).toBe(contentWidth);
+    expect(resolveContentMaxWidth(settings)).toBe(expected);
   });
 
-  it("clamps stored widths and drops malformed ones to the default", async () => {
-    const load = (contentMaxWidth: unknown) =>
-      loadAppSettingsFromStorage(
-        makeDeps({
-          storage: createInMemoryKeyValueStorage({
-            [APP_SETTINGS_KEY]: JSON.stringify({ contentMaxWidth }),
-          }),
-        }),
-      );
+  it("preserves a legacy custom width until a preset is picked", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ contentMaxWidth: 1600 }),
+      }),
+    });
+    const queryClient = new QueryClient();
+    const settings = await loadAppSettingsFromStorage(deps);
+    expect(settings.contentWidth).toBe(1600);
+    expect(resolveContentMaxWidth(settings)).toBe(1600);
 
-    expect((await load(100_000)).contentMaxWidth).toBe(4000);
-    expect((await load(10)).contentMaxWidth).toBe(600);
-    expect((await load("wide")).contentMaxWidth).toBeNull();
+    await saveAppSettings({ queryClient, updates: { codeFontSize: 14 }, deps });
+    expect((await loadAppSettingsFromStorage(deps)).contentWidth).toBe(1600);
+
+    await saveAppSettings({ queryClient, updates: { contentWidth: "default" }, deps });
+    expect((await loadAppSettingsFromStorage(deps)).contentWidth).toBe("default");
+  });
+
+  it.each([
+    [100_000, 4000],
+    [10, 600],
+    [null, "default"],
+    ["wide", "default"],
+  ])("normalizes legacy width %s on load", async (contentMaxWidth, expected) => {
+    const settings = await loadAppSettingsFromStorage(
+      makeDeps({
+        storage: createInMemoryKeyValueStorage({
+          [APP_SETTINGS_KEY]: JSON.stringify({ contentMaxWidth }),
+        }),
+      }),
+    );
+    expect(settings.contentWidth).toBe(expected);
   });
 });
 
@@ -1196,4 +1308,72 @@ describe("font family CSS safety", () => {
       expect(await loadAppSettingsFromStorage(deps)).toMatchObject({ [field]: "" });
     },
   );
+});
+
+describe("notification preferences storage", () => {
+  it("defaults notifications to DEFAULT_NOTIFICATION_PREFERENCES when storage is empty", async () => {
+    const deps = makeDeps();
+    const settings = await loadAppSettingsFromStorage(deps);
+    expect(settings.notifications).toEqual(DEFAULT_NOTIFICATION_PREFERENCES);
+  });
+
+  it("persists and reloads custom notification preferences", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    const notifications = {
+      enabled: true,
+      hidePreviews: true,
+      events: {
+        agentPermission: true,
+        agentError: false,
+        agentFinished: true,
+        terminalNeedsInput: false,
+        terminalFinished: true,
+      },
+      plugins: {
+        enabled: true,
+        muted: ["ci-bot", "deploy-bot"],
+      },
+    };
+
+    await saveAppSettings({ queryClient, deps, updates: { notifications } });
+    expect((await loadAppSettingsFromStorage(deps)).notifications).toEqual(notifications);
+  });
+
+  it("normalizes partial and malformed notification preferences on load", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({
+          vimKeybindings: true,
+          notifications: {
+            enabled: "invalid",
+            hidePreviews: "nope",
+            events: {
+              agentFinished: true,
+              agentError: "nope",
+            },
+            plugins: {
+              enabled: true,
+              muted: ["  zeta ", "", 42, "alpha", "zeta"],
+            },
+          },
+        }),
+      }),
+    });
+
+    const settings = await loadAppSettingsFromStorage(deps);
+    expect(settings.vimKeybindings).toBe(true);
+    expect(settings.notifications).toEqual({
+      enabled: true,
+      hidePreviews: false,
+      events: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES.events,
+        agentFinished: true,
+      },
+      plugins: {
+        enabled: true,
+        muted: ["alpha", "zeta"],
+      },
+    });
+  });
 });

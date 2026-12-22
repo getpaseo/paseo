@@ -6,7 +6,9 @@ import {
   CheckoutSourceForgeMismatchError,
   MissingCheckoutTargetError,
   resolveWorktreeCreationIntent,
+  type ResolveWorktreeCreationIntentDeps,
   UnsupportedForgeCheckoutTargetError,
+  worktreeUntrustedSource,
 } from "./resolve-worktree-creation-intent.js";
 
 interface GitHubHeadRefLookup {
@@ -18,7 +20,10 @@ interface ResolverHarness {
   forge: string;
   forgeService: ForgeService;
   headRefLookups: GitHubHeadRefLookup[];
-  resolveDefaultBranch: (repoRoot: string) => Promise<string>;
+  resolveDefaultBaseRef: ResolveWorktreeCreationIntentDeps["resolveDefaultBaseRef"];
+  resolveDefaultBranch: ResolveWorktreeCreationIntentDeps["resolveDefaultBranch"];
+  fetchRef: ResolveWorktreeCreationIntentDeps["fetchRef"];
+  resolveRemoteBranchBaseRef: ResolveWorktreeCreationIntentDeps["resolveRemoteBranchBaseRef"];
 }
 
 function createResolverHarness(overrides?: {
@@ -85,7 +90,11 @@ function createResolverHarness(overrides?: {
     forge,
     forgeService,
     headRefLookups,
+    resolveDefaultBaseRef: async () => "refs/remotes/origin/main",
     resolveDefaultBranch: async () => "main",
+    fetchRef: async () => "origin",
+    resolveRemoteBranchBaseRef: async (_repoRoot, { remote, branch }) =>
+      `refs/remotes/${remote}/${branch}`,
   };
 }
 
@@ -99,7 +108,7 @@ describe("resolveWorktreeCreationIntent", () => {
       resolveWorktreeCreationIntent({ worktreeSlug: "generated-worktree" }, repoRoot, deps),
     ).resolves.toEqual({
       kind: "branch-off",
-      baseBranch: "main",
+      baseBranch: "refs/remotes/origin/main",
       branchName: "generated-worktree",
     });
     expect(deps.headRefLookups).toEqual([]);
@@ -474,5 +483,38 @@ describe("resolveWorktreeCreationIntent", () => {
     await expect(
       resolveWorktreeCreationIntent({ action: "checkout" }, repoRoot, deps),
     ).rejects.toBeInstanceOf(MissingCheckoutTargetError);
+  });
+
+  test("preserves untrustedSource attached to checkout-branch and branch-off intents", () => {
+    const forkSource = {
+      kind: "change_request" as const,
+      forge: "github",
+      number: 526,
+      headRepository: "therainisme/paseo",
+    };
+
+    expect(
+      worktreeUntrustedSource({
+        kind: "checkout-branch",
+        branchName: "therainisme/main",
+        untrustedSource: forkSource,
+      }),
+    ).toEqual(forkSource);
+
+    expect(
+      worktreeUntrustedSource({
+        kind: "branch-off",
+        baseBranch: "refs/heads/therainisme/main",
+        branchName: "followup",
+        untrustedSource: forkSource,
+      }),
+    ).toEqual(forkSource);
+
+    expect(
+      worktreeUntrustedSource({
+        kind: "checkout-branch",
+        branchName: "main",
+      }),
+    ).toBeUndefined();
   });
 });

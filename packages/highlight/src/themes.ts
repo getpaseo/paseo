@@ -1,5 +1,8 @@
 import { darkHighlightColors, lightHighlightColors } from "./colors.js";
-import type { HighlightStyle } from "./types.js";
+import type { HighlightStyle, HighlightToken } from "./types.js";
+
+export { darkHighlightColors, lightHighlightColors };
+export type { HighlightStyle, HighlightToken };
 
 // Syntax-highlighting themes are chosen independently of the app's light/dark
 // theme. The ONLY coupling is the light/dark axis: a theme that ships both
@@ -47,7 +50,7 @@ export const SYNTAX_THEME_OPTIONS: readonly SyntaxThemeOption[] = [
 export type SyntaxColors = Record<HighlightStyle, string>;
 
 // A compact per-theme role palette. `expandRolePalette` maps these roles onto
-// all 20 HighlightStyle tokens, so every theme stays complete and internally
+// all 22 HighlightStyle tokens, so every theme stays complete and internally
 // consistent. GitHub keeps its own hand-tuned maps (colors.ts) for exactness
 // and byte-for-byte back-compat with the previous default.
 interface RolePalette {
@@ -61,6 +64,8 @@ interface RolePalette {
   tag: string;
   attribute: string; // attributes, properties
   operator: string;
+  diffAddition: string;
+  diffDeletion: string;
 }
 
 function expandRolePalette(r: RolePalette): SyntaxColors {
@@ -85,6 +90,8 @@ function expandRolePalette(r: RolePalette): SyntaxColors {
     meta: r.comment,
     heading: r.function,
     link: r.string,
+    diffAddition: r.diffAddition,
+    diffDeletion: r.diffDeletion,
   };
 }
 
@@ -100,6 +107,8 @@ const catppuccinLatte: RolePalette = {
   tag: "#8839ef",
   attribute: "#df8e1d",
   operator: "#04a5e5",
+  diffAddition: "#348921",
+  diffDeletion: "#d20f39",
 };
 const catppuccinMocha: RolePalette = {
   base: "#cdd6f4",
@@ -112,6 +121,8 @@ const catppuccinMocha: RolePalette = {
   tag: "#cba6f7",
   attribute: "#f9e2af",
   operator: "#89dceb",
+  diffAddition: "#a6e3a1",
+  diffDeletion: "#e78284",
 };
 
 // --- Dracula (dark only) -------------------------------------------------
@@ -126,6 +137,8 @@ const dracula: RolePalette = {
   tag: "#ff79c6",
   attribute: "#50fa7b",
   operator: "#ff79c6",
+  diffAddition: "#50fa7b",
+  diffDeletion: "#ff5555",
 };
 
 // --- Tokyo Night (Day light / Night dark) --------------------------------
@@ -140,6 +153,8 @@ const tokyoDay: RolePalette = {
   tag: "#f52a65",
   attribute: "#8c6c3e",
   operator: "#006a83",
+  diffAddition: "#4a6b2b",
+  diffDeletion: "#d91c54",
 };
 const tokyoNight: RolePalette = {
   base: "#c0caf5",
@@ -152,6 +167,8 @@ const tokyoNight: RolePalette = {
   tag: "#f7768e",
   attribute: "#e0af68",
   operator: "#89ddff",
+  diffAddition: "#9ece6a",
+  diffDeletion: "#f7768e",
 };
 
 // --- One (One Light / One Dark) ------------------------------------------
@@ -166,6 +183,8 @@ const oneLight: RolePalette = {
   tag: "#e45649",
   attribute: "#986801",
   operator: "#0184bc",
+  diffAddition: "#348233",
+  diffDeletion: "#d63b2f",
 };
 const oneDark: RolePalette = {
   base: "#abb2bf",
@@ -178,6 +197,8 @@ const oneDark: RolePalette = {
   tag: "#e06c75",
   attribute: "#d19a66",
   operator: "#56b6c2",
+  diffAddition: "#98c379",
+  diffDeletion: "#e06c75",
 };
 
 // --- Nord (Snow Storm light / Polar Night dark) ---------------------------
@@ -192,6 +213,8 @@ const nordLight: RolePalette = {
   tag: "#5e81ac",
   attribute: "#8f5e91",
   operator: "#5e81ac",
+  diffAddition: "#4f6f3a",
+  diffDeletion: "#b54953",
 };
 const nordDark: RolePalette = {
   base: "#d8dee9",
@@ -204,6 +227,8 @@ const nordDark: RolePalette = {
   tag: "#81a1c1",
   attribute: "#8fbcbb",
   operator: "#81a1c1",
+  diffAddition: "#a3be8c",
+  diffDeletion: "#bf616a",
 };
 
 // --- Gruvbox (Light / Dark) ----------------------------------------------
@@ -218,6 +243,8 @@ const gruvboxLight: RolePalette = {
   tag: "#076678",
   attribute: "#b57614",
   operator: "#af3a03",
+  diffAddition: "#79740e",
+  diffDeletion: "#9d0006",
 };
 const gruvboxDark: RolePalette = {
   base: "#ebdbb2",
@@ -230,6 +257,8 @@ const gruvboxDark: RolePalette = {
   tag: "#83a598",
   attribute: "#fabd2f",
   operator: "#fe8019",
+  diffAddition: "#b8bb26",
+  diffDeletion: "#fb4934",
 };
 
 // --- Solarized (Light / Dark — shared accents, different base/comment) ----
@@ -244,6 +273,8 @@ const solarizedLight: RolePalette = {
   tag: "#268bd2",
   attribute: "#b58900",
   operator: "#859900",
+  diffAddition: "#6c7c00",
+  diffDeletion: "#dc322f",
 };
 const solarizedDark: RolePalette = {
   base: "#839496",
@@ -256,6 +287,8 @@ const solarizedDark: RolePalette = {
   tag: "#268bd2",
   attribute: "#b58900",
   operator: "#859900",
+  diffAddition: "#859900",
+  diffDeletion: "#dc322f",
 };
 
 export function isSyntaxThemeId(value: string): value is SyntaxThemeId {

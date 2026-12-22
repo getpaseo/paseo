@@ -1,7 +1,8 @@
 import { useCallback, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import { useDownloadStore } from "@/stores/download-store";
-import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
+import { useSessionStore } from "@/stores/session-store";
 
 interface UseFileDownloadParams {
   serverId: string;
@@ -10,8 +11,8 @@ interface UseFileDownloadParams {
 }
 
 /**
- * Returns a stable callback that downloads a single workspace file by its
- * workspace-relative path. Shared by the file explorer tree and the git diff
+ * Returns a stable callback that downloads a single file by its workspace-relative path. Pass
+ * `cwd` for a file outside the workspace. Shared by the file explorer tree and the git diff
  * pane so both surfaces download through the same download-store pipeline instead
  * of duplicating the plumbing: the HTTP token download over a direct TCP connection,
  * the session socket over anything else.
@@ -20,8 +21,10 @@ export function useFileDownload({
   serverId,
   workspaceId,
   workspaceRoot,
-}: UseFileDownloadParams): (input: { fileName: string; path: string }) => void {
+}: UseFileDownloadParams): (input: { fileName: string; path: string; cwd?: string }) => void {
+  const { t } = useTranslation();
   const daemons = useHosts();
+  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const daemonProfile = useMemo(
     () => daemons.find((daemon) => daemon.serverId === serverId),
     [daemons, serverId],
@@ -31,15 +34,40 @@ export function useFileDownload({
     () => workspaceId?.trim() || normalizedWorkspaceRoot,
     [normalizedWorkspaceRoot, workspaceId],
   );
-  const { requestFileDownloadToken, requestFileBytes } = useFileExplorerActions({
-    serverId,
-    workspaceId,
-    workspaceRoot: normalizedWorkspaceRoot,
-  });
+  const requestFileDownloadToken = useCallback(
+    async (path: string, root: string | null = normalizedWorkspaceRoot) => {
+      if (!root) {
+        throw new Error(t("workspace.fileExplorer.states.unavailable"));
+      }
+      if (!client) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      const payload = await client.requestDownloadToken(root, path);
+      if (payload.error) {
+        throw new Error(payload.error);
+      }
+      return payload;
+    },
+    [client, normalizedWorkspaceRoot, t],
+  );
+  const requestFileBytes = useCallback(
+    async (path: string, maxBytes: number, root: string | null = normalizedWorkspaceRoot) => {
+      if (!root) {
+        throw new Error(t("workspace.fileExplorer.states.unavailable"));
+      }
+      if (!client) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      // No request timeout: a large file over a slow relay legitimately takes longer than the
+      // 60 s default, and a dead connection still rejects on disconnect.
+      return client.readFile(root, path, undefined, maxBytes, 0);
+    },
+    [client, normalizedWorkspaceRoot, t],
+  );
   const startDownload = useDownloadStore((state) => state.startDownload);
 
   return useCallback(
-    ({ fileName, path }) => {
+    ({ fileName, path, cwd }) => {
       if (!workspaceScopeId) {
         return;
       }
@@ -50,8 +78,8 @@ export function useFileDownload({
         path,
         daemonProfile,
         activeConnectionId: getHostRuntimeStore().getSnapshot(serverId)?.activeConnectionId ?? null,
-        requestFileDownloadToken: (targetPath) => requestFileDownloadToken(targetPath),
-        readFile: requestFileBytes,
+        requestFileDownloadToken: (targetPath) => requestFileDownloadToken(targetPath, cwd),
+        readFile: (targetPath, maxBytes) => requestFileBytes(targetPath, maxBytes, cwd),
       });
     },
     [

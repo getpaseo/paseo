@@ -3,6 +3,7 @@ import type { StreamItem } from "@/types/stream";
 import { projectPluginTimelineItems } from "@/plugins/timeline/projection";
 import { findMountedWindowStart } from "./history-window";
 import { buildAgentStreamRenderModel } from "./model";
+import { MAX_MOUNTED_WEB_WINDOW_ITEMS } from "./web-virtualization";
 
 function createTimestamp(seed: number): Date {
   return new Date(`2026-01-01T00:00:${seed.toString().padStart(2, "0")}.000Z`);
@@ -125,6 +126,32 @@ describe("buildAgentStreamRenderModel", () => {
     expect(model.history).not.toContain(head[0]);
   });
 
+  it("virtualizes a desktop web turn that runs past the mounted cap", () => {
+    const length = MAX_MOUNTED_WEB_WINDOW_ITEMS + 80;
+    const tail = Array.from({ length }, (_, index) => ({
+      ...(index === 0
+        ? userMessage(`row-${index}`, index % 60)
+        : assistantMessage(`row-${index}`, index % 60)),
+      turnId: "long-run",
+    }));
+
+    const model = buildAgentStreamRenderModel({
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+      tail,
+      head: [],
+      platform: "web",
+      isMobileBreakpoint: false,
+    });
+
+    expect(model.segments.historyMounted).toHaveLength(MAX_MOUNTED_WEB_WINDOW_ITEMS);
+    expect(model.segments.historyVirtualized).toHaveLength(80);
+    expect(model.segments.historyMounted[0]?.id).toBe(
+      `row-${length - MAX_MOUNTED_WEB_WINDOW_ITEMS}`,
+    );
+    expect(model.segments.historyVirtualized[0]?.id).toBe("row-0");
+  });
+
   it("keeps the full committed tail mounted on mobile web", () => {
     const tail = [userMessage("u1", 1), assistantMessage("a1", 2)];
     const head = [assistantMessage("live-a", 3)];
@@ -226,14 +253,15 @@ describe("buildAgentStreamRenderModel", () => {
     });
   });
 
-  it("does not create completed timing for adjacent user messages", () => {
-    const tail = [userMessage("u1", 1), userMessage("u2", 4)];
-
+  it.each([
+    { name: "history", tail: [userMessage("u1", 1), userMessage("u2", 4)], head: [] },
+    { name: "live head", tail: [userMessage("u1", 1)], head: [userMessage("u2", 4)] },
+  ])("does not create completed timing for adjacent user messages ($name)", ({ tail, head }) => {
     const model = buildAgentStreamRenderModel({
       isTurnActive: false,
       activeTurnStartedAt: null,
       tail,
-      head: [],
+      head,
       platform: "web",
       isMobileBreakpoint: false,
     });

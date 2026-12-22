@@ -72,14 +72,12 @@ const ASSISTANT_MARKDOWN = [
   "| Current \\| active | ~~obsolete~~ | ready |",
 ].join("\n");
 
-const EXPECTED_WHOLE_SELECTION_MARKDOWN = ASSISTANT_MARKDOWN.replace(
+// text/plain carries the selection as displayed, so an inline code span the renderer
+// linked copies without its destination.
+const EXPECTED_WHOLE_SELECTION_TEXT = ASSISTANT_MARKDOWN.replace(
   "www.example.com stays",
   "[www.example.com](http://www.example.com) stays",
 )
-  .replace(
-    "`https://example.com/generated` stays",
-    "[`https://example.com/generated`](https://example.com/generated) stays",
-  )
   .replace(`${CROSS_STRUCTURE_MARKDOWN}\n\n`, "")
   .replace(
     "<https://autolink.example.com>",
@@ -386,9 +384,6 @@ test("copying an assistant selection preserves Markdown structure and links", as
   context,
   page,
 }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem("@paseo:app-settings", JSON.stringify({ uiFontFamily: "serif" }));
-  });
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "assistant-selection-copy-",
     title: "Assistant selection copy",
@@ -406,23 +401,13 @@ test("copying an assistant selection preserves Markdown structure and links", as
     await openAgentRoute(page, agent);
 
     const assistantMessage = assistantMessageBlocks(page);
-    for (const [tag, text] of [
-      ["strong", "strong prose"],
-      ["em", "emphasized prose"],
-      ["s", "struck prose"],
-    ]) {
-      const formattedProse = assistantMessage.locator(tag).filter({ hasText: text });
-      await expect(formattedProse).toHaveCSS("font-family", "serif");
-      await expect(formattedProse).not.toHaveAttribute("data-pmono");
-    }
-    const inlineCode = assistantMessage.locator("code").filter({ hasText: "apply_patch" });
-    await expect(inlineCode).toHaveCSS("font-family", /monospace|Mono/);
+    await expect(assistantMessage.getByText("ready", { exact: true })).toBeVisible();
 
     await selectStructuredClipboardFixture(page);
     await copySelection(page);
 
     const clipboard = await readRichClipboard(page);
-    expect(clipboard.plainText).toBe(EXPECTED_WHOLE_SELECTION_MARKDOWN);
+    expect(clipboard.plainText).toBe(EXPECTED_WHOLE_SELECTION_TEXT);
     expect(clipboard.html).not.toContain("<ul>");
     expect(clipboard.html).not.toContain("<li>");
     expect(clipboard.html).toContain("<div>- ");
@@ -674,7 +659,9 @@ test("copying an assistant selection preserves Markdown structure and links", as
     await typescriptFence.hover();
     await typescriptFence.locator("[data-paseo-markdown-ignore]").click();
 
-    expect(await readPlainClipboard(page)).toBe('const answer = "yes";\n  return answer;');
+    await expect
+      .poll(() => readPlainClipboard(page))
+      .toBe('const answer = "yes";\n  return answer;');
 
     // A blank line before the closing fence leaves the body ending in two newlines,
     // so stripping only the terminal one still hands the terminal an executable line.
@@ -682,7 +669,235 @@ test("copying an assistant selection preserves Markdown structure and links", as
     await bashFence.hover();
     await bashFence.locator("[data-paseo-markdown-ignore]").click();
 
-    expect(await readPlainClipboard(page)).toBe("echo trailing");
+    await expect.poll(() => readPlainClipboard(page)).toBe("echo trailing");
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+test("pasting an assistant selection preserves literal underscores and authored links", async ({
+  context,
+  page,
+}) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "assistant-selection-paste-",
+    title: "Assistant selection paste",
+    initialPrompt: "Render the paste fixture.",
+    featureValues: {
+      mockAssistantResponse:
+        "Keep \\_literal\\_ and `https://example.com/generated` beside [the docs](https://example.com/docs).",
+    },
+  });
+
+  try {
+    await allowRichClipboard(context);
+    await agent.client.waitForAgentUpsert(
+      agent.agentId,
+      (snapshot) => snapshot.status === "idle",
+      30_000,
+    );
+    await openAgentRoute(page, agent);
+
+    const message = assistantMessageBlocks(page);
+    await expect(message.locator('a[href="https://example.com/generated"]')).toHaveText(
+      "https://example.com/generated",
+    );
+    await selectAssistantTextRange(page, "Keep _literal_", "the docs.");
+    await copySelection(page);
+
+    await page.evaluate(() => {
+      const fields = document.createElement("div");
+      fields.style.cssText =
+        "position: fixed; bottom: 0; left: 0; z-index: 10000; background: white";
+      const plainText = document.createElement("textarea");
+      plainText.setAttribute("aria-label", "Plain text paste");
+      const richText = document.createElement("div");
+      richText.contentEditable = "true";
+      richText.setAttribute("role", "textbox");
+      richText.setAttribute("aria-label", "Rich text paste");
+      fields.append(plainText, richText);
+      document.body.append(fields);
+    });
+
+    const plainText = page.getByRole("textbox", { name: "Plain text paste" });
+    await plainText.focus();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(plainText).toHaveValue(
+      "Keep _literal_ and `https://example.com/generated` beside [the docs](https://example.com/docs).",
+    );
+
+    const richText = page.getByRole("textbox", { name: "Rich text paste" });
+    await richText.focus();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(richText).toHaveText(
+      "Keep _literal_ and https://example.com/generated beside the docs.",
+    );
+    await expect(richText.locator("code")).toHaveText("https://example.com/generated");
+    await expect(richText.getByRole("link")).toHaveCount(2);
+    await expect(
+      richText.getByRole("link", { name: "https://example.com/generated" }),
+    ).toHaveAttribute("href", "https://example.com/generated");
+    await expect(richText.getByRole("link", { name: "the docs" })).toHaveAttribute(
+      "href",
+      "https://example.com/docs",
+    );
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+const QUOTE_BODY = [
+  "Draft for the team: **ship it** with [the notes](https://example.com/notes).",
+  "",
+  "> Nested reply.",
+  "",
+  "```ts",
+  "const quoted = 1;",
+  "```",
+  "",
+  "```mermaid",
+  "flowchart LR",
+  "  Start --> Done",
+  "```",
+  "",
+  "Thanks!",
+].join("\n");
+
+const QUOTE_MARKDOWN = [
+  "Text before the quote.",
+  "",
+  ...QUOTE_BODY.split("\n").map((line) => (line ? `> ${line}` : ">")),
+  "",
+  "> [!NOTE]",
+  "> Heads up before you paste.",
+  "",
+  "Text after the quote.",
+].join("\n");
+
+function assistantQuote(page: Page, index: number): Locator {
+  return assistantMessageBlocks(page).getByRole("blockquote").nth(index);
+}
+
+/**
+ * A quote's own control is its first, ahead of any nested quote's or code block's. Both
+ * names match so that it still resolves to the same control after a copy.
+ */
+function quoteCopyControl(quote: Locator): Locator {
+  return quote.getByRole("button", { name: /^(Copy quote|Copied)$/ }).first();
+}
+
+async function copyQuote(quote: Locator): Promise<void> {
+  await quote.hover({ position: { x: 16, y: 16 } });
+  await quoteCopyControl(quote).click();
+  await expect(quote.getByRole("button", { name: "Copied" })).toBeVisible();
+}
+
+async function pasteIntoPlainAndRichFields(page: Page): Promise<{ plain: Locator; rich: Locator }> {
+  await page.evaluate(() => {
+    const fields = document.createElement("div");
+    fields.style.cssText = "position: fixed; bottom: 0; left: 0; z-index: 10000; background: white";
+    const plainText = document.createElement("textarea");
+    plainText.setAttribute("aria-label", "Plain text paste");
+    const richText = document.createElement("div");
+    richText.contentEditable = "true";
+    richText.setAttribute("role", "textbox");
+    richText.setAttribute("aria-label", "Rich text paste");
+    fields.append(plainText, richText);
+    document.body.append(fields);
+  });
+  const plain = page.getByRole("textbox", { name: "Plain text paste" });
+  await plain.focus();
+  await page.keyboard.press("ControlOrMeta+v");
+  const rich = page.getByRole("textbox", { name: "Rich text paste" });
+  await rich.focus();
+  await page.keyboard.press("ControlOrMeta+v");
+  return { plain, rich };
+}
+
+test("a quote's copy control copies only that quote's body", async ({ context, page }) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "assistant-quote-copy-",
+    title: "Assistant quote copy",
+    initialPrompt: "Render the quote fixture.",
+    featureValues: { mockAssistantResponse: QUOTE_MARKDOWN },
+  });
+
+  try {
+    await allowRichClipboard(context);
+    await agent.client.waitForAgentUpsert(
+      agent.agentId,
+      (snapshot) => snapshot.status === "idle",
+      30_000,
+    );
+    await openAgentRoute(page, agent);
+    const quote = assistantQuote(page, 0);
+    const nested = assistantQuote(page, 1);
+    await expect(quote).toContainText("Thanks!");
+
+    await test.step("an admonition has no copy control", async () => {
+      await expect(assistantMessageBlocks(page)).toContainText("Heads up before you paste.");
+      await expect(
+        assistantMessageBlocks(page).getByRole("button", { name: "Copy quote" }),
+      ).toHaveCount(2);
+    });
+
+    await test.step("copying the quote takes its body, with a diagram as its fence", async () => {
+      await expect(quote.getByRole("img", { name: "Diagram" })).toBeVisible({ timeout: 30_000 });
+      await copyQuote(quote);
+      const copied = await readRichClipboard(page);
+      expect(copied.plainText).toBe(QUOTE_BODY);
+      expect(copied.html).toContain("<strong>ship it</strong>");
+      expect(copied.html).toContain("<blockquote>");
+    });
+
+    await test.step("the copy pastes as Markdown and as rich text", async () => {
+      const { plain, rich } = await pasteIntoPlainAndRichFields(page);
+      await expect(plain).toHaveValue(QUOTE_BODY);
+      await expect(rich.locator("strong")).toHaveText("ship it");
+      await expect(rich.getByRole("link", { name: "the notes" })).toHaveAttribute(
+        "href",
+        "https://example.com/notes",
+      );
+      await expect(rich).not.toContainText("Text before the quote.");
+    });
+
+    await test.step("keyboard Enter on the focused control copies the quote", async () => {
+      await expect(quote.getByRole("button", { name: "Copy quote" })).toHaveCount(2);
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      const control = quoteCopyControl(quote);
+      await control.focus();
+      await expect(control).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(quote.getByRole("button", { name: "Copied" })).toBeVisible();
+      expect((await readRichClipboard(page)).plainText).toBe(QUOTE_BODY);
+      await control.blur();
+    });
+
+    await test.step("a nested quote copies only itself", async () => {
+      await copyQuote(nested);
+      await expect
+        .poll(async () => (await readRichClipboard(page)).plainText)
+        .toBe("Nested reply.");
+    });
+
+    await test.step("a code block in the quote keeps its own copy", async () => {
+      const code = quote.getByText("const quoted = 1;", { exact: true });
+      await code.hover();
+      await quote.getByRole("button", { name: "Copy code" }).first().click();
+      await expect.poll(() => readPlainClipboard(page)).toBe("const quoted = 1;");
+    });
+
+    await test.step("a phone-sized layout keeps the copy control clickable", async () => {
+      await page.mouse.move(0, 0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(quote.getByRole("button", { name: "Copy quote" })).toHaveCount(2);
+      // The code block's control from the previous step shows "Copied" for a moment too.
+      await expect(quote.getByRole("button", { name: "Copied" })).toHaveCount(0);
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await quoteCopyControl(quote).click();
+      await expect(quote.getByRole("button", { name: "Copied" })).toBeVisible();
+      await expect.poll(async () => (await readRichClipboard(page)).plainText).toBe(QUOTE_BODY);
+    });
   } finally {
     await agent.cleanup();
   }

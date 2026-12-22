@@ -89,9 +89,17 @@ export function identityForeground(name: IdentityColorName, colorScheme: "light"
   return colorScheme === "light" ? IDENTITY_FOREGROUND_LIGHT[name] : IDENTITY_FOREGROUND_DARK[name];
 }
 
-/** The same hue at 10% alpha, for fills that sit behind text of the full-strength color. */
-export function identityTint(name: IdentityColorName): string {
-  return `${IDENTITY_COLORS[name]}1a`;
+/**
+ * The same hue at low alpha, for translucent badge and chip grounds behind foreground-colored ink.
+ * Dark surfaces swallow more of the tint, so scheme-aware callers match `status*Tint` in `theme.ts`
+ * (12% light, 16% dark). The single-argument form keeps a theme-independent 10% hex.
+ */
+export function identityTint(name: IdentityColorName, colorScheme?: "light" | "dark"): string {
+  if (!colorScheme) {
+    return `${IDENTITY_COLORS[name]}1a`;
+  }
+  const alphaHex = colorScheme === "light" ? "1f" : "29";
+  return `${identityForeground(name, colorScheme)}${alphaHex}`;
 }
 
 function hashIdentityKey(key: string): number {

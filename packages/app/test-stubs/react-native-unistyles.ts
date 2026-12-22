@@ -1,10 +1,13 @@
-import { createElement, type ElementType } from "react";
-import { lightHighlightColors } from "@getpaseo/highlight";
-import { lightTheme } from "../src/styles/theme";
+import { createElement, useSyncExternalStore, type ElementType } from "react";
+import { lightHighlightColors } from "@getpaseo/highlight/themes";
+import { lightTheme, REGISTERED_THEMES } from "../src/styles/theme";
 
 const pinnedTheme = {
   colorScheme: "light",
+  // The light theme's colours, so a `withUnistyles` mapping finds every key it reads, with the
+  // values below pinned so a test can name the colour it expects.
   colors: {
+    ...lightTheme.colors,
     syntax: lightHighlightColors,
     foreground: "#111111",
     foregroundMuted: "#666666",
@@ -92,8 +95,26 @@ const pinnedTheme = {
 const testTheme = {
   ...lightTheme,
   ...pinnedTheme,
-  colors: { ...lightTheme.colors, ...pinnedTheme.colors },
+  colors: {
+    ...lightTheme.colors,
+    ...pinnedTheme.colors,
+    palette: { ...lightTheme.colors.palette, ...pinnedTheme.colors.palette },
+  },
+  fontSize: {
+    ...lightTheme.fontSize,
+    ...pinnedTheme.fontSize,
+  },
 };
+
+let activeTheme = testTheme;
+const themeListeners = new Set<() => void>();
+const subscribeTheme = (listener: () => void) => {
+  themeListeners.add(listener);
+  return () => {
+    themeListeners.delete(listener);
+  };
+};
+const getThemeSnapshot = () => activeTheme;
 
 type StyleFactory<T> = (theme: typeof testTheme) => T;
 
@@ -147,18 +168,24 @@ function resolveStyles<T>(styles: T): T {
 }
 
 export const StyleSheet = {
+  absoluteFill: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 } as const,
   create: <T>(styles: T | StyleFactory<T>): T =>
     resolveStyles(isStyleFactory(styles) ? styles(testTheme) : styles),
 };
 
 type UniPropsMapping = (theme: typeof testTheme, runtime: object) => Record<string, unknown>;
 
-/** Applies `uniProps` with the test theme, the way Unistyles maps theme values onto props. */
-export const withUnistyles = <T>(Component: T): T => {
+/**
+ * Applies the theme mapping and `uniProps` with the test theme, the way Unistyles maps theme values
+ * onto props: mapped props first, then `uniProps`, then the props the caller passed.
+ */
+export const withUnistyles = <T>(Component: T, mapping?: UniPropsMapping): T => {
   function ThemedComponent({ uniProps, ...props }: { uniProps?: UniPropsMapping }) {
+    const theme = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot);
     // Explicit props win over mapped ones, as in Unistyles' `deepMergeObjects(mappings, uniProps, props)`.
     return createElement(Component as ElementType, {
-      ...(uniProps ? uniProps(testTheme, {}) : {}),
+      ...mapping?.(theme, {}),
+      ...uniProps?.(theme, {}),
       ...props,
     });
   }
@@ -166,12 +193,37 @@ export const withUnistyles = <T>(Component: T): T => {
 };
 
 export const useUnistyles = () => ({
-  theme: testTheme,
+  theme: useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot),
   rt: {},
   breakpoint: undefined,
 });
 
+const runtimeThemes: Record<string, typeof testTheme> = {
+  ...(REGISTERED_THEMES as unknown as Record<string, typeof testTheme>),
+};
+let activeThemeName = "light";
+
 export const UnistylesRuntime = {
-  setTheme: () => undefined,
-  themeName: "light",
+  get themeName() {
+    return activeThemeName;
+  },
+  set themeName(name: string) {
+    activeThemeName = name;
+  },
+  hasAdaptiveThemes: false,
+  setTheme: (name: string) => {
+    activeThemeName = name;
+  },
+  setAdaptiveThemes: (enabled: boolean) => {
+    UnistylesRuntime.hasAdaptiveThemes = enabled;
+  },
+  updateTheme: (name: string, updater: (current: typeof testTheme) => typeof testTheme) => {
+    const current = runtimeThemes[name] ?? testTheme;
+    runtimeThemes[name] = updater(current);
+    if (name === activeThemeName) {
+      activeTheme = updater(activeTheme);
+      for (const listener of themeListeners) listener();
+    }
+  },
+  getTheme: (name: string = activeThemeName) => runtimeThemes[name] ?? testTheme,
 };

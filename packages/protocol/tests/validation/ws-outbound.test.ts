@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { createJiti } from "jiti";
 import type { z } from "zod";
 import { describe, expect, it } from "vitest";
+import { compileValidationAot, loadZodAotCompiler } from "../../scripts/compile-validation-aot.mjs";
 import { PluginRpcInvokeResponseSchema, WSOutboundMessageSchema } from "../../src/messages.js";
 import { validateWSOutboundMessage } from "../../src/validation/ws-outbound.js";
 
@@ -17,10 +17,9 @@ const generatedWSOutboundPath = resolve(
   protocolRoot,
   "src/generated/validation/ws-outbound.aot.ts",
 );
-const require = createRequire(import.meta.url);
 
 async function compileInlineSchema(sourceSchema: string): Promise<GeneratedSchema> {
-  const scratchRoot = resolve(protocolRoot, "../../.tmp");
+  const scratchRoot = resolve(protocolRoot, "codegen/generated");
   await mkdir(scratchRoot, { recursive: true });
   const tempDir = await mkdtemp(join(scratchRoot, "paseo-zod-aot-"));
 
@@ -39,20 +38,9 @@ async function compileInlineSchema(sourceSchema: string): Promise<GeneratedSchem
       ].join("\n"),
     );
 
-    const zodAotEntry = require.resolve("zod-aot");
-    const zodAotRoot = resolve(dirname(zodAotEntry), "..");
-    const [{ discoverSchemas }, { compileSchemas }, { generateCompiledFileContent }] =
-      await Promise.all([
-        import(pathToFileURL(resolve(zodAotRoot, "dist/discovery.js")).href),
-        import(pathToFileURL(resolve(zodAotRoot, "dist/core/pipeline.js")).href),
-        import(pathToFileURL(resolve(zodAotRoot, "dist/cli/emitter.js")).href),
-      ]);
-
+    const { discoverSchemas } = await loadZodAotCompiler();
     const schemas = await discoverSchemas(sourcePath, { cacheBust: true });
-    const compiled = compileSchemas(schemas, { mode: "inline" });
-    const content = generateCompiledFileContent(compiled, "./schema.source.js", {
-      zodCompat: false,
-    });
+    const content = await compileValidationAot(schemas, "./schema.source.js");
     await writeFile(outputPath, content);
 
     const jiti = createJiti(import.meta.url, { moduleCache: false });
@@ -198,6 +186,7 @@ const SourceSchema = z.object({
     expect(validateWSOutboundMessage(envelope)).toEqual({
       success: true,
       data: envelope,
+      skipped: [],
     });
   });
 
@@ -257,6 +246,71 @@ const SourceSchema = z.object({
     expect(validateWSOutboundMessage(envelope)).toEqual({
       success: true,
       data: envelope,
+      skipped: [],
+    });
+  });
+
+  it("preserves turn metrics on a completed turn and on its timeline row", () => {
+    const metrics = [
+      { label: "Model", value: "gpt-5.5" },
+      { label: "Cache", value: "82%", tone: "ok" },
+    ];
+    const completed = {
+      type: "session",
+      message: {
+        type: "agent_stream",
+        payload: {
+          agentId: "agent-1",
+          event: { type: "turn_completed", provider: "codex", turnId: "turn-1", metrics },
+          timestamp: "2026-11-22T00:00:00.000Z",
+        },
+      },
+    };
+    const timeline = {
+      type: "session",
+      message: {
+        type: "fetch_agent_timeline_response",
+        payload: {
+          requestId: "timeline",
+          agentId: "agent-1",
+          agent: null,
+          direction: "tail",
+          projection: "projected",
+          epoch: "epoch-1",
+          reset: false,
+          staleCursor: false,
+          gap: false,
+          window: { minSeq: 1, maxSeq: 1, nextSeq: 2 },
+          startCursor: null,
+          endCursor: null,
+          hasOlder: false,
+          hasNewer: false,
+          entries: [
+            {
+              provider: "codex",
+              item: { type: "assistant_message", text: "Done" },
+              timestamp: "2026-11-22T00:00:00.000Z",
+              seqStart: 1,
+              seqEnd: 1,
+              sourceSeqRanges: [{ startSeq: 1, endSeq: 1 }],
+              collapsed: [],
+              turnMetrics: metrics,
+            },
+          ],
+          error: null,
+        },
+      },
+    };
+
+    expect(validateWSOutboundMessage(completed)).toEqual({
+      success: true,
+      data: completed,
+      skipped: [],
+    });
+    expect(validateWSOutboundMessage(timeline)).toEqual({
+      success: true,
+      data: timeline,
+      skipped: [],
     });
   });
 
@@ -395,9 +449,65 @@ const SourceSchema = z.object({
     const expected = WSOutboundMessageSchema.safeParse(envelope);
 
     expect(expected.success).toBe(true);
-    expect(result).toEqual(expected);
+    expect(result).toEqual({ ...expected, skipped: [] });
     expect(result.success && result.data).toMatchObject({
       message: { payload: { agent: { capabilities: { supportsRewindConversation: false } } } },
+    });
+  });
+
+  it("strips unknown keys on plain object schemas to match Zod while preserving passthrough fields", () => {
+    const withPassthrough = {
+      type: "session",
+      extraEnvelopeKey: "drop-me",
+      message: {
+        type: "set_daemon_config_response",
+        extraMessageKey: "drop-me-too",
+        payload: {
+          requestId: "req-config",
+          config: {
+            mcp: { injectIntoAgents: false, extraMcpField: "keep-via-passthrough" },
+            extraConfigField: "keep-via-passthrough",
+          },
+          extraPayloadField: "keep-via-passthrough",
+        },
+      },
+    };
+    const withPlainPayload = {
+      type: "session",
+      extraEnvelopeKey: "drop-me",
+      message: {
+        type: "project.remove.response",
+        extraMessageKey: "drop-me-too",
+        payload: {
+          requestId: "req-remove",
+          projectId: "proj-1",
+          accepted: true,
+          error: null,
+          extraPayloadField: "drop-me-too",
+        },
+      },
+    };
+
+    for (const input of [withPassthrough, withPlainPayload]) {
+      const result = validateWSOutboundMessage(structuredClone(input));
+      const expected = WSOutboundMessageSchema.safeParse(structuredClone(input));
+
+      expect(expected.success).toBe(true);
+      expect(result).toEqual({ ...expected, skipped: [] });
+    }
+    expect(validateWSOutboundMessage(structuredClone(withPassthrough))).toMatchObject({
+      success: true,
+      data: {
+        message: {
+          payload: {
+            config: {
+              mcp: { extraMcpField: "keep-via-passthrough" },
+              extraConfigField: "keep-via-passthrough",
+            },
+            extraPayloadField: "keep-via-passthrough",
+          },
+        },
+      },
     });
   });
 });
@@ -405,4 +515,89 @@ const SourceSchema = z.object({
 it("accepts omitted RPC output so the receiving client can apply schema defaults", () => {
   const message = { type: "plugin.rpc.invoke.response", payload: { requestId: "default-output" } };
   expect(PluginRpcInvokeResponseSchema.safeParse(message).success).toBe(true);
+});
+
+it("validates agent.queue outbound responses and update events via zod-aot", () => {
+  const item = {
+    id: "msg-1",
+    seq: 1,
+    enqueuedAt: "2026-11-30T08:00:00.000Z",
+    text: "Queued prompt",
+    sender: { kind: "user" },
+    held: false,
+    state: "queued",
+  };
+  for (const message of [
+    {
+      type: "agent.queue.sync.response",
+      payload: {
+        requestId: "req-1",
+        subscriptionId: "sub-1",
+        sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 1, reason: "no_cursor" },
+        snapshot: { items: [{ seq: 1, value: item }], meta: { held: false } },
+        error: null,
+      },
+    },
+    {
+      type: "agent.queue.sync.response",
+      payload: {
+        requestId: "req-1b",
+        subscriptionId: "sub-1",
+        sync: { mode: "changes", epoch: "epoch-1", headSeq: 4 },
+        delta: { upserts: [], removals: [{ id: "msg-0", seq: 4 }], meta: { held: true } },
+        error: null,
+      },
+    },
+    {
+      type: "agent.queue.withdraw.response",
+      payload: {
+        requestId: "req-2",
+        agentId: "agent-1",
+        messageId: "msg-1",
+        withdrawn: true,
+        item,
+        reason: null,
+        error: null,
+      },
+    },
+    {
+      type: "agent.queue.promote.response",
+      payload: {
+        requestId: "req-3",
+        agentId: "agent-1",
+        messageId: "msg-1",
+        promoted: false,
+        reason: "already_dispatching",
+        error: null,
+      },
+    },
+    {
+      type: "agent.queue.update",
+      payload: {
+        subscriptionId: "sub-1",
+        epoch: "epoch-1",
+        prevSeq: 4,
+        seq: 5,
+        event: { upserts: [{ seq: 5, value: item }], removals: [] },
+      },
+    },
+    {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-4",
+        agentId: "agent-1",
+        accepted: true,
+        deliveryStatus: "queued",
+        messageId: "msg-1",
+        error: null,
+      },
+    },
+  ]) {
+    const envelope = { type: "session", message };
+    expect(validateWSOutboundMessage(envelope)).toEqual({
+      success: true,
+      data: envelope,
+      skipped: [],
+    });
+  }
 });

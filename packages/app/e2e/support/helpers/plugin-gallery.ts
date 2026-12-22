@@ -2,6 +2,7 @@ import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { expect, type Page } from "../fixtures";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
+import { escapeRegex } from "./regex";
 
 /**
  * Settings → Host → Plugins: the Installed and Browse tabs, the page menu, the install sheet and a
@@ -28,8 +29,17 @@ function pluginSwitch(page: Page, name: string, action: "Disable" | "Enable") {
   });
 }
 
+/**
+ * A toast that times out stays in the page while it fades, so the next toast can share the screen
+ * with it, even when both have the same text. The pattern matches case, so "Installed x" does not
+ * match "Uninstalled x".
+ */
 export async function expectToast(page: Page, message: string): Promise<void> {
-  await expect(page.getByTestId("app-toast-message")).toContainText(message);
+  const toast = page
+    .getByTestId("app-toast-message")
+    .filter({ hasText: new RegExp(escapeRegex(message)) })
+    .first();
+  await expect(toast).toBeVisible();
 }
 
 // Tabs and search
@@ -84,6 +94,14 @@ export async function expectPluginFailed(page: Page, pluginId: string): Promise<
 export async function expectPluginHealthy(page: Page, pluginId: string): Promise<void> {
   await expect(pluginRow(page, pluginId)).toBeVisible();
   await expect(pluginRow(page, pluginId).getByText("failed", { exact: true })).toHaveCount(0);
+}
+
+export async function expectPluginRequiredBadge(page: Page, pluginId: string): Promise<void> {
+  await expect(pluginRow(page, pluginId).getByText("required", { exact: true })).toBeVisible();
+}
+
+export async function expectNoPluginRequiredBadge(page: Page, pluginId: string): Promise<void> {
+  await expect(pluginRow(page, pluginId).getByText("required", { exact: true })).toHaveCount(0);
 }
 
 export async function expectPluginRemoved(page: Page, pluginId: string): Promise<void> {
@@ -239,6 +257,18 @@ export async function selectPluginPageAction(
 ): Promise<void> {
   await openPluginPageActions(page, name);
   await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+export async function togglePluginRequiredFromPage(
+  page: Page,
+  name: string,
+  expectedCheckedBefore: boolean,
+): Promise<void> {
+  await openPluginPageActions(page, name);
+  const checkbox = page.getByRole("checkbox", { name: /Required/ });
+  await expect(checkbox).toBeVisible();
+  await expect(checkbox).toHaveAttribute("aria-checked", expectedCheckedBefore ? "true" : "false");
+  await checkbox.click();
 }
 
 export async function reloadPluginFromPage(page: Page, name: string): Promise<void> {

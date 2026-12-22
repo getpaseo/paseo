@@ -2,6 +2,8 @@ export interface DaemonTransport {
   /** False when the underlying socket cannot report write drain. */
   supportsDrain?: boolean;
   maxFrameBytes?: number;
+  /** True when bytes never leave this machine (loopback TCP, Unix socket, named pipe). */
+  local?: boolean;
   send: (data: string | Uint8Array | ArrayBuffer) => void | Promise<void>;
   close: (code?: number, reason?: string) => void;
   onMessage: (handler: (data: unknown, isBinary: boolean) => void | Promise<void>) => () => void;

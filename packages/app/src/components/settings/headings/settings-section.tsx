@@ -3,11 +3,14 @@ import { useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
+import { HeadingTrailing } from "./heading-trailing";
 import { SettingsInfoTip } from "./settings-info-tip";
 import { settingsStyles } from "@/styles/settings";
 
 interface SettingsSectionProps {
   title: string;
+  /** An icon before the section title. */
+  leading?: ReactNode;
   /**
    * What this section is for. Renders as an info tooltip on the header; a
    * paragraph between the header and the card is wrong (docs/design.md §7).
@@ -37,6 +40,7 @@ interface SettingsSectionProps {
  */
 export function SettingsSection({
   title,
+  leading,
   info,
   link,
   trailing,
@@ -53,6 +57,7 @@ export function SettingsSection({
     <View style={sectionStyle} testID={testID}>
       <View style={styles.header}>
         <View style={styles.titleRow}>
+          {leading}
           <Text style={settingsStyles.sectionHeaderTitle}>{title}</Text>
           {info ? (
             <SettingsInfoTip
@@ -67,7 +72,7 @@ export function SettingsSection({
             <ExternalLink {...link} />
           </View>
         ) : null}
-        {trailing}
+        <HeadingTrailing>{trailing}</HeadingTrailing>
       </View>
       <View style={styles.content}>{children}</View>
     </View>

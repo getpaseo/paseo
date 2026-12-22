@@ -36,7 +36,7 @@ export function useAgentSkills(serverId: string) {
       if (!client) throw new Error(t("settings.host.skills.unavailable"));
       return client.getAgentSkillsStatus();
     },
-    enabled: supported && client !== null,
+    enabled: supported && client !== null && connected,
     retry: false,
     dataShape: "value",
     staleTimeMs: 0,

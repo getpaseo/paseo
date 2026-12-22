@@ -6,6 +6,8 @@ import {
   reconcileRestoredExpandedPaths,
   refreshExplorerDirectories,
   restoreExpandedDirectories,
+  revealExplorerDirectory,
+  revealExplorerEntry,
   setExpandedDirectoryPath,
   showHiddenFilesAndRestoreExpandedDirectories,
 } from "./tree";
@@ -21,6 +23,50 @@ function makeDirectoryEntry(name: string, path: string): ExplorerEntry {
 }
 
 describe("file explorer tree", () => {
+  it("sorts modified time within each entry kind and preserves ties", () => {
+    const older = { ...makeDirectoryEntry("a", "a"), kind: "file" as const };
+    const newer = { ...older, name: "z", path: "z", modifiedAt: "2026-06-01T10:00:00-02:00" };
+    const tie = { ...newer, name: "y", path: "y", modifiedAt: "2026-06-01T12:00:00Z" };
+    const folder = makeDirectoryEntry("src", "src");
+    const input = {
+      directories: new Map([[".", { path: ".", entries: [older, newer, tie, folder] }]]),
+      expandedPaths: new Set<string>(),
+      showHiddenFiles: true,
+    };
+    expect(
+      flattenExplorerTree({ ...input, sortOption: "name" }).map(({ entry }) => entry.name),
+    ).toEqual(["src", "a", "y", "z"]);
+    expect(
+      flattenExplorerTree({ ...input, sortOption: "modified" }).map(({ entry }) => entry.name),
+    ).toEqual(["src", "z", "y", "a"]);
+  });
+
+  it("reuses unchanged rows when expanding a directory and updates them for new listings", () => {
+    const directory = makeDirectoryEntry("src", "src");
+    const listing = { path: ".", entries: [directory] };
+    const childListing = { path: "src", entries: [makeDirectoryEntry("lib", "src/lib")] };
+    const input = {
+      directories: new Map([
+        [".", listing],
+        ["src", childListing],
+      ]),
+      sortOption: "name" as const,
+      showHiddenFiles: true,
+    };
+    const collapsed = flattenExplorerTree({ ...input, expandedPaths: new Set() });
+    const expanded = flattenExplorerTree({ ...input, expandedPaths: new Set(["src"]) });
+    expect(expanded).toHaveLength(2);
+    expect(expanded[0]).toBe(collapsed[0]);
+
+    const refreshed = { path: ".", entries: [makeDirectoryEntry("test", "test")] };
+    const rows = flattenExplorerTree({
+      ...input,
+      directories: new Map([[".", refreshed]]),
+      expandedPaths: new Set(),
+    });
+    expect(rows[0]?.entry).toBe(refreshed.entries[0]);
+  });
+
   it("flattens a deeply expanded tree without consuming the call stack", () => {
     const depth = 10_000;
     const directories = new Map<string, { path: string; entries: ExplorerEntry[] }>();
@@ -267,5 +313,79 @@ describe("refreshExplorerDirectories", () => {
       "a.ts",
       "b.ts",
     ]);
+  });
+});
+
+describe("revealing a file in the tree", () => {
+  function createTree(listings: Record<string, string[]>) {
+    const listed: string[] = [];
+    const expanded: string[] = [];
+    let hiddenFilesShown = false;
+    const host = {
+      requestDirectoryListing: async (path: string) => {
+        listed.push(path);
+        const children = listings[path];
+        if (!children) return null;
+        return {
+          path,
+          entries: children.map((child) => makeDirectoryEntry(child.split("/").pop()!, child)),
+        };
+      },
+      expandPaths: (paths: string[]) => expanded.push(...paths),
+      showHiddenFiles: () => {
+        hiddenFilesShown = true;
+      },
+    };
+    return {
+      listed,
+      expanded,
+      hiddenFilesShown: () => hiddenFilesShown,
+      reveal: (entryPath: string) => revealExplorerEntry({ ...host, entryPath }),
+      revealDirectory: (directoryPath: string) =>
+        revealExplorerDirectory({ ...host, directoryPath }),
+    };
+  }
+
+  it("loads and expands every ancestor of the file", async () => {
+    const tree = createTree({
+      ".": ["src"],
+      src: ["src/data"],
+      "src/data": ["src/data/report.csv"],
+    });
+
+    await expect(tree.reveal("src/data/report.csv")).resolves.toBe(true);
+
+    expect(tree.listed).toEqual([".", "src", "src/data"]);
+    expect(tree.expanded).toEqual([".", "src", "src/data"]);
+    expect(tree.hiddenFilesShown()).toBe(false);
+  });
+
+  it("turns on hidden files to reveal a dotfile", async () => {
+    const tree = createTree({ ".": [".env"] });
+
+    await expect(tree.reveal(".env")).resolves.toBe(true);
+
+    expect(tree.hiddenFilesShown()).toBe(true);
+  });
+
+  it("lists a directory and its ancestors once each, and says whether it is there", async () => {
+    const tree = createTree({
+      ".": ["src"],
+      src: ["src/data"],
+      "src/data": ["src/data/report.csv"],
+    });
+
+    await expect(tree.revealDirectory("src/data")).resolves.toBe(true);
+
+    expect(tree.listed).toEqual([".", "src", "src/data"]);
+    expect(tree.expanded).toEqual([".", "src", "src/data"]);
+    await expect(tree.revealDirectory("src/gone")).resolves.toBe(false);
+  });
+
+  it("reports a file that is no longer there", async () => {
+    const tree = createTree({ ".": ["src"], src: [] });
+
+    await expect(tree.reveal("src/gone.csv")).resolves.toBe(false);
+    await expect(tree.reveal("missing/gone.csv")).resolves.toBe(false);
   });
 });

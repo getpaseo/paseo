@@ -47,6 +47,9 @@ The component renders state and dispatches intent. That is all it does.
 4. **Resolution is explicit model state, per host** (`idle | pending |
 complete`), keyed off the opened snapshot's serverId. Waiting for data is a
    state you can render, not an effect race.
+   Create-agent model preferences are shared across hosts, so resolve remembered
+   models against the selected host's ready catalog before applying them. Keep
+   explicit initial values and user selections intact.
 5. **Displays are owned state.** The selected option's label is captured at
    selection/seed time (`setProject(value, display)`), never re-derived from a
    live options list — list churn must not flicker or blank a selection.
@@ -56,19 +59,25 @@ complete`), keyed off the opened snapshot's serverId. Waiting for data is a
 
 ## Form kit
 
-- Compose `Field` / `SelectField` / `FormTextInput` / `SegmentedControl` /
+- Compose `Field` / `SelectField` / `FormTextInput` / `SearchField` / `SegmentedControl` /
   `Switch` from `components/ui/`. Geometry (heights, padding, radii, focus/hover
   states) is owned by `components/ui/control-geometry.ts` — controls never
   declare their own, and screens never nudge global component styles to align
   a row.
-- Every text field consumes `EditingTextInput`, directly or through a UI
-  wrapper. The editing surface owns in-progress text; React observes committed
-  edits through `onChangeText`, and programmatic mutations use the input's
-  `replaceText` command. Its props omit `value` and `defaultValue`, web IME
-  candidates stay unpublished until composition commits, and lint rejects raw
-  React Native `TextInput` imports outside the primitive.
-- The form declares one size for all fields: `sm` on desktop, `md` compact
-  (`useIsCompactFormFactor`).
+- Use `FormTextInput` for every form field and textarea (`leading`, `trailing`,
+  `clearable`, `revealable` for password visibility, `monospace`,
+  `appearance="flush"` for card-embedded textareas, and `multiline` with
+  `numberOfLines`), and `SearchField` for search inputs. Both build on
+  `EditingTextInput`, which owns in-progress text, web IME composition safety,
+  `resetKey` resets, bottom-sheet adaptation, and a single internal
+  `withUnistyles` wrapper. React observes committed edits through
+  `onChangeText`, and programmatic mutations use `replaceText`. Lint rejects
+  raw React Native `TextInput` imports and raw `EditingTextInput` imports
+  outside `components/ui/` and the small bespoke-editor allowlist.
+- Omit `size` on ordinary forms and modals so `control-geometry.ts` sizes every
+  control from the sizing gate (`32px` pointer / `44px` touch). Reserve
+  `size="sm"` for tight chrome (toolbars, nested settings rows), and never pick
+  a control size from `useIsCompactFormFactor()` (see `docs/design.md` §4).
 - Availability hierarchy: a field whose capability doesn't apply is **hidden**
   (isolation on a non-git project — same gating as New Workspace), not rendered
   disabled with an explanation. Disabled-with-a-reason `hint` is only for

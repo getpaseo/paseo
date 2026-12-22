@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import type { ListResult } from "../../output/index.js";
+import { isHumanOutput, type ListResult } from "../../output/index.js";
 import { scheduleSchema } from "./schema.js";
 import {
   connectScheduleClient,
@@ -10,7 +10,7 @@ import {
 } from "./shared.js";
 
 export async function runLsCommand(
-  options: ScheduleCommandOptions,
+  options: ScheduleCommandOptions & { all?: boolean },
   _command: Command,
 ): Promise<ListResult<ScheduleRow>> {
   const { client } = await connectScheduleClient(options.daemonTarget);
@@ -19,11 +19,18 @@ export async function runLsCommand(
     if (payload.error) {
       throw new Error(payload.error);
     }
+    const visible = options.all
+      ? payload.schedules
+      : payload.schedules.filter((schedule) => schedule.target.type === "new-agent");
+    const hiddenCount = payload.schedules.length - visible.length;
+    if (hiddenCount > 0 && isHumanOutput(options)) {
+      console.error(
+        `Schedules targeting existing agents: ${hiddenCount} hidden. Use --all to include them.`,
+      );
+    }
     return {
       type: "list",
-      data: payload.schedules
-        .filter((schedule) => schedule.target.type === "new-agent")
-        .map(toScheduleRow),
+      data: visible.map(toScheduleRow),
       schema: scheduleSchema,
     };
   } catch (error) {

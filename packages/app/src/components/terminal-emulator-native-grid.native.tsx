@@ -55,7 +55,7 @@ import { type NativeTerminalKeyEvent } from "../terminal/native-renderer/termina
 import {
   TerminalInput,
   type TerminalInputHandle,
-} from "../terminal/native-renderer/terminal-input.native";
+} from "../terminal/native-renderer/terminal-input";
 import {
   shouldClaimNativeTerminalSize,
   type NativeTerminalSizeClaimAction,
@@ -424,12 +424,13 @@ function NativeTerminalEmulator({
           return;
         }
         claimActiveTerminalSizeForAction("paste");
-        callbacksRef.current.onInput?.(
-          encodeTerminalPaste({
+        callbacksRef.current.onInput?.({
+          source: "terminal",
+          data: encodeTerminalPaste({
             text,
             bracketedPaste: inputModeTrackerRef.current.getState().bracketedPaste ?? false,
           }),
-        );
+        });
       },
       copySelection: async (clipboard: TerminalClipboardWriter): Promise<string> => {
         const terminal = terminalRef.current;
@@ -502,7 +503,7 @@ function NativeTerminalEmulator({
   const handleTerminalInput = useCallback(
     (data: string) => {
       claimActiveTerminalSizeForAction("text");
-      callbacksRef.current.onInput?.(data);
+      callbacksRef.current.onInput?.({ data, source: "terminal" });
     },
     [claimActiveTerminalSizeForAction],
   );
@@ -654,6 +655,16 @@ function NativeTerminalEmulator({
         onLongPress: beginSelectionAtPoint,
         onTap: focusTerminalFromTap,
         onScroll: applyScroll,
+        getWheelTarget: () => {
+          const terminal = terminalRef.current;
+          const screen = terminalScreenRef.current;
+          if (!terminal || !screen) return null;
+          return {
+            scrollMode: screen.scroll.mode,
+            encodeWheel: terminal.getInputModeState().encodeWheel,
+            send: (input) => callbacksRef.current.onInput?.(input),
+          };
+        },
         schedule: (callback, delay) => setTimeout(callback, delay) as unknown as number,
         cancel: (timer) => clearTimeout(timer),
       }),

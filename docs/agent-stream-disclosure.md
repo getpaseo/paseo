@@ -98,7 +98,15 @@ The keyboard never changes the list's size, padding or offset. `KeyboardTranslat
 and the composer together on the UI thread, and the composer viewport clips the top of the list
 while the keyboard is open. Do not add a keyboard-sized inset to keep that content reachable: it can
 only commit after the motion, and while detached or holding nothing corrects for it, so every row
-jumps by the keyboard height after the keyboard settles.
+jumps by the keyboard height after the keyboard settles. A flick toward the clipped end closes the
+keyboard instead (`useFlickKeyboardDismiss`), and the whole list is in view again.
+
+The phone command center's results are inverted, so their clipped end is the far end, and a
+reservation there moves no row: the offset counts from the near end. `KeyboardLiftReservation`
+(`packages/app/src/keyboard/shift`) sits at that end, sized to the lift every frame, so every row
+scrolls into view. As it shrinks, the scroll view clamps the offset in the same layout pass, so
+far-end rows hold at the top edge. Do not clamp with `scrollTo` instead: on Android a scroll command
+lands a frame after the transform it follows, and the rows dip by the keyboard's first step.
 
 ### The hold
 
@@ -163,8 +171,16 @@ override a scroll away because they can arrive after the action that requested t
 
 ### Draw distance
 
-`drawDistance` is 2000 px on each side of the viewport. A fling over rows that were never measured
-blanks the viewport until LegendList renders and measures them. Twelve flings over a chat with a
+The native timeline starts with one window-height of draw distance, up to 2000 px. This keeps
+nearby rows ready for a fling during placement. Once the chat is placed, history is visible, and
+the sidebar has settled, the timeline schedules expansion to 2000 px through two frame callbacks.
+The callbacks leave time for the reveal to paint. Verify the actual reveal on the device.
+A drag cancels a pending expansion and uses the existing buffer as the window moves. Expansion
+resumes when the gesture settles, including momentum. In an Android emulator capture, expanding
+the full buffer during the first fling changed the measured content height and returned the chat
+to the end mid-fling.
+A fling over rows that were never measured blanks the viewport
+until LegendList renders and measures them. Twelve flings over a chat with a
 15,000 px turn expanded, Android emulator, dev build:
 
 | List                          | Blank viewport             | Janky frames | p50 / p90 / p99  |
@@ -179,9 +195,8 @@ With every turn collapsed, flinging from a cold open into history did not blank 
 
 ### LegendList patch
 
-`patches/@legendapp+list+3.7.1.patch` carries twelve changes for the timeline. Its header lists
-them by purpose, and
-[legend-list #593](https://github.com/LegendApp/legend-list/issues/593) reports each upstream.
+`patches/@legendapp+list+3.7.1.patch` lists its changes by purpose.
+[legend-list #593](https://github.com/LegendApp/legend-list/issues/593) reports the first twelve.
 Drop a hunk when the installed LegendList ships its fix.
 
 ### Scroll view corrections

@@ -7,6 +7,7 @@ import {
   normalizeBrowserIndexState,
   normalizeBrowserUrl,
   removeBrowserFromIndex,
+  resolveBrowserRoutingMode,
   sanitizeBrowsersForPersist,
 } from "./state";
 
@@ -53,6 +54,7 @@ describe("createBrowserRecord", () => {
     expect(record).toEqual({
       browserId: "b1",
       url: "http://localhost:8081",
+      profileSlug: "default",
       title: "",
       isLoading: false,
       canGoBack: false,
@@ -188,4 +190,58 @@ describe("normalizeBrowserIndexState", () => {
       normalizeBrowserIndexState({ browsersById: { b1: legacy } }).browsersById.b1?.viewport,
     ).toEqual({ mode: "responsive" });
   });
+
+  it("supports optional routingMode and defaults to host for remote workspaces and local for local workspaces", () => {
+    const legacy = createBrowserRecord({
+      browserId: "b1",
+      initialUrl: "http://localhost:3000",
+      now: 0,
+    });
+    expect(legacy.routingMode).toBeUndefined();
+    expect(resolveBrowserRoutingMode(legacy, true)).toBe("host");
+    expect(resolveBrowserRoutingMode(legacy, false)).toBe("local");
+
+    const updated = applyBrowserPatch(withRecords([legacy]), "b1", { routingMode: "local" });
+    expect(updated.browsersById.b1?.routingMode).toBe("local");
+    expect(resolveBrowserRoutingMode(updated.browsersById.b1, true)).toBe("local");
+
+    const persisted = sanitizeBrowsersForPersist(updated);
+    const rehydrated = normalizeBrowserIndexState(persisted);
+    expect(rehydrated.browsersById.b1?.routingMode).toBe("local");
+  });
+});
+
+it("persists profileSlug and allows switching profiles after navigation", () => {
+  const record = createBrowserRecord({
+    browserId: "tab-1",
+    initialUrl: "https://example.com",
+    now: 0,
+  });
+  let state = applyBrowserPatch(withRecords([record]), "tab-1", { profileSlug: "work" });
+  state = normalizeBrowserIndexState(sanitizeBrowsersForPersist(state));
+  expect(state.browsersById["tab-1"]).toMatchObject({
+    url: "https://example.com",
+    profileSlug: "work",
+  });
+
+  state = applyBrowserPatch(state, "tab-1", { profileSlug: "customer" });
+  expect(state.browsersById["tab-1"]?.profileSlug).toBe("customer");
+});
+
+it("restores legacy records on default and normalizes invalid profile slugs", () => {
+  const { profileSlug: _profileSlug, ...legacy } = createBrowserRecord({
+    browserId: "a",
+    initialUrl: undefined,
+    now: 0,
+  });
+  const { browsersById } = normalizeBrowserIndexState({
+    browsersById: {
+      a: legacy,
+      b: { ...legacy, browserId: "b", profileSlug: "work" },
+      c: { ...legacy, browserId: "c", profileSlug: "Invalid Slug" },
+    },
+  });
+  expect(browsersById.a?.profileSlug).toBe("default");
+  expect(browsersById.b?.profileSlug).toBe("work");
+  expect(browsersById.c?.profileSlug).toBe("default");
 });

@@ -92,7 +92,7 @@ describe("agent directory reconciliation", () => {
   it("keeps newer page metadata when a stale buffered upsert arrives", () => {
     const snapshotEntry = entry("agent", "running");
     const staleProject = {
-      ...snapshotEntry.project,
+      ...snapshotEntry.project!,
       projectName: "stale project",
     };
     const result = reconcileAgentDirectory({
@@ -122,13 +122,13 @@ describe("agent directory reconciliation", () => {
     expect({
       title: result[0]?.agent.title,
       status: result[0]?.agent.status,
-      projectName: result[0]?.project.projectName,
+      projectName: result[0]?.project?.projectName,
     }).toEqual({ title: "newer page", status: "running", projectName: "repo" });
   });
 
   it("takes the project of a newer buffered upsert", () => {
     const snapshotEntry = entry("agent", "idle");
-    const newerProject = { ...snapshotEntry.project, projectName: "renamed project" };
+    const newerProject = { ...snapshotEntry.project!, projectName: "renamed project" };
     const result = reconcileAgentDirectory({
       snapshot: [snapshotEntry],
       deltas: [
@@ -140,7 +140,7 @@ describe("agent directory reconciliation", () => {
       ],
     });
 
-    expect(result[0]?.project.projectName).toBe("renamed project");
+    expect(result[0]?.project?.projectName).toBe("renamed project");
   });
 
   it("clears a snapshot stop when a newer buffered upsert is running", () => {
@@ -199,6 +199,44 @@ describe("agent directory reconciliation", () => {
     });
   });
 
+  it("accepts session metrics from a stale buffered upsert without regressing metadata", () => {
+    const result = reconcileAgentDirectory({
+      snapshot: [
+        {
+          ...entry("agent", "idle"),
+          agent: {
+            ...snapshot("agent", "idle"),
+            title: "newer page",
+            updatedAt: "2026-07-12T12:00:00.000Z",
+            sessionMetrics: [{ label: "Cost", value: "$0.10" }],
+          },
+        },
+      ],
+      deltas: [
+        {
+          kind: "upsert",
+          agent: {
+            ...snapshot("agent", "running"),
+            title: "stale live",
+            updatedAt: "2026-07-12T11:00:00.000Z",
+            sessionMetrics: [{ label: "Cost", value: "$0.42" }],
+          },
+          project: entry("agent", "idle").project,
+        },
+      ],
+    });
+
+    expect({
+      title: result[0]?.agent.title,
+      status: result[0]?.agent.status,
+      sessionMetrics: result[0]?.agent.sessionMetrics,
+    }).toEqual({
+      title: "newer page",
+      status: "idle",
+      sessionMetrics: [{ label: "Cost", value: "$0.42" }],
+    });
+  });
+
   it("preserves usage when a stale buffered upsert omits it", () => {
     const result = reconcileAgentDirectory({
       snapshot: [
@@ -224,5 +262,25 @@ describe("agent directory reconciliation", () => {
     });
 
     expect(result[0]?.agent.lastUsage).toEqual({ inputTokens: 10, outputTokens: 5 });
+  });
+
+  it("keeps an agent with no project projectless through a buffered upsert", () => {
+    const projectless: FetchAgentsEntry = { agent: snapshot("scratch", "idle"), project: null };
+    const result = reconcileAgentDirectory({
+      snapshot: [projectless],
+      deltas: [
+        {
+          kind: "upsert",
+          agent: { ...snapshot("scratch", "running"), updatedAt: "2026-07-12T11:00:00.000Z" },
+          project: null,
+        },
+        { kind: "upsert", agent: snapshot("new-scratch", "idle"), project: null },
+      ],
+    });
+
+    expect(result.map(({ agent, project }) => [agent.id, agent.status, project])).toEqual([
+      ["scratch", "running", null],
+      ["new-scratch", "idle", null],
+    ]);
   });
 });

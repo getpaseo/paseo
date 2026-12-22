@@ -6,7 +6,16 @@ import { createE2ETestContext } from "./helpers/test-daemon.ts";
 import { connectToDaemon } from "../src/utils/client.ts";
 import { resolveCliVersion } from "../src/version.ts";
 
-const context = await createE2ETestContext();
+// Built-in usage sources discover accounts from the daemon's environment.
+const context = await createE2ETestContext({
+  baseEnv: {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+    TMPDIR: process.env.TMPDIR,
+  },
+});
 try {
   const directory = join(context.workDir, "usage-plugin");
   await mkdir(directory);
