@@ -14,6 +14,45 @@ export interface ElementCapture {
   channels: number;
 }
 
+export interface PixelBounds {
+  width: number;
+  height: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export type PixelPredicate = (r: number, g: number, b: number, x: number, y: number) => boolean;
+
+/** Walks an RGB capture once and reports how many pixels match and their inclusive bounding box. */
+export function scanPixels(
+  img: ElementCapture,
+  pred: PixelPredicate,
+): { count: number; bounds: PixelBounds | null } {
+  let count = 0;
+  let minX = img.width;
+  let minY = img.height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      const i = (y * img.width + x) * img.channels;
+      if (!pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!, x, y)) continue;
+      count++;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+  }
+  const bounds =
+    count === 0
+      ? null
+      : { width: maxX - minX + 1, height: maxY - minY + 1, minX, minY, maxX, maxY };
+  return { count, bounds };
+}
+
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
@@ -24,6 +63,8 @@ export interface GpuiDriver {
    * it can capture, so the request is retried (10 s) until it succeeds.
    */
   captureElement(tag: number): Promise<ElementCapture>;
+  /** Screenshots the entire active window (including modal overlays) and decodes it. */
+  captureWindow(): Promise<ElementCapture>;
   click(tag: number): Promise<void>;
   hover(tag: number): Promise<void>;
   pressKey(key: string): Promise<void>;
@@ -133,7 +174,10 @@ export async function connectGpuiDriver(options: {
     return (await nodes()).find((node) => node.component === "TextInput")!;
   }
 
-  async function captureElement(tag: number): Promise<ElementCapture> {
+  async function capture(
+    params: Record<string, unknown>,
+    failureMessage: string,
+  ): Promise<ElementCapture> {
     // The renderer rejects a capture until it has drawn a frame, so the request is retried. The poll
     // value is the rejection, so a timeout reports the driver's last reason.
     let png: string | undefined;
@@ -141,13 +185,13 @@ export async function connectGpuiDriver(options: {
       .poll(
         async () => {
           try {
-            png = (await request<{ png: string }>("screenshot", { tag })).png;
+            png = (await request<{ png: string }>("screenshot", params)).png;
             return undefined;
           } catch (error) {
             return String(error);
           }
         },
-        { timeout: 10_000, interval: 100, message: `screenshot of tag ${tag} failed` },
+        { timeout: 10_000, interval: 100, message: failureMessage },
       )
       .toBeUndefined();
     const bytes = Buffer.from(png as string, "base64");
@@ -156,6 +200,14 @@ export async function connectGpuiDriver(options: {
       .raw()
       .toBuffer({ resolveWithObject: true });
     return { bytes, data, width: info.width, height: info.height, channels: info.channels };
+  }
+
+  function captureElement(tag: number): Promise<ElementCapture> {
+    return capture({ tag }, `screenshot of tag ${tag} failed`);
+  }
+
+  function captureWindow(): Promise<ElementCapture> {
+    return capture({}, "window screenshot failed");
   }
 
   async function commandCenterOpen(): Promise<boolean> {
@@ -182,6 +234,7 @@ export async function connectGpuiDriver(options: {
     query,
     nodeWithId,
     captureElement,
+    captureWindow,
     click,
     hover,
     pressKey,

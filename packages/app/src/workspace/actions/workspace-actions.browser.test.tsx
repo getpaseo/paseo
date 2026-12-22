@@ -13,6 +13,7 @@ import {
   FOCUSED_PANE_PLACEMENT,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
+import { createSwitchDriver } from "@/test/workspace-switch";
 import { WorkspaceActions, type WorkspaceActionsProps } from "@/workspace/actions";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
@@ -29,8 +30,6 @@ const opened: string[] = [];
 const openSetupTab = () => {
   opened.push("setup");
 };
-const noop = () => {};
-const resolved = async () => {};
 const queryClient = new QueryClient();
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -50,27 +49,30 @@ function paneCount(): number {
   return layout ? collectAllPanes(layout.root).length : 0;
 }
 
-function mount(core: CoreRegistries, props: Partial<WorkspaceActionsProps> = {}) {
+type MountProps = Partial<WorkspaceActionsProps> & { mounted?: boolean };
+
+function mount(core: CoreRegistries, props: MountProps = {}) {
   const model = createTestWorkspaceScreenModel(WORKSPACE);
-  function Tree(treeProps: Partial<WorkspaceActionsProps>) {
+  const driver = createSwitchDriver(WORKSPACE);
+  function Tree({ mounted = true, ...actionProps }: MountProps) {
     return (
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
           <CoreRegistriesProvider registries={core}>
             <WorkspaceProvider workspace={WORKSPACE}>
               <WorkspaceScreenModelProvider model={model}>
-                <WorkspaceActions
-                  enabled
-                  focusedPane={readFocusedPane()}
-                  isGitCheckout
-                  showWorkspaceSetup={false}
-                  openSetupTab={openSetupTab}
-                  renameTab={noop}
-                  reloadAgent={resolved}
-                  copyFilePath={resolved}
-                  revealFileInFiles={resolved}
-                  {...treeProps}
-                />
+                <driver.Provider>
+                  {mounted ? (
+                    <WorkspaceActions
+                      enabled
+                      focusedPane={readFocusedPane()}
+                      isGitCheckout
+                      showWorkspaceSetup={false}
+                      openSetupTab={openSetupTab}
+                      {...actionProps}
+                    />
+                  ) : null}
+                </driver.Provider>
               </WorkspaceScreenModelProvider>
             </WorkspaceProvider>
           </CoreRegistriesProvider>
@@ -84,7 +86,8 @@ function mount(core: CoreRegistries, props: Partial<WorkspaceActionsProps> = {})
   act(() => root?.render(<Tree {...props} />));
   return {
     model,
-    rerender: (next: Partial<WorkspaceActionsProps>) => act(() => root?.render(<Tree {...next} />)),
+    rerender: (next: MountProps) => act(() => root?.render(<Tree {...next} />)),
+    switching: driver,
   };
 }
 
@@ -162,5 +165,17 @@ describe("WorkspaceActions", () => {
     // Next from the first tab is the second. A handler holding the render-one pane (second active)
     // would wrap to the first.
     expect(readFocusedPane().activeTabId).toBe(second);
+  });
+
+  it("binds after the reveal when mounted behind a switch cover", async () => {
+    const core = createCoreRegistries();
+    const view = mount(core, { mounted: false });
+    await view.switching.begin();
+
+    view.rerender({});
+    expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(false);
+
+    await view.switching.reveal();
+    expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import { createStreamPresentation } from "@/agent-stream/presentation";
 import { DatabaseSync } from "node:sqlite";
+import { createDeferred } from "@/test-utils/deferred";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import {
   createSqliteReplicaRowStore,
@@ -3063,5 +3064,262 @@ describe("archived timeline lifetime", () => {
 
     expect(timelineStatus(ARCHIVED)).toBe("cold");
     expect(residentAgentIds()).toEqual([]);
+  });
+});
+
+describe("TimelineReplica synchronous preparation", () => {
+  afterEach(() => {
+    useSessionStore.getState().clearSession(SERVER_ID);
+  });
+
+  function setupSession(agentId: string = AGENT_ID) {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    useSessionStore
+      .getState()
+      .setAgents(
+        SERVER_ID,
+        new Map([[agentId, normalizeAgentSnapshot(agentPayload(agentId), SERVER_ID)]]),
+      );
+  }
+
+  it("hydrates synchronously before any microtask tick and skips async readTimeline", async () => {
+    setupSession();
+    let asyncReads = 0;
+    let syncReads = 0;
+    let prepareAgentCalls = 0;
+    const prepareAgentDone = createDeferred();
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => {
+          asyncReads += 1;
+          return undefined;
+        },
+        readTimelineSync: () => {
+          syncReads += 1;
+          return cachedTimeline();
+        },
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: () => {
+        prepareAgentCalls += 1;
+        return prepareAgentDone.promise;
+      },
+    });
+
+    const preparation = replica.prepare(AGENT_ID);
+
+    const session = useSessionStore.getState().sessions[SERVER_ID];
+    const timeline = selectAgentTimelineState(session, AGENT_ID);
+    expect(syncReads).toBe(1);
+    expect(asyncReads).toBe(0);
+    expect(prepareAgentCalls).toBe(1);
+    expect(hasRestoredCachedTimeline(session, AGENT_ID)).toBe(true);
+    expect(timeline).toMatchObject({
+      status: "painted",
+      items: [expect.objectContaining({ id: "cached", text: "cached" })],
+    });
+    expect(replica.readCursor(AGENT_ID)).toEqual({ epoch: "epoch-1", endSeq: 4 });
+    expect(replica.readRange(AGENT_ID)).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 4 });
+
+    prepareAgentDone.resolve();
+    await preparation;
+    expect(asyncReads).toBe(0);
+  });
+
+  it("propagates prepareAgent rejection after synchronous hydration", async () => {
+    setupSession();
+    const failure = new Error("agent preparation failed");
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => undefined,
+        readTimelineSync: () => cachedTimeline(),
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => {
+        throw failure;
+      },
+    });
+
+    const preparation = replica.prepare(AGENT_ID);
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
+    ).toBe("painted");
+    await expect(preparation).rejects.toBe(failure);
+  });
+
+  it("marks a definitive sync cache miss (null) restored without calling async readTimeline", async () => {
+    setupSession();
+    let syncReads = 0;
+    let asyncReads = 0;
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => {
+          asyncReads += 1;
+          return cachedTimeline();
+        },
+        readTimelineSync: () => {
+          syncReads += 1;
+          return null;
+        },
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => undefined,
+    });
+
+    const preparation = replica.prepare(AGENT_ID);
+    const session = useSessionStore.getState().sessions[SERVER_ID];
+    expect(syncReads).toBe(1);
+    expect(asyncReads).toBe(0);
+    expect(hasRestoredCachedTimeline(session, AGENT_ID)).toBe(true);
+    expect(selectAgentTimelineState(session, AGENT_ID).status).toBe("cold");
+
+    await preparation;
+    expect(asyncReads).toBe(0);
+  });
+
+  it("falls back to async readTimeline when readTimelineSync returns undefined", async () => {
+    setupSession();
+    let syncReads = 0;
+    let asyncReads = 0;
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => {
+          asyncReads += 1;
+          return cachedTimeline();
+        },
+        readTimelineSync: () => {
+          syncReads += 1;
+          return undefined;
+        },
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => undefined,
+    });
+
+    const preparation = replica.prepare(AGENT_ID);
+    expect(syncReads).toBe(1);
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
+    ).toBe("cold");
+
+    await preparation;
+    expect(asyncReads).toBe(1);
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
+    ).toMatchObject({
+      status: "painted",
+      items: [expect.objectContaining({ id: "cached", text: "cached" })],
+    });
+    expect(replica.readRange(AGENT_ID)).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 4 });
+  });
+
+  it("skips readTimelineSync when the timeline is already synced", async () => {
+    setupSession();
+    applySynced(AGENT_ID, 10);
+    let syncReads = 0;
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => cachedTimeline(),
+        readTimelineSync: () => {
+          syncReads += 1;
+          return cachedTimeline();
+        },
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => undefined,
+    });
+
+    await replica.prepare(AGENT_ID);
+    expect(syncReads).toBe(0);
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
+    ).toBe("synced");
+  });
+
+  it("leaves cachedRanges unset for a display-only sync timeline", async () => {
+    setupSession();
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => undefined,
+        readTimelineSync: () => ({
+          agentId: AGENT_ID,
+          items: [item("display", "display", 2)],
+          range: null,
+          hasOlder: false,
+        }),
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => undefined,
+    });
+
+    const preparation = replica.prepare(AGENT_ID);
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
+    ).toMatchObject({
+      status: "painted",
+      items: [expect.objectContaining({ id: "display", text: "display" })],
+    });
+    expect(replica.readCursor(AGENT_ID)).toBeUndefined();
+    expect(replica.readRange(AGENT_ID)).toBeUndefined();
+    await preparation;
+  });
+
+  it("merges live stream items on the sync fast path before catch-up", async () => {
+    setupSession();
+    useSessionStore.getState().setAgentStreamState(SERVER_ID, AGENT_ID, {
+      tail: [],
+      head: [item("live", "live", 5)],
+    });
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => undefined,
+        readTimelineSync: () => cachedTimeline(),
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => undefined,
+    });
+
+    const preparation = replica.prepare(AGENT_ID);
+    const timeline = selectAgentTimelineState(
+      useSessionStore.getState().sessions[SERVER_ID],
+      AGENT_ID,
+    );
+    expect(timeline).toMatchObject({
+      status: "painted",
+      items: [expect.objectContaining({ id: "cached", text: "cached" })],
+    });
+    expect(replica.readRange(AGENT_ID)).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 4 });
+    expect(useSessionStore.getState().sessions[SERVER_ID]?.agentStreamHead.get(AGENT_ID)).toEqual([
+      expect.objectContaining({ id: "live", text: "live" }),
+    ]);
+    await preparation;
+  });
+
+  it("works unchanged when readTimelineSync is omitted (web/memory storage)", async () => {
+    setupSession();
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => cachedTimeline(),
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => undefined,
+    });
+
+    const preparation = replica.prepare(AGENT_ID);
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
+    ).toBe("cold");
+    await preparation;
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
+    ).toBe("painted");
   });
 });

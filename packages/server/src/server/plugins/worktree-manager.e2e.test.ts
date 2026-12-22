@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
+import { createGitFixture } from "../../test-utils/git-fixture.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { readPaseoWorktreeMetadata } from "../../utils/worktree-metadata.js";
@@ -28,11 +29,7 @@ function git(cwd: string, args: string[]): string {
 }
 
 async function createRepo(dir: string): Promise<string> {
-  await mkdir(dir, { recursive: true });
-  git(dir, ["init", "-b", "main"]);
-  await writeFile(path.join(dir, "README.md"), "hello\n");
-  git(dir, ["add", "README.md"]);
-  git(dir, ["commit", "-m", "initial"]);
+  await createGitFixture({ dir });
   return realpath(dir);
 }
 

@@ -871,37 +871,39 @@ test("speech config reads remain compatible with clients before features and fut
   ).toEqual({ provider: "future", region: "eu" });
 });
 
+const baseAgentSnapshot = {
+  id: "agent-1",
+  provider: "codex",
+  cwd: "/tmp/project",
+  model: null,
+  thinkingOptionId: null,
+  effectiveThinkingOptionId: null,
+  createdAt: "2026-11-22T00:00:00.000Z",
+  updatedAt: "2026-11-22T00:00:00.000Z",
+  lastUserMessageAt: null,
+  status: "idle" as const,
+  capabilities: {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: true,
+    supportsMcpServers: true,
+    supportsReasoningStream: true,
+    supportsToolInvocations: true,
+  },
+  currentModeId: null,
+  availableModes: [],
+  pendingPermissions: [],
+  persistence: null,
+  title: null,
+  labels: {},
+};
+
 describe("provider metrics", () => {
   const metrics = [
     { label: "Model", value: "gpt-5.5" },
     { label: "Cache", value: "82%", tone: "ok" },
   ];
-  const snapshot = {
-    id: "agent-1",
-    provider: "codex",
-    cwd: "/tmp/project",
-    model: null,
-    thinkingOptionId: null,
-    effectiveThinkingOptionId: null,
-    createdAt: "2026-11-22T00:00:00.000Z",
-    updatedAt: "2026-11-22T00:00:00.000Z",
-    lastUserMessageAt: null,
-    status: "idle",
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    },
-    currentModeId: null,
-    availableModes: [],
-    pendingPermissions: [],
-    persistence: null,
-    title: null,
-    labels: {},
-  };
+  const snapshot = baseAgentSnapshot;
   const turnCompleted = { type: "turn_completed", provider: "codex", turnId: "turn-1" };
   const entry = {
     provider: "codex",
@@ -1119,5 +1121,30 @@ describe("provider snapshot extends wire compatibility", () => {
       source: "custom",
       label: "Claude (Work)",
     });
+  });
+});
+
+describe("agent snapshot lastSettledTurnId compatibility", () => {
+  test("accepts lastSettledTurnId as a string, null, or omitted", () => {
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...baseAgentSnapshot,
+        lastSettledTurnId: "turn-42",
+      }).lastSettledTurnId,
+    ).toBe("turn-42");
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...baseAgentSnapshot,
+        lastSettledTurnId: null,
+      }).lastSettledTurnId,
+    ).toBeNull();
+    expect(AgentSnapshotPayloadSchema.parse(baseAgentSnapshot).lastSettledTurnId).toBeUndefined();
+  });
+
+  test("older clients without lastSettledTurnId ignore it on incoming snapshots", () => {
+    const legacySnapshot = AgentSnapshotPayloadSchema.omit({ lastSettledTurnId: true });
+    expect(
+      legacySnapshot.parse({ ...baseAgentSnapshot, lastSettledTurnId: "turn-42" }),
+    ).not.toHaveProperty("lastSettledTurnId");
   });
 });

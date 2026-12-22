@@ -488,19 +488,21 @@ paseo host rm hst_123
 
 :::
 
-:::entry[`paseo access <status|protect|invite|ls|revoke>` — 管理 Daemon 访问控制 {#paseo-access}]
-开启或关闭 daemon 访问保护，并管理账号、已配对设备和一次性邀请。既支持连接运行中的 daemon，也支持在本地 daemon 停止时直接操作 `paseo.db`。
+:::entry[`paseo access <status|enable|disable|require-relay-invites|invite|ls|revoke>` — 管理 Daemon 访问控制 {#paseo-access}]
+开启或关闭访问控制，并管理账号、已配对设备和一次性邀请。既支持连接运行中的 daemon，也支持在本地 daemon 停止时直接操作 `paseo.db`。
 
-| 子命令                     | 参数与行为                                                                                                                                                                                  |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `paseo access status`      | 显示 daemon 当前是开放还是受保护状态，以及你当前的账号身份。                                                                                                                                |
-| `paseo access protect`     | 仅允许已配对设备和有效邀请接入。`--off` 关闭保护；`--relay-only` 保持直连开放而仅保护中继连接。不会移除已设置的 daemon 密码。                                                               |
-| `paseo access invite`      | 创建一次性邀请。`--account <name>` 邀请新成员；`--add-device <accountId>` 为已有账号添加设备；`--role <collaborator\|owner>`（默认 `collaborator`）；`--expires <duration>`（默认 `24h`）。 |
-| `paseo access ls`          | 列出账号、已配对设备和待接受邀请。                                                                                                                                                          |
-| `paseo access revoke <id>` | 吊销账号（`acc_`）、设备（`cred_`）或邀请（`inv_`），并立即断开对应活跃会话。                                                                                                               |
+| 子命令                               | 参数与行为                                                                                                                                                                                  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo access status`                | 显示访问控制是否开启、中继是否要求邀请，以及你当前的账号身份。                                                                                                                              |
+| `paseo access enable`                | 要求已配对设备、邀请或 daemon 密码。同时要求中继连接提供邀请。                                                                                                                              |
+| `paseo access disable`               | 允许直接网络客户端无需配对即可连接。设置了 daemon 密码时会失败。                                                                                                                            |
+| `paseo access require-relay-invites` | 要求中继连接提供邀请，直连保持开放。无法撤销。                                                                                                                                              |
+| `paseo access invite`                | 创建一次性邀请。`--account <name>` 邀请新成员；`--add-device <accountId>` 为已有账号添加设备；`--role <collaborator\|owner>`（默认 `collaborator`）；`--expires <duration>`（默认 `24h`）。 |
+| `paseo access ls`                    | 列出账号、已配对设备和待接受邀请。                                                                                                                                                          |
+| `paseo access revoke <id>`           | 吊销账号（`acc_`）、设备（`cred_`）或邀请（`inv_`），并立即断开对应活跃会话。                                                                                                               |
 
 ```bash
-paseo access protect
+paseo access enable
 paseo access invite --account Alex --role collaborator --expires 1h
 paseo access invite --add-device owner
 paseo access ls

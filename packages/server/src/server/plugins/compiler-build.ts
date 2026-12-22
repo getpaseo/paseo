@@ -269,7 +269,11 @@ function fixHermesInteropLoopBinding(code: string): string {
   // the final loop binding, so every named import can resolve to the last export.
   // Bind each key in its own closure while keeping host module getters lazy so
   // enumerating a host namespace (such as react-native) never triggers unrelated getters.
-  return code.replaceAll("get: () => from[key]", "get: ((k) => () => from[k])(key)");
+  // esbuild suffixes both bindings when plugin globals collide. Match only its helper.
+  return code.replace(
+    /^([ \t]+__defProp\d*\(to\d*, (key\d*), \{ get: )\(\) => (from\d*)\[\2\](?=, enumerable:)/m,
+    "$1((k) => () => $3[k])($2)",
+  );
 }
 
 async function minifyClientBundle(code: string): Promise<string> {

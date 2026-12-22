@@ -220,7 +220,7 @@ See [Security overview](/docs/security) and [Relay encryption](/docs/security/re
 ## See also
 
 - [Docker](/docs/server/docker): Official container image with the bundled web UI enabled by default.
-- [Access & permissions](/docs/server/access-and-permissions): Daemon passwords, protected access mode, and device invitations.
+- [Access & permissions](/docs/server/access-and-permissions): Daemon passwords, access control, and device invitations.
 - [Configuration](/docs/configuration): `config.json` settings and environment variables.
 - [CLI reference](/docs/reference/cli): Complete `paseo daemon` commands.
 - [Community projects](/docs/community): Community-built self-hosting tools.

@@ -1937,10 +1937,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): Promise<WorkspaceGitBranchValidationResult> {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
-    const normalizedRef = ref.trim();
-    const key = `${normalizedCwd.length}:${normalizedCwd}\0${normalizedRef}`;
+    const key = JSON.stringify(["branch-validation", normalizedCwd, ref]);
     return this.readAuxiliaryCache(this.branchValidationCache, key, options, () =>
-      this.deps.resolveBranchCheckout(normalizedCwd, normalizedRef),
+      this.deps.resolveBranchCheckout(normalizedCwd, ref),
     );
   }
 
@@ -2191,7 +2190,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target && !target.closed) {
       target.latestGitLoadedAtMs = null;
       target.latestForgeLoadedAtMs = null;
-      target.latestFingerprint = null;
+      target.lastEmittedSnapshot = null;
       if (target.refreshState.status === "in-flight") {
         target.refreshState.invalidated = true;
       }
@@ -2464,7 +2463,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.latestForge = retained.snapshot.forge;
     target.latestForgeWeb = retained.forgeWeb;
     target.latestSnapshot = retained.snapshot;
-    target.latestFingerprint = JSON.stringify(retained.snapshot);
+    target.lastEmittedSnapshot = retained.snapshot;
     target.retainedPullRequestLookupTarget = retained.pullRequestLookupTarget;
     if (retained.forgeLoaded && snapshotHasLoadedForge(retained.snapshot)) {
       target.latestForgeLoadedAtMs = this.deps.now().getTime();

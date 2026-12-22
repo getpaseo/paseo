@@ -1271,6 +1271,37 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     }
   });
 
+  it("gives the docked LeftSidebar a 1px idle divider and a hover line that never changes its view tree", async () => {
+    const initialPanelState = usePanelStore.getState();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      await setBrowserViewport(1280, 800);
+      await act(async () => {
+        root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={false} />);
+      });
+      const find = (testId: string) => {
+        const element = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+        if (!element) throw new Error(`Nothing rendered as ${testId}`);
+        return element;
+      };
+      const handle = find("left-sidebar-resize-handle");
+      const highlight = find("left-sidebar-resize-handle-highlight");
+      expect(getComputedStyle(highlight).opacity).toBe("0");
+
+      const line = find("dock-divider-right").getBoundingClientRect();
+      expect(line.width).toBe(1);
+      expect(highlight.getBoundingClientRect().right).toBe(line.x);
+
+      await act(() => userEvent.hover(handle));
+      await expect.poll(() => getComputedStyle(highlight).opacity).toBe("0.25");
+      expect(highlight.getBoundingClientRect().width).toBe(1);
+      expect(find("left-sidebar-resize-handle-highlight")).toBe(highlight);
+      await act(() => userEvent.unhover(handle));
+    } finally {
+      usePanelStore.setState(initialPanelState, true);
+    }
+  });
+
   it("keeps WorkspaceCenterColumn mounted and preserves unsent draft across floating, compact, and full chrome", async () => {
     await setBrowserViewport(480, 800);
     await act(async () => {
