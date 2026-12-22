@@ -40,6 +40,7 @@ import {
   type SwitchPresentation,
   type WorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { SettledPanelContext, createSettledPanelStore } from "@/mobile-panels/settled-panel";
 import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { PaneFocusProvider } from "@/panels/pane-context";
@@ -492,6 +493,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
             opened.push(dest);
             events.push(`open:${dest.serverId}:${dest.workspaceId}`);
           },
+          afterPaint: createManualAfterPaintScheduler(),
         });
 
         const baseCommand = createWorkspaceSwitchCommand({

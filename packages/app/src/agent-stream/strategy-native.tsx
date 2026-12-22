@@ -33,6 +33,7 @@ import { useTranslation } from "react-i18next";
 import type { StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { useCenterRegionLayout, type CenterRegionGeometry } from "@/shell-layout";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
@@ -172,7 +173,9 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
   };
 }
 
-function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
+function NativeStreamViewport(
+  props: StreamRenderInput & { strategy: StreamStrategy; afterPaint: AfterPaintScheduler },
+) {
   const {
     contentMaxWidth,
     readingRowReplacements,
@@ -199,6 +202,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     listStyle,
     baseListContentContainerStyle,
     strategy,
+    afterPaint,
   } = props;
   const isActive = useRetainedPanelActive();
   const centerLayout = useCenterRegionLayout();
@@ -219,10 +223,14 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const { t } = useTranslation();
   const { renderHistoryMountedRow, renderLiveHeadRow, renderLiveAuxiliary } = renderers;
   const listRef = useRef<LegendListRef>(null);
-  // LegendList places the rows once, behind a hidden reveal, when the list mounts.
+  // LegendList places the rows once, behind a hidden reveal, when the list mounts. The ref records
+  // that at once. The state follows once the revealed frame is on screen, which keeps the end pin
+  // swap and the draw distance expansion off that frame.
   const [isListPlaced, setIsListPlaced] = useState(false);
-  const isListPlacedRef = useRef(isListPlaced);
-  isListPlacedRef.current = isListPlaced;
+  const isListPlacedRef = useRef(false);
+  const cancelPlacedCommitRef = useRef<(() => void) | null>(null);
+  // Cancelled on unmount only: a tab retarget keeps this list, and it reports ready just once.
+  useEffect(() => () => cancelPlacedCommitRef.current?.(), []);
   const streamViewportMetricsRef = useRef({
     containerKey: "native-virtualized",
     contentHeight: 0,
@@ -804,7 +812,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
   const handleListPlaced = useStableEvent(() => {
     isListPlacedRef.current = true;
-    setIsListPlaced(true);
+    cancelPlacedCommitRef.current?.();
+    cancelPlacedCommitRef.current = afterPaint.schedule(() => setIsListPlaced(true));
     const metrics = streamViewportMetricsRef.current;
     // LegendList records the authoritative settled offset before firing `onReady`; read it
     // directly when native initial end-pinning settles without an `onScroll` event.
@@ -958,9 +967,13 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   );
 }
 
-export function createNativeStreamStrategy(): StreamStrategy {
+export function createNativeStreamStrategy({
+  afterPaint = afterPaintScheduler,
+}: { afterPaint?: AfterPaintScheduler } = {}): StreamStrategy {
   const strategy = createStreamStrategy({
-    render: (renderInput) => <NativeStreamViewport {...renderInput} strategy={strategy} />,
+    render: (renderInput) => (
+      <NativeStreamViewport {...renderInput} strategy={strategy} afterPaint={afterPaint} />
+    ),
     orderTailReverse: false,
     orderHeadReverse: false,
     assistantTurnTraversalStep: -1,

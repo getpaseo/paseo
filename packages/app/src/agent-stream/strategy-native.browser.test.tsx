@@ -9,6 +9,7 @@ import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
 import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
@@ -186,39 +187,41 @@ describe("NativeStreamViewport", () => {
     return act(async () => {
       root.render(
         <Shell>
-          <View style={FILL}>
-            {options.strategy.render({
-              agentId: options.agentId,
-              ...mountedHistory(options.rows),
-              renderers: {
-                renderHistoryVirtualizedRow: () => null,
-                renderHistoryMountedRow: (item) => (
-                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                ),
-                renderLiveHeadRow: (item) => (
-                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                ),
-                renderLiveAuxiliary: () => null,
-              },
-              listEmptyComponent: null,
-              viewportRef,
-              routeBottomAnchorRequest: null,
-              isAuthoritativeHistoryReady: true,
-              isInitialHistoryLoading: false,
-              revealInitialHistory: true,
-              onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
-              onNearBottomChange: options.onNearBottomChange ?? (() => {}),
-              onNearHistoryStart: loadNoHistory,
-              isLoadingOlderHistory: false,
-              hasOlderHistory: false,
-              olderHistoryProgressKey: null,
-              scrollEnabled: true,
-              listStyle: FILL,
-              baseListContentContainerStyle: undefined,
-              forwardListContentContainerStyle: undefined,
-              contentMaxWidth: undefined,
-            })}
-          </View>
+          <Profiler id="timeline" onRender={countCommit}>
+            <View style={FILL}>
+              {options.strategy.render({
+                agentId: options.agentId,
+                ...mountedHistory(options.rows),
+                renderers: {
+                  renderHistoryVirtualizedRow: () => null,
+                  renderHistoryMountedRow: (item) => (
+                    <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                  ),
+                  renderLiveHeadRow: (item) => (
+                    <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                  ),
+                  renderLiveAuxiliary: () => null,
+                },
+                listEmptyComponent: null,
+                viewportRef,
+                routeBottomAnchorRequest: null,
+                isAuthoritativeHistoryReady: true,
+                isInitialHistoryLoading: false,
+                revealInitialHistory: true,
+                onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+                onNearBottomChange: options.onNearBottomChange ?? (() => {}),
+                onNearHistoryStart: loadNoHistory,
+                isLoadingOlderHistory: false,
+                hasOlderHistory: false,
+                olderHistoryProgressKey: null,
+                scrollEnabled: true,
+                listStyle: FILL,
+                baseListContentContainerStyle: undefined,
+                forwardListContentContainerStyle: undefined,
+                contentMaxWidth: undefined,
+              })}
+            </View>
+          </Profiler>
         </Shell>,
       );
     });
@@ -256,6 +259,55 @@ describe("NativeStreamViewport", () => {
     await expect.poll(countRenderedRows).toBeGreaterThan((rowsAtFirstVisibility ?? 0) + 4);
     // Check the full event sequence after expansion finishes so late duplicates fail.
     expect(visibilityEvents).toEqual([false, true]);
+  });
+
+  async function placeListWithHeldFrame() {
+    const afterPaint = createManualAfterPaintScheduler();
+    const strategy = createNativeStreamStrategy({ afterPaint });
+    const visibilityEvents: boolean[] = [];
+    const render = (agentId: string) =>
+      renderMountedHistory({
+        strategy,
+        agentId,
+        rows: makeRows(ROW_COUNT),
+        onInitialHistoryVisibilityChange: (visible) => visibilityEvents.push(visible),
+      });
+    await render("agent-1");
+    await expect.poll(() => visibilityEvents.at(-1)).toBe(true);
+    return { afterPaint, visibilityEvents, render };
+  }
+
+  it("reports the placed list at once and widens it only after that frame paints", async () => {
+    const { afterPaint } = await placeListWithHeldFrame();
+    const rowsAtPlacement = countRenderedRows();
+    expect(afterPaint.scheduledCount()).toBe(1);
+    await waitForCommitsToStop();
+    expect(countRenderedRows()).toBe(rowsAtPlacement);
+
+    act(() => afterPaint.run());
+
+    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 4);
+  });
+
+  it("keeps the pending commit when the tab retargets to another agent", async () => {
+    const { afterPaint, visibilityEvents, render } = await placeListWithHeldFrame();
+    const rowsAtPlacement = countRenderedRows();
+
+    visibilityEvents.length = 0;
+    await render("agent-2");
+    expect(visibilityEvents).toEqual([true]);
+    expect(afterPaint.scheduledCount()).toBe(1);
+    act(() => afterPaint.run());
+
+    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 4);
+  });
+
+  it("drops the pending commit when the list unmounts before the paint", async () => {
+    const { afterPaint } = await placeListWithHeldFrame();
+
+    act(() => root.render(null));
+
+    expect(afterPaint.scheduledCount()).toBe(0);
   });
 
   it.each([

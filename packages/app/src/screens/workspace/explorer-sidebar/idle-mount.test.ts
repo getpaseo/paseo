@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createWorkspaceSwitch } from "@/mobile-panels/workspace-switch";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { scheduleExplorerIdleMount } from "./idle-mount";
 
 function createSchedulerFixture(options?: { startActive?: boolean }) {
@@ -7,10 +8,12 @@ function createSchedulerFixture(options?: { startActive?: boolean }) {
   let mounted = 0;
   let requestCount = 0;
   const pending = new Map<number, () => void>();
+  const afterPaint = createManualAfterPaintScheduler();
   const controller = createWorkspaceSwitch({
     present() {},
     prepare: () => () => {},
     navigate() {},
+    afterPaint,
   });
 
   if (options?.startActive) {
@@ -18,7 +21,7 @@ function createSchedulerFixture(options?: { startActive?: boolean }) {
   }
 
   const cancel = scheduleExplorerIdleMount({
-    isSwitchActive: () => controller.getSnapshot() !== null,
+    isSwitchActive: controller.isActive,
     subscribeSwitch: controller.subscribeActivity,
     requestIdle(callback) {
       requestCount += 1;
@@ -35,6 +38,7 @@ function createSchedulerFixture(options?: { startActive?: boolean }) {
   });
 
   return {
+    afterPaint,
     controller,
     cancel,
     get mounted() {
@@ -78,7 +82,8 @@ describe("scheduleExplorerIdleMount", () => {
     const destination = f.controller.getOpeningDestination("srv", "ws-b")!;
     destination.laidOut();
     destination.present({ kind: "fallthrough", view: "chat" });
-    expect(f.controller.getSnapshot()).toBeNull();
+    expect(f.requestCount).toBe(0);
+    f.afterPaint.run();
     expect(f.requestCount).toBe(1);
     expect(f.flushOne()).toBe(true);
     expect(f.mounted).toBe(1);
