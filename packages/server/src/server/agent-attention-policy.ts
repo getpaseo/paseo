@@ -4,6 +4,9 @@ export const PRESENCE_THRESHOLD_MS = 180_000;
 
 export interface ClientPresenceState {
   appVisible: boolean;
+  // The client's window is the focused one. A visible window in the background is not
+  // the user looking at the agent.
+  windowFocused: boolean;
   lastActivityAtMs: number | null;
   focusedAgentId: string | null;
   focusedTerminalId: string | null;
@@ -20,7 +23,7 @@ export interface NotificationPlan {
 
 interface ComputeNotificationPlanInput {
   allStates: ClientPresenceState[];
-  // A present, app-visible client focused on the attention target suppresses the
+  // A present, app-visible, window-focused client on the attention target suppresses the
   // notification entirely. Pass null when the target should not suppress notifications.
   focusTarget: AttentionFocusTarget | null;
   // Whether a push notification is allowed when no client is present.
@@ -60,7 +63,7 @@ export function computeNotificationPlan({
       continue;
     }
 
-    if (state.appVisible && isFocusedOnTarget(state, focusTarget)) {
+    if (state.appVisible && state.windowFocused && isFocusedOnTarget(state, focusTarget)) {
       return { inAppRecipientIndex: null, shouldPush: false, suppressedByFocus: true };
     }
 

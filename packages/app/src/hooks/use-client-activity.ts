@@ -4,6 +4,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getIsElectron, isWeb, isNative } from "@/constants/platform";
 import { readDesktopSystemIdleTimeMs } from "@/desktop/electron/idle";
 import { invokeDesktopCommand } from "@/desktop/electron/invoke";
+import { getIsWindowFocused } from "@/utils/app-visibility";
 import {
   type ClientActivityTracker,
   createClientActivityTracker,
@@ -52,6 +53,7 @@ export function useClientActivity({
       initialFocusedAgentId: focusedAgentId,
       initialFocusedTerminalId: focusedTerminalId,
       initialAppVisible: AppState.currentState === "active",
+      initialWindowFocused: getIsWindowFocused(),
       now: () => Date.now(),
       onAppResumed: (awayMs) => onAppResumedRef.current?.(awayMs),
     });
@@ -86,16 +88,32 @@ export function useClientActivity({
       tracker.maybeSendImmediateHeartbeat();
     };
 
+    // Electron keeps document.visibilityState at "visible" when another application is
+    // in front, so focus is reported on its own signal and sent as soon as it changes
+    // instead of waiting for the next heartbeat.
+    const handleWindowFocus = () => {
+      tracker.notifyWindowFocus(true);
+      handleUserActivity();
+    };
+
+    const handleWindowBlur = () => {
+      if (tracker.notifyWindowFocus(false).changed) {
+        tracker.sendHeartbeat();
+      }
+    };
+
     const handleVisibilityChange = () => {
       const visible = document.visibilityState === "visible";
       const { changed } = tracker.notifyAppVisibility(visible);
+      tracker.notifyWindowFocus(getIsWindowFocused());
       if (changed && visible) {
         tracker.maybeSendImmediateHeartbeat();
       }
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("focus", handleUserActivity);
+    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("blur", handleWindowBlur);
     window.addEventListener("pointerdown", handleUserActivity, { passive: true });
     window.addEventListener("keydown", handleUserActivity);
     window.addEventListener("wheel", handleUserActivity, { passive: true });
@@ -103,7 +121,8 @@ export function useClientActivity({
 
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("focus", handleUserActivity);
+      window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("pointerdown", handleUserActivity);
       window.removeEventListener("keydown", handleUserActivity);
       window.removeEventListener("wheel", handleUserActivity);

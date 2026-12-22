@@ -8,6 +8,9 @@ export interface HeartbeatPayload {
   focusedTerminalId: string | null;
   lastActivityAt: string;
   appVisible: boolean;
+  // A visible window is not necessarily the focused one: with another app in front,
+  // the document stays visible while the user is looking somewhere else.
+  windowFocused: boolean;
   appVisibilityChangedAt?: string;
 }
 
@@ -22,6 +25,7 @@ export interface ClientActivityTrackerInput {
   initialFocusedAgentId: string | null;
   initialFocusedTerminalId: string | null;
   initialAppVisible: boolean;
+  initialWindowFocused: boolean;
   now: () => number;
   onAppResumed?: (awayMs: number) => void;
 }
@@ -32,6 +36,7 @@ export interface ClientActivityTracker {
   setFocusedAgentId(id: string | null): void;
   setFocusedTerminalId(id: string | null): void;
   notifyAppVisibility(visible: boolean): { changed: boolean };
+  notifyWindowFocus(focused: boolean): { changed: boolean };
   notifySystemIdleMs(idleMs: number | null): void;
   sendHeartbeat(): void;
 }
@@ -42,6 +47,7 @@ export function createClientActivityTracker(
   const { client, deviceType, now, onAppResumed } = input;
   let lastActivityAtMs = now();
   let appVisible = input.initialAppVisible;
+  let windowFocused = input.initialWindowFocused;
   let appVisibilityChangedAtMs = now();
   let backgroundedAtMs: number | null = appVisible ? null : now();
   let focusedAgentId = input.initialFocusedAgentId;
@@ -56,6 +62,7 @@ export function createClientActivityTracker(
       focusedTerminalId,
       lastActivityAt: new Date(lastActivityAtMs).toISOString(),
       appVisible,
+      windowFocused,
       appVisibilityChangedAt: new Date(appVisibilityChangedAtMs).toISOString(),
     });
   }
@@ -101,6 +108,11 @@ export function createClientActivityTracker(
         onAppResumed?.(Math.max(0, now() - at));
       }
       recordUserActivity();
+      return { changed: true };
+    },
+    notifyWindowFocus(focused) {
+      if (windowFocused === focused) return { changed: false };
+      windowFocused = focused;
       return { changed: true };
     },
     notifySystemIdleMs(idleMs) {
