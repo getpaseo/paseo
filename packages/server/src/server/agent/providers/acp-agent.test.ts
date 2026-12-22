@@ -7182,6 +7182,90 @@ describe("deriveModelDefinitionsFromACP default thinking level", () => {
 
     expect(models.find((model) => model.id === "flash")?.defaultThinkingOptionId).toBeUndefined();
   });
+
+  test("prefers configOptions model selector over legacy models.availableModels while preserving matching metadata", () => {
+    const models = deriveModelDefinitionsFromACP(
+      "acp",
+      {
+        currentModelId: "auto",
+        availableModels: [
+          { modelId: "auto", name: "Auto" },
+          { modelId: "doubao-seed-2.2-turbo/low", name: "Seed-2.2-Turbo (low)" },
+          { modelId: "doubao-seed-2.2-turbo/high", name: "Seed-2.2-Turbo (high)" },
+          {
+            modelId: "Hybrid-Model",
+            name: "Hybrid Model",
+            description: "Legacy description",
+            _meta: {
+              reasoningEffort: "high",
+              reasoningEfforts: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+            },
+          },
+        ],
+      },
+      [
+        {
+          id: "provider",
+          name: "Provider",
+          category: "model",
+          type: "select",
+          currentValue: "gateway",
+          options: [{ value: "gateway", name: "Gateway" }],
+        },
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "Auto",
+          options: [
+            { value: "Auto", name: "Auto" },
+            { value: "Seed-2.2-Turbo", name: "Seed-2.2-Turbo" },
+            { value: "Hybrid-Model", name: "Hybrid Model" },
+          ],
+        },
+      ],
+    );
+
+    expect(models).toEqual([
+      {
+        provider: "acp",
+        id: "Auto",
+        label: "Auto",
+        description: undefined,
+        isDefault: true,
+        thinkingOptions: undefined,
+        defaultThinkingOptionId: undefined,
+        metadata: undefined,
+      },
+      {
+        provider: "acp",
+        id: "Seed-2.2-Turbo",
+        label: "Seed-2.2-Turbo",
+        description: undefined,
+        isDefault: false,
+        thinkingOptions: undefined,
+        defaultThinkingOptionId: undefined,
+        metadata: undefined,
+      },
+      {
+        provider: "acp",
+        id: "Hybrid-Model",
+        label: "Hybrid Model",
+        description: "Legacy description",
+        isDefault: false,
+        thinkingOptions: [
+          { id: "low", label: "Low", description: undefined, isDefault: false },
+          { id: "high", label: "High", description: undefined, isDefault: true },
+        ],
+        defaultThinkingOptionId: "high",
+        metadata: undefined,
+      },
+    ]);
+  });
 });
 
 describe("ACPAgentClient.importSession native title preservation", () => {
@@ -7553,4 +7637,635 @@ rl.on("line", (line) => {
       );
     },
   );
+});
+
+describe("ACPAgentSession startup model without thought_level", () => {
+  async function writeStartupAutoAcpScript(dir: string): Promise<string> {
+    const scriptPath = path.join(dir, "fake-auto-startup-acp.mjs");
+    const script = `import { createInterface } from "node:readline";
+
+let currentModel = "Auto";
+let currentLevel = null;
+
+function buildConfigOptions() {
+  const options = [
+    {
+      type: "select",
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: currentModel,
+      options: [
+        { value: "Auto", name: "Auto" },
+        { value: "Seed-2.2-Turbo", name: "Seed-2.2-Turbo" },
+      ],
+    },
+  ];
+  if (currentModel === "Seed-2.2-Turbo") {
+    options.push({
+      type: "select",
+      id: "reasoning_effort",
+      name: "Reasoning",
+      category: "thought_level",
+      currentValue: currentLevel ?? "high",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    });
+  }
+  return options;
+}
+
+const send = (payload) => process.stdout.write(JSON.stringify(payload) + "\\n");
+const rl = createInterface({ input: process.stdin });
+rl.on("close", () => process.exit(0));
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { close: {} } },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    setImmediate(() => process.exit(0));
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "auto-session-1",
+        models: {
+          currentModelId: "auto",
+          availableModels: [
+            { modelId: "auto", name: "Auto" },
+            { modelId: "doubao-seed-2.2-turbo/low", name: "Seed-2.2-Turbo (low)" },
+          ],
+        },
+        configOptions: buildConfigOptions(),
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/set_config_option") {
+    const { configId, value } = msg.params ?? {};
+    if (configId === "model") {
+      currentModel = value;
+      currentLevel = value === "Seed-2.2-Turbo" ? "high" : null;
+      send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    if (configId === "reasoning_effort" && currentModel === "Seed-2.2-Turbo") {
+      currentLevel = value;
+      send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Invalid params" } });
+    return;
+  }
+  if (msg.id !== undefined) {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+});
+`;
+    await writeFile(scriptPath, script, "utf8");
+    return scriptPath;
+  }
+
+  async function openAutoSession(options?: { model?: string; thinkingOptionId?: string }) {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-auto-startup-"));
+    onTestFinished(() =>
+      rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+    );
+    const client = new ACPAgentClient({
+      provider: "acp",
+      logger: createTestLogger(),
+      defaultCommand: [process.execPath, await writeStartupAutoAcpScript(dir)],
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: false,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+    });
+    const session = await client.createSession({ provider: "acp", cwd: dir, ...options });
+    onTestFinished(() => session.close());
+    return session;
+  }
+
+  test("prefers configOptions current model over legacy models.currentModelId and applies thinking after switching away from Auto", async () => {
+    const defaultSession = await openAutoSession();
+    await expect(defaultSession.getRuntimeInfo()).resolves.toMatchObject({
+      model: "Auto",
+      thinkingOptionId: null,
+    });
+
+    const reasoningSession = await openAutoSession({
+      model: "Seed-2.2-Turbo",
+      thinkingOptionId: "low",
+    });
+    await expect(reasoningSession.getRuntimeInfo()).resolves.toMatchObject({
+      model: "Seed-2.2-Turbo",
+      thinkingOptionId: "low",
+    });
+  });
+
+  test("rejects an explicit thinking option on a startup model without thought_level instead of reporting it as active", async () => {
+    await expect(openAutoSession({ model: "Auto", thinkingOptionId: "low" })).rejects.toThrow(
+      /does not expose ACP thought-level selection/i,
+    );
+  });
+
+  test("clears thinkingOptionId when config_option_update switches to a model without thought_level", async () => {
+    const session = createSession();
+    const internals = asInternals<ACPSessionInternals>(session);
+
+    internals.translateSessionUpdate({
+      sessionUpdate: "config_option_update",
+      configOptions: [
+        selectConfigOption("model", ["Auto", "Seed-2.2-Turbo"], "Seed-2.2-Turbo"),
+        selectConfigOption("thought_level", ["low", "high"], "high"),
+      ],
+    });
+    await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+      model: "Seed-2.2-Turbo",
+      thinkingOptionId: "high",
+    });
+
+    const events = internals.translateSessionUpdate({
+      sessionUpdate: "config_option_update",
+      configOptions: [selectConfigOption("model", ["Auto", "Seed-2.2-Turbo"], "Auto")],
+    });
+    expect(events).toMatchObject([
+      {
+        type: "model_changed",
+        runtimeInfo: { model: "Auto", thinkingOptionId: null },
+      },
+      {
+        type: "thinking_option_changed",
+        thinkingOptionId: null,
+      },
+    ]);
+    await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+      model: "Auto",
+      thinkingOptionId: null,
+    });
+  });
+});
+
+describe("ACPAgentClient per-model thinking probe (probeModelThinking)", () => {
+  function thinkingIds(model: { thinkingOptions?: Array<{ id: string }> }) {
+    return model.thinkingOptions?.map((option) => option.id);
+  }
+
+  function createInMemoryAcpCatalogClient(options: {
+    agent: Agent;
+    providerId?: string;
+    probeModelThinking?: boolean;
+  }) {
+    const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();
+    const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
+    let agentConnection!: AgentSideConnection;
+
+    class InMemoryCatalogClient extends GenericACPAgentClient {
+      protected override async spawnProcess(
+        _launchEnv?: Record<string, string>,
+        spawnOptions?: { client?: Client },
+      ): Promise<SpawnedACPProcess> {
+        agentConnection = new AgentSideConnection(
+          () => options.agent,
+          ndJsonStream(agentToClient.writable, clientToAgent.readable),
+        );
+        const client = spawnOptions?.client ?? this.buildProbeClient();
+        const connection = new ClientSideConnection(
+          () => client,
+          ndJsonStream(clientToAgent.writable, agentToClient.readable),
+        );
+        const initialize = await connection.initialize({ protocolVersion: PROTOCOL_VERSION });
+        return { child: createProbeChildStub(), connection, initialize };
+      }
+
+      protected override async closeProbe(): Promise<void> {}
+    }
+
+    const client = new InMemoryCatalogClient({
+      logger: createTestLogger(),
+      command: ["test-acp"],
+      providerId: options.providerId ?? "custom-acp",
+      ...(options.probeModelThinking !== undefined
+        ? { probeModelThinking: options.probeModelThinking }
+        : {}),
+    });
+    return { client, getAgentConnection: () => agentConnection };
+  }
+
+  test("probes per-model thought_level when startup default model has no thought_level, skips startup and _meta models, and restores initial model", async () => {
+    const switches: string[] = [];
+    let activeModel = "Auto";
+
+    const thinkingByModel: Record<string, { current: string; values: string[] } | null> = {
+      Auto: null,
+      "Seed-2.2-Turbo": { current: "high", values: ["low", "high"] },
+      "DeepSeek-V4.1-Flash": { current: "high", values: ["low", "high", "xhigh"] },
+      "Coze-2.2-Turbo": null,
+      "Meta-Declared": { current: "high", values: ["off", "high"] },
+    };
+
+    const buildConfigOptions = (): SessionConfigOption[] => {
+      const options: SessionConfigOption[] = [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: activeModel,
+          options: [
+            { value: "Auto", name: "Auto" },
+            { value: "Seed-2.2-Turbo", name: "Seed-2.2-Turbo" },
+            { value: "DeepSeek-V4.1-Flash", name: "DeepSeek-V4.1-Flash" },
+            { value: "Coze-2.2-Turbo", name: "Coze-2.2-Turbo" },
+            {
+              value: "Meta-Declared",
+              name: "Meta Declared",
+              _meta: { thinking_levels: ["off", "high"] },
+            },
+          ],
+        },
+      ];
+      const thinking = thinkingByModel[activeModel];
+      if (thinking) {
+        options.push({
+          id: "reasoning_effort",
+          name: "Reasoning",
+          category: "thought_level",
+          type: "select",
+          currentValue: thinking.current,
+          options: thinking.values.map((value) => ({ value, name: value })),
+        });
+      }
+      return options;
+    };
+
+    const agent: Agent = {
+      async initialize() {
+        return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+      },
+      async newSession() {
+        activeModel = "Auto";
+        return {
+          sessionId: "probe-auto-1",
+          models: {
+            currentModelId: "auto",
+            availableModels: [
+              { modelId: "auto", name: "Auto" },
+              { modelId: "doubao-seed-2.2-turbo/low", name: "Seed-2.2-Turbo (low)" },
+            ],
+          },
+          configOptions: buildConfigOptions(),
+        };
+      },
+      async setSessionConfigOption({ configId, value }) {
+        if (configId === "model") {
+          switches.push(value);
+          activeModel = value;
+        }
+        return { configOptions: buildConfigOptions() };
+      },
+      async prompt() {
+        throw new Error("Catalog discovery must not send a prompt");
+      },
+      async authenticate() {},
+      async cancel() {},
+    };
+
+    const withoutProbe = createInMemoryAcpCatalogClient({ agent });
+    const unprobed = await withoutProbe.client.fetchCatalog({
+      scope: "workspace",
+      cwd: "/tmp/acp-no-probe",
+      force: false,
+    });
+    expect(switches).toEqual([]);
+    expect(unprobed.models.find((m) => m.id === "Seed-2.2-Turbo")?.thinkingOptions).toBeUndefined();
+
+    const withProbe = createInMemoryAcpCatalogClient({ agent });
+    const probed = await withProbe.client.fetchCatalog({
+      scope: "workspace",
+      cwd: "/tmp/acp-with-probe",
+      force: false,
+      providerOptions: { probeModelThinking: true },
+    });
+
+    expect(switches).toEqual(["Seed-2.2-Turbo", "DeepSeek-V4.1-Flash", "Coze-2.2-Turbo", "Auto"]);
+    expect(activeModel).toBe("Auto");
+    expect(
+      probed.models.map((model) => ({
+        id: model.id,
+        isDefault: model.isDefault,
+        thinking: thinkingIds(model),
+        defaultThinking: model.defaultThinkingOptionId,
+      })),
+    ).toEqual([
+      { id: "Auto", isDefault: true, thinking: undefined, defaultThinking: undefined },
+      {
+        id: "Seed-2.2-Turbo",
+        isDefault: false,
+        thinking: ["low", "high"],
+        defaultThinking: "high",
+      },
+      {
+        id: "DeepSeek-V4.1-Flash",
+        isDefault: false,
+        thinking: ["low", "high", "xhigh"],
+        defaultThinking: "high",
+      },
+      { id: "Coze-2.2-Turbo", isDefault: false, thinking: undefined, defaultThinking: undefined },
+      {
+        id: "Meta-Declared",
+        isDefault: false,
+        thinking: ["off", "high"],
+        defaultThinking: undefined,
+      },
+    ]);
+  });
+
+  test("omits thinking options for rejected or non-switching models while continuing to probe remaining models", async () => {
+    const switches: string[] = [];
+    let activeModel = "reasoning-default";
+
+    const buildConfigOptions = (): SessionConfigOption[] => [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: activeModel,
+        options: [
+          { value: "reasoning-default", name: "Default" },
+          { value: "blocked", name: "Blocked" },
+          { value: "sticky", name: "Sticky" },
+          { value: "wide", name: "Wide" },
+        ],
+      },
+      selectConfigOption(
+        "thought_level",
+        activeModel === "wide" ? ["low", "medium", "high", "xhigh"] : ["low", "high"],
+        activeModel === "wide" ? "medium" : "high",
+      ),
+    ];
+
+    const agent: Agent = {
+      async initialize() {
+        return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+      },
+      async newSession() {
+        activeModel = "reasoning-default";
+        return { sessionId: "probe-errors-1", configOptions: buildConfigOptions() };
+      },
+      async setSessionConfigOption({ value }) {
+        switches.push(value);
+        if (value === "blocked") {
+          throw RequestError.invalidParams(undefined, "Subscription required");
+        }
+        if (value === "sticky") {
+          return { configOptions: buildConfigOptions() };
+        }
+        activeModel = value;
+        return { configOptions: buildConfigOptions() };
+      },
+      async prompt() {
+        throw new Error("Catalog discovery must not send a prompt");
+      },
+      async authenticate() {},
+      async cancel() {},
+    };
+
+    const { client } = createInMemoryAcpCatalogClient({ agent });
+    const catalog = await client.fetchCatalog({
+      scope: "workspace",
+      cwd: "/tmp/acp-probe-errors",
+      force: false,
+      providerOptions: { probeModelThinking: true },
+    });
+
+    expect(switches).toEqual(["blocked", "sticky", "wide", "reasoning-default"]);
+    expect(
+      catalog.models.map((model) => ({
+        id: model.id,
+        thinking: thinkingIds(model),
+        defaultThinking: model.defaultThinkingOptionId,
+      })),
+    ).toEqual([
+      { id: "reasoning-default", thinking: ["low", "high"], defaultThinking: "high" },
+      { id: "blocked", thinking: undefined, defaultThinking: undefined },
+      { id: "sticky", thinking: undefined, defaultThinking: undefined },
+      { id: "wide", thinking: ["low", "medium", "high", "xhigh"], defaultThinking: "medium" },
+    ]);
+  });
+
+  test("retries a transient internal error (-32603) once at the end of the probe without retrying invalid params (-32602)", async () => {
+    const switches: string[] = [];
+    let activeModel = "Auto";
+    let transientFailed = false;
+
+    const buildConfigOptions = (): SessionConfigOption[] => {
+      const options: SessionConfigOption[] = [
+        selectConfigOption("model", ["Auto", "Transient", "Invalid", "Steady"], activeModel),
+      ];
+      if (activeModel === "Transient") {
+        options.push(selectConfigOption("thought_level", ["low", "high"], "high"));
+      } else if (activeModel === "Steady") {
+        options.push(selectConfigOption("thought_level", ["low", "high", "xhigh"], "high"));
+      }
+      return options;
+    };
+
+    const agent: Agent = {
+      async initialize() {
+        return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+      },
+      async newSession() {
+        activeModel = "Auto";
+        return { sessionId: "probe-retry-1", configOptions: buildConfigOptions() };
+      },
+      async setSessionConfigOption({ value }) {
+        switches.push(value);
+        if (value === "Transient" && !transientFailed) {
+          transientFailed = true;
+          throw RequestError.internalError(undefined, "CheckLogin in progress; please retry");
+        }
+        if (value === "Invalid") {
+          throw RequestError.invalidParams(undefined, "Model blocked");
+        }
+        activeModel = value;
+        return { configOptions: buildConfigOptions() };
+      },
+      async prompt() {
+        throw new Error("Catalog discovery must not send a prompt");
+      },
+      async authenticate() {},
+      async cancel() {},
+    };
+
+    const { client } = createInMemoryAcpCatalogClient({ agent });
+    const catalog = await client.fetchCatalog({
+      scope: "workspace",
+      cwd: "/tmp/acp-probe-retry",
+      force: false,
+      providerOptions: { probeModelThinking: true },
+    });
+
+    expect(switches).toEqual(["Transient", "Invalid", "Steady", "Transient", "Auto"]);
+    expect(
+      catalog.models.map((model) => ({
+        id: model.id,
+        thinking: thinkingIds(model),
+        defaultThinking: model.defaultThinkingOptionId,
+      })),
+    ).toEqual([
+      { id: "Auto", thinking: undefined, defaultThinking: undefined },
+      { id: "Transient", thinking: ["low", "high"], defaultThinking: "high" },
+      { id: "Invalid", thinking: undefined, defaultThinking: undefined },
+      { id: "Steady", thinking: ["low", "high", "xhigh"], defaultThinking: "high" },
+    ]);
+  });
+
+  test("stops probing cleanly on MethodNotFound (-32601) without failing catalog discovery", async () => {
+    const switches: string[] = [];
+    const agent: Agent = {
+      async initialize() {
+        return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+      },
+      async newSession() {
+        return {
+          sessionId: "probe-unsupported-1",
+          configOptions: [
+            selectConfigOption("model", ["default", "second", "third"], "default"),
+            selectConfigOption("thought_level", ["low", "high"], "high"),
+          ],
+        };
+      },
+      async setSessionConfigOption({ value }) {
+        switches.push(value);
+        throw RequestError.methodNotFound("session/set_config_option");
+      },
+      async prompt() {
+        throw new Error("Catalog discovery must not send a prompt");
+      },
+      async authenticate() {},
+      async cancel() {},
+    };
+
+    const { client } = createInMemoryAcpCatalogClient({ agent });
+    const catalog = await client.fetchCatalog({
+      scope: "workspace",
+      cwd: "/tmp/acp-probe-unsupported",
+      force: false,
+      providerOptions: { probeModelThinking: true },
+    });
+
+    expect(switches).toEqual(["second"]);
+    expect(catalog.models.map((model) => model.id)).toEqual(["default", "second", "third"]);
+    expect(catalog.models[1].thinkingOptions?.map((o) => o.id)).toEqual(["low", "high"]);
+  });
+
+  test("reads per-model thought_level from config_option_update when setSessionConfigOption returns empty configOptions", async () => {
+    let activeModel = "Auto";
+    let agentConn!: AgentSideConnection;
+    const buildConfigOptions = (): SessionConfigOption[] => [
+      selectConfigOption("model", ["Auto", "Reasoning"], activeModel),
+      ...(activeModel === "Reasoning"
+        ? [selectConfigOption("thought_level", ["low", "high"], "low")]
+        : []),
+    ];
+
+    const agent: Agent = {
+      async initialize() {
+        return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+      },
+      async newSession() {
+        activeModel = "Auto";
+        return { sessionId: "probe-notify-1", configOptions: buildConfigOptions() };
+      },
+      async setSessionConfigOption({ value }) {
+        activeModel = value;
+        await agentConn.sessionUpdate({
+          sessionId: "probe-notify-1",
+          update: {
+            sessionUpdate: "config_option_update",
+            configOptions: buildConfigOptions(),
+          },
+        });
+        return { configOptions: [] };
+      },
+      async prompt() {
+        throw new Error("Catalog discovery must not send a prompt");
+      },
+      async authenticate() {},
+      async cancel() {},
+    };
+
+    const harness = createInMemoryAcpCatalogClient({ agent });
+    // Capture the agent connection once spawned inside fetchCatalog.
+    const originalSpawn = asInternals<{
+      spawnProcess: GenericACPAgentClient["spawnProcess"];
+    }>(harness.client).spawnProcess.bind(harness.client);
+    asInternals<{
+      spawnProcess: GenericACPAgentClient["spawnProcess"];
+    }>(harness.client).spawnProcess = async (...args) => {
+      const result = await originalSpawn(...args);
+      agentConn = harness.getAgentConnection();
+      return result;
+    };
+
+    const catalog = await harness.client.fetchCatalog({
+      scope: "workspace",
+      cwd: "/tmp/acp-probe-notify",
+      force: false,
+      providerOptions: { probeModelThinking: true },
+    });
+
+    expect(catalog.models.find((m) => m.id === "Auto")?.thinkingOptions).toBeUndefined();
+    expect(catalog.models.find((m) => m.id === "Reasoning")).toMatchObject({
+      thinkingOptions: [
+        expect.objectContaining({ id: "low", isDefault: true }),
+        expect.objectContaining({ id: "high", isDefault: false }),
+      ],
+      defaultThinkingOptionId: "low",
+    });
+  });
+
+  test("getCatalogCacheKey distinguishes probeModelThinking enabled from default", async () => {
+    const client = new GenericACPAgentClient({
+      logger: createTestLogger(),
+      command: ["test-acp"],
+      providerId: "cache-key-acp",
+    });
+
+    const defaultKey = await client.getCatalogCacheKey({ scope: "global", force: false });
+    const falseKey = await client.getCatalogCacheKey({
+      scope: "global",
+      force: false,
+      providerOptions: { probeModelThinking: false },
+    });
+    const trueKey = await client.getCatalogCacheKey({
+      scope: "global",
+      force: false,
+      providerOptions: { probeModelThinking: true },
+    });
+
+    expect(falseKey).toBe(defaultKey);
+    expect(trueKey).not.toBe(defaultKey);
+  });
 });

@@ -597,6 +597,33 @@ container. When delegating filesystem operations to Paseo (`fs.readTextFile: tru
 or `fs.writeTextFile: true`), ensure the agent and Paseo share equivalent
 absolute workspace paths.
 
+Some ACP agents expose `thought_level` only for the currently selected model (or
+omit it on the default model, such as `Auto`) without publishing per-model
+reasoning metadata. Enable `options.probeModelThinking` so catalog discovery
+switches through each selectable model in the throwaway probe session, records
+its `thought_level` choices, and restores the opening model:
+
+```json
+{
+  "agents": {
+    "providers": {
+      "my-agent": {
+        "extends": "acp",
+        "label": "My Agent",
+        "command": ["my-agent", "acp"],
+        "options": {
+          "probeModelThinking": true
+        }
+      }
+    }
+  }
+}
+```
+
+This option is off by default because some ACP CLIs persist model switches as
+the user's global default. The `kimi` and `traecli` catalog providers enable it
+by default; set `"probeModelThinking": false` on either to disable probing.
+
 ### Generic ACP diagnostics
 
 Paseo diagnostics for `extends: "acp"` providers report the configured command, resolved launcher binary, version output, ACP `initialize`, ACP `session/new`, model count, modes, and final status.

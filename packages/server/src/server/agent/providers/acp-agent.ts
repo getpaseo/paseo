@@ -214,6 +214,39 @@ function isACPInvalidParams(error: unknown): boolean {
   return isACPError(error) && error.code === -32602;
 }
 
+function isACPMethodNotFound(error: unknown): boolean {
+  if (error instanceof ACPRequestError) {
+    return error.code === -32601;
+  }
+  return isACPError(error) && error.code === -32601;
+}
+
+function isACPInternalError(error: unknown): boolean {
+  if (error instanceof ACPRequestError) {
+    return error.code === -32603;
+  }
+  return isACPError(error) && error.code === -32603;
+}
+
+class ACPProbeTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ACPProbeTimeoutError";
+  }
+}
+
+function withProbeTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ACPProbeTimeoutError(message)), timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  });
+}
+
 function extractACPErrorDataMessage(data: unknown): string | null {
   if (typeof data === "string") {
     return data.trim() || null;
@@ -359,6 +392,9 @@ export function buildACPClientCapabilities(
 const PROBE_ENV: Record<string, string> = { NO_BROWSER: "true" };
 const ACP_DIAGNOSTIC_PHASE_TIMEOUT_MS = 20_000;
 const ACP_PROBE_CLOSE_TIMEOUT_MS = 2_000;
+const ACP_PROBE_MODEL_MAX_SWITCHES = 64;
+const ACP_PROBE_MODEL_SWITCH_TIMEOUT_MS = 10_000;
+const ACP_PROBE_MODEL_RESTORE_TIMEOUT_MS = 2_000;
 // Archive and delete await close(). The ACP SDK does not reject a pending
 // request when the provider never answers, so these calls must be bounded
 // or the provider process is never terminated.
@@ -464,6 +500,9 @@ export interface ACPCatalogModelResolverContext {
   sessionId: string;
   models: AgentModelDefinition[];
   configOptions: SessionConfigOption[] | null | undefined;
+  sessionModels?: SessionModelState | null;
+  signal?: AbortSignal;
+  takeConfigUpdate?: () => SessionConfigOption[] | undefined;
   runRequest: <T>(request: () => Promise<T>) => Promise<T>;
   transformConfigOptions: (configOptions: SessionConfigOption[]) => SessionConfigOption[];
   logger: Logger;
@@ -488,6 +527,7 @@ interface ACPAgentClientOptions {
   defaultCommand: [string, ...string[]];
   defaultModes?: AgentMode[];
   catalogModelResolver?: ACPCatalogModelResolver;
+  probeModelThinking?: boolean;
   modelTransformer?: (models: AgentModelDefinition[]) => AgentModelDefinition[];
   sessionResponseTransformer?: (response: SessionStateResponse) => SessionStateResponse;
   configOptionsTransformer?: (configOptions: SessionConfigOption[]) => SessionConfigOption[];
@@ -860,6 +900,31 @@ export function deriveModelDefinitionsFromACP(
   configOptions?: SessionConfigOption[] | null,
 ): AgentModelDefinition[] {
   const sessionThinking = deriveSessionThinking(configOptions);
+  const modelOptions = deriveSelectorOptions(configOptions, "model");
+
+  if (modelOptions.length > 0) {
+    const availableById = new Map(
+      (models?.availableModels ?? []).map((model) => [model.modelId, model]),
+    );
+    return modelOptions.map((option) => {
+      const legacyModel = availableById.get(option.id);
+      const thinking = deriveACPModelThinking({
+        metadata: resolveModelReasoningMetadata(option.agentMeta, legacyModel?._meta),
+        isDefault: option.isDefault === true,
+        sessionThinking,
+      });
+      return {
+        provider,
+        id: option.id,
+        label: option.label,
+        description: option.description ?? legacyModel?.description ?? undefined,
+        isDefault: option.isDefault,
+        thinkingOptions: thinking.thinkingOptions,
+        defaultThinkingOptionId: thinking.defaultThinkingOptionId,
+        metadata: option.metadata,
+      };
+    });
+  }
 
   if (models?.availableModels?.length) {
     return models.availableModels.map((model) => {
@@ -881,24 +946,7 @@ export function deriveModelDefinitionsFromACP(
     });
   }
 
-  const modelOptions = deriveSelectorOptions(configOptions, "model");
-  return modelOptions.map((option) => {
-    const thinking = deriveACPModelThinking({
-      metadata: option.agentMeta,
-      isDefault: option.isDefault === true,
-      sessionThinking,
-    });
-    return {
-      provider,
-      id: option.id,
-      label: option.label,
-      description: option.description,
-      isDefault: option.isDefault,
-      thinkingOptions: thinking.thinkingOptions,
-      defaultThinkingOptionId: thinking.defaultThinkingOptionId,
-      metadata: option.metadata,
-    };
-  });
+  return [];
 }
 
 type ACPModelThinking = Pick<AgentModelDefinition, "thinkingOptions" | "defaultThinkingOptionId">;
@@ -943,6 +991,65 @@ function deriveSessionThinking(
   };
 }
 
+type ParsedACPModelReasoning =
+  | { kind: "none" }
+  | {
+      kind: "efforts";
+      efforts: ACPReasoningEffort[];
+      ids: string[];
+      reasoningEffort: string | null | undefined;
+      usesExplicitEfforts: boolean;
+    };
+
+function parseACPModelReasoning(
+  metadata: Record<string, unknown> | null | undefined,
+): ParsedACPModelReasoning | null {
+  const parsed = ACPModelReasoningSchema.safeParse(metadata ?? {});
+  if (!parsed.success) {
+    return null;
+  }
+  const { supportsReasoningEffort, reasoningEffort, thinking_levels } = parsed.data;
+  const efforts: ACPReasoningEffort[] | undefined =
+    parsed.data.reasoningEfforts ??
+    thinking_levels?.map((level) => ({ id: level, label: capitalize(level) }));
+  if (supportsReasoningEffort === false || efforts?.length === 0) {
+    return { kind: "none" };
+  }
+  if (!efforts) {
+    return null;
+  }
+  const ids = efforts.map((effort) => effort.value ?? effort.id);
+  if (new Set(ids).size !== ids.length) {
+    return null;
+  }
+  return {
+    kind: "efforts",
+    efforts,
+    ids,
+    reasoningEffort,
+    usesExplicitEfforts: Boolean(parsed.data.reasoningEfforts),
+  };
+}
+
+function hasExplicitModelReasoningMetadata(
+  metadata: Record<string, unknown> | null | undefined,
+): boolean {
+  return parseACPModelReasoning(metadata) !== null;
+}
+
+function resolveModelReasoningMetadata(
+  primary: Record<string, unknown> | null | undefined,
+  fallback: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null | undefined {
+  if (hasExplicitModelReasoningMetadata(primary)) {
+    return primary;
+  }
+  if (hasExplicitModelReasoningMetadata(fallback)) {
+    return fallback;
+  }
+  return primary ?? fallback;
+}
+
 // A model's own reasoning metadata describes that model. A model that reports none
 // keeps the session's thought_level options, which describe the startup model.
 function deriveACPModelThinking(input: {
@@ -951,38 +1058,28 @@ function deriveACPModelThinking(input: {
   sessionThinking: ACPModelThinking;
 }): ACPModelThinking {
   const { metadata, isDefault, sessionThinking } = input;
-  const parsed = ACPModelReasoningSchema.safeParse(metadata ?? {});
-  if (!parsed.success) {
+  const parsed = parseACPModelReasoning(metadata);
+  if (!parsed) {
     return sessionThinking;
   }
-  const { supportsReasoningEffort, reasoningEffort, thinking_levels } = parsed.data;
-  const reasoningEfforts: ACPReasoningEffort[] | undefined =
-    parsed.data.reasoningEfforts ??
-    thinking_levels?.map((level) => ({ id: level, label: capitalize(level) }));
-  if (supportsReasoningEffort === false || reasoningEfforts?.length === 0) {
+  if (parsed.kind === "none") {
     return NO_THINKING;
   }
-  if (!reasoningEfforts) {
-    return sessionThinking;
-  }
 
-  const ids = reasoningEfforts.map((effort) => effort.value ?? effort.id);
-  if (new Set(ids).size !== ids.length) {
-    return sessionThinking;
-  }
-  const markedDefault = reasoningEfforts.find((effort) => effort.default);
+  const { efforts, ids, reasoningEffort, usesExplicitEfforts } = parsed;
+  const markedDefault = efforts.find((effort) => effort.default);
   const defaultCandidates = [
     isDefault ? sessionThinking.defaultThinkingOptionId : undefined,
     reasoningEffort,
     markedDefault ? (markedDefault.value ?? markedDefault.id) : undefined,
     // Vibe lists only level ids, so a model without a default keeps the level the agent is
     // currently on, when it offers that level.
-    parsed.data.reasoningEfforts ? undefined : sessionThinking.defaultThinkingOptionId,
+    usesExplicitEfforts ? undefined : sessionThinking.defaultThinkingOptionId,
   ];
   const defaultThinkingOptionId =
     defaultCandidates.find((id) => id && ids.includes(id)) ?? undefined;
   return {
-    thinkingOptions: reasoningEfforts.map((effort, index) => ({
+    thinkingOptions: efforts.map((effort, index) => ({
       id: ids[index],
       label: effort.label,
       description: effort.description ?? undefined,
@@ -990,6 +1087,335 @@ function deriveACPModelThinking(input: {
     })),
     defaultThinkingOptionId,
   };
+}
+
+function withoutThinking(model: AgentModelDefinition): AgentModelDefinition {
+  return {
+    ...model,
+    thinkingOptions: undefined,
+    defaultThinkingOptionId: undefined,
+  };
+}
+
+interface ProbeSingleACPModelResult {
+  model: AgentModelDefinition;
+  modelConfigId: string;
+  activeModelId: string;
+  stopped: boolean;
+  retryable: boolean;
+}
+
+async function probeSingleACPModelThinking(input: {
+  context: ACPCatalogModelResolverContext;
+  model: AgentModelDefinition;
+  modelConfigId: string;
+  activeModelId: string;
+}): Promise<ProbeSingleACPModelResult> {
+  const { context, model } = input;
+  const {
+    connection,
+    sessionId,
+    signal,
+    takeConfigUpdate,
+    runRequest,
+    transformConfigOptions,
+    logger,
+    provider,
+  } = context;
+  let { modelConfigId, activeModelId } = input;
+
+  takeConfigUpdate?.();
+  try {
+    const response = await withProbeTimeout(
+      raceProviderRefreshAbort(
+        signal,
+        runRequest(() =>
+          connection.setSessionConfigOption({
+            sessionId,
+            configId: modelConfigId,
+            value: model.id,
+          }),
+        ),
+      ),
+      ACP_PROBE_MODEL_SWITCH_TIMEOUT_MS,
+      `${provider} catalog probe timed out switching to model "${model.id}" after ${ACP_PROBE_MODEL_SWITCH_TIMEOUT_MS}ms`,
+    );
+    const rawOptions =
+      response.configOptions && response.configOptions.length > 0
+        ? response.configOptions
+        : takeConfigUpdate?.();
+    if (!rawOptions || rawOptions.length === 0) {
+      logger.warn(
+        { modelId: model.id },
+        `${provider} catalog probe received no configOptions for model "${model.id}"; omitting thinking options`,
+      );
+      return {
+        model: withoutThinking(model),
+        modelConfigId,
+        activeModelId,
+        stopped: false,
+        retryable: false,
+      };
+    }
+
+    const updatedConfigOptions = transformConfigOptions(rawOptions);
+    const updatedModelOption = findSelectConfigOption({
+      configOptions: updatedConfigOptions,
+      category: "model",
+    });
+    if (updatedModelOption) {
+      modelConfigId = updatedModelOption.id;
+      activeModelId = updatedModelOption.currentValue;
+    }
+    if (updatedModelOption && updatedModelOption.currentValue !== model.id) {
+      logger.warn(
+        { requestedModelId: model.id, activeModelId: updatedModelOption.currentValue },
+        `${provider} catalog probe did not switch to model "${model.id}"; omitting thinking options`,
+      );
+      return {
+        model: withoutThinking(model),
+        modelConfigId,
+        activeModelId,
+        stopped: false,
+        retryable: false,
+      };
+    }
+
+    activeModelId = updatedModelOption?.currentValue ?? model.id;
+    const thinking = deriveSessionThinking(updatedConfigOptions);
+    return {
+      model: {
+        ...model,
+        thinkingOptions: thinking.thinkingOptions,
+        defaultThinkingOptionId: thinking.defaultThinkingOptionId,
+      },
+      modelConfigId,
+      activeModelId,
+      stopped: false,
+      retryable: false,
+    };
+  } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
+    const errorMessage = toDiagnosticErrorMessage(error);
+    if (isACPMethodNotFound(error) || error instanceof ACPProbeTimeoutError) {
+      logger.warn(
+        { modelId: model.id, error: errorMessage },
+        `${provider} catalog probe stopped probing per-model thinking at "${model.id}"`,
+      );
+      return { model, modelConfigId, activeModelId, stopped: true, retryable: false };
+    }
+    logger.warn(
+      { modelId: model.id, error: errorMessage },
+      `${provider} catalog probe could not resolve thinking options for model "${model.id}"; omitting thinking options`,
+    );
+    return {
+      model: withoutThinking(model),
+      modelConfigId,
+      activeModelId,
+      stopped: false,
+      retryable: isACPInternalError(error),
+    };
+  }
+}
+
+interface ProbeLoopState {
+  modelConfigId: string;
+  activeModelId: string;
+  switches: number;
+  stopped: boolean;
+}
+
+function buildProbeModelMetaMaps(
+  initialModelOption: SelectConfigOption,
+  sessionModels: SessionModelState | null | undefined,
+): {
+  choiceMetaById: Map<string, Record<string, unknown> | null | undefined>;
+  legacyMetaById: Map<string, Record<string, unknown> | null | undefined>;
+} {
+  const choiceMetaById = new Map<string, Record<string, unknown> | null | undefined>();
+  for (const choice of flattenSelectOptions(initialModelOption.options)) {
+    choiceMetaById.set(choice.value, choice._meta);
+  }
+  const legacyMetaById = new Map<string, Record<string, unknown> | null | undefined>();
+  for (const available of sessionModels?.availableModels ?? []) {
+    legacyMetaById.set(available.modelId, available._meta);
+  }
+  return { choiceMetaById, legacyMetaById };
+}
+
+// Some ACP agents (e.g. TRAE CLI during async post-session login checks) return a transient
+// JSON-RPC internal error (-32603) on an early switch; retry those once at the end of the pass.
+async function retryTransientModelProbes(input: {
+  context: ACPCatalogModelResolverContext;
+  models: AgentModelDefinition[];
+  resolved: AgentModelDefinition[];
+  retryIndices: number[];
+  state: ProbeLoopState;
+}): Promise<void> {
+  const { context, models, resolved, retryIndices, state } = input;
+  for (const retryIndex of retryIndices) {
+    if (
+      state.stopped ||
+      context.signal?.aborted ||
+      state.switches >= ACP_PROBE_MODEL_MAX_SWITCHES
+    ) {
+      break;
+    }
+    state.switches += 1;
+    const outcome = await probeSingleACPModelThinking({
+      context,
+      model: models[retryIndex]!,
+      modelConfigId: state.modelConfigId,
+      activeModelId: state.activeModelId,
+    });
+    state.modelConfigId = outcome.modelConfigId;
+    state.activeModelId = outcome.activeModelId;
+    state.stopped = outcome.stopped;
+    if (!outcome.stopped) {
+      resolved[retryIndex] = outcome.model;
+    }
+  }
+}
+
+/**
+ * Probes per-model `thought_level` options in the throwaway catalog session by switching through
+ * selectable models via `session/set_config_option`, then restores the opening model.
+ * Does not require `session/new` to expose `thought_level` initially (e.g. agents starting on Auto).
+ */
+export async function resolveProbedACPModelThinking(
+  context: ACPCatalogModelResolverContext,
+): Promise<AgentModelDefinition[]> {
+  const {
+    connection,
+    sessionId,
+    models,
+    configOptions,
+    sessionModels,
+    signal,
+    runRequest,
+    logger,
+    provider,
+  } = context;
+  if (models.length <= 1) {
+    return models;
+  }
+  const initialModelOption = findSelectConfigOption({ configOptions, category: "model" });
+  if (!initialModelOption) {
+    return models;
+  }
+
+  const { choiceMetaById, legacyMetaById } = buildProbeModelMetaMaps(
+    initialModelOption,
+    sessionModels,
+  );
+  const initialModelId = initialModelOption.currentValue;
+  const state: ProbeLoopState = {
+    modelConfigId: initialModelOption.id,
+    activeModelId: initialModelId,
+    switches: 0,
+    stopped: false,
+  };
+  const resolved: AgentModelDefinition[] = [];
+  const retryIndices: number[] = [];
+
+  for (const model of models) {
+    const metadata = resolveModelReasoningMetadata(
+      choiceMetaById.get(model.id),
+      legacyMetaById.get(model.id),
+    );
+    const shouldSkip =
+      model.id === initialModelId ||
+      hasExplicitModelReasoningMetadata(metadata) ||
+      !choiceMetaById.has(model.id);
+    if (shouldSkip || state.stopped || signal?.aborted) {
+      resolved.push(model);
+      continue;
+    }
+    if (state.switches >= ACP_PROBE_MODEL_MAX_SWITCHES) {
+      logger.warn(
+        { limit: ACP_PROBE_MODEL_MAX_SWITCHES },
+        `${provider} catalog probe reached max per-model switch limit; skipping remaining models`,
+      );
+      state.stopped = true;
+      resolved.push(model);
+      continue;
+    }
+
+    state.switches += 1;
+    const outcome = await probeSingleACPModelThinking({
+      context,
+      model,
+      modelConfigId: state.modelConfigId,
+      activeModelId: state.activeModelId,
+    });
+    state.modelConfigId = outcome.modelConfigId;
+    state.activeModelId = outcome.activeModelId;
+    state.stopped = outcome.stopped;
+    if (outcome.retryable) {
+      retryIndices.push(resolved.length);
+    }
+    resolved.push(outcome.model);
+  }
+
+  await retryTransientModelProbes({ context, models, resolved, retryIndices, state });
+
+  if (
+    !state.stopped &&
+    !signal?.aborted &&
+    initialModelId &&
+    state.activeModelId !== initialModelId
+  ) {
+    await restoreProbedInitialModel({
+      connection,
+      sessionId,
+      configId: state.modelConfigId,
+      modelId: initialModelId,
+      signal,
+      runRequest,
+      logger,
+      provider,
+    });
+  }
+
+  return resolved;
+}
+
+async function restoreProbedInitialModel(input: {
+  connection: Pick<ClientSideConnection, "setSessionConfigOption">;
+  sessionId: string;
+  configId: string;
+  modelId: string;
+  signal?: AbortSignal;
+  runRequest: <T>(request: () => Promise<T>) => Promise<T>;
+  logger: Logger;
+  provider: string;
+}): Promise<void> {
+  try {
+    await withProbeTimeout(
+      raceProviderRefreshAbort(
+        input.signal,
+        input.runRequest(() =>
+          input.connection.setSessionConfigOption({
+            sessionId: input.sessionId,
+            configId: input.configId,
+            value: input.modelId,
+          }),
+        ),
+      ),
+      ACP_PROBE_MODEL_RESTORE_TIMEOUT_MS,
+      `${input.provider} catalog probe timed out restoring initial model "${input.modelId}"`,
+    );
+  } catch (error) {
+    if (input.signal?.aborted) {
+      throw error;
+    }
+    input.logger.debug(
+      { modelId: input.modelId, error: toDiagnosticErrorMessage(error) },
+      `${input.provider} catalog probe could not restore initial model "${input.modelId}"`,
+    );
+  }
 }
 
 export function deriveControlsFromACP(
@@ -1100,6 +1526,7 @@ export class ACPAgentClient implements AgentClient {
   protected readonly defaultCommand: [string, ...string[]];
   protected readonly defaultModes: AgentMode[];
   private readonly catalogModelResolver?: ACPCatalogModelResolver;
+  private readonly probeModelThinking: boolean;
   private readonly modelTransformer?: (models: AgentModelDefinition[]) => AgentModelDefinition[];
   private readonly sessionResponseTransformer?: (
     response: SessionStateResponse,
@@ -1149,6 +1576,7 @@ export class ACPAgentClient implements AgentClient {
     this.defaultCommand = options.defaultCommand;
     this.defaultModes = options.defaultModes ?? [];
     this.catalogModelResolver = options.catalogModelResolver;
+    this.probeModelThinking = options.probeModelThinking ?? false;
     this.modelTransformer = options.modelTransformer;
     this.sessionResponseTransformer = options.sessionResponseTransformer;
     this.configOptionsTransformer = options.configOptionsTransformer;
@@ -1315,11 +1743,18 @@ export class ACPAgentClient implements AgentClient {
     context?.signal.addEventListener("abort", handleAbort, { once: true });
 
     try {
+      let latestConfigUpdate: SessionConfigOption[] | undefined;
+      const probeClient = this.buildProbeClient((params) => {
+        if (params.update.sessionUpdate === "config_option_update") {
+          latestConfigUpdate = params.update.configOptions;
+        }
+      });
       const initializedProbe = await runProviderRefreshActivity(context, "initialize", () =>
         raceProviderRefreshAbort(
           context?.signal,
           this.spawnProcess(PROBE_ENV, {
             providerOptions: options.providerOptions,
+            client: probeClient,
             onSpawned: (spawned) => {
               probe = spawned;
               if (context?.signal.aborted) void closeProbe().catch(() => undefined);
@@ -1344,15 +1779,28 @@ export class ACPAgentClient implements AgentClient {
         transformed.models,
         transformed.configOptions,
       );
-      const models = this.catalogModelResolver
+      const modelResolver =
+        this.catalogModelResolver ??
+        (this.shouldProbeModelThinking(options.providerOptions)
+          ? resolveProbedACPModelThinking
+          : undefined);
+      const takeConfigUpdate = (): SessionConfigOption[] | undefined => {
+        const update = latestConfigUpdate;
+        latestConfigUpdate = undefined;
+        return update;
+      };
+      const models = modelResolver
         ? await runProviderRefreshActivity(context, "catalog.resolve", () =>
             raceProviderRefreshAbort(
               context?.signal,
-              this.catalogModelResolver?.({
+              modelResolver({
                 connection: initializedProbe.connection,
                 sessionId: response.sessionId,
                 models: derivedModels,
                 configOptions: transformed.configOptions,
+                sessionModels: transformed.models,
+                signal: context?.signal,
+                takeConfigUpdate,
                 runRequest: (request) => this.runACPRequest(request),
                 transformConfigOptions: (configOptions) =>
                   this.configOptionsTransformer
@@ -1360,7 +1808,7 @@ export class ACPAgentClient implements AgentClient {
                     : configOptions,
                 logger: this.logger,
                 provider: this.provider,
-              }) ?? Promise.resolve(derivedModels),
+              }),
             ),
           )
         : derivedModels;
@@ -1606,7 +2054,15 @@ export class ACPAgentClient implements AgentClient {
       : imported;
   }
 
-  async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
+  private shouldProbeModelThinking(providerOptions?: Record<string, unknown>): boolean {
+    const parsed = ACPProviderOptionsSchema.safeParse(providerOptions ?? {});
+    if (parsed.success && parsed.data.probeModelThinking !== undefined) {
+      return parsed.data.probeModelThinking;
+    }
+    return this.probeModelThinking;
+  }
+
+  async getCatalogCacheKey(options: FetchCatalogOptions): Promise<string> {
     const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
     const sortedEnv = Object.entries(env).sort(([a], [b]) => a.localeCompare(b));
     let command: string;
@@ -1636,9 +2092,11 @@ export class ACPAgentClient implements AgentClient {
       command = `unresolved:${this.defaultCommand[0]}`;
       args = this.defaultCommand.slice(1);
     }
-    return createHash("sha256")
-      .update(JSON.stringify(["acp:global/1", command, args, sortedEnv]))
-      .digest("hex");
+    const probeModelThinking = this.shouldProbeModelThinking(options.providerOptions);
+    const payload = probeModelThinking
+      ? ["acp:global/1", command, args, sortedEnv, { probeModelThinking: true }]
+      : ["acp:global/1", command, args, sortedEnv];
+    return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
   }
 
   async getCatalogBinaryFingerprint(_options: FetchCatalogOptions): Promise<string | undefined> {
@@ -3727,9 +4185,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     this.availableModels = transformed.models?.availableModels ?? null;
     this.currentModel =
-      transformed.models?.currentModelId ?? deriveCurrentConfigValue(this.configOptions, "model");
-    this.thinkingOptionId =
-      deriveCurrentConfigValue(this.configOptions, "thought_level") ?? this.thinkingOptionId;
+      deriveCurrentConfigValue(this.configOptions, "model") ??
+      transformed.models?.currentModelId ??
+      null;
+    const reportedThinking = deriveCurrentConfigValue(this.configOptions, "thought_level");
+    if (reportedThinking !== null) {
+      this.thinkingOptionId = reportedThinking;
+    } else if (!this.initialHandle && !this.thinkingOptionWriter && transformed.configOptions) {
+      // A new session whose startup configOptions omit thought_level starts with no active level.
+      this.thinkingOptionId = null;
+    }
   }
 
   private transformConfigOptions(configOptions: SessionConfigOption[]): SessionConfigOption[] {
@@ -4085,6 +4550,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private handleConfigOptionUpdate(update: ConfigOptionUpdate): AgentStreamEvent[] {
     const before = this.featureValues();
+    const previousModel = this.currentModel;
+    const previousThinkingOptionId = this.thinkingOptionId;
     this.configOptions = this.transformConfigOptions(update.configOptions);
     const modeInfo = this.modesFromConfig();
     const nextMode = modeInfo.currentModeId;
@@ -4094,7 +4561,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.availableModes = modeInfo.modes;
     this.currentMode = nextMode ?? this.currentMode;
     this.currentModel = nextModel ?? this.currentModel;
-    this.thinkingOptionId = nextThinkingOptionId ?? this.thinkingOptionId;
+    const clearedThinkingAfterModelChange =
+      nextThinkingOptionId === null &&
+      nextModel !== null &&
+      nextModel !== previousModel &&
+      previousThinkingOptionId !== null;
+    if (nextThinkingOptionId !== null) {
+      this.thinkingOptionId = nextThinkingOptionId;
+    } else if (clearedThinkingAfterModelChange) {
+      this.thinkingOptionId = null;
+    }
     this.reportFeatureChanges(before);
 
     const events: AgentStreamEvent[] = [];
@@ -4113,7 +4589,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         runtimeInfo: this.runtimeInfo(),
       });
     }
-    if (nextThinkingOptionId !== null) {
+    if (nextThinkingOptionId !== null || clearedThinkingAfterModelChange) {
       events.push({
         type: "thinking_option_changed",
         provider: this.provider,
@@ -4353,6 +4829,9 @@ export function findSelectConfigOption({
     (entry): entry is SelectConfigOption =>
       entry.type === "select" && entry.category === category && (!id || entry.id === id),
   );
+  if (category === "model" && !id && matching && matching.length > 1) {
+    return matching.find((option) => option.id === "model") ?? matching[0] ?? null;
+  }
   if (category === "thought_level" && matching && matching.length > 1) {
     // Some models offer a thinking toggle and a separate effort selector.
     // Display the levels, but send stored toggle values to the selector that accepts them.

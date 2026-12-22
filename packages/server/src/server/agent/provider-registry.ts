@@ -612,6 +612,13 @@ function wrapClientProvider(
 
   const wrapped: AgentClient = {
     ...bindClientDirectMethods(inner),
+    getCatalogCacheKey: inner.getCatalogCacheKey
+      ? (options) =>
+          inner.getCatalogCacheKey!({
+            ...options,
+            providerOptions: options.providerOptions ?? configuredDefaults(),
+          })
+      : undefined,
     provider,
     get capabilities() {
       return inner.capabilities;
