@@ -524,11 +524,11 @@ describe("plugin registry", () => {
     try {
       await loadInstallCounts(registry.base, context);
       const showcase = await loadPluginShowcase(registry.base, context);
-      expect(showcase?.featured.map((entry) => [entry.plugin.id, entry.installs])).toEqual([
-        ["eve/example", 5],
-        ["bea/example", 2],
-        ["dot/example", 4],
-        ["ada/example", 1],
+      expect(showcase?.featured).toEqual([
+        { plugin: withoutRegistryCount(listedBy("eve")), installs: 5 },
+        { plugin: withoutRegistryCount(listedBy("bea")), installs: 2 },
+        { plugin: withoutRegistryCount(listedBy("dot")), installs: 4 },
+        { plugin: withoutRegistryCount(listedBy("ada")), installs: 1 },
       ]);
     } finally {
       await registry.stop();
@@ -542,7 +542,9 @@ describe("plugin registry", () => {
     try {
       await loadRegistryIndex(registry.base, context);
       const showcase = await loadPluginShowcase(registry.base, context);
-      expect(showcase?.featured).toEqual([{ plugin, installs: null }]);
+      expect(showcase?.featured).toEqual([
+        { plugin: withoutRegistryCount(plugin), installs: null },
+      ]);
     } finally {
       await registry.stop();
     }
@@ -603,6 +605,10 @@ describe("plugin registry", () => {
 
 function listedBy(owner: string): Plugin {
   return { ...plugin, id: `${owner}/example` };
+}
+
+function withoutRegistryCount({ installs: _registryCount, ...listing }: Plugin) {
+  return listing;
 }
 
 /** What a registry's index file holds. It lists `plugin` and features nothing unless told otherwise. */

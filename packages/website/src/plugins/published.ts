@@ -60,8 +60,13 @@ export async function loadInstallCounts(base: string, context: WebsiteCacheConte
 export interface PluginShowcase {
   /** How many plugins are listed. */
   count: number;
-  /** The first featured plugins. `installs` is null until the counts are cached. */
-  featured: Array<{ plugin: Plugin; installs: number | null }>;
+  featured: FeaturedPlugin[];
+}
+export interface FeaturedPlugin {
+  /** The listing without the registry's own count, so `installs` is the only total. */
+  plugin: Omit<Plugin, "installs">;
+  /** All-time installs counted by the website; null until the counts are cached. */
+  installs: number | null;
 }
 /** What the landing pages say about the registry, from the caches alone: null until they are warm. */
 export async function loadPluginShowcase(
@@ -76,7 +81,7 @@ export async function loadPluginShowcase(
     const featured = featuredPlugins(index.plugins, index.featured).slice(0, SHOWCASE_SIZE);
     return {
       count: index.plugins.length,
-      featured: featured.map((plugin) => ({
+      featured: featured.map(({ installs: _registryCount, ...plugin }) => ({
         plugin,
         installs: installs?.[plugin.id]?.all ?? null,
       })),

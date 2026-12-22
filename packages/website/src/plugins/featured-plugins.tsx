@@ -4,8 +4,8 @@ import { useTranslation } from "react-i18next";
 import { useLocale, useLocalizePath } from "~/i18n";
 import { pluginHref } from "./links";
 import { PluginTile } from "./plugin-tile";
-import type { PluginShowcase } from "./published";
-import { formatInstalls, getAuthor, type Plugin, pluginListing, SHOWCASE_SIZE } from "./registry";
+import type { FeaturedPlugin, PluginShowcase } from "./published";
+import { formatInstalls, getAuthor, pluginListing, SHOWCASE_SIZE } from "./registry";
 
 const GRID_CLASS = "grid gap-3 sm:grid-cols-2";
 const CARD_CLASS = "rounded-[14px] bg-card p-4.5";
@@ -40,7 +40,7 @@ export function FeaturedPlugins({ showcase }: { showcase: Promise<PluginShowcase
   );
 }
 
-function FeaturedPluginCard({ plugin, installs }: { plugin: Plugin; installs: number | null }) {
+function FeaturedPluginCard({ plugin, installs }: FeaturedPlugin) {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   const listing = pluginListing(plugin, useLocale());
