@@ -3142,11 +3142,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const delayMs = retryInMs ?? this.advanceWatchRecoveryLadder(target.recovery);
     target.recovery.timer = setTimeout(() => {
       target.recovery.timer = null;
-      // A retry is a setup: it waits for a slot, and only then does its subscribe deadline start.
-      const recovery = this.workspaceObservationSetupLimit(() =>
-        this.recoverWorkingTreeWatch(target),
-      );
-      void recovery.catch((error) => {
+      void this.recoverWorkingTreeWatch(target).catch((error) => {
         if (this.disposed || target.closed) {
           return;
         }
@@ -3165,11 +3161,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     await this.refreshWorkingTreeIgnoredDirectories(target);
-    if (target.closed || target.subscription) {
-      return;
-    }
-    const recovered = await this.startWorkingTreeSubscription(target, {
-      replaceFallback: target.fallbackPolling,
+    // Only the subscribe holds a setup slot, so a hung folder check or git read blocks no setup.
+    // Its deadline starts once it has the slot.
+    const recovered = await this.workspaceObservationSetupLimit(async () => {
+      if (target.closed || target.subscription) {
+        return false;
+      }
+      return this.startWorkingTreeSubscription(target, {
+        replaceFallback: target.fallbackPolling,
+      });
     });
     if (!recovered) {
       this.scheduleWorkingTreeWatchRecovery(target);

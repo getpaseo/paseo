@@ -1,4 +1,4 @@
-import { type Dirent, type FSWatcher, watch } from "node:fs";
+import { type BigIntStats, type Dirent, type FSWatcher, watch } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import type {
@@ -79,9 +79,22 @@ type WatchDirectory = (
 
 const watchDirectory: WatchDirectory = (directory, listener) => watch(directory, listener);
 
+/** The filesystem calls the backend makes, all on string paths it builds itself. */
+export interface LinuxBackendFs {
+  statDirectory(path: string): Promise<BigIntStats>;
+  /** Rejects when the path of a native event no longer exists. */
+  statEntry(path: string): Promise<unknown>;
+  readDirectory(path: string): Promise<Dirent[]>;
+}
+
+const NODE_FS: LinuxBackendFs = {
+  statDirectory: (path) => stat(path, { bigint: true }),
+  statEntry: (path) => stat(path),
+  readDirectory: (path) => readdir(path, { withFileTypes: true }),
+};
+
 export interface LinuxBackendOptions {
-  stat?: typeof stat;
-  readdir?: typeof readdir;
+  fs?: Partial<LinuxBackendFs>;
   maxWatchedDirectories?: number;
 }
 
@@ -111,8 +124,7 @@ class LinuxBackend implements ObservationBackend {
   private readonly pendingScopes = new Set<string>();
   // Aborted on close so that calls still queued in the budget are dropped.
   private readonly closing = new AbortController();
-  private readonly statPath: typeof stat;
-  private readonly readDir: typeof readdir;
+  private readonly fs: LinuxBackendFs;
   private readonly maxWatchedDirectories: number;
   private reconcileTail: Promise<void> = Promise.resolve();
   private queueDepth = 0;
@@ -127,8 +139,7 @@ class LinuxBackend implements ObservationBackend {
     private readonly observe: WatchDirectory,
     options: LinuxBackendOptions = {},
   ) {
-    this.statPath = options.stat ?? stat;
-    this.readDir = options.readdir ?? readdir;
+    this.fs = { ...NODE_FS, ...options.fs };
     this.maxWatchedDirectories = options.maxWatchedDirectories ?? MAX_WATCHED_DIRECTORIES;
   }
 
@@ -323,9 +334,7 @@ class LinuxBackend implements ObservationBackend {
     lane: FsLane = this.budget.walks,
   ): Promise<DirectoryIdentity | null> {
     try {
-      const stats = await lane.run(this.closing.signal, () =>
-        this.statPath(directory, { bigint: true }),
-      );
+      const stats = await lane.run(this.closing.signal, () => this.fs.statDirectory(directory));
       if (stats === FS_CALL_SKIPPED || !stats.isDirectory()) return null;
       return { dev: stats.dev, ino: stats.ino };
     } catch (error) {
@@ -381,7 +390,7 @@ class LinuxBackend implements ObservationBackend {
     if (!watched) return null;
     try {
       const entries = await this.budget.walks.run(this.closing.signal, () =>
-        this.readDir(directory, { withFileTypes: true }),
+        this.fs.readDirectory(directory),
       );
       if (entries === FS_CALL_SKIPPED) return null;
       return { entries, identity: watched.identity, discovered: watched.discovered };
@@ -659,7 +668,7 @@ class LinuxBackend implements ObservationBackend {
   }
 
   private statForClassification(path: string) {
-    return this.budget.events.run(this.closing.signal, () => this.statPath(path));
+    return this.budget.events.run(this.closing.signal, () => this.fs.statEntry(path));
   }
 
   private cancelQueued(): void {

@@ -2,11 +2,11 @@ import { EventEmitter } from "node:events";
 import { renameSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, sep } from "node:path";
+import { join, sep } from "node:path";
 import { expect, test } from "vitest";
 import { createFileObserver, type FileObserver } from "../index.js";
 import { createFsBudget, type FsBudgetLimits } from "./fs-budget.js";
-import { createLinuxBackend, createLinuxBackends } from "./linux.js";
+import { createLinuxBackend, createLinuxBackends, type LinuxBackendFs } from "./linux.js";
 import { createObserverPaths } from "./paths.js";
 import { FileObserverService } from "./service.js";
 
@@ -398,20 +398,22 @@ test("parallel directory scanning completes well under deadline under synthetic 
       return { close: () => {}, on: () => {} } as never;
     },
     {
-      stat: (async (...args: Parameters<typeof stat>) => {
-        await delay();
-        return stat(...args);
-      }) as typeof stat,
-      readdir: (async (...args: Parameters<typeof readdir>) => {
-        activeReads += 1;
-        peakReads = Math.max(peakReads, activeReads);
-        try {
+      fs: {
+        statDirectory: async (path) => {
           await delay();
-          return await readdir(...args);
-        } finally {
-          activeReads -= 1;
-        }
-      }) as typeof readdir,
+          return stat(path, { bigint: true });
+        },
+        readDirectory: async (path) => {
+          activeReads += 1;
+          peakReads = Math.max(peakReads, activeReads);
+          try {
+            await delay();
+            return await readdir(path, { withFileTypes: true });
+          } finally {
+            activeReads -= 1;
+          }
+        },
+      },
     },
   );
   try {
@@ -472,22 +474,23 @@ test("parallel directory scan stops promptly on abort and drains in-flight worke
       } as never;
     },
     {
-      readdir: (async (...args: Parameters<typeof readdir>) => {
-        inFlightOps += 1;
-        try {
-          const target = String(args[0]);
-          if (target !== root) {
-            startedSubdirReads += 1;
-            if (startedSubdirReads === 4) {
-              active = false;
+      fs: {
+        readDirectory: async (path) => {
+          inFlightOps += 1;
+          try {
+            if (path !== root) {
+              startedSubdirReads += 1;
+              if (startedSubdirReads === 4) {
+                active = false;
+              }
+              await new Promise<void>((resolve) => setTimeout(resolve, 10));
             }
-            await new Promise<void>((resolve) => setTimeout(resolve, 10));
+            return await readdir(path, { withFileTypes: true });
+          } finally {
+            inFlightOps -= 1;
           }
-          return await readdir(...args);
-        } finally {
-          inFlightOps -= 1;
-        }
-      }) as typeof readdir,
+        },
+      },
     },
   );
   try {
@@ -551,15 +554,17 @@ test("parallel directory scan enforces maxWatchedDirectories without leaking wat
     },
     {
       maxWatchedDirectories: 20,
-      readdir: (async (...args: Parameters<typeof readdir>) => {
-        inFlightOps += 1;
-        try {
-          await new Promise<void>((resolve) => setTimeout(resolve, 5));
-          return await readdir(...args);
-        } finally {
-          inFlightOps -= 1;
-        }
-      }) as typeof readdir,
+      fs: {
+        readDirectory: async (path) => {
+          inFlightOps += 1;
+          try {
+            await new Promise<void>((resolve) => setTimeout(resolve, 5));
+            return await readdir(path, { withFileTypes: true });
+          } finally {
+            inFlightOps -= 1;
+          }
+        },
+      },
     },
   );
   try {
@@ -580,8 +585,8 @@ test("parallel directory scan enforces maxWatchedDirectories without leaking wat
 
 type FsLaneName = "walk" | "event";
 
-// Real filesystem calls, counted by lane and held on request. The tests write only
-// `file-*` files, so a stat of one is event classification and the rest is discovery.
+// Real filesystem calls, counted by lane and held on request: classifying a native
+// event stats an entry, and discovery is everything else.
 function createObservedFs() {
   const inFlight = { walk: 0, event: 0 };
   const peak = { walk: 0, event: 0 };
@@ -620,16 +625,16 @@ function createObservedFs() {
       for (const hold of holds.splice(0)) hold.release();
     },
     calls: {
-      stat: (async (path: string, options?: { bigint?: boolean }) => {
-        const lane = basename(path).startsWith("file-") ? "event" : "walk";
-        if (lane === "event") classified.push(path);
-        return track(lane, path, () => stat(path, options));
-      }) as typeof stat,
-      readdir: (async (path: string, options: { withFileTypes: true }) => {
+      statDirectory: (path) => track("walk", path, () => stat(path, { bigint: true })),
+      statEntry: (path) => {
+        classified.push(path);
+        return track("event", path, () => stat(path));
+      },
+      readDirectory: (path) => {
         readdirs.push(path);
-        return track("walk", path, () => readdir(path, options));
-      }) as unknown as typeof readdir,
-    },
+        return track("walk", path, () => readdir(path, { withFileTypes: true }));
+      },
+    } satisfies LinuxBackendFs,
   };
 }
 
@@ -639,7 +644,7 @@ function createBudgetedObserver(
   fs?: ReturnType<typeof createObservedFs>,
 ): FileObserver {
   const paths = createObserverPaths(process.platform);
-  return new FileObserverService(createLinuxBackends(paths, { fsLimits, ...fs?.calls }), paths);
+  return new FileObserverService(createLinuxBackends(paths, { fsLimits, fs: fs?.calls }), paths);
 }
 
 async function createRoot(subdirectories = 0): Promise<string> {
