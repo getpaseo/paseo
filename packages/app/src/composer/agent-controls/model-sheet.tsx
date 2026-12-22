@@ -82,17 +82,10 @@ function useModelTriggerLabels(input: {
   const {
     box: availableWidth,
     content: fullWidth,
-    setBox: setAvailableWidth,
+    onBoxLayout: onFrameLayout,
     setContent: setFullWidth,
   } = useRememberedWidths(measuredModelTriggers, measuredKey);
 
-  const onFrameLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const width = readMeasuredWidth(event);
-      if (width !== null) setAvailableWidth(width);
-    },
-    [setAvailableWidth],
-  );
   const onFullLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const width = readMeasuredWidth(event);

@@ -34,17 +34,10 @@ export function TailEllipsisText({
   const {
     box: boxWidth,
     content: widths = UNMEASURED,
-    setBox: setBoxWidth,
+    onBoxLayout,
     setContent: setWidths,
   } = useRememberedWidths(measuredTexts, text);
 
-  const onBoxLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const width = readMeasuredWidth(event);
-      if (width !== null) setBoxWidth(width);
-    },
-    [setBoxWidth],
-  );
   const measure = useCallback(
     (slot: "full" | number) => (event: LayoutChangeEvent) => {
       const width = readMeasuredWidth(event);

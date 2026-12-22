@@ -3,6 +3,7 @@
  */
 import { act, renderHook } from "@testing-library/react";
 import React from "react";
+import type { LayoutChangeEvent } from "react-native";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { createWidthMemory, useRememberedWidths, type WidthMemory } from "./use-remembered-widths";
@@ -35,19 +36,35 @@ function filledMemory() {
 
 const measuredNinety = () => 90;
 
+function layoutOfWidth(width: number) {
+  return { nativeEvent: { layout: { x: 0, y: 0, width, height: 20 } } } as LayoutChangeEvent;
+}
+
 describe("useRememberedWidths", () => {
   it("keeps the box width when the key changes, and drops the content's", () => {
     const memory = createWidthMemory<number>();
     const view = renderHook(({ key }) => useRememberedWidths(memory, key), {
       initialProps: { key: "first" },
     });
-    act(() => view.result.current.setBox(200));
+    act(() => view.result.current.onBoxLayout(layoutOfWidth(200)));
     act(() => view.result.current.setContent(measuredNinety));
 
     view.rerender({ key: "second" });
 
     expect(view.result.current.box).toBe(200);
     expect(view.result.current.content).toBeUndefined();
+  });
+
+  it("keeps the box width when a hidden tab reports zero", () => {
+    const memory = createWidthMemory<number>();
+    const view = mount(memory, "in a tab");
+    act(() => view.result.current.onBoxLayout(layoutOfWidth(200)));
+
+    act(() => view.result.current.onBoxLayout(layoutOfWidth(0)));
+
+    expect(view.result.current.box).toBe(200);
+    view.unmount();
+    expect(mount(memory, "in a tab").result.current.box).toBe(200);
   });
 
   it("does not render again when layout reports the widths it remembers", () => {
@@ -60,7 +77,7 @@ describe("useRememberedWidths", () => {
       });
     const reportLayout = (view: ReturnType<typeof mountCounted>) =>
       act(() => {
-        view.result.current.setBox(200);
+        view.result.current.onBoxLayout(layoutOfWidth(200));
         view.result.current.setContent(measuredNinety);
       });
     const first = mountCounted();

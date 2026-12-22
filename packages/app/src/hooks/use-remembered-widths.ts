@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import type { LayoutChangeEvent } from "react-native";
+import { readMeasuredWidth } from "@/hooks/use-container-width";
 import { LRUCache } from "@/utils/lru-cache";
 
 const CAPACITY = 64;
@@ -25,6 +27,10 @@ export function useRememberedWidths<Content>(memory: WidthMemory<Content>, key: 
   const [box, setBox] = useState(() => memory.peek(key)?.box);
   const [measured, setMeasured] = useState(() => ({ key, content: memory.peek(key)?.content }));
   const content = measured.key === key ? measured.content : memory.peek(key)?.content;
+  const onBoxLayout = useCallback((event: LayoutChangeEvent) => {
+    const width = readMeasuredWidth(event);
+    if (width !== null) setBox(width);
+  }, []);
   const setContent = useCallback(
     (change: (previous: Content | undefined) => Content) => {
       setMeasured((previous) => {
@@ -40,5 +46,5 @@ export function useRememberedWidths<Content>(memory: WidthMemory<Content>, key: 
   useEffect(() => {
     memory.set(key, { box, content });
   }, [memory, key, box, content]);
-  return { box, content, setBox, setContent };
+  return { box, content, onBoxLayout, setContent };
 }
