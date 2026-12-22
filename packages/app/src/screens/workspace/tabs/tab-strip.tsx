@@ -15,8 +15,8 @@ import {
   Pressable,
   Text,
   View,
+  type LayoutChangeEvent,
   type PointerEvent as RNPointerEvent,
-  type ScrollView,
 } from "react-native";
 import Columns2 from "lucide-react-native/icons/columns-2";
 import Rows2 from "lucide-react-native/icons/rows-2";
@@ -45,7 +45,10 @@ import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
-import { useWorkspaceTabsScroll } from "@/screens/workspace/workspace-tabs-scroll";
+import {
+  useWorkspaceTabsScroll,
+  type WorkspaceTabsScrollHandle,
+} from "@/screens/workspace/workspace-tabs-scroll";
 import {
   WorkspaceTabIcon,
   type WorkspaceTabPresentation,
@@ -662,26 +665,37 @@ function buildWorkspaceTabLayoutMetrics(input: {
  * overflow session.
  */
 function OverflowTabScrollView({
-  scrollRef,
+  scroll,
   rail,
   children,
 }: {
-  scrollRef: React.RefObject<ScrollView | null>;
+  scroll: WorkspaceTabsScrollHandle;
   rail: WorkspaceTabRailSurface;
   children: ReactNode;
 }) {
-  const tabScrollBoundary = useHorizontalScrollBoundary();
+  const tabScrollBoundary = useHorizontalScrollBoundary({
+    onScrollOffsetX: scroll.onScrollOffsetX,
+  });
+  const boundaryOnLayout = tabScrollBoundary.onLayout;
+  const scrollOnViewportLayout = scroll.onViewportLayout;
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      boundaryOnLayout(event);
+      scrollOnViewportLayout?.(event);
+    },
+    [boundaryOnLayout, scrollOnViewportLayout],
+  );
   return (
     <>
       <Animated.ScrollView
-        ref={scrollRef}
+        ref={scroll.ref}
         horizontal
         scrollEnabled
         testID="workspace-tabs-scroll"
         style={[styles.tabsScroll, styles.tabsScrollOverflow]}
         contentContainerStyle={styles.tabsContent}
         showsHorizontalScrollIndicator={false}
-        onLayout={tabScrollBoundary.onLayout}
+        onLayout={handleLayout}
         onContentSizeChange={tabScrollBoundary.onContentSizeChange}
         onScroll={tabScrollBoundary.onScroll}
         scrollEventThrottle={16}
@@ -747,10 +761,7 @@ export function TabStrip({
     const activeTab = tabs.find((item) => item.isActive);
     return activeTab ? tabKeyExtractor(activeTab) : null;
   }, [tabs]);
-  const tabsScrollRef = useWorkspaceTabsScroll(
-    layout.requiresHorizontalScrollFallback,
-    activeTabKey,
-  );
+  const tabsScroll = useWorkspaceTabsScroll(layout.requiresHorizontalScrollFallback, activeTabKey);
   const activeDragKey = useMemo(
     () => resolveTabItemKey(tabs, activeDragTabId),
     [activeDragTabId, tabs],
@@ -852,6 +863,7 @@ export function TabStrip({
       activeId={activeDragKey}
       getItemData={getTabDragData}
       itemStyle={sortableItemStyle}
+      onItemLayout={tabsScroll.onItemLayout}
       renderItem={renderTab}
     />
   );
@@ -867,7 +879,7 @@ export function TabStrip({
       <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
       <View style={styles.tabsScrollContainer}>
         {layout.requiresHorizontalScrollFallback ? (
-          <OverflowTabScrollView scrollRef={tabsScrollRef} rail={rail}>
+          <OverflowTabScrollView scroll={tabsScroll} rail={rail}>
             {tabItems}
           </OverflowTabScrollView>
         ) : (

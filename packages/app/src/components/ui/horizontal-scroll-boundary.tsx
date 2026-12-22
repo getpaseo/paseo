@@ -6,6 +6,7 @@ import Animated, {
   useSharedValue,
   type AnimatedStyle,
 } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
@@ -38,10 +39,11 @@ const ThemedScrollBoundaryShadeSvg = withUnistyles(ScrollBoundaryShadeSvg);
 const surfaceColorMapping = (theme: Theme) => ({ color: theme.colors.surface0 });
 const sidebarColorMapping = (theme: Theme) => ({ color: theme.colors.surfaceSidebar });
 
-export function useHorizontalScrollBoundary() {
+export function useHorizontalScrollBoundary(options?: { onScrollOffsetX?: (x: number) => void }) {
   const offset = useSharedValue(0);
   const viewportWidth = useSharedValue(0);
   const contentWidth = useSharedValue(0);
+  const onScrollOffsetX = options?.onScrollOffsetX;
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => {
       viewportWidth.value = event.nativeEvent.layout.width;
@@ -54,11 +56,18 @@ export function useHorizontalScrollBoundary() {
     },
     [contentWidth],
   );
-  const onScroll = useAnimatedScrollHandler((event) => {
-    offset.value = event.contentOffset.x;
-    viewportWidth.value = event.layoutMeasurement.width;
-    contentWidth.value = event.contentSize.width;
-  });
+  const onScroll = useAnimatedScrollHandler(
+    (event) => {
+      const x = event.contentOffset.x;
+      offset.value = x;
+      viewportWidth.value = event.layoutMeasurement.width;
+      contentWidth.value = event.contentSize.width;
+      if (onScrollOffsetX) {
+        scheduleOnRN(onScrollOffsetX, x);
+      }
+    },
+    [onScrollOffsetX],
+  );
   const leftShadeStyle = useAnimatedStyle(() => ({
     opacity: Number(offset.value > EDGE_EPSILON),
   }));

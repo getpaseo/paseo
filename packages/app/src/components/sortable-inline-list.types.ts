@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import type { LayoutChangeEvent } from "react-native";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 
 export interface SortableInlineItemStyle {
@@ -19,4 +20,6 @@ export interface SortableInlineListProps<T> {
   getItemData?: (item: T, index: number) => Record<string, unknown>;
   /** Sizes each item's wrapper, which is the list's flex child. */
   itemStyle?: SortableInlineItemStyle;
+  /** Reports each item wrapper's layout within the list's parent container. */
+  onItemLayout?: (id: string, event: LayoutChangeEvent) => void;
 }

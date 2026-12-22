@@ -59,11 +59,11 @@ async function attachStripToHook(
   const hook = renderHook(({ enabled: isEnabled }) => useWorkspaceTabsScroll(isEnabled, null), {
     initialProps: { enabled: false },
   });
-  (hook.result.current as { current: ScrollView | null }).current = refValue as ScrollView;
+  (hook.result.current.ref as { current: ScrollView | null }).current = refValue as ScrollView;
   await act(async () => {
     hook.rerender({ enabled });
   });
-  expect(hook.result.current.current).toBe(refValue);
+  expect(hook.result.current.ref.current).toBe(refValue);
   return hook;
 }
 

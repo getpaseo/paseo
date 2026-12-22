@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { ScrollView } from "react-native";
+import type { WorkspaceTabsScrollHandle } from "./workspace-tabs-scroll";
 import {
   resolveWorkspaceTabsScrollElement,
   resolveWorkspaceTabsWheelScroll,
@@ -9,7 +10,7 @@ import {
 export function useWorkspaceTabsScroll(
   enabled: boolean,
   activeTabKey: string | null,
-): RefObject<ScrollView | null> {
+): WorkspaceTabsScrollHandle {
   const scrollRef = useRef<ScrollView>(null);
 
   useLayoutEffect(() => {
@@ -67,5 +68,5 @@ export function useWorkspaceTabsScroll(
     return () => node.removeEventListener("wheel", handleWheel);
   }, [enabled]);
 
-  return scrollRef;
+  return useMemo(() => ({ ref: scrollRef }), []);
 }

@@ -1,5 +1,5 @@
-import { useMemo, type ReactElement } from "react";
-import { View } from "react-native";
+import { useCallback, useMemo, type ReactElement } from "react";
+import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { useDragSource, useDropTarget } from "./gpui-tab-drag";
@@ -20,6 +20,7 @@ export function SortableInlineList<T>({
   activeId = null,
   getItemData,
   itemStyle,
+  onItemLayout,
 }: SortableInlineListProps<T>): ReactElement {
   return (
     <>
@@ -28,12 +29,14 @@ export function SortableInlineList<T>({
         return (
           <SortableInlineListItem
             key={id}
+            id={id}
             item={item}
             index={index}
             renderItem={renderItem}
             isActive={activeId === id}
             getItemData={externalDndContext ? getItemData : undefined}
             itemStyle={itemStyle}
+            onItemLayout={onItemLayout}
           />
         );
       })}
@@ -42,23 +45,31 @@ export function SortableInlineList<T>({
 }
 
 function SortableInlineListItem<T>({
+  id,
   item,
   index,
   renderItem,
   isActive,
   getItemData,
   itemStyle,
+  onItemLayout,
 }: {
+  id: string;
   item: T;
   index: number;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   isActive: boolean;
   getItemData?: (item: T, index: number) => Record<string, unknown>;
   itemStyle?: SortableInlineItemStyle;
+  onItemLayout?: (id: string, event: LayoutChangeEvent) => void;
 }): ReactElement {
   const itemData = useMemo(() => getItemData?.(item, index), [getItemData, item, index]);
   const source = useDragSource(itemData);
   const target = useDropTarget(itemData);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => onItemLayout?.(id, event),
+    [id, onItemLayout],
+  );
   const info: DraggableRenderItemInfo<T> = {
     item,
     index,
@@ -70,7 +81,12 @@ function SortableInlineListItem<T>({
     [itemStyle, isActive],
   );
   return (
-    <View {...source} {...target} style={wrapperStyle}>
+    <View
+      {...source}
+      {...target}
+      onLayout={onItemLayout ? handleLayout : undefined}
+      style={wrapperStyle}
+    >
       {renderItem(info)}
     </View>
   );
