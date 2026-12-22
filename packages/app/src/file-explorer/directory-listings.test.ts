@@ -38,6 +38,7 @@ function deferred<T>() {
 }
 
 function explorer() {
+  const updates: AgentFileExplorerState[] = [];
   let state: AgentFileExplorerState = {
     listingGeneration: 0,
     directories: new Map([[".", directory(".", ["docs"])]]),
@@ -51,9 +52,11 @@ function explorer() {
   };
   const updateState = (update: (state: AgentFileExplorerState) => AgentFileExplorerState) => {
     state = update(state);
+    updates.push(state);
     return state;
   };
   return {
+    updates,
     state: () => state,
     load: (path: string, result: Promise<ExplorerDirectory>) =>
       loadExplorerDirectory({
@@ -128,16 +131,18 @@ describe("directory listings across Refresh", () => {
     }
   });
 
-  it("publishes ready folders while a slow request is still pending", async () => {
+  it("publishes ready folders together while a slow request is still pending", async () => {
     vi.useFakeTimers();
     try {
       const model = explorer();
       const slow = deferred<ExplorerDirectory>();
-      const batch = model.reload(["slow", "docs"], (path) =>
+      const batch = model.reload(["slow", "docs", "src"], (path) =>
         path === "slow" ? slow.promise : Promise.resolve(directory(path, ["guide.md"])),
       );
 
       await vi.advanceTimersByTimeAsync(16);
+      expect(model.updates).toHaveLength(1);
+      expect(model.state().directories.has("src")).toBe(true);
       expect(model.state().directories.get("docs")?.entries[0]?.name).toBe("guide.md");
       expect(model.state().directories.has("slow")).toBe(false);
 
