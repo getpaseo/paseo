@@ -1,5 +1,9 @@
+import { appendFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
+import { createTempDir, removeTempDir } from "../../../../test-utils/temp-dir.js";
+import { readRewindItems } from "./rewind-prefix.js";
 import type {
   CodexThreadForkParams,
   CodexThreadForkResponse,
@@ -88,6 +92,54 @@ class CodexMessageTurns implements CodexUserMessageTurnIndex {
 }
 
 describe("Codex Rewind", () => {
+  test("finds a steer in a 25 MiB turn followed by another 125 MiB of rollout", async () => {
+    const dir = await createTempDir("codex-large-");
+    const path = join(dir, "rollout-source-thread.jsonl");
+    let ordinal = 0;
+    const row = (type: string, payload: unknown, metadata?: unknown) =>
+      appendFile(path, JSON.stringify({ ordinal: ordinal++, type, payload, metadata }) + "\n");
+    async function prompt(id: string) {
+      await row(
+        "response_item",
+        { type: "message", role: "user", content: [{ type: "input_text", text: id }] },
+        { user_input_order: ordinal },
+      );
+      await row("event_msg", {
+        type: "item_completed",
+        turn_id: "working",
+        item: { type: "UserMessage", id },
+      });
+    }
+    const client = new FakeCodex();
+    client.request = async () => ({
+      thread: { id: "source-thread", historyMode: "paginated", path },
+    });
+    try {
+      await row("event_msg", { type: "task_started", turn_id: "working" });
+      await prompt("start");
+      const text = "a".repeat(1024 * 1024);
+      for (let i = 0; i < 25; i++)
+        await row("response_item", {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text }],
+        });
+      await prompt("target");
+      const later = JSON.stringify({ type: "event_msg", payload: { text } }) + "\n";
+      for (let i = 0; i < 125; i++) await appendFile(path, later);
+      const replay = await readRewindItems(client, {
+        threadId: "source-thread",
+        turnId: "working",
+        beforeMessageId: "target",
+        position: 1,
+        messageIds: ["start"],
+      });
+      expect(replay?.items).toHaveLength(26);
+    } finally {
+      await removeTempDir(dir);
+    }
+  });
+
   test("rewinds the conversation by forking the thread and rolling back past the native user message", async () => {
     const codex = new FakeCodex();
     const userMessageTurns = new CodexMessageTurns(

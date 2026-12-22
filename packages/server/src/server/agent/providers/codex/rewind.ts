@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type {
   CodexThreadForkParams,
   CodexThreadForkResponse,
@@ -8,6 +9,7 @@ import {
   parseCodexThreadForkResponse,
   parseCodexThreadRollbackResponse,
 } from "./app-server-transport.js";
+import { type CodexRewindPrefix, readRewindItems, verifyRewindItems } from "./rewind-prefix.js";
 import { readCodexThreadHistoryMode } from "./thread-history.js";
 import type { ConversationRewindCut } from "../../agent-sdk-types.js";
 
@@ -31,8 +33,8 @@ export interface CodexUserMessageTurnIndex {
 }
 
 /**
- * What the provider kept, given the first user message the rewind removed. Codex removes whole
- * native turns, so a steered target takes the earlier messages of its turn with it.
+ * Report the native cut when replay is unavailable or unverified. A steer
+ * then takes earlier messages of its turn with it.
  */
 function rewindCut(
   messages: readonly CodexUserMessageTurn[],
@@ -81,19 +83,40 @@ async function rollbackCodexThread(
   return parseCodexThreadRollbackResponse(await client.request("thread/rollback", params));
 }
 
-export async function revertCodexConversation(input: {
+interface CodexRewindTarget {
   client: CodexRewindClient;
   threadId: string | null;
   messageId: string;
-  cwd?: string | null;
-  model?: string | null;
-  serviceTier?: string | null;
-  config?: Record<string, unknown> | null;
-  developerInstructions?: string;
   userMessageTurns: CodexUserMessageTurnIndex;
   threadRollbackAvailable: boolean;
-  setThreadId: (threadId: string) => void | Promise<void>;
-}): Promise<ConversationRewindCut> {
+  prefixes?: readonly CodexRewindPrefix[];
+}
+
+function sourceOf(threadId: string, prefixes: readonly CodexRewindPrefix[], index: number) {
+  for (;;) {
+    const entry = prefixes.find(
+      (p) => p.position <= index && index < p.position + p.messageIds.length,
+    );
+    if (!entry) break;
+    threadId = entry.threadId;
+    if (!entry.sourcePrefixes) break;
+    prefixes = entry.sourcePrefixes;
+  }
+  return { threadId, prefixes };
+}
+
+async function firstTurn(client: CodexRewindClient, threadId: string) {
+  const response = await client.request("thread/turns/list", {
+    threadId,
+    sortDirection: "asc",
+    limit: 1,
+    itemsView: "notLoaded",
+  });
+  return z.object({ data: z.array(z.object({ id: z.string().min(1) })).nonempty() }).parse(response)
+    .data[0]!.id;
+}
+
+async function planCodexRewind(input: CodexRewindTarget) {
   if (!input.threadId) {
     throw new Error("Codex thread is not ready for rewind");
   }
@@ -110,10 +133,73 @@ export async function revertCodexConversation(input: {
     throw new Error(`Codex user message ${input.messageId} is outside the current thread`);
   }
 
+  if (
+    !input.threadRollbackAvailable ||
+    (await readCodexThreadHistoryMode(input.client, input.threadId)) === "paginated"
+  ) {
+    if (!targetTurn.turnId) {
+      throw new Error(`Codex could not find the turn containing user message ${input.messageId}`);
+    }
+    const start = turnStart(messages, targetTurn.index);
+    const { threadId, prefixes: previous } = sourceOf(
+      input.threadId,
+      input.prefixes ?? [],
+      targetTurn.index,
+    );
+    const prefix: CodexRewindPrefix = {
+      threadId,
+      turnId: targetTurn.turnId,
+      position: start,
+      messageIds: messages.slice(start, targetTurn.index).map(({ messageId }) => messageId),
+      beforeMessageId: input.messageId,
+    };
+    const replay = start < targetTurn.index ? await readRewindItems(input.client, prefix) : null;
+    const prefixes = previous.filter((entry) => entry.position < start);
+    return {
+      threadId,
+      beforeTurnId: targetTurn.turnId,
+      prefixes,
+      replay: replay && {
+        ...replay,
+        prefix: replay.bootstrap
+          ? {
+              ...prefix,
+              position: 0,
+              messageIds: messages.slice(0, targetTurn.index).map(({ messageId }) => messageId),
+              sourcePrefixes: prefixes,
+            }
+          : prefix,
+      },
+      cut: rewindCut(messages, targetTurn.index, start),
+    };
+  }
+  return {
+    threadId: input.threadId,
+    numTurns,
+    cut: rewindCut(messages, targetTurn.index, rollbackStart(messages, numTurns)),
+  };
+}
+
+export async function revertCodexConversation(
+  input: CodexRewindTarget & {
+    cwd?: string | null;
+    model?: string | null;
+    serviceTier?: string | null;
+    config?: Record<string, unknown> | null;
+    developerInstructions?: string;
+    setThreadId: (
+      threadId: string,
+      prefixes: CodexRewindPrefix[],
+      expectedPromptCount?: number,
+    ) => void | Promise<void>;
+    onReplayFailure?: (error: unknown) => void;
+  },
+): Promise<ConversationRewindCut> {
+  const plan = await planCodexRewind(input);
   // Codex does not carry the parent thread's config into a fork; without it the
   // forked thread falls back to the default model provider.
   const forkParams: CodexThreadForkParams = {
-    threadId: input.threadId,
+    threadId: plan.threadId,
     cwd: input.cwd ?? null,
     model: input.model ?? null,
     serviceTier: input.serviceTier ?? null,
@@ -124,19 +210,43 @@ export async function revertCodexConversation(input: {
     persistExtendedHistory: true,
   };
 
-  if (
-    !input.threadRollbackAvailable ||
-    (await readCodexThreadHistoryMode(input.client, input.threadId)) === "paginated"
-  ) {
-    if (!targetTurn.turnId) {
-      throw new Error(`Codex could not find the turn containing user message ${input.messageId}`);
+  if (plan.beforeTurnId !== undefined) {
+    const params = { ...forkParams, beforeTurnId: plan.beforeTurnId };
+
+    if (plan.replay) {
+      const { items, prefix } = plan.replay;
+      // If the ordinary fork itself fails, a wider cut uses the same RPC
+      // and cannot help. Only a compaction needs a different base.
+      const ordinary = plan.replay.bootstrap ? null : await forkCodexThread(input.client, params);
+      try {
+        // A fork can itself start with an injected prefix. Go back to the
+        // source of the first prompt so none of that context survives twice.
+        const origin = sourceOf(plan.threadId, plan.prefixes, 0).threadId;
+        const forked =
+          ordinary ??
+          (await forkCodexThread(input.client, {
+            ...params,
+            threadId: origin,
+            beforeTurnId: await firstTurn(input.client, origin),
+          }));
+        const threadId = forked.thread.id;
+        await input.client.request("thread/inject_items", { threadId, items });
+        await verifyRewindItems(input.client, threadId, plan.replay);
+        await input.setThreadId(
+          threadId,
+          plan.replay.bootstrap ? [prefix] : [...plan.prefixes, prefix],
+          prefix.position + prefix.messageIds.length,
+        );
+        return { kind: "at_target" };
+      } catch (error) {
+        input.onReplayFailure?.(error);
+        // Even a rejected RPC may have persisted part of its request. Only
+        // a fresh fork is eligible for the whole-turn fallback.
+      }
     }
-    const forked = await forkCodexThread(input.client, {
-      ...forkParams,
-      beforeTurnId: targetTurn.turnId,
-    });
-    await input.setThreadId(forked.thread.id);
-    return rewindCut(messages, targetTurn.index, turnStart(messages, targetTurn.index));
+    const forked = await forkCodexThread(input.client, params);
+    await input.setThreadId(forked.thread.id, plan.prefixes);
+    return plan.cut;
   }
 
   // Legacy threads on Codex before 0.156 fork and then roll back. Fork is
@@ -149,8 +259,8 @@ export async function revertCodexConversation(input: {
   // on disk; a future file primitive would be a separate capability.
   const rolledBack = await rollbackCodexThread(input.client, {
     threadId: forkedThreadId,
-    numTurns,
+    numTurns: plan.numTurns,
   });
-  await input.setThreadId(rolledBack.thread.id);
-  return rewindCut(messages, targetTurn.index, rollbackStart(messages, numTurns));
+  await input.setThreadId(rolledBack.thread.id, []);
+  return plan.cut;
 }

@@ -202,9 +202,10 @@ function* readLegacyRows(
   }
 }
 
-async function* readPaginatedHistory(
+export async function* readPaginatedHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
+  turnId?: string,
 ): AsyncGenerator<CodexHistoryRow> {
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
@@ -214,6 +215,7 @@ async function* readPaginatedHistory(
     try {
       response = await client.request("thread/items/list", {
         threadId,
+        ...(turnId ? { turnId } : {}),
         limit,
         sortDirection: "asc",
         cursor,
