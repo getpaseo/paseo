@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
@@ -133,6 +133,8 @@ interface MountTimelineOptions {
   onReadingPositionChange?: StreamRenderInput["onReadingPositionChange"];
   listEmptyComponent?: StreamRenderInput["listEmptyComponent"];
   pluginFooters?: StreamRenderInput["pluginFooters"];
+  bottomOverlayInset?: number;
+  liveAuxiliary?: ReactNode;
 }
 
 function mountTimeline(
@@ -147,6 +149,8 @@ function mountTimeline(
     onReadingPositionChange,
     listEmptyComponent = null,
     pluginFooters,
+    bottomOverlayInset,
+    liveAuxiliary = null,
   }: MountTimelineOptions = {},
 ) {
   host.style.height = `${viewportHeight}px`;
@@ -165,10 +169,11 @@ function mountTimeline(
       renderHistoryVirtualizedRow: renderRow,
       renderHistoryMountedRow: renderRow,
       renderLiveHeadRow: renderRow,
-      renderLiveAuxiliary: () => null,
+      renderLiveAuxiliary: () => liveAuxiliary,
     },
     listEmptyComponent,
     pluginFooters,
+    bottomOverlayInset,
     viewportRef,
     routeBottomAnchorRequest: null,
     isAuthoritativeHistoryReady: true,
@@ -392,6 +397,44 @@ describe("web disclosure hold", () => {
     await timeline.settle();
     expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
   });
+});
+
+const OVERLAY_INSET = 32;
+// The scroll content's own bottom padding, which the clearance adds to.
+const CONTENT_PADDING = 16;
+const CLEARANCE = CONTENT_PADDING + OVERLAY_INSET;
+const LIVE_FOOTER_STYLE = { height: 24 };
+
+describe("web bottom overlay clearance", () => {
+  it.each([
+    { turn: "idle", liveAuxiliary: null, belowLastRow: CLEARANCE, belowFooter: null },
+    {
+      turn: "running",
+      liveAuxiliary: <div data-testid="live-footer" style={LIVE_FOOTER_STYLE} />,
+      belowLastRow: CLEARANCE + LIVE_FOOTER_STYLE.height,
+      belowFooter: CLEARANCE,
+    },
+  ])(
+    "keeps the overlay clearance under the last content of an $turn chat",
+    async ({ liveAuxiliary, belowLastRow, belowFooter }) => {
+      const rows = [row(0), row(1), row(2), row(3)];
+      mountTimeline(rows, { bottomOverlayInset: OVERLAY_INSET, liveAuxiliary });
+
+      const gapBelow = (element: Element | null | undefined) => {
+        const scroller = host.querySelector('[data-testid="agent-chat-scroll"]');
+        if (!scroller || !element) return null;
+        return Math.round(
+          scroller.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom,
+        );
+      };
+      const lastRow = () =>
+        Array.from(host.querySelectorAll("div")).find(
+          (element) => element.textContent === "message-3" && element.childElementCount === 0,
+        );
+      await expect.poll(() => gapBelow(lastRow())).toBe(belowLastRow);
+      expect(gapBelow(host.querySelector('[data-testid="live-footer"]'))).toBe(belowFooter);
+    },
+  );
 });
 
 describe("web history start", () => {

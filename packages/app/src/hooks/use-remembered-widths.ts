@@ -1,0 +1,44 @@
+import { useCallback, useEffect, useState } from "react";
+import { LRUCache } from "@/utils/lru-cache";
+
+const CAPACITY = 64;
+
+interface Remembered<Content> {
+  box?: number;
+  content?: Content;
+}
+
+export type WidthMemory<Content> = LRUCache<string, Remembered<Content>>;
+
+export function createWidthMemory<Content>(): WidthMemory<Content> {
+  return new LRUCache(CAPACITY);
+}
+
+/**
+ * Widths a component measures, remembered by what it draws (`key`), so that mounting the same
+ * thing again draws it on the first frame; layout corrects a width that has since changed.
+ *
+ * `box` belongs to the mounted node and survives a change of key, because a node whose size stays
+ * the same reports no new layout. `content` belongs to the key.
+ */
+export function useRememberedWidths<Content>(memory: WidthMemory<Content>, key: string) {
+  const [box, setBox] = useState(() => memory.peek(key)?.box);
+  const [measured, setMeasured] = useState(() => ({ key, content: memory.peek(key)?.content }));
+  const content = measured.key === key ? measured.content : memory.peek(key)?.content;
+  const setContent = useCallback(
+    (change: (previous: Content | undefined) => Content) => {
+      setMeasured((previous) => {
+        const base = previous.key === key ? previous.content : memory.peek(key)?.content;
+        const next = change(base);
+        return previous.key === key && next === base ? previous : { key, content: next };
+      });
+    },
+    [memory, key],
+  );
+  // Writing on commit makes a drawn entry the newest. Rendering only peeks, so a render React
+  // throws away does not change what gets evicted.
+  useEffect(() => {
+    memory.set(key, { box, content });
+  }, [memory, key, box, content]);
+  return { box, content, setBox, setContent };
+}

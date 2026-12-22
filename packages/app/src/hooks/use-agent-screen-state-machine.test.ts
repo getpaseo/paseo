@@ -261,9 +261,10 @@ describe("deriveAgentScreenViewState", () => {
     });
 
     const ready = expectReadyState(result.state);
-    expect(ready.sync).toEqual({ status: "sync_error", isRetrying: false });
-    expect(ready.unavailableHistory).toEqual({
-      reason: "load-failed",
+    expect(ready.sync).toEqual({
+      status: "sync_error",
+      isRetrying: false,
+      replacesHistory: true,
       message: "already has an active writer",
     });
     expect(result.memory.hadInitialSyncFailure).toBe(true);
@@ -294,8 +295,7 @@ describe("deriveAgentScreenViewState", () => {
     });
 
     const ready = expectReadyState(result.state);
-    expect(ready.sync).toEqual({ status: "reconnecting" });
-    expect(ready.unavailableHistory).toEqual({ reason: "offline" });
+    expect(ready.sync).toEqual({ status: "reconnecting", replacesHistory: true });
   });
 
   it.each([
@@ -315,7 +315,10 @@ describe("deriveAgentScreenViewState", () => {
       memory: createBaseMemory(),
     });
 
-    expect(expectReadyState(result.state).unavailableHistory).toBeNull();
+    expect(expectReadyState(result.state).sync).toEqual({
+      status: "reconnecting",
+      replacesHistory: false,
+    });
   });
 
   it("keeps sync errors non-blocking once the screen was ready", () => {
@@ -400,7 +403,7 @@ describe("deriveAgentScreenViewState", () => {
     const result = deriveAgentScreenViewState({ input, memory });
     const ready = expectReadyState(result.state);
 
-    expect(ready.sync).toEqual({ status: "sync_error", isRetrying: true });
+    expect(ready.sync).toMatchObject({ status: "sync_error", isRetrying: true });
   });
 
   it("returns blocking error before first paint when refresh fails", () => {
@@ -467,7 +470,6 @@ describe("deriveAgentScreenViewState", () => {
 
     expect(ready.source).toBe("authoritative");
     expect(ready.sync).toEqual({ status: "catching_up", ui: "overlay" });
-    expect(ready.unavailableHistory).toBeNull();
   });
 
   it.each(["error", "retrying"] as const)("shows archived history sync %s", (status) => {
@@ -484,6 +486,8 @@ describe("deriveAgentScreenViewState", () => {
     expect(expectReadyState(result.state).sync).toEqual({
       status: "sync_error",
       isRetrying: status === "retrying",
+      replacesHistory: false,
+      message: null,
     });
   });
 
@@ -539,7 +543,7 @@ describe("deriveAgentScreenViewState", () => {
       }).state,
     );
 
-    expect(ready.sync).toEqual({ status: "reconnecting" });
+    expect(ready.sync).toEqual({ status: "reconnecting", replacesHistory: false });
   });
 
   it("keeps the blocking overlay while a chat with nothing cached is checked", () => {

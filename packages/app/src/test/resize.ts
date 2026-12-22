@@ -26,6 +26,22 @@ export async function resizeTo(element: HTMLElement, width: number): Promise<voi
 }
 
 /**
+ * Waits for the layout already pending inside `element` to reach its `onLayout` handlers. Run it
+ * inside `act` so the updates those handlers make are flushed when it returns.
+ */
+export async function layoutDelivery(element: Element): Promise<void> {
+  // Observers are notified in the order they were created, so react-native-web's runs before this
+  // new one, and the timeout it measures in is queued ahead of ours.
+  await new Promise<void>((resolve) => {
+    const observer = new ResizeObserver(() => {
+      observer.disconnect();
+      setTimeout(resolve, 0);
+    });
+    observer.observe(element);
+  });
+}
+
+/**
  * A real mouse event at a point in the test page, which vitest runs inside a scaled iframe.
  * `buttons` is what is held during the event: pass 0 to move without dragging.
  */

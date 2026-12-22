@@ -81,7 +81,6 @@ import {
   type AgentScreenViewState,
   useAgentScreenStateMachine,
   type AgentScreenReadySyncState,
-  type UnavailableHistory,
 } from "@/hooks/use-agent-screen-state-machine";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
 import { useWorkspaceArchiveUndoRestoringAgent } from "@/workspace/archive-undo";
@@ -1156,11 +1155,6 @@ function ChatAgentContent({
   });
   if (nonReadyView) return nonReadyView;
   const showHistorySyncOverlay = shouldCoverHistorySync(viewState, hasImmediatelyRevealableHistory);
-  const showHistorySyncError = viewState.tag === "ready" && viewState.sync.status === "sync_error";
-  const isRetryingHistorySync =
-    viewState.tag === "ready" &&
-    viewState.sync.status === "sync_error" &&
-    viewState.sync.isRetrying;
 
   return (
     <ChatAgentReadyContent
@@ -1182,11 +1176,9 @@ function ChatAgentContent({
       streamViewRef={streamViewRef}
       handleComposerHeightChange={handleComposerHeightChange}
       handleMessageSent={handleMessageSent}
-      timelineSync={isPaneVisible && viewState.tag === "ready" ? viewState.sync : null}
+      sync={viewState.tag === "ready" ? viewState.sync : null}
+      isPaneVisible={isPaneVisible}
       showHistorySyncOverlay={showHistorySyncOverlay}
-      showHistorySyncError={showHistorySyncError}
-      unavailableHistory={viewState.tag === "ready" ? viewState.unavailableHistory : null}
-      isRetryingHistorySync={isRetryingHistorySync}
       cwd={agentState.cwd ?? ""}
       retryTimelineSync={retryTimelineSync}
       onAttentionInputFocus={attentionController.clearOnInputFocus}
@@ -1216,11 +1208,9 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   streamViewRef,
   handleComposerHeightChange,
   handleMessageSent,
-  timelineSync,
+  sync,
+  isPaneVisible,
   showHistorySyncOverlay,
-  showHistorySyncError,
-  unavailableHistory,
-  isRetryingHistorySync,
   retryTimelineSync,
   cwd,
   onAttentionInputFocus,
@@ -1247,11 +1237,9 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   streamViewRef: React.RefObject<AgentStreamViewHandle | null>;
   handleComposerHeightChange: (height: number) => void;
   handleMessageSent: () => void;
-  timelineSync: AgentScreenReadySyncState | null;
+  sync: AgentScreenReadySyncState | null;
+  isPaneVisible: boolean;
   showHistorySyncOverlay: boolean;
-  showHistorySyncError: boolean;
-  unavailableHistory: UnavailableHistory | null;
-  isRetryingHistorySync: boolean;
   retryTimelineSync: () => void;
   cwd: string;
   onAttentionInputFocus: () => void;
@@ -1377,20 +1365,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   ) : (
     agentComposerSection
   );
-  const isInitialHistoryLoading =
-    routeBottomAnchorRequest?.reason === "initial-entry" &&
-    !hasCachedHistory &&
-    !showHistorySyncError &&
-    unavailableHistory === null;
   const historyPresentation = useHistoryPresentation({
     serverId,
     agentId,
     draft,
+    sync,
+    isPaneVisible,
+    isInitialEntry: routeBottomAnchorRequest?.reason === "initial-entry",
     hasCachedHistory,
-    isInitialHistoryLoading,
     showHistorySyncOverlay,
-    showHistorySyncError,
-    isHistoryUnavailable: unavailableHistory !== null,
   });
   const handleAttentionInteraction = useCallback(() => {
     onAttentionInputFocus();
@@ -1413,8 +1396,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           draft={draft}
           routeBottomAnchorRequest={routeBottomAnchorRequest}
           hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
-          isInitialHistoryLoading={isInitialHistoryLoading}
-          revealInitialHistory={hasCachedHistory || showHistorySyncError}
+          isInitialHistoryLoading={historyPresentation.isInitialHistoryLoading}
+          revealInitialHistory={historyPresentation.revealInitialHistory}
           suppressInitialHide={historyPresentation.suppressInitialHide}
           reservesTrack={showsTrack}
           onInitialHistoryVisibilityChange={historyPresentation.onInitialHistoryVisibilityChange}
@@ -1440,22 +1423,16 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       <ChatHistoryStatus
         serverId={serverId}
         agentId={agentId}
-        unavailableHistory={unavailableHistory}
-        showHistorySyncError={showHistorySyncError}
+        sync={sync}
         showHistorySyncOverlay={showHistorySyncOverlay}
         showInitialHistoryOverlay={historyPresentation.showInitialHistoryOverlay}
-        isRetrying={isRetryingHistorySync}
         onRetry={retryTimelineSync}
       />
     </View>
   );
 
   const dockOverlay = (
-    <TimelineSyncStatus
-      sync={historyPresentation.showsSyncStatus ? timelineSync : null}
-      toast={toast}
-      onDismiss={dismiss}
-    />
+    <TimelineSyncStatus sync={historyPresentation.syncStatus} toast={toast} onDismiss={dismiss} />
   );
 
   const dock = (
@@ -1484,7 +1461,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           serverId={serverId}
           agentId={agentId}
           capabilities={agentState.capabilities}
-          timelineSync={timelineSync}
+          timelineSync={historyPresentation.timelineSync}
           enabled={isPaneFocused}
         />
       ) : null}
@@ -1518,21 +1495,28 @@ function useHistoryPresentation({
   serverId,
   agentId,
   draft,
+  sync,
+  isPaneVisible,
+  isInitialEntry,
   hasCachedHistory,
-  isInitialHistoryLoading,
   showHistorySyncOverlay,
-  showHistorySyncError,
-  isHistoryUnavailable,
 }: {
   serverId: string;
   agentId: string;
   draft: DraftConversation | null;
+  sync: AgentScreenReadySyncState | null;
+  isPaneVisible: boolean;
+  isInitialEntry: boolean;
   hasCachedHistory: boolean;
-  isInitialHistoryLoading: boolean;
   showHistorySyncOverlay: boolean;
-  showHistorySyncError: boolean;
-  isHistoryUnavailable: boolean;
 }) {
+  const showHistorySyncError = sync?.status === "sync_error";
+  const isHistoryUnavailable =
+    (sync?.status === "reconnecting" || sync?.status === "sync_error") && sync.replacesHistory;
+  const isInitialHistoryLoading =
+    isInitialEntry && !hasCachedHistory && !showHistorySyncError && !isHistoryUnavailable;
+  // A hidden pane reports no sync progress, but keeps what it shows in place of history.
+  const timelineSync = isPaneVisible ? sync : null;
   const { isRevealed, onVisibilityChange: onInitialHistoryOverlayVisibilityChange } =
     useInitialHistoryReveal(agentId);
   const switchDestination = useSwitchDestination();
@@ -1585,7 +1569,10 @@ function useHistoryPresentation({
     onInitialHistoryVisibilityChange,
     suppressInitialHide: presentation.suppressInitialHide,
     showInitialHistoryOverlay: presentation.showInitialHistoryOverlay,
-    showsSyncStatus: presentation.showsSyncStatus,
+    isInitialHistoryLoading,
+    revealInitialHistory: hasCachedHistory || showHistorySyncError,
+    timelineSync,
+    syncStatus: presentation.showsSyncStatus ? timelineSync : null,
   };
 }
 
@@ -1650,43 +1637,20 @@ function ChatHistoryLoadingOverlay({
 function ChatHistoryStatus({
   serverId,
   agentId,
-  unavailableHistory,
-  showHistorySyncError,
+  sync,
   showHistorySyncOverlay,
   showInitialHistoryOverlay,
-  isRetrying,
   onRetry,
 }: {
   serverId: string;
   agentId: string;
-  unavailableHistory: UnavailableHistory | null;
-  showHistorySyncError: boolean;
+  sync: AgentScreenReadySyncState | null;
   showHistorySyncOverlay: boolean;
   showInitialHistoryOverlay: boolean;
-  isRetrying: boolean;
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
-  if (!unavailableHistory) {
-    return (
-      <>
-        {showHistorySyncError ? (
-          <TimelineSyncErrorCallout
-            title={t("agentPanel.states.timelineSyncFailed")}
-            isRetrying={isRetrying}
-            onRetry={onRetry}
-          />
-        ) : null}
-        <ChatHistoryLoadingOverlay
-          serverId={serverId}
-          agentId={agentId}
-          showHistorySyncOverlay={showHistorySyncOverlay}
-          showInitialHistoryOverlay={showInitialHistoryOverlay}
-        />
-      </>
-    );
-  }
-  if (unavailableHistory.reason === "offline") {
+  if (sync?.status === "reconnecting" && sync.replacesHistory) {
     return (
       <View style={styles.historySyncOverlay} testID="agent-history-offline">
         <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
@@ -1694,15 +1658,34 @@ function ChatHistoryStatus({
       </View>
     );
   }
+  if (sync?.status === "sync_error" && sync.replacesHistory) {
+    return (
+      <View style={styles.historySyncOverlay}>
+        <TimelineSyncErrorCallout
+          title={t("agentPanel.states.failedToLoad")}
+          detail={sync.message}
+          isRetrying={sync.isRetrying}
+          onRetry={onRetry}
+        />
+      </View>
+    );
+  }
   return (
-    <View style={styles.historySyncOverlay}>
-      <TimelineSyncErrorCallout
-        title={t("agentPanel.states.failedToLoad")}
-        detail={unavailableHistory.message}
-        isRetrying={isRetrying}
-        onRetry={onRetry}
+    <>
+      {sync?.status === "sync_error" ? (
+        <TimelineSyncErrorCallout
+          title={t("agentPanel.states.timelineSyncFailed")}
+          isRetrying={sync.isRetrying}
+          onRetry={onRetry}
+        />
+      ) : null}
+      <ChatHistoryLoadingOverlay
+        serverId={serverId}
+        agentId={agentId}
+        showHistorySyncOverlay={showHistorySyncOverlay}
+        showInitialHistoryOverlay={showInitialHistoryOverlay}
       />
-    </View>
+    </>
   );
 }
 

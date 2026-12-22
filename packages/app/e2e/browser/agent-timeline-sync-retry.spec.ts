@@ -1,5 +1,6 @@
 import { expect, test } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { openAgentRoute } from "../support/helpers/mock-agent";
 import {
   expectTimelinePromptVisible,
   openAgentTimeline,
@@ -66,7 +67,7 @@ test.describe("Agent timeline sync retry", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 2 });
     try {
       gate.failTimelineResponses(agent.agentId);
-      await openAgentTimeline(page, agent);
+      await openAgentRoute(page, agent);
 
       const callout = page.getByTestId("agent-timeline-sync-error");
       const retry = page.getByTestId("agent-timeline-sync-retry");
@@ -75,7 +76,11 @@ test.describe("Agent timeline sync retry", () => {
       await expect(page.getByTestId("message-input-root").filter({ visible: true })).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath("5-load-error.png"), fullPage: true });
 
+      gate.holdTimelineResponses(agent.agentId);
       await retry.click();
+      await gate.waitForHeldTimelineResponse();
+      await expect(retry).toBeDisabled();
+      gate.releaseHeldTimelineResponses();
       await expect(retry).toBeEnabled({ timeout: 30_000 });
       await expect(callout).toContainText("already has an active writer");
       await page.screenshot({ path: testInfo.outputPath("6-load-retry-failed.png") });

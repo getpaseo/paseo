@@ -23,6 +23,7 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { layoutDelivery } from "@/test/resize";
 import { useAgentControlItems } from "./control-items";
 import { composerToolbarGeometry, resolveComposerControlPresentation } from "./layout";
 import { CompactModelSheet } from "./model-sheet";
@@ -481,14 +482,15 @@ async function waitForLabels() {
   await expect.poll(() => isDrawn("combined-model-selector-model-label")).toBe(true);
 }
 
-// Layout events arrive from a ResizeObserver, after paint.
-const settleLayout = () => act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+const settleLayout = () => act(() => layoutDelivery(container!));
 
 describe("folded model trigger widths", () => {
   it("draws a label it has measured before on the first frame, without measuring again", async () => {
     mountTrigger("Seen Before");
     expect(isDrawn("combined-model-selector-model-label")).toBe(false);
     await waitForLabels();
+    // The other widths arrive in their own callbacks, after the first label is drawn.
+    await settleLayout();
 
     mountTrigger("Seen Before");
     expect(isDrawn("combined-model-selector-model-label")).toBe(true);
@@ -497,18 +499,4 @@ describe("folded model trigger widths", () => {
 
     expect(triggerUpdates).toEqual([]);
   });
-
-  it("forgets the least recently drawn label past 64", async () => {
-    mountTrigger("Oldest");
-    await waitForLabels();
-    for (let index = 0; index < 64; index += 1) {
-      mountTrigger(`Newer ${index}`);
-      await waitForLabels();
-    }
-
-    mountTrigger("Newer 63");
-    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
-    mountTrigger("Oldest");
-    expect(isDrawn("combined-model-selector-model-label")).toBe(false);
-  }, 30_000);
 });

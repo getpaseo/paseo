@@ -899,25 +899,22 @@ async function onIos(run: () => Promise<void>) {
 let frameCount = 0;
 
 // react-native-web measures layout from 0 ms timers, so each frame runs those and no later ones.
-function browserFrame() {
+function browserFrame(requestFrame: typeof requestAnimationFrame = requestAnimationFrame) {
   frameCount += 1;
   return act(async () => {
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await new Promise<void>((resolve) => requestFrame(() => resolve()));
     vi.advanceTimersByTime(0);
   });
 }
 
-function haveSizes(listRef: React.RefObject<LegendListRef | null>, rows: readonly Row[]) {
-  return rows.every((row) => listRef.current?.getState().sizes.has(row.id));
-}
-
-function nextPaint(requestFrame: typeof requestAnimationFrame) {
-  return new Promise<void>((resolve) => requestFrame(() => resolve()));
+function areAllRowsMeasured(listRef: React.RefObject<LegendListRef | null>, rows: readonly Row[]) {
+  const sizes = listRef.current?.getState().sizes;
+  return sizes !== undefined && rows.every((row) => sizes.has(row.id));
 }
 
 // Runs frames until the list gets there. The bound only ends a failing run.
-async function framesUntil(isDone: () => boolean) {
-  for (let frame = 0; frame < 120 && !isDone(); frame += 1) await browserFrame();
+async function framesUntil(isDone: () => boolean, frame: () => Promise<void> = browserFrame) {
+  for (let count = 0; count < 120 && !isDone(); count += 1) await frame();
   expect(isDone()).toBe(true);
 }
 
@@ -1094,12 +1091,10 @@ it("settles nativeInitialEndPin at the smaller measured offset when an estimate 
       estimatedItemSize: ESTIMATED_HEIGHT,
       restingOffset: INITIAL_END_OFFSET,
     });
-    const areAllRowsMeasured = () => {
-      const sizes = listRef.current?.getState().sizes;
-      return sizes !== undefined && INITIAL_END_ROWS.every((row) => sizes.has(row.id));
-    };
     await framesUntil(
-      () => scroller.contentHeights.includes(INITIAL_ESTIMATED_HEIGHT) && areAllRowsMeasured(),
+      () =>
+        scroller.contentHeights.includes(INITIAL_ESTIMATED_HEIGHT) &&
+        areAllRowsMeasured(listRef, INITIAL_END_ROWS),
     );
     expect(ready).toEqual([]);
 
@@ -1164,17 +1159,14 @@ it.each(["android", "ios"] as const)(
 
       renderWithFooter(FOOTER_HEIGHT);
       await framesUntil(
-        () => footerHeights.includes(FOOTER_HEIGHT) && haveSizes(listRef, INITIAL_END_ROWS),
+        () =>
+          footerHeights.includes(FOOTER_HEIGHT) && areAllRowsMeasured(listRef, INITIAL_END_ROWS),
       );
 
       // The list looks at its initial scroll again on an animation frame. Holding its frames from
       // here on leaves only native's reports to settle it.
       const paint = window.requestAnimationFrame.bind(window);
-      const paintFrame = () =>
-        act(async () => {
-          await nextPaint(paint);
-          vi.advanceTimersByTime(0);
-        });
+      const paintFrame = () => browserFrame(paint);
       vi.useFakeTimers({
         toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"],
       });
@@ -1186,11 +1178,8 @@ it.each(["android", "ios"] as const)(
       renderWithFooter(SHRUNK_FOOTER_HEIGHT);
       act(() => scroller.reportHeight(INITIAL_END_CONTENT_HEIGHT + SHRUNK_FOOTER_HEIGHT));
       expect(ready).toEqual([]);
-      for (let frame = 0; frame < 30 && !footerHeights.includes(SHRUNK_FOOTER_HEIGHT); frame += 1) {
-        await paintFrame();
-      }
+      await framesUntil(() => footerHeights.includes(SHRUNK_FOOTER_HEIGHT), paintFrame);
 
-      expect(footerHeights).toContain(SHRUNK_FOOTER_HEIGHT);
       expect(ready).toEqual([INITIAL_END_OFFSET + SHRUNK_FOOTER_HEIGHT]);
       expect(scroller.commands).toEqual([]);
     });

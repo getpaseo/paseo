@@ -1,23 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { Text, View, type LayoutChangeEvent, type StyleProp, type TextStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
-import { LRUCache } from "@/utils/lru-cache";
+import { createWidthMemory, useRememberedWidths } from "@/hooks/use-remembered-widths";
 import { resolveTailEllipsis, tailEllipsisCandidates } from "./resolve";
 
-interface MeasuredWidths {
-  text: string;
+interface TextWidths {
   full?: number;
   candidates: (number | undefined)[];
 }
 
-// What each text last measured. A line that mounts with known text draws it on its first frame,
-// and layout corrects a width that has since changed.
-const measuredTexts = new LRUCache<string, MeasuredWidths & { box?: number }>(64);
+const UNMEASURED: TextWidths = { candidates: [] };
 
-function recallWidths(text: string): MeasuredWidths {
-  return measuredTexts.get(text) ?? { text, candidates: [] };
-}
+// Each text's widths, and the box it was drawn in.
+const measuredTexts = createWidthMemory<TextWidths>();
 
 /**
  * One line of text that shrinks with its row and, when it does not fit, ends on a whole word
@@ -35,42 +31,39 @@ export function TailEllipsisText({
   testID?: string;
 }) {
   const candidates = useMemo(() => tailEllipsisCandidates(text), [text]);
-  const [boxWidth, setBoxWidth] = useState(() => measuredTexts.get(text)?.box);
-  const [widths, setWidths] = useState(() => recallWidths(text));
-  const current = widths.text === text ? widths : recallWidths(text);
-  useEffect(() => {
-    measuredTexts.set(text, {
-      text,
-      box: boxWidth,
-      full: current.full,
-      candidates: current.candidates,
-    });
-  }, [text, boxWidth, current.full, current.candidates]);
+  const {
+    box: boxWidth,
+    content: widths = UNMEASURED,
+    setBox: setBoxWidth,
+    setContent: setWidths,
+  } = useRememberedWidths(measuredTexts, text);
 
-  const onBoxLayout = useCallback((event: LayoutChangeEvent) => {
-    const width = readMeasuredWidth(event);
-    if (width !== null) setBoxWidth(width);
-  }, []);
+  const onBoxLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const width = readMeasuredWidth(event);
+      if (width !== null) setBoxWidth(width);
+    },
+    [setBoxWidth],
+  );
   const measure = useCallback(
     (slot: "full" | number) => (event: LayoutChangeEvent) => {
       const width = readMeasuredWidth(event);
       if (width === null) return;
-      setWidths((previous) => {
-        const base = previous.text === text ? previous : recallWidths(text);
-        const known = slot === "full" ? base.full : base.candidates[slot];
-        if (base === previous && known === width) return previous;
-        if (slot === "full") return { ...base, full: width };
-        const next = [...base.candidates];
+      setWidths((previous = UNMEASURED) => {
+        const known = slot === "full" ? previous.full : previous.candidates[slot];
+        if (known === width) return previous;
+        if (slot === "full") return { ...previous, full: width };
+        const next = [...previous.candidates];
         next[slot] = width;
-        return { ...base, candidates: next };
+        return { ...previous, candidates: next };
       });
     },
-    [text],
+    [setWidths],
   );
 
   const decision = resolveTailEllipsis({
     candidates,
-    measurements: { boxWidth, fullWidth: current.full, candidateWidths: current.candidates },
+    measurements: { boxWidth, fullWidth: widths.full, candidateWidths: widths.candidates },
   });
   const shownText = decision.kind === "truncated" ? decision.text : text;
 

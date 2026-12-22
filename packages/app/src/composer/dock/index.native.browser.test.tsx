@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS } from "@/hooks/use-settings";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { layoutDelivery } from "@/test/resize";
 import { ComposerDock } from "./index.native";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -58,8 +59,7 @@ describe("ComposerDock on native", () => {
     );
   }
 
-  // Layout events arrive from a ResizeObserver, after paint.
-  const settleLayout = () => act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  const settleLayout = () => act(() => layoutDelivery(host));
 
   const conversationHeight = () =>
     host.querySelector('[data-testid="composer-dock-content"]')!.getBoundingClientRect().height;

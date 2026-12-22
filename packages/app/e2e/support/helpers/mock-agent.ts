@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { expectChatLoaded } from "./agent-stream";
 import { seedWorkspace, type SeedDaemonClient } from "./seed-client";
 import { getServerId } from "./server-id";
 import { buildHostAgentDetailRoute } from "../../../src/utils/host-routes";
@@ -86,7 +87,10 @@ export function buildAgentRoute(
   return buildHostAgentDetailRoute(serverId, agentId, workspaceId);
 }
 
-/** Boots the app directly at the agent's workspace route and waits for the open intent to settle. */
+/**
+ * Boots the app directly at the agent's workspace route and waits for the open intent to settle.
+ * The chat may still be loading; use {@link openAgentChat} to act on its contents.
+ */
 export async function openAgentRoute(
   page: Page,
   input: { workspaceId: string; agentId: string },
@@ -96,4 +100,13 @@ export async function openAgentRoute(
     (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
     { timeout: 60_000, waitUntil: "commit" },
   );
+}
+
+/** Opens an agent and waits until its history is on screen and its stream is live. */
+export async function openAgentChat(
+  page: Page,
+  input: { workspaceId: string; agentId: string },
+): Promise<void> {
+  await openAgentRoute(page, input);
+  await expectChatLoaded(page);
 }

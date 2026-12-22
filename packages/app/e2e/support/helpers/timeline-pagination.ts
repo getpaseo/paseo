@@ -1,4 +1,5 @@
 import { expect, type Locator, type TestInfo, type Page } from "@playwright/test";
+import { expectChatLoaded } from "./agent-stream";
 import { buildAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { readReplicaCache } from "./replica-cache-storage";
 import {
@@ -331,6 +332,7 @@ export async function openAgentTimeline(
     (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
     { timeout: 60_000 },
   );
+  await expectChatLoaded(page);
 }
 
 export async function expectTimelinePromptVisible(page: Page, prompt: string): Promise<void> {
