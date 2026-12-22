@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, onTestFinished, test } from "vitest";
+import { afterAll, expect, onTestFinished, test } from "vitest";
 import { createPaseoClient } from "@getpaseo/client";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -1332,28 +1332,45 @@ export default function contribute(server) {
   }
 }, 60_000);
 
+async function createEmptyRepository() {
+  const repository = await mkdtemp(path.join(tmpdir(), "paseo-empty-repository-"));
+  execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    ],
+    { cwd: repository, stdio: "pipe" },
+  );
+  return repository;
+}
+
+let emptyRepository: Promise<string> | undefined;
+
+async function copyEmptyRepository(destination: string) {
+  emptyRepository ??= createEmptyRepository();
+  await cp(await emptyRepository, destination, { recursive: true });
+}
+
+afterAll(async () => {
+  if (emptyRepository) await rm(await emptyRepository, { recursive: true, force: true });
+});
+
 test.each([false, true])(
   "worktree creation waits for plugins before its first agent and rolls back failures (firstAgentContext: %s)",
   async (withFirstAgentContext) => {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-hook-"));
     const repository = path.join(root, "repository");
-    execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
-    execFileSync(
-      "git",
-      [
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "initial",
-      ],
-      { cwd: repository, stdio: "pipe" },
-    );
+    await copyEmptyRepository(repository);
     execFileSync("git", ["checkout", "-b", "plugin-base"], { cwd: repository, stdio: "pipe" });
     await writeFile(path.join(repository, "from-plugin-base.txt"), "base");
     execFileSync("git", ["add", "."], { cwd: repository, stdio: "pipe" });
@@ -1567,23 +1584,7 @@ test.each([false, true])(
 test("worktree before hook rejects unsafe destinations with plugin attribution before creating branches", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-before-invalid-"));
   const repository = path.join(root, "repository");
-  execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "initial",
-    ],
-    { cwd: repository, stdio: "pipe" },
-  );
+  await copyEmptyRepository(repository);
   const occupied = path.join(root, "occupied");
   await mkdir(occupied);
   const destinations = [
@@ -1646,23 +1647,7 @@ test("worktree before hook rejects unsafe destinations with plugin attribution b
 test("the placement example creates a sibling worktree, opens its first agent there, lists and archives it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-placement-example-"));
   const repository = path.join(root, "repository");
-  execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "initial",
-    ],
-    { cwd: repository, stdio: "pipe" },
-  );
+  await copyEmptyRepository(repository);
   const providerDirectory = await createProviderPlugin(root, {
     acknowledgeClose: true,
     reportOpen: true,
