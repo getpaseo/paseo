@@ -2554,7 +2554,7 @@ export class DaemonClientCore {
     options?: { flowControl: true },
   ): Promise<string | { routeId: string; flowControl: boolean }> {
     this.requireConnectedHosts();
-    if (this.getLastServerInfoMessage()?.features?.hostMultiplexing !== true)
+    if (this.hostFeatures()?.hostMultiplexing !== true)
       throw Object.assign(new Error("Update the destination daemon"), {
         code: "unsupported_capability",
       });
@@ -3985,7 +3985,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
-    if (this.getLastServerInfoMessage()?.features?.workspaceScriptTunnels !== true) {
+    if (this.hostFeatures()?.workspaceScriptTunnels !== true) {
       throw Object.assign(new Error("Update the daemon to open tunnels for workspace services"), {
         code: "unsupported_capability",
       });
@@ -7105,7 +7105,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
-    if (this.getLastServerInfoMessage()?.features?.networkTunnel !== true) {
+    if (this.hostFeatures()?.networkTunnel !== true) {
       throw Object.assign(new Error("Update the daemon to use the network tunnel"), {
         code: "unsupported_capability",
       });
@@ -7121,7 +7121,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
-    if (this.getLastServerInfoMessage()?.features?.tunnelProviders !== true) {
+    if (this.hostFeatures()?.tunnelProviders !== true) {
       throw Object.assign(new Error("Update the daemon to use tunnel providers"), {
         code: "unsupported_capability",
       });
@@ -7149,7 +7149,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
-    if (this.getLastServerInfoMessage()?.features?.mcpServer !== true) {
+    if (this.hostFeatures()?.mcpServer !== true) {
       throw Object.assign(new Error("Update the daemon to connect outside apps over MCP"), {
         code: "unsupported_capability",
       });
@@ -7159,7 +7159,7 @@ export class DaemonClientCore {
   private requireMcpServerOAuth(): void {
     this.requireMcpServer();
     // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
-    if (this.getLastServerInfoMessage()?.features?.mcpServerOAuth !== true) {
+    if (this.hostFeatures()?.mcpServerOAuth !== true) {
       throw Object.assign(new Error("Update the daemon to let apps sign in over MCP"), {
         code: "unsupported_capability",
       });
@@ -7503,7 +7503,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(daemonAccounts): added in v0.24.0, remove after 2027-06-18.
-    if (this.getLastServerInfoMessage()?.features?.daemonAccounts !== true) {
+    if (this.hostFeatures()?.daemonAccounts !== true) {
       throw Object.assign(new Error("Update the host to use daemon accounts and access control."), {
         code: "unsupported_capability",
       });
@@ -7993,7 +7993,7 @@ export class DaemonClientCore {
     },
     onReport?: (report: UsageReportEntry) => void,
   ): Promise<UsageListReportsPayload> {
-    const features = this.getLastServerInfoMessage()?.features;
+    const features = this.hostFeatures();
     if (!supportsUsageReports(features)) {
       throw new Error("Update the host to see usage.");
     }
@@ -8384,7 +8384,7 @@ export class DaemonClientCore {
   }): Promise<PluginListItem> {
     const requestId = this.createRequestId();
     // COMPAT(pluginSourceInstallation): added in v0.8.0; remove after 2027-03-16 once daemon floor supports source identifiers.
-    if (this.getLastServerInfoMessage()?.features?.pluginSourceInstallation !== true) {
+    if (this.hostFeatures()?.pluginSourceInstallation !== true) {
       throw new Error("Update the host to install plugin sources.");
     }
     const payload = await this.sendCorrelatedSessionRequest({
@@ -8418,7 +8418,7 @@ export class DaemonClientCore {
 
   private requirePluginRegistry(): void {
     // COMPAT(pluginRegistry): added in v0.16.0; remove after 2027-05-15 once daemon floor proxies the registry.
-    if (this.getLastServerInfoMessage()?.features?.pluginRegistry !== true)
+    if (this.hostFeatures()?.pluginRegistry !== true)
       throw new Error("Update the host to browse plugins.");
   }
 
@@ -8450,7 +8450,7 @@ export class DaemonClientCore {
 
   private requirePluginUpdates(): void {
     // COMPAT(pluginSourceUpdates): added in v0.8.0; remove after 2027-03-16 once daemon floor supports reviewed updates.
-    if (this.getLastServerInfoMessage()?.features?.pluginSourceUpdates !== true)
+    if (this.hostFeatures()?.pluginSourceUpdates !== true)
       throw new Error("Update the host to review plugin updates.");
   }
 
@@ -8517,7 +8517,7 @@ export class DaemonClientCore {
 
   async setPluginRequired(pluginId: string, required: boolean): Promise<PluginListItem> {
     // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09 once daemon floor supports required plugins.
-    if (this.getLastServerInfoMessage()?.features?.pluginRequired !== true) {
+    if (this.hostFeatures()?.pluginRequired !== true) {
       throw new Error("Update the host to configure required plugins.");
     }
     const requestId = this.createRequestId();
@@ -8783,10 +8783,7 @@ export class DaemonClientCore {
     signal?: AbortSignal;
   }): OwnedSubscription<CorrelatedResponsePayload<"terminals_changed">> {
     // COMPAT(terminalCollection): added in v0.16, remove after 2027-06.
-    if (
-      input.cwd === undefined &&
-      this.getLastServerInfoMessage()?.features?.terminalCollection !== true
-    )
+    if (input.cwd === undefined && this.hostFeatures()?.terminalCollection !== true)
       throw new Error("Update the host to list terminals across workspaces.");
     const { signal, ...query } = input;
     return this.observe(
