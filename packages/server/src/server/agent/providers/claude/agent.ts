@@ -1989,7 +1989,7 @@ export class ClaudeAgentClient implements AgentClient {
       resolveClaudeModelCapabilities(
         modelId,
         this.activeCatalog,
-        this.contextWindowStore.snapshot(),
+        this.contextWindowStore.current(),
       ),
     resolveRuntimeModelId: (runtimeModelId) =>
       resolveClaudeCatalogRuntimeModelId(runtimeModelId, this.activeCatalog?.models),
@@ -2014,7 +2014,7 @@ export class ClaudeAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentCreateSessionOptions,
   ): Promise<AgentSession> {
-    await this.contextWindowStore.ready();
+    await this.contextWindowStore.load();
     const claudeConfig = this.assertConfig(config);
     return new ClaudeAgentSession(claudeConfig, {
       defaults: this.defaults,
@@ -2040,7 +2040,7 @@ export class ClaudeAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
-    await this.contextWindowStore.ready();
+    await this.contextWindowStore.load();
     const metadata = coerceSessionMetadata(handle.metadata);
     const merged = resolveResumeSessionConfig({
       provider: "claude",
@@ -2098,7 +2098,7 @@ export class ClaudeAgentClient implements AgentClient {
   ): Promise<ProviderCatalog> {
     // Claude exposes a global catalog here; cwd is intentionally irrelevant.
     const probeSeq = ++this.catalogProbeSeq;
-    await this.contextWindowStore.ready();
+    const learnedContextWindows = await this.contextWindowStore.load();
     if (context) this.hasSnapshotManager = true;
     const env = this.buildProviderEnv();
     const configDir = claudeConfigDir(env);
@@ -2136,7 +2136,7 @@ export class ClaudeAgentClient implements AgentClient {
       );
       resolvedCatalog = resolveDiscoveredClaudeCatalog({
         discovery: resolvedDiscovery,
-        learnedContextWindows: this.contextWindowStore.snapshot(),
+        learnedContextWindows,
         isCustomGatewayEnv:
           isCustomAnthropicBaseUrl(env.ANTHROPIC_BASE_URL) || settingsInfo.hasCustomBaseUrl,
         hasRestrictedSettings: settingsInfo.hasRestrictedModelPicker,
@@ -2151,7 +2151,7 @@ export class ClaudeAgentClient implements AgentClient {
           this.logger,
           configDir,
           claudeCodeVersion,
-          this.contextWindowStore.snapshot(),
+          learnedContextWindows,
         ),
       );
     }

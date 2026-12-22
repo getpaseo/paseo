@@ -7,7 +7,8 @@ import { z } from "zod";
 
 import { writePrivateFileAtomic } from "../../../private-files.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
-import { STANDARD_BUILT_IN_CLAUDE_ALIASES, findClaudeManifestEntry } from "./model-manifest.js";
+import { STANDARD_BUILT_IN_CLAUDE_ALIASES } from "./model-manifest.js";
+import { resolveFixedClaudeContextWindow } from "./models.js";
 
 const STORE_VERSION = 1 as const;
 const MAX_LEARNED_WINDOWS = 128;
@@ -48,6 +49,8 @@ export function resolveClaudeContextWindowCachePath(input: {
  */
 export class ClaudeContextWindowStore {
   private readonly windows = new Map<string, number>();
+  // Rebuilt on hydration/mutation so synchronous callers receive an immutable view.
+  private view: ReadonlyMap<string, number> = new Map();
   private readonly loadPromise: Promise<void>;
   private writeLane: Promise<void> = Promise.resolve();
 
@@ -58,16 +61,22 @@ export class ClaudeContextWindowStore {
     this.loadPromise = filePath ? this.loadFromDisk(filePath) : Promise.resolve();
   }
 
-  async ready(): Promise<void> {
+  /** Wait for initial disk hydration and return an immutable view of learned limits. */
+  async load(): Promise<ReadonlyMap<string, number>> {
     await this.loadPromise;
-  }
-
-  snapshot(): ReadonlyMap<string, number> {
-    return this.windows;
+    return this.view;
   }
 
   /**
-   * Record a runtime-observed context window for a model lacking a manifest context window.
+   * Current immutable view for synchronous session reads after `load()` has resolved.
+   * Empty until initial disk hydration finishes.
+   */
+  current(): ReadonlyMap<string, number> {
+    return this.view;
+  }
+
+  /**
+   * Record a runtime-observed context window for a model lacking a fixed limit.
    * Returns true if the stored value changed.
    */
   learn(modelId: string | null | undefined, contextWindowMaxTokens: number): boolean {
@@ -77,16 +86,11 @@ export class ClaudeContextWindowStore {
       !Number.isFinite(contextWindowMaxTokens) ||
       contextWindowMaxTokens <= 0 ||
       STANDARD_BUILT_IN_CLAUDE_ALIASES.has(trimmed.toLowerCase()) ||
-      trimmed.toLowerCase().endsWith("[1m]")
+      resolveFixedClaudeContextWindow(trimmed) !== undefined
     ) {
       return false;
     }
     const normalizedTokens = Math.round(contextWindowMaxTokens);
-    // Models already covered by the manifest don't need disk cache entries.
-    const manifestEntry = findClaudeManifestEntry(trimmed, { allowProviderPrefix: true });
-    if (manifestEntry?.contextWindowMaxTokens !== undefined) {
-      return false;
-    }
     if (this.windows.get(trimmed) === normalizedTokens) {
       return false;
     }
@@ -94,6 +98,7 @@ export class ClaudeContextWindowStore {
     this.windows.delete(trimmed);
     this.windows.set(trimmed, normalizedTokens);
     this.prune();
+    this.view = new Map(this.windows);
     if (this.filePath) {
       this.scheduleWrite(this.filePath);
     }
@@ -132,6 +137,7 @@ export class ClaudeContextWindowStore {
         this.windows.set(modelId, tokens);
       }
       this.prune();
+      this.view = new Map(this.windows);
     } catch (error) {
       this.logger.warn(
         { err: error, filePath },

@@ -170,6 +170,20 @@ export function getClaudeContextWindowMaxTokens(
   return resolveClaudeContextWindow(modelId);
 }
 
+/** Returns the fixed context window from `[1m]` or the manifest, or `undefined` if learnable. */
+export function resolveFixedClaudeContextWindow(
+  modelId: string | null | undefined,
+): number | undefined {
+  const trimmed = typeof modelId === "string" ? modelId.trim() : "";
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed.toLowerCase().endsWith("[1m]")) {
+    return 1_000_000;
+  }
+  return findClaudeManifestEntry(trimmed, { allowProviderPrefix: true })?.contextWindowMaxTokens;
+}
+
 function resolveClaudeContextWindow(
   modelId: string | null | undefined,
   learnedContextWindows?: ReadonlyMap<string, number>,
@@ -179,11 +193,8 @@ function resolveClaudeContextWindow(
   if (!trimmed) {
     return undefined;
   }
-  if (trimmed.toLowerCase().endsWith("[1m]")) {
-    return 1_000_000;
-  }
   return (
-    findClaudeManifestEntry(trimmed, { allowProviderPrefix: true })?.contextWindowMaxTokens ??
+    resolveFixedClaudeContextWindow(trimmed) ??
     learnedContextWindows?.get(trimmed) ??
     fallbackTokens
   );
