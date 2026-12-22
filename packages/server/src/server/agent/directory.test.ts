@@ -102,7 +102,13 @@ test("archived status priorities match projected rows without projecting the arc
       attentionReason,
       requiresAttention,
     };
-    const full = projectTestStoredAgent(stored, { validProviders: ["codex"] });
+    const full = projectTestStoredAgent(stored, {
+      validProviders: ["codex"],
+      backgroundWork: { count: 3 },
+      waitingOn: 2,
+    });
+    expect(full.backgroundWork).toBeUndefined();
+    expect(full.waitingOn).toBeUndefined();
     await storage.upsert(stored);
     const [row] = await directory.listCandidates({ includeArchived: true });
     expect(row.archivedAt).toBe(NOW);

@@ -15,7 +15,7 @@ import {
 import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
-import { projectStoredAttention } from "./agent-projections.js";
+import { projectStoredStatus } from "./agent-projections.js";
 import {
   AGENT_STATUS_SORT_ORDER,
   compareAgentListItems,
@@ -72,8 +72,10 @@ class DirectoryCandidate {
     const row = candidate instanceof DirectoryCandidate ? candidate.source : candidate;
     switch (key) {
       case "status_priority":
-        if ("lastStatus" in row && row.archivedAt) {
-          return getAgentStatusPriority({ status: row.lastStatus, ...projectStoredAttention(row) });
+        if (candidate instanceof DirectoryCandidate && "lastStatus" in candidate.source) {
+          return snapshotPriority(
+            projectStoredStatus(candidate.source, () => candidate.snapshot()),
+          );
         }
         return snapshotPriority(
           candidate instanceof DirectoryCandidate ? candidate.snapshot() : candidate,
@@ -91,7 +93,17 @@ class DirectoryCandidate {
 }
 export type AgentDirectoryCandidate = DirectoryCandidate;
 
-function snapshotPriority(agent: AgentSnapshotPayload) {
+function snapshotPriority(
+  agent: Pick<
+    AgentSnapshotPayload,
+    | "status"
+    | "requiresAttention"
+    | "attentionReason"
+    | "pendingPermissions"
+    | "backgroundWork"
+    | "waitingOn"
+  >,
+) {
   return getAgentStatusPriority({
     status: agent.status,
     requiresAttention: agent.requiresAttention,
