@@ -367,6 +367,87 @@ describe("NativeStreamViewport", () => {
     },
   );
 
+  it("draws cold-fetched history at opacity 1 in the same commit revealInitialHistory turns true", async () => {
+    const strategy = createNativeStreamStrategy();
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const firstRowOpacities: number[] = [];
+    const renderViewport = (state: {
+      rows: StreamItem[];
+      isInitialHistoryLoading: boolean;
+      revealInitialHistory: boolean;
+      suppressInitialHide: boolean;
+    }) => (
+      <Shell>
+        <View style={FILL}>
+          {strategy.render({
+            agentId: "agent-cold-reveal",
+            ...mountedHistory(state.rows),
+            renderers: {
+              renderHistoryVirtualizedRow: () => null,
+              renderHistoryMountedRow: renderShortRow,
+              renderLiveHeadRow: renderShortRow,
+              renderLiveAuxiliary: () => null,
+            },
+            listEmptyComponent: null,
+            viewportRef,
+            routeBottomAnchorRequest: null,
+            isAuthoritativeHistoryReady: !state.isInitialHistoryLoading,
+            isInitialHistoryLoading: state.isInitialHistoryLoading,
+            revealInitialHistory: state.revealInitialHistory,
+            suppressInitialHide: state.suppressInitialHide,
+            onNearBottomChange: () => {},
+            onNearHistoryStart: loadNoHistory,
+            isLoadingOlderHistory: false,
+            hasOlderHistory: false,
+            olderHistoryProgressKey: null,
+            scrollEnabled: true,
+            listStyle: FILL,
+            baseListContentContainerStyle: undefined,
+            forwardListContentContainerStyle: undefined,
+            contentMaxWidth: undefined,
+          })}
+        </View>
+      </Shell>
+    );
+
+    await act(async () => {
+      root.render(
+        renderViewport({
+          rows: [],
+          isInitialHistoryLoading: true,
+          revealInitialHistory: false,
+          suppressInitialHide: false,
+        }),
+      );
+    });
+
+    const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
+    expect(scroller).not.toBeNull();
+    expect(effectiveOpacity(scroller!)).toBe(0);
+
+    // Read in the DOM mutation that inserts the first fetched row, before passive effects run.
+    const observer = new MutationObserver(() => {
+      const row = host.querySelector('[data-testid^="native-row-"]');
+      if (!row || firstRowOpacities.length > 0) return;
+      firstRowOpacities.push(effectiveOpacity(row));
+    });
+    observer.observe(host, { childList: true, subtree: true });
+
+    await act(async () => {
+      root.render(
+        renderViewport({
+          rows: makeRows(ROW_COUNT),
+          isInitialHistoryLoading: false,
+          revealInitialHistory: true,
+          suppressInitialHide: true,
+        }),
+      );
+    });
+
+    await expect.poll(() => firstRowOpacities).toEqual([1]);
+    observer.disconnect();
+  });
+
   it("commits nothing while a reader scrolls between the thresholds", async () => {
     const strategy = createNativeStreamStrategy();
     const rows = makeRows(SHORT_ROW_COUNT);
