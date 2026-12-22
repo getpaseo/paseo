@@ -3399,7 +3399,7 @@ export class Session {
         return live ? toScopeTarget(live) : undefined;
       },
       peekWorkspacesAtSync: (directories) =>
-        (this.workspaceRegistry.peekNearDirectories?.(directories) ?? []).map(toScopeTarget),
+        this.workspaceRegistry.peekNearDirectories(directories)?.map(toScopeTarget),
       getAgentSync: (agentId) => {
         const live = this.agentManager.getAgent(agentId);
         return live ? { workspaceId: live.workspaceId, cwd: live.cwd } : undefined;

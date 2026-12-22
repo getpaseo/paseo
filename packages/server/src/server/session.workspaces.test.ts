@@ -14246,6 +14246,29 @@ test("a path inside an archived workspace the session was not granted stays deni
   rmSync(root, { recursive: true, force: true });
 });
 
+test("a scoped request is denied while saved workspaces cannot be looked up", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "session-scope-unavailable-")));
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
+  await workspaceRegistry.upsert(
+    scopedWorkspace({ workspaceId: "ws-granted", cwd: root, archivedAt: null }),
+  );
+  workspaceRegistry.peekNearDirectories = () => undefined;
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    workspaceRegistry,
+    scope: { workspaceIds: ["ws-granted"] },
+    onMessage: (message) => emitted.push(message),
+  });
+
+  await session.handleMessage({ type: "checkout_status_request", cwd: root, requestId: "status" });
+
+  expect(emitted).toContainEqual({
+    type: "rpc_error",
+    payload: expect.objectContaining({ requestId: "status", code: "access_denied" }),
+  });
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("a project grant covers an archived workspace saved through a link", async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "session-scope-project-")));
   const repo = path.join(root, "repo");

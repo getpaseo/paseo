@@ -1454,6 +1454,9 @@ describe("workspace registry import from JSON", () => {
 
   test("a home that once started stays known after its workspaces are gone", async () => {
     await open().initialize();
+    // The database alone has to know: without the tombstone no file says so.
+    rmSync(v2Path);
+    expect([v2Path, v1Path].filter((filePath) => existsSync(filePath))).toEqual([]);
 
     expect(await open().hasPersistedState()).toBe(true);
   });

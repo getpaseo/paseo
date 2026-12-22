@@ -57,4 +57,6 @@ export const workspaceReadsFromListAll = {
   ) {
     return queryListed(this, (table) => table.readNearDirectories(directories, options));
   },
+  // A fake's `listAll` cannot answer synchronously, so a scoped session denies what needs this.
+  peekNearDirectories: () => undefined,
 };

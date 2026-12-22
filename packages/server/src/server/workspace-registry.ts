@@ -265,7 +265,7 @@ export interface WorkspaceRegistry {
    * `listNearDirectories` with `oldestPerPlace`, for synchronous scope checks. Undefined before the
    * registry loads.
    */
-  peekNearDirectories?(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined;
+  peekNearDirectories(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined;
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,

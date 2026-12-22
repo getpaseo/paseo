@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
@@ -14,6 +14,7 @@ import {
   FileBackedProjectRegistry,
 } from "./workspace-registry.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
+import { workspaceRegistryFiles } from "./workspace-registry-storage.js";
 import { deriveProjectKey } from "./project-key.js";
 import type { SqliteWorkspaceRegistry } from "./sqlite-workspace-registry.js";
 import type { DaemonDatabase } from "./database/index.js";
@@ -786,6 +787,10 @@ describe("bootstrapWorkspaceRegistries", () => {
       labels: {},
       lastStatus: "idle",
     });
+    // The import left a tombstone, which would answer for the database.
+    const { filePath, legacyFilePath } = workspaceRegistryFiles(paseoHome);
+    rmSync(filePath);
+    expect([filePath, legacyFilePath].filter((file) => existsSync(file))).toEqual([]);
     const restarted = createTestWorkspaceRegistry({
       paseoHome,
       logger,

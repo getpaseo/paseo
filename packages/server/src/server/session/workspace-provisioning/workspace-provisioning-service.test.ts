@@ -562,6 +562,7 @@ test("uses one workspace snapshot when reopening an archived workspace", async (
     listByDirectories: async () => (reads++ === 0 ? archived : []),
     listNearDirectories: (directories, options) =>
       workspaceRegistry.listNearDirectories(directories, options),
+    peekNearDirectories: (directories) => workspaceRegistry.peekNearDirectories(directories),
     listActive: () => workspaceRegistry.listActive(),
     get: (workspaceId) => workspaceRegistry.get(workspaceId),
     upsert: (workspace) => workspaceRegistry.upsert(workspace),

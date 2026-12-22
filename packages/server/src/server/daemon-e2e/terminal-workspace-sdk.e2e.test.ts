@@ -508,6 +508,9 @@ test("editing paseo.json refreshes every subscribed client for each workspace sh
   const first = await createWorkspace("First workspace");
   const second = await createWorkspace("Second workspace");
   const originalRegistry = readStoredWorkspaces(daemon.paseoHome);
+  expect(originalRegistry.map((workspace) => workspace.workspaceId)).toEqual(
+    expect.arrayContaining([first, second]),
+  );
   const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   await observer.connect();
   try {
