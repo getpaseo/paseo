@@ -19,11 +19,13 @@ export async function moveToBackup(path: string): Promise<void> {
   await renameWithWindowsRetry(path, (await findBackups(path)).next);
 }
 
+/** Throws when it cannot tell, so that is never taken for absent and the work skipped for good. */
 export async function exists(path: string): Promise<boolean> {
   try {
     await fs.access(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    throw error;
   }
 }

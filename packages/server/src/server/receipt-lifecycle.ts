@@ -4,7 +4,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { Logger } from "pino";
 import { z } from "zod";
 
-import { moveToBackup } from "./file-backup.js";
+import { exists, moveToBackup } from "./file-backup.js";
 
 /** How long a finished receipt still answers a retry. Unfinished receipts are kept for good. */
 export const RECEIPT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
@@ -96,7 +96,7 @@ export class ReceiptLifecycle {
   private async importOnce(): Promise<LegacyImport> {
     const { legacyDirectory, importLegacy, logger } = this.options;
     const { signal } = this.closing;
-    const present = await isPresent(legacyDirectory);
+    const present = await exists(legacyDirectory);
     signal.throwIfAborted();
     if (!present) {
       const nothing: LegacyImport = {
@@ -239,15 +239,4 @@ async function readFiles(input: {
 
 function errorCode(error: unknown): string {
   return error instanceof Error && "code" in error ? String(error.code) : "";
-}
-
-// Unlike `exists`, this throws when it cannot tell: taking that for absent skips the import for good.
-async function isPresent(directory: string): Promise<boolean> {
-  try {
-    await stat(directory);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") return false;
-    throw error;
-  }
 }
