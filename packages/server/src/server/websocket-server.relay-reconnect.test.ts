@@ -79,6 +79,13 @@ const sessionMock = vi.hoisted(() => {
     setPermissions = (permissions: string[]) => {
       this.args.permissions = permissions;
     };
+    setScope = (scope: unknown) => {
+      this.args.scope = scope;
+    };
+    getScope = () => this.args.scope;
+    applyScope = vi.fn(async (scope: unknown) => {
+      this.args.scope = scope;
+    });
     private routed = false;
     setRouted = (routed: boolean) => {
       this.routed = routed;
@@ -1236,6 +1243,7 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.fxProvider).toBe(false);
     expect(serverInfo.features?.pluginLogs).toBe(true);
     expect(serverInfo.features?.pushNotificationPreferences).toBe(true);
+    expect(serverInfo.features?.pushNotificationHidePreviews).toBe(true);
     expect(serverInfo.features?.workspaceMarkUnread).toBe(true);
     expect(serverInfo.features?.["terminal-input-mode-replay"]).toBe(true);
     expect(serverInfo.features?.["terminal-size-ownership"]).toBe(true);

@@ -6,7 +6,6 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
-import { defaultHostAppearance } from "@/hosts/appearance";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
@@ -15,14 +14,14 @@ import {
   getHostRuntimeStore,
   HostRuntimeStore,
   HostRuntimeStoreProvider,
-  type HostRuntimeControllerDeps,
-  type HostRuntimeStorage,
 } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore } from "@/stores/session-store";
 import { NewTabLauncherProvider } from "@/workspace-tabs/launcher";
 import { workspaceRef } from "@/workspace/ref";
 import { newTabPanelRegistration } from "./new-tab-panel";
+import { testPane } from "@/test/pane";
+import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -34,56 +33,6 @@ const SERVER_ID = "new-tab-spacing-server";
 const WORKSPACE_ID = "new-tab-spacing-workspace";
 const TAB_ID = "tab-new";
 const noop = () => undefined;
-
-function createMemoryHostRuntimeStorage(): HostRuntimeStorage {
-  const data = new Map<string, string>();
-  return {
-    getItem: async (key) => data.get(key) ?? null,
-    setItem: async (key, value) => {
-      data.set(key, value);
-    },
-    removeItem: async (key) => {
-      data.delete(key);
-    },
-  };
-}
-
-function createConnectedRuntimeStore(daemonClient: DaemonClient): HostRuntimeStore {
-  const deps: HostRuntimeControllerDeps = {
-    getClientId: async () => "new-tab-panel-browser-test",
-    createClient: () => daemonClient,
-    connectToDaemon: async () => ({
-      client: daemonClient,
-      serverId: SERVER_ID,
-      hostname: "Local",
-    }),
-    mountClientHandlers: () => noop,
-  };
-  const runtimeStore = new HostRuntimeStore({
-    storage: createMemoryHostRuntimeStorage(),
-    deps,
-  });
-  runtimeStore.syncHosts([
-    {
-      serverId: SERVER_ID,
-      label: "Local",
-      appearance: defaultHostAppearance(),
-      lifecycle: {},
-      connections: [
-        {
-          id: "conn-direct",
-          type: "directTcp",
-          endpoint: "127.0.0.1:6768",
-          useTls: false,
-        },
-      ],
-      preferredConnectionId: "conn-direct",
-      createdAt: "2026-11-01T00:00:00.000Z",
-      updatedAt: "2026-11-01T00:00:00.000Z",
-    },
-  ]);
-  return runtimeStore;
-}
 
 function makeArchivedEntry(id: string, minutesAgo: number) {
   const archivedAt = new Date(Date.now() - minutesAgo * 60_000).toISOString();
@@ -98,91 +47,12 @@ function makeArchivedEntry(id: string, minutesAgo: number) {
   };
 }
 
-const createdClients: DaemonClient[] = [];
-
-function createFakeClient(fetchAgentHistory?: () => Promise<unknown>): DaemonClient {
-  const client = new DaemonClient({
-    url: "ws://127.0.0.1:1/new-tab-panel",
-    clientId: "new-tab-panel-browser-test",
-    reconnect: { enabled: false },
+function createFakeClient(fetchAgentHistory?: DaemonClient["fetchAgentHistory"]): DaemonClient {
+  return createConnectedHostClient({
+    serverId: SERVER_ID,
+    features: { workspaceArchiveList: true, archivedAgentsFilter: true },
+    answers: fetchAgentHistory ? { fetchAgentHistory } : {},
   });
-  Object.assign(client, {
-    observeEvents: () => ({
-      subscriptionId: "events-new-tab",
-      ready: Promise.resolve({ subscriptionId: "events-new-tab" }),
-      subscribe: () => () => undefined,
-      release: async () => undefined,
-    }),
-    connect: async () => undefined,
-    close: async () => undefined,
-    setReconnectEnabled: () => undefined,
-    measureLatency: async () => 5,
-    ping: async () => ({ rttMs: 5 }),
-    getConnectionState: () => ({ status: "connected" as const }),
-    subscribeConnectionStatus: (listener: (state: { status: "connected" }) => void) => {
-      listener({ status: "connected" });
-      return () => undefined;
-    },
-    getLastServerInfoMessage: () => ({
-      status: "server_info" as const,
-      serverId: SERVER_ID,
-      hostname: "Local",
-      version: "0.21.0",
-      features: { workspaceArchiveList: true, archivedAgentsFilter: true },
-    }),
-    listProjects: async () => ({
-      requestId: "projects",
-      projects: [],
-      sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
-    }),
-    fetchWorkspaces: async () => ({
-      requestId: "workspaces",
-      entries: [],
-      emptyProjects: [],
-      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
-      sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
-    }),
-    observeWorkspaces: () => ({
-      subscriptionId: "workspaces-new-tab",
-      ready: Promise.resolve({
-        subscriptionId: "workspaces-new-tab",
-        entries: [],
-        emptyProjects: [],
-        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
-        sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
-      }),
-      subscribe: () => () => undefined,
-      release: async () => undefined,
-    }),
-    fetchAgents: async () => ({
-      requestId: "agents",
-      entries: [],
-      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
-      totalCount: 0,
-      hasMore: false,
-      oldestCursor: null,
-      newestCursor: null,
-      sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
-    }),
-    observeAgents: () => ({
-      subscriptionId: "agents-new-tab",
-      ready: Promise.resolve({
-        subscriptionId: "agents-new-tab",
-        entries: [],
-        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
-        totalCount: 0,
-        hasMore: false,
-        oldestCursor: null,
-        newestCursor: null,
-        sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
-      }),
-      subscribe: () => () => undefined,
-      release: async () => undefined,
-    }),
-    ...(fetchAgentHistory ? { fetchAgentHistory } : {}),
-  });
-  createdClients.push(client);
-  return client;
 }
 
 const fakeDaemon = createFakeClient();
@@ -196,19 +66,11 @@ const PANE_FOCUS_VALUE = {
   focusPane: noop,
 };
 
-const PANE_VALUE = {
-  host: "main" as const,
+const PANE = testPane({
   workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
   tabId: TAB_ID,
-  target: { kind: "new_tab" as const },
-  openTab: noop,
-  openPreferredTarget: noop,
-  closeCurrentTab: noop,
-  retargetCurrentTab: noop,
-  setCurrentTabState: noop,
-  openFileInWorkspace: noop,
-  openImportSheet: noop,
-};
+  target: { kind: "new_tab" },
+});
 
 const LAUNCHER_VALUE = {
   showChanges: true,
@@ -268,7 +130,6 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
       store.syncHosts([]);
     }
     void getHostRuntimeStore();
-    createdClients.length = 0;
     useKeyboardShortcutsStore.setState({ commandCenterOpen: false });
     vi.unstubAllGlobals();
   });
@@ -282,7 +143,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
           <I18nextProvider i18n={i18n}>
             <CoreRegistriesProvider>
               <PaneFocusProvider value={PANE_FOCUS_VALUE}>
-                <PaneProvider value={PANE_VALUE}>
+                <PaneProvider {...PANE}>
                   <NewTabLauncherProvider value={LAUNCHER_VALUE}>
                     <NewTabPanel />
                   </NewTabLauncherProvider>
@@ -333,7 +194,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
   function PaneProviders({ children }: { children: React.ReactNode }) {
     return (
       <PaneFocusProvider value={PANE_FOCUS_VALUE}>
-        <PaneProvider value={PANE_VALUE}>
+        <PaneProvider {...PANE}>
           <NewTabLauncherProvider value={LAUNCHER_VALUE}>{children}</NewTabLauncherProvider>
         </PaneProvider>
       </PaneFocusProvider>
@@ -342,14 +203,8 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
 
   async function renderPanel(queryClient: QueryClient, daemonClient = fakeDaemon) {
     renderIteration += 1;
-    const runtimeStore = createConnectedRuntimeStore(daemonClient);
+    const runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client: daemonClient });
     createdRuntimeStores.push(runtimeStore);
-    useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
-      serverId: SERVER_ID,
-      hostname: "Local",
-      version: "0.21.0",
-      features: { workspaceArchiveList: true, archivedAgentsFilter: true },
-    });
 
     act(() => {
       root.render(

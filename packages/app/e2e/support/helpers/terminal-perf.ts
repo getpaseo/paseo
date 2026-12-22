@@ -13,34 +13,61 @@ function buildWorkspaceUrl(workspaceId: string): string {
   return buildHostWorkspaceRoute(getServerId(), workspaceId);
 }
 
-export async function getTerminalBufferText(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    const term = (
-      window as Window & {
-        __paseoTerminal?: {
-          buffer: {
-            active: {
-              length: number;
-              getLine: (i: number) => { translateToString: (trim: boolean) => string } | null;
-            };
-          };
-          onWriteParsed: (cb: () => void) => { dispose: () => void };
-        };
-      }
-    ).__paseoTerminal;
+export interface TerminalBufferSnapshot {
+  mounted: boolean;
+  text: string;
+  rows: number;
+  lineStyles: Array<{ prefix: string; isRedPalette: boolean }>;
+}
+
+/** Reads the active xterm buffer text, viewport row count, and SGR 31 styling at column 0 for line prefixes. */
+export async function getTerminalBufferSnapshot(
+  page: Page,
+  linePrefixes: readonly string[] = [],
+): Promise<TerminalBufferSnapshot> {
+  return page.evaluate((prefixes) => {
+    const term = (window as Window & { __paseoTerminal?: Terminal }).__paseoTerminal;
     if (!term) {
-      return "";
+      return {
+        mounted: false,
+        text: "",
+        rows: 0,
+        lineStyles: prefixes.map((prefix) => ({ prefix, isRedPalette: false })),
+      };
     }
     const buf = term.buffer.active;
     const lines: string[] = [];
+    const stylesByPrefix = new Map<string, { isRedPalette: boolean }>();
     for (let i = 0; i < buf.length; i++) {
       const line = buf.getLine(i);
-      if (line) {
-        lines.push(line.translateToString(true));
+      if (!line) {
+        continue;
+      }
+      const text = line.translateToString(true);
+      lines.push(text);
+      for (const prefix of prefixes) {
+        if (text.startsWith(prefix)) {
+          const cell = line.getCell(0);
+          stylesByPrefix.set(prefix, {
+            isRedPalette: Boolean(cell?.isFgPalette() && cell.getFgColor() === 1),
+          });
+        }
       }
     }
-    return lines.join("\n");
-  });
+    return {
+      mounted: true,
+      text: lines.join("\n"),
+      rows: term.rows,
+      lineStyles: prefixes.map((prefix) => ({
+        prefix,
+        isRedPalette: stylesByPrefix.get(prefix)?.isRedPalette ?? false,
+      })),
+    };
+  }, linePrefixes);
+}
+
+export async function getTerminalBufferText(page: Page): Promise<string> {
+  return (await getTerminalBufferSnapshot(page)).text;
 }
 
 export async function waitForTerminalContent(

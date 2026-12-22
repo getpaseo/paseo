@@ -16,7 +16,12 @@ import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
 import { QueryClient } from "@tanstack/react-query";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { describe, expect, it } from "vitest";
-import { darkTheme, lightTheme } from "@/styles/theme";
+import {
+  SYNTAX_THEME_IDS,
+  resolveSyntaxColors,
+  type SyntaxThemeId,
+} from "@getpaseo/highlight/themes";
+import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
 import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
 import { normalizeMarkdownHtml } from "./html";
@@ -512,6 +517,10 @@ it.each([
   ["src/a.ts:12에는", ["src/a.ts:12"]],
   ["src/a.ts입니다", ["src/a.ts"]],
   ["src/a.ts이다", ["src/a.ts"]],
+  ["src/a.ts에서도입니다", ["src/a.ts"]],
+  ["docs/요약.md에는이다", ["docs/요약.md"]],
+  ["src/a.ts:12입니다", ["src/a.ts:12"]],
+  ["src/a.ts:12이다", ["src/a.ts:12"]],
   ["설명서.md를수정", []],
   ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
   ["改了 src/a/b/c，然后", ["src/a/b/c"]],
@@ -789,6 +798,37 @@ describe("shared Markdown theme colours", () => {
       checkmarkColor: theme.colors.accentForeground,
       borderColor: theme.colors.foregroundMuted,
     });
+  });
+
+  function themedWith(baseTheme: Theme, syntaxThemeId: SyntaxThemeId): Theme {
+    const syntax = resolveSyntaxColors(syntaxThemeId, baseTheme.colorScheme);
+    return Object.assign({}, baseTheme, { colors: { ...baseTheme.colors, syntax } });
+  }
+
+  function codeBlockSyntaxColors(theme: Theme) {
+    return createMarkdownStyles(theme, { blockGap: 16 }).markdownStyle.codeBlock?.syntaxColors;
+  }
+
+  it.each(
+    SYNTAX_THEME_IDS.flatMap((id) => [
+      [id, "light", lightTheme],
+      [id, "dark", darkTheme],
+    ]) as [SyntaxThemeId, string, Theme][],
+  )("paints every code block role from the %s syntax theme in %s mode", (id, _mode, baseTheme) => {
+    const { syntax } = themedWith(baseTheme, id).colors;
+    expect(codeBlockSyntaxColors(themedWith(baseTheme, id))).toEqual(syntax);
+  });
+
+  it("repaints code blocks when the mode or the syntax theme changes", () => {
+    const githubLight = codeBlockSyntaxColors(themedWith(lightTheme, "github"));
+    const githubDark = codeBlockSyntaxColors(themedWith(darkTheme, "github"));
+    const catppuccinDark = codeBlockSyntaxColors(themedWith(darkTheme, "catppuccin"));
+    const draculaDark = codeBlockSyntaxColors(themedWith(darkTheme, "dracula"));
+
+    expect(githubLight).not.toEqual(githubDark);
+    expect(catppuccinDark).not.toEqual(githubDark);
+    expect(draculaDark).not.toEqual(githubDark);
+    expect(draculaDark).not.toEqual(catppuccinDark);
   });
 });
 

@@ -1,7 +1,7 @@
 import type { PluginTab } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTabState } from "@/panels/pane-context";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 export interface PanelInstanceIdentity {
@@ -178,8 +178,9 @@ export function usePanelTab(options?: {
   /** Called when the panel reports its changes saved, not when it unmounts. */
   onSaved?: () => void;
 }): PluginTab {
-  const { tabId, state, setCurrentTabState } = usePaneContext();
-  const setState = useStableEvent(setCurrentTabState);
+  const { tabId, commands } = usePaneContext();
+  const state = usePaneTabState();
+  const setState = useStableEvent(commands.setCurrentTabState);
   const [modified, setModified] = useState(false);
   const onSaved = useStableEvent(() => options?.onSaved?.());
   const wasModified = useRef(false);
