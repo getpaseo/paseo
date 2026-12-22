@@ -1,0 +1,421 @@
+import { useCallback, useMemo, type ReactNode } from "react";
+import { Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import Link from "lucide-react-native/icons/link";
+import Plus from "lucide-react-native/icons/plus";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
+import { HostAccountAvatar } from "@/accounts";
+import {
+  SettingsCard,
+  SettingsCollapsibleRow,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings";
+import { Button } from "@/components/ui/button";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import {
+  formatDurationLabel,
+  formatSessionHint,
+  formatSessionTitle,
+  describeSessionStatus,
+} from "@/devices/device-display";
+import { StatusDot } from "@/devices/status-dot";
+import { ICON_SIZE } from "@/styles/theme";
+import type { InviteTargetAccount } from "./invite-form-model";
+import {
+  describeInviteExpiry,
+  type AccountRole,
+  type AccountView,
+  type DevicePresence,
+  type DeviceView,
+  type InvitationView,
+  type InviteExpiry,
+} from "./model";
+import type { AccessActions } from "./use-access-actions";
+
+/** Wide enough for the avatar, so device and invitee names sit on the account name's rail. */
+const LEADING_SLOT_WIDTH = 20;
+
+const ThemedLink = withUnistyles(Link);
+
+const DOT_ONLINE = <StatusDot tone="online" slotWidth={LEADING_SLOT_WIDTH} />;
+const DOT_OFFLINE = <StatusDot tone="offline" slotWidth={LEADING_SLOT_WIDTH} />;
+const DOT_WARNING = <StatusDot tone="warning" slotWidth={LEADING_SLOT_WIDTH} />;
+// Presence is not known, so the slot keeps the row on its rail without drawing a state.
+const DOT_UNKNOWN = <LeadingSlot />;
+const DEVICE_DOTS: Record<DevicePresence, ReactNode> = {
+  online: DOT_ONLINE,
+  offline: DOT_OFFLINE,
+  unknown: DOT_UNKNOWN,
+};
+const SESSION_DOTS = { online: DOT_ONLINE, warning: DOT_WARNING };
+const INVITE_ICON = <InviteIcon />;
+
+const INVITE_EXPIRY_KEYS: Record<InviteExpiry["unit"], string> = {
+  minutes: "devices.access.inviteExpiresMinutes",
+  hours: "devices.access.inviteExpiresHours",
+  days: "devices.access.inviteExpiresDays",
+};
+
+function roleLabel(role: AccountRole, t: TFunction): string {
+  return role === "owner" ? t("devices.access.roleOwner") : t("devices.access.roleCollaborator");
+}
+
+function accountSummary(account: AccountView, t: TFunction): string {
+  const count =
+    account.devices.length === 0
+      ? t("devices.access.deviceCountNone")
+      : t("devices.access.deviceCount", { count: account.devices.length });
+  return account.onlineCount > 0 ? `${count} · ${t("devices.access.online")}` : count;
+}
+
+function RoleBadge({ role }: { role: AccountRole }) {
+  const { t } = useTranslation();
+  return <StatusBadge label={roleLabel(role, t)} variant="muted" size="xs" />;
+}
+
+export type AccountsSectionActions = Pick<
+  AccessActions,
+  "revokeDevice" | "revokeAccount" | "revokeInvitation"
+>;
+
+export function YourAccountSection({
+  serverId,
+  account,
+  nowMs,
+  actions,
+  onEditProfile,
+}: {
+  serverId: string;
+  account: AccountView;
+  nowMs: number;
+  actions: AccountsSectionActions;
+  onEditProfile: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsSection title={t("devices.access.yourAccountTitle")}>
+      <SettingsCard testID="devices-your-account-card">
+        <AccountRow
+          serverId={serverId}
+          account={account}
+          nowMs={nowMs}
+          actions={actions}
+          defaultExpanded
+          onEditProfile={onEditProfile}
+        />
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+export function SharedAccessSection({
+  serverId,
+  accounts,
+  invitations,
+  nowMs,
+  actions,
+  onAddDeviceForAccount,
+}: {
+  serverId: string;
+  accounts: readonly AccountView[];
+  invitations: readonly InvitationView[];
+  nowMs: number;
+  actions: AccountsSectionActions;
+  /** Offers `Add device` on each shared account. Without it the button is not drawn. */
+  onAddDeviceForAccount?: (account: InviteTargetAccount) => void;
+}) {
+  const { t } = useTranslation();
+  if (accounts.length === 0 && invitations.length === 0) return null;
+  return (
+    <SettingsSection title={t("devices.access.sharedTitle")}>
+      <SettingsCard testID="devices-shared-access-card">
+        {accounts.map((account) => (
+          <AccountRow
+            key={account.id}
+            serverId={serverId}
+            account={account}
+            nowMs={nowMs}
+            actions={actions}
+            onAddDevice={onAddDeviceForAccount}
+          />
+        ))}
+        {invitations.map((invitation) => (
+          <InvitationRow
+            key={invitation.id}
+            invitation={invitation}
+            onRevoke={actions.revokeInvitation}
+          />
+        ))}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+/** Live sessions no account card stands for: local, hub, password, legacy and service accounts. */
+export function OtherConnectionsSection({
+  sessions,
+}: {
+  sessions: readonly DaemonSessionSummary[];
+}) {
+  const { t } = useTranslation();
+  if (sessions.length === 0) return null;
+  return (
+    <SettingsSection title={t("devices.access.otherConnectionsTitle")}>
+      <SettingsCard testID="devices-other-connections-card">
+        {sessions.map((session) => {
+          const { tone, label } = describeSessionStatus(session, t);
+          return (
+            <SettingsRow
+              key={session.sessionId}
+              label={formatSessionTitle(session, t)}
+              hint={formatSessionHint(session, null, t)}
+              leading={SESSION_DOTS[tone]}
+              testID={`devices-other-connection-${session.sessionId}`}
+            >
+              {label ? <Text style={styles.status}>{label}</Text> : null}
+            </SettingsRow>
+          );
+        })}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+function AccountRow({
+  serverId,
+  account,
+  nowMs,
+  actions,
+  defaultExpanded = false,
+  onAddDevice,
+  onEditProfile,
+}: {
+  serverId: string;
+  account: AccountView;
+  nowMs: number;
+  actions: AccountsSectionActions;
+  defaultExpanded?: boolean;
+  onAddDevice?: (account: InviteTargetAccount) => void;
+  /** Offers `Edit` on the row. Only your own account has a profile you can change. */
+  onEditProfile?: () => void;
+}) {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
+  const summary = accountSummary(account, t);
+  const showAddDevice = onAddDevice !== undefined && account.canAddDevice;
+  const showRevokeAccount = account.canRevokeAccount;
+  // `react-perf/jsx-no-jsx-as-prop` wants an element passed as a prop to be stable.
+  const avatar = useMemo(
+    () => (
+      <HostAccountAvatar
+        serverId={serverId}
+        accountId={account.id}
+        label={account.label}
+        avatarRevision={account.avatarRevision}
+      />
+    ),
+    [account.avatarRevision, account.id, account.label, serverId],
+  );
+  const editButton = useMemo(
+    () =>
+      onEditProfile ? (
+        <Button variant="outline" size="sm" onPress={onEditProfile} testID="devices-edit-profile">
+          {t("accounts.profile.edit")}
+        </Button>
+      ) : undefined,
+    [onEditProfile, t],
+  );
+  const roleBadge = useMemo(() => <RoleBadge role={account.role} />, [account.role]);
+  return (
+    <SettingsCollapsibleRow
+      label={account.label}
+      leading={avatar}
+      labelAccessory={roleBadge}
+      control={editButton}
+      hint={isCompact ? summary : undefined}
+      summary={isCompact ? undefined : summary}
+      defaultExpanded={defaultExpanded}
+      testID={`devices-account-${account.id}`}
+    >
+      {account.devices.map((device) => (
+        <DeviceRow
+          key={device.credentialId}
+          device={device}
+          nowMs={nowMs}
+          onRevoke={actions.revokeDevice}
+        />
+      ))}
+      {account.devices.length === 0 ? (
+        <SettingsRow label={t("devices.access.deviceCountNone")} />
+      ) : null}
+      {showAddDevice || showRevokeAccount ? (
+        <AccountActionsRow
+          account={account}
+          onAddDevice={showAddDevice ? onAddDevice : undefined}
+          onRevokeAccess={showRevokeAccount ? actions.revokeAccount : undefined}
+        />
+      ) : null}
+    </SettingsCollapsibleRow>
+  );
+}
+
+function DeviceRow({
+  device,
+  nowMs,
+  onRevoke,
+}: {
+  device: DeviceView;
+  nowMs: number;
+  onRevoke: AccountsSectionActions["revokeDevice"];
+}) {
+  const { t } = useTranslation();
+  const handleRevoke = useCallback(() => {
+    void onRevoke(device);
+  }, [device, onRevoke]);
+
+  let status: string | null;
+  if (device.isThisDevice) {
+    status = t("devices.connected.thisDevice");
+  } else if (device.presence === "online") {
+    status = t("devices.access.online");
+  } else {
+    status = formatDurationLabel(device.lastUsedAt, nowMs, t);
+  }
+
+  return (
+    <SettingsRow
+      label={device.label}
+      leading={DEVICE_DOTS[device.presence]}
+      testID={`devices-device-${device.credentialId}`}
+    >
+      <TrailingGroup>
+        {status ? <Text style={styles.status}>{status}</Text> : null}
+        {device.canRevoke ? (
+          <Button
+            variant="outline"
+            onPress={handleRevoke}
+            testID={`devices-revoke-device-${device.credentialId}`}
+          >
+            {t("devices.access.revoke")}
+          </Button>
+        ) : null}
+      </TrailingGroup>
+    </SettingsRow>
+  );
+}
+
+function AccountActionsRow({
+  account,
+  onAddDevice,
+  onRevokeAccess,
+}: {
+  account: AccountView;
+  onAddDevice?: (account: InviteTargetAccount) => void;
+  onRevokeAccess?: AccountsSectionActions["revokeAccount"];
+}) {
+  const { t } = useTranslation();
+  const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
+  const handleRevokeAccess = useCallback(() => {
+    void onRevokeAccess?.(account);
+  }, [account, onRevokeAccess]);
+  return (
+    <SettingsRow testID={`devices-account-actions-${account.id}`}>
+      <TrailingGroup>
+        {onAddDevice ? (
+          <Button
+            variant="outline"
+            leftIcon={Plus}
+            onPress={handleAddDevice}
+            testID={`devices-add-device-${account.id}`}
+          >
+            {t("devices.access.addDevice")}
+          </Button>
+        ) : null}
+        {onRevokeAccess ? (
+          <Button
+            variant="outline"
+            onPress={handleRevokeAccess}
+            testID={`devices-revoke-account-${account.id}`}
+          >
+            {t("devices.access.revokeAccess")}
+          </Button>
+        ) : null}
+      </TrailingGroup>
+    </SettingsRow>
+  );
+}
+
+/** A pending invite offers Revoke only: the link is shown once, when it is created. */
+function InvitationRow({
+  invitation,
+  onRevoke,
+}: {
+  invitation: InvitationView;
+  onRevoke: AccountsSectionActions["revokeInvitation"];
+}) {
+  const { t } = useTranslation();
+  const name = invitation.label ?? t("devices.access.inviteeUnnamed");
+  const expiry = describeInviteExpiry(invitation.expiresInMs);
+  const handleRevoke = useCallback(() => {
+    void onRevoke(invitation, name);
+  }, [invitation, name, onRevoke]);
+  const roleBadge = useMemo(() => <RoleBadge role={invitation.role} />, [invitation.role]);
+  return (
+    <SettingsRow
+      label={name}
+      labelAccessory={roleBadge}
+      hint={t(INVITE_EXPIRY_KEYS[expiry.unit], { count: expiry.count })}
+      leading={INVITE_ICON}
+      testID={`devices-invitation-${invitation.id}`}
+    >
+      {invitation.canRevoke ? (
+        <Button
+          variant="outline"
+          onPress={handleRevoke}
+          testID={`devices-revoke-invitation-${invitation.id}`}
+        >
+          {t("devices.access.revoke")}
+        </Button>
+      ) : null}
+    </SettingsRow>
+  );
+}
+
+function TrailingGroup({ children }: { children: ReactNode }) {
+  return <View style={styles.trailingGroup}>{children}</View>;
+}
+
+const styles = StyleSheet.create((theme) => ({
+  status: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  trailingGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: theme.spacing[3],
+  },
+  leadingSlot: {
+    width: LEADING_SLOT_WIDTH,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+}));
+
+function LeadingSlot({ children }: { children?: ReactNode }) {
+  return <View style={styles.leadingSlot}>{children}</View>;
+}
+
+function InviteIcon() {
+  return (
+    <LeadingSlot>
+      <ThemedLink size={ICON_SIZE.lg} uniProps={mutedIconColorMapping} />
+    </LeadingSlot>
+  );
+}

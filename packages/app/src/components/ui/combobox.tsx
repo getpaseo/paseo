@@ -1,5 +1,5 @@
 import { ActionScope } from "@/actions";
-import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import { hasSoftwareKeyboard, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
 import {
@@ -232,15 +232,16 @@ export function SearchInput({
   ariaActiveDescendant,
 }: SearchInputProps): ReactElement {
   const inputRef = useRef<EditingTextInputHandle>(null);
+  const shouldAutoFocus = autoFocus && !hasSoftwareKeyboard;
 
   useEffect(() => {
-    if (autoFocus && IS_WEB && inputRef.current) {
+    if (shouldAutoFocus && inputRef.current) {
       const timer = setTimeout(() => {
         inputRef.current?.focus();
       }, 50);
       return () => clearTimeout(timer);
     }
-  }, [autoFocus]);
+  }, [shouldAutoFocus]);
 
   return (
     <View style={styles.searchInputContainer}>
@@ -257,6 +258,7 @@ export function SearchInput({
         onChangeText={onChangeText}
         autoCapitalize="none"
         autoCorrect={false}
+        autoFocus={shouldAutoFocus}
         onSubmitEditing={onSubmitEditing}
       />
     </View>

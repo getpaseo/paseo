@@ -593,6 +593,11 @@ interface AdaptiveModalSheetBaseProps {
   showCloseButton?: boolean;
   visible: boolean;
   onClose: () => void;
+  /**
+   * False while the sheet must stay open, such as a request in flight whose answer the sheet shows:
+   * the close button, backdrop, drag, Back and Escape all do nothing. Default true.
+   */
+  dismissible?: boolean;
   onDismiss?: () => void;
   children: ReactNode;
   /** Sticky footer rendered below the scrollable content. */
@@ -836,11 +841,27 @@ function isFixedDesktopHeight(desktopHeight: DimensionValue | undefined): boolea
   return desktopHeight != null && desktopHeight !== "auto";
 }
 
+function ignoreClose() {}
+
+/** A sheet that must stay open ignores every way of closing it, including its own close button. */
+function resolveDismissal({
+  dismissible = true,
+  onClose,
+  showCloseButton = true,
+}: Pick<AdaptiveModalSheetProps, "dismissible" | "onClose" | "showCloseButton">) {
+  return {
+    dismissible,
+    onClose: dismissible ? onClose : ignoreClose,
+    showCloseButton: showCloseButton && dismissible,
+  };
+}
+
 function AdaptiveModalSheetPresentation({
   header,
-  showCloseButton = true,
+  showCloseButton: requestedShowCloseButton,
   visible,
-  onClose,
+  onClose: requestedClose,
+  dismissible: requestedDismissible,
   layout,
   dialog,
   onSheetDismissed,
@@ -864,6 +885,11 @@ function AdaptiveModalSheetPresentation({
   onSheetDismissed: () => void;
 }) {
   const { t } = useTranslation();
+  const { dismissible, onClose, showCloseButton } = resolveDismissal({
+    dismissible: requestedDismissible,
+    onClose: requestedClose,
+    showCloseButton: requestedShowCloseButton,
+  });
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
   const { surface, host, back } = layout;
   const hostsInStack = host === "stack";
@@ -883,6 +909,8 @@ function AdaptiveModalSheetPresentation({
 
   const headerBack = header?.back?.onPress;
   const handleBack = useCallback(() => {
+    // Back is consumed, so it cannot close what must stay open.
+    if (!dismissible) return true;
     if (headerBack) {
       headerBack();
       return true;
@@ -892,7 +920,7 @@ function AdaptiveModalSheetPresentation({
       return true;
     }
     return false;
-  }, [headerBack, back, onClose]);
+  }, [dismissible, headerBack, back, onClose]);
   // A dialog stays on screen while it fades out and while it holds the dim for one above it.
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible: surface === "dialog" ? dialog.present : visible,
@@ -963,7 +991,8 @@ function AdaptiveModalSheetPresentation({
         onChange={handleSheetChange}
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
-        enablePanDownToClose
+        enablePanDownToClose={dismissible}
+        backdropDismissible={dismissible}
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
         keyboardBehavior={getCompactSheetKeyboardBehavior(resolvedSnapPoints)}
@@ -1014,7 +1043,7 @@ function AdaptiveModalSheetPresentation({
         )}
       </View>
       {footerView}
-      {header ? null : (
+      {header || !dismissible ? null : (
         <IconButtonChromeProvider value="header-island">
           <View style={styles.floatingClose}>
             <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />

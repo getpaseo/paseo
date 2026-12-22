@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { claudeProjectDirSync } from "../agent/providers/claude/project-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -23,6 +23,7 @@ function timelineText(entries: ReadonlyArray<{ item: { type: string; text?: stri
 describe("daemon E2E - Claude history lives in the provider's CLAUDE_CONFIG_DIR", () => {
   let tempRoot: string;
   let paseoHomeRoot: string;
+  let workDir: string;
   let providerConfigDir: string;
   let cwd: string;
   let prevClaudeConfigDir: string | undefined;
@@ -30,11 +31,13 @@ describe("daemon E2E - Claude history lives in the provider's CLAUDE_CONFIG_DIR"
   let client: DaemonClient | undefined;
 
   beforeEach(() => {
-    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-provider-config-dir-"));
+    tempRoot = createTempDirSync("claude-provider-config-dir-");
     paseoHomeRoot = path.join(tempRoot, "paseo-home");
+    workDir = path.join(tempRoot, "work");
     providerConfigDir = path.join(tempRoot, "custom-claude-dir");
     cwd = path.join(tempRoot, "repo");
     mkdirSync(paseoHomeRoot, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
     mkdirSync(cwd, { recursive: true });
 
     const projectDir = claudeProjectDirSync(cwd, { configDir: providerConfigDir });
@@ -72,7 +75,6 @@ describe("daemon E2E - Claude history lives in the provider's CLAUDE_CONFIG_DIR"
     await daemon?.close().catch(() => undefined);
     client = undefined;
     daemon = undefined;
-    rmSync(tempRoot, { recursive: true, force: true });
     if (prevClaudeConfigDir === undefined) {
       delete process.env.CLAUDE_CONFIG_DIR;
     } else {
@@ -83,6 +85,7 @@ describe("daemon E2E - Claude history lives in the provider's CLAUDE_CONFIG_DIR"
   async function startDaemon(): Promise<DaemonClient> {
     daemon = await createTestPaseoDaemon({
       paseoHomeRoot,
+      workDir,
       cleanup: false,
       providerOverrides: {
         [PROVIDER_ID]: {

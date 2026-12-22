@@ -704,7 +704,41 @@ Example: relabel a discovered model without replacing the full list:
 }
 ```
 
-When an `additionalModels` entry has the same `id` as a discovered model, it updates that model in place.
+When an `additionalModels` entry has the same `id` as a discovered model, it changes only the fields you set. A `label` equal to the `id` keeps the discovered name, so an entry saved from **Add custom model** leaves the model as it was.
+
+#### Thinking options on static ACP models
+
+When you set `models`, Paseo replaces the discovered models and their thinking options. To show the effort picker, add `thinkingOptions` to each static model that supports it.
+
+Look for the ACP setting in the `thought_level` category. The setting ID might be `reasoning_effort`. For each choice, copy its `value` into `thinkingOptions[].id`. For example, if the High choice has the value `high`, use `high` as its ID.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "my-agent": {
+        "extends": "acp",
+        "label": "My Agent",
+        "command": ["my-agent", "--acp"],
+        "models": [
+          {
+            "id": "smart-model",
+            "label": "Smart",
+            "isDefault": true,
+            "thinkingOptions": [
+              { "id": "off", "label": "Off" },
+              { "id": "low", "label": "Low" },
+              { "id": "high", "label": "High", "isDefault": true }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+When you select High, Paseo sends `high` to the ACP agent as the value of that setting. To keep a discovered model's thinking options, use `additionalModels` instead of replacing the full list with `models`.
 
 ---
 
@@ -754,6 +788,33 @@ The built-in `claude` provider appends concrete model IDs from `~/.claude/settin
 This lets users who already configured Claude Code for Bedrock, OpenRouter, ollama, Z.AI, or another Anthropic-compatible gateway select the exact model ID in Paseo. Explicit model IDs are passed unchanged to Claude Code, even when the same string is a compatibility alias for a built-in model. When `agents.providers.claude.models` is set it **replaces** both the hardcoded first-party Claude list and any settings.json-discovered entries; use `agents.providers.claude.additionalModels` to keep the first-party list and append curated entries on top.
 
 Paseo's effort selector does not inherit `effortLevel` from Claude's settings.json. Select an effort in Paseo to choose a specific value.
+
+### Thinking options on Claude models
+
+For a Claude model ID it does not know, Paseo offers Off and every effort level, and Claude Code rejects a value the model cannot run.
+
+To choose the list yourself, set `thinkingOptions` on the model. The IDs are `off`, `low`, `medium`, `high`, `xhigh`, and `max`. Listing `xhigh` also gives the model the Ultracode toggle on Claude Code 2.1.284 or later.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "claude": {
+        "additionalModels": [
+          {
+            "id": "my-gateway/coder",
+            "label": "Gateway Coder",
+            "thinkingOptions": [
+              { "id": "high", "label": "High", "isDefault": true },
+              { "id": "xhigh", "label": "Extra High" }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+```
 
 ### Gotcha: `extends: "claude"` with third-party endpoints
 

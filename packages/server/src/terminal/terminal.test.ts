@@ -1,7 +1,8 @@
+import { replayCursorPresentation } from "./test-utils/xterm-receiver.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
 import { createTerminalSerializer } from "./terminal-serializer.js";
-import { readTerminalState } from "./test-utils/terminal-state.js";
+import { expectPaletteColor, readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
@@ -15,6 +16,7 @@ import {
   normalizeProcessTitle,
   resolveZshShellIntegrationDir,
   type LocalTerminalSession as TerminalSession,
+  exitOutputLines,
 } from "./terminal.js";
 import {
   chmodSync,
@@ -1450,8 +1452,7 @@ describe.skipIf(isPlatform("win32"))("colors", () => {
     const outputRow = state.grid[1];
 
     expect(outputRow[0].char).toBe("R");
-    expect(outputRow[0].fg).toBe(1); // ANSI red = 1
-    expect(outputRow[0].fgMode).toBe(1); // Mode 1 = 16 ANSI colors
+    expectPaletteColor(outputRow[0], "fg", 1); // ANSI red
 
     // The "$" after RED should have default color
     expect(outputRow[3].char).toBe("$");
@@ -1509,12 +1510,54 @@ describe.skipIf(isPlatform("win32"))("colors", () => {
     const outputRow = state.grid[1];
 
     expect(outputRow[0].char).toBe("B");
-    expect(outputRow[0].bg).toBe(1); // ANSI red = 1
-    expect(outputRow[0].bgMode).toBe(1); // Mode 1 = 16 ANSI colors
+    expectPaletteColor(outputRow[0], "bg", 1); // ANSI red
   });
 });
 
 describe("resize", () => {
+  async function historyAfterGrowingScreen(): Promise<{ before: number; after: number }> {
+    const session = trackSession(
+      await createTerminal({
+        workspaceId: "ws-test",
+        cwd: realpathSync(tmpdir()),
+        rows: 4,
+        cols: 40,
+        // The Ghostty engine decides whether growing the screen reveals history.
+        baseEnv: { ...process.env, PASEO_TERMINAL_VT_ENGINE: "ghostty" } as Record<string, string>,
+        command: process.execPath,
+        args: [
+          "-e",
+          // Prints one line per keystroke, so the test decides when each line exists.
+          'process.stdin.setRawMode(true); process.stdin.resume(); let i = 0; process.stdin.on("data", () => console.log("history-" + i++)); console.log("READY")',
+        ],
+      }),
+    );
+    await waitForState(session, (state) => getLines(state).includes("READY"));
+    for (let line = 0; line < 20; line++) {
+      session.send({ type: "input", data: "x" });
+      await waitForState(session, (state) => getLines(state).includes(`history-${line}`));
+    }
+    const before = session.serializeReplay().metadata.retainedHistoryLines;
+    // Twenty lines on a four-row screen leave more history than the growth below can reveal.
+    expect(before).toBeGreaterThanOrEqual(8);
+    session.send({ type: "resize", rows: 12, cols: 40 });
+    await waitForState(session, (state) => state.rows === 12);
+    return { before, after: session.serializeReplay().metadata.retainedHistoryLines };
+  }
+
+  it.skipIf(isPlatform("win32"))("shows history again when the screen grows", async () => {
+    const { before, after } = await historyAfterGrowingScreen();
+
+    expect(after).toBe(before - 8);
+  });
+
+  // ConPTY keeps its own screen buffer, so the terminal must not pull history back in.
+  it.runIf(isPlatform("win32"))("keeps history in place when the screen grows", async () => {
+    const { before, after } = await historyAfterGrowingScreen();
+
+    expect(after).toBeGreaterThanOrEqual(before);
+  });
+
   it("updates terminal dimensions on resize", async () => {
     const session = trackSession(
       await createTerminal({
@@ -1978,24 +2021,11 @@ it.each([
   );
   await waitForLines(session, ["CURSOR-READY"]);
   const { data } = session.serializeReplay();
-  const ansi = new TextDecoder().decode(data);
-  const receiver = new xterm.Terminal({
-    cursorStyle: "bar",
-    cursorBlink: true,
-    allowProposedApi: true,
-  });
-  const styles: number[] = [];
-  receiver.parser.registerCsiHandler({ intermediates: " ", final: "q" }, (params) => {
-    styles.push(Number(params[0]));
-    return false;
-  });
-  try {
-    await new Promise<void>((resolve) => receiver.write(data, resolve));
-    expect(styles).toEqual(input.style === undefined ? [] : [input.style]);
-    expect(ansi).toContain(`\x1b[?25${input.visible ? "h" : "l"}`);
-  } finally {
-    receiver.dispose();
-  }
+
+  const replayed = await replayCursorPresentation(data);
+
+  expect(replayed.styles).toEqual(input.style === undefined ? [] : [input.style]);
+  expect(replayed.visible).toBe(input.visible);
 });
 
 it("captures input modes at the same committed cut as serialized bytes", async () => {
@@ -2182,3 +2212,47 @@ it.each([false, true])(
     }
   },
 );
+
+describe("exitOutputLines", () => {
+  const recentOutput = "building\r\n\x1b[31mfailed\x1b[0m\r\n";
+
+  it("uses the emulator's lines when it has them", () => {
+    expect(
+      exitOutputLines({ readEmulatorLines: () => ["screen"], recentOutput, limit: 5 }),
+    ).toEqual(["screen"]);
+  });
+
+  it("falls back to recent output when the emulator has nothing", () => {
+    expect(exitOutputLines({ readEmulatorLines: () => [], recentOutput, limit: 5 })).toEqual([
+      "building",
+      "failed",
+    ]);
+  });
+
+  it("asks the emulator for, and keeps from recent output, the same number of lines", () => {
+    const asked: number[] = [];
+    const fromEmulator = exitOutputLines({
+      readEmulatorLines: (limit) => {
+        asked.push(limit);
+        return [];
+      },
+      recentOutput,
+      limit: 1,
+    });
+
+    expect(asked).toEqual([1]);
+    expect(fromEmulator).toEqual(["failed"]);
+  });
+
+  it("falls back to recent output when the emulator trapped while reading", () => {
+    expect(
+      exitOutputLines({
+        readEmulatorLines: () => {
+          throw new WebAssembly.RuntimeError("unreachable");
+        },
+        recentOutput,
+        limit: 5,
+      }),
+    ).toEqual(["building", "failed"]);
+  });
+});
