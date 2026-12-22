@@ -80,6 +80,32 @@ function explorer() {
 }
 
 describe("directory listings across Refresh", () => {
+  it("keeps a new expansion pending when the refresh root arrives", async () => {
+    const model = explorer();
+    const root = deferred<ExplorerDirectory>();
+    const refresh = model.load(".", root.promise);
+    const docs = deferred<ExplorerDirectory>();
+    const expand = model.load("docs", docs.promise);
+    root.resolve(directory(".", ["docs"]));
+    await refresh;
+    expect(model.state().pendingRequest?.path).toBe("docs");
+    expect(model.state().isLoading).toBe(true);
+    docs.resolve(directory("docs", []));
+    await expand;
+    expect(model.state().isLoading).toBe(false);
+  });
+
+  it("keeps an expansion error when a late refresh batch publishes", async () => {
+    const model = explorer();
+    const slow = deferred<ExplorerDirectory>();
+    const batch = model.reload(["src"], () => slow.promise);
+    await model.load("docs", Promise.reject(new Error("Access denied")));
+    slow.resolve(directory("src", ["index.ts"]));
+    await batch;
+    expect(model.state().lastError).toBe("Access denied");
+    expect(model.state().directories.has("src")).toBe(true);
+  });
+
   it("publishes ready folders while a slow request is still pending", async () => {
     vi.useFakeTimers();
     try {

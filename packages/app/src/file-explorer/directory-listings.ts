@@ -75,7 +75,7 @@ export async function reloadExplorerDirectoryBatch({
           published.set(path, directory);
         }
       }
-      return { ...state, directories, lastError };
+      return { ...state, directories, lastError: state.lastError ?? lastError };
     });
     loaded.clear();
   }
@@ -86,9 +86,8 @@ export async function reloadExplorerDirectoryBatch({
       try {
         const listing = await listDirectory(path);
         loaded.set(listing.path, listing);
-        lastError = null;
       } catch (error) {
-        lastError = error instanceof Error ? error.message : fallbackError;
+        lastError ??= error instanceof Error ? error.message : fallbackError;
       }
       if (getState()?.listingGeneration !== generation) return;
       dirty = true;
@@ -117,11 +116,12 @@ export async function loadExplorerDirectory({
 }): Promise<DirectoryListingResult> {
   const shouldSetCurrentPath = options?.setCurrentPath ?? true;
   const shouldRecordHistory = options?.recordHistory ?? shouldSetCurrentPath;
+  const request = { path, mode: "list" } as const;
   const initial = updateState((state) => ({
     ...state,
     isLoading: true,
     lastError: null,
-    pendingRequest: { path, mode: "list" },
+    pendingRequest: request,
     ...(shouldSetCurrentPath
       ? {
           currentPath: path,
@@ -141,6 +141,7 @@ export async function loadExplorerDirectory({
       directory = reuseUnchangedEntries(state.directories.get(directory.path), directory);
       const directories = new Map(state.directories);
       directories.set(directory.path, directory);
+      if (state.pendingRequest !== request) return { ...state, directories };
       return { ...state, directories, isLoading: false, lastError: null, pendingRequest: null };
     });
     return accepted ? directory : DIRECTORY_LISTING_INVALIDATED;
@@ -151,6 +152,7 @@ export async function loadExplorerDirectory({
         invalidated = true;
         return state;
       }
+      if (state.pendingRequest !== request) return state;
       return {
         ...state,
         isLoading: false,
