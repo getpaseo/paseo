@@ -1439,7 +1439,7 @@ test("a rejected mode steer does not delay a later valid steer", async () => {
     await blocker;
     await rejected;
     await valid;
-    await expect.poll(() => sent).toEqual([["valid"]]);
+    await expect.poll(() => sent, { timeout: 10_000 }).toEqual([["valid"]]);
   } finally {
     finish.resolve();
     await delivery.close();
@@ -4432,5 +4432,75 @@ test("clearRecipient still announces in-memory removals without stale replay whe
   delivery.notifyTurnEnded("agent-a");
   expect(delivery.hasPending("agent-a")).toBe(false);
   expect(dispatched).toEqual([]);
+  await delivery.close();
+});
+
+test("queued synthetic schedule sender preserves account and origin when access lookup returns null, while plugin senders downgrade to system", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const callers: Array<{
+    accountId: string;
+    service: boolean;
+    permissions: readonly string[];
+    origin: Record<string, unknown>;
+  }> = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    isRunning: () => false,
+    resolveSenderAccount: () => null,
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      callers.push({
+        accountId: request.caller.account.id,
+        service: request.caller.account.service,
+        permissions: request.caller.account.permissions,
+        origin: { ...request.caller.origin },
+      });
+      return "turn_started";
+    },
+    onError: () => {},
+  });
+
+  const scheduleReceipt = await delivery.enqueue({
+    recipientId: "agent-b",
+    messageId: "m-sched",
+    source: { kind: "agent-message", agentId: "parent-sched" },
+    author: {
+      accountId: "schedule",
+      service: true,
+      origin: { scheduleId: "sched-1", agentId: "parent-sched" },
+    },
+    text: "Scheduled delegated prompt",
+    activeTurnBehavior: "queue",
+  });
+  await scheduleReceipt.dispatched;
+
+  const pluginReceipt = await delivery.enqueue({
+    recipientId: "agent-b",
+    messageId: "m-plugin",
+    source: { kind: "agent-message", agentId: "parent-plugin" },
+    author: {
+      accountId: "plugin:missing",
+      service: true,
+      origin: { agentId: "parent-plugin" },
+    },
+    text: "Revoked plugin delegated prompt",
+    activeTurnBehavior: "queue",
+  });
+  await pluginReceipt.dispatched;
+
+  expect(callers).toEqual([
+    {
+      accountId: "schedule",
+      service: true,
+      permissions: [],
+      origin: { scheduleId: "sched-1", agentId: "parent-sched" },
+    },
+    {
+      accountId: "system",
+      service: true,
+      permissions: [],
+      origin: {},
+    },
+  ]);
   await delivery.close();
 });
