@@ -53,23 +53,20 @@ function attachGpuiShortcuts(isMac: boolean, overrides: ShortcutOverrides = {}) 
     activeScopes: () => [],
     subscribeScopes: () => () => {},
   });
-  source.publishPolicy({
-    bindings: core.keybindings.getBindings(),
-    chordState: { step: 0, candidateIds: [] },
-    isMac,
-    usesDesktopBindings: true,
-    enabled: true,
-  });
+  const publishBindings = () =>
+    source.publishPolicy({
+      bindings: core.keybindings.getBindings(),
+      chordState: { step: 0, candidateIds: [] },
+      isMac,
+      usesDesktopBindings: true,
+      enabled: true,
+    });
+  publishBindings();
   return {
     ranIds: core.ranIds,
     rebind(next: ShortcutOverrides) {
-      source.publishPolicy({
-        bindings: createRecordingCoreRegistries(next).keybindings.getBindings(),
-        chordState: { step: 0, candidateIds: [] },
-        isMac,
-        usesDesktopBindings: true,
-        enabled: true,
-      });
+      core.keybindings.setOverrides(next);
+      publishBindings();
     },
     dispose() {
       detach();
@@ -214,6 +211,8 @@ describe("GPUI keyboard shortcuts", () => {
     shortcuts.rebind({ "command-center-toggle-ctrl-k-non-mac": "Ctrl+J" });
     expect(view.names()).toContain("Ctrl+KeyJ");
     expect(view.names()).not.toContain("Ctrl+KeyK");
+    gpuiHardware.forwardGpuiKeyEvent(gpuiKey("j", "KeyJ", { ctrlKey: true }), "down");
+    expect(shortcuts.ranIds()).toEqual(["paseo/command-center.toggle"]);
 
     view.unsubscribe();
     shortcuts.dispose();
