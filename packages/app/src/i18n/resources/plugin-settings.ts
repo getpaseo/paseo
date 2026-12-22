@@ -187,6 +187,15 @@ export const pluginSettings = {
   },
   fr: {
     ...shared,
+    logs: {
+      action: "Journaux",
+      title: "Journaux : {{name}}",
+      loading: "Chargement des journaux…",
+      refresh: "Actualiser",
+      refreshing: "Actualisation…",
+      errorTitle: "Impossible de charger les journaux du plugin",
+      empty: "Aucune sortie du plugin pour l’instant",
+    },
     gallery: pluginGallery.fr,
     screens: {
       open: "Ouvrir",
@@ -614,8 +623,16 @@ export const pluginSettings = {
     },
   },
   "zh-CN": {
-    ...shared,
     gallery: pluginGallery["zh-CN"],
+    logs: {
+      action: "日志",
+      title: "日志：{{name}}",
+      loading: "正在加载日志…",
+      refresh: "刷新",
+      refreshing: "正在刷新…",
+      errorTitle: "无法加载插件日志",
+      empty: "暂无插件输出",
+    },
     screens: {
       open: "打开",
       offline: "连接到此主机以打开插件设置。",

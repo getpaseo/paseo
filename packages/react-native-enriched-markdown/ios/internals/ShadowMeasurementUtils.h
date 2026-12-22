@@ -1,5 +1,6 @@
 #pragma once
 
+#import "ENRMPreparedRenderStore.h"
 #include "MeasurementCache.h"
 #import <Foundation/Foundation.h>
 #import <React/RCTUtils.h>
@@ -75,6 +76,21 @@ static inline bool ENRMPropsNeedExactStreamingMeasurement(const PropsT &oldProps
 }
 
 /**
+ * Renders the content of a view that has not mounted yet (and is not
+ * streaming) for its first apply to take (ENRMPreparedRenderStore), so a newly
+ * mounted view never parses on main. Returns the new render for the caller to
+ * measure, or nil when the view mounted, streams, or a render is already kept.
+ */
+static inline id _Nullable ENRMPrepareFirstRender(bool mounted, bool streaming, const ENRMPreparedRenderKey &key,
+                                                  id _Nullable (^_Nonnull render)(void))
+{
+  if (mounted || streaming) {
+    return nil;
+  }
+  return [ENRMPreparedRenderStore prepareForKey:key render:render];
+}
+
+/**
  * Shared measureContent implementation for the markdown component views.
  *
  * Owns the thread-safe layers — the streaming fast path (lock-free
@@ -85,15 +101,20 @@ static inline bool ENRMPropsNeedExactStreamingMeasurement(const PropsT &oldProps
  * `ENRMMeasureSegmentedMarkdownViewFree`); the resolved view is still handed
  * to the block for strategies that can use it. `fontScale` handed to the
  * block is the real multiplier even when streaming skips the cache —
- * rendering must always use it.
+ * rendering must always use it. For a view that has not mounted yet, `render`
+ * renders the content once for its first apply (ENRMPrepareFirstRender), even
+ * on a cache hit; a cache miss measures that render instead of rendering again.
  */
 template <typename PropsT, typename ViewT>
-static inline Size
-ENRMMeasureMarkdownContent(const PropsT &typedProps, const std::shared_ptr<void> &componentViewRef, int receivedCounter,
-                           int &lastExactMeasurementCounter, CGSize &lastExactMeasurementSize, MarkdownFlavor flavor,
-                           const LayoutContext &layoutContext, const LayoutConstraints &layoutConstraints,
-                           CGSize (^measureUncached)(ViewT *view, CGFloat maxWidth, CGFloat fontScale))
+static inline Size ENRMMeasureMarkdownContent(
+    const std::shared_ptr<const PropsT> &props, const std::shared_ptr<void> &componentViewRef, int receivedCounter,
+    int &lastExactMeasurementCounter, CGSize &lastExactMeasurementSize, MarkdownFlavor flavor,
+    const LayoutContext &layoutContext, const LayoutConstraints &layoutConstraints,
+    NSWritingDirection resolvedLayoutDirection, id _Nullable (^_Nonnull render)(CGFloat fontScale),
+    CGSize (^_Nonnull measureUncached)(ViewT *_Nullable view, CGFloat maxWidth, CGFloat fontScale,
+                                       id _Nullable rendered))
 {
+  const PropsT &typedProps = *props;
   CGFloat maxWidth = layoutConstraints.maximumSize.width;
 
   RCTInternalGenericWeakWrapper *weakWrapper = (RCTInternalGenericWeakWrapper *)unwrapManagedObject(componentViewRef);
@@ -116,6 +137,9 @@ ENRMMeasureMarkdownContent(const PropsT &typedProps, const std::shared_ptr<void>
   const bool shouldUseMeasurementCache = !typedProps.streamingAnimation;
   CGFloat fontScale = ENRMFontScaleForMeasurement(typedProps.allowFontScaling, layoutContext);
 
+  id rendered = ENRMPrepareFirstRender(view != nil, typedProps.streamingAnimation,
+                                       {props, fontScale, resolvedLayoutDirection}, ^id { return render(fontScale); });
+
   if (shouldUseMeasurementCache && !typedProps.markdown.empty()) {
     auto cacheKey = buildMeasurementCacheKey(typedProps, maxWidth, fontScale, flavor);
     CachedSize cached;
@@ -124,7 +148,7 @@ ENRMMeasureMarkdownContent(const PropsT &typedProps, const std::shared_ptr<void>
     }
   }
 
-  CGSize size = measureUncached(view, maxWidth, fontScale);
+  CGSize size = measureUncached(view, maxWidth, fontScale, rendered);
 
   if (shouldUseMeasurementCache && !typedProps.markdown.empty()) {
     auto cacheKey = buildMeasurementCacheKey(typedProps, maxWidth, fontScale, flavor);

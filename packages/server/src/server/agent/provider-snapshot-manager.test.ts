@@ -31,6 +31,7 @@ import {
 import { raceProviderRefreshAbort } from "./provider-refresh-deadline.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
 import { getClaudeModels } from "./providers/claude/models.js";
+import { catalogConnection } from "./test-utils/catalog-connection.js";
 
 const TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -522,7 +523,65 @@ describe("ProviderSnapshotManager public surface", () => {
     try {
       expect(manager.hasProvider("claude")).toBe(true);
       expect(manager.hasProvider("zai-claude")).toBe(true);
+      const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry);
+      expect(entries).toContainEqual(
+        expect.objectContaining({ provider: "zai-claude", extends: "claude", source: "custom" }),
+      );
+      expect(entries.find((entry) => entry.provider === "claude")).not.toHaveProperty("extends");
       expect(manager.hasProvider("not-a-provider" as AgentProvider)).toBe(false);
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("derived plugin providers emit extends and inherit base iconSvg while non-derived entries omit extends", () => {
+    const iconSvg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
+    const registration: ProviderRegistration = {
+      id: "icon-provider",
+      label: "Icon Provider",
+      icon: iconSvg,
+      async connect() {
+        throw new Error("not opened by this test");
+      },
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        "icon-work": { extends: "icon-provider", label: "Icon Work", enabled: true },
+        "custom-acp": {
+          extends: "acp",
+          label: "Custom ACP",
+          command: ["custom-acp", "--acp"],
+          enabled: true,
+        },
+        "missing-base": {
+          extends: "missing-plugin",
+          label: "Missing Base",
+          enabled: true,
+        },
+      },
+    });
+
+    try {
+      manager.replacePluginProviders([registration]);
+      const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry);
+      const byId = new Map(entries.map((entry) => [entry.provider, entry]));
+
+      expect(byId.get("icon-provider")).toMatchObject({
+        provider: "icon-provider",
+        iconSvg,
+      });
+      expect(byId.get("icon-provider")).not.toHaveProperty("extends");
+
+      expect(byId.get("icon-work")).toMatchObject({
+        provider: "icon-work",
+        extends: "icon-provider",
+        iconSvg,
+        source: "custom",
+      });
+
+      expect(byId.get("custom-acp")).not.toHaveProperty("extends");
+      expect(byId.get("missing-base")).not.toHaveProperty("extends");
     } finally {
       manager.destroy();
     }
@@ -1930,7 +1989,7 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
       const before = cwds.map(getCodexEntry);
       const definition = manager.getAgentManagerProviderState().providerDefinitions.codex;
       manager.applyMutableProviderConfig(
-        { ...config, claude: { enabled: true, label: "Renamed" } },
+        { ...config, claude: { enabled: true, env: { CLAUDE_RELOAD: "1" } } },
         { replace: true },
       );
       expect(cwds.map(getCodexEntry)).toEqual(before);
@@ -1940,7 +1999,7 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
       const listener = vi.fn();
       manager.on("change", listener);
       manager.applyMutableProviderConfig(
-        { ...config, claude: { label: "Renamed", enabled: true } },
+        { ...config, claude: { env: { CLAUDE_RELOAD: "1" }, enabled: true } },
         { replace: true },
       );
       for (const cwd of cwds) await manager.warmUpSnapshotForCwd({ cwd });
@@ -2214,9 +2273,9 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
 
 describe("ProviderSnapshotManager lifecycle", () => {
   test("owns every materialized client generation until daemon shutdown", async () => {
-    const providerConfig = (label: string) => ({
+    const providerConfig = (generation: string) => ({
       claude: { enabled: false },
-      codex: { enabled: true, label },
+      codex: { enabled: true, env: { CODEX_GEN: generation } },
       copilot: { enabled: false },
       omp: { enabled: false },
       opencode: { enabled: false },
@@ -3325,7 +3384,7 @@ test.each(["configuration", "shutdown", "destroy"])(
       if (action === "configuration") {
         manager.applyMutableProviderConfig({
           ...PUBLICATION_PROVIDERS,
-          pi: { enabled: true, label: "Updated" },
+          pi: { enabled: true, env: { PI_RELOAD: "1" } },
         });
         await expect.poll(() => queuedSettled).toBe(true);
         // Replacing configuration must not reset the budget for still-active probes.
@@ -3620,7 +3679,6 @@ test("publication detaches provider-retained arrays, thinking options and nested
     manager.destroy();
   }
 });
-
 test("snapshot records share provider results across targets while retaining target-specific catalogues", async () => {
   const calls = { codex: 0, opencode: 0 };
   const manager = new ProviderSnapshotManager({
@@ -3669,7 +3727,6 @@ test("snapshot records share provider results across targets while retaining tar
     manager.destroy();
   }
 });
-
 test("result identity covers content, metadata and status while unchanged refresh advances only freshness", async () => {
   const model: AgentModelDefinition = {
     provider: "codex",
@@ -3716,7 +3773,6 @@ test("result identity covers content, metadata and status while unchanged refres
     manager.destroy();
   }
 });
-
 const PUBLICATION_PROVIDERS = Object.fromEntries(
   ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((provider) => [
     provider,
@@ -3824,31 +3880,11 @@ test("plugin runtime replacement invalidates only changed registrations and comm
       id,
       label: id,
       getCatalogCacheKey: async () => "host",
-      async connect() {
-        let listener: ((event: ProviderEvent) => void) | undefined;
-        return {
-          version: 1,
-          capabilities: [],
-          async send(input) {
-            if (input.type !== "catalog") return;
-            calls.push(model);
-            listener?.({
-              type: "catalog",
-              requestId: input.requestId,
-              catalog: { models: [{ id: model, label: model }], modes: [] },
-            });
-          },
-          onEvent(next) {
-            listener = next;
-            return () => {
-              listener = undefined;
-            };
-          },
-          async close() {
-            closed.push(model);
-          },
-        };
-      },
+      connect: catalogConnection({
+        model,
+        onCatalog: () => calls.push(model),
+        onClose: () => closed.push(model),
+      }),
     };
   }
   const first = registration("first-plugin", "first");
@@ -3918,7 +3954,6 @@ test("plugin runtime replacement invalidates only changed registrations and comm
     manager.destroy();
   }
 });
-
 test("binding a settled catalogue publishes once and rebinding an equal settled result publishes nothing", async () => {
   let key = "first";
   let probes = 0;
@@ -4273,7 +4308,6 @@ test("model overrides preserve negotiated plugin capabilities and connection shu
     manager.destroy();
   }
 });
-
 test("isProviderActiveForUsage rechecks on forceRefresh and enforces a real timeout deadline", async () => {
   let codexAvailable = false;
   let codexChecks = 0;
@@ -4338,7 +4372,6 @@ test("isProviderActiveForUsage rechecks on forceRefresh and enforces a real time
     manager.destroy();
   }
 });
-
 test("listProviderEnvironments returns enabled env-configured providers with base ID and configuredEnvKeys", async () => {
   const manager = new ProviderSnapshotManager({
     logger: createTestLogger(),
@@ -4394,7 +4427,7 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
     },
   });
   try {
-    const envs = manager.listProviderEnvironments();
+    const envs = await manager.listProviderEnvironments();
     expect(
       envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
         provider,
@@ -4441,4 +4474,863 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
     await manager.shutdown();
     manager.destroy();
   }
+});
+test("listProviderEnvironments resolves registration.command asynchronously for plugin providers without override.command", async () => {
+  const probeDir = mkdtempSync(join(tmpdir(), "paseo-usage-no-probe-"));
+  const probeMarker = join(probeDir, "probed.marker");
+  const unprobedCli = join(probeDir, isPlatform("win32") ? "plugin-cli.cmd" : "plugin-cli");
+  writeFileSync(
+    unprobedCli,
+    isPlatform("win32")
+      ? `@echo off\r\necho invoked>"${probeMarker}"\r\nexit /b 1\r\n`
+      : `#!/bin/sh\ntouch "${probeMarker}"\nexit 1\n`,
+  );
+  chmodSync(unprobedCli, 0o755);
+
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      "resolved-plugin": {
+        env: { HOME: "/tmp/resolved-plugin" },
+      },
+      "missing-plugin": {
+        env: { HOME: "/tmp/missing-plugin" },
+      },
+    },
+  });
+  try {
+    manager.replacePluginProviders([
+      {
+        id: "resolved-plugin",
+        label: "Resolved Plugin",
+        command: [unprobedCli, "acp"],
+        async connect() {
+          throw new Error("must not connect");
+        },
+      },
+      {
+        id: "missing-plugin",
+        label: "Missing Plugin",
+        command: ["paseo-nonexistent-plugin-cli-binary", "acp"],
+        async connect() {
+          throw new Error("must not connect");
+        },
+      },
+    ]);
+    const envs = await manager.listProviderEnvironments();
+    expect(
+      envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
+        provider,
+        label,
+        configuredEnvKeys,
+        launch,
+      })),
+    ).toEqual([
+      {
+        provider: "resolved-plugin",
+        label: "Resolved Plugin",
+        configuredEnvKeys: ["HOME"],
+        launch: { command: unprobedCli, args: ["acp"] },
+      },
+      {
+        provider: "missing-plugin",
+        label: "Missing Plugin",
+        configuredEnvKeys: ["HOME"],
+        launch: undefined,
+      },
+    ]);
+    expect(envs[0]!.launch!.command).not.toBe("resolved-plugin");
+    expect(existsSync(probeMarker)).toBe(false);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+    rmSync(probeDir, { recursive: true, force: true });
+  }
+});
+
+test("listProviderEnvironments isolates per-provider resolveUsageLaunch failures", async () => {
+  const logger = createTestLogger();
+  const warn = vi.spyOn(logger, "warn");
+  const manager = new ProviderSnapshotManager({
+    logger,
+    providerOverrides: {
+      claude: { env: { CLAUDE_CONFIG_DIR: "/tmp/claude-healthy" } },
+      codex: { env: { CODEX_HOME: "/tmp/codex-broken" } },
+    },
+    extraClients: {
+      codex: createExtraClient("codex", {
+        async resolveUsageLaunch() {
+          throw new Error("boom resolving codex launch");
+        },
+      }),
+    },
+  });
+  try {
+    const envs = await manager.listProviderEnvironments();
+    expect(envs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          provider: "claude",
+          launch: { command: "claude", args: [] },
+        }),
+        expect.objectContaining({
+          provider: "codex",
+          configuredEnvKeys: ["CODEX_HOME"],
+        }),
+      ]),
+    );
+    const codexEnv = envs.find((entry) => entry.provider === "codex");
+    expect(codexEnv?.launch).toBeUndefined();
+    expect(codexEnv?.env.CODEX_HOME).toBe("/tmp/codex-broken");
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "codex" }),
+      "Failed to resolve provider launch for usage discovery",
+    );
+  } finally {
+    warn.mockRestore();
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+test("unknown extends target reports error on that instance while all other providers load normally", async () => {
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      ...PUBLICATION_PROVIDERS,
+      "broken-derived": {
+        extends: "unregistered-plugin",
+        label: "Broken Derived",
+        enabled: true,
+      },
+    },
+    extraClients: {
+      codex: createExtraClient("codex", {
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({
+          models: [{ provider: "codex", id: "gpt-5", label: "GPT-5" }],
+          modes: [],
+        }),
+      }),
+    },
+  });
+
+  try {
+    const broken = await manager.getProvider({ provider: "broken-derived", wait: true });
+    expect(broken).toMatchObject({
+      provider: "broken-derived",
+      status: "error",
+      enabled: true,
+      label: "Broken Derived",
+      error: expect.stringContaining("unregistered-plugin"),
+    });
+
+    const codex = await manager.getProvider({ provider: "codex", wait: true });
+    expect(codex).toMatchObject({
+      provider: "codex",
+      status: "ready",
+      models: [{ id: "gpt-5", label: "GPT-5" }],
+    });
+
+    manager.replacePluginProviders([
+      {
+        id: "unregistered-plugin",
+        label: "Registered Later",
+        async connect() {
+          let emit: ((event: ProviderEvent) => void) | undefined;
+          return {
+            version: 1,
+            capabilities: ["prompt.message"],
+            async send(input) {
+              if (input.type === "catalog") {
+                emit?.({
+                  type: "catalog",
+                  requestId: input.requestId,
+                  catalog: { models: [], modes: [] },
+                });
+              }
+            },
+            onEvent: (listener) => {
+              emit = listener;
+              return () => {
+                emit = undefined;
+              };
+            },
+            async close() {},
+          };
+        },
+      },
+    ]);
+    const recovered = await manager.getProvider({ provider: "broken-derived", wait: true });
+    expect(recovered).toMatchObject({
+      provider: "broken-derived",
+      status: "ready",
+      label: "Broken Derived",
+    });
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+test("authentication invalidation waits for use and keeps provider sessions", async () => {
+  let checks = 0;
+  const client = createExtraClient("codex", {
+    isAvailable: async () => {
+      checks++;
+      return false;
+    },
+  });
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    extraClients: { codex: client },
+    providerOverrides: PUBLICATION_PROVIDERS,
+  });
+  let invalidations = 0;
+  manager.on("change", (transition) => {
+    if (transition.invalidatedProviders?.includes("codex")) invalidations++;
+  });
+  try {
+    await manager.warmUpSnapshotForCwd({ providers: ["codex"] });
+    expect(checks).toBe(1);
+    const before = manager.getAgentManagerProviderState().clients.codex;
+    manager.invalidateProviders(["codex"]);
+    await Promise.resolve();
+    expect(checks).toBe(1);
+    manager.invalidateProviders(["codex"]);
+    expect(invalidations).toBe(2);
+    expect(manager.getAgentManagerProviderState().clients.codex).toBe(before);
+    await manager.warmUpSnapshotForCwd({ providers: ["codex"] });
+    expect(checks).toBe(2);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+test("renaming a provider label preserves its model catalog and does not re-run discovery", async () => {
+  let fetches = 0;
+  const models: AgentModelDefinition[] = [
+    { provider: "codex", id: "gpt-5", label: "GPT-5" },
+    { provider: "codex", id: "gpt-5-mini", label: "GPT-5 Mini" },
+  ];
+  const baseOverrides = {
+    claude: { enabled: false },
+    codex: { enabled: true, label: "Codex Initial" },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+    omp: { enabled: false },
+  };
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: baseOverrides,
+    extraClients: {
+      codex: createExtraClient("codex", {
+        async isAvailable() {
+          return true;
+        },
+        async fetchCatalog() {
+          fetches++;
+          return { models, modes: [] };
+        },
+      }),
+    },
+  });
+
+  try {
+    const cwd = resolve("/tmp/rename-preserves-catalog");
+    await manager.warmUpSnapshotForCwd({ cwd, providers: ["codex"] });
+    const beforeEntry = await manager.getProvider({ cwd, provider: "codex", wait: false });
+    const beforeClient = manager.getAgentManagerProviderState().clients.codex;
+    expect(fetches).toBe(1);
+    expect(beforeEntry).toMatchObject({ status: "ready", label: "Codex Initial", models });
+
+    manager.applyMutableProviderConfig(
+      { ...baseOverrides, codex: { enabled: true, label: "Codex Renamed" } },
+      { replace: true },
+    );
+
+    const afterEntry = await manager.getProvider({ cwd, provider: "codex", wait: true });
+    expect(afterEntry).toMatchObject({
+      status: "ready",
+      label: "Codex Renamed",
+      models,
+      fetchedAt: beforeEntry.fetchedAt,
+    });
+    expect(fetches).toBe(1);
+    expect(manager.getAgentManagerProviderState().clients.codex).toBe(beforeClient);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+/** An on-demand plugin whose catalog is one model, so persistence and reloads can be observed. */
+function createOnDemandCatalogPlugin(input: {
+  id: string;
+  modelId: string;
+  onCatalogRequest?: () => void;
+  onClose?: () => void;
+}): ProviderRegistration {
+  return {
+    id: input.id,
+    label: input.id,
+    catalogRefresh: "on_demand",
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        async send(request) {
+          if (request.type !== "catalog") return;
+          input.onCatalogRequest?.();
+          listener?.({
+            type: "catalog",
+            requestId: request.requestId,
+            catalog: { models: [{ id: input.modelId, label: input.modelId }], modes: [] },
+          });
+        },
+        onEvent(next) {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+        async close() {
+          input.onClose?.();
+        },
+      };
+    },
+  };
+}
+
+test("a plugin registered after a restart hydrates its saved catalog instead of fetching again", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-plugin-restart-catalog-"));
+  let catalogRequests = 0;
+  const registration = createOnDemandCatalogPlugin({
+    id: "restart-plugin",
+    modelId: "saved-model",
+    onCatalogRequest: () => (catalogRequests += 1),
+  });
+  // Each run is one daemon lifetime: it shuts down once, which also flushes the saved catalog.
+  const runDaemon = async (run: (manager: ProviderSnapshotManager) => Promise<void>) => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      catalogCachePath: join(cacheDir, "catalog.json"),
+      providerOverrides: PUBLICATION_PROVIDERS,
+    });
+    try {
+      manager.replacePluginProviders([registration]);
+      await run(manager);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  };
+  const cwd = resolve("/tmp/plugin-restart-catalog");
+
+  try {
+    await runDaemon(async (firstRun) => {
+      await firstRun.warmUpSnapshotForCwd({ cwd });
+      expect(catalogRequests).toBe(1);
+    });
+    await runDaemon(async (secondRun) => {
+      await secondRun.warmUpSnapshotForCwd({ cwd });
+      const entry = await secondRun.getProvider({ cwd, provider: "restart-plugin", wait: false });
+      expect(entry.models?.map((model) => model.id)).toEqual(["saved-model"]);
+      expect(catalogRequests).toBe(1);
+    });
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("replacing a plugin registration replaces clients and refreshes catalogs for derived providers", async () => {
+  const closed: string[] = [];
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-derived-plugin-catalog-"));
+  const createPluginRegistration = (generation: string): ProviderRegistration =>
+    createOnDemandCatalogPlugin({
+      id: "base-plugin",
+      modelId: `${generation}-model`,
+      onClose: () => closed.push(generation),
+    });
+
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    catalogCachePath: join(cacheDir, "catalog.json"),
+    providerOverrides: {
+      claude: { enabled: false },
+      codex: { enabled: false },
+      copilot: { enabled: false },
+      opencode: { enabled: false },
+      pi: { enabled: false },
+      omp: { enabled: false },
+      "derived-plugin": {
+        extends: "base-plugin",
+        label: "Derived Plugin",
+      },
+    },
+  });
+
+  try {
+    const cwd = resolve("/tmp/derived-plugin-replace");
+    manager.replacePluginProviders([createPluginRegistration("v1")]);
+    await manager.warmUpSnapshotForCwd({ cwd });
+    const firstClient = manager.getAgentManagerProviderState().clients["derived-plugin"];
+    const firstEntry = await manager.getProvider({ cwd, provider: "derived-plugin", wait: false });
+    expect(firstEntry.models?.map((m) => m.id)).toEqual(["v1-model"]);
+
+    const state = manager.replacePluginProviders([createPluginRegistration("v2")]);
+    expect(state.retiredProviders).toContain("base-plugin");
+    expect(state.retiredProviders).toContain("derived-plugin");
+    expect(manager.getAgentManagerProviderState().clients["derived-plugin"]).not.toBe(firstClient);
+
+    await manager.warmUpSnapshotForCwd({ cwd });
+    const nextEntry = await manager.getProvider({ cwd, provider: "derived-plugin", wait: false });
+    expect(nextEntry.models?.map((m) => m.id)).toEqual(["v2-model"]);
+    expect(closed).toContain("v1");
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("authentication invalidation clears persisted on_demand catalog cache", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-auth-cache-"));
+  const cachePath = join(cacheDir, "provider-catalogs.json");
+  let accountModel = "account-a-model";
+  const createRegistration = (): ProviderRegistration => ({
+    id: "on-demand-auth-plugin",
+    label: "On-demand auth plugin",
+    catalogRefresh: "on_demand",
+    getCatalogCacheKey: async () => "host",
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type === "catalog") {
+            listener?.({
+              type: "catalog",
+              requestId: input.requestId,
+              catalog: {
+                models: [{ id: accountModel, label: accountModel }],
+                modes: [],
+              },
+            });
+          }
+        },
+        async close() {},
+      };
+    },
+  });
+  const overrides = {
+    codex: { enabled: false },
+    claude: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const manager1 = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    catalogCachePath: cachePath,
+    providerOverrides: overrides,
+  });
+  let manager2: ProviderSnapshotManager | undefined;
+  try {
+    manager1.replacePluginProviders([createRegistration()]);
+    const entry1 = await manager1.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry1).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-a-model" })],
+    });
+
+    accountModel = "account-b-model";
+    manager1.invalidateProviders(["on-demand-auth-plugin"]);
+    await manager1.shutdown();
+    manager1.destroy();
+
+    manager2 = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      catalogCachePath: cachePath,
+      providerOverrides: overrides,
+    });
+    manager2.replacePluginProviders([createRegistration()]);
+    const entry2 = await manager2.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry2).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-b-model" })],
+    });
+  } finally {
+    await manager2?.shutdown();
+    manager2?.destroy();
+    await manager1.shutdown();
+    manager1.destroy();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("invalidated in-flight on_demand discovery does not overwrite persisted catalog cache", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-auth-cache-race-"));
+  const cachePath = join(cacheDir, "provider-catalogs.json");
+  let accountModel = "account-a-model";
+  const { promise: catalogStarted, resolve: enteredCatalog } = Promise.withResolvers<void>();
+  const { promise: catalogGate, resolve: releaseCatalog } = Promise.withResolvers<void>();
+  let pauseNextCatalog = true;
+  const createRegistration = (): ProviderRegistration => ({
+    id: "on-demand-auth-plugin",
+    label: "On-demand auth plugin",
+    catalogRefresh: "on_demand",
+    getCatalogCacheKey: async () => "host",
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type === "catalog") {
+            const capturedModel = accountModel;
+            if (pauseNextCatalog) {
+              pauseNextCatalog = false;
+              enteredCatalog();
+              await catalogGate;
+            }
+            listener?.({
+              type: "catalog",
+              requestId: input.requestId,
+              catalog: {
+                models: [{ id: capturedModel, label: capturedModel }],
+                modes: [],
+              },
+            });
+          }
+        },
+        async close() {},
+      };
+    },
+  });
+  const overrides = {
+    codex: { enabled: false },
+    claude: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const manager1 = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    catalogCachePath: cachePath,
+    providerOverrides: overrides,
+  });
+  let manager2: ProviderSnapshotManager | undefined;
+  try {
+    manager1.replacePluginProviders([createRegistration()]);
+    const inFlightRead = manager1.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    await catalogStarted;
+
+    manager1.invalidateProviders(["on-demand-auth-plugin"]);
+    accountModel = "account-b-model";
+    releaseCatalog();
+    await inFlightRead.catch(() => undefined);
+    await manager1.shutdown();
+    manager1.destroy();
+
+    manager2 = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      catalogCachePath: cachePath,
+      providerOverrides: overrides,
+    });
+    manager2.replacePluginProviders([createRegistration()]);
+    const entry2 = await manager2.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry2).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-b-model" })],
+    });
+  } finally {
+    releaseCatalog();
+    await manager2?.shutdown();
+    manager2?.destroy();
+    await manager1.shutdown();
+    manager1.destroy();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("invalidateAuthenticationSource refreshes all providers linked to sourceId and leaves others warm", async () => {
+  let accountModel = "account-a-model";
+  const createPlugin = (id: string, sourceId: string): ProviderRegistration => ({
+    id,
+    label: id,
+    catalogRefresh: "on_demand",
+    authentication: { sourceId },
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type === "catalog") {
+            listener?.({
+              type: "catalog",
+              requestId: input.requestId,
+              catalog: {
+                models: [{ id: `${id}:${accountModel}`, label: `${id}:${accountModel}` }],
+                modes: [],
+              },
+            });
+          }
+        },
+        async close() {},
+      };
+    },
+  });
+
+  const overrides = {
+    codex: { enabled: false },
+    claude: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: overrides,
+  });
+
+  try {
+    manager.replacePluginProviders([
+      createPlugin("shared-provider-a", "shared-source"),
+      createPlugin("shared-provider-b", "shared-source"),
+      createPlugin("unrelated-provider", "other-source"),
+    ]);
+
+    const initialA = await manager.getProvider({ provider: "shared-provider-a", wait: true });
+    const initialB = await manager.getProvider({ provider: "shared-provider-b", wait: true });
+    const initialOther = await manager.getProvider({ provider: "unrelated-provider", wait: true });
+
+    expect(initialA).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-a:account-a-model" })],
+    });
+    expect(initialB).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-b:account-a-model" })],
+    });
+    expect(initialOther).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "unrelated-provider:account-a-model" })],
+    });
+
+    accountModel = "account-b-model";
+    manager.invalidateAuthenticationSource("shared-source");
+
+    const updatedA = await manager.getProvider({ provider: "shared-provider-a", wait: true });
+    const updatedB = await manager.getProvider({ provider: "shared-provider-b", wait: true });
+    const updatedOther = await manager.getProvider({ provider: "unrelated-provider", wait: true });
+
+    expect(updatedA).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-a:account-b-model" })],
+    });
+    expect(updatedB).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-b:account-b-model" })],
+    });
+    // Unrelated provider keeps its cached catalog.
+    expect(updatedOther).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "unrelated-provider:account-a-model" })],
+    });
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+test("invalidateAuthenticationSource drops cached usage activity and ignores a probe started before it", async () => {
+  let available = true;
+  let releaseProbe: (() => void) | undefined;
+  let holdNextProbe = false;
+  let probes = 0;
+  const registration: ProviderRegistration = {
+    id: "usage-auth-provider",
+    label: "Usage auth provider",
+    authentication: { sourceId: "usage-source" },
+    async status() {
+      probes += 1;
+      const result = { available };
+      if (holdNextProbe) {
+        holdNextProbe = false;
+        await new Promise<void>((release) => {
+          releaseProbe = release;
+        });
+      }
+      return result;
+    },
+    async connect() {
+      throw new Error("not used");
+    },
+  };
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      codex: { enabled: false },
+      claude: { enabled: false },
+      copilot: { enabled: false },
+      opencode: { enabled: false },
+      pi: { enabled: false },
+    },
+  });
+  try {
+    manager.replacePluginProviders([registration]);
+
+    // The probe result is cached until the account changes.
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(true);
+    const probesAfterFirst = probes;
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(true);
+    expect(probes).toBe(probesAfterFirst);
+    expect(manager.invalidateAuthenticationSource("usage-source")).toEqual(["usage-auth-provider"]);
+    available = false;
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(false);
+
+    // A probe that began before the account changed must not repopulate the cache.
+    available = true;
+    holdNextProbe = true;
+    const stale = manager.isProviderActiveForUsage("usage-auth-provider", { forceRefresh: true });
+    await vi.waitFor(() => expect(releaseProbe).toBeDefined(), { timeout: 2_000 });
+    manager.invalidateAuthenticationSource("usage-source");
+    releaseProbe?.();
+    expect(await stale).toBe(true);
+    available = false;
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(false);
+    expect(manager.invalidateAuthenticationSource("unknown-source")).toEqual([]);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+describe("peek", () => {
+  test("reads static definition modes without registering the cwd or running probes", async () => {
+    const fetchCatalog = vi.fn(async (_options: FetchCatalogOptions) => ({
+      models: [] as AgentModelDefinition[],
+      modes: [{ id: "discovered", label: "Discovered" }],
+    }));
+    const isAvailable = vi.fn(async () => true);
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        codex: createExtraClient("codex", { fetchCatalog, isAvailable }),
+      },
+      providerOverrides: {
+        claude: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+        pi: { enabled: false },
+      },
+    });
+    const [cwd] = createWorkspaceDirectories(1, "peek-static");
+    try {
+      const result = manager.peek(cwd, "codex");
+
+      expect(result.modes.length).toBeGreaterThan(0);
+      expect(fetchCatalog).not.toHaveBeenCalled();
+      expect(isAvailable).not.toHaveBeenCalled();
+
+      // Returned modes are detached copies.
+      result.modes[0]!.label = "Mutated";
+      expect(manager.peek(cwd, "codex").modes[0]!.label).not.toBe("Mutated");
+
+      // Refreshing settings warms every registered workspace target; cwd must not be one of them.
+      await manager.refreshSettingsSnapshot({ providers: ["codex"] });
+      expect(
+        fetchCatalog.mock.calls.some(
+          ([options]) => options.scope === "workspace" && options.cwd === cwd,
+        ),
+      ).toBe(false);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
+  test("prefers ready workspace snapshot modes, falls back to ready global modes, then static modes", async () => {
+    const [cwdReady, cwdCold] = createWorkspaceDirectories(2, "peek-precedence");
+    const fetchCatalog = vi.fn(async (options: FetchCatalogOptions) => {
+      if (options.scope === "workspace" && options.cwd === cwdReady) {
+        return {
+          models: [] as AgentModelDefinition[],
+          modes: [{ id: "ws-mode", label: "Workspace Mode" }],
+        };
+      }
+      return {
+        models: [] as AgentModelDefinition[],
+        modes: [{ id: "global-mode", label: "Global Mode" }],
+      };
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        pi: createExtraClient("pi", {
+          fetchCatalog,
+          isAvailable: async () => true,
+        }),
+      },
+      providerOverrides: {
+        claude: { enabled: false },
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+      },
+    });
+    try {
+      await manager.refreshSnapshotForCwd({ cwd: cwdReady, providers: ["pi"] });
+      expect(manager.peek(cwdReady, "pi").modes).toEqual([
+        { id: "ws-mode", label: "Workspace Mode" },
+      ]);
+
+      // Cold workspace has no target and global is not ready yet; static pi modes are [].
+      const probesBeforeColdPeek = fetchCatalog.mock.calls.length;
+      expect(manager.peek(cwdCold, "pi").modes).toEqual([]);
+      expect(fetchCatalog).toHaveBeenCalledTimes(probesBeforeColdPeek);
+
+      // Populate global snapshot; refreshSettingsSnapshot must NOT probe cwdCold as a registered target.
+      await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+      expect(
+        fetchCatalog.mock.calls.some(
+          ([options]) => options.scope === "workspace" && options.cwd === cwdCold,
+        ),
+      ).toBe(false);
+
+      // Cold workspace now falls back to ready global modes without triggering any probe,
+      // while the ready workspace continues preferring its workspace-specific modes.
+      const probesAfterGlobal = fetchCatalog.mock.calls.length;
+      expect(manager.peek(cwdCold, "pi").modes).toEqual([
+        { id: "global-mode", label: "Global Mode" },
+      ]);
+      expect(manager.peek(cwdReady, "pi").modes).toEqual([
+        { id: "ws-mode", label: "Workspace Mode" },
+      ]);
+      expect(fetchCatalog).toHaveBeenCalledTimes(probesAfterGlobal);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
 });

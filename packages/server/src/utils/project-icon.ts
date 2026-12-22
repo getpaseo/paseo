@@ -196,15 +196,18 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
  * render regardless — but native clients key off the reported mime type, so
  * mislabelling them image/x-icon needlessly drops the icon there.
  */
-function sniffMimeType(buffer: Buffer): string | null {
+export function sniffMimeType(buffer: Buffer): string | null {
   if (buffer.length >= 8 && buffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
     return "image/png";
   }
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return "image/jpeg";
   }
-  if (buffer.length >= 6 && buffer.toString("ascii", 0, 3) === "GIF") {
-    return "image/gif";
+  if (buffer.length >= 6) {
+    const gifHeader = buffer.toString("ascii", 0, 6);
+    if (gifHeader === "GIF87a" || gifHeader === "GIF89a") {
+      return "image/gif";
+    }
   }
   if (
     buffer.length >= 12 &&
@@ -214,7 +217,7 @@ function sniffMimeType(buffer: Buffer): string | null {
     return "image/webp";
   }
   if (
-    buffer.length >= 6 &&
+    buffer.length >= 22 &&
     buffer.readUInt16LE(0) === 0 &&
     buffer.readUInt16LE(2) === 1 &&
     buffer.readUInt16LE(4) > 0
@@ -229,7 +232,16 @@ function sniffMimeType(buffer: Buffer): string | null {
  * larger sizes. Native <Image> can't decode ICO but decodes PNG fine, so when a
  * PNG frame exists, serve the largest one as image/png instead of the container.
  */
-export function extractIcoPngFrame(buffer: Buffer): Buffer | null {
+export function unwrapIcoPngFrame(
+  buffer: Buffer,
+  mimeType: string,
+): { buffer: Buffer; mimeType: string } {
+  if (mimeType !== "image/x-icon") return { buffer, mimeType };
+  const pngFrame = extractIcoPngFrame(buffer);
+  return pngFrame ? { buffer: pngFrame, mimeType: "image/png" } : { buffer, mimeType };
+}
+
+function extractIcoPngFrame(buffer: Buffer): Buffer | null {
   if (buffer.length < 6 || buffer.readUInt16LE(0) !== 0 || buffer.readUInt16LE(2) !== 1) {
     return null;
   }
@@ -296,6 +308,15 @@ const iconMatchers = ICON_PATTERNS.map((pattern) =>
 );
 const ignoredDirectories = new Set(IGNORED_DIRS);
 
+interface IconSearch<T> {
+  daemonState?: DaemonStateGuard;
+  /**
+   * Decides whether a candidate path is usable. Returning null rejects it and
+   * the search moves on to the next candidate in priority order.
+   */
+  check: (fullPath: string) => Promise<T | null>;
+}
+
 async function readDirectory(
   dir: string,
   daemonState?: DaemonStateGuard,
@@ -313,18 +334,22 @@ function hasAmbiguousName(entry: Dirent): boolean {
   return entry.name.includes("\uFFFD");
 }
 
-async function firstIcon(
+function firstMatch<T>(results: (T | null)[]): T | null {
+  return results.find((result) => result !== null) ?? null;
+}
+
+async function firstIcon<T>(
   dir: string,
   entries: Dirent[],
-  daemonState?: DaemonStateGuard,
-): Promise<string | null> {
+  search: IconSearch<T>,
+): Promise<T | null> {
   for (const pattern of iconMatchers) {
     for (const entry of entries) {
       if (typeof pattern === "string" ? entry.name !== pattern : !pattern.test(entry.name))
         continue;
-      const candidate = join(dir, entry.name);
       if (!entry.isFile() && !entry.isSymbolicLink() && !hasAmbiguousName(entry)) continue;
-      if (await isExistingFile(candidate, daemonState)) return candidate;
+      const result = await search.check(join(dir, entry.name));
+      if (result !== null) return result;
     }
   }
   return null;
@@ -334,51 +359,72 @@ function mayBeDirectory(entry: Dirent): boolean {
   return entry.isDirectory() || entry.isSymbolicLink() || hasAmbiguousName(entry);
 }
 
-async function searchDirectory(
+async function searchDirectory<T>(
   dir: string,
   depth: number,
-  daemonState?: DaemonStateGuard,
-): Promise<string | null> {
+  search: IconSearch<T>,
+): Promise<T | null> {
   if (depth < 0) return null;
-  const entries = await readDirectory(dir, daemonState);
+  const entries = await readDirectory(dir, search.daemonState);
   if (!entries) return null;
-  const icon = await firstIcon(dir, entries, daemonState);
-  if (icon || depth === 0) return icon;
+  const icon = await firstIcon(dir, entries, search);
+  if (icon !== null || depth === 0) return icon;
   const matches = await Promise.all(
     entries
       .filter((entry) => mayBeDirectory(entry) && !ignoredDirectories.has(entry.name))
-      .map((entry) => searchDirectory(join(dir, entry.name), depth - 1, daemonState)),
+      .map((entry) => searchDirectory(join(dir, entry.name), depth - 1, search)),
   );
-  return matches.find(Boolean) ?? null;
+  return firstMatch(matches);
 }
 
-async function searchPriorityDirs(
-  dir: string,
-  entries: Dirent[] | null,
-  depth: number,
-  daemonState?: DaemonStateGuard,
-): Promise<string | null> {
+async function searchPriorityDirs<T>(input: {
+  dir: string;
+  entries: Dirent[] | null;
+  depth: number;
+  search: IconSearch<T>;
+}): Promise<T | null> {
+  const { dir, entries, depth, search } = input;
   const names =
     entries && new Set(entries.filter(mayBeDirectory).map((entry) => entry.name.toLowerCase()));
   const matches = await Promise.all(
     PRIORITY_DIRS.filter((priority) => !names || names.has(priority.split("/")[0])).map(
-      (priority) => searchDirectory(join(dir, priority), depth, daemonState),
+      (priority) => searchDirectory(join(dir, priority), depth, search),
     ),
   );
-  return matches.find(Boolean) ?? null;
+  return firstMatch(matches);
 }
 
+/**
+ * Find a project icon/favicon in the given directory.
+ * Searches priority directories first, then falls back to scanning the root.
+ *
+ * @param projectDir - The root directory of the project to search
+ * @param options - Optional search configuration including maxDepth and daemonState guard
+ * @returns The absolute path to the found icon, or null if not found
+ */
 export async function findProjectIcon(
   projectDir: string,
   options?: FindProjectIconOptions,
 ): Promise<string | null> {
-  const maxDepth = options?.maxDepth ?? 3;
   const daemonState = options?.daemonState;
+  return searchProjectIcon(projectDir, options?.maxDepth ?? 3, {
+    daemonState,
+    check: async (fullPath) => ((await isExistingFile(fullPath, daemonState)) ? fullPath : null),
+  });
+}
+
+async function searchProjectIcon<T>(
+  projectDir: string,
+  maxDepth: number,
+  search: IconSearch<T>,
+): Promise<T | null> {
+  const { daemonState } = search;
   if (isBlockedByDaemonState(projectDir, daemonState)) return null;
 
+  const depth = maxDepth - 1;
   const entries = await readDirectory(projectDir, daemonState);
-  const priority = await searchPriorityDirs(projectDir, entries, maxDepth - 1, daemonState);
-  if (priority) return priority;
+  const priority = await searchPriorityDirs({ dir: projectDir, entries, depth, search });
+  if (priority !== null) return priority;
   for (const name of MONOREPO_PACKAGE_DIRS) {
     if (
       entries &&
@@ -393,20 +439,21 @@ export async function findProjectIcon(
         if (isBlockedByDaemonState(pkg, daemonState)) return null;
         const children = await readDirectory(pkg, daemonState);
         return (
-          (await searchPriorityDirs(pkg, children, maxDepth - 1, daemonState)) ??
-          firstIcon(pkg, children ?? [], daemonState)
+          (await searchPriorityDirs({ dir: pkg, entries: children, depth, search })) ??
+          firstIcon(pkg, children ?? [], search)
         );
       }),
     );
-    const icon = matches.find(Boolean);
-    if (icon) return icon;
+    const icon = firstMatch(matches);
+    if (icon !== null) return icon;
   }
-  return firstIcon(projectDir, entries ?? [], daemonState);
+  return firstIcon(projectDir, entries ?? [], search);
 }
 
 /**
  * Find and read a project icon/favicon, returning it as base64.
- * Only returns square icons smaller than MAX_ICON_SIZE (32KB).
+ * Only returns square icons smaller than MAX_ICON_SIZE (32KB). A candidate that
+ * fails these checks is skipped and the search moves on to the next one.
  *
  * @param projectDir - The root directory of the project to search
  * @param options - Optional search configuration including daemon-state guarding
@@ -416,11 +463,15 @@ export async function getProjectIcon(
   projectDir: string,
   options?: ProjectIconSearchOptions,
 ): Promise<ProjectIcon | null> {
-  const iconPath = await findProjectIcon(projectDir, options);
-  if (!iconPath || isBlockedByDaemonState(iconPath, options?.daemonState)) {
-    return null;
-  }
+  const daemonState = options?.daemonState;
+  return searchProjectIcon(projectDir, 3, {
+    daemonState,
+    check: async (iconPath) =>
+      (await isExistingFile(iconPath, daemonState)) ? loadIcon(iconPath) : null,
+  });
+}
 
+async function loadIcon(iconPath: string): Promise<ProjectIcon | null> {
   try {
     const stats = await stat(iconPath);
     if (stats.size > MAX_ICON_SIZE) {
@@ -428,15 +479,10 @@ export async function getProjectIcon(
     }
 
     const fileBuffer = await readFile(iconPath);
-    let mimeType = sniffMimeType(fileBuffer) ?? getMimeType(iconPath);
-    let buffer: Buffer = fileBuffer;
-    if (mimeType === "image/x-icon") {
-      const pngFrame = extractIcoPngFrame(fileBuffer);
-      if (pngFrame) {
-        buffer = pngFrame;
-        mimeType = "image/png";
-      }
-    }
+    const { buffer, mimeType } = unwrapIcoPngFrame(
+      fileBuffer,
+      sniffMimeType(fileBuffer) ?? getMimeType(iconPath),
+    );
 
     // Only return square images
     if (!isSquareImage(buffer, mimeType)) {

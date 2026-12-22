@@ -36,6 +36,12 @@ export async function askInputs(
 ): Promise<InputValue[]> {
   const values: InputValue[] = [];
   for (const input of inputs) {
+    if (input.choices !== undefined && input.choices.length === 0) {
+      throw new HubCommandError(
+        "HUB_RUN_INPUT",
+        `Input "${input.name}" only allows null, which cannot be passed with --input.`,
+      );
+    }
     const options =
       input.choices?.map(String) ?? (input.type === "boolean" ? ["true", "false"] : undefined);
     const answer =

@@ -1,5 +1,6 @@
 import type { Command } from "commander";
 import type { ListResult } from "../../output/index.js";
+import { resolveCallerPath } from "../../utils/paths.js";
 import {
   connectTerminalClient,
   toTerminalCommandError,
@@ -18,7 +19,10 @@ export async function runLsCommand(
   _command: Command,
 ): Promise<ListResult<TerminalRow>> {
   const { client, close } = await connectTerminalClient(options.daemonTarget);
-  const cwd = options.all || options.workspace ? undefined : (options.cwd ?? process.cwd());
+  const cwd =
+    options.all || options.workspace
+      ? undefined
+      : resolveCallerPath(options.cwd ?? process.cwd(), options.daemonTarget);
 
   try {
     const payload = await client.terminals.list({ cwd, workspaceId: options.workspace });

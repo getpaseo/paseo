@@ -1,5 +1,6 @@
 import { memo, type ReactNode, type RefObject } from "react";
 import type { StreamItem } from "@/types/stream";
+import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { DisclosureRow } from "./disclosure";
 import type { StreamLayoutItem } from "./layout";
 import type { StreamViewportHandle } from "./strategy";
@@ -30,6 +31,8 @@ const StreamRow = memo(function StreamRow({
   renderStreamItem: RenderStreamItem;
   viewportRef: RefObject<StreamViewportHandle | null>;
 }) {
+  // Counts the row itself. A profiler around it would also count updates inside the message.
+  recordRenderProfileReasons(`StreamRow:${item.kind}`, ["render"]);
   return (
     <DisclosureRow rowId={item.id} viewportRef={viewportRef}>
       {renderStreamItem(item, layoutItem)}

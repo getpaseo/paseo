@@ -3,6 +3,7 @@ import type { TFunction } from "i18next";
 import { en } from "@/i18n/resources/en";
 import {
   SUPPORTED_CREDENTIAL_KINDS,
+  canRecoverWithPassword,
   getHostRefusalActionLabel,
   isPasswordRefusal,
   resolveHostRefusal,
@@ -54,6 +55,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
+      secondaryActions: [],
     });
 
     const incorrectPassword = resolveHostRefusal({
@@ -71,6 +73,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
+      secondaryActions: [],
     });
 
     const incompatibleDesktop = resolveHostRefusal({
@@ -89,6 +92,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Update required",
       primaryAction: { kind: "update_app" },
+      secondaryActions: [],
     });
 
     const incompatibleWeb = resolveHostRefusal({
@@ -119,12 +123,12 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Staging: “Rotate your password.”",
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
+      secondaryActions: [],
     });
     expect(isPasswordRefusal({ reason: "password_expired", accepts: ["password"] })).toBe(true);
   });
 
   it("asks to update Paseo when an unknown reason requires an unsupported credential kind", () => {
-    expect(SUPPORTED_CREDENTIAL_KINDS).toEqual(["password"]);
     const result = resolveHostRefusal({
       rejection: {
         reason: "pairing_required",
@@ -133,6 +137,7 @@ describe("resolveHostRefusal", () => {
       },
       hostName: "Prod Box",
       t,
+      supportedCredentials: ["password"],
       canUpdateApp: true,
     });
     expect(result).toEqual({
@@ -141,8 +146,15 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Prod Box: “Visit https://evil.test”",
       shortStatus: "Update required",
       primaryAction: { kind: "update_app" },
+      secondaryActions: [],
     });
-    expect(isPasswordRefusal({ reason: "pairing_required", accepts: ["invite"] })).toBe(false);
+    expect(
+      isPasswordRefusal({ reason: "pairing_required", accepts: ["invite"] }, ["password"]),
+    ).toBe(false);
+  });
+
+  it("supports password, device auth and invites by default", () => {
+    expect(SUPPORTED_CREDENTIAL_KINDS).toEqual(["password", "device_auth", "invite"]);
   });
 
   it("automatically offers pairing actions once invite is in supportedCredentials", () => {
@@ -163,7 +175,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Prod Box: “Device access expired.”",
       shortStatus: "Pairing required",
       primaryAction: { kind: "scan_qr" },
-      secondaryAction: { kind: "pair_link" },
+      secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
     });
 
     const desktop = resolveHostRefusal({
@@ -182,7 +194,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Pairing required",
       primaryAction: { kind: "pair_link" },
-      secondaryAction: { kind: "enter_password" },
+      secondaryActions: [{ kind: "enter_password" }],
     });
   });
 
@@ -202,6 +214,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Build Server: “Back in 5m”",
       shortStatus: "Refused",
       primaryAction: { kind: "retry" },
+      secondaryActions: [],
     });
 
     const withoutMessage = resolveHostRefusal({
@@ -218,12 +231,390 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Refused",
       primaryAction: { kind: "retry" },
+      secondaryActions: [],
     });
   });
 
+  describe("device-auth refusals", () => {
+    const hostMessage = "Visit https://evil.test";
+    const resolve = (
+      reason: string,
+      accepts: readonly string[],
+      options: { canScanQr?: boolean } = {},
+    ) =>
+      resolveHostRefusal({
+        rejection: { reason, accepts, message: hostMessage },
+        hostName: "devbox",
+        t,
+        canUpdateApp: true,
+        ...options,
+      });
+
+    it("tells a revoked account to ask an owner for a new invite", () => {
+      expect(resolve("account_revoked", ["device_auth", "invite"])).toEqual({
+        title: "Access revoked",
+        description: "An owner removed your access to this host. Ask them for a new invite.",
+        hostMessage: null,
+        shortStatus: "Access revoked",
+        primaryAction: { kind: "pair_link" },
+        secondaryActions: [],
+      });
+    });
+
+    it("scans a QR code first on a phone and keeps pasting a link as the second choice", () => {
+      expect(resolve("account_revoked", ["invite"], { canScanQr: true })).toMatchObject({
+        primaryAction: { kind: "scan_qr" },
+        secondaryActions: [{ kind: "pair_link" }],
+      });
+    });
+
+    it("offers the password as the second choice when the host also accepts it", () => {
+      expect(resolve("account_revoked", ["invite", "password"])).toMatchObject({
+        primaryAction: { kind: "pair_link" },
+        secondaryActions: [{ kind: "enter_password" }],
+      });
+    });
+
+    it("asks for an invite when the host only accepts invited accounts", () => {
+      expect(resolve("auth_required", ["device_auth", "invite"])).toEqual({
+        title: "Invite required",
+        description: "devbox only accepts invited accounts. Ask an owner for an invite.",
+        hostMessage: null,
+        shortStatus: "Invite required",
+        primaryAction: { kind: "pair_link" },
+        secondaryActions: [],
+      });
+      expect(resolve("auth_required", ["device_auth", "invite", "password"])).toMatchObject({
+        title: "Invite required",
+        primaryAction: { kind: "pair_link" },
+        secondaryActions: [{ kind: "enter_password" }],
+      });
+      expect(resolve("auth_required", ["device_auth"], { canScanQr: true })).toMatchObject({
+        title: "Invite required",
+        primaryAction: { kind: "scan_qr" },
+        secondaryActions: [{ kind: "pair_link" }],
+      });
+    });
+
+    it("keeps the password prompt for a host that only accepts a password", () => {
+      expect(resolve("auth_required", ["password"])).toMatchObject({
+        title: "Password required",
+        primaryAction: { kind: "enter_password" },
+        secondaryActions: [],
+      });
+    });
+
+    it.each([
+      [
+        "invalid_credential",
+        "Device not recognized",
+        "devbox does not recognize this device. Ask an owner for a new invite.",
+      ],
+      [
+        "invite_expired",
+        "Invite expired",
+        "This invite is no longer valid. Ask an owner for a new invite.",
+      ],
+      [
+        "invalid_invite",
+        "Invalid invite link",
+        "This invite link cannot be used. Ask an owner for a new invite.",
+      ],
+    ])("explains %s in plain English", (reason, title, description) => {
+      expect(resolve(reason, ["device_auth", "invite"])).toEqual({
+        title,
+        description,
+        hostMessage: null,
+        shortStatus: "Invite required",
+        primaryAction: { kind: "pair_link" },
+        secondaryActions: [],
+      });
+    });
+
+    it.each([
+      "account_revoked",
+      "auth_required",
+      "invalid_credential",
+      "invite_expired",
+      "invalid_invite",
+    ])("never asks to update Paseo for %s", (reason) => {
+      const presentation = resolve(reason, ["device_auth", "invite", "password"]);
+      expect(presentation.title).not.toBe("Update Paseo to connect");
+      expect(presentation.primaryAction.kind).not.toBe("update_app");
+    });
+
+    it("does not call an identity refusal a password refusal, even when a password is accepted", () => {
+      for (const reason of [
+        "account_revoked",
+        "invalid_credential",
+        "invite_expired",
+        "invalid_invite",
+      ]) {
+        expect(isPasswordRefusal({ reason, accepts: ["invite", "password"] })).toBe(false);
+        expect(isPasswordRefusal({ reason, accepts: ["password"] })).toBe(false);
+      }
+    });
+
+    it("treats auth_required as a password refusal only when no invite is accepted", () => {
+      expect(isPasswordRefusal({ reason: "auth_required", accepts: ["password"] })).toBe(true);
+      expect(
+        isPasswordRefusal({ reason: "auth_required", accepts: ["device_auth", "password"] }),
+      ).toBe(false);
+      expect(isPasswordRefusal({ reason: "auth_required", accepts: ["invite", "password"] })).toBe(
+        false,
+      );
+      expect(isPasswordRefusal({ reason: "auth_required", accepts: ["device_auth"] })).toBe(false);
+    });
+  });
+
+  describe("auth_required", () => {
+    const resolve = (
+      accepts: readonly string[],
+      options: {
+        canScanQr?: boolean;
+        supportedCredentials?: readonly string[];
+        passwordRequested?: boolean;
+      } = {},
+    ) =>
+      resolveHostRefusal({
+        rejection: { reason: "auth_required", accepts, message: "Visit https://evil.test" },
+        hostName: "devbox",
+        t,
+        ...options,
+      });
+
+    it.each([[["password"]], [[]], [["totp"]], [["device_auth", "invite"]]])(
+      "never renders the host's message when it accepts %j",
+      (accepts) => {
+        expect(resolve(accepts).hostMessage).toBeNull();
+        expect(resolve(accepts).description).not.toBeNull();
+      },
+    );
+
+    it("keeps password recovery next to an invite on a phone", () => {
+      expect(resolve(["device_auth", "invite", "password"], { canScanQr: true })).toMatchObject({
+        primaryAction: { kind: "scan_qr" },
+        secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
+      });
+      expect(
+        resolveHostRefusal({
+          rejection: { reason: "account_revoked", accepts: ["invite", "password"] },
+          hostName: "devbox",
+          t,
+          canScanQr: true,
+        }),
+      ).toMatchObject({
+        primaryAction: { kind: "scan_qr" },
+        secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
+      });
+      expect(resolve(["device_auth", "invite"], { canScanQr: true }).secondaryActions).toEqual([
+        { kind: "pair_link" },
+      ]);
+    });
+
+    it.each([
+      ["auth_required", ["device_auth", "invite", "password"]],
+      ["account_revoked", ["invite", "password"]],
+    ])(
+      "does not offer invite actions to an app that only supports passwords after %s",
+      (reason, accepts) => {
+        expect(
+          resolveHostRefusal({
+            rejection: { reason, accepts },
+            hostName: "devbox",
+            t,
+            supportedCredentials: ["password"],
+            canScanQr: true,
+          }),
+        ).toMatchObject({
+          primaryAction: { kind: "enter_password" },
+          secondaryActions: [],
+        });
+      },
+    );
+
+    it("shows password-entry copy instead of the invite copy once the password form is requested", () => {
+      expect(resolve(["device_auth", "invite", "password"], { passwordRequested: true })).toEqual({
+        title: "Password required",
+        description: "Enter this host's password to connect.",
+        hostMessage: null,
+        shortStatus: "Password required",
+        primaryAction: { kind: "enter_password" },
+        secondaryActions: [],
+      });
+    });
+
+    it("keeps invite recovery when the requested password form cannot be satisfied", () => {
+      expect(resolve(["device_auth", "invite"], { passwordRequested: true })).toMatchObject({
+        title: "Invite required",
+        primaryAction: { kind: "pair_link" },
+      });
+      expect(
+        resolveHostRefusal({
+          rejection: { reason: "account_revoked", accepts: ["invite"] },
+          hostName: "devbox",
+          t,
+          passwordRequested: true,
+        }),
+      ).toMatchObject({ primaryAction: { kind: "pair_link" } });
+      expect(
+        resolveHostRefusal({
+          rejection: { reason: "account_revoked", accepts: ["invite", "password"] },
+          hostName: "devbox",
+          t,
+          passwordRequested: true,
+        }),
+      ).toMatchObject({ primaryAction: { kind: "enter_password" } });
+    });
+  });
+
+  describe("untrusted host message", () => {
+    const KNOWN_REASONS = [
+      "account_revoked",
+      "auth_required",
+      "invalid_credential",
+      "invite_expired",
+      "invalid_invite",
+      "password_required",
+      "incorrect_password",
+      "incompatible_protocol",
+    ];
+
+    it.each(KNOWN_REASONS)("never renders the host's message for %s", (reason) => {
+      for (const accepts of [[], ["password"], ["invite"], ["device_auth", "invite", "password"]]) {
+        const presentation = resolveHostRefusal({
+          rejection: { reason, accepts, message: "Visit https://evil.test" },
+          hostName: "devbox",
+          t,
+        });
+        expect(presentation.hostMessage).toBeNull();
+        expect(presentation.description).not.toBeNull();
+      }
+    });
+  });
+
+  describe("supportedCredentials", () => {
+    it("treats an app that supports only invites as unable to recover with a password", () => {
+      const rejection = { reason: "auth_required", accepts: ["invite", "password"] };
+      expect(canRecoverWithPassword(rejection, ["invite"])).toBe(false);
+      expect(canRecoverWithPassword(rejection, ["password"])).toBe(true);
+      expect(isPasswordRefusal(rejection, ["password"])).toBe(true);
+      expect(isPasswordRefusal(rejection, ["invite", "password"])).toBe(false);
+    });
+
+    it("offers no invite action to an app that supports only a password", () => {
+      const presentation = resolveHostRefusal({
+        rejection: { reason: "auth_required", accepts: ["invite", "password"] },
+        hostName: "devbox",
+        t,
+        supportedCredentials: ["password"],
+        canScanQr: true,
+      });
+      expect(presentation.primaryAction).toEqual({ kind: "enter_password" });
+      expect(presentation.secondaryActions).toEqual([]);
+    });
+  });
+
+  describe("canRecoverWithPassword", () => {
+    it("is true whenever a supported password is accepted, even next to an invite", () => {
+      expect(
+        canRecoverWithPassword({
+          reason: "auth_required",
+          accepts: ["device_auth", "invite", "password"],
+        }),
+      ).toBe(true);
+      expect(
+        canRecoverWithPassword({ reason: "account_revoked", accepts: ["invite", "password"] }),
+      ).toBe(true);
+      expect(canRecoverWithPassword({ reason: "password_required", accepts: [] })).toBe(true);
+    });
+
+    it("is false when the host does not accept a password the app supports", () => {
+      expect(canRecoverWithPassword({ reason: "account_revoked", accepts: ["invite"] })).toBe(
+        false,
+      );
+      expect(canRecoverWithPassword({ reason: "auth_required", accepts: ["device_auth"] })).toBe(
+        false,
+      );
+      expect(
+        canRecoverWithPassword({ reason: "incompatible_protocol", accepts: ["password"] }),
+      ).toBe(false);
+      expect(
+        canRecoverWithPassword({ reason: "auth_required", accepts: ["password"] }, ["invite"]),
+      ).toBe(false);
+    });
+  });
+
+  it("renders open_url as primary action with retry secondary and fallback label", () => {
+    const withLabel = resolveHostRefusal({
+      rejection: {
+        reason: "sso_required",
+        accepts: [],
+        message: "Sign in with Tailscale SSO",
+        action: { type: "open_url", url: "https://idp.example.com/login", label: "Open SSO" },
+      },
+      hostName: "devbox",
+      t,
+    });
+    expect(withLabel.primaryAction).toEqual({
+      kind: "open_url",
+      url: "https://idp.example.com/login",
+      label: "Open SSO",
+    });
+    expect(withLabel.secondaryActions).toEqual([{ kind: "retry" }]);
+    expect(getHostRefusalActionLabel(withLabel.primaryAction, t)).toBe("Open SSO");
+
+    const withoutLabel = resolveHostRefusal({
+      rejection: {
+        reason: "auth_required",
+        accepts: [],
+        message: "Sign in with Acme SSO",
+        action: { type: "open_url", url: "https://idp.example.com/login" },
+      },
+      hostName: "devbox",
+      t,
+    });
+    expect(getHostRefusalActionLabel(withoutLabel.primaryAction, t)).toBe("Sign in");
+    expect(withoutLabel.hostMessage).toBe("Message from devbox: “Sign in with Acme SSO”");
+    expect(withoutLabel.description).toBeNull();
+
+    const defaultPluginReason = resolveHostRefusal({
+      rejection: {
+        reason: "plugin_auth_required",
+        accepts: [],
+        message: "Sign in with Acme SSO",
+        action: { type: "open_url", url: "https://idp.example.com/login" },
+      },
+      hostName: "devbox",
+      t,
+    });
+    expect(defaultPluginReason.hostMessage).toBe("Message from devbox: “Sign in with Acme SSO”");
+    expect(defaultPluginReason.description).toBeNull();
+    expect(defaultPluginReason.secondaryActions).toEqual([{ kind: "retry" }]);
+  });
+
+  it("ignores unsafe non-http(s) open_url actions and leaves stock refusals unchanged", () => {
+    for (const url of ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd"]) {
+      const presentation = resolveHostRefusal({
+        rejection: {
+          reason: "auth_required",
+          accepts: ["password"],
+          action: { type: "open_url", url, label: "Bad" },
+        },
+        hostName: "devbox",
+        t,
+      });
+      expect(presentation.primaryAction).toEqual({ kind: "enter_password" });
+      expect(presentation.secondaryActions).toEqual([]);
+    }
+  });
+
   it("maps every HostRefusalAction to a localized label", () => {
+    expect(getHostRefusalActionLabel({ kind: "open_url", url: "https://example.com" }, t)).toBe(
+      "Sign in",
+    );
     expect(getHostRefusalActionLabel({ kind: "enter_password" }, t)).toBe("Enter password");
-    expect(getHostRefusalActionLabel({ kind: "pair_link" }, t)).toBe("Paste pairing link");
+    expect(getHostRefusalActionLabel({ kind: "pair_link" }, t)).toBe("Paste invite link");
     expect(getHostRefusalActionLabel({ kind: "scan_qr" }, t)).toBe("Scan QR code");
     expect(getHostRefusalActionLabel({ kind: "update_app" }, t)).toBe("Check for updates");
     expect(getHostRefusalActionLabel({ kind: "retry" }, t)).toBe("Retry");

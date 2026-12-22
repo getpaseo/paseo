@@ -1,12 +1,29 @@
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
+import {
+  buildExecutableCacheKey,
+  getCachedOrInFlightExecutable,
+  invalidateExecutableCache,
+  isExecutableLaunchFailure,
+} from "./cache.js";
 import { windowsExecutableResolution } from "./windows.js";
 
+export { invalidateExecutableCache, isExecutableLaunchFailure };
+
 const PROBE_TIMEOUT_MS = 2000;
+
+async function pathExistsAsync(candidate: string): Promise<boolean> {
+  try {
+    await access(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
@@ -36,11 +53,7 @@ function extractAbsolutePathDirs(rawPath: string | undefined): string[] {
     .filter((entry) => entry.length > 0 && isAbsolute(entry));
 }
 
-async function enumerateCandidates(
-  name: string,
-  env?: ProcessEnvRecord,
-  probe = true,
-): Promise<string[]> {
+async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {
   const rawPath = env?.PATH !== undefined ? env.PATH : process.env.PATH;
   const absolutePathDirs = extractAbsolutePathDirs(rawPath);
   if (absolutePathDirs.length === 0) {
@@ -50,30 +63,16 @@ async function enumerateCandidates(
     ...(env ?? process.env),
     PATH: absolutePathDirs.join(delimiter),
   };
-  const allowedDirs = new Set(absolutePathDirs.map(normalizeDirectory));
-  const candidates =
-    probe && process.platform !== "win32" && existsSync("/usr/bin/which")
-      ? await enumerateCandidatesViaSystemWhich(name, filteredEnv)
-      : await enumerateCandidatesViaLibrary(name, filteredEnv);
-  return candidates.filter((candidate) => allowedDirs.has(normalizeDirectory(dirname(candidate))));
-}
-
-async function enumerateCandidatesViaSystemWhich(
-  name: string,
-  env?: ProcessEnvRecord,
-): Promise<string[]> {
-  try {
-    const { stdout } = await execCommand("/usr/bin/which", ["-a", name], {
-      baseEnv: env,
-      timeout: 3000,
-      killSignal: "SIGKILL",
-    });
-    return Array.from(new Set(stdout.trim().split("\n").filter(Boolean)));
-  } catch (error) {
-    // which exits 1 for a missing command. A failed lookup is not evidence of absence.
-    if (error instanceof Error && "code" in error && error.code === 1) return [];
-    throw error;
+  // On Windows, which prepends the process cwd even when it occurs later in PATH.
+  // Group by the first PATH occurrence and keep PATHEXT order inside each directory.
+  const byDirectory = new Map<string, string[]>(
+    absolutePathDirs.map((dir) => [normalizeDirectory(dir), []]),
+  );
+  const candidates = await enumerateCandidatesViaLibrary(name, filteredEnv);
+  for (const candidate of candidates) {
+    byDirectory.get(normalizeDirectory(dirname(candidate)))?.push(candidate);
   }
+  return Array.from(byDirectory.values()).flat();
 }
 
 async function enumerateCandidatesViaLibrary(
@@ -193,8 +192,68 @@ async function isLocalExecutable(candidate: string): Promise<boolean> {
 export interface ExecutableResolutionOptions {
   probeTimeoutMs?: number;
   env?: ProcessEnvRecord;
+  /** Absolute directories checked in order when a bare command name is missing from PATH. */
+  fallbackDirs?: readonly string[];
   /** When false, resolves using the same candidate rules (including Windows WinGet fallback) without spawning `--version`. */
   probe?: boolean;
+}
+
+function normalizeFallbackDirs(fallbackDirs: readonly string[] | undefined): string[] {
+  if (!fallbackDirs?.length) return [];
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const dir of fallbackDirs) {
+    const trimmed = dir.trim();
+    if (!trimmed || !isAbsolute(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    normalized.push(trimmed);
+  }
+  return normalized;
+}
+
+async function findExecutableUncached(
+  trimmed: string,
+  options: {
+    probeTimeoutMs: number;
+    env?: ProcessEnvRecord;
+    fallbackDirs: readonly string[];
+    probe: boolean;
+  },
+): Promise<string | null> {
+  const { probeTimeoutMs, env, fallbackDirs, probe } = options;
+  const checkCandidate = probe
+    ? (command: string, timeout: number) =>
+        probeExecutable(command, { probeTimeoutMs: timeout, env })
+    : (command: string) => isLocalExecutable(command);
+
+  if (process.platform === "win32") {
+    return windowsExecutableResolution.find(trimmed, {
+      enumeratePathCandidates: (command) => enumerateCandidates(command, env),
+      probeExecutable: checkCandidate,
+      exists: pathExistsAsync,
+      localAppData: env?.LOCALAPPDATA,
+      fallbackDirs,
+      probeTimeoutMs,
+    });
+  }
+
+  if (hasPathSeparator(trimmed)) {
+    return (await checkCandidate(trimmed, probeTimeoutMs)) ? trimmed : null;
+  }
+
+  const candidates = await enumerateCandidates(trimmed, env);
+  for (const candidate of candidates) {
+    if (await checkCandidate(candidate, probeTimeoutMs)) {
+      return candidate;
+    }
+  }
+  for (const dir of fallbackDirs) {
+    const candidate = join(dir, trimmed);
+    if (await checkCandidate(candidate, probeTimeoutMs)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 export async function findExecutable(
@@ -204,6 +263,7 @@ export async function findExecutable(
   const {
     probeTimeoutMs = PROBE_TIMEOUT_MS,
     env,
+    fallbackDirs: rawFallbackDirs,
     probe = true,
   } = typeof options === "number" ? { probeTimeoutMs: options } : options;
   const trimmed = name.trim();
@@ -211,32 +271,14 @@ export async function findExecutable(
     return null;
   }
 
-  const checkCandidate = probe
-    ? (command: string, timeout: number) =>
-        probeExecutable(command, { probeTimeoutMs: timeout, env })
-    : (command: string) => isLocalExecutable(command);
-
-  if (process.platform === "win32") {
-    return windowsExecutableResolution.find(trimmed, {
-      enumeratePathCandidates: (command) => enumerateCandidates(command, env, probe),
-      probeExecutable: checkCandidate,
-      exists: existsSync,
-      localAppData: env?.LOCALAPPDATA,
-      probeTimeoutMs,
-    });
-  }
-
-  if (hasPathSeparator(trimmed)) {
-    return (await checkCandidate(trimmed, probeTimeoutMs)) ? trimmed : null;
-  }
-
-  const candidates = await enumerateCandidates(trimmed, env, probe);
-  for (const candidate of candidates) {
-    if (await checkCandidate(candidate, probeTimeoutMs)) {
-      return candidate;
-    }
-  }
-  return null;
+  const fallbackDirs = normalizeFallbackDirs(rawFallbackDirs);
+  const cacheKey = buildExecutableCacheKey(trimmed, env, probe, fallbackDirs);
+  return getCachedOrInFlightExecutable(
+    cacheKey,
+    trimmed,
+    () => findExecutableUncached(trimmed, { probeTimeoutMs, env, fallbackDirs, probe }),
+    isLocalExecutable,
+  );
 }
 
 /** Find a launcher on disk even if it cannot be executed. */

@@ -1,0 +1,132 @@
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { NightlyDownloadContent } from "~/components/download-sections";
+import { testFlightBetaUrl, thanksPageHref } from "~/downloads";
+import { LocaleProvider } from "~/i18n";
+import { parseNightlyRecord, type NightlyRelease } from "~/nightly-release";
+
+async function renderOnPage(element: ReactElement, path = "/download") {
+  const rootRoute = createRootRoute();
+  const localeRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/{-$locale}",
+    component: () => <LocaleProvider>{element}</LocaleProvider>,
+  });
+  const downloadRoute = createRoute({
+    getParentRoute: () => localeRoute,
+    path: "/download",
+    component: () => null,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([localeRoute.addChildren([downloadRoute])]),
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+  await router.load();
+  return renderToStaticMarkup(<RouterProvider router={router} />);
+}
+
+const FULL_NIGHTLY: NightlyRelease = {
+  newest: "0.21.5-nightly.20261215.1",
+  macos: "0.21.5-nightly.20261215.1",
+  windows: "0.21.5-nightly.20261215.1",
+  linux: "0.21.5-nightly.20261215.1",
+  npm: "0.21.5-nightly.20261215.1",
+  android: "0.21.5-nightly.20261215.1",
+  ios: "0.21.5-nightly.20261215.1",
+};
+
+const IOS_ONLY_NIGHTLY: NightlyRelease = {
+  ...FULL_NIGHTLY,
+  android: null,
+};
+
+describe("NightlyDownloadContent mobile card", () => {
+  it("renders Android APK and iOS TestFlight when both mobile Nightlies have published", async () => {
+    const html = await renderOnPage(<NightlyDownloadContent nightly={FULL_NIGHTLY} />);
+
+    expect(html).toContain(">Mobile<");
+    expect(html).toContain(">Android<");
+    expect(html).toContain(">iOS<");
+
+    const expectedApkHref = thanksPageHref(
+      "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261215.1/Paseo-0.21.5-nightly.20261215.1-android.apk",
+      "en",
+    ).replaceAll("&", "&amp;");
+    expect(html).toContain(`href="${expectedApkHref}"`);
+    expect(html).toContain(
+      'href="https://github.com/getpaseo/paseo/releases/tag/v0.21.5-nightly.20261215.1"',
+    );
+    expect(html).toContain(">APK<");
+    expect(html).toContain("Paseo Nightly");
+
+    expect(html).toContain(`href="${testFlightBetaUrl}"`);
+    expect(html).toContain(">TestFlight<");
+    expect(html).toContain("App Store");
+
+    expect(html).not.toContain("No Nightly yet");
+    expect(html).not.toContain("Mobile apps follow Stable");
+  });
+
+  it("treats pendingPlatforms.ios as unavailable while showing published Android APK", async () => {
+    const nightly = parseNightlyRecord({
+      schemaVersion: 1,
+      nightlies: [
+        {
+          version: "0.21.5-nightly.20261215.1",
+          commit: "a".repeat(40),
+          platforms: {
+            macos: { availableAt: "2026-12-15T05:40:00.000Z" },
+            windows: { availableAt: "2026-12-15T05:40:00.000Z" },
+            linux: { availableAt: "2026-12-15T05:40:00.000Z" },
+            npm: { availableAt: "2026-12-15T05:40:00.000Z" },
+            android: { availableAt: "2026-12-15T05:40:00.000Z" },
+          },
+          pendingPlatforms: {
+            ios: {
+              appVersion: "0.999.0",
+              buildNumber: "2026121501",
+              submittedAt: "2026-12-15T05:30:00.000Z",
+            },
+          },
+        },
+      ],
+    });
+    expect(nightly).not.toBeNull();
+
+    const html = await renderOnPage(<NightlyDownloadContent nightly={nightly!} />);
+
+    expect(html).toContain(">APK<");
+    expect(html).not.toContain(`href="${testFlightBetaUrl}"`);
+    expect(html).not.toContain(">TestFlight<");
+    expect(html).toContain("No Nightly yet");
+  });
+
+  it("shows TestFlight when only iOS has published and fallback for missing Android", async () => {
+    const html = await renderOnPage(<NightlyDownloadContent nightly={IOS_ONLY_NIGHTLY} />);
+
+    expect(html).not.toContain(">APK<");
+    expect(html).toContain(`href="${testFlightBetaUrl}"`);
+    expect(html).toContain(">TestFlight<");
+    expect(html).toContain("No Nightly yet");
+  });
+
+  it("renders Chinese mobile Nightly copy and localized thanks href on /zh-CN", async () => {
+    const html = await renderOnPage(
+      <NightlyDownloadContent nightly={FULL_NIGHTLY} />,
+      "/zh-CN/download",
+    );
+
+    expect(html).toContain(">移动端<");
+    expect(html).toContain("作为 Paseo Nightly 并行安装");
+    expect(html).toContain("会覆盖 App Store 版 Paseo");
+    expect(html).toContain("/zh-CN/download/thanks?");
+  });
+});

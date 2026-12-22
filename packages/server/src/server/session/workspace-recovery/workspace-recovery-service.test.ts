@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   readFileSync,
   rmSync,
@@ -21,6 +22,7 @@ import {
   readPaseoWorktreeMetadata,
   writePaseoWorktreeMetadata,
 } from "../../../utils/worktree-metadata.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import {
   FileBackedProjectRegistry,
@@ -276,6 +278,202 @@ describe("workspace recovery", () => {
     );
     expect(unarchived).toEqual([]);
   });
+
+  test("restores a projectless managed workspace without a project when its directory exists", async () => {
+    const workspace = createWorkspace({
+      workspaceId: "wks_projectlessrestore1",
+      projectId: null,
+      cwd: "/paseo-home/workspaces/wks_projectlessrestore1",
+      kind: "directory",
+      branch: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: true,
+      mainRepoRoot: null,
+    });
+    const { service, unarchived } = createHarness({
+      workspace,
+      project: null,
+      directories: ["/paseo-home/workspaces/wks_projectlessrestore1"],
+    });
+
+    await expect(service.inspect(workspace.workspaceId)).resolves.toEqual({
+      kind: "recoverable",
+      workspaceId: workspace.workspaceId,
+      workspaceName: "TDD reproduction",
+      action: "unarchive",
+      branch: null,
+    });
+    await service.restore(workspace.workspaceId);
+    expect(unarchived).toEqual([workspace.workspaceId]);
+  });
+
+  test("offers to recreate a projectless managed workspace whose directory is missing", async () => {
+    const workspace = createWorkspace({
+      workspaceId: "wks_projectlessmissing0",
+      projectId: null,
+      cwd: "/paseo-home/workspaces/wks_projectlessmissing0",
+      kind: "directory",
+      branch: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: true,
+      mainRepoRoot: null,
+    });
+    const { service, unarchived } = createHarness({
+      workspace,
+      project: null,
+      directories: [],
+    });
+
+    await expect(service.inspect(workspace.workspaceId)).resolves.toEqual({
+      kind: "recoverable",
+      workspaceId: workspace.workspaceId,
+      workspaceName: "TDD reproduction",
+      action: "recreate_directory",
+      branch: null,
+    });
+    expect(unarchived).toEqual([]);
+  });
+
+  test.each([
+    {
+      name: "a record that Paseo did not create the directory for",
+      cwd: "/paseo-home/workspaces/wks_notowned000000",
+      isPaseoOwnedDirectory: false,
+    },
+    {
+      name: "a directory nested inside a managed workspace",
+      cwd: "/paseo-home/workspaces/wks_nested0000000/project",
+      isPaseoOwnedDirectory: true,
+    },
+    {
+      name: "a directory outside the managed workspaces root",
+      cwd: "/somewhere/else",
+      isPaseoOwnedDirectory: true,
+    },
+  ])("does not recreate $name", async ({ cwd, isPaseoOwnedDirectory }) => {
+    const workspace = createWorkspace({
+      workspaceId: "wks_unrecoverable0",
+      projectId: null,
+      cwd,
+      kind: "directory",
+      branch: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory,
+      mainRepoRoot: null,
+    });
+    const { service } = createHarness({ workspace, project: null, directories: [] });
+
+    await expect(service.inspect(workspace.workspaceId)).resolves.toMatchObject({
+      kind: "unavailable",
+      reason: "workspace_directory_missing",
+    });
+  });
+});
+
+describe("recreating an archived projectless managed workspace", () => {
+  function createManagedHarness() {
+    const tempDir = mkdtempSync(join(tmpdir(), "paseo-managed-recovery-"));
+    tempDirectories.push(tempDir);
+    const paseoHome = join(tempDir, "paseo-home");
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      join(paseoHome, "workspaces.json"),
+      pino({ level: "silent" }),
+    );
+    const projectRegistry = new FileBackedProjectRegistry(
+      join(paseoHome, "projects.json"),
+      pino({ level: "silent" }),
+    );
+    const provisioning = createWorkspaceProvisioningService({
+      paseoHome,
+      unarchiveWorkspaceAgents: async () => {},
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: {
+        getCheckout: async (cwd) => getCheckoutStatus(cwd),
+        getSnapshot: async () => ({
+          checkout: null,
+          forge: { pullRequest: null, checkedAt: null, error: null },
+        }),
+      },
+      isDirectory: async (target) => existsSync(target) && statSync(target).isDirectory(),
+      logger: pino({ level: "silent" }),
+    });
+    const directoryAtUnarchive: boolean[] = [];
+    const recovery = createWorkspaceRecoveryService({
+      paseoHome,
+      getWorkspace: (id) => workspaceRegistry.get(id),
+      getProject: (id) => projectRegistry.get(id),
+      isDirectory: async (target) => existsSync(target) && statSync(target).isDirectory(),
+      unarchiveWorkspace: async (workspace) => {
+        directoryAtUnarchive.push(existsSync(workspace.cwd));
+        await provisioning.ensureWorkspaceRecordUnarchived(workspace);
+      },
+    });
+    return { paseoHome, workspaceRegistry, recovery, directoryAtUnarchive };
+  }
+
+  test("creates the directory before unarchiving so reconciliation never re-archives it", async () => {
+    const { paseoHome, workspaceRegistry, recovery, directoryAtUnarchive } = createManagedHarness();
+    const cwd = join(paseoHome, "workspaces", "wks_0123456789abcdef");
+    await workspaceRegistry.upsert(
+      createWorkspace({
+        workspaceId: "wks_0123456789abcdef",
+        projectId: null,
+        cwd,
+        kind: "directory",
+        branch: null,
+        worktreeRoot: null,
+        isPaseoOwnedWorktree: false,
+        isPaseoOwnedDirectory: true,
+        mainRepoRoot: null,
+      }),
+    );
+
+    await expect(recovery.restore("wks_0123456789abcdef")).resolves.toEqual({
+      workspaceId: "wks_0123456789abcdef",
+      action: "recreate_directory",
+    });
+
+    expect(directoryAtUnarchive).toEqual([true]);
+    expect(readdirSync(cwd)).toEqual([]);
+    expect((await workspaceRegistry.get("wks_0123456789abcdef"))?.archivedAt).toBeNull();
+  });
+
+  test("a deleted git init directory comes back as a plain empty directory workspace", async () => {
+    const { paseoHome, workspaceRegistry, recovery } = createManagedHarness();
+    const cwd = join(paseoHome, "workspaces", "wks_fedcba9876543210");
+    await workspaceRegistry.upsert(
+      createWorkspace({
+        workspaceId: "wks_fedcba9876543210",
+        projectId: null,
+        cwd,
+        kind: "local_checkout",
+        displayName: "main",
+        branch: "main",
+        head: "refs/heads/main",
+        worktreeRoot: cwd,
+        isPaseoOwnedWorktree: false,
+        isPaseoOwnedDirectory: true,
+        mainRepoRoot: cwd,
+      }),
+    );
+
+    await recovery.restore("wks_fedcba9876543210");
+
+    const restored = await workspaceRegistry.get("wks_fedcba9876543210");
+    expect(restored).toMatchObject({
+      archivedAt: null,
+      kind: "directory",
+      branch: null,
+      worktreeRoot: null,
+      mainRepoRoot: null,
+      isPaseoOwnedDirectory: true,
+    });
+    expect(existsSync(join(cwd, ".git"))).toBe(false);
+  });
 });
 
 function createGitRepository(): { tempDir: string; repoDir: string } {
@@ -361,7 +559,12 @@ async function createBaseRecoveryFixture(
         workspaceRegistry: registry,
       });
     }
-    await deletePaseoWorktree({ cwd: repoDir, worktreePath: workspace.cwd, paseoHome });
+    await deletePaseoWorktree({
+      cwd: repoDir,
+      worktreePath: workspace.cwd,
+      paseoHome,
+      projectConfigStore: createTestProjectConfigStore(),
+    });
     expect(existsSync(workspace.cwd)).toBe(false);
   }
   return { workspace, registry, service, paseoHome, repoDir, tempDir, archiveAndRemove };
@@ -770,6 +973,7 @@ describe("recovery approval ownership for shared archived history", () => {
       cwd: repoDir,
       worktreePath: firstWorktree.worktreePath,
       paseoHome,
+      projectConfigStore: createTestProjectConfigStore(),
     });
 
     const untrustedSource = {
@@ -805,6 +1009,7 @@ describe("recovery approval ownership for shared archived history", () => {
         cwd: repoDir,
         worktreePath: secondWorktree.worktreePath,
         paseoHome,
+        projectConfigStore: createTestProjectConfigStore(),
       });
     }
 

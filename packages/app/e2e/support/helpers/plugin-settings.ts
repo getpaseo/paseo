@@ -2,14 +2,18 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { copyPluginExample, pluginRequirements } from "./plugin-fixture";
-import { expect, test as base, type Page } from "../fixtures";
+import {
+  copyPluginExample,
+  pluginRequirements,
+  withInstalledPreparedPlugins,
+  type InstalledPluginControls,
+} from "./plugin-fixture";
+import { expect, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
 import { goBackInSettings, openCompactSettings, openHostSection } from "./settings";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
-import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import {
   backToPlugins,
   openPluginPage,
@@ -21,8 +25,6 @@ import {
   turnPluginOff,
   turnPluginOn,
 } from "./plugin-gallery";
-
-type SettingsClient = Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
 
 const TABBED_PLUGIN_ID = "settings-tabs";
 const TABBED_PLUGIN_NAME = "Tabbed settings";
@@ -72,32 +74,24 @@ async function writeTabbedPlugin() {
   return { directory, cleanup: () => rm(directory, { recursive: true, force: true }) };
 }
 
-export const test = base.extend<{ settingsPlugin: SettingsClient }>({
-  settingsPlugin: [
-    async ({ e2eWorker, page }, provide, testInfo) => {
-      void e2eWorker;
-      const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-      const previous = await client.getDaemonConfig();
-      const example = await copyPluginExample("settings");
-      const tabbed = await writeTabbedPlugin();
-      try {
-        await client.patchDaemonConfig({ pluginsEnabled: true });
-        await client.installDirectoryPlugin(example.directory);
-        await client.installDirectoryPlugin(tabbed.directory);
-        await provide(client);
-        await page.screenshot({ path: testInfo.outputPath("settings.png") });
-      } finally {
-        await client.removePlugin("settings-example");
-        await client.removePlugin(TABBED_PLUGIN_ID);
-        await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled });
-        await client.close();
-        await example.cleanup();
-        await tabbed.cleanup();
-      }
-    },
-    { auto: true },
-  ],
-});
+export async function withSettingsPlugins(
+  run: (controls: InstalledPluginControls) => Promise<void>,
+): Promise<void> {
+  const example = await copyPluginExample("settings");
+  const tabbed = await writeTabbedPlugin();
+  try {
+    await withInstalledPreparedPlugins(
+      [
+        { id: "settings-example", directory: example.directory },
+        { id: TABBED_PLUGIN_ID, directory: tabbed.directory },
+      ],
+      run,
+    );
+  } finally {
+    await example.cleanup();
+    await tabbed.cleanup();
+  }
+}
 
 export async function openDisplaySettings(page: Page) {
   await gotoAppShell(page);
@@ -122,13 +116,6 @@ async function expectSettingsExampleScreen(page: Page) {
   await expect(page.getByTestId("plugin-settings-tabs")).toHaveCount(0);
   await expectAppRoute(page, pluginPageRoute("settings-example"));
 }
-export async function openPluginsPage(page: Page) {
-  await gotoAppShell(page);
-  await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
-  await openSettings(page);
-  await openHostSection(page, getServerId(), "plugins");
-}
-/** The page's menu holds plugin actions only; its settings screens are on the page itself. */
 export async function expectActionsMenuWithoutSettings(page: Page) {
   await openPluginPageActions(page, TABBED_PLUGIN_NAME);
   await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeVisible();

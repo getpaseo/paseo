@@ -1,3 +1,4 @@
+import type { InlinePathTarget } from "@/assistant-file-links";
 import type { IBufferCell, Terminal } from "@xterm/xterm";
 import { describe, expect, it, vi } from "vitest";
 import { createTerminalLocalFileLinkProvider } from "./terminal-local-link-provider";
@@ -5,7 +6,11 @@ import { createTerminalLocalFileLinkProvider } from "./terminal-local-link-provi
 describe("createTerminalLocalFileLinkProvider", () => {
   it("resolves before exposing a local file link", async () => {
     const terminal = createTerminal(["file.ts:42"]);
-    const resolveLink = vi.fn(async () => ({ path: "/repo/src/file.ts", lineStart: 42 }));
+    const resolveLink = vi.fn(async () => ({
+      raw: "file.ts:42",
+      path: "/repo/src/file.ts",
+      lineStart: 42,
+    }));
     const openLink = vi.fn();
     const provider = createTerminalLocalFileLinkProvider(terminal, { resolveLink, openLink });
 
@@ -23,7 +28,11 @@ describe("createTerminalLocalFileLinkProvider", () => {
   it("decorates the full parsed link span", async () => {
     const terminal = createTerminal(["echo README.md:5"]);
     const provider = createTerminalLocalFileLinkProvider(terminal, {
-      resolveLink: vi.fn(async () => ({ path: "/repo/README.md", lineStart: 5 })),
+      resolveLink: vi.fn(async () => ({
+        raw: "README.md:5",
+        path: "/repo/README.md",
+        lineStart: 5,
+      })),
       openLink: vi.fn(),
     });
 
@@ -37,17 +46,19 @@ describe("createTerminalLocalFileLinkProvider", () => {
 
   it("opens resolved links with assistant-style disposition semantics", async () => {
     const terminal = createTerminal(["src/file.ts:42"]);
-    const target = { path: "/repo/src/file.ts", lineStart: 42 };
-    const openLink = vi.fn();
+    const target = { raw: "src/file.ts:42", path: "/repo/src/file.ts", lineStart: 42 };
+    const opened: { target: InlinePathTarget; disposition: string }[] = [];
     const provider = createTerminalLocalFileLinkProvider(terminal, {
-      resolveLink: vi.fn(async () => target),
-      openLink,
+      resolveLink: async () => target,
+      openLink: (resolved, disposition) => {
+        opened.push({ target: resolved, disposition });
+      },
     });
 
     const [link] = (await provideLinks(provider, 1)) ?? [];
     link?.activate({ preventDefault: vi.fn(), ctrlKey: true } as unknown as MouseEvent, link.text);
 
-    expect(openLink).toHaveBeenCalledWith(target, "side", expect.anything());
+    expect(opened).toEqual([{ target, disposition: "side" }]);
   });
 
   it("does not expose unresolved candidates as links", async () => {

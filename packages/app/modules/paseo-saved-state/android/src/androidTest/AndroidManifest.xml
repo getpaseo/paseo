@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <activity android:name="sh.paseo.savedstate.KeepsViewState" android:exported="false" />
+    <activity android:name="sh.paseo.savedstate.DiscardsViewState" android:exported="false" />
+  </application>
+</manifest>
