@@ -11992,7 +11992,7 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
 });
 
 describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
-  async function openTurn(transformers?: AcpTransformer[]) {
+  async function openTurn(transformers?: AcpTransformer[], settleDelayMs?: number) {
     const prompts: AcpRequestMessage[] = [];
     let cancels = 0;
     const harness = connectorHarness({
@@ -12013,7 +12013,11 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
       connector: harness.connector,
       transformers,
       acpOptions: {
-        deferTurnOnRunningTools: { steerPendingPrompt: true, quietLimitMs: 10_000 },
+        deferTurnOnRunningTools: {
+          steerPendingPrompt: true,
+          quietLimitMs: 10_000,
+          ...(settleDelayMs !== undefined ? { settleDelayMs } : {}),
+        },
       },
     }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer"] });
     onTestFinished(() => connection.close());
@@ -12044,9 +12048,17 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     return {
       events,
       prompts,
+      peer,
+      notify,
       send,
       received,
       ends,
+      assistantMessages: () =>
+        events.flatMap((e) =>
+          e.type === "timeline.item" && e.item.type === "assistant_message"
+            ? [{ id: e.item.id, text: e.item.text }]
+            : [],
+        ),
       notices: () => events.flatMap((e) => (e.type === "session.notice" ? [e.notice] : [])),
       cancels: () => cancels,
       respond: (i: number, stopReason = "end_turn") => peer.respond(prompts[i]!, { stopReason }),
@@ -12095,17 +12107,22 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
   it.each([1, 2])(
     "ignores a superseded token limit with steer %i answering first",
     async (first) => {
-      const t = await openTurn();
+      const t = await openTurn(undefined, 200);
       t.tool("worker", "in_progress");
       await t.send("A");
       await t.received("A");
       t.respond(0);
       await t.send("B");
       await t.received("A", "B");
-      for (const i of [first, 3 - first]) t.respond(i, i === 1 ? "max_tokens" : "end_turn");
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      expect(t.ends()).toEqual([]);
-      expect(t.tools()).toEqual([["worker", "running"]]);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        for (const i of [first, 3 - first]) t.respond(i, i === 1 ? "max_tokens" : "end_turn");
+        await vi.advanceTimersByTimeAsync(500);
+        expect(t.ends()).toEqual([]);
+        expect(t.tools()).toEqual([["worker", "running"]]);
+      } finally {
+        vi.useRealTimers();
+      }
       t.tool("worker", "completed");
       await t.reply("Worker result");
       await t.expectEnd("completed");
@@ -12151,22 +12168,79 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
   );
 
   it("waits for the background reply when a later steer overlaps tool completion", async () => {
-    const t = await openTurn();
+    const t = await openTurn(undefined, 200);
     t.tool("worker", "in_progress");
     await t.send("A");
     await t.received("A");
     t.respond(0);
     t.respond(1);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    // Observable checkpoint: wait for a post-prompt update and advance past settleDelayMs
+    // so the turn is deterministically in deferred state before B is sent.
+    await t.reply("Waiting on worker", false);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(t.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
     await t.send("B");
     await t.received("A", "B");
     t.tool("worker", "completed");
     await t.reply("Steer reply", false);
-    t.respond(2);
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(t.ends()).toEqual([]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(2);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(t.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
     await t.reply("Background result", false);
     await t.expectEnd("completed");
+    const steerMessage = t.assistantMessages().find((m) => m.text === "Steer reply");
+    const backgroundMessage = t.assistantMessages().find((m) => m.text === "Background result");
+    expect(steerMessage).toBeDefined();
+    expect(backgroundMessage).toBeDefined();
+    expect(backgroundMessage?.id).not.toBe(steerMessage?.id);
+  });
+
+  it("separates an unlabelled background reply sent immediately after a steer response", async () => {
+    const t = await openTurn(undefined, 40);
+    t.tool("worker", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    t.respond(0);
+    await t.reply("Steer reply", false);
+    t.tool("worker", "completed");
+    // Emit the steer's end_turn and the background reply back-to-back with no delay.
+    t.respond(1);
+    t.notify(textChunk("Background result", "agent_message_chunk"));
+    t.notify({ sessionUpdate: "usage_update", used: 200, size: 1000 });
+    await t.expectEnd("completed");
+    const messages = t.assistantMessages();
+    const steerMessage = messages.find((m) => m.text === "Steer reply");
+    const backgroundMessage = messages.find((m) => m.text === "Background result");
+    expect(steerMessage).toBeDefined();
+    expect(backgroundMessage).toBeDefined();
+    expect(backgroundMessage?.id).not.toBe(steerMessage?.id);
+    expect(messages.some((m) => m.text.includes("Steer replyBackground result"))).toBe(false);
+  });
+
+  it("reports accepted unsent steers before session.runtime_failed on unexpected transport close", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    t.peer.closeFromAgent();
+    await waitForEvent(t.events, (e) => e.type === "session.runtime_failed");
+    const noticeIndex = t.events.findIndex(
+      (e) => e.type === "session.notice" && e.notice.id === "acp:steer-error:B",
+    );
+    const runtimeFailedIndex = t.events.findIndex((e) => e.type === "session.runtime_failed");
+    expect(noticeIndex).toBeGreaterThanOrEqual(0);
+    expect(runtimeFailedIndex).toBeGreaterThan(noticeIndex);
+    expect(t.notices().filter((n) => n.id === "acp:steer-error:B")).toHaveLength(1);
   });
 
   it("keeps both workers running across an acknowledged steer and two more follow-ups", async () => {

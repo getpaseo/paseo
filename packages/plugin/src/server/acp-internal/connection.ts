@@ -625,11 +625,13 @@ interface ActivePrompt {
   retired: boolean;
   wirePromptsInFlight: number;
   unansweredPrompts: number;
+  wireUnansweredPrompts: number;
   steerSequence: number;
   latestSteerReply: { sequence: number; outcome: DeferredTurnOutcome | null } | null;
   waitingSteers: Array<{ prompt: ContentBlock[]; clientMessageId: string }>;
   onDrained?: () => void;
   lastPromptResponseWireSeq: number | null;
+  postWireFallbackClearedSeq: number | null;
   crossedEndTurn: boolean;
   replyState: DeferredReplyState;
   deferred: DeferredTurnState | null;
@@ -739,6 +741,7 @@ class AcpRuntime {
   private notificationLane: Promise<void> = Promise.resolve();
   private incomingWireSeq = 0;
   private readonly sessionUpdateWireSeqs: number[] = [];
+  private readonly pendingWirePromptIds = new Set<string | number>();
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
   private lastUsage: ProviderUsage = {};
@@ -875,7 +878,8 @@ class AcpRuntime {
         stream,
         (method, params) => this.vendorNotification(method, params),
         (message) => this.observeWireMessage(message),
-        options.options.acpOptions?.loadReplayEndsAtResponse
+        options.options.acpOptions?.loadReplayEndsAtResponse ||
+          options.options.acpOptions?.deferTurnOnRunningTools
           ? (message) => {
               const load = this.orderedLoad;
               if (
@@ -886,6 +890,14 @@ class AcpRuntime {
                 message.id !== null
               ) {
                 load.requestId = message.id;
+              }
+              if (
+                "method" in message &&
+                message.method === "session/prompt" &&
+                "id" in message &&
+                message.id !== null
+              ) {
+                this.pendingWirePromptIds.add(message.id);
               }
             }
           : undefined,
@@ -1175,10 +1187,12 @@ class AcpRuntime {
       retired: false,
       wirePromptsInFlight: 0,
       unansweredPrompts: 0,
+      wireUnansweredPrompts: 0,
       steerSequence: 0,
       latestSteerReply: null,
       waitingSteers: [],
       lastPromptResponseWireSeq: null,
+      postWireFallbackClearedSeq: null,
       crossedEndTurn: false,
       replyState: "idle",
       deferred: null,
@@ -1949,18 +1963,23 @@ class AcpRuntime {
     if (
       !("method" in record) &&
       "id" in record &&
-      typeof record.result === "object" &&
-      record.result !== null &&
-      typeof (record.result as Record<string, unknown>).stopReason === "string" &&
-      this.activePrompt
+      record.id !== null &&
+      this.pendingWirePromptIds.delete(record.id as string | number)
     ) {
-      this.activePrompt.lastPromptResponseWireSeq = ++this.incomingWireSeq;
+      const active = this.activePrompt;
+      if (active) {
+        active.wireUnansweredPrompts = Math.max(0, active.wireUnansweredPrompts - 1);
+        if (active.wireUnansweredPrompts === 0) {
+          active.lastPromptResponseWireSeq = ++this.incomingWireSeq;
+        }
+      }
+      return;
     }
   }
 
   private isPostWirePrompt(active: ActivePrompt, wireSeq: number): boolean {
     return (
-      active.unansweredPrompts === 0 &&
+      active.wireUnansweredPrompts === 0 &&
       active.lastPromptResponseWireSeq !== null &&
       wireSeq > active.lastPromptResponseWireSeq
     );
@@ -2006,6 +2025,15 @@ class AcpRuntime {
       );
       this.fallbackChunkIds.delete("user_message_chunk");
       if (update.content.type !== "text") return;
+      if (
+        this.steerPendingPrompt &&
+        this.activePrompt &&
+        this.isPostWirePrompt(this.activePrompt, wireSeq) &&
+        this.activePrompt.postWireFallbackClearedSeq !== this.activePrompt.lastPromptResponseWireSeq
+      ) {
+        this.fallbackChunkIds.clear();
+        this.activePrompt.postWireFallbackClearedSeq = this.activePrompt.lastPromptResponseWireSeq;
+      }
       const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
       this.messages.set(id, text);
@@ -2586,7 +2614,11 @@ class AcpRuntime {
   }
 
   private settlePendingWork(failureMessage?: string): void {
+    this.pendingWirePromptIds.clear();
     this.cancelPendingPermissions();
+    if (failureMessage && this.activePrompt && this.steerPendingPrompt) {
+      this.rejectUnsentSteers(this.activePrompt);
+    }
     if (this.activePrompt?.deferred) {
       this.finishDeferredTurn(
         this.activePrompt,
@@ -2722,7 +2754,9 @@ class AcpRuntime {
     const sequence = steerId === undefined ? 0 : ++active.steerSequence;
     active.wirePromptsInFlight += 1;
     active.unansweredPrompts += 1;
+    active.wireUnansweredPrompts += 1;
     active.lastPromptResponseWireSeq = null;
+    active.postWireFallbackClearedSeq = null;
     active.lastAssistantMessage = undefined;
     if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
     this.fallbackChunkIds.clear();
@@ -2787,6 +2821,7 @@ class AcpRuntime {
     active.wirePromptsInFlight -= 1;
     this.dispatchSteers(active);
     if (active.wirePromptsInFlight > 0) return;
+    active.wireUnansweredPrompts = 0;
     active.lastPromptResponseWireSeq ??= this.incomingWireSeq;
     const latest = active.latestSteerReply;
     active.latestSteerReply = null;
