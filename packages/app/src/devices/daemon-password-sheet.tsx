@@ -116,6 +116,11 @@ function removeWarningKey(hasAccounts: boolean) {
     : "devices.password.removeWarning";
 }
 
+// On a host with accounts, enrolled devices keep their sessions through a password change.
+function changeInfoKey(hasAccounts: boolean) {
+  return hasAccounts ? "devices.password.changeInfoAccessControl" : "devices.password.changeInfo";
+}
+
 interface DaemonPasswordStepBannerProps {
   serverId: string;
   step: DaemonPasswordFormStep;
@@ -125,7 +130,7 @@ interface DaemonPasswordStepBannerProps {
 function stepBannerKey(input: Omit<DaemonPasswordStepBannerProps, "serverId">) {
   if (input.step === "disableAccessControl") return "devices.access.disableRemovePasswordMessage";
   if (input.step === "remove") return removeWarningKey(input.hasAccounts);
-  if (input.step === "change") return "devices.password.changeInfo";
+  if (input.step === "change") return changeInfoKey(input.hasAccounts);
   return input.hasAccounts ? "devices.password.setInfoAccessControl" : "devices.password.setInfo";
 }
 
@@ -249,6 +254,7 @@ export function DaemonPasswordFormContent({
       if (
         !shouldSyncHostProfilePassword({
           localCredentialAuth: serverInfo?.localCredentialAuth === true,
+          daemonAccounts: hasAccounts,
           connections: host?.connections ?? [],
         })
       ) {
@@ -256,7 +262,7 @@ export function DaemonPasswordFormContent({
       }
       await setHostPassword(serverId, nextPassword ?? "");
     },
-    [host?.connections, serverId, serverInfo?.localCredentialAuth, setHostPassword],
+    [hasAccounts, host?.connections, serverId, serverInfo?.localCredentialAuth, setHostPassword],
   );
 
   const executeMutation = useCallback(

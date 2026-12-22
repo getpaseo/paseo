@@ -2304,9 +2304,11 @@ export const ptBR: TranslationResources = {
       setInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão desta senha. Este dispositivo permanece conectado.",
       setInfoAccessControl:
-        "Uma senha mantém o controle de acesso ativado. Outros dispositivos remotos desconectam imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
+        "Uma senha mantém o controle de acesso ativado. Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
       changeInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão da nova senha. Este dispositivo permanece conectado.",
+      changeInfoAccessControl:
+        "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
       removeWarning:
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
       removeWarningKeepsAccessControl:

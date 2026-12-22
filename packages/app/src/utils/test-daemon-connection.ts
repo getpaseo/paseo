@@ -186,6 +186,8 @@ interface ClientConfigOptions {
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
   password?: string;
   invite?: string;
+  /** Sign in with a key of this login's own, as an invitation always does. */
+  enrollNewKey?: boolean;
 }
 
 interface BaseClientConfigInput {
@@ -213,8 +215,9 @@ function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientC
     reconnect: { enabled: false },
     password: options.password,
     ...(input.deviceKeyStore ? { deviceKeyStore: input.deviceKeyStore } : {}),
-    // Each invitation enrolls its own key: the saved one belongs to the account it already signs in.
-    ...(options.invite ? { invite: options.invite, deviceAuthMode: "enroll" as const } : {}),
+    ...(options.invite ? { invite: options.invite } : {}),
+    // A new login enrolls its own key: the saved one belongs to the account it already signs in.
+    ...(options.invite || options.enrollNewKey ? { deviceAuthMode: "enroll" as const } : {}),
     ...(input.serverId ? { serverId: input.serverId } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.trace ? { trace: options.trace } : {}),
@@ -386,6 +389,7 @@ interface ProbeOptions {
   timeoutMs?: number;
   password?: string;
   invite?: string;
+  enrollNewKey?: boolean;
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];

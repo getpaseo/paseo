@@ -156,6 +156,7 @@ describe("daemon password form model", () => {
     expect(
       shouldSyncHostProfilePassword({
         localCredentialAuth: true,
+        daemonAccounts: false,
         connections: [
           { id: "socket:/tmp/paseo.sock", type: "directSocket", path: "/tmp/paseo.sock" },
         ],
@@ -165,6 +166,7 @@ describe("daemon password form model", () => {
     expect(
       shouldSyncHostProfilePassword({
         localCredentialAuth: true,
+        daemonAccounts: false,
         connections: [
           { id: "direct:127.0.0.1:6767", type: "directTcp", endpoint: "127.0.0.1:6767" },
         ],
@@ -175,6 +177,7 @@ describe("daemon password form model", () => {
     expect(
       shouldSyncHostProfilePassword({
         localCredentialAuth: true,
+        daemonAccounts: false,
         connections: [
           { id: "direct:127.0.0.1:6767", type: "directTcp", endpoint: "127.0.0.1:6767" },
           {
@@ -191,10 +194,22 @@ describe("daemon password form model", () => {
     expect(
       shouldSyncHostProfilePassword({
         localCredentialAuth: false,
+        daemonAccounts: false,
         connections: [
           { id: "direct:127.0.0.1:6767", type: "directTcp", endpoint: "127.0.0.1:6767" },
         ],
       }),
     ).toBe(true);
+
+    // A host with accounts keeps this device signed in by its key.
+    expect(
+      shouldSyncHostProfilePassword({
+        localCredentialAuth: false,
+        daemonAccounts: true,
+        connections: [
+          { id: "direct:127.0.0.1:6767", type: "directTcp", endpoint: "127.0.0.1:6767" },
+        ],
+      }),
+    ).toBe(false);
   });
 });

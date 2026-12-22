@@ -639,6 +639,55 @@ describe("AccessService", () => {
     });
   });
 
+  test("reports the credential that a password sign-in replaces, so its sessions close", async () => {
+    const { service } = await createHarness({ password: "secret-pass" });
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const { token } = service.createInvitation(ownerCaller, {
+      targetKind: "new_account",
+      targetLabel: "demo",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+    const provenDevice = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Browser",
+      clientType: "browser",
+    };
+    const events: unknown[] = [];
+    service.subscribe((event) => events.push(event));
+    const hello = {
+      type: "hello" as const,
+      protocolVersion: 1,
+      clientType: "browser" as const,
+      capabilities: { device_auth: true },
+    };
+
+    // The password check is slow enough for the same key to redeem an invitation meanwhile.
+    const passwordSignIn = service.resolveHello({
+      hello: {
+        ...hello,
+        clientId: "cid-password",
+        auth: { kind: "password", password: "secret-pass" },
+      },
+      provenDevice,
+    });
+    const invited = await service.resolveHello({
+      hello: { ...hello, clientId: "cid-invite", invite: token },
+      provenDevice,
+    });
+    const signedIn = await passwordSignIn;
+
+    if (invited.kind !== "admitted" || signedIn.kind !== "admitted") {
+      throw new Error("expected both sign-ins to be admitted");
+    }
+    expect(signedIn.admission.accountId).toBe("owner");
+    expect(events).toContainEqual({
+      kind: "credential_revoked",
+      credentialId: invited.admission.credentialId,
+      accountId: invited.admission.accountId,
+    });
+  });
+
   test("manages account avatars on disk, rejects unsafe inputs, and enforces self vs access.manage", async () => {
     const { dir, service } = await createHarness();
     const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };

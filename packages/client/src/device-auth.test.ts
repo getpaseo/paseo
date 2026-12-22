@@ -634,6 +634,59 @@ describe("DaemonClient device authentication and access SDK", () => {
     expect(saved).toBe(previous);
   });
 
+  async function signInWithPasswordThenReconnect(
+    daemon: Parameters<typeof createFakeDeviceAuthTransport>[0],
+  ) {
+    const previous = generateDeviceKeypair();
+    const saved = new Map([["srv_test_123", previous]]);
+    const hellos: { auth?: unknown; device: { publicKeyB64: string } }[] = [];
+    const dialed: unknown[] = [];
+    const fake = createFakeDeviceAuthTransport({
+      ...daemon,
+      onHello: (hello) => hellos.push(hello as (typeof hellos)[number]),
+    });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_password",
+      serverId: "srv_test_123",
+      deviceKeyStore: createPerDaemonStore(saved),
+      deviceAuthMode: "enroll",
+      password: "owner-password",
+      transportFactory: (options) => {
+        dialed.push(options);
+        return fake.factory();
+      },
+      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    clients.push(client);
+    await client.connect();
+    fake.dropConnection();
+    await vi.waitFor(() => expect(hellos).toHaveLength(2));
+    return { previous: previous.publicKeyB64, saved, hellos, dialed };
+  }
+
+  it("signs in with the password once, then reconnects with the new key alone", async () => {
+    const { previous, saved, hellos, dialed } = await signInWithPasswordThenReconnect({});
+    const [signIn, reconnect] = hellos;
+
+    expect(signIn.auth).toEqual({ kind: "password", password: "owner-password" });
+    expect(signIn.device.publicKeyB64).not.toBe(previous);
+    expect(reconnect.auth).toBeUndefined();
+    expect(reconnect.device.publicKeyB64).toBe(signIn.device.publicKeyB64);
+    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(signIn.device.publicKeyB64);
+    expect(JSON.stringify(dialed[1])).not.toContain("owner-password");
+  });
+
+  it.each([
+    ["is from before accounts", { legacyDaemon: {}, features: { daemonAccounts: false } }],
+    ["takes the proof but names no account", { omitAccountAfterProof: true }],
+  ])("keeps sending the password when the daemon %s", async (_case, daemon) => {
+    const { previous, saved, hellos } = await signInWithPasswordThenReconnect(daemon);
+
+    expect(hellos[1].auth).toEqual({ kind: "password", password: "owner-password" });
+    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous);
+  });
+
   it("gates access.* methods on features.daemonAccounts", async () => {
     const keyStore = createMemoryDeviceKeyStore();
     const fake = createFakeDeviceAuthTransport({

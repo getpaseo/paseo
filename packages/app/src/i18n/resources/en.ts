@@ -2292,9 +2292,11 @@ export const en = {
       setInfo:
         "Other remote devices disconnect immediately and will need this password. This device stays connected.",
       setInfoAccessControl:
-        "A password keeps access control on. Other remote devices disconnect immediately and need the password or an invite. This device stays connected.",
+        "A password keeps access control on. Devices with their own access stay connected. Other remote connections disconnect immediately and need the password or an invite. This device stays connected.",
       changeInfo:
         "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      changeInfoAccessControl:
+        "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
       removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",

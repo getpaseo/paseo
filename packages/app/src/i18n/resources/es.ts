@@ -2320,9 +2320,11 @@ export const es: TranslationResources = {
       setInfo:
         "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán esta contraseña. Este dispositivo seguirá conectado.",
       setInfoAccessControl:
-        "Una contraseña mantiene activado el control de acceso. Los demás dispositivos remotos se desconectarán de inmediato y necesitarán la contraseña o una invitación. Este dispositivo seguirá conectado.",
+        "Una contraseña mantiene activado el control de acceso. Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la contraseña o una invitación. Este dispositivo seguirá conectado.",
       changeInfo:
         "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán la nueva contraseña. Este dispositivo seguirá conectado.",
+      changeInfoAccessControl:
+        "Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la nueva contraseña o una invitación. Este dispositivo seguirá conectado.",
       removeWarning:
         "Cualquiera con un enlace de emparejamiento o acceso a la red podrá conectarse sin contraseña.",
       removeWarningKeepsAccessControl:

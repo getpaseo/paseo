@@ -43,6 +43,8 @@ import {
   type HostRuntimeStorage,
 } from "./host-runtime";
 import type { DaemonProbeResult } from "@/utils/test-daemon-connection";
+import { createAppDeviceKeyStore, getAppDeviceKeyStore } from "@/devices/device-key-store";
+import { inMemoryDeviceKeyStorage } from "@/test-utils/device-key-storage";
 import { replicaPayloadBytes } from "./replica-cache/payload-bytes";
 import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cache/row-store";
 
@@ -482,6 +484,11 @@ function encodeOfferUrl(payload: unknown): string {
   return `https://app.paseo.sh/#offer=${encoded}`;
 }
 
+/** A key store of the test's own, so no key it saves is seen by another test. */
+function isolatedDeviceKeys() {
+  return createAppDeviceKeyStore({ storage: inMemoryDeviceKeyStorage().storage });
+}
+
 /** A probe that signed in without redeeming an invitation. */
 function probeResult(
   result: Omit<DaemonProbeResult<DaemonClient>, "redeemedInvite">,
@@ -490,10 +497,8 @@ function probeResult(
 }
 
 /** A connection handed over from a probe that redeemed no invitation. */
-function adoptedConnection(
-  connection: Omit<AdoptedConnection, "redeemedInvite">,
-): AdoptedConnection {
-  return { ...connection, redeemedInvite: false };
+function adoptedConnection(connection: Omit<AdoptedConnection, "signedInAnew">): AdoptedConnection {
+  return { ...connection, signedInAnew: false };
 }
 
 /**
@@ -505,6 +510,9 @@ async function answerProbe(
   result: Omit<DaemonProbeResult<DaemonClient>, "redeemedInvite">,
 ): Promise<DaemonProbeResult<DaemonClient>> {
   if (!probe.invite) return probeResult(result);
+  if (probe.deviceKeys === getAppDeviceKeyStore()) {
+    throw new Error("Give the store isolatedDeviceKeys(): a redeemed invitation saves a key");
+  }
   const keys = probe.deviceKeys.perDaemon;
   if (!keys) throw new Error("The app keeps a key for each daemon");
   await keys.saveKeypair(result.serverId, keys.createKeypair());
@@ -7073,7 +7081,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       status: "disconnected",
       reason: "client_closed",
     });
-    expect(seenPasswords).toEqual(["stuck-password", "working-password"]);
+    // The background probe may still try the saved password; the superseded one is never retried.
+    expect(seenPasswords.filter((password) => password !== "old-password")).toEqual([
+      "stuck-password",
+      "working-password",
+    ]);
     store.syncHosts([]);
   });
 
@@ -7132,11 +7144,8 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const activeConnectionId = store.getSnapshot("srv_route_remove")?.activeConnectionId;
     expect(activeConnectionId).toBe("direct:route-remove:6767");
 
-    const timedOut = await store.submitHostPassword("srv_route_remove", "stuck-password", {
-      timeoutMs: 25,
-    });
-    expect(timedOut.status).toBe("failed");
-    expect(hangingClients).toHaveLength(1);
+    void store.setHostPassword("srv_route_remove", "stuck-password");
+    await vi.waitFor(() => expect(hangingClients).toHaveLength(1));
 
     await store.removeConnection("srv_route_remove", activeConnectionId!);
     await onceHostSnapshotMatches(
@@ -7995,6 +8004,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const storage = createMemoryHostRuntimeStorage();
     const capturedInvites: Array<string | undefined> = [];
     const store = new HostRuntimeStore({
+      deviceKeys: isolatedDeviceKeys(),
       storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
@@ -8058,6 +8068,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const connectionIds: string[] = [];
     const storage = createMemoryHostRuntimeStorage();
     const store = new HostRuntimeStore({
+      deviceKeys: isolatedDeviceKeys(),
       storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
@@ -8112,6 +8123,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const capturedProbes: Array<{ serverId: string; invite: string | undefined }> = [];
     let nextProbeError: Error | null = null;
     const store = new HostRuntimeStore({
+      deviceKeys: isolatedDeviceKeys(),
       storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
@@ -8263,7 +8275,8 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       },
       getClientId: async () => "cid_stale_pw_invite",
     };
-    const store = new HostRuntimeStore({ storage, deps });
+    const deviceKeys = isolatedDeviceKeys();
+    const store = new HostRuntimeStore({ storage, deps, deviceKeys });
 
     store.boot();
     await onceHostSnapshotMatches(
@@ -8299,7 +8312,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.dispose();
     store.syncHosts([]);
     probeAttempts.length = 0;
-    const restarted = new HostRuntimeStore({ storage, deps });
+    const restarted = new HostRuntimeStore({ storage, deps, deviceKeys });
     restarted.boot();
     await waitForHostOnline(restarted, "srv_offer");
     expect(probeAttempts).not.toHaveLength(0);
@@ -8322,6 +8335,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       const invited = makeConnectedProbeClient(0);
       invited.currentCredentialId = "cred_invited";
       const store = new HostRuntimeStore({
+        deviceKeys: isolatedDeviceKeys(),
         storage: createMemoryHostRuntimeStorage({
           "@paseo:daemon-registry": JSON.stringify([
             makeHost({
@@ -8366,6 +8380,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     let connectAttempts = 0;
     const invitedClient = makeConnectedProbeClient(0) as unknown as DaemonClient;
     const store = new HostRuntimeStore({
+      deviceKeys: isolatedDeviceKeys(),
       storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
       deps: {
         createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
@@ -8427,6 +8442,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     let paired = false;
     const invitedClient = makeConnectedProbeClient(0) as unknown as DaemonClient;
     const store = new HostRuntimeStore({
+      deviceKeys: isolatedDeviceKeys(),
       storage,
       deps: {
         createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
@@ -8500,6 +8516,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
     let enrolled = false;
     const store = new HostRuntimeStore({
+      deviceKeys: isolatedDeviceKeys(),
       storage,
       deps: {
         createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
@@ -8563,6 +8580,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
     let enrolled = false;
     const store = new HostRuntimeStore({
+      deviceKeys: isolatedDeviceKeys(),
       storage,
       deps: {
         createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
@@ -8632,6 +8650,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const enrolledClient = makeConnectedProbeClient(0);
 
     const store = new HostRuntimeStore({
+      deviceKeys: isolatedDeviceKeys(),
       storage,
       deps: {
         createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,

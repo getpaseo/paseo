@@ -896,13 +896,23 @@ export class AccessStore {
     publicKeyB64: string;
     label: string;
     clientType: string;
-  }): { account: ResolvedAccountRecord; credential: AccessCredentialSummary } {
+  }): {
+    account: ResolvedAccountRecord;
+    credential: AccessCredentialSummary;
+    /** A working credential of another account that this key held, and no longer does. */
+    replaced: { credentialId: string; accountId: string } | null;
+  } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
       const ownerRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = 'owner'`);
       if (!ownerRow || ownerRow.revoked_at !== null) {
         throw new AccessError("account_revoked", "Owner account is unavailable");
       }
+      const replaced = sql.get<{ id: string; account_id: string }>(
+        "SELECT id, account_id FROM device_credentials " +
+          "WHERE public_key_b64 = ? AND revoked_at IS NULL AND account_id != 'owner'",
+        input.publicKeyB64,
+      );
       const credential = this.upsertDeviceCredentialInTx(sql, {
         accountId: "owner",
         alg: input.alg,
@@ -915,6 +925,7 @@ export class AccessStore {
       return {
         account: toResolvedAccount(ownerRow),
         credential,
+        replaced: replaced ? { credentialId: replaced.id, accountId: replaced.account_id } : null,
       };
     });
   }

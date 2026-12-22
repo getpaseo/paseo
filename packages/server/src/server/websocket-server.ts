@@ -4355,6 +4355,9 @@ export class VoiceAssistantWebSocketServer {
 
   private isProtectedPendingExempt(ws: WebSocketLike, pending: PendingConnection): boolean {
     return (
+      // A device handshake is judged against the new policy once its proof arrives.
+      pending.challengeState !== undefined ||
+      Boolean(pending.admission?.credentialId) ||
       pending.admission?.authMethod === "local_credential" ||
       pending.admission?.authMethod === "hub" ||
       this.pluginSockets.get(ws)?.kind === "service"
@@ -4532,7 +4535,9 @@ export class VoiceAssistantWebSocketServer {
       connection.session.getSessionId() === exceptSessionId ||
       connection.authMethod === "local_credential" ||
       connection.authMethod === "hub" ||
-      connection.authMethod === "plugin"
+      connection.authMethod === "plugin" ||
+      // An enrolled device signed in with its key, so the password is not what admitted it.
+      Boolean(connection.credentialId)
     );
   }
 
@@ -4916,7 +4921,7 @@ export class VoiceAssistantWebSocketServer {
       pendingConnection.challengeState
     ) {
       const challengeState = pendingConnection.challengeState;
-      pendingConnection.challengeState = undefined;
+      // The challenge stays on the pending connection: it marks a device sign-in still in flight.
       pendingConnection.authenticating = true;
       void this.handleHelloProofSafely({
         ws,

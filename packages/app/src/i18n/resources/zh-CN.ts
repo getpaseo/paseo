@@ -2254,8 +2254,10 @@ export const zhCN: TranslationResources = {
       hide: "隐藏密码",
       setInfo: "其他远程设备会立即断开连接，并需要输入此密码。当前设备保持连接。",
       setInfoAccessControl:
-        "设置密码后访问控制保持开启。其他远程设备会立即断开连接，需要密码或邀请才能连接。当前设备保持连接。",
+        "设置密码后访问控制保持开启。拥有独立访问权限的设备保持连接。其他远程连接会立即断开，需要密码或邀请才能连接。当前设备保持连接。",
       changeInfo: "其他远程设备会立即断开连接，并需要输入新密码。当前设备保持连接。",
+      changeInfoAccessControl:
+        "拥有独立访问权限的设备保持连接。其他远程连接会立即断开，需要新密码或邀请才能连接。当前设备保持连接。",
       removeWarning: "任何拥有配对链接或网络访问权限的人都可以无需密码连接。",
       removeWarningKeepsAccessControl: "访问控制保持开启。新设备需要邀请。",
       fields: {

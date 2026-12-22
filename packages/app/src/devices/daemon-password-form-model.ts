@@ -110,8 +110,13 @@ export function isLocalOnlyHostConnection(connection: HostConnection): boolean {
 
 export function shouldSyncHostProfilePassword(input: {
   localCredentialAuth: boolean;
+  /** The host has accounts, so this device stays signed in by its key. */
+  daemonAccounts: boolean;
   connections: readonly HostConnection[];
 }): boolean {
+  if (input.daemonAccounts) {
+    return false;
+  }
   if (!input.localCredentialAuth) {
     return true;
   }
