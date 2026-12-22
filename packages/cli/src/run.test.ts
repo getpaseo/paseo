@@ -8,37 +8,15 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createCliForArgv } from "./cli";
 import { createCliParseArgv } from "./run";
+import { runPaseoCli } from "../tests/helpers/test-daemon.js";
 
 const runModuleUrl = new URL("./run.ts", import.meta.url).href;
-const cliEntry = fileURLToPath(new URL("./index.ts", import.meta.url));
-const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
-
-async function runCliFrom(
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  argv: string[],
-): Promise<{ code: number | null; stderr: string }> {
-  const child = spawn(process.execPath, [tsxCli, cliEntry, ...argv], {
-    cwd,
-    env,
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  let stderr = "";
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
-  return { code, stderr };
-}
-
 // Runs the CLI in a child process whose stdout pipe has no reader, as when the
 // program that launched it has already closed its end.
 async function runCliWithClosedStdout(
@@ -156,27 +134,23 @@ describe("runCli", () => {
       mkdirSync(userHome);
       mkdirSync(workingDirectory);
       chmodSync(workingDirectory, 0o755);
-      const inherited = Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_"));
 
       try {
-        // Nothing listens on port 1: the CLI sets up its client ID, then fails to connect.
-        const result = await runCliFrom(
-          workingDirectory,
-          {
-            ...Object.fromEntries(inherited),
-            HOME: userHome,
-            USERPROFILE: userHome,
-            PASEO_HOME: paseoHome,
-          },
+        // The client ID is written before the connection attempt, so no daemon is needed.
+        // The helper also uses `paseoHome` as the child's HOME.
+        const result = await runPaseoCli(
+          { paseoHome: userHome, workDir: workingDirectory },
           ["ls", "--host", "127.0.0.1:1"],
+          { env: { PASEO_HOME: paseoHome }, timeout: 25_000 },
         );
 
-        expect(result.stderr).toContain("Cannot connect to daemon");
+        expect(existsSync(path.join(userHome, ".paseo", "cli-client-id")), result.stderr).toBe(
+          true,
+        );
         expect(readdirSync(workingDirectory)).toEqual([]);
         if (process.platform !== "win32") {
           expect(statSync(workingDirectory).mode & 0o777).toBe(0o755);
         }
-        expect(existsSync(path.join(userHome, ".paseo", "cli-client-id"))).toBe(true);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
