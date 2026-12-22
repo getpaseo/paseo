@@ -612,22 +612,18 @@ it("prunes bundled Claude Agent SDK binaries whether hoisted or nested under @ge
       join(unpackedNodeModules, "@getpaseo", "server", "node_modules"),
     ];
 
-    for (const moduleRoot of roots) {
-      const bundledBinary = join(
-        moduleRoot,
-        "@anthropic-ai",
-        "claude-agent-sdk-darwin-arm64",
-        "claude",
-      );
-      const foreignRipgrep = join(
+    const fixtures = roots.map((moduleRoot) => {
+      const bundledDir = join(moduleRoot, "@anthropic-ai", "claude-agent-sdk-darwin-arm64");
+      const bundledBinary = join(bundledDir, "claude");
+      const foreignRipgrepDir = join(
         moduleRoot,
         "@anthropic-ai",
         "claude-agent-sdk",
         "vendor",
         "ripgrep",
         "x64-linux",
-        "rg",
       );
+      const foreignRipgrep = join(foreignRipgrepDir, "rg");
       const keptRipgrep = join(
         moduleRoot,
         "@anthropic-ai",
@@ -643,32 +639,15 @@ it("prunes bundled Claude Agent SDK binaries whether hoisted or nested under @ge
       writeFileSync(bundledBinary, "fake-claude-binary");
       writeFileSync(foreignRipgrep, "foreign-rg");
       writeFileSync(keptRipgrep, "kept-rg");
-    }
+      return { bundledDir, foreignRipgrepDir, keptRipgrep };
+    });
 
     await afterPack({ appOutDir, electronPlatformName: "darwin", arch: 3 });
 
-    for (const moduleRoot of roots) {
-      expect(existsSync(join(moduleRoot, "@anthropic-ai", "claude-agent-sdk-darwin-arm64"))).toBe(
-        false,
-      );
-      expect(
-        existsSync(
-          join(moduleRoot, "@anthropic-ai", "claude-agent-sdk", "vendor", "ripgrep", "x64-linux"),
-        ),
-      ).toBe(false);
-      expect(
-        existsSync(
-          join(
-            moduleRoot,
-            "@anthropic-ai",
-            "claude-agent-sdk",
-            "vendor",
-            "ripgrep",
-            "arm64-darwin",
-            "rg",
-          ),
-        ),
-      ).toBe(true);
+    for (const { bundledDir, foreignRipgrepDir, keptRipgrep } of fixtures) {
+      expect(existsSync(bundledDir)).toBe(false);
+      expect(existsSync(foreignRipgrepDir)).toBe(false);
+      expect(existsSync(keptRipgrep)).toBe(true);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
