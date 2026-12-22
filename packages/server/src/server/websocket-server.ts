@@ -879,10 +879,14 @@ function closeReasonForHelloRejection(reason: string): string {
       return "Authentication required";
     case "invalid_credential":
       return "Invalid credential";
+    case "credential_revoked":
+      return "Device access revoked";
     case "invalid_invite":
       return "Invalid invite";
     case "invite_expired":
       return "Invite expired";
+    case "invite_used":
+      return "Invite already used";
     case "account_revoked":
       return "Account revoked";
     default:
@@ -3690,6 +3694,7 @@ export class VoiceAssistantWebSocketServer {
       passwordManagedByEnv: passwordStatus.managedByEnv,
       localCredentialAuth: connection.authMethod === "local_credential",
       ...(currentAccount ? { currentAccount } : {}),
+      currentCredentialId: connection.credentialId ?? null,
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       features: {
         connectedHosts: true,
@@ -4131,17 +4136,21 @@ export class VoiceAssistantWebSocketServer {
       }
       if (event.kind === "credential_revoked") {
         this.networkTunnel.revokeCredential(event.credentialId);
-        this.evictInBackground(
-          this.evictSessionsMatching({
-            shouldEvict: (connection) => connection.credentialId === event.credentialId,
-            shouldEvictPending: (_ws, pending) =>
-              pending.admission?.credentialId === event.credentialId,
-            closeReason: "Credential revoked",
-            logReason: "Session evicted after device credential revoked",
-            auditReason: "revoked",
-            broadcastServerInfo: true,
-          }),
-        );
+        // A device may revoke the credential it is connected with. Its response is sent in the same
+        // turn as this event, so the sockets close in the next one and the caller hears it worked.
+        queueMicrotask(() => {
+          this.evictInBackground(
+            this.evictSessionsMatching({
+              shouldEvict: (connection) => connection.credentialId === event.credentialId,
+              shouldEvictPending: (_ws, pending) =>
+                pending.admission?.credentialId === event.credentialId,
+              closeReason: "Credential revoked",
+              logReason: "Session evicted after device credential revoked",
+              auditReason: "revoked",
+              broadcastServerInfo: true,
+            }),
+          );
+        });
         return;
       }
       if (event.kind === "account_updated") {

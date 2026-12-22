@@ -213,7 +213,8 @@ function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientC
     reconnect: { enabled: false },
     password: options.password,
     ...(input.deviceKeyStore ? { deviceKeyStore: input.deviceKeyStore } : {}),
-    ...(options.invite ? { invite: options.invite } : {}),
+    // Each invitation enrolls its own key: the saved one belongs to the account it already signs in.
+    ...(options.invite ? { invite: options.invite, deviceAuthMode: "enroll" as const } : {}),
     ...(input.serverId ? { serverId: input.serverId } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.trace ? { trace: options.trace } : {}),
@@ -282,15 +283,23 @@ export async function buildClientConfig(
   return buildRelayClientConfig({ connection, serverId, base });
 }
 
+export interface DaemonProbeResult<TClient extends DaemonProbeClient> {
+  client: TClient;
+  serverId: string;
+  hostname: string | null;
+  /** The daemon took the invitation. An older one admits the connection and leaves it unused. */
+  redeemedInvite: boolean;
+}
+
 export function connectAndProbe(
   config: DaemonClientConfig,
   timeoutMs: number,
-): Promise<{ client: DaemonClient; serverId: string; hostname: string | null }>;
+): Promise<DaemonProbeResult<DaemonClient>>;
 export function connectAndProbe<TClient extends DaemonProbeClient>(
   config: DaemonClientConfig,
   timeoutMs: number,
   deps: Pick<DaemonConnectionDependencies<TClient>, "createClient">,
-): Promise<{ client: TClient; serverId: string; hostname: string | null }>;
+): Promise<DaemonProbeResult<TClient>>;
 export function connectAndProbe(
   config: DaemonClientConfig,
   timeoutMs: number,
@@ -298,73 +307,78 @@ export function connectAndProbe(
     DaemonConnectionDependencies<DaemonProbeClient>,
     "createClient"
   > = defaultDaemonConnectionDependencies,
-): Promise<{ client: DaemonProbeClient; serverId: string; hostname: string | null }> {
-  const client = deps.createClient(config);
+): Promise<DaemonProbeResult<DaemonProbeClient>> {
+  let redeemedInvite = false;
+  const client = deps.createClient({
+    ...config,
+    onInviteConsumed: () => {
+      redeemedInvite = true;
+    },
+  });
 
-  return new Promise<{ client: DaemonProbeClient; serverId: string; hostname: string | null }>(
-    (resolve, reject) => {
-      const timer = setTimeout(() => {
-        void client.close().catch(() => undefined);
-        reject(
-          new DaemonConnectionTestError("Connection timed out", {
-            reason: "Connection timed out",
-            lastError: client.lastError ?? null,
-          }),
-        );
-      }, timeoutMs);
+  return new Promise<DaemonProbeResult<DaemonProbeClient>>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      void client.close().catch(() => undefined);
+      reject(
+        new DaemonConnectionTestError("Connection timed out", {
+          reason: "Connection timed out",
+          lastError: client.lastError ?? null,
+        }),
+      );
+    }, timeoutMs);
 
-      void client
-        .connect()
-        .then(() => {
-          clearTimeout(timer);
-          const serverInfo = client.getLastServerInfoMessage();
-          if (!serverInfo) {
-            void client.close().catch(() => undefined);
-            reject(
-              new DaemonConnectionTestError("Missing server info message", {
-                reason: "Missing server info message",
-                lastError: client.lastError ?? null,
-              }),
-            );
-            return;
-          }
-          resolve({
-            client,
-            serverId: serverInfo.serverId,
-            hostname: serverInfo.hostname,
-          });
-          return;
-        })
-        .catch((error) => {
-          clearTimeout(timer);
-          const reason = normalizeNonEmptyString(
-            error instanceof Error ? error.message : String(error),
-          );
-          const lastError = normalizeNonEmptyString(client.lastError);
-          const legacyAuthFailure =
-            getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
-          const helloRejection =
-            getDaemonHelloRejection(error) ??
-            client.helloRejection ??
-            (legacyAuthFailure
-              ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
-              : null);
-          const authFailureReason = deriveAuthFailureReason(helloRejection);
-          const message = helloRejection
-            ? createHelloRejectedError(helloRejection).message
-            : pickBestReason(reason, lastError);
+    void client
+      .connect()
+      .then(() => {
+        clearTimeout(timer);
+        const serverInfo = client.getLastServerInfoMessage();
+        if (!serverInfo) {
           void client.close().catch(() => undefined);
           reject(
-            new DaemonConnectionTestError(message, {
-              reason,
-              lastError,
-              helloRejection,
-              authFailureReason,
+            new DaemonConnectionTestError("Missing server info message", {
+              reason: "Missing server info message",
+              lastError: client.lastError ?? null,
             }),
           );
+          return;
+        }
+        resolve({
+          client,
+          serverId: serverInfo.serverId,
+          hostname: serverInfo.hostname,
+          redeemedInvite,
         });
-    },
-  );
+        return;
+      })
+      .catch((error) => {
+        clearTimeout(timer);
+        const reason = normalizeNonEmptyString(
+          error instanceof Error ? error.message : String(error),
+        );
+        const lastError = normalizeNonEmptyString(client.lastError);
+        const legacyAuthFailure =
+          getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
+        const helloRejection =
+          getDaemonHelloRejection(error) ??
+          client.helloRejection ??
+          (legacyAuthFailure
+            ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
+            : null);
+        const authFailureReason = deriveAuthFailureReason(helloRejection);
+        const message = helloRejection
+          ? createHelloRejectedError(helloRejection).message
+          : pickBestReason(reason, lastError);
+        void client.close().catch(() => undefined);
+        reject(
+          new DaemonConnectionTestError(message, {
+            reason,
+            lastError,
+            helloRejection,
+            authFailureReason,
+          }),
+        );
+      });
+  });
 }
 
 interface ProbeOptions {
@@ -387,17 +401,17 @@ function resolveTimeout(connection: HostConnection, options?: ProbeOptions): num
 export function connectToDaemon(
   connection: HostConnection,
   options?: ProbeOptions,
-): Promise<{ client: DaemonClient; serverId: string; hostname: string | null }>;
+): Promise<DaemonProbeResult<DaemonClient>>;
 export function connectToDaemon<TClient extends DaemonProbeClient>(
   connection: HostConnection,
   options: ProbeOptions | undefined,
   deps: DaemonConnectionDependencies<TClient>,
-): Promise<{ client: TClient; serverId: string; hostname: string | null }>;
+): Promise<DaemonProbeResult<TClient>>;
 export async function connectToDaemon(
   connection: HostConnection,
   options?: ProbeOptions,
   deps: DaemonConnectionDependencies<DaemonProbeClient> = defaultDaemonConnectionDependencies,
-): Promise<{ client: DaemonProbeClient; serverId: string; hostname: string | null }> {
+): Promise<DaemonProbeResult<DaemonProbeClient>> {
   const config = await buildClientConfig(connection, options?.serverId, options, deps);
   let serverId = options?.serverId;
   config.logger = deps.createLogger(() => serverId);
