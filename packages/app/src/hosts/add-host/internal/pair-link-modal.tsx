@@ -5,18 +5,15 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import Link from "lucide-react-native/icons/link";
 import type { HostProfile } from "@/types/host-connection";
-import { useHosts, useHostMutations, type PasswordRequiredPairing } from "@/runtime/host-runtime";
-import { resolveFriendlyHostName } from "./direct-connection";
+import { useHosts, useHostMutations, type PairingResume } from "@/runtime/host-runtime";
+import { describeWrongHostLink, linkHostName } from "./direct-connection";
+import type { PairingHostScope } from "./model";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { getIsElectron, isWeb } from "@/constants/platform";
-import {
-  canRecoverWithPassword,
-  resolveHostRefusal,
-  type HostRefusalPresentation,
-} from "@/hosts/host-refusal";
+import { canRecoverWithPassword, resolveHostRefusal } from "@/hosts/host-refusal";
+import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
-import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import { PairingTargetTracker } from "@/components/pair-link-credentials";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -38,8 +35,9 @@ const styles = StyleSheet.create((theme) => ({
 
 export interface PairLinkModalProps {
   visible: boolean;
-  /** Continues a confirmed pairing whose host asked for a password. */
-  passwordRequired?: PasswordRequiredPairing;
+  /** Starts from a link that already reached the app, and what its host answered. */
+  resume?: PairingResume;
+  scope?: PairingHostScope;
   onClose: () => void;
   onCancel?: () => void;
   onSaved?: (result: {
@@ -52,16 +50,18 @@ export interface PairLinkModalProps {
 
 export function PairLinkModal({
   visible,
-  passwordRequired,
+  resume,
+  scope,
   onClose,
   onCancel,
   onSaved,
 }: PairLinkModalProps) {
   return (
     <PairLinkModalContent
-      key={`${visible}:${passwordRequired?.link ?? ""}`}
+      key={`${visible}:${resume?.link ?? ""}`}
       visible={visible}
-      passwordRequired={passwordRequired}
+      resume={resume}
+      scope={scope}
       onClose={onClose}
       onCancel={onCancel}
       onSaved={onSaved}
@@ -71,7 +71,8 @@ export function PairLinkModal({
 
 function PairLinkModalContent({
   visible,
-  passwordRequired,
+  resume,
+  scope,
   onClose,
   onCancel,
   onSaved,
@@ -79,20 +80,22 @@ function PairLinkModalContent({
   const { t } = useTranslation();
   const daemons = useHosts();
   const { beginLinkPairing } = useHostMutations();
-  const [pairing] = useState(() => passwordRequired?.pairing ?? beginLinkPairing());
-  const initialUrl = passwordRequired?.link;
+  const [pairing] = useState(() => resume?.pairing ?? beginLinkPairing(scope));
+  const initialUrl = resume?.link;
   const isMobile = useIsCompactFormFactor();
 
   const offerUrlRef = useRef(initialUrl ?? "");
   const targetTracker = useRef(new PairingTargetTracker(initialUrl));
   const inputRef = useRef<EditingTextInputHandle>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [refusalPresentation, setRefusalPresentation] = useState<HostRefusalPresentation | null>(
-    null,
+  const [errorMessage, setErrorMessage] = useState(resume?.errorMessage ?? "");
+  const [rejection, setRejection] = useState<DaemonHelloRejection | null>(
+    resume?.helloRejection ?? null,
   );
   const [password, setPassword] = useState("");
-  const [needsPassword, setNeedsPassword] = useState(passwordRequired !== undefined);
+  const [needsPassword, setNeedsPassword] = useState(
+    () => rejection !== null && canRecoverWithPassword(rejection),
+  );
   const [passwordResetKey, resetPasswordInput] = useReducer((key: number) => key + 1, 0);
 
   const clearInput = useCallback(() => {
@@ -101,7 +104,7 @@ function PairLinkModalContent({
     inputRef.current?.replaceText("");
     setPassword("");
     setNeedsPassword(false);
-    setRefusalPresentation(null);
+    setRejection(null);
     resetPasswordInput();
   }, []);
 
@@ -122,8 +125,21 @@ function PairLinkModalContent({
   }, [isSaving, clearInput, onCancel, onClose]);
 
   const hostName = useCallback(
-    (link: string) => resolveFriendlyHostName(link, daemons) ?? t("pairing.unknownHost"),
-    [daemons, t],
+    (link: string) => scope?.hostLabel ?? linkHostName(link, daemons, t),
+    [daemons, scope, t],
+  );
+  const refusalPresentation = useMemo(
+    () =>
+      rejection
+        ? resolveHostRefusal({
+            rejection,
+            hostName: hostName(offerUrlRef.current),
+            t,
+            canUpdateApp: getIsElectron(),
+            canScanQr: !isWeb,
+          })
+        : null,
+    [hostName, rejection, t],
   );
 
   const handleSave = useCallback(
@@ -142,27 +158,26 @@ function PairLinkModalContent({
       try {
         setIsSaving(true);
         setErrorMessage("");
-        setRefusalPresentation(null);
+        setRejection(null);
         const result = await pairing.submit(raw, password || undefined);
         if (result.status === "cancelled") return;
+        if (result.status === "password_required" || result.status === "refused") {
+          setRejection(result.helloRejection);
+          setNeedsPassword(result.status === "password_required");
+          return;
+        }
+        if (result.status === "wrong_host") {
+          const hostLabel = scope?.hostLabel ?? t("pairing.unknownHost");
+          setErrorMessage(
+            describeWrongHostLink({ serverId: result.serverId, hostLabel, hosts: daemons, t }),
+          );
+          return;
+        }
         const { profile, serverId, hostname } = result;
         const isNewHost = !daemons.some((daemon) => daemon.serverId === serverId);
         onSaved?.({ profile, serverId, hostname, isNewHost });
         handleClose();
       } catch (error) {
-        const rejection = getConnectionHelloRejection(error);
-        if (rejection) {
-          const presentation = resolveHostRefusal({
-            rejection,
-            hostName: hostName(raw),
-            t,
-            canUpdateApp: getIsElectron(),
-            canScanQr: !isWeb,
-          });
-          setRefusalPresentation(presentation);
-          setNeedsPassword(canRecoverWithPassword(rejection));
-          return;
-        }
         const message =
           error instanceof Error ? error.message : t("pairing.link.errors.unableToPair");
         setErrorMessage(message);
@@ -173,7 +188,7 @@ function PairLinkModalContent({
         setIsSaving(false);
       }
     },
-    [daemons, handleClose, hostName, isMobile, isSaving, onSaved, password, t, pairing],
+    [daemons, handleClose, isMobile, isSaving, onSaved, password, scope, t, pairing],
   );
 
   const handleChangeOfferUrl = useCallback((next: string) => {
@@ -182,7 +197,7 @@ function PairLinkModalContent({
       setNeedsPassword(false);
       resetPasswordInput();
       setErrorMessage("");
-      setRefusalPresentation(null);
+      setRejection(null);
     }
     offerUrlRef.current = next;
   }, []);

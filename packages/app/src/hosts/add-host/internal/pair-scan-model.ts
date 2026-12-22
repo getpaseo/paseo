@@ -1,8 +1,6 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
-import type { ConnectionLinkImport, PasswordRequiredPairing } from "@/runtime/host-runtime";
+import type { ConnectionLinkImport, PairingResume } from "@/runtime/host-runtime";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
-import { uriHostLabel } from "./direct-connection";
-import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 
 /**
  * One visit to the QR scan screen. The camera reports every frame that shows
@@ -14,12 +12,15 @@ import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 export type PairScanState =
   | { status: "scanning" }
   | { status: "pairing" }
-  | { status: "passwordRequired"; passwordRequired: PasswordRequiredPairing }
+  | { status: "passwordRequired"; resume: PairingResume }
   | {
       status: "stopped";
       error: string | null;
-      helloRejection?: DaemonHelloRejection | null;
-      hostName?: string;
+      /** What the scanned link's host answered, when it would not admit this device. */
+      helloRejection?: DaemonHelloRejection;
+      link?: string;
+      /** The code names another host than the scan is scoped to. */
+      wrongHost?: { serverId: string | null };
     }
   | { status: "connected" };
 
@@ -64,19 +65,23 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
         return;
       }
       if (outcome.status === "password_required") {
-        const { link: passwordLink, pairing } = outcome;
-        publish({ status: "passwordRequired", passwordRequired: { link: passwordLink, pairing } });
+        const { link: passwordLink, pairing, helloRejection } = outcome;
+        const resume = { link: passwordLink, pairing, helloRejection };
+        publish({ status: "passwordRequired", resume });
+        return;
+      }
+      if (outcome.status === "refused") {
+        const { helloRejection } = outcome;
+        publish({ status: "stopped", error: null, helloRejection, link });
+        return;
+      }
+      if (outcome.status === "wrong_host") {
+        publish({ status: "stopped", error: null, wrongHost: { serverId: outcome.serverId } });
         return;
       }
       publish({ status: "stopped", error: null });
     } catch (error) {
-      const helloRejection = getConnectionHelloRejection(error);
-      publish({
-        status: "stopped",
-        error: error instanceof Error ? error.message : String(error),
-        helloRejection,
-        hostName: hostNameFromLink(link),
-      });
+      publish({ status: "stopped", error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -112,8 +117,4 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 function pairingLinkFromScan(data: string): string | null {
   const raw = data.trim();
   return isImportableConnectionLink(raw) ? raw : null;
-}
-
-function hostNameFromLink(link: string): string {
-  return uriHostLabel(link) ?? "host";
 }

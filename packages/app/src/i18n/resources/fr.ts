@@ -2540,6 +2540,11 @@ export const fr: TranslationResources = {
       label: "Mot de passe de l’hôte",
     },
     hostConfirmation: {
+      addressLabel: "Adresse",
+      replaceLogin: {
+        title: "Remplacer votre connexion ?",
+        description: "Ouvrir ce lien remplace votre connexion actuelle sur “{{label}}”.",
+      },
       title: "Se connecter à cet hôte ?",
       description:
         "Cet hôte pourra exécuter du code dans cette app et accéder à vos autres hôtes connectés. Ne vous connectez que si vous le reconnaissez.",
@@ -2651,6 +2656,8 @@ export const fr: TranslationResources = {
       helper: "Collez le lien d’association fourni par votre serveur.",
       label: "Lien d’association",
       errors: {
+        wrongHost: "Ce lien est destiné à {{other}}, pas à {{host}}.",
+        anotherHost: "un autre hôte",
         required: "Collez un lien d’association (.../#offer=...)",
         missingOffer: "Le lien doit contenir #offer=...",
         emptyOffer: "Le contenu de l’offre est vide",
@@ -4062,6 +4069,10 @@ export const fr: TranslationResources = {
           localHint: "Supprime localhost de cet appareil et arrête le daemon intégré",
           localConfirmTitle: "Supprimer la connexion localhost et arrêter le daemon ?",
           confirmMessage: "Supprimer {{name}} ? Ses connexions enregistrées seront supprimées.",
+          confirmRevokeMessage:
+            "Les connexions enregistrées de {{name}} seront supprimées et l’accès de cet appareil sera révoqué.",
+          leaveAction: "Quitter l’hôte",
+          leaveTitle: "Quitter l’hôte",
           localConfirmMessage:
             "La connexion localhost sera supprimée, la gestion du daemon intégré désactivée et le daemon géré arrêté. Les hôtes distants restent connectés.",
           errorTitle: "Erreur",

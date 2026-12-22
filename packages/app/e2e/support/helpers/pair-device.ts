@@ -22,11 +22,8 @@ interface PairingHostInput {
   endpoint: string;
 }
 
-export async function prepareLocalPairingHost(
-  page: Page,
-  daemon: IsolatedHostDaemon | OutdatedDaemon,
-  additionalHosts: PairingHostInput[] = [],
-): Promise<void> {
+/** Makes the app behave like the desktop app whose own daemon is `serverId`. */
+export async function installDesktopWithLocalDaemon(page: Page, serverId: string): Promise<void> {
   await page.addInitScript((localServerId) => {
     (window as unknown as { paseoDesktop: unknown }).paseoDesktop = {
       platform: "darwin",
@@ -60,7 +57,15 @@ export async function prepareLocalPairingHost(
         },
       },
     };
-  }, daemon.serverId);
+  }, serverId);
+}
+
+export async function prepareLocalPairingHost(
+  page: Page,
+  daemon: IsolatedHostDaemon | OutdatedDaemon,
+  additionalHosts: PairingHostInput[] = [],
+): Promise<void> {
+  await installDesktopWithLocalDaemon(page, daemon.serverId);
 
   await preparePairingHost(page, daemon, additionalHosts);
 }

@@ -8,11 +8,11 @@ import {
 
 /**
  * The question shown before a pairing link adds a host that is not saved,
- * adds or changes a route to a saved host, or replaces a saved host's daemon
- * key. Fingerprints are grouped daemon public keys the user can compare with
- * the one their daemon shows.
+ * adds or changes a route to a saved host, replaces a saved host's daemon
+ * key, or signs a saved host in again. Fingerprints are grouped daemon public
+ * keys the user can compare with the one their daemon shows.
  */
-type HostConfirmationQuestion = {
+type RelayQuestion = {
   serverId: string;
   /** Fingerprint of the key in the link. */
   keyFingerprint: string;
@@ -20,10 +20,22 @@ type HostConfirmationQuestion = {
 } & (
   | { kind: "newHost" }
   /** The saved host has no relay key yet, or the link uses its key through another relay or TLS setting. */
-  | { kind: "changedConnection"; savedLabel: string }
+  | { kind: "changedConnection"; savedLabel: string; replacesLogin?: true }
   /** The saved host uses a different relay key. Approving replaces it and clears the saved password. */
-  | { kind: "keyChanged"; savedLabel: string; savedKeyFingerprint: string }
+  | { kind: "keyChanged"; savedLabel: string; savedKeyFingerprint: string; replacesLogin?: true }
+  /** A link from outside signs in again to a saved host over a route it already has. */
+  | { kind: "replaceLogin"; savedLabel: string }
 );
+
+/** The same as `replaceLogin` for a direct address, which carries no daemon key. */
+interface DirectLoginQuestion {
+  kind: "replaceLogin";
+  serverId: string;
+  savedLabel: string;
+  directEndpoint: string;
+}
+
+type HostConfirmationQuestion = RelayQuestion | DirectLoginQuestion;
 
 export type HostConfirmationRequest = HostConfirmationQuestion & {
   /** Identifies this question, so an answer shown for it never answers a newer one. */
@@ -65,11 +77,35 @@ export class HostConfirmations {
     current.resolve(approved);
   }
 
-  /** Resolves true without asking when the link matches a saved host exactly. */
-  confirmLink(offer: ConnectionOffer, savedHosts: HostProfile[]): Promise<boolean> {
-    const question = describeLink(offer, savedHosts);
+  /**
+   * Resolves true without asking when the link matches a saved host exactly, unless it would also
+   * replace that host's login.
+   */
+  confirmLink(
+    offer: ConnectionOffer,
+    savedHosts: HostProfile[],
+    options: { replacesLogin: boolean },
+  ): Promise<boolean> {
+    const question = describeLink(offer, savedHosts, options.replacesLogin);
     if (!question) return Promise.resolve(true);
     return this.ask({ ...question, id: this.nextRequestId++ });
+  }
+
+  /** Asks before a link signs in again to the saved host that uses `endpoint`. */
+  confirmDirectLogin(endpoint: string, savedHosts: HostProfile[]): Promise<boolean> {
+    const savedHost = savedHosts.find((host) =>
+      host.connections.some(
+        (connection) => connection.type === "directTcp" && connection.endpoint === endpoint,
+      ),
+    );
+    if (!savedHost) return Promise.resolve(true);
+    return this.ask({
+      kind: "replaceLogin",
+      serverId: savedHost.serverId,
+      savedLabel: savedHost.label,
+      directEndpoint: endpoint,
+      id: this.nextRequestId++,
+    });
   }
 
   private ask(request: HostConfirmationRequest): Promise<boolean> {
@@ -88,11 +124,12 @@ export class HostConfirmations {
   }
 }
 
-/** What to ask about a pairing link, or null when it matches a saved host exactly. */
+/** What to ask about a pairing link, or null when there is nothing to ask. */
 function describeLink(
   offer: ConnectionOffer,
   savedHosts: HostProfile[],
-): HostConfirmationQuestion | null {
+  replacesLogin: boolean,
+): RelayQuestion | null {
   const connection = relayConnectionFromOffer(offer);
   const link = {
     serverId: offer.serverId,
@@ -101,17 +138,23 @@ function describeLink(
   };
   const savedHost = savedHosts.find((host) => host.serverId === offer.serverId);
   if (!savedHost) return { ...link, kind: "newHost" };
+  const saved = {
+    savedLabel: savedHost.label,
+    ...(replacesLogin ? { replacesLogin: true as const } : {}),
+  };
   const replacedKey = findReplacedRelayKey(savedHost.connections, connection.daemonPublicKeyB64);
   if (replacedKey !== null) {
     return {
       ...link,
+      ...saved,
       kind: "keyChanged",
-      savedLabel: savedHost.label,
       savedKeyFingerprint: formatDaemonKeyFingerprint(replacedKey),
     };
   }
-  if (hostHasConnection(savedHost, connection)) return null;
-  return { ...link, kind: "changedConnection", savedLabel: savedHost.label };
+  if (!hostHasConnection(savedHost, connection)) {
+    return { ...link, ...saved, kind: "changedConnection" };
+  }
+  return replacesLogin ? { ...link, kind: "replaceLogin", savedLabel: savedHost.label } : null;
 }
 
 /**

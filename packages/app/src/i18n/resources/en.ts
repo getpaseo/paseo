@@ -2487,6 +2487,11 @@ export const en = {
       label: "Host password",
     },
     hostConfirmation: {
+      addressLabel: "Address",
+      replaceLogin: {
+        title: "Replace your login?",
+        description: "Opening this link replaces your current login on “{{label}}”.",
+      },
       title: "Connect to this host?",
       description:
         "This host will be able to run code in this app and reach your other connected hosts. Only connect if you recognize it.",
@@ -2597,6 +2602,8 @@ export const en = {
       helper: "Paste the pairing link from your server.",
       label: "Pairing link",
       errors: {
+        wrongHost: "This link is for {{other}}, not {{host}}.",
+        anotherHost: "another host",
         required: "Paste a pairing link (.../#offer=...)",
         missingOffer: "Link must include #offer=...",
         emptyOffer: "Offer payload is empty",
@@ -4078,6 +4085,10 @@ export const en = {
           localHint: "Removes localhost from this device and stops the built-in daemon",
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "Remove {{name}}? This will delete its saved connections.",
+          confirmRevokeMessage:
+            "This deletes the saved connections for {{name}} and revokes this device's access.",
+          leaveAction: "Leave host",
+          leaveTitle: "Leave host",
           localConfirmMessage:
             "This will remove the localhost connection, turn off built-in daemon management, and stop the managed daemon. Remote hosts remain connected.",
           errorTitle: "Error",

@@ -6,22 +6,6 @@ export interface LinkedHost {
   daemonPublicKeyB64: string;
 }
 
-/**
- * A pairing link that opens on the settings page. `/` redirects to
- * `/new` on its own, so starting in settings leaves the pairing link
- * as the only thing that can move the app to `/new`.
- */
-export function buildPairingLink(host: LinkedHost): string {
-  const offer = {
-    v: 2,
-    serverId: host.serverId,
-    daemonPublicKeyB64: host.daemonPublicKeyB64,
-    relay: { endpoint: host.relayEndpoint, useTls: false },
-  };
-  const encoded = Buffer.from(JSON.stringify(offer), "utf8").toString("base64url");
-  return `/settings/general#offer=${encoded}`;
-}
-
 /** Loads the app from a pairing link, the way opening the link in a browser does. */
 export async function openPairingLink(page: Page, link: string): Promise<void> {
   // Leave the link's page first so the link always loads the app from scratch.
@@ -53,6 +37,13 @@ export async function expectHostConfirmationFor(page: Page, host: LinkedHost): P
   });
   await expect(sheet.getByTestId("host-confirmation-server-id")).toHaveText(host.serverId);
   await expect(sheet.getByTestId("host-confirmation-relay")).toHaveText(host.relayEndpoint);
+}
+
+/** A daemon key as the confirmation sheet shortens it. */
+export function daemonKeyFingerprint(daemonPublicKeyB64: string): string {
+  const key = daemonPublicKeyB64.replace(/[^A-Za-z0-9]/g, "");
+  const group = (value: string) => value.replace(/(.{4})/g, "$1 ").trim();
+  return `${group(key.slice(0, 8))} … ${group(key.slice(-8))}`;
 }
 
 /** The warning shown when a link names a saved host but carries a different daemon key. */

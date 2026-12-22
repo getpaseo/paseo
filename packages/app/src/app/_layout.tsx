@@ -14,7 +14,7 @@ import {
 } from "@/shell-layout/provider";
 import { RegionSlot } from "@/shell-layout/region-slot";
 import type { ShellIntent } from "@/shell-layout/types";
-import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
+import { AddHostProvider, AddHostFlowHost, useOpenAddHost } from "@/hosts/add-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
 import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-workspace-explorer-intent";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -35,7 +35,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -91,7 +90,7 @@ import { isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
-import { ToastProvider, useToast } from "@/contexts/toast-context";
+import { ToastProvider } from "@/contexts/toast-context";
 import { WorkspaceTabCloseErrorToasts } from "@/workspace-tabs/close";
 import { VoiceProvider } from "@/contexts/voice-context";
 import {
@@ -150,6 +149,7 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
   useHosts,
+  type PairingResume,
 } from "@/runtime/host-runtime";
 import { getDaemonStartService } from "@/runtime/daemon-start-service";
 import {
@@ -722,29 +722,34 @@ function DesktopWindowControlsSync() {
 
 function OfferLinkListener() {
   const router = useRouter();
-  // The toast API changes with the language, and the pairing link must not be read again for that.
-  const toast = useToast();
-  const toastRef = useRef(toast);
-  toastRef.current = toast;
+  const openAddHost = useOpenAddHost();
 
   useEffect(() => {
     let cancelled = false;
+    const openHost = (serverId: string) => router.replace(buildNewWorkspaceRoute({ serverId }));
+    // A link that could not pair stays in the pairing sheet, with what went wrong and a way on.
+    const openPairingSheet = (resume: PairingResume) =>
+      openAddHost({ method: "link", resume, onAdded: openHost });
     const handleUrl = async (url: string | null) => {
       if (!url) return;
       if (!url.includes("#offer=") && !url.includes("#connect=") && !url.startsWith("relay://"))
         return;
       try {
-        const result = await getHostRuntimeStore().importConnectionLink(url, "openProject");
-        if (!cancelled && result.status === "connected") {
-          router.replace(buildNewWorkspaceRoute({ serverId: result.serverId }));
+        const result = await getHostRuntimeStore().importConnectionLink(url);
+        if (cancelled) return;
+        if (result.status === "connected") {
+          openHost(result.serverId);
+          return;
+        }
+        if (result.status === "password_required" || result.status === "refused") {
+          const { link, pairing, helloRejection } = result;
+          openPairingSheet({ link, pairing, helloRejection });
         }
       } catch (error) {
         console.warn("[OfferLinkListener] Pairing link failed", error);
-        if (!cancelled) {
-          toastRef.current.error(
-            error instanceof Error ? error.message : "Could not open the pairing link",
-          );
-        }
+        if (cancelled) return;
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        openPairingSheet({ link: url, errorMessage });
       }
     };
 
@@ -760,7 +765,7 @@ function OfferLinkListener() {
       cancelled = true;
       subscription.remove();
     };
-  }, [router]);
+  }, [openAddHost, router]);
 
   return null;
 }

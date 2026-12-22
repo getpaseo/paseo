@@ -2520,6 +2520,11 @@ export const es: TranslationResources = {
       label: "Contraseña del host",
     },
     hostConfirmation: {
+      addressLabel: "Dirección",
+      replaceLogin: {
+        title: "¿Sustituir tu sesión?",
+        description: "Abrir este enlace sustituye tu sesión actual en “{{label}}”.",
+      },
       title: "¿Conectar con este host?",
       description:
         "Este host podrá ejecutar código en esta app y acceder a tus otros hosts conectados. Conéctate solo si lo reconoces.",
@@ -2631,6 +2636,8 @@ export const es: TranslationResources = {
       helper: "Pegue el enlace de emparejamiento de su servidor.",
       label: "Enlace de emparejamiento",
       errors: {
+        wrongHost: "Este enlace es para {{other}}, no para {{host}}.",
+        anotherHost: "otro host",
         required: "Pegue un enlace de emparejamiento (.../#offer=...)",
         missingOffer: "El enlace debe incluir#offer=...",
         emptyOffer: "La carga útil de la oferta está vacía",
@@ -3985,6 +3992,10 @@ export const es: TranslationResources = {
           localHint: "Removes localhost from this device and stops the built-in daemon",
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "¿Quitar{{name}}? Esto eliminará sus conexiones guardadas.",
+          confirmRevokeMessage:
+            "Se borrarán las conexiones guardadas de {{name}} y se revocará el acceso de este dispositivo.",
+          leaveAction: "Salir del host",
+          leaveTitle: "Salir del host",
           localConfirmMessage:
             "This will remove the localhost connection, turn off built-in daemon management, and stop the managed daemon. Remote hosts remain connected.",
           errorTitle: "Error",

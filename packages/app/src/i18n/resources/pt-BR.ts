@@ -2502,6 +2502,11 @@ export const ptBR: TranslationResources = {
       label: "Senha do host",
     },
     hostConfirmation: {
+      addressLabel: "Endereço",
+      replaceLogin: {
+        title: "Substituir seu login?",
+        description: "Abrir este link substitui seu login atual em “{{label}}”.",
+      },
       title: "Conectar a este host?",
       description:
         "Este host poderá executar código neste app e acessar seus outros hosts conectados. Conecte apenas se você o reconhecer.",
@@ -2613,6 +2618,8 @@ export const ptBR: TranslationResources = {
       helper: "Cole o link de pareamento do seu servidor.",
       label: "Link de pareamento",
       errors: {
+        wrongHost: "Este link é para {{other}}, não para {{host}}.",
+        anotherHost: "outro host",
         required: "Cole um link de pareamento (.../#offer=...)",
         missingOffer: "O link deve incluir #offer=...",
         emptyOffer: "O payload da oferta está vazio",
@@ -3967,6 +3974,10 @@ export const ptBR: TranslationResources = {
           localHint: "Remove localhost deste dispositivo e interrompe o daemon integrado",
           localConfirmTitle: "Remover conexão localhost e parar daemon?",
           confirmMessage: "Remover {{name}}? Isso excluirá suas conexões salvas.",
+          confirmRevokeMessage:
+            "Isso excluirá as conexões salvas de {{name}} e revogará o acesso deste dispositivo.",
+          leaveAction: "Sair do host",
+          leaveTitle: "Sair do host",
           localConfirmMessage:
             "Isso vai remover a conexão localhost, desativar o gerenciamento do daemon integrado e parar o daemon gerenciado. Hosts remotos permanecem conectados.",
           errorTitle: "Erro",

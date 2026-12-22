@@ -177,7 +177,7 @@ function holdsAllOf(entry: AccessAccountEntry, context: Context): boolean {
   return (entry.permissions ?? []).every((permission) => held.includes(permission));
 }
 
-function roleOfEntry(entry: Pick<AccessAccountEntry, "id" | "permissions">): AccountRole {
+export function roleOfEntry(entry: { id: string; permissions?: readonly string[] }): AccountRole {
   return entry.id === BUILT_IN_OWNER_ID || entry.permissions?.includes("access.manage")
     ? "owner"
     : "collaborator";

@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useReducer, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
+import { usePathname, useRouter } from "expo-router";
 import AlertTriangle from "lucide-react-native/icons/triangle-alert";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
@@ -24,6 +25,8 @@ import {
 } from "@/hosts/host-refusal";
 import { useHostRefusalAction } from "@/hosts/host-refusal-alert";
 import { HostRefusalFollowUps } from "@/hosts/host-refusal-body";
+import { RemoveHostSheet } from "@/hosts/remove-host-sheet";
+import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import {
   clearHostRefusalFailed,
   clearManualHostRefusalOpen,
@@ -44,6 +47,7 @@ import {
   useHosts,
 } from "@/runtime/host-runtime";
 import type { ShortcutKey } from "@/utils/format-shortcut";
+import { buildClientHostSettingsRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 const NO_SHORTCUT: ShortcutKey[] = [];
@@ -466,8 +470,75 @@ function HostRefusalSheet({
             testIDPrefix="host-refusal-sheet"
           />
         )}
+
+        <RefusalRemoveHost
+          serverId={serverId}
+          rejection={effectiveRejection}
+          size={controlSize}
+          disabled={isSubmitting}
+        />
       </View>
     </AdaptiveModalSheet>
+  );
+}
+
+const REMOVABLE_REFUSALS: ReadonlySet<string> = new Set([
+  "account_revoked",
+  "credential_revoked",
+  "auth_required",
+]);
+
+/** Lets the user drop a host that no longer admits this device. */
+function RefusalRemoveHost({
+  serverId,
+  rejection,
+  size,
+  disabled,
+}: {
+  serverId: string;
+  rejection: DaemonHelloRejection;
+  size: "sm" | "md";
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  const host = useHosts().find((entry) => entry.serverId === serverId);
+  // The desktop's own daemon is not a saved connection to throw away. A refused host has sent no
+  // `serverInfo`, so the desktop's own record says which one it is.
+  const localServerId = useLocalDaemonServerId();
+  const [isConfirming, setIsConfirming] = useState(false);
+  const handlePress = useCallback(() => setIsConfirming(true), []);
+  const handleClose = useCallback(() => setIsConfirming(false), []);
+  const router = useRouter();
+  const pathname = usePathname();
+  const handleRemoved = useCallback(() => {
+    // The removed host's own settings page has nothing left to show.
+    if (pathname !== buildClientHostSettingsRoute(serverId)) return;
+    router.replace(buildSettingsSectionRoute("hosts"));
+  }, [pathname, router, serverId]);
+
+  if (!host || serverId === localServerId || !REMOVABLE_REFUSALS.has(rejection.reason)) return null;
+
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size={size}
+        textStyle={styles.destructiveText}
+        onPress={handlePress}
+        disabled={disabled}
+        testID="host-refusal-sheet-remove-host"
+      >
+        {t("settings.host.daemon.remove.title")}
+      </Button>
+      {isConfirming ? (
+        <RemoveHostSheet
+          host={host}
+          isLocalDaemon={false}
+          onClose={handleClose}
+          onRemoved={handleRemoved}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -578,6 +649,9 @@ function HostRefusalPasswordField({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  destructiveText: {
+    color: theme.colors.destructive,
+  },
   content: {
     gap: theme.spacing[4],
   },

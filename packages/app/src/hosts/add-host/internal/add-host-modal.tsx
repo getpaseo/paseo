@@ -18,6 +18,7 @@ import Form from "lucide-react-native/icons/form";
 import Link from "lucide-react-native/icons/link";
 import Link2 from "lucide-react-native/icons/link-2";
 import type { HostProfile } from "@/types/host-connection";
+import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { useHosts, useHostMutations, type LinkPairingResult } from "@/runtime/host-runtime";
 import { buildConnectionFailureCopy } from "@/components/connection-failure-copy";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -46,7 +47,7 @@ import {
   promptForPassword,
   resolveConnection,
   switchMode,
-  resolveFriendlyHostName,
+  linkHostName,
   changesTarget,
   type DirectConnectionForm,
   type DirectConnectionInput,
@@ -220,9 +221,24 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     (onCancel ?? onClose)();
   }, [isSaving, onCancel, onClose]);
 
-  const hostName = useCallback(
-    (link: string) => resolveFriendlyHostName(link, daemons) ?? t("pairing.unknownHost"),
-    [daemons, t],
+  const showRefusal = useCallback(
+    (connection: ResolvedDirectConnection, rejection: DaemonHelloRejection) => {
+      const link = connection.kind === "relay" ? connection.link : connection.uri;
+      setRefusalPresentation(
+        resolveHostRefusal({
+          rejection,
+          hostName: linkHostName(link, daemons, t),
+          t,
+          canUpdateApp: getIsElectron(),
+          canScanQr: !isWeb,
+        }),
+      );
+      // URI mode has no Password field, so a password refusal asks for it here.
+      if (input.mode === "uri" && canRecoverWithPassword(rejection)) {
+        setInput((current) => promptForPassword(current));
+      }
+    },
+    [daemons, input.mode, t],
   );
 
   const commitInput = useCallback(
@@ -240,26 +256,23 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
   );
 
   const connect = useCallback(
-    async (connection: ResolvedDirectConnection) => {
+    async (connection: ResolvedDirectConnection): Promise<LinkPairingResult> => {
       // A connection that redeems an invite goes through the pairing flow.
-      const outcome = (result: LinkPairingResult) =>
-        result.status === "cancelled" ? null : result;
       if (connection.kind === "relay") {
-        return outcome(await linkPairing.submit(connection.link, connection.password));
+        return linkPairing.submit(connection.link, connection.password);
       }
       if (connection.invite) {
-        return outcome(
-          await linkPairing.submitDirectInvite(
-            { endpoint: connection.endpoint, useTls: connection.useTls, invite: connection.invite },
-            connection.password,
-          ),
+        return linkPairing.submitDirectInvite(
+          { endpoint: connection.endpoint, useTls: connection.useTls, invite: connection.invite },
+          connection.password,
         );
       }
-      return probeAndUpsertDirectConnection({
+      const added = await probeAndUpsertDirectConnection({
         endpoint: connection.endpoint,
         useTls: connection.useTls,
         ...(connection.password ? { password: connection.password } : {}),
       });
+      return { status: "connected", ...added };
     },
     [linkPairing, probeAndUpsertDirectConnection],
   );
@@ -304,7 +317,12 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       setErrorMessage("");
       setRefusalPresentation(null);
       const result = await connect(connection);
-      if (!result) return;
+      if (result.status === "password_required" || result.status === "refused") {
+        showRefusal(connection, result.helloRejection);
+        return;
+      }
+      // Cancelled. `wrong_host` needs a flow scoped to one host, which this form never is.
+      if (result.status !== "connected") return;
       const { profile, serverId, hostname } = result;
       const isNewHost = !daemons.some((daemon) => daemon.serverId === serverId);
       onSaved?.({ profile, serverId, hostname, isNewHost });
@@ -312,20 +330,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     } catch (error) {
       const rejection = getConnectionHelloRejection(error);
       if (rejection) {
-        const link = connection.kind === "relay" ? connection.link : connection.uri;
-        setRefusalPresentation(
-          resolveHostRefusal({
-            rejection,
-            hostName: hostName(link),
-            t,
-            canUpdateApp: getIsElectron(),
-            canScanQr: !isWeb,
-          }),
-        );
-        // URI mode has no Password field, so a password refusal asks for it here.
-        if (input.mode === "uri" && canRecoverWithPassword(rejection)) {
-          setInput((current) => promptForPassword(current));
-        }
+        showRefusal(connection, rejection);
         return;
       }
       const message = describeFailure(connection, error);
@@ -342,11 +347,11 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     describeFailure,
     directConnectionLabels,
     handleClose,
-    hostName,
     input,
     isMobile,
     isSaving,
     onSaved,
+    showRefusal,
     t,
   ]);
 
@@ -442,7 +447,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
         <View key="uri" style={uriBodyStyle}>
           <DirectUriFields
             input={input}
-            promptHostName={hostName(input.uri)}
+            promptHostName={linkHostName(input.uri, daemons, t)}
             isSaving={isSaving}
             fieldEvents={fieldEvents}
             onChange={commitInput}

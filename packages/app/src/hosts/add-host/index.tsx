@@ -24,6 +24,8 @@ export function AddHostFlowHost() {
   return session ? <AddHostSessionView key={session.id} session={session} /> : null;
 }
 
+export type { PairingHostScope } from "./internal/model";
+
 export function useAddHost({ method, onAdded, onDismiss }: AddHostOptions = {}) {
   const flow = useContext(Context);
   if (!flow) throw new Error("useAddHost requires AddHostProvider");
@@ -48,9 +50,10 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
   const link = useCallback(() => session.choose("link"), [session]);
   const scan = useCallback(() => session.choose("scan"), [session]);
   const scanned = useCallback((serverId: string) => session.complete({ serverId }), [session]);
+  const leave = session.isTargeted ? session.close : back;
   const header = useMemo(
-    () => ({ title: t("pairing.scan.title"), back: { onPress: back } }),
-    [t, back],
+    () => ({ title: t("pairing.scan.title"), back: { onPress: leave } }),
+    [t, leave],
   );
   return (
     <>
@@ -76,8 +79,10 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
       />
       <PairLinkModal
         visible={method === "link"}
+        resume={session.resume}
+        scope={session.scope}
         onClose={session.close}
-        onCancel={back}
+        onCancel={leave}
         onSaved={session.complete}
       />
       {method === "scan" ? (
@@ -89,7 +94,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
           snapPoints={SCAN_SNAP_POINTS}
           desktopHeight="85%"
         >
-          <PairScanContent onConnected={scanned} onClose={back} />
+          <PairScanContent scope={session.scope} onConnected={scanned} onClose={leave} />
         </AdaptiveModalSheet>
       ) : null}
     </>

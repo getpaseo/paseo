@@ -18,12 +18,8 @@ export function HostConfirmationSheet() {
   const connect = useCallback(() => answer(true), [answer]);
   const keyChanged = pending?.kind === "keyChanged";
   const header = useMemo<SheetHeader>(
-    () => ({
-      title: keyChanged
-        ? t("pairing.hostConfirmation.keyChanged.title")
-        : t("pairing.hostConfirmation.title"),
-    }),
-    [keyChanged, t],
+    () => ({ title: describeTitle(pending?.kind, t) }),
+    [pending?.kind, t],
   );
 
   if (!pending) return null;
@@ -45,35 +41,24 @@ export function HostConfirmationSheet() {
             testID="host-confirmation-saved-host"
           />
         )}
-        {pending.kind === "keyChanged" ? (
+        {"directEndpoint" in pending ? (
           <DetailRow
-            label={t("pairing.hostConfirmation.keyChanged.savedKeyLabel")}
-            value={pending.savedKeyFingerprint}
-            testID="host-confirmation-saved-fingerprint"
-          />
-        ) : null}
-        {pending.kind === "keyChanged" ? (
-          <DetailRow
-            label={t("pairing.hostConfirmation.keyChanged.newKeyLabel")}
-            value={pending.keyFingerprint}
-            testID="host-confirmation-fingerprint"
+            label={t("pairing.hostConfirmation.addressLabel")}
+            value={pending.directEndpoint}
+            testID="host-confirmation-address"
           />
         ) : (
-          <DetailRow
-            label={t("pairing.hostConfirmation.fingerprintLabel")}
-            value={pending.keyFingerprint}
-            testID="host-confirmation-fingerprint"
-          />
+          <RelayDetailRows request={pending} />
         )}
-        <DetailRow
-          label={t("pairing.hostConfirmation.relayLabel")}
-          value={pending.relayEndpoint}
-          testID="host-confirmation-relay"
-        />
       </SettingsCard>
       {keyChanged ? (
         <Text style={styles.confirmText}>
           {t("pairing.hostConfirmation.keyChanged.passwordNote")}
+        </Text>
+      ) : null}
+      {"replacesLogin" in pending && pending.replacesLogin ? (
+        <Text style={styles.confirmText}>
+          {t("pairing.hostConfirmation.replaceLogin.description", { label: pending.savedLabel })}
         </Text>
       ) : null}
       <View style={styles.confirmActions}>
@@ -121,7 +106,47 @@ export function HostConfirmationSheet() {
   );
 }
 
+type RelayConfirmationRequest = Exclude<HostConfirmationRequest, { directEndpoint: string }>;
+
+function RelayDetailRows({ request }: { request: RelayConfirmationRequest }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {request.kind === "keyChanged" ? (
+        <DetailRow
+          label={t("pairing.hostConfirmation.keyChanged.savedKeyLabel")}
+          value={request.savedKeyFingerprint}
+          testID="host-confirmation-saved-fingerprint"
+        />
+      ) : null}
+      <DetailRow
+        label={
+          request.kind === "keyChanged"
+            ? t("pairing.hostConfirmation.keyChanged.newKeyLabel")
+            : t("pairing.hostConfirmation.fingerprintLabel")
+        }
+        value={request.keyFingerprint}
+        testID="host-confirmation-fingerprint"
+      />
+      <DetailRow
+        label={t("pairing.hostConfirmation.relayLabel")}
+        value={request.relayEndpoint}
+        testID="host-confirmation-relay"
+      />
+    </>
+  );
+}
+
+function describeTitle(kind: HostConfirmationRequest["kind"] | undefined, t: TFunction): string {
+  if (kind === "keyChanged") return t("pairing.hostConfirmation.keyChanged.title");
+  if (kind === "replaceLogin") return t("pairing.hostConfirmation.replaceLogin.title");
+  return t("pairing.hostConfirmation.title");
+}
+
 function describeRequest(request: HostConfirmationRequest, t: TFunction): string {
+  if (request.kind === "replaceLogin") {
+    return t("pairing.hostConfirmation.replaceLogin.description", { label: request.savedLabel });
+  }
   if (request.kind === "keyChanged") {
     return t("pairing.hostConfirmation.keyChanged.description", { label: request.savedLabel });
   }

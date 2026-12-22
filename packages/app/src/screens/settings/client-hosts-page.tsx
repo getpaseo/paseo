@@ -18,14 +18,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
+import { SignedInAccountSection } from "@/devices/access";
 import type { EnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
-import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { resolveHostIcon } from "@/hosts/appearance";
 import { describeDisplayedConnection, describeHostConnection } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
+import { RemoveHostSheet, useRemovalRevokesAccess } from "@/hosts/remove-host-sheet";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { useHostMutations, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
@@ -396,97 +396,18 @@ function RemoveClientHostSection({
   onRemoved?: () => void;
 }) {
   const { t } = useTranslation();
-  const { removeHost } = useHostMutations();
-  const { updateSettings } = useDesktopSettings();
-  const { data: daemonStatusData, setStatus } = useDaemonStatus();
+  const { data: daemonStatusData } = useDaemonStatus();
   const [isConfirming, setIsConfirming] = useState(false);
-  const [isRemoving, setIsRemoving] = useState(false);
-  const daemonStatus = daemonStatusData?.status ?? null;
-  const stopsOwnedDaemon = isLocalDaemon && daemonStatus?.ownedByDesktop === true;
-
-  const removeHostHeader = useMemo<SheetHeader>(
-    () => ({
-      title: stopsOwnedDaemon
-        ? t("settings.host.daemon.remove.localConfirmTitle")
-        : t("settings.host.daemon.remove.title"),
-    }),
-    [stopsOwnedDaemon, t],
-  );
+  const revokesAccess = useRemovalRevokesAccess(host.serverId);
+  const stopsOwnedDaemon = isLocalDaemon && daemonStatusData?.status?.ownedByDesktop === true;
+  const leaves = revokesAccess && !isLocalDaemon;
 
   const handleOpenConfirm = useCallback(() => setIsConfirming(true), []);
-  const handleCloseConfirm = useCallback(() => {
-    if (isRemoving) return;
-    setIsConfirming(false);
-  }, [isRemoving]);
-  const handleCancel = useCallback(() => setIsConfirming(false), []);
+  const handleCloseConfirm = useCallback(() => setIsConfirming(false), []);
 
-  const rollbackLocalhostRemoval = useCallback(
-    async (shouldRestartDaemon: boolean) => {
-      await updateSettings({ daemon: { manageBuiltInDaemon: true } });
-      if (!shouldRestartDaemon) return;
-      setStatus(await startDesktopDaemon());
-    },
-    [setStatus, updateSettings],
-  );
-
-  const handleConfirmRemove = useCallback(() => {
-    setIsRemoving(true);
-    const remove = async () => {
-      let didDisableDaemonManagement = false;
-      let didStopDaemon = false;
-      if (isLocalDaemon) {
-        try {
-          await updateSettings({ daemon: { manageBuiltInDaemon: false } });
-          didDisableDaemonManagement = true;
-          if (daemonStatus?.status === "running" && daemonStatus.ownedByDesktop) {
-            setStatus(await stopDesktopDaemon("host_remove"));
-            didStopDaemon = true;
-          }
-          await removeHost(host.serverId);
-        } catch (error) {
-          if (didDisableDaemonManagement) {
-            try {
-              await rollbackLocalhostRemoval(didStopDaemon);
-            } catch (rollbackError) {
-              console.error(
-                "[ClientHostDetail] Failed to roll back localhost removal",
-                rollbackError,
-              );
-            }
-          }
-          throw error;
-        }
-        return;
-      }
-      await removeHost(host.serverId);
-    };
-    void remove()
-      .then(() => {
-        setIsConfirming(false);
-        onRemoved?.();
-        return;
-      })
-      .catch((error) => {
-        console.error("[ClientHostDetail] Failed to remove host", error);
-        Alert.alert(
-          t("settings.host.daemon.remove.errorTitle"),
-          isLocalDaemon
-            ? t("settings.host.daemon.remove.localErrorMessage")
-            : t("settings.host.daemon.remove.errorMessage"),
-        );
-      })
-      .finally(() => setIsRemoving(false));
-  }, [
-    daemonStatus,
-    host.serverId,
-    isLocalDaemon,
-    onRemoved,
-    removeHost,
-    rollbackLocalhostRemoval,
-    setStatus,
-    t,
-    updateSettings,
-  ]);
+  let label = t("settings.host.daemon.remove.title");
+  if (leaves) label = t("settings.host.daemon.remove.leaveTitle");
+  if (isLocalDaemon) label = t("settings.host.daemon.remove.localTitle");
 
   return (
     <SettingsSection
@@ -495,11 +416,7 @@ function RemoveClientHostSection({
     >
       <SettingsCard>
         <SettingsRow
-          label={
-            isLocalDaemon
-              ? t("settings.host.daemon.remove.localTitle")
-              : t("settings.host.daemon.remove.title")
-          }
+          label={label}
           hint={
             stopsOwnedDaemon
               ? t("settings.host.daemon.remove.localHint")
@@ -513,43 +430,18 @@ function RemoveClientHostSection({
             onPress={handleOpenConfirm}
             testID="host-page-remove-host-button"
           >
-            {t("settings.host.connections.removeAction")}
+            {leaves ? label : t("settings.host.connections.removeAction")}
           </Button>
         </SettingsRow>
       </SettingsCard>
 
       {isConfirming ? (
-        <AdaptiveModalSheet
-          header={removeHostHeader}
-          visible
+        <RemoveHostSheet
+          host={host}
+          isLocalDaemon={isLocalDaemon}
           onClose={handleCloseConfirm}
-          testID="remove-host-confirm-modal"
-        >
-          <Text style={styles.confirmText}>
-            {stopsOwnedDaemon
-              ? t("settings.host.daemon.remove.localConfirmMessage")
-              : t("settings.host.daemon.remove.confirmMessage", { name: host.label })}
-          </Text>
-          <View style={styles.confirmActions}>
-            <Button
-              variant="secondary"
-              style={FLEX_1_STYLE}
-              onPress={handleCancel}
-              disabled={isRemoving}
-            >
-              {t("common.actions.cancel")}
-            </Button>
-            <Button
-              variant="destructive"
-              style={FLEX_1_STYLE}
-              onPress={handleConfirmRemove}
-              disabled={isRemoving}
-              testID="remove-host-confirm"
-            >
-              {t("settings.host.connections.removeAction")}
-            </Button>
-          </View>
-        </AdaptiveModalSheet>
+          onRemoved={onRemoved}
+        />
       ) : null}
     </SettingsSection>
   );
@@ -621,6 +513,7 @@ export function ClientHostDetailPage({
         titleTestID="client-host-detail-title"
       />
       <HostConnectionError serverId={serverId} />
+      <SignedInAccountSection serverId={serverId} />
       <ClientHostRoutesSection host={host} isLocalHost={isLocalDaemon} onAddHost={onAddHost} />
       <HostAppearanceSection host={host} />
       <RemoveClientHostSection

@@ -2444,6 +2444,11 @@ export const zhCN: TranslationResources = {
       label: "主机密码",
     },
     hostConfirmation: {
+      addressLabel: "地址",
+      replaceLogin: {
+        title: "替换你的登录？",
+        description: "打开此链接会替换你当前在“{{label}}”上的登录。",
+      },
       title: "连接到此主机？",
       description: "此主机将能在此应用中运行代码，并访问你其他已连接的主机。仅在你认识它时才连接。",
       descriptionChanged:
@@ -2551,6 +2556,8 @@ export const zhCN: TranslationResources = {
       helper: "粘贴来自服务器的配对链接。",
       label: "配对链接",
       errors: {
+        wrongHost: "此链接用于 {{other}}，而不是 {{host}}。",
+        anotherHost: "另一台主机",
         required: "请粘贴配对链接（.../#offer=...）",
         missingOffer: "链接必须包含 #offer=...",
         emptyOffer: "配对数据为空",
@@ -3914,6 +3921,9 @@ export const zhCN: TranslationResources = {
           localHint: "从此设备移除 localhost，并停止内置守护进程",
           localConfirmTitle: "移除 localhost 连接并停止守护进程？",
           confirmMessage: "移除 {{name}}？这会删除其已保存连接。",
+          confirmRevokeMessage: "这将删除 {{name}} 的已保存连接，并撤销此设备的访问权限。",
+          leaveAction: "退出主机",
+          leaveTitle: "退出主机",
           localConfirmMessage:
             "这会移除 localhost 连接、关闭内置守护进程管理，并停止托管守护进程。远程主机会保持连接。",
           errorTitle: "错误",

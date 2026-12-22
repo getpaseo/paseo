@@ -33,6 +33,13 @@ The CLI and SDK file store (`client-keypair.json`) still holds one key for every
 
 A password change closes the sessions the old password admitted and keeps every session signed in with a device key.
 
+## Pairing links in the app
+
+Pasted, scanned and opened links share one flow, and it saves nothing until the host admits the device. A link to a host that is offline fails and stays in the pairing sheet.
+
+- A link that was scanned or opened asks before it replaces the login on a saved host. A pasted or typed link does not, because the user chose it.
+- A pairing flow opened from one host's refusal accepts that host only. A relay link names its host, so it is turned down before anything is sent. A direct link does not, so the client pins the server id and drops the connection before it sends the invitation proof.
+
 ## Permissions
 
 | Permission          | Authority                                                                  |

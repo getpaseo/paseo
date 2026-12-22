@@ -22,6 +22,7 @@ import {
   serializeConnectionUri,
 } from "@/utils/daemon-endpoints";
 import type { HostProfile } from "@/types/host-connection";
+import type { TFunction } from "i18next";
 
 /**
  * What the Direct connection step holds. The mode is the input: a hidden mode keeps no values,
@@ -353,6 +354,28 @@ export function resolveFriendlyHostName(
   if (!address || !isPairingLink(uri.trim())) return address;
   const host = hosts.find((candidate) => candidate.serverId === address);
   return host && host.label !== host.serverId ? host.label : null;
+}
+
+/** The name to show for the host a link points at: "this host" while it has none. */
+export function linkHostName(
+  uri: string,
+  hosts: readonly Pick<HostProfile, "serverId" | "label">[],
+  t: TFunction,
+): string {
+  return resolveFriendlyHostName(uri, hosts) ?? t("pairing.unknownHost");
+}
+
+/** Why a flow scoped to `hostLabel` turned down a link to the host `serverId`. */
+export function describeWrongHostLink(input: {
+  serverId: string | null;
+  hostLabel: string;
+  hosts: readonly Pick<HostProfile, "serverId" | "label">[];
+  t: TFunction;
+}): string {
+  const { serverId, hostLabel, hosts, t } = input;
+  const other =
+    hosts.find((host) => host.serverId === serverId)?.label ?? t("pairing.link.errors.anotherHost");
+  return t("pairing.link.errors.wrongHost", { other, host: hostLabel });
 }
 
 export function uriHostLabel(uri: string): string | null {

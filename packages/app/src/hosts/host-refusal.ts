@@ -261,16 +261,26 @@ function inviteActions(canScanQr: boolean, acceptsPassword: boolean): LeadAction
   return { primaryAction: { kind: "pair_link" }, secondaryActions: password };
 }
 
+// The host answers the same key the same way until this device pairs again, so retrying a revoked
+// one cannot succeed. A host that wants a credential, or gives an unknown reason, can change its mind.
+function canRetry(rejection: DaemonHelloRejection): boolean {
+  const kind = KNOWN_REASONS.get(rejection.reason);
+  return kind === undefined || kind === "auth_required";
+}
+
 function resolveActions(
   lead: RefusalLead,
   facts: RejectionFacts,
-  options: { canUpdateApp: boolean; canScanQr: boolean },
+  options: { canUpdateApp: boolean; canScanQr: boolean; canRetry: boolean },
 ): LeadActions {
   switch (lead) {
     case "password":
       return { primaryAction: { kind: "enter_password" }, secondaryActions: [] };
-    case "invite":
-      return inviteActions(options.canScanQr, facts.acceptsPassword);
+    case "invite": {
+      const actions = inviteActions(options.canScanQr, facts.acceptsPassword);
+      if (!options.canRetry) return actions;
+      return { ...actions, secondaryActions: [...actions.secondaryActions, { kind: "retry" }] };
+    }
     case "update":
       return {
         primaryAction: options.canUpdateApp ? { kind: "update_app" } : { kind: "retry" },
@@ -335,7 +345,8 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     };
   }
 
-  return { ...base, ...resolveActions(lead, facts, { canUpdateApp, canScanQr }) };
+  const actionOptions = { canUpdateApp, canScanQr, canRetry: canRetry(rejection) };
+  return { ...base, ...resolveActions(lead, facts, actionOptions) };
 }
 
 /** Why a password sign-in was refused, as the line under the password field. */

@@ -176,7 +176,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Prod Box: “Device access expired.”",
       shortStatus: "Pairing required",
       primaryAction: { kind: "scan_qr" },
-      secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
+      secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }, { kind: "retry" }],
     });
 
     const desktop = resolveHostRefusal({
@@ -195,7 +195,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Pairing required",
       primaryAction: { kind: "pair_link" },
-      secondaryActions: [{ kind: "enter_password" }],
+      secondaryActions: [{ kind: "enter_password" }, { kind: "retry" }],
     });
   });
 
@@ -283,17 +283,17 @@ describe("resolveHostRefusal", () => {
         hostMessage: null,
         shortStatus: "Invite required",
         primaryAction: { kind: "pair_link" },
-        secondaryActions: [],
+        secondaryActions: [{ kind: "retry" }],
       });
       expect(resolve("auth_required", ["device_auth", "invite", "password"])).toMatchObject({
         title: "Invite required",
         primaryAction: { kind: "pair_link" },
-        secondaryActions: [{ kind: "enter_password" }],
+        secondaryActions: [{ kind: "enter_password" }, { kind: "retry" }],
       });
       expect(resolve("auth_required", ["device_auth"], { canScanQr: true })).toMatchObject({
         title: "Invite required",
         primaryAction: { kind: "scan_qr" },
-        secondaryActions: [{ kind: "pair_link" }],
+        secondaryActions: [{ kind: "pair_link" }, { kind: "retry" }],
       });
     });
 
@@ -415,7 +415,7 @@ describe("resolveHostRefusal", () => {
     it("keeps password recovery next to an invite on a phone", () => {
       expect(resolve(["device_auth", "invite", "password"], { canScanQr: true })).toMatchObject({
         primaryAction: { kind: "scan_qr" },
-        secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
+        secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }, { kind: "retry" }],
       });
       expect(
         resolveHostRefusal({
@@ -430,6 +430,7 @@ describe("resolveHostRefusal", () => {
       });
       expect(resolve(["device_auth", "invite"], { canScanQr: true }).secondaryActions).toEqual([
         { kind: "pair_link" },
+        { kind: "retry" },
       ]);
     });
 

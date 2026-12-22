@@ -9,7 +9,7 @@ import { parseHelloRejectedAction } from "@getpaseo/protocol/access";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { getIsElectron, isWeb } from "@/constants/platform";
-import { useAddHost } from "@/hosts/add-host";
+import { useOpenAddHost } from "@/hosts/add-host";
 import { openHostRefusalSheet } from "@/hosts/host-refusal-sheet-state";
 import {
   getHostRefusalActionLabel,
@@ -21,7 +21,7 @@ import {
   HostRefusalFollowUps,
   HostRefusalInlineAlert,
 } from "@/hosts/host-refusal-body";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { openExternalUrl } from "@/utils/open-external-url";
 
@@ -29,8 +29,17 @@ export { HostRefusalBody, HostRefusalInlineAlert };
 
 export function useHostRefusalAction(serverId: string): (action: HostRefusalAction) => void {
   const router = useRouter();
-  const openPairLink = useAddHost({ method: "link" });
-  const openScanQr = useAddHost({ method: "scan" });
+  const openAddHost = useOpenAddHost();
+  const hosts = useHosts();
+  const hostLabel = hosts.find((entry) => entry.serverId === serverId)?.label?.trim() || serverId;
+  // A link pasted or scanned from this host's refusal is meant to repair this host.
+  const openPairing = useCallback(
+    (method: "link" | "scan") => {
+      const scope = serverId ? { expectedServerId: serverId, hostLabel } : undefined;
+      openAddHost({ method, scope });
+    },
+    [hostLabel, openAddHost, serverId],
+  );
 
   return useCallback(
     (action: HostRefusalAction) => {
@@ -39,10 +48,10 @@ export function useHostRefusalAction(serverId: string): (action: HostRefusalActi
           if (serverId) openHostRefusalSheet(serverId, { preferPassword: true });
           return;
         case "pair_link":
-          openPairLink();
+          openPairing("link");
           return;
         case "scan_qr":
-          openScanQr();
+          openPairing("scan");
           return;
         case "update_app":
           router.push(buildSettingsSectionRoute("about") as Href);
@@ -61,7 +70,7 @@ export function useHostRefusalAction(serverId: string): (action: HostRefusalActi
           return;
       }
     },
-    [openPairLink, openScanQr, router, serverId],
+    [openPairing, router, serverId],
   );
 }
 

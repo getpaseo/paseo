@@ -2490,6 +2490,11 @@ export const ar: TranslationResources = {
       label: "كلمة مرور المضيف",
     },
     hostConfirmation: {
+      addressLabel: "العنوان",
+      replaceLogin: {
+        title: "هل تريد استبدال تسجيل دخولك؟",
+        description: "سيؤدي فتح هذا الرابط إلى استبدال تسجيل دخولك الحالي على “{{label}}”.",
+      },
       title: "الاتصال بهذا المضيف؟",
       description:
         "سيتمكن هذا المضيف من تشغيل تعليمات برمجية في هذا التطبيق والوصول إلى مضيفيك الآخرين المتصلين. اتصل فقط إذا كنت تعرفه.",
@@ -2601,6 +2606,8 @@ export const ar: TranslationResources = {
       helper: "الصق رابط الاقتران من الخادم الخاص بك.",
       label: "رابط الاقتران",
       errors: {
+        wrongHost: "هذا الرابط مخصص لـ {{other}}، وليس لـ {{host}}.",
+        anotherHost: "مضيف آخر",
         required: "الصق رابط الاقتران (.../#offer=...)",
         missingOffer: "يجب أن يتضمن الرابط #offer=...",
         emptyOffer: "حمولة العرض فارغة",
@@ -3974,6 +3981,9 @@ export const ar: TranslationResources = {
           localHint: "Removes localhost from this device and stops the built-in daemon",
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "إزالة{{name}}؟ سيؤدي هذا إلى حذف اتصالاته المحفوظة.",
+          confirmRevokeMessage: "سيتم حذف الاتصالات المحفوظة لـ {{name}} وإلغاء وصول هذا الجهاز.",
+          leaveAction: "مغادرة المضيف",
+          leaveTitle: "مغادرة المضيف",
           localConfirmMessage:
             "This will remove the localhost connection, turn off built-in daemon management, and stop the managed daemon. Remote hosts remain connected.",
           errorTitle: "خطأ",

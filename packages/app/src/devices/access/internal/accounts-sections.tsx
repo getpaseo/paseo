@@ -15,8 +15,8 @@ import {
 } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
-import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { RoleBadge } from "./role-badge";
 import {
   formatDurationLabel,
   formatSessionHint,
@@ -28,7 +28,6 @@ import { ICON_SIZE } from "@/styles/theme";
 import type { InviteTargetAccount } from "./invite-form-model";
 import {
   describeInviteExpiry,
-  type AccountRole,
   type AccountView,
   type DevicePresence,
   type DeviceView,
@@ -61,21 +60,12 @@ const INVITE_EXPIRY_KEYS: Record<InviteExpiry["unit"], string> = {
   days: "devices.access.inviteExpiresDays",
 };
 
-function roleLabel(role: AccountRole, t: TFunction): string {
-  return role === "owner" ? t("devices.access.roleOwner") : t("devices.access.roleCollaborator");
-}
-
 function accountSummary(account: AccountView, t: TFunction): string {
   const count =
     account.devices.length === 0
       ? t("devices.access.deviceCountNone")
       : t("devices.access.deviceCount", { count: account.devices.length });
   return account.onlineCount > 0 ? `${count} · ${t("devices.access.online")}` : count;
-}
-
-function RoleBadge({ role }: { role: AccountRole }) {
-  const { t } = useTranslation();
-  return <StatusBadge label={roleLabel(role, t)} variant="muted" size="xs" />;
 }
 
 export type AccountsSectionActions = Pick<

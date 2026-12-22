@@ -1,5 +1,6 @@
 import {
   DaemonClient,
+  DaemonConnectionError,
   createHelloRejectedError,
   getDaemonAuthFailureReason,
   getDaemonHelloRejection,
@@ -146,6 +147,7 @@ export class DaemonConnectionTestError extends Error {
   lastError: string | null;
   helloRejection: DaemonHelloRejection | null;
   authFailureReason: DaemonAuthFailureReason | null;
+  identityMismatch: boolean;
 
   constructor(
     message: string,
@@ -154,10 +156,12 @@ export class DaemonConnectionTestError extends Error {
       lastError: string | null;
       helloRejection?: DaemonHelloRejection | null;
       authFailureReason?: DaemonAuthFailureReason | null;
+      identityMismatch?: boolean;
     },
   ) {
     super(message);
     this.name = "DaemonConnectionTestError";
+    this.identityMismatch = details.identityMismatch ?? false;
     this.reason = details.reason;
     this.lastError = details.lastError;
     this.helloRejection =
@@ -168,6 +172,11 @@ export class DaemonConnectionTestError extends Error {
     this.authFailureReason =
       details.authFailureReason ?? deriveAuthFailureReason(this.helloRejection);
   }
+}
+
+/** Another daemon than the one the caller pinned answered. */
+export function isConnectionIdentityMismatch(error: unknown): boolean {
+  return error instanceof DaemonConnectionTestError && error.identityMismatch;
 }
 
 export function getConnectionHelloRejection(error: unknown): DaemonHelloRejection | null {
@@ -330,6 +339,8 @@ function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
     : pickBestReason(reason, lastError);
   void client.close().catch(() => undefined);
   return new DaemonConnectionTestError(message, {
+    identityMismatch:
+      error instanceof DaemonConnectionError && error.code === "DAEMON_IDENTITY_MISMATCH",
     reason,
     lastError,
     helloRejection,

@@ -2487,6 +2487,11 @@ export const ja: TranslationResources = {
       label: "ホストのパスワード",
     },
     hostConfirmation: {
+      addressLabel: "アドレス",
+      replaceLogin: {
+        title: "ログインを置き換えますか？",
+        description: "このリンクを開くと、“{{label}}”の現在のログインが置き換えられます。",
+      },
       title: "このホストに接続しますか？",
       description:
         "このホストはこのアプリ内でコードを実行し、接続中の他のホストにアクセスできるようになります。心当たりがある場合のみ接続してください。",
@@ -2597,6 +2602,8 @@ export const ja: TranslationResources = {
       helper: "サーバーからのペアリングリンクを貼り付けてください。",
       label: "ペアリングリンク",
       errors: {
+        wrongHost: "このリンクは {{host}} 用ではなく、{{other}} 用です。",
+        anotherHost: "別のホスト",
         required: "ペアリングリンクを貼り付けてください（.../#offer=...）",
         missingOffer: "リンクには#offer=...が必要です",
         emptyOffer: "オファーのペイロードが空です",
@@ -3949,6 +3956,10 @@ export const ja: TranslationResources = {
           localHint: "このデバイスからlocalhostを削除して組み込みデーモンを停止します",
           localConfirmTitle: "localhost接続を削除してデーモンを停止しますか？",
           confirmMessage: "{{name}}を削除しますか？保存された接続が削除されます。",
+          confirmRevokeMessage:
+            "{{name}} の保存された接続が削除され、このデバイスのアクセス権が取り消されます。",
+          leaveAction: "ホストから退出",
+          leaveTitle: "ホストから退出",
           localConfirmMessage:
             "localhost接続を削除し、組み込みデーモン管理をオフにして、管理されているデーモンを停止します。リモートホストは接続されたままです。",
           errorTitle: "エラー",

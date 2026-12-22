@@ -2488,6 +2488,11 @@ export const ko: TranslationResources = {
       label: "호스트 비밀번호",
     },
     hostConfirmation: {
+      addressLabel: "주소",
+      replaceLogin: {
+        title: "로그인을 교체할까요?",
+        description: "이 링크를 열면 “{{label}}”의 현재 로그인이 교체됩니다.",
+      },
       title: "이 호스트에 연결할까요?",
       description:
         "이 호스트는 이 앱에서 코드를 실행하고 연결된 다른 호스트에 접근할 수 있게 됩니다. 알고 있는 호스트인 경우에만 연결하세요.",
@@ -2597,6 +2602,8 @@ export const ko: TranslationResources = {
       helper: "서버에서 받은 페어링 링크를 붙여넣으세요.",
       label: "페어링 링크",
       errors: {
+        wrongHost: "이 링크는 {{host}}이(가) 아니라 {{other}}용입니다.",
+        anotherHost: "다른 호스트",
         required: "페어링 링크를 붙여넣으세요 (.../#offer=...)",
         missingOffer: "링크에 #offer=...가 포함되어야 합니다",
         emptyOffer: "Offer 페이로드가 비어 있습니다",
@@ -3992,6 +3999,10 @@ export const ko: TranslationResources = {
           localHint: "이 기기에서 localhost를 제거하고 내장 데몬을 중지합니다",
           localConfirmTitle: "localhost 연결을 제거하고 데몬을 중지할까요?",
           confirmMessage: "{{name}}을(를) 제거할까요? 저장된 연결이 삭제됩니다.",
+          confirmRevokeMessage:
+            "{{name}}의 저장된 연결이 삭제되고 이 기기의 액세스 권한이 취소됩니다.",
+          leaveAction: "호스트 나가기",
+          leaveTitle: "호스트 나가기",
           localConfirmMessage:
             "localhost 연결을 제거하고, 내장 데몬 관리를 끄고, 관리되는 데몬을 중지합니다. 원격 호스트는 연결된 상태로 유지됩니다.",
           errorTitle: "오류",
