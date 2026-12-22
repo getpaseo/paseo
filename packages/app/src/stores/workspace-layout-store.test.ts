@@ -171,6 +171,9 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
     replaceDemandedAgentIds: () => undefined,
     prepare: async () => undefined,
     isArchived: () => false,
+    isInUse: () => false,
+    hiddenTimelineLimit: Number.POSITIVE_INFINITY,
+    residentAgentIds: [],
     canCheckFreshness: () => false,
     applyCurrentTimeline: () => undefined,
     observe: (agentIds) => {

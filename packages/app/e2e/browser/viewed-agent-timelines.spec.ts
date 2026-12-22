@@ -572,6 +572,58 @@ test.describe("Viewed agent timelines", () => {
     }
   });
 
+  test("hidden chats beyond the limit are released and read again when shown", async ({ page }) => {
+    test.setTimeout(120_000);
+    const subscriptions = observeTimelineSubscriptions(page);
+    const scenario = await seedViewedTimelineScenario();
+    const crowded = await seedWorkspace({ repoPrefix: "released-timelines-" });
+    try {
+      const chats: Array<{ id: string; title: string }> = [];
+      // Three mounted tabs and eight more hidden chats fit, so two of thirteen do not.
+      for (let index = 1; index <= 13; index += 1) {
+        const title = `Crowded chat ${index}`;
+        const agent = await crowded.client.createAgent({
+          provider: "mock",
+          cwd: crowded.repoPath,
+          workspaceId: crowded.workspaceId,
+          title,
+          modeId: "load-test",
+          model: "e2e-fast-stream",
+        });
+        chats.push({ id: agent.id, title });
+      }
+      const [oldest, , ...kept] = chats;
+      const keptIds = kept.map((chat) => chat.id);
+      await crowded.client.sendAgentMessage(oldest.id, "Said before the release.");
+      await crowded.client.waitForFinish(oldest.id, 30_000);
+
+      await openAgent(page, scenario, scenario.firstAgentId);
+      await subscriptions.waitForSubscribedAgents([scenario.firstAgentId]);
+      await selectWorkspaceInSidebar(page, crowded.workspaceId);
+      for (const chat of chats) await selectAgent(page, chat.title);
+      // Switching between mounted tabs applies the limit to what is mounted now.
+      await selectAgent(page, chats[11].title);
+
+      await test.step("Release the oldest chats and keep the retained workspace's chat", async () => {
+        await subscriptions.waitForSubscribedAgents([scenario.firstAgentId, ...keptIds]);
+      });
+
+      await test.step("Read the released chat again", async () => {
+        await crowded.client.sendAgentMessage(oldest.id, "Said while released.");
+        await crowded.client.waitForFinish(oldest.id, 30_000);
+        await selectAgent(page, oldest.title);
+        await expect(page.getByText("Said before the release.", { exact: true })).toBeVisible();
+        await expect(page.getByText("Said while released.", { exact: true })).toBeVisible();
+        await subscriptions.waitForSubscribedAgents([scenario.firstAgentId, oldest.id], {
+          match: "includes",
+        });
+      });
+    } finally {
+      await crowded.cleanup();
+      await scenario.cleanup();
+    }
+  });
+
   test("two visible split chats both stay current", async ({ page }) => {
     // Keep both split panes wide enough for the tab-rail interactions below.
     await page.setViewportSize({ width: 1600, height: 900 });

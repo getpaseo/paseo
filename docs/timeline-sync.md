@@ -269,14 +269,23 @@ owner wraps cached preparation, network catch-up, accepted timeline application,
 behind one interface. React supplies transport and projection operations without selecting a cache
 path or issuing a separate persistence notification.
 
-The viewed-timeline owner also owns how long a transcript stays in memory. An active agent's
-transcript stays resident while its chat is hidden, so switching back to it needs no fetch. An
-archived agent's transcript stays resident only while its chat is shown, for example when it is
+The viewed-timeline owner also owns how long a transcript stays in memory. A shown chat, a chat a
+mounted panel renders (a background tab or a retained workspace), and a chat with an unacknowledged
+send keep theirs. Of the other active chats, the most recently shown keep theirs, up to
+`hiddenTimelineRetentionLimit` in [`resource-budget-tables.ts`](../packages/app/src/constants/resource-budget-tables.ts),
+so switching back to one needs no fetch. A new owner over the same session, as after a connection
+switch, counts the transcripts already in memory against that limit. The limit applies when the
+shown chats change, before an unmounting panel has let go, so a chat can stay until the next change.
+
+An archived agent's transcript stays resident only while its chat is shown, for example when it is
 opened from History. When an agent is archived, or the active list drops it because its workspace
 was archived, the owner releases the transcript unless the chat is shown. It also releases the
-transcript when the chat stops being shown. A released chat leaves the opened chats. When it is
-shown again, it reads the replica cache and catches up again. A history page, live event, or cache
-read that arrives after the release is dropped.
+transcript when the chat stops being shown.
+
+A chat released for either reason leaves the opened chats. When it is shown again, it reads the
+replica cache and catches up again. A history page, live event, or cache read that arrives after the
+release is dropped. A new surface that renders a session transcript while hidden must register with
+`useMountedAgentTimeline`, or the limit can empty it.
 
 The active-list reconciliation does not release transcripts itself. An archived agent's fresh
 history response can arrive before the active-list response that omits it, while the chat is
@@ -322,9 +331,10 @@ replica cache.
 The app chooses one delivery policy from `server_info.features.selectiveAgentTimeline`:
 
 - Selective daemons receive the chats this session has opened, plus any visible agent pane. A chat
-  enters that set the first time the user opens it and leaves when its tab closes or the session
-  ends, independently of mounted or retained React views: switching workspaces, evicting a retained
-  view, app backgrounding, and reconnect all preserve the demand. There is no recent-agent limit.
+  enters that set the first time the user opens it and leaves when its tab closes, when its
+  transcript is [released](#client-replica-lifetime), or when the session ends. Switching
+  workspaces, evicting a retained view, app backgrounding, and reconnect do not by themselves
+  remove it.
   Restored workspace layout is a release signal, never a source. It carries a tab for every chat the
   user has ever opened on the host, and a catch-up fetch resumes its agent on the daemon, so
   subscribing from layout spawns a provider session per historical tab at every launch and stamps

@@ -7,16 +7,20 @@ export interface SourceFileBudgets {
 
 export interface PlatformResourceBudgets {
   readonly workspaceDeckRetentionLimit: number;
+  /** Chats whose transcript stays in memory after no view shows them or keeps them mounted. */
+  readonly hiddenTimelineRetentionLimit: number;
   readonly sourceFileBudgets: SourceFileBudgets;
 }
 
 const MOBILE_RESOURCE_BUDGETS: PlatformResourceBudgets = {
   workspaceDeckRetentionLimit: 1,
+  hiddenTimelineRetentionLimit: 6,
   sourceFileBudgets: { highlighted: 1024 * 1024, plain: 10 * 1024 * 1024 },
 };
 
 const WEB_RESOURCE_BUDGETS: PlatformResourceBudgets = {
   workspaceDeckRetentionLimit: 10,
+  hiddenTimelineRetentionLimit: 8,
   sourceFileBudgets: { highlighted: 10 * 1024 * 1024, plain: 50 * 1024 * 1024 },
 };
 
