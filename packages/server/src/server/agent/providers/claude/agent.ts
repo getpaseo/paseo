@@ -201,7 +201,7 @@ const CLAUDE_SETTING_SOURCES: NonNullable<ClaudeOptions["settingSources"]> = [
 ];
 
 const CLAUDE_SDK_MCP_INITIALIZE_VERSION_ERROR_RE =
-  /This Claude Code(?:\s+\(version\s+(.+?)\))?\s+is too old to read MCP servers from the initialize request/i;
+  /This Claude Code(?:\s+\(version\s+(.+?)\))?\s+is too old to read MCP servers (?:from the initialize request|over stdin)/i;
 
 function matchClaudeSdkMcpInitializeVersionError(
   error: unknown,
