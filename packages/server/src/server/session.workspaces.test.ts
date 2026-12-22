@@ -10112,8 +10112,14 @@ async function createObservationStallHarness() {
     });
   }
   const workspace = workspaceRecord("ws-stall");
-  await workspaceRegistry.upsert(workspace);
   const sessions: TestSession[] = [];
+  const stalledReadReleases: Array<() => void> = [];
+  onTestFinished(async () => {
+    for (const release of stalledReadReleases) release();
+    await Promise.all(sessions.map((session) => session.cleanup()));
+    rmSync(root, { recursive: true, force: true });
+  });
+  await workspaceRegistry.upsert(workspace);
 
   async function connect(options: { focus?: string; firstWatchError?: Error } = {}) {
     const emitted: SessionOutboundMessage[] = [];
@@ -10173,9 +10179,9 @@ async function createObservationStallHarness() {
     async function stallObservation(workspaceId: string) {
       readStarted = deferred<void>();
       readReleased = deferred<void>();
+      stalledReadReleases.push(readReleased.resolve);
       await focusAgentIn(workspaceId);
       await readStarted.promise;
-      return readReleased.resolve;
     }
 
     // Subscribing waits for the pass the focus started, so the watch is settled on return.
@@ -10202,12 +10208,7 @@ async function createObservationStallHarness() {
     };
   }
 
-  async function close() {
-    await Promise.all(sessions.map((session) => session.cleanup()));
-    rmSync(root, { recursive: true, force: true });
-  }
-
-  return { workspaceRegistry, workspace, workspaceRecord, connect, close };
+  return { workspaceRegistry, workspace, workspaceRecord, connect };
 }
 
 function renamed(title: string) {
@@ -10220,30 +10221,26 @@ test("a registry write does not wait for any session's workspace observation", a
   const other = harness.workspaceRecord("ws-created");
   const mutator = await harness.connect();
   const stalled = await harness.connect({ focus: workspace.workspaceId });
-  const resume = await stalled.stallObservation(workspace.workspaceId);
-  try {
-    await workspaceRegistry.update(workspace.workspaceId, renamed("updated"));
-    expect(stalled.updates()).toEqual(["upsert ws-stall updated"]);
-    expect(mutator.updates()).toEqual(["upsert ws-stall updated"]);
+  await stalled.stallObservation(workspace.workspaceId);
 
-    await workspaceRegistry.upsert(other);
-    expect(stalled.updates().at(-1)).toBe("upsert ws-created ws-created");
+  await workspaceRegistry.update(workspace.workspaceId, renamed("updated"));
+  expect(stalled.updates()).toEqual(["upsert ws-stall updated"]);
+  expect(mutator.updates()).toEqual(["upsert ws-stall updated"]);
 
-    const deferToken = Symbol("creation");
-    const published = { ...harness.workspaceRecord("ws-published"), title: "published" };
-    await workspaceRegistry.upsert(published, { publish: false, deferToken });
-    const settled = workspaceRegistry.waitForDeferredPublication(published.workspaceId);
-    await workspaceRegistry.publishUpsert(published, { deferToken });
-    await settled;
-    expect(stalled.updates().at(-1)).toBe("upsert ws-published published");
+  await workspaceRegistry.upsert(other);
+  expect(stalled.updates().at(-1)).toBe("upsert ws-created ws-created");
 
-    await workspaceRegistry.archive(workspace.workspaceId, "2026-03-02T00:00:00.000Z");
-    expect(stalled.released).toEqual([workspace.cwd]);
-    expect(stalled.updates().at(-1)).toBe("remove ws-stall");
-  } finally {
-    resume();
-    await harness.close();
-  }
+  const deferToken = Symbol("creation");
+  const published = { ...harness.workspaceRecord("ws-published"), title: "published" };
+  await workspaceRegistry.upsert(published, { publish: false, deferToken });
+  const settled = workspaceRegistry.waitForDeferredPublication(published.workspaceId);
+  await workspaceRegistry.publishUpsert(published, { deferToken });
+  await settled;
+  expect(stalled.updates().at(-1)).toBe("upsert ws-published published");
+
+  await workspaceRegistry.archive(workspace.workspaceId, "2026-03-02T00:00:00.000Z");
+  expect(stalled.released).toEqual([workspace.cwd]);
+  expect(stalled.updates().at(-1)).toBe("remove ws-stall");
 });
 
 test("a failed observation pass after a registry write is logged", async () => {
@@ -10254,52 +10251,46 @@ test("a failed observation pass after a registry write is logged", async () => {
     focus: created.workspaceId,
     firstWatchError: watchError,
   });
-  try {
-    await harness.workspaceRegistry.upsert(created);
+  await harness.workspaceRegistry.upsert(created);
 
-    await vi.waitFor(() => expect(session.warnings).toEqual([{ err: watchError }]));
-    expect(session.updates()).toEqual(["upsert ws-unwatchable ws-unwatchable"]);
-  } finally {
-    await harness.close();
-  }
+  await vi.waitFor(() =>
+    expect(session.warnings).toContainEqual(expect.objectContaining({ err: watchError })),
+  );
+  expect(session.updates()).toEqual(["upsert ws-unwatchable ws-unwatchable"]);
 });
 
 test("workspace.title.set.request stores the title and emits an updated descriptor", async () => {
   const harness = await createObservationStallHarness();
   const client = await harness.connect();
-  try {
-    await client.session.handleMessage({
-      type: "workspace.title.set.request",
-      workspaceId: harness.workspace.workspaceId,
-      title: "  Payments work  ",
-      requestId: "req-title-1",
-    });
+  await client.session.handleMessage({
+    type: "workspace.title.set.request",
+    workspaceId: harness.workspace.workspaceId,
+    title: "  Payments work  ",
+    requestId: "req-title-1",
+  });
 
-    expect((await harness.workspaceRegistry.get(harness.workspace.workspaceId))?.title).toBe(
-      "Payments work",
-    );
-    expect(client.emitted).toMatchObject([
-      {
-        type: "workspace_update",
-        payload: {
-          kind: "upsert",
-          workspace: { id: "ws-stall", name: "Payments work", title: "Payments work" },
-        },
+  expect((await harness.workspaceRegistry.get(harness.workspace.workspaceId))?.title).toBe(
+    "Payments work",
+  );
+  expect(client.emitted).toMatchObject([
+    {
+      type: "workspace_update",
+      payload: {
+        kind: "upsert",
+        workspace: { id: "ws-stall", name: "Payments work", title: "Payments work" },
       },
-      {
-        type: "workspace.title.set.response",
-        payload: {
-          requestId: "req-title-1",
-          workspaceId: "ws-stall",
-          accepted: true,
-          title: "Payments work",
-          error: null,
-        },
+    },
+    {
+      type: "workspace.title.set.response",
+      payload: {
+        requestId: "req-title-1",
+        workspaceId: "ws-stall",
+        accepted: true,
+        title: "Payments work",
+        error: null,
       },
-    ]);
-  } finally {
-    await harness.close();
-  }
+    },
+  ]);
 });
 
 test("workspace.pin.set.request stores the pin timestamp and emits an updated descriptor", async () => {

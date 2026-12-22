@@ -265,17 +265,19 @@ function createHarness(options?: CoordinatorHarnessOptions) {
 /** A coordinator whose passes all wait on reading one focused agent until the test resolves it. */
 function createHeldPassHarness() {
   const agentRead = createDeferred<WorkspaceTargetRef | null>();
+  const readStarted = createDeferred<void>();
   let agentReads = 0;
   const h = createHarness({
     descriptors: [makeDescriptor("ws-held", resolve("/repo/held-pass"))],
     focusedAgentIds: ["agent-stored"],
     resolveStoredAgentTarget: () => {
       agentReads += 1;
+      readStarted.resolve();
       return agentRead.promise;
     },
   });
   h.coordinator.touchWorkspace("ws-held");
-  return { ...h, agentRead, agentReads: () => agentReads };
+  return { ...h, agentRead, readStarted: readStarted.promise, agentReads: () => agentReads };
 }
 
 describe("createWorkspaceObservationCoordinator", () => {
@@ -780,6 +782,7 @@ describe("createWorkspaceObservationCoordinator", () => {
     const h = createHeldPassHarness();
 
     const pass = h.coordinator.reconcileNow();
+    await h.readStarted;
     h.coordinator.scheduleReconcile({ immediate: true });
     h.coordinator.scheduleReconcile({ immediate: true });
     h.coordinator.scheduleReconcile({ immediate: true });
@@ -793,6 +796,7 @@ describe("createWorkspaceObservationCoordinator", () => {
     const h = createHeldPassHarness();
 
     const pass = h.coordinator.reconcileNow();
+    await h.readStarted;
     h.coordinator.scheduleReconcile({ immediate: true });
     h.coordinator.dispose();
     h.agentRead.resolve(null);
