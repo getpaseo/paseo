@@ -637,7 +637,14 @@ function resolveScheduleUpdateExpiresAt(input: ScheduleUpdateToolInput): string 
   return undefined;
 }
 
-function buildScheduleUpdateInput(input: ScheduleUpdateToolInput): UpdateScheduleInput {
+function resolveScheduleCwd(baseCwd: string, cwd: string): string {
+  return resolvePathFromBase(baseCwd, cwd.trim());
+}
+
+function buildScheduleUpdateInput(
+  input: ScheduleUpdateToolInput,
+  getBaseCwd: () => string,
+): UpdateScheduleInput {
   const cadence = resolveScheduleUpdateCadence(input);
   const expiresAt = resolveScheduleUpdateExpiresAt(input);
   const providerModelPatch = resolveScheduleUpdateProviderAndModel({
@@ -648,7 +655,7 @@ function buildScheduleUpdateInput(input: ScheduleUpdateToolInput): UpdateSchedul
     ...(providerModelPatch.provider !== undefined ? { provider: providerModelPatch.provider } : {}),
     ...(providerModelPatch.model !== undefined ? { model: providerModelPatch.model } : {}),
     ...(input.mode !== undefined ? { modeId: input.mode } : {}),
-    ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+    ...(input.cwd !== undefined ? { cwd: resolveScheduleCwd(getBaseCwd(), input.cwd) } : {}),
     ...(input.archiveOnFinish !== undefined ? { archiveOnFinish: input.archiveOnFinish } : {}),
   };
 
@@ -1222,14 +1229,6 @@ function createToolCatalog(
     };
   };
 
-  // The scheduler stores cwd as given, so a relative path has to be resolved before it is saved.
-  const resolveScheduleCwd = (requestedCwd: string): string => {
-    const callerAgent = resolveCallerAgent();
-    return callerAgent
-      ? resolvePathFromBase(callerAgent.cwd, requestedCwd.trim())
-      : expandUserPath(requestedCwd);
-  };
-
   const buildCallerAgentScheduleConfig = (
     callerAgent: NonNullable<ReturnType<typeof resolveCallerAgent>>,
     params?: { provider?: string; cwd?: string },
@@ -1250,7 +1249,7 @@ function createToolCatalog(
     }
     return {
       provider: resolvedProvider,
-      cwd: params?.cwd?.trim() ? resolveScheduleCwd(params.cwd) : callerAgent.cwd,
+      cwd: params?.cwd?.trim() ? resolveScheduleCwd(callerAgent.cwd, params.cwd) : callerAgent.cwd,
       ...(callerAgent.currentModeId && callerAgent.provider === resolvedProvider
         ? {
             modeId: callerAgent.currentModeId,
@@ -1293,7 +1292,7 @@ function createToolCatalog(
       type: "new-agent" as const,
       config: {
         provider: resolvedProviderModel.provider,
-        cwd: params?.cwd?.trim() ? resolveScheduleCwd(params.cwd) : process.cwd(),
+        cwd: params?.cwd?.trim() ? expandUserPath(params.cwd) : process.cwd(),
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
         ...(params?.isolation ? { isolation: params.isolation } : {}),
         ...archiveOnFinish,
@@ -3975,10 +3974,7 @@ function createToolCatalog(
 
       await requireScheduleTarget(input.id, "new-agent");
       const schedule = await scheduleService.update(
-        buildScheduleUpdateInput({
-          ...input,
-          ...(input.cwd !== undefined ? { cwd: resolveScheduleCwd(input.cwd) } : {}),
-        }),
+        buildScheduleUpdateInput(input, () => resolveCallerAgent()?.cwd ?? process.cwd()),
       );
 
       return {

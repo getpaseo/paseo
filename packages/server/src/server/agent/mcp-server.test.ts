@@ -7258,6 +7258,65 @@ describe("update_workspace MCP tool", () => {
   });
 });
 
+describe("schedule working directories", () => {
+  const cases = [
+    ["packages/api", resolvePath(REPO_CWD, "packages/api")],
+    ["~/notes", join(homedir(), "notes")],
+    ["~", homedir()],
+    [REPO_CWD, REPO_CWD],
+  ];
+
+  async function setup() {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const caller = createManagedAgent({
+      provider: "opencode",
+      cwd: REPO_CWD,
+      currentModeId: "build",
+      config: { title: "Parent agent", model: "openai/gpt-5.5" },
+    });
+    spies.agentManager.getAgent.mockReturnValue(caller);
+    const stored = createStoredSchedule({
+      prompt: "say hello",
+      cadence: { type: "every", everyMs: 300000 },
+      target: { type: "new-agent", config: { provider: "opencode", cwd: REPO_CWD } },
+    });
+    let patch: UpdateScheduleInput | undefined;
+    const service: Pick<ScheduleService, "createOrReplace" | "inspect" | "update"> = {
+      createOrReplace: async (input) => createStoredSchedule(input),
+      inspect: async () => stored,
+      update: async (input) => {
+        patch = input;
+        return stored;
+      },
+    };
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: service as ScheduleService,
+      callerAgentId: caller.id,
+      logger: createTestLogger(),
+    });
+    return { server, getPatch: () => patch };
+  }
+
+  it.each(cases)("creates a schedule with cwd %s", async (cwd, expected) => {
+    const { server } = await setup();
+    const response = await registeredTool(server, "create_schedule").handler({
+      prompt: "say hello",
+      cron: "*/5 * * * *",
+      cwd,
+    });
+    expect(response.structuredContent.target).toMatchObject({ config: { cwd: expected } });
+  });
+
+  it.each(cases)("updates a schedule with cwd %s", async (cwd, expected) => {
+    const { server, getPatch } = await setup();
+    await registeredTool(server, "update_schedule").handler({ id: "schedule-1", cwd });
+    expect(getPatch()).toEqual({ id: "schedule-1", newAgentConfig: { cwd: expected } });
+  });
+});
+
 describe("create_schedule MCP tool", () => {
   const logger = createTestLogger();
 
@@ -7399,41 +7458,6 @@ describe("create_schedule MCP tool", () => {
         providerOptions: { auto_accept: true },
       },
     });
-  });
-
-  it.each([
-    ["packages/api", resolvePath(REPO_CWD, "packages/api")],
-    ["~/notes", join(homedir(), "notes")],
-  ])("stores cwd %s resolved from the caller agent", async (cwd, expected) => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.getAgent.mockReturnValue({
-      id: "parent-agent",
-      provider: "opencode",
-      cwd: REPO_CWD,
-      lifecycle: "idle",
-      currentModeId: "build",
-      availableModes: [],
-      config: { title: "Parent agent", model: "openai/gpt-5.5" },
-    } as ManagedAgent);
-    const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
-      createStoredSchedule(input),
-    );
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      providerSnapshotManager: createOpenCodeManager().manager,
-      scheduleService: { createOrReplace } as unknown as ScheduleService,
-      callerAgentId: "parent-agent",
-      logger,
-    });
-
-    const response = await registeredTool(server, "create_schedule").handler({
-      prompt: "say hello",
-      cron: "*/5 * * * *",
-      cwd,
-    });
-
-    expect(response.structuredContent.target).toMatchObject({ config: { cwd: expected } });
   });
 
   it("passes timezone through cron create_schedule input", async () => {
@@ -7741,35 +7765,6 @@ describe("update_schedule MCP tool", () => {
       id: "schedule-1",
       cadence: { type: "cron", expression: "*/10 * * * *" },
     });
-  });
-
-  it.each([
-    ["packages/api", resolvePath(REPO_CWD, "packages/api")],
-    ["~/notes", join(homedir(), "notes")],
-  ])("stores cwd %s resolved from the caller agent", async (cwd, expected) => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.getAgent.mockReturnValue({
-      id: "parent-agent",
-      provider: "opencode",
-      cwd: REPO_CWD,
-      lifecycle: "idle",
-      currentModeId: "build",
-      availableModes: [],
-      config: { title: "Parent agent", model: "openai/gpt-5.5" },
-    } as ManagedAgent);
-    const update = vi.fn(async (_input: UpdateScheduleInput) => makeStoredSchedule());
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      providerSnapshotManager: createOpenCodeManager().manager,
-      scheduleService: scheduleServiceWithUpdate(update),
-      callerAgentId: "parent-agent",
-      logger,
-    });
-
-    await registeredTool(server, "update_schedule").handler({ id: "schedule-1", cwd });
-
-    expect(update).toHaveBeenCalledWith({ id: "schedule-1", newAgentConfig: { cwd: expected } });
   });
 
   it("passes timezone through cron update_schedule input", async () => {
