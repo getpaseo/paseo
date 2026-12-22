@@ -2,17 +2,15 @@ import { ChildProcess } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invalidateExecutableCache } from "../../../../executable-resolution/executable-resolution.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
-  claudeManifestModelSupportsFastMode,
   normalizeClaudeManifestModelId,
   parseClaudeCodeVersion,
-  resolveClaudeDisabledThinkingForModel,
 } from "./model-manifest.js";
 import {
   CLAUDE_DISCOVERY_WAIT_MS,
@@ -293,7 +291,11 @@ describe("getClaudeModels", () => {
     ["openrouter/anthropic/claude-opus-4-8", false, undefined],
     [null, false, undefined],
   ])("resolves disabled thinking for model %s", (modelId, supported, fallbackThinkingOptionId) => {
-    expect(resolveClaudeDisabledThinkingForModel(modelId)).toEqual({
+    const capabilities = resolveClaudeModelCapabilities(modelId);
+    expect({
+      supported: capabilities.supportsThinkingDisabled,
+      fallbackThinkingOptionId: capabilities.fallbackThinkingOptionId,
+    }).toEqual({
       supported,
       fallbackThinkingOptionId,
     });
@@ -326,6 +328,10 @@ const xhighThinkingOptions = [
 ];
 
 describe("ClaudeAgentClient.fetchCatalog", () => {
+  beforeEach(() => {
+    // Isolate first-party discovery tests from any custom ANTHROPIC_BASE_URL in the host shell.
+    vi.stubEnv("ANTHROPIC_BASE_URL", "");
+  });
   it("synthesizes live discovered models, skips --version when init reports it, and surfaces Mythos only when advertised", async () => {
     const configDir = await createClaudeConfigDir({});
     let versionCalls = 0;
@@ -548,11 +554,14 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     await writeFakeBin(daemonBin, "2.1.280 (Claude Code)");
     await writeFakeBin(profileBin, "2.1.354 (Claude Code)");
 
-    const pathKey = process.env.Path !== undefined ? "Path" : "PATH";
+    // On Windows use mismatched spellings (`PATH` on daemon vs `Path` on profile) so the
+    // end-to-end `createProviderEnv` -> `executable-resolution` case-insensitive merge is exercised.
+    const daemonPathKey = "PATH";
+    const profilePathKey = isWin ? "Path" : "PATH";
     const normalize = (p: string) => (isWin ? path.resolve(p).toLowerCase() : path.resolve(p));
 
     // Profile-only installation: daemon PATH has no `claude` binary, only profile PATH does.
-    vi.stubEnv(pathKey, emptyDaemonBinDir);
+    vi.stubEnv(daemonPathKey, emptyDaemonBinDir);
     invalidateExecutableCache();
 
     let discoveredBinary: string | undefined;
@@ -561,7 +570,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       runtimeSettings: {
         env: {
           CLAUDE_CONFIG_DIR: configDir,
-          [pathKey]: `${profileBinDir}${path.delimiter}${emptyDaemonBinDir}`,
+          [profilePathKey]: `${profileBinDir}${path.delimiter}${emptyDaemonBinDir}`,
         },
       },
       discoverModels: async ({ resolveBinary }) => {
@@ -587,10 +596,10 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       expect(discoveredBinary).toBeDefined();
       expect(normalize(discoveredBinary!)).toBe(normalize(profileBin));
 
-      // Two-binary case: profile PATH wins for both binary resolution and `--version` fallback
-      // (2.1.354 enables independent Ultracode; daemon's 2.1.280 would hide it).
-      const existingPath = process.env[pathKey] ?? "";
-      vi.stubEnv(pathKey, `${daemonBinDir}${path.delimiter}${existingPath}`);
+      // Two-binary case: profile `Path` wins over daemon `PATH` for both binary resolution and
+      // `--version` fallback (2.1.354 enables independent Ultracode; daemon's 2.1.280 would hide it).
+      const existingPath = process.env[daemonPathKey] ?? "";
+      vi.stubEnv(daemonPathKey, `${daemonBinDir}${path.delimiter}${existingPath}`);
       invalidateExecutableCache();
       discoveredBinary = undefined;
       await expect(profileOnlyClient.isAvailable()).resolves.toBe(true);
@@ -622,80 +631,45 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       discoveredRow("default", "claude-opus-4-8", "Opus 4.8", { overflow: false }),
       discoveredRow("claude-sonnet-4-6", undefined, "Sonnet 4.6", { overflow: true }),
     ];
+    const fetchIds = async (
+      configDir: string,
+      models: DiscoveredClaudeModel[],
+      extraEnv?: Record<string, string>,
+    ) => {
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir, ...extraEnv } },
+        discoverModels: async () => ({
+          claudeCodeVersion: "2.1.354",
+          apiProvider: "firstParty",
+          models,
+        }),
+      });
+      return (await client.fetchCatalog({ scope: "global", force: false })).models.map((m) => m.id);
+    };
 
-    // 1. Control: unrestricted first-party settings fold in manifest legacy rows and [1m] siblings.
     const unrestrictedDir = await createClaudeConfigDir({});
-    const unrestrictedClient = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: unrestrictedDir } },
-      discoverModels: async () => ({
-        claudeCodeVersion: "2.1.354",
-        apiProvider: "firstParty",
-        models: aliasOnlyRows,
-      }),
-    });
-    const unrestricted = await unrestrictedClient.fetchCatalog({ scope: "global", force: false });
-    expect(unrestricted.models.map((m) => m.id)).toContain("claude-opus-4-8[1m]");
-
-    // 2. settings.json `availableModels` blocks manifest fallback and [1m] sibling injection.
     const restrictedDir = await createClaudeConfigDir({
       availableModels: ["claude-opus-4-8", "claude-sonnet-4-6"],
     });
-    const restrictedClient = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: restrictedDir } },
-      discoverModels: async () => ({
-        claudeCodeVersion: "2.1.354",
-        apiProvider: "firstParty",
-        models: overflowRows,
-      }),
-    });
-    const restricted = await restrictedClient.fetchCatalog({ scope: "global", force: false });
-    expect(restricted.models.map((m) => m.id)).toEqual(["claude-opus-4-8", "claude-sonnet-4-6"]);
-
-    // 3. Profile `env.ANTHROPIC_BASE_URL` blocks 5-row native manifest fallback.
-    const profileGatewayClient = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      runtimeSettings: {
-        env: {
-          CLAUDE_CONFIG_DIR: unrestrictedDir,
-          ANTHROPIC_BASE_URL: "https://gateway.example.com/anthropic",
-        },
-      },
-      discoverModels: async () => ({
-        claudeCodeVersion: "2.1.354",
-        apiProvider: "firstParty",
-        models: aliasOnlyRows,
-      }),
-    });
-    const profileGateway = await profileGatewayClient.fetchCatalog({
-      scope: "global",
-      force: false,
-    });
-    expect(profileGateway.models.map((m) => m.id)).toEqual([
-      "claude-opus-5-5",
-      "claude-sonnet-5-5",
-      "claude-haiku-5-5",
-    ]);
-
-    // 4. settings.json `env.ANTHROPIC_BASE_URL` also blocks 5-row native manifest fallback.
     const settingsGatewayDir = await createClaudeConfigDir({
       env: { ANTHROPIC_BASE_URL: "https://openrouter.example.com/api" },
     });
-    const settingsGatewayClient = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: settingsGatewayDir } },
-      discoverModels: async () => ({
-        claudeCodeVersion: "2.1.354",
-        apiProvider: "firstParty",
-        models: aliasOnlyRows,
+
+    // Control: unrestricted first-party settings fold in manifest legacy rows and [1m] siblings.
+    expect(await fetchIds(unrestrictedDir, aliasOnlyRows)).toContain("claude-opus-4-8[1m]");
+    // settings.json `availableModels` blocks [1m] sibling injection.
+    expect(await fetchIds(restrictedDir, overflowRows)).toEqual([
+      "claude-opus-4-8",
+      "claude-sonnet-4-6",
+    ]);
+    // Profile and settings.json `ANTHROPIC_BASE_URL` both block built-in alias manifest fallback.
+    expect(
+      await fetchIds(unrestrictedDir, aliasOnlyRows, {
+        ANTHROPIC_BASE_URL: "https://gateway.example.com/anthropic",
       }),
-    });
-    const settingsGateway = await settingsGatewayClient.fetchCatalog({
-      scope: "global",
-      force: false,
-    });
-    expect(settingsGateway.models.map((m) => m.id)).toEqual([
+    ).toEqual(["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+    expect(await fetchIds(settingsGatewayDir, aliasOnlyRows)).toEqual([
       "claude-opus-5-5",
       "claude-sonnet-5-5",
       "claude-haiku-5-5",
@@ -1069,8 +1043,8 @@ describe("Claude Opus 5 catalog", () => {
   });
 
   it("keeps disabled thinking available for agents persisted on the retired 1M ID", () => {
-    expect(resolveClaudeDisabledThinkingForModel("claude-opus-5[1m]")).toEqual({
-      supported: true,
+    expect(resolveClaudeModelCapabilities("claude-opus-5[1m]")).toMatchObject({
+      supportsThinkingDisabled: true,
       fallbackThinkingOptionId: "high",
     });
   });
@@ -1147,7 +1121,7 @@ describe("Claude Fable 5.2 catalog", () => {
       "xhigh",
       "max",
     ]);
-    expect(claudeManifestModelSupportsFastMode("claude-fable-5-2")).toBe(true);
+    expect(resolveClaudeModelCapabilities("claude-fable-5-2").supportsFastMode).toBe(true);
   });
 
   it.each([
@@ -1234,7 +1208,7 @@ describe("Claude Haiku 5.5 catalog", () => {
     expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-haiku-5-5-v1:0")).toBe(
       "claude-haiku-5-5",
     );
-    expect(claudeManifestModelSupportsFastMode("claude-haiku-5-5")).toBe(false);
+    expect(resolveClaudeModelCapabilities("claude-haiku-5-5").supportsFastMode).toBe(false);
   });
 
   it("resolves suffixed and dated Haiku 5.5 IDs to the single catalog entry", () => {
@@ -1245,22 +1219,24 @@ describe("Claude Haiku 5.5 catalog", () => {
   });
 });
 
-describe("claudeManifestModelSupportsFastMode", () => {
+describe("resolveClaudeModelCapabilities (manifest fallback)", () => {
   it("keeps fast mode strict to first-party manifest model IDs", () => {
     expect(normalizeClaudeManifestModelId("openrouter/anthropic/claude-opus-4-8")).toBeNull();
-    expect(claudeManifestModelSupportsFastMode("openrouter/anthropic/claude-opus-4-8")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-opus-4-8-20260101")).toBe(true);
+    expect(
+      resolveClaudeModelCapabilities("openrouter/anthropic/claude-opus-4-8").supportsFastMode,
+    ).toBe(false);
+    expect(resolveClaudeModelCapabilities("claude-opus-4-8-20260101").supportsFastMode).toBe(true);
   });
 
   it("supports fast mode on Opus 5 and 5.5 but not on Opus 5.6 or other Claude 5 models", () => {
-    expect(claudeManifestModelSupportsFastMode("claude-opus-5-6")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-opus-5-5")).toBe(true);
-    expect(claudeManifestModelSupportsFastMode("claude-opus-5")).toBe(true);
-    expect(claudeManifestModelSupportsFastMode("claude-sonnet-5-6")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-sonnet-5-5")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-sonnet-5")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-fable-5")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-fable-5-1")).toBe(false);
+    expect(resolveClaudeModelCapabilities("claude-opus-5-6").supportsFastMode).toBe(false);
+    expect(resolveClaudeModelCapabilities("claude-opus-5-5").supportsFastMode).toBe(true);
+    expect(resolveClaudeModelCapabilities("claude-opus-5").supportsFastMode).toBe(true);
+    expect(resolveClaudeModelCapabilities("claude-sonnet-5-6").supportsFastMode).toBe(false);
+    expect(resolveClaudeModelCapabilities("claude-sonnet-5-5").supportsFastMode).toBe(false);
+    expect(resolveClaudeModelCapabilities("claude-sonnet-5").supportsFastMode).toBe(false);
+    expect(resolveClaudeModelCapabilities("claude-fable-5").supportsFastMode).toBe(false);
+    expect(resolveClaudeModelCapabilities("claude-fable-5-1").supportsFastMode).toBe(false);
   });
 });
 

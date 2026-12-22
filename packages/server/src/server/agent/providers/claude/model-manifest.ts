@@ -477,7 +477,10 @@ export function buildClaudeCompatAliasDefinitions(
   }));
 }
 
-export function getClaudeManifestModels(claudeCodeVersion?: string): AgentModelDefinition[] {
+export function resolveClaudeManifestCatalog(claudeCodeVersion?: string): {
+  models: AgentModelDefinition[];
+  capabilitiesById: Map<string, ClaudeModelCapabilities>;
+} {
   const availableModels = getClaudeManifestEntries(claudeCodeVersion);
   const defaultModel = availableModels.reduce<ClaudeModelManifestEntry | undefined>(
     (selected, candidate) =>
@@ -485,16 +488,25 @@ export function getClaudeManifestModels(claudeCodeVersion?: string): AgentModelD
     undefined,
   );
 
-  const definitions: AgentModelDefinition[] = [];
+  const models: AgentModelDefinition[] = [];
+  const capabilitiesById = new Map<string, ClaudeModelCapabilities>();
   for (const model of availableModels) {
-    const { definition } = buildClaudeManifestModelDefinition(model, {
+    const { definition, capabilities } = buildClaudeManifestModelDefinition(model, {
       claudeCodeVersion,
       isDefault: model === defaultModel,
     });
-    definitions.push(definition);
-    definitions.push(...buildClaudeCompatAliasDefinitions(definition, model.aliases));
+    models.push(definition);
+    capabilitiesById.set(definition.id, capabilities);
+    for (const compat of buildClaudeCompatAliasDefinitions(definition, model.aliases)) {
+      models.push(compat);
+      capabilitiesById.set(compat.id, capabilities);
+    }
   }
-  return definitions;
+  return { models, capabilitiesById };
+}
+
+export function getClaudeManifestModels(claudeCodeVersion?: string): AgentModelDefinition[] {
+  return resolveClaudeManifestCatalog(claudeCodeVersion).models;
 }
 
 function isModelAvailableInClaudeCode(
@@ -552,49 +564,8 @@ export function supportsClaudeMcpServersViaInitialize(version: string | undefine
   );
 }
 
-export interface ClaudeDisabledThinkingResolution {
-  supported: boolean;
-  fallbackThinkingOptionId: string | undefined;
-}
-
-/**
- * Resolve the disabled-thinking capability from the curated manifest only. Runtime/provider
- * model aliases intentionally do not inherit this capability.
- */
-export function resolveClaudeDisabledThinkingForModel(
-  modelId: string | null | undefined,
-): ClaudeDisabledThinkingResolution {
-  const normalizedModelId = normalizeClaudeManifestModelId(modelId);
-  const model = normalizedModelId
-    ? CLAUDE_MODEL_MANIFEST.find((candidate) => candidate.id === normalizedModelId)
-    : undefined;
-  return {
-    supported:
-      !!model && "supportsThinkingDisabled" in model && model.supportsThinkingDisabled === true,
-    fallbackThinkingOptionId:
-      model && "effortLevels" in model ? getDefaultThinkingOptionId(model) : undefined,
-  };
-}
-
 export function isClaudeManifestModelId(modelId: string): boolean {
   return CLAUDE_MODEL_MANIFEST.some((model) => model.id === modelId);
-}
-
-export function claudeManifestModelSupportsFastMode(modelId: string | null | undefined): boolean {
-  const normalizedModelId = normalizeClaudeManifestModelId(modelId);
-  if (!normalizedModelId) {
-    return false;
-  }
-  return CLAUDE_MODEL_MANIFEST.some(
-    (model) =>
-      model.id === normalizedModelId &&
-      "supportsFastMode" in model &&
-      model.supportsFastMode === true,
-  );
-}
-
-export function claudeManifestModelSupportsUltracode(modelId: string | null | undefined): boolean {
-  return supportsExtraHighEffort(modelId);
 }
 
 function supportsExtraHighEffort(modelId: string | null | undefined): boolean {
@@ -604,7 +575,6 @@ function supportsExtraHighEffort(modelId: string | null | undefined): boolean {
   );
   return model?.effortLevels?.includes("xhigh") === true;
 }
-
 /**
  * Normalize first-party Claude model IDs for manifest capability checks. Provider-prefixed
  * runtime IDs intentionally use normalizeClaudeRuntimeModelId instead.

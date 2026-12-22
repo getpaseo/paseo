@@ -25,6 +25,7 @@ import {
   normalizeClaudeManifestModelId,
   normalizeClaudeRuntimeModelId as normalizeClaudeManifestRuntimeModelId,
   parseClaudeFamilyVersion,
+  resolveClaudeManifestCatalog,
   supportsIndependentClaudeUltracode,
 } from "./model-manifest.js";
 
@@ -100,7 +101,6 @@ interface CatalogSynthesisContext {
   independentUltracode: boolean;
   maxVersionByFamily: ReadonlyMap<string, readonly [number, number]>;
   dedupedIds: ReadonlySet<string>;
-  emittedIds: Set<string>;
   normalizedDiscoveredManifestIds: Set<string>;
   capabilitiesById: Map<string, ClaudeModelCapabilities>;
 }
@@ -191,10 +191,16 @@ export function resolveDiscoveredClaudeCatalog(
     }
 
     const built = buildDiscoveredModelDefinition(row, manifestEntry, ctx);
-    recordModel(definitions, built.definition, built.capabilities, ctx);
+    recordModel(
+      definitions,
+      built.definition,
+      built.capabilities,
+      ctx,
+      ctx.allowFirstPartyManifestEnrichment ? manifestEntry?.aliases : undefined,
+    );
 
     if (ctx.allowFirstPartyManifestEnrichment && manifestEntry) {
-      appendFirstPartyManifestEnrichment(definitions, built, manifestEntry, ctx);
+      appendFirstPartyOneMillionSibling(definitions, built, manifestEntry, ctx);
     }
   }
 
@@ -216,10 +222,16 @@ function recordModel(
   definition: AgentModelDefinition,
   capabilities: ClaudeModelCapabilities,
   ctx: CatalogSynthesisContext,
+  compatAliases?: readonly string[],
 ): void {
   definitions.push(definition);
-  ctx.emittedIds.add(definition.id);
   ctx.capabilitiesById.set(definition.id, capabilities);
+  for (const compat of buildClaudeCompatAliasDefinitions(definition, compatAliases)) {
+    if (!ctx.dedupedIds.has(compat.id) && !ctx.capabilitiesById.has(compat.id)) {
+      definitions.push(compat);
+      ctx.capabilitiesById.set(compat.id, capabilities);
+    }
+  }
 }
 
 function createSynthesisContext(
@@ -259,7 +271,6 @@ function createSynthesisContext(
       ? new Map()
       : computeMaxVersionByFamily(deduped.map((row) => row.id)),
     dedupedIds: new Set(deduped.map((row) => row.id)),
-    emittedIds: new Set<string>(),
     normalizedDiscoveredManifestIds: new Set<string>(),
     capabilitiesById: new Map<string, ClaudeModelCapabilities>(),
   };
@@ -306,23 +317,17 @@ function buildDiscoveredModelDefinition(
   return { definition, capabilities };
 }
 
-function appendFirstPartyManifestEnrichment(
+function appendFirstPartyOneMillionSibling(
   definitions: AgentModelDefinition[],
   built: BuiltDiscoveredModel,
   manifestEntry: NonNullable<ReturnType<typeof findClaudeManifestEntry>>,
   ctx: CatalogSynthesisContext,
 ): void {
-  for (const compat of buildClaudeCompatAliasDefinitions(built.definition, manifestEntry.aliases)) {
-    if (!ctx.dedupedIds.has(compat.id) && !ctx.emittedIds.has(compat.id)) {
-      recordModel(definitions, compat, built.capabilities, ctx);
-    }
-  }
-
   const oneMillionSibling = getClaudeManifestOneMillionSibling(manifestEntry.id);
   if (
     !oneMillionSibling ||
     ctx.dedupedIds.has(oneMillionSibling.id) ||
-    ctx.emittedIds.has(oneMillionSibling.id)
+    ctx.capabilitiesById.has(oneMillionSibling.id)
   ) {
     return;
   }
@@ -348,7 +353,7 @@ function appendBuiltInAliasManifestFallback(
 ): void {
   for (const entry of getClaudeManifestEntries(ctx.claudeCodeVersion)) {
     if (
-      ctx.emittedIds.has(entry.id) ||
+      ctx.capabilitiesById.has(entry.id) ||
       ctx.normalizedDiscoveredManifestIds.has(entry.id) ||
       isNewerThanDiscoveredFamily(entry.id, ctx.maxVersionByFamily)
     ) {
@@ -360,12 +365,7 @@ function appendBuiltInAliasManifestFallback(
       forceLegacy: true,
       allowFastMode: !ctx.fastModeBlockedByEnv,
     });
-    recordModel(definitions, fallbackDef, capabilities, ctx);
-    for (const compat of buildClaudeCompatAliasDefinitions(fallbackDef, entry.aliases)) {
-      if (!ctx.emittedIds.has(compat.id)) {
-        recordModel(definitions, compat, capabilities, ctx);
-      }
-    }
+    recordModel(definitions, fallbackDef, capabilities, ctx, entry.aliases);
   }
 }
 
@@ -436,27 +436,7 @@ export async function resolveClaudeFallbackCatalog(
   configDir: string,
   claudeCodeVersion?: string,
 ): Promise<ResolvedClaudeCatalog> {
-  const entries = getClaudeManifestEntries(claudeCodeVersion);
-  const defaultEntry = entries.reduce<(typeof entries)[number] | undefined>(
-    (selected, candidate) =>
-      (candidate.defaultPriority ?? 0) > (selected?.defaultPriority ?? 0) ? candidate : selected,
-    undefined,
-  );
-  const models: AgentModelDefinition[] = [];
-  const capabilitiesById = new Map<string, ClaudeModelCapabilities>();
-  for (const entry of entries) {
-    const { definition, capabilities } = buildClaudeManifestModelDefinition(entry, {
-      claudeCodeVersion,
-      isDefault: entry === defaultEntry,
-    });
-    models.push(definition);
-    capabilitiesById.set(definition.id, capabilities);
-    for (const compat of buildClaudeCompatAliasDefinitions(definition, entry.aliases)) {
-      models.push(compat);
-      capabilitiesById.set(compat.id, capabilities);
-    }
-  }
-
+  const { models, capabilitiesById } = resolveClaudeManifestCatalog(claudeCodeVersion);
   const { models: settingsModels } = await readClaudeSettingsCatalogInfo(logger, configDir);
   for (const model of settingsModels) {
     const existingIndex = models.findIndex((candidate) => candidate.id === model.id);
@@ -467,8 +447,7 @@ export async function resolveClaudeFallbackCatalog(
       }
       continue;
     }
-    const manifestModel = models.find((candidate) => candidate.id === model.id);
-    const resolved = resolveConfiguredClaudeModel({ ...manifestModel, ...model });
+    const resolved = resolveConfiguredClaudeModel(model);
     models.push(resolved);
     const manifestEntry = findClaudeManifestEntry(resolved.id);
     capabilitiesById.set(
