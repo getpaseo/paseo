@@ -31,6 +31,17 @@ function toolCallEvents(events: AgentStreamEvent[], callId: string) {
   );
 }
 
+describe("OpenCode v2 session harness", () => {
+  test("a held session read reports the original lookup failure", async () => {
+    const harness = new V2Harness();
+    const error = new Error("session lookup failed");
+    harness.sessionGetError = error;
+    const held = harness.holdNextSessionRead();
+    const read = harness.api.session.get({ sessionID: harness.info.id });
+    await Promise.all([expect(read).rejects.toBe(error), expect(held.started).rejects.toBe(error)]);
+  });
+});
+
 describe("OpenCode v2 session lifecycle", () => {
   test("reopening replaces and removes plugin instructions", async () => {
     const harness = new V2Harness();
@@ -3854,15 +3865,6 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
       await session.close();
     }
   }
-
-  test("a held session read reports the original lookup failure", async () => {
-    const harness = new V2Harness();
-    const error = new Error("session lookup failed");
-    harness.sessionGetError = error;
-    const held = harness.holdNextSessionRead();
-    const read = harness.api.session.get({ sessionID: harness.info.id });
-    await Promise.all([expect(read).rejects.toBe(error), expect(held.started).rejects.toBe(error)]);
-  });
 
   test("a delayed session read cannot undo a newer mode selection", async () => {
     const harness = new V2Harness();
