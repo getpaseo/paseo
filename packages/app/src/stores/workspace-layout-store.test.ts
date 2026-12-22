@@ -174,6 +174,7 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
     isInUse: () => false,
     hiddenTimelineLimit: Number.POSITIVE_INFINITY,
     residentAgentIds: [],
+    onMembershipPublished: () => undefined,
     canCheckFreshness: () => false,
     applyCurrentTimeline: () => undefined,
     observe: (agentIds) => {

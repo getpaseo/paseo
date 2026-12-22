@@ -7,6 +7,8 @@ export interface SourceFileBudgets {
 
 export interface PlatformResourceBudgets {
   readonly workspaceDeckRetentionLimit: number;
+  /** Tabs a pane keeps mounted, beyond any with unsaved changes. */
+  readonly mountedTabsPerPane: number;
   /** Chats whose transcript stays in memory after no view shows them or keeps them mounted. */
   readonly hiddenTimelineRetentionLimit: number;
   readonly sourceFileBudgets: SourceFileBudgets;
@@ -14,12 +16,14 @@ export interface PlatformResourceBudgets {
 
 const MOBILE_RESOURCE_BUDGETS: PlatformResourceBudgets = {
   workspaceDeckRetentionLimit: 1,
+  mountedTabsPerPane: 3,
   hiddenTimelineRetentionLimit: 6,
   sourceFileBudgets: { highlighted: 1024 * 1024, plain: 10 * 1024 * 1024 },
 };
 
 const WEB_RESOURCE_BUDGETS: PlatformResourceBudgets = {
   workspaceDeckRetentionLimit: 10,
+  mountedTabsPerPane: 3,
   hiddenTimelineRetentionLimit: 8,
   sourceFileBudgets: { highlighted: 10 * 1024 * 1024, plain: 50 * 1024 * 1024 },
 };

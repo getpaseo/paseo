@@ -2830,8 +2830,7 @@ describe("timeline memory lifetime", () => {
       [],
     );
     directory.commitSnapshot(activeAgentIds.map(directoryEntry), []);
-    const fetches: string[] = [];
-    const requests: ProjectedTimelineForwardFetchPlan[] = [];
+    const requests: Array<ProjectedTimelineForwardFetchPlan & { agentId: string }> = [];
     const held = new Map<string, () => void>();
     const holding = new Set<string>();
     const replica = createTimelineReplica({
@@ -2849,8 +2848,7 @@ describe("timeline memory lifetime", () => {
         observe: () => ({ ready: Promise.resolve(), release: async () => undefined }),
         readCursor: () => undefined,
         fetchPage: async (agentId, request) => {
-          fetches.push(agentId);
-          requests.push(request);
+          requests.push({ agentId, ...request });
           if (holding.has(agentId)) {
             await new Promise<void>((resolve) => held.set(agentId, resolve));
           }
@@ -2885,8 +2883,10 @@ describe("timeline memory lifetime", () => {
       directory,
       workspaces,
       owner,
-      fetches,
       requests,
+      get fetches() {
+        return requests.map((request) => request.agentId);
+      },
       view(agentIds: string[]) {
         owner.replaceVisibleAgentIds("workspace", agentIds);
       },
@@ -3081,6 +3081,7 @@ describe("timeline memory lifetime", () => {
     /** One more than can be hidden at once, plus the chat left on screen. */
     const CHATS = Array.from({ length: LIMIT + 2 }, (_, index) => `chat-${index + 10}`);
     const OLDEST = CHATS[0];
+    const ALL_BUT_SECOND = CHATS.filter((agentId) => agentId !== CHATS[1]);
 
     async function waitForSynced(agentId: string) {
       await expect.poll(() => timelineStatus(agentId)).toBe("synced");
@@ -3139,6 +3140,7 @@ describe("timeline memory lifetime", () => {
         expect(host.fetches.slice(fetchesBefore)).toEqual([OLDEST]);
         // Only what the replica does not already hold is asked for.
         expect(host.requests.at(-1)).toMatchObject({
+          agentId: OLDEST,
           direction: "after",
           cursor: { epoch: "epoch-1", seq: 1 },
         });
@@ -3198,6 +3200,30 @@ describe("timeline memory lifetime", () => {
       await visit(second, CHATS.at(-1) ?? "");
 
       expect(residentAgentIds()).toEqual(CHATS.slice(1));
+    });
+
+    it("releases the rows of a chat that closing a tab pushes past the limit", async () => {
+      const host = openHost(CHATS);
+      await visit(host, OLDEST);
+      const unmount = useSessionStore.getState().mountAgentTimeline(SERVER_ID, OLDEST);
+      await visitAll(host);
+      unmount();
+
+      host.owner.replaceOpenTabAgentIds(ALL_BUT_SECOND);
+
+      expect(residentAgentIds()).toEqual(CHATS.slice(1));
+    });
+
+    it("keeps the recency order a replaced owner left", async () => {
+      const first = openHost(CHATS);
+      for (const agentId of CHATS.slice(0, -1)) await visit(first, agentId);
+      await visit(first, OLDEST);
+      first.owner.dispose();
+
+      const second = openHost(CHATS);
+      await visit(second, CHATS.at(-1) ?? "");
+
+      expect(residentAgentIds()).toEqual(ALL_BUT_SECOND);
     });
 
     it("drops live rows and late pages for a released chat", async () => {

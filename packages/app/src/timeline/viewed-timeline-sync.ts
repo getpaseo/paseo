@@ -505,8 +505,13 @@ export interface ViewedTimelineSyncPorts {
   isInUse(agentId: string): boolean;
   /** How many hidden chats that nothing is using keep their transcript. */
   hiddenTimelineLimit: number;
-  /** Chats whose transcript was already in memory, which count against the hidden limit. */
+  /**
+   * Chats whose transcript was already in memory, least recently shown first. They count against
+   * the hidden limit.
+   */
   residentAgentIds: readonly string[];
+  /** Any publication can end a chat's residency. The owner then drops that chat's transcript. */
+  onMembershipPublished(): void;
   replaceDemandedAgentIds(agentIds: string[]): void;
   /** Whether the daemon answers with each cursor's freshness in the subscribe response. */
   canCheckFreshness(): boolean;
@@ -587,6 +592,8 @@ export interface ViewedTimelineMembership extends ViewedTimelineSync {
    * a hidden one does until it is archived or falls past the hidden limit.
    */
   isResident(agentId: string): boolean;
+  /** The chats that keep a transcript, least recently shown first. */
+  shownAgentIds(): string[];
   /** Re-reads `isArchived` for the opened chats, after the active list changed. */
   archiveChanged(): void;
 }
@@ -598,6 +605,7 @@ export type ViewedTimelineOwnerPorts = Omit<
   | "isInUse"
   | "hiddenTimelineLimit"
   | "residentAgentIds"
+  | "onMembershipPublished"
   | "replaceDemandedAgentIds"
   | "onCatchUpEnded"
   | "onCatchUpOwed"
@@ -684,8 +692,8 @@ export function createViewedTimelineOwner(input: {
       );
     },
     hiddenTimelineLimit: hiddenTimelineRetentionLimit,
-    // A replaced owner, as after a connection switch, leaves its transcripts in the session.
-    residentAgentIds: initialSession ? [...selectResidentTimelineAgentIds(initialSession)] : [],
+    residentAgentIds: initialSession ? selectInheritedTimelineAgentIds(initialSession) : [],
+    onMembershipPublished: () => releaseHiddenTimelines(),
     fetchLatestTail: async (agentId) => {
       forcedTailReplacements.add(agentId);
       try {
@@ -745,16 +753,10 @@ export function createViewedTimelineOwner(input: {
       session?.workspaces !== observedSession?.workspaces ||
       session?.hasHydratedWorkspaces !== observedSession?.hasHydratedWorkspaces;
     observedSession = session;
-    if (!changed) return;
-    sync.archiveChanged();
-    releaseHiddenTimelines();
+    if (changed) sync.archiveChanged();
   });
   return {
     ...sync,
-    replaceVisibleAgentIds(sourceId, agentIds) {
-      sync.replaceVisibleAgentIds(sourceId, agentIds);
-      releaseHiddenTimelines();
-    },
     applyTimelineResponse(receivedPayload, options) {
       // A read that answers after its chat was released must not bring it back.
       if (!sync.isResident(receivedPayload.agentId)) return "discarded";
@@ -799,6 +801,8 @@ export function createViewedTimelineOwner(input: {
       streamQueue.flushAgent(agentId);
     },
     dispose() {
+      // The next owner over this session, as after a connection switch, releases in this order.
+      useSessionStore.getState().rememberShownAgentTimelines(input.serverId, sync.shownAgentIds());
       stopObservingArchive();
       streamQueue.dispose({ flush: true });
       sync.dispose();
@@ -845,6 +849,14 @@ function selectResidentTimelineAgentIds(session: SessionState): Set<string> {
     ...session.agentTimelineCursor.keys(),
     ...session.agentAuthoritativeHistoryApplied.keys(),
   ]);
+}
+
+/** The transcripts a previous owner left in memory, least recently shown first. */
+function selectInheritedTimelineAgentIds(session: SessionState): string[] {
+  const resident = selectResidentTimelineAgentIds(session);
+  const shown = session.shownAgentTimelines.filter((agentId) => resident.has(agentId));
+  const neverShown = [...resident].filter((agentId) => !shown.includes(agentId));
+  return [...neverShown, ...shown];
 }
 
 const MAX_HIDDEN_CATCH_UPS = 2;
@@ -1450,10 +1462,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     endHiddenResidencies(visible);
     openedAgentIds = openedAgentIds.filter(isResident);
     commitDesiredMembership(normalizeAgentIds([...openedAgentIds, ...visible]));
+    ports.onMembershipPublished();
   };
 
   return {
     isResident,
+    shownAgentIds: () => [...shownOrder],
     archiveChanged() {
       publishVisibleMembership();
     },

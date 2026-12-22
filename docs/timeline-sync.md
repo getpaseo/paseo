@@ -274,8 +274,9 @@ mounted panel renders (a background tab or a retained workspace), and a chat wit
 send keep theirs. Of the other active chats, the most recently shown keep theirs, up to
 `hiddenTimelineRetentionLimit` in [`resource-budget-tables.ts`](../packages/app/src/constants/resource-budget-tables.ts),
 so switching back to one needs no fetch. A new owner over the same session, as after a connection
-switch, counts the transcripts already in memory against that limit. The limit applies when the
-shown chats change, before an unmounting panel has let go, so a chat can stay until the next change.
+switch, counts the transcripts already in memory against that limit, in the order the previous owner
+last showed them. The limit applies when the opened or shown chats change, before an unmounting
+panel has let go, so a chat can stay until the next change.
 
 An archived agent's transcript stays resident only while its chat is shown, for example when it is
 opened from History. When an agent is archived, or the active list drops it because its workspace

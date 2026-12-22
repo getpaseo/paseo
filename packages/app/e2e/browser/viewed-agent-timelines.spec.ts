@@ -21,9 +21,9 @@ import {
 } from "../support/helpers/workspace-ui";
 import { expectComposerText } from "../support/helpers/composer";
 
-/** `cap` in `pane-host/mounted-panels.tsx`. */
-const MOUNTED_TABS_PER_PANE = 3;
-const { hiddenTimelineRetentionLimit } = resolveResourceBudgets({ isNative: false });
+const { mountedTabsPerPane, hiddenTimelineRetentionLimit } = resolveResourceBudgets({
+  isNative: false,
+});
 
 interface ViewedTimelineScenario {
   client: SeedDaemonClient;
@@ -575,7 +575,7 @@ test.describe("Viewed agent timelines", () => {
     try {
       const chats: Array<{ id: string; title: string }> = [];
       // One more than the pane's mounted tabs and the hidden limit hold together.
-      const chatCount = MOUNTED_TABS_PER_PANE + hiddenTimelineRetentionLimit + 1;
+      const chatCount = mountedTabsPerPane + hiddenTimelineRetentionLimit + 1;
       for (let index = 1; index <= chatCount; index += 1) {
         const title = `Crowded chat ${index}`;
         const agent = await createMockChat(crowded, title);
