@@ -72,9 +72,13 @@ async function createFlakyStorage(): Promise<FlakyAgentStorage> {
 
 async function createRewindHarness(
   session = new FakeRewindSession(),
-  options: { registry?: AgentStorage; interruptSessionMs?: number } = {},
+  options: {
+    registry?: AgentStorage;
+    interruptSessionMs?: number;
+    backend?: DeferredTimelineBackend;
+  } = {},
 ) {
-  const backend = new DeferredTimelineBackend();
+  const backend = options.backend ?? new DeferredTimelineBackend();
   const client = new FakeRewindClient(session);
   const manager = new AgentManager({
     clients: { claude: client },
@@ -762,6 +766,32 @@ describe("AgentManager rewind run ownership", () => {
     });
   });
 
+  test("Reload during idle rewind target lookup keeps the session open until rewind ends", async () => {
+    class LookupBackend extends DeferredTimelineBackend {
+      onLookup?: () => void;
+      override findSubmittedPrompt(
+        ...args: Parameters<DeferredTimelineBackend["findSubmittedPrompt"]>
+      ) {
+        this.onLookup?.();
+        return super.findSubmittedPrompt(...args);
+      }
+    }
+    const backend = new LookupBackend();
+    const chat = await createSlowRewind(backend);
+    let reload: Promise<unknown> | undefined;
+    backend.onLookup = () => {
+      backend.onLookup = undefined;
+      reload = chat.manager.reloadAgentSession(chat.agentId);
+    };
+    const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
+    await chat.entered;
+    // Allow the I/O-backed reload to progress while the provider still owns the session.
+    for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    chat.release();
+    await Promise.all([rewind, reload]);
+    expect(chat.order).toEqual(["rewind begins", "rewind ends", "close"]);
+  });
+
   test("blocks new prompts immediately and until the rewind settles", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -796,14 +826,8 @@ const SENDS = {
 type Send = keyof typeof SENDS;
 const EVERY_SEND: Send[] = ["steer", "interrupt", "queued"];
 
-function pause(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 /** A chat holding A and B whose provider takes a while to rewind. */
-async function createSlowRewind() {
+async function createSlowRewind(backend?: DeferredTimelineBackend) {
   const order: string[] = [];
   let enter!: () => void;
   let release!: () => void;
@@ -815,6 +839,9 @@ async function createSlowRewind() {
   });
   const steered: unknown[] = [];
   class SlowRewindSession extends FakeRewindSession {
+    override async close() {
+      order.push("close");
+    }
     steerActiveTurn: NonNullable<AgentSession["steerActiveTurn"]> = async (prompt) => {
       steered.push(prompt);
       return { status: "accepted", providerMessageId: "steer-id" };
@@ -840,6 +867,7 @@ async function createSlowRewind() {
   session.holdTurns = false;
   session.history = [];
   const { manager, agentId } = await createRewindHarness(session, {
+    backend,
     interruptSessionMs: RESCUE_MS,
   });
   async function send(text: string, how: Send) {
@@ -851,7 +879,7 @@ async function createSlowRewind() {
     return sent.disposition;
   }
   async function settle() {
-    while (manager.hasInFlightRun(agentId)) await pause(1);
+    await vi.waitFor(() => expect(manager.hasInFlightRun(agentId)).toBe(false), { interval: 1 });
     await manager.flush();
   }
   async function shown() {
@@ -874,18 +902,22 @@ async function createSlowRewind() {
     await settle();
   }
   order.length = 0;
-  async function releaseAfterRescueDeadline() {
-    await entered;
+  async function rewindAndSend(how: Send) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
+      const rewind = manager.rewind(agentId, "B", "conversation");
+      const sent = send("C", how);
+      await entered;
       await vi.advanceTimersByTimeAsync(RESCUE_MS * 3);
+      release();
+      await Promise.all([rewind, sent]);
     } finally {
       vi.useRealTimers();
       release();
     }
   }
   return {
-    releaseAfterRescueDeadline,
+    rewindAndSend,
     entered,
     release,
     steered,
@@ -904,10 +936,7 @@ describe("a prompt sent while a rewind is underway", () => {
   test.each(EVERY_SEND)("on an idle agent, a %s waits and joins the rewound chat", async (how) => {
     const chat = await createSlowRewind();
 
-    const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
-    const sent = chat.send("C", how);
-    await chat.releaseAfterRescueDeadline();
-    await Promise.all([rewind, sent]);
+    await chat.rewindAndSend(how);
 
     expect(chat.order).toEqual(["rewind begins", "rewind ends", "turn C"]);
     expect(await chat.shown()).toEqual(["A", "C"]);
@@ -921,10 +950,7 @@ describe("a prompt sent while a rewind is underway", () => {
       await chat.startLongTurn("long");
       chat.order.length = 0;
 
-      const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
-      const sent = chat.send("C", how);
-      await chat.releaseAfterRescueDeadline();
-      await Promise.all([rewind, sent]);
+      await chat.rewindAndSend(how);
 
       expect(chat.steered).toEqual([]);
       expect(chat.order).toEqual(["interrupt", "rewind begins", "rewind ends", "turn C"]);

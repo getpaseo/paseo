@@ -3406,7 +3406,7 @@ export class AgentManager {
    * similar config swaps). The timeline is kept as it is. Reload agent then brings in what the
    * provider's history adds with `reconcileProviderHistory`.
    */
-  reloadAgentSession(
+  async reloadAgentSession(
     agentId: string,
     overrides?: Partial<AgentSessionConfig>,
     options?: {
@@ -3415,6 +3415,7 @@ export class AgentManager {
       caller?: DaemonCaller;
     },
   ): Promise<ManagedAgent> {
+    if (this.rewindGates.isClosed(agentId)) await this.rewindGates.waitUntilOpen(agentId);
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(agentId, async () => {
         await this.reconcilePendingProviderSwitchUnlocked(agentId);
@@ -5776,6 +5777,10 @@ export class AgentManager {
     };
   }
 
+  waitForPromptAdmission(agentId: string): Promise<void> {
+    return this.rewindGates.waitUntilOpen(agentId);
+  }
+
   /**
    * Try to run a prompt out-of-band — i.e. without allocating a foreground turn
    * and without canceling any active turn. Returns true when the session
@@ -7114,13 +7119,9 @@ export class AgentManager {
           }
         : undefined;
 
-    const cancellation = this.runForegroundMutation(agentId, () => {
-      const target = this.requireSessionAgent(agentId);
-      if (target.pendingTurnClaim === "replacement") {
-        target.pendingTurnClaim = null;
-      }
-      return this.cancelAgentRunNow({ agentId, cause, stopEntry });
-    });
+    const cancellation = this.runForegroundMutation(agentId, () =>
+      this.cancelAgentRunNow({ agentId, cause, stopEntry }),
+    );
     if (stopEntry) {
       stopEntry.resultPromise = cancellation;
       this.activeStopCancellations.set(agentId, stopEntry);
@@ -7161,6 +7162,9 @@ export class AgentManager {
     stopEntry?: ActiveStopCancellation;
   }): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
+    if (cause !== "replace" && agent.pendingTurnClaim === "replacement") {
+      agent.pendingTurnClaim = null;
+    }
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
@@ -7254,8 +7258,15 @@ export class AgentManager {
     });
   }
 
-  private async cancelAgentRunBefore(agentId: string, action: "reload" | "switch"): Promise<void> {
-    const result = await this.cancelRun(agentId, action);
+  private async cancelAgentRunBefore(
+    agentId: string,
+    action: "reload" | "switch" | "rewind",
+  ): Promise<void> {
+    // Rewind validates the target and cancels in one foreground operation.
+    const result =
+      action === "rewind"
+        ? await this.cancelAgentRunNow({ agentId, cause: action })
+        : await this.cancelRun(agentId, action);
     if (result.status === "refused") {
       throw new AgentRunCancellationError(agentId, action);
     }
@@ -7428,9 +7439,7 @@ export class AgentManager {
       providerMessageId = await this.resolveRewindTarget(agentId, messageId);
       if (mode !== "files") intent = await this.timeline.beginRewind(scope, messageId);
       if (this.hasInFlightRun(agentId)) {
-        if (agent.pendingTurnClaim === "replacement") agent.pendingTurnClaim = null;
-        const result = await this.cancelAgentRunNow({ agentId, cause: "rewind" });
-        if (result.status === "refused") throw new AgentRunCancellationError(agentId, "rewind");
+        await this.cancelAgentRunBefore(agentId, "rewind");
       }
     } catch (error) {
       if (intent) await this.timeline.abandonRewind(scope, intent.id);

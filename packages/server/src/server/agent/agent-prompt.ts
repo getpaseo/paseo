@@ -23,6 +23,7 @@ export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "
 export type AgentRunController = Pick<
   AgentManager,
   | "getAgent"
+  | "waitForPromptAdmission"
   | "tryRunOutOfBand"
   | "hasInFlightRun"
   | "reloadStalePluginSession"
@@ -208,6 +209,7 @@ export async function startAgentRun(
   logger: Logger,
   options?: StartAgentRunOptions,
 ): Promise<PromptDispatchResult> {
+  await agentManager.waitForPromptAdmission(agentId);
   const snapshot = agentManager.getAgent(agentId);
   logger.trace(
     {
@@ -604,6 +606,7 @@ export async function sendPreparedPromptToAgent(
     throw error;
   }
 
+  if (params.idleOnly) await params.agentManager.waitForPromptAdmission(params.agentId);
   if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {
     throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
   }

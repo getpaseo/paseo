@@ -259,17 +259,7 @@ function buildRunOutput(params: {
   return null;
 }
 
-type ScheduleAgentManager = Pick<
-  AgentRunController,
-  | "getAgent"
-  | "reloadAgentSession"
-  | "reloadStalePluginSession"
-  | "tryRunOutOfBand"
-  | "hasInFlightRun"
-  | "replaceAgentRun"
-  | "steerOrReplaceActiveTurn"
-  | "streamAgent"
-> &
+type ScheduleAgentManager = AgentRunController &
   AgentLoaderManager &
   Pick<
     AgentManager,

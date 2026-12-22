@@ -68,6 +68,7 @@ test("session create forwards clientMessageId to the initial prompt run options"
     agentManager: {
       createAgent: vi.fn(async () => snapshot),
       getAgent: vi.fn(() => snapshot),
+      waitForPromptAdmission: async () => {},
       tryRunOutOfBand: vi.fn(() => false),
       hasInFlightRun: vi.fn(() => false),
       reloadStalePluginSession: async () => {},
@@ -119,6 +120,7 @@ test("session create logs the first prompt under the id it records when the clie
     agentManager: {
       createAgent: vi.fn(async () => snapshot),
       getAgent: vi.fn(() => snapshot),
+      waitForPromptAdmission: async () => {},
       tryRunOutOfBand: vi.fn(() => false),
       hasInFlightRun: vi.fn(() => false),
       reloadStalePluginSession: async () => {},
