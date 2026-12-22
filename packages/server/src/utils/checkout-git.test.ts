@@ -3366,7 +3366,6 @@ const x = 1;
     "--orphan",
     "a..b",
     "a@{1}",
-    "@{-1}",
     "a~1",
     "a^",
     "a:b",
@@ -3387,6 +3386,17 @@ const x = 1;
     "",
   ])("rejects invalid checkout target %j", async (name) => {
     await expect(resolveBranchCheckout(repoDir, name)).rejects.toThrow(/Invalid branch/);
+  });
+
+  it("rejects previous-checkout shorthand even when Git expands it", async () => {
+    execFileSync("git", ["checkout", "-b", "next"], { cwd: repoDir });
+    expect(
+      execFileSync("git", ["check-ref-format", "--branch", "@{-1}"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("main");
+    await expect(resolveBranchCheckout(repoDir, "@{-1}")).rejects.toThrow(/Invalid branch/);
   });
 
   it("resolves branch checkout targets with local precedence and origin normalization", async () => {

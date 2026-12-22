@@ -10,6 +10,7 @@ import {
   type WorkspaceGitRuntimeSnapshot,
   type WorkspaceGitService,
 } from "../../workspace-git-service.js";
+import { resolveBranchCheckout } from "../../../utils/checkout-git.js";
 import { createGitMutationService } from "./git-mutation-service.js";
 
 // The production module reads only WorkspaceGitService.{validateBranchRef,getSnapshot,
@@ -192,8 +193,10 @@ describe("checkoutExistingBranch", () => {
     "release,1",
   ])("checks out %s and invalidates github", async (branch) => {
     const dir = initRepo(branch);
-    const { service, snapshotCalls, invalidateCalls } = buildService({
-      resolution: { kind: "local", name: branch },
+    const { git, snapshotCalls, invalidateCalls } = createFakeGit();
+    const service = createGitMutationService({
+      workspaceGitService: { ...git, validateBranchRef: resolveBranchCheckout },
+      logger,
     });
     const result = await service.checkoutExistingBranch(dir, branch);
     expect(result.source).toBe("local");
@@ -206,6 +209,20 @@ describe("checkoutExistingBranch", () => {
       includeForge: true,
       reason: "switch-branch",
     });
+  });
+
+  test("a cached branch cannot validate a padded name", async () => {
+    const dir = initRepo("feature");
+    const git = new WorkspaceGitServiceImpl({ logger });
+    try {
+      await expect(git.validateBranchRef(dir, "feature")).resolves.toEqual({
+        kind: "local",
+        name: "feature",
+      });
+      await expect(git.validateBranchRef(dir, " feature ")).rejects.toThrow(/Invalid branch/);
+    } finally {
+      git.dispose();
+    }
   });
 
   test("rejects branch switches inside a non-git managed workspace even when PASEO_HOME sits inside an enclosing git repo", async () => {
