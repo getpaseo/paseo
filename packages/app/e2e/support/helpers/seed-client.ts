@@ -29,6 +29,7 @@ interface SeedProjectDescriptor {
  * prefer those wrappers over reaching for this client directly.
  */
 export interface SeedDaemonClient {
+  fetchAgentTimeline: import("@getpaseo/client/internal/daemon-client").DaemonClient["fetchAgentTimeline"];
   patchDaemonConfig(
     config: import("@getpaseo/protocol/messages").MutableDaemonConfigPatch,
   ): Promise<{ config: import("@getpaseo/protocol/messages").MutableDaemonConfig }>;
@@ -182,11 +183,22 @@ export interface SeedDaemonClient {
   sendAgentMessage(
     agentId: string,
     text: string,
-    options?: { sourceAgentId?: string; activeTurnBehavior?: "interrupt" | "steer" | "queue" },
+    options?: {
+      images?: Array<{ data: string; mimeType: string }>;
+      sourceAgentId?: string;
+      activeTurnBehavior?: "interrupt" | "steer" | "queue";
+    },
   ): Promise<void>;
   listAgentBackgroundWork(
     agentId: string,
   ): Promise<import("@getpaseo/client").PaseoAgentBackgroundWorkItem[]>;
+  scheduleCreate(options: {
+    prompt: string;
+    name?: string | null;
+    cadence: { type: "cron"; expression: string; timezone?: string };
+    target: { type: "agent"; agentId: string };
+  }): Promise<{ schedule: { id: string } | null; error: string | null }>;
+  scheduleDelete(options: { id: string }): Promise<unknown>;
   waitForFinish(
     agentId: string,
     timeout?: number,
@@ -228,6 +240,16 @@ export interface SeedDaemonClient {
     handler: (event: { terminalId: string; type: string; data?: Uint8Array }) => void,
   ): () => void;
   killTerminal(terminalId: string): Promise<{ error: string | null }>;
+  scheduleCreate(input: {
+    name?: string;
+    prompt: string;
+    cadence: { type: "cron"; expression: string };
+    target: { type: "agent"; agentId: string };
+    runOnCreate?: boolean;
+  }): Promise<{ schedule: { id: string } | null; error: string | null }>;
+  schedulePause(input: { id: string }): Promise<unknown>;
+  scheduleResume(input: { id: string }): Promise<unknown>;
+  scheduleDelete(input: { id: string }): Promise<unknown>;
 }
 
 export async function connectSeedClient(options?: {

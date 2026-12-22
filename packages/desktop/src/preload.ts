@@ -129,6 +129,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       ipcRenderer.invoke("paseo:menu:showContextMenu", input),
     setCapturingShortcut: (capturing: boolean) =>
       ipcRenderer.invoke("paseo:menu:set-capturing-shortcut", capturing),
+    reportEditCommand: (requestId: string, handled: boolean) =>
+      ipcRenderer.invoke("paseo:menu:edit-command-handled", { requestId, handled }),
   },
   browser: {
     setShortcutPolicy: (input: BrowserKeyboardPolicy) =>

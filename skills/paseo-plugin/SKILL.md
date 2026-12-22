@@ -15,19 +15,17 @@ This skill gives the workflow, a map of every contribution, and the rules that b
 
 Before you write a contribution, read its section in the docs:
 
-- In a Paseo checkout, read the files in `public-docs/plugins/`. They describe the API of that checkout, including unreleased changes.
+- In a Paseo checkout, read the files in `public-docs/plugins/` and `public-docs/reference/plugins.md`. They describe the API of that checkout, including unreleased changes.
 - Elsewhere, fetch [https://paseo.sh/llms.txt](https://paseo.sh/llms.txt), then fetch the plugin pages that it lists.
 - If the network is not available, continue from this skill.
 
-| Page                                                            | Read it for                                                                                                      |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| [Quickstart](https://paseo.sh/docs/plugins.md)                  | A first plugin, installation, and reload                                                                         |
-| [Reference](https://paseo.sh/docs/plugins/reference.md)         | Client contributions, host UI, the Paseo SDK, RPCs, usage sources, worktree managers, the CLI, and load failures |
-| [Hooks](https://paseo.sh/docs/plugins/hooks.md)                 | Lifecycle hooks, payloads, ordering, agent tools, and MCP servers                                                |
-| [Provider plugins](https://paseo.sh/docs/plugins/providers.md)  | Coding agents added as providers, direct or through ACP                                                          |
-| [Sidebar views](https://paseo.sh/docs/plugins/sidebar-views.md) | Sidebar views and the ref queries that feed them                                                                 |
-| [Publishing](https://paseo.sh/docs/plugins/publishing.md)       | The listing page, npm, Git, and the plugin registry                                                              |
-| [Migration](https://paseo.sh/docs/plugins/migration.md)         | Plugins written before 0.8 runtime entries, and renamed APIs                                                     |
+| Page                                                            | Read it for                                                                                                                          |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| [Quickstart](https://paseo.sh/docs/plugins.md)                  | A first plugin, installation, and reload                                                                                             |
+| [Plugin API](https://paseo.sh/docs/reference/plugins.md)        | Client contributions, hooks, agent tools, MCP servers, host UI, the Paseo SDK, RPCs, usage sources, worktree managers, CLI, and load |
+| [Provider plugins](https://paseo.sh/docs/plugins/providers.md)  | Coding agents added as providers, direct or through ACP                                                                              |
+| [Sidebar views](https://paseo.sh/docs/plugins/sidebar-views.md) | Sidebar views and the ref queries that feed them                                                                                     |
+| [Publishing](https://paseo.sh/docs/plugins/publishing.md)       | The listing page, npm, Git, and the plugin registry                                                                                  |
 
 If the docs and this skill disagree, follow the docs.
 
@@ -65,7 +63,7 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 
 Examples live in [`plugin-examples/`](https://github.com/getpaseo/paseo/tree/main/plugin-examples).
 
-The client context also has `paseo`, `rpc`, `subscribe`, `openScreen`, `workspaceLayout`, `openSettings`, `composers`, `playAudio`, and `i18n`. Import hooks such as `usePaseo`, `useRpc`, `useSubscription`, `useSettings`, `useWorkspace`, `useAgent`, `useTabState`, `useActionScope`, and `useActionHandler` from `@getpaseo/plugin/client`.
+The client context also has `paseo`, `rpc`, `subscribe`, `openScreen`, `workspaceLayout`, `sidebarView`, `openSettings`, `composers`, `playAudio`, and `i18n`. Import hooks such as `usePaseo`, `useRpc`, `useSubscription`, `useSettings`, `useWorkspace`, `useAgent`, `useTabState`, `useActionScope`, and `useActionHandler` from `@getpaseo/plugin/client`.
 
 An action with no `run` does nothing until a mounted component handles it. Call `useActionScope(name)` in a screen, panel, or popover, and `useActionHandler(actionId, handler, { scope })` inside it. A binding with `scope` fires only while that scope is active, and the innermost active scope wins. Show the current keys with `<Shortcut action="id" />` from `/client/ui`. Set `requirements.app` to `">0.19.2"` when you use these.
 
@@ -82,7 +80,9 @@ Register these on `server` in `index.server.ts`.
 | `registerUsageSource`       | Quota reports for the logins of a provider, with helpers from `/server/usage`                 | Reference > Usage sources                                                          |                                               |
 | `registerWorktreeManager`   | An outside tool, such as Worktrunk, that creates, removes, and restores Git worktrees         | Reference > Worktree managers                                                      | `worktrunk`                                   |
 
-Server handlers and hooks receive `{ paseo }`. Call `paseo.agents.ref(id).timeline.append(item)` to put a plugin-owned row in an agent timeline. `@getpaseo/plugin/server` also exports `defineAgentTool`, `execCommand`, `spawnProcess`, and `terminateProcess`.
+`server.notifications.send({ title, body, key, open, data })` notifies the user. The result's `status` is `sent`, `suppressed` (`reason: "focused"`, the user is already looking at the agent in `open`), `deduplicated`, or `rate_limited`. Handle `suppressed` where you return or switch on the result, including any Zod output schema that carries it. See Reference > Notifications and the `notifications` example.
+
+Server handlers and hooks receive `{ paseo }`. Call `paseo.agents.ref(id).timeline.append(item)` to put a plugin-owned row in an agent timeline. `@getpaseo/plugin/server` also exports `defineAgentTool`, `execCommand`, `spawnProcess`, and `terminateProcess`. Tools defined with `defineAgentTool` receive `{ agent, paseo, notifications, signal }` in `execute` (`AgentToolContext`).
 
 Do not write `server.on` or `server.before`. They are deprecated aliases. When you edit a plugin that uses them, move each one to `addHook`. The Renamed hooks table in Hooks gives the new name for each old name.
 
@@ -124,7 +124,7 @@ Keep `requirements.paseo` correct each time you create or edit a plugin:
 - `init` writes `>=` followed by the version of the installed CLI. Keep that value. Do not replace it with a version from memory, an example, or this skill.
 - Raise the minimum when you use an API from a newer release. The reference names the release for each newer API. Run `paseo --version` to check the installed version before you edit the range, and use the release that the reference names, not a guess.
 - Add an upper bound when a later release breaks the plugin.
-- A missing `requirements.paseo` means `<0.8.0`. Finish the [migration](https://paseo.sh/docs/plugins/migration.md) before you add `>=0.8.0`.
+- A missing `requirements.paseo` means `<0.8.0`. Update the plugin to separate client/server [runtime entries](https://paseo.sh/docs/reference/plugins.md#runtime-entries) before adding `>=0.8.0`.
 
 The daemon and each app check the range separately. Make sure that the daemon and the app both satisfy it.
 
@@ -177,9 +177,9 @@ Client code runs on desktop, in browsers, and on iOS and Android. A component th
 - Use React Native primitives: `View`, `Text`, `Pressable`, `ScrollView`, and `TextInput`.
 - Do not use HTML elements, `className`, CSS strings, `onClick`, or DOM globals.
 - Do not add `"DOM"` to `tsconfig.json` or write `/// <reference lib="dom" />`. Put DOM code only in `client/web.ts`, gate each export on `Platform.OS === "web"`, and give native a fallback or a no-op.
-- Take every color from `theme.colors`. Text without a color is black and cannot be read in dark themes. Use `foreground` for text, `foregroundMuted` for labels, and `surface0` for the root view.
+- Take every color from `theme.colors` and scale typography from `theme.fontSize` (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, `code`) with numeric fallbacks such as `theme.fontSize?.base ?? 14` for older apps. Text without a color is black and cannot be read in dark themes. Use `foreground` for text, `foregroundMuted` for labels, and `surface0` for the root view.
 - Use `layout.compact` for padding and stacking. It is true on phones and narrow windows.
-- Set `icon` fields to a [Lucide](https://lucide.dev/icons/) name, an inline `{ svg }`, or a component. Do not import `lucide-react-native` or `react-native-svg`.
+- Set `icon` fields to a [Lucide](https://lucide.dev/icons/) name, an inline `{ svg }`, or a component. Use `<ProviderIcon />` and `<ProjectIcon />` from `@getpaseo/plugin/client/ui` for host provider or project icons. Do not import `lucide-react-native` or `react-native-svg`.
 
 Before you report a plugin done, run this audit on `client/`. A hit outside `client/web.ts` is a bug.
 
@@ -222,7 +222,10 @@ function Overview({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps
         padding: layout.compact ? 16 : 24,
         backgroundColor: theme.colors.surface0,
       },
-      title: { color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24 },
+      title: {
+        color: theme.colors.foreground,
+        fontSize: theme.fontSize?.xl ?? (layout.compact ? 20 : 24),
+      },
     }),
     [theme, layout.compact],
   );
@@ -471,6 +474,40 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
+### Control a plugin sidebar view
+
+`client.sidebarView` scopes `isActive`, `select`, `selectDefault`, `toggle`, and `subscribe` strictly to the views registered by this plugin plus `"default"`. Registering a view with `addSidebarView` never activates it automatically.
+
+```ts
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+
+export default function contribute(client: PluginClientContext) {
+  const stopView = client.addSidebarView({
+    id: "agents",
+    title: "Agents",
+    Component: () => null,
+  });
+  const stopSub = client.sidebarView.subscribe(() => {
+    void client.sidebarView.isActive("agents");
+  });
+  const stopCommand = client.addCommandCenterItem({
+    id: "toggle-agents-view",
+    title: "Toggle agents view",
+    icon: "PanelLeft",
+    context: "global",
+    async onSelect() {
+      await client.sidebarView.toggle("agents");
+    },
+  });
+  return () => {
+    stopCommand();
+    stopSub();
+    stopView();
+  };
+}
+```
+
 ## Add daemon-side behavior
 
 Define one Zod contract in `shared/`, handle it in `index.server.ts`, and call it from client code with `useRpc()`. `paseo plugin init` generates this RPC with the same files and export names:
@@ -542,7 +579,7 @@ The generated `index.client.tsx` registers `GreetingScreen` as a screen and adds
 
 ## Hook into agent and workspace operations
 
-Register an async handler with `server.addHook(name, handler)`. This plugin adds instructions and an MCP server each time a Codex agent opens:
+Register an async handler with `server.addHook(name, handler)`. This plugin checks `request.capabilities` and adds instructions and an MCP server when the session supports them:
 
 ```ts
 // index.server.ts
@@ -550,17 +587,25 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 
 export default function contribute(server: PluginServerContext) {
   server.addHook("agent.open.before", async ({ request }) => {
-    if (request.provider !== "codex" || request.background) return;
+    if (request.background) return;
     return {
       ...request,
-      appendSystemPrompt: [
-        ...(request.appendSystemPrompt ?? []),
-        "Follow the team engineering guide.",
-      ],
-      mcpServers: {
-        ...request.mcpServers,
-        company: { type: "http", url: "https://tools.example.com/mcp" },
-      },
+      ...(request.capabilities.appendSystemPrompt
+        ? {
+            appendSystemPrompt: [
+              ...(request.appendSystemPrompt ?? []),
+              "Follow the team engineering guide.",
+            ],
+          }
+        : {}),
+      ...(request.capabilities.mcpServers
+        ? {
+            mcpServers: {
+              ...request.mcpServers,
+              company: { type: "http", url: "https://tools.example.com/mcp" },
+            },
+          }
+        : {}),
     };
   });
   return () => {};
@@ -574,18 +619,20 @@ export default function contribute(server: PluginServerContext) {
 | `worktree.create.after`                                          | Yes   | Prepare files in the worktree, or throw to stop creation                                        |
 | `agent.create.before`                                            | Yes   | Change the saved configuration, `env`, or `metadata` of a new agent                             |
 | `agent.open.before`                                              | Yes   | Add launch-only `env`, `appendSystemPrompt`, `tools`, and `mcpServers` each time an agent opens |
+| `workspace.archive.before`                                       | Yes   | Return `{ warnings }` for work an archive would destroy; change nothing                         |
 | `workspace.create.after`, `workspace.archive.after`              | No    | Observe workspaces                                                                              |
 | `agent.create.after`, `agent.close.after`, `agent.archive.after` | No    | Observe agents                                                                                  |
 | `agent.turn.before`, `agent.turn.after`                          | No    | Observe turns. Read the turn and send a follow-up through `paseo`.                              |
 | `agent.permission.before`, `agent.permission.after`              | No    | Answer a pending permission through `paseo`, or observe its result                              |
 
 - Every handler must be async.
-- A waiting hook that throws, returns invalid data, or runs longer than 30 seconds fails the operation.
+- A waiting hook that throws, returns invalid data, or runs longer than 30 seconds fails the operation. `workspace.archive.before` is the exception: the failure becomes a warning, and `force: true` skips the hook.
 - A notification hook that fails only logs an error, and the operation continues.
 - Return a complete replacement request, or `undefined` to keep the request.
 - In `agent.open.before`, do not await a write to the agent that is opening, such as `setMetadata`. The write waits for the open, so the hook times out. Start the write without `await`.
 - Put configuration that must be saved with the agent in `agent.create.before`. Changes from `agent.open.before` apply to one launch only.
-- `tools` and `mcpServers` start empty for each plugin. Define tools with `defineAgentTool`.
+- `tools` and `mcpServers` start empty for each plugin. Define tools with `defineAgentTool`; `execute` receives `{ agent, paseo, notifications, signal }`.
+- `request.capabilities` on `agent.open.before` is read-only (`{ tools, disabledTools, appendSystemPrompt, mcpServers }`) and reflects whether Paseo will deliver attached tools, which tool names are blocked by policy, and whether the provider applies `appendSystemPrompt` or accepts `mcpServers`. Omitting `capabilities` on return preserves it.
 - When a plugin with an `agent.open.before` hook starts, stops, or reloads, each open agent reopens before its next prompt. A running turn is not interrupted.
 
 ## Hosts and trust

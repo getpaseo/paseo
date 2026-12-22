@@ -139,16 +139,20 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
 interface ScopedPathParams {
   root: string;
   relativePath?: string;
+  /** The realpath of `root`, when this request has already resolved it. */
+  canonicalRoot?: string;
 }
 
 interface ScopedPath {
+  canonicalRoot: string;
   requestedPath: string;
   resolvedPath: string;
 }
 
 interface EntryPayloadParams {
   root: string;
-  targetPath: string;
+  canonicalRoot: string;
+  relativeDirectory: string;
   name: string;
 }
 
@@ -163,21 +167,28 @@ export async function listDirectoryEntries({
     throw new Error("Requested path is not a directory");
   }
 
-  const dirents = await fs.readdir(directoryPath.resolvedPath, { withFileTypes: true });
+  const relativeDirectory = normalizeRelativePath({
+    root,
+    targetPath: directoryPath.requestedPath,
+  });
+  const names = await fs.readdir(directoryPath.resolvedPath);
 
   const entriesWithNulls = await Promise.all(
-    dirents.map(async (dirent) => {
-      const targetPath = path.join(directoryPath.requestedPath, dirent.name);
+    names.map(async (name) => {
       try {
         return await buildEntryPayload({
           root,
-          targetPath,
-          name: dirent.name,
+          canonicalRoot: directoryPath.canonicalRoot,
+          relativeDirectory,
+          name,
         });
       } catch (error) {
-        // Directories can contain dangling links (e.g. AGENTS.md -> CLAUDE.md).
-        // Skip entries whose targets disappeared instead of failing the whole listing.
-        if (isMissingEntryError(error) || isOutsideWorkspaceError(error)) {
+        // One unavailable child must not hide the rest of the directory.
+        if (
+          isMissingEntryError(error) ||
+          isEntryPermissionError(error) ||
+          isOutsideWorkspaceError(error)
+        ) {
           return null;
         }
         throw error;
@@ -194,10 +205,7 @@ export async function listDirectoryEntries({
     return a.name.localeCompare(b.name);
   });
 
-  return {
-    path: normalizeRelativePath({ root, targetPath: directoryPath.requestedPath }),
-    entries,
-  };
+  return { path: relativeDirectory, entries };
 }
 
 export async function readExplorerFile({
@@ -822,17 +830,23 @@ async function isCaseOnlyRename(
 async function resolveScopedPath({
   root,
   relativePath = ".",
+  canonicalRoot: knownRoot,
 }: ScopedPathParams): Promise<ScopedPath> {
   const workspacePath = expandUserPath(root);
   const requestedPath = resolvePathFromBase(workspacePath, relativePath);
   assertWithinWorkspace(workspacePath, requestedPath);
-  const canonicalRoot = await fs.realpath(workspacePath);
+  const canonicalRoot = knownRoot ?? (await fs.realpath(workspacePath));
+  if (requestedPath === workspacePath) {
+    return { canonicalRoot, requestedPath, resolvedPath: canonicalRoot };
+  }
   try {
     const canonicalPath = await fs.realpath(requestedPath);
     assertWithinWorkspace(canonicalRoot, canonicalPath);
-    return { requestedPath, resolvedPath: canonicalPath };
+    return { canonicalRoot, requestedPath, resolvedPath: canonicalPath };
   } catch (error) {
-    if (isMissingEntryError(error)) return { requestedPath, resolvedPath: requestedPath };
+    if (isMissingEntryError(error)) {
+      return { canonicalRoot, requestedPath, resolvedPath: requestedPath };
+    }
     throw error;
   }
 }
@@ -850,20 +864,19 @@ async function openFileForRead(filePath: string): Promise<FileHandle> {
 
 async function buildEntryPayload({
   root,
-  targetPath,
+  canonicalRoot,
+  relativeDirectory,
   name,
 }: EntryPayloadParams): Promise<FileExplorerEntry> {
-  const entryPath = await resolveScopedPath({
-    root,
-    relativePath: normalizeRelativePath({ root, targetPath }),
-  });
-  // Follow symlinks so a link to a directory (e.g. macOS /tmp -> private/tmp) lists as one,
-  // matching the size and modification time already read from the link target.
-  const stats = await fs.stat(entryPath.resolvedPath);
+  const listedPath = path.posix.join(relativeDirectory, name);
+  // Resolve the listed path the way a later request for it will.
+  const entry = await resolveScopedPath({ root, canonicalRoot, relativePath: listedPath });
+  // Follow symlinks for metadata, but keep the requested path in the listing.
+  const stats = await fs.stat(entry.resolvedPath);
   const kind: ExplorerEntryKind = stats.isDirectory() ? "directory" : "file";
   return {
     name,
-    path: normalizeRelativePath({ root, targetPath }),
+    path: listedPath,
     kind,
     size: stats.size,
     modifiedAt: stats.mtime.toISOString(),
@@ -875,14 +888,18 @@ function isMissingEntryError(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
 }
 
+function isEntryPermissionError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "EACCES" || code === "EPERM";
+}
+
 function isOutsideWorkspaceError(error: unknown): boolean {
   return error instanceof Error && error.message === ACCESS_OUTSIDE_WORKSPACE_MESSAGE;
 }
 
 function normalizeRelativePath({ root, targetPath }: { root: string; targetPath: string }): string {
   const normalizedRoot = expandUserPath(root);
-  const normalizedTarget = expandUserPath(targetPath);
-  const relative = path.relative(normalizedRoot, normalizedTarget);
+  const relative = path.relative(normalizedRoot, targetPath);
   return relative === "" ? "." : relative.split(path.sep).join("/");
 }
 

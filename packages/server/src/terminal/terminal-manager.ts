@@ -17,6 +17,7 @@ import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
+import type { DaemonCaller } from "../server/authorization/index.js";
 
 export interface TerminalListItem {
   id: string;
@@ -63,6 +64,7 @@ export type TerminalWorkspaceContributionChangedListener = (
 export interface TerminalOrigin {
   source: "client" | "agent" | "script" | "worktree";
   input?: string;
+  caller?: DaemonCaller;
 }
 
 export interface TerminalManager {
@@ -99,7 +101,7 @@ export interface TerminalManager {
     options: TerminalReplayOptions | undefined,
     sink: TerminalReplaySink,
   ): Promise<TerminalReplayMetadata | null>;
-  setTerminalTitle(id: string, title: string): boolean;
+  setTerminalTitle(id: string, title: string): Promise<boolean>;
   setTerminalActivity(id: string, state: TerminalActivityState): Promise<boolean>;
   clearTerminalAttention(id: string): Promise<boolean>;
   killTerminal(id: string): void;
@@ -446,7 +448,7 @@ export function createTerminalManager(
       return session ? replayTerminal(session, options, sink) : null;
     },
 
-    setTerminalTitle(id: string, title: string): boolean {
+    async setTerminalTitle(id: string, title: string): Promise<boolean> {
       const session = terminalsById.get(id);
       if (!session) {
         return false;

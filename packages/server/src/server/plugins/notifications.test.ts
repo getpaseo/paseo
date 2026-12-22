@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   MAX_PLUGIN_NOTIFICATION_BODY_CHARS,
   MAX_PLUGIN_NOTIFICATION_DATA_BYTES,
@@ -19,16 +19,24 @@ function createTestDispatcher(initialNowMs = 1_000_000) {
   let nowMs = initialNowMs;
   let nextId = 0;
   const delivered: ValidatedPluginNotification[] = [];
+  let watchedAgentId: string | null = null;
   const dispatcher = new PluginNotificationDispatcher({
     now: () => nowMs,
     createId: () => `notif-${++nextId}`,
     deliver: (notification) => {
+      if (notification.open?.type === "agent" && notification.open.agentId === watchedAgentId) {
+        return { status: "suppressed", reason: "focused" };
+      }
       delivered.push(notification);
+      return { status: "delivered" };
     },
   });
   return {
     dispatcher,
     delivered,
+    watchAgent: (agentId: string | null) => {
+      watchedAgentId = agentId;
+    },
     advanceTime: (deltaMs: number) => {
       nowMs += deltaMs;
     },
@@ -187,6 +195,64 @@ describe("PluginNotificationDispatcher", () => {
     ]);
   });
 
+  it("warns and strips unknown top-level and open-target keys and drops unknown open.type while keeping security limits strict", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { dispatcher, delivered } = createTestDispatcher();
+
+      await expect(
+        dispatcher.dispatch("plugin-a", {
+          title: "Build finished",
+          body: "Ready",
+          urgency: "high",
+          open: { type: "agent", agentId: "agent-1", focus: true },
+        }),
+      ).resolves.toEqual({ status: "sent", notificationId: "notif-1" });
+
+      await expect(
+        dispatcher.dispatch("plugin-a", {
+          title: "Future open",
+          body: "Tap opens host root",
+          open: { type: "terminal", terminalId: "term-1" },
+        }),
+      ).resolves.toEqual({ status: "sent", notificationId: "notif-2" });
+
+      expect(delivered).toEqual([
+        {
+          pluginId: "plugin-a",
+          notificationId: "notif-1",
+          title: "Build finished",
+          body: "Ready",
+          open: { type: "agent", agentId: "agent-1" },
+        },
+        {
+          pluginId: "plugin-a",
+          notificationId: "notif-2",
+          title: "Future open",
+          body: "Tap opens host root",
+        },
+      ]);
+      expect(warn).toHaveBeenCalledTimes(3);
+
+      // Security/size limits still reject even when unknown keys are present.
+      await expect(
+        dispatcher.dispatch("plugin-a", {
+          title: "Oversized",
+          body: "Too big",
+          urgency: "high",
+          open: {
+            type: "screen",
+            screenId: "main",
+            extraKey: "ignored",
+            params: { log: "z".repeat(MAX_PLUGIN_NOTIFICATION_OPEN_BYTES) },
+          },
+        }),
+      ).rejects.toThrow(`open must not exceed ${MAX_PLUGIN_NOTIFICATION_OPEN_BYTES} UTF-8 bytes`);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("enforces per-plugin token-bucket rate limit (burst 10, refill 1 per 6s)", async () => {
     const { dispatcher, delivered, advanceTime } = createTestDispatcher();
 
@@ -241,6 +307,56 @@ describe("PluginNotificationDispatcher", () => {
     await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
       status: "deduplicated",
     });
+  });
+
+  it("reports a focus-suppressed send and leaves its key free for the next send", async () => {
+    const { dispatcher, delivered, watchAgent } = createTestDispatcher();
+
+    watchAgent("agent-1");
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "suppressed",
+      reason: "focused",
+    });
+    expect(delivered).toEqual([]);
+
+    watchAgent(null);
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toMatchObject({
+      status: "sent",
+    });
+    expect(delivered).toHaveLength(1);
+
+    // The delivered send owns the key, even once the user is looking again.
+    watchAgent("agent-1");
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "deduplicated",
+    });
+  });
+
+  it("rate limits sends about a focused agent", async () => {
+    const { dispatcher, watchAgent } = createTestDispatcher();
+
+    watchAgent("agent-1");
+    for (let i = 0; i < PLUGIN_NOTIFICATION_BURST_CAPACITY; i++) {
+      await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+        status: "suppressed",
+        reason: "focused",
+      });
+    }
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "rate_limited",
+    });
+  });
+
+  it("delivers one of two concurrent sends with the same key", async () => {
+    const { dispatcher, delivered } = createTestDispatcher();
+
+    const results = await Promise.all([
+      dispatcher.dispatch("plugin-a", aboutAgent("agent-1")),
+      dispatcher.dispatch("plugin-a", aboutAgent("agent-1")),
+    ]);
+
+    expect(results.map((result) => result.status)).toEqual(["sent", "deduplicated"]);
+    expect(delivered).toHaveLength(1);
   });
 
   it("keeps a noisy agent from spending another agent's or the plugin's rate limit", async () => {

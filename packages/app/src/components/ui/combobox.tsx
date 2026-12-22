@@ -1,10 +1,11 @@
 import { ActionScope } from "@/actions";
-import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import { hasSoftwareKeyboard, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
 import {
   createContext,
   createElement,
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -76,6 +77,7 @@ import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { density, densityIconBox } from "@/styles/density";
 import { DensityIcon } from "@/components/ui/density-icon";
+import { MenuSeparator } from "@/components/ui/menu/menu-item";
 import { buildDesktopFrameStyle } from "./combobox-frame-style";
 
 export { buildDesktopFrameStyle } from "./combobox-frame-style";
@@ -230,15 +232,16 @@ export function SearchInput({
   ariaActiveDescendant,
 }: SearchInputProps): ReactElement {
   const inputRef = useRef<EditingTextInputHandle>(null);
+  const shouldAutoFocus = autoFocus && !hasSoftwareKeyboard;
 
   useEffect(() => {
-    if (autoFocus && IS_WEB && inputRef.current) {
+    if (shouldAutoFocus && inputRef.current) {
       const timer = setTimeout(() => {
         inputRef.current?.focus();
       }, 50);
       return () => clearTimeout(timer);
     }
-  }, [autoFocus]);
+  }, [shouldAutoFocus]);
 
   return (
     <View style={styles.searchInputContainer}>
@@ -255,6 +258,7 @@ export function SearchInput({
         onChangeText={onChangeText}
         autoCapitalize="none"
         autoCorrect={false}
+        autoFocus={shouldAutoFocus}
         onSubmitEditing={onSubmitEditing}
       />
     </View>
@@ -566,17 +570,22 @@ function OptionsList({
   return (
     <>
       {options.map((opt, index) => (
-        <OptionRow
-          key={opt.id}
-          index={index}
-          option={opt}
-          selected={opt.id === value}
-          active={index === activeIndex}
-          onSelect={onSelect}
-          renderOption={renderOption}
-          optionIdPrefix={optionIdPrefix}
-          rowTabIndex={rowTabIndex}
-        />
+        <Fragment key={opt.id}>
+          {/* Pinned options sit apart from the rest, in either list direction. */}
+          {index > 0 && Boolean(options[index - 1]?.pinned) !== Boolean(opt.pinned) ? (
+            <MenuSeparator testID="combobox-pinned-separator" />
+          ) : null}
+          <OptionRow
+            index={index}
+            option={opt}
+            selected={opt.id === value}
+            active={index === activeIndex}
+            onSelect={onSelect}
+            renderOption={renderOption}
+            optionIdPrefix={optionIdPrefix}
+            rowTabIndex={rowTabIndex}
+          />
+        </Fragment>
       ))}
     </>
   );
@@ -2243,7 +2252,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     ...theme.shadow.md,
     maxHeight: 400,
     overflow: "hidden",

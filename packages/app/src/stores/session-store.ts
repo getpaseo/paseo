@@ -1,7 +1,6 @@
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
-import { clearUnarchiveAgentPendingForServer } from "./unarchive-agent-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
@@ -54,6 +53,11 @@ import {
   createAgentLastActivityCoalescer,
   type AgentLastActivityCommitter,
 } from "@/runtime/activity";
+import {
+  createSessionAgentIndex,
+  updateSessionAgentIndex,
+  type SessionAgentIndex,
+} from "@/stores/session-agent-index";
 import {
   buildWorkspaceAgentActivityIndex,
   type WorkspaceAgentActivity,
@@ -126,19 +130,21 @@ export interface WorkspaceDescriptor {
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
   id: string;
-  projectId: string;
-  projectDisplayName: string;
+  /** Null when the workspace belongs to no project. */
+  projectId: string | null;
+  projectDisplayName: string | null;
   projectCustomName?: string | null;
   projectCustomIconRevision?: string | null;
-  projectRootPath: string;
+  projectRootPath: string | null;
   workspaceDirectory: string;
   worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
   setupStatus?: WorkspaceDescriptorPayload["setupStatus"];
-  projectKind: WorkspaceDescriptorPayload["projectKind"];
+  projectKind: WorkspaceProjectDescriptorPayload["projectKind"] | null;
   workspaceKind: WorkspaceDescriptorPayload["workspaceKind"];
   background?: boolean;
   name: string;
   title?: string | null;
+  branch?: string | null;
   pinnedAt?: string | null;
   labels?: string[];
   metadata?: Record<string, JsonValue>;
@@ -146,6 +152,8 @@ export interface WorkspaceDescriptor {
   statusEnteredAt: Date | null;
   /** What the workspace's agents wait on in total. Absent from older daemons. */
   waitingOn?: number;
+  /** The active heartbeats on the workspace's agents. Absent from older daemons. */
+  heartbeatCount?: number;
   archivingAt: string | null;
   diffStat: { additions: number; deletions: number } | null;
   scripts: WorkspaceDescriptorPayload["scripts"];
@@ -156,18 +164,37 @@ export interface WorkspaceDescriptor {
   project?: ProjectPlacementPayload;
 }
 
+/**
+ * Resolves the display branch for a workspace descriptor.
+ * When live `gitRuntime.currentBranch` is present (including `null` or `"HEAD"` for a detached
+ * HEAD), it is authoritative; when `gitRuntime` has not been hydrated yet (cold-started idle
+ * workspace), falls back to the persisted `workspace.branch`.
+ */
+export function resolveWorkspaceBranch(
+  workspace: Pick<WorkspaceDescriptor, "gitRuntime" | "branch">,
+): string | null {
+  const raw =
+    workspace.gitRuntime?.currentBranch !== undefined
+      ? workspace.gitRuntime.currentBranch
+      : workspace.branch;
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
+}
+
+function parseOptionalIsoDate(raw: string | null | undefined): Date | null {
+  return typeof raw === "string" && raw.length > 0 ? new Date(raw) : null;
+}
+
 export function normalizeWorkspaceDescriptor(
   payload: WorkspaceDescriptorPayload,
 ): WorkspaceDescriptor {
-  const statusEnteredAtRaw = payload.statusEnteredAt;
-  const statusEnteredAt: Date | null =
-    typeof statusEnteredAtRaw === "string" && statusEnteredAtRaw.length > 0
-      ? new Date(statusEnteredAtRaw)
-      : null;
   return {
     // COMPAT(workspaceSortTimes): added in v0.13.0, remove after 2027-04-22.
-    createdAt: payload.createdAt ? new Date(payload.createdAt) : null,
-    lastUserMessageAt: payload.lastUserMessageAt ? new Date(payload.lastUserMessageAt) : null,
+    createdAt: parseOptionalIsoDate(payload.createdAt),
+    lastUserMessageAt: parseOptionalIsoDate(payload.lastUserMessageAt),
     id: normalizeWorkspaceOpaqueId(payload.id) ?? payload.id,
     projectId: payload.projectId,
     projectDisplayName: payload.projectDisplayName,
@@ -187,13 +214,15 @@ export function normalizeWorkspaceDescriptor(
     parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,
     name: payload.name,
     title: payload.title ?? null,
+    branch: payload.branch ?? null,
     pinnedAt: payload.pinnedAt ?? null,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
     metadata: payload.metadata ?? {},
     status: payload.status,
-    statusEnteredAt,
+    statusEnteredAt: parseOptionalIsoDate(payload.statusEnteredAt),
     waitingOn: payload.waitingOn,
+    heartbeatCount: payload.heartbeatCount,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),
@@ -213,7 +242,7 @@ export interface ProjectDescriptor {
   projectCustomIconRevision?: string | null;
   projectIconRevision?: string;
   projectRootPath: string;
-  projectKind: WorkspaceDescriptorPayload["projectKind"];
+  projectKind: WorkspaceProjectDescriptorPayload["projectKind"];
 }
 
 export function normalizeProjectDescriptor(
@@ -372,16 +401,16 @@ export function getSessionAgentBase(serverId: string, agentId: string): Agent | 
 export type ExplorerEntryKind = "file" | "directory";
 
 export interface ExplorerEntry {
-  name: string;
-  path: string;
-  kind: ExplorerEntryKind;
-  size: number;
-  modifiedAt: string;
+  readonly name: string;
+  readonly path: string;
+  readonly kind: ExplorerEntryKind;
+  readonly size: number;
+  readonly modifiedAt: string;
 }
 
 export interface ExplorerDirectory {
-  path: string;
-  entries: ExplorerEntry[];
+  readonly path: string;
+  readonly entries: readonly ExplorerEntry[];
 }
 
 interface ExplorerRequestState {
@@ -411,6 +440,8 @@ export interface DaemonServerInfo {
   passwordManagedByEnv?: boolean;
   localCredentialAuth?: boolean;
   permissions?: ServerInfoStatusPayload["permissions"];
+  /** The account this connection signed in as. A reconnect can sign in as another one. */
+  currentAccount?: ServerInfoStatusPayload["currentAccount"];
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
 }
@@ -434,6 +465,7 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
       ? { localCredentialAuth: serverInfo.localCredentialAuth }
       : {}),
     ...(serverInfo.permissions ? { permissions: serverInfo.permissions } : {}),
+    ...(serverInfo.currentAccount ? { currentAccount: serverInfo.currentAccount } : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
     ...(serverInfo.features ? { features: serverInfo.features } : {}),
   };
@@ -627,6 +659,40 @@ function updateAgentTasks(
   return next;
 }
 
+// Must exceed the host queue's 100-item cap so a full-batch dispatch never evicts earlier IDs
+// before the server removes the batch from the queue.
+const MAX_OBSERVED_DELIVERED_QUEUE_IDS = 256;
+
+function mergeObservedDeliveredQueueIds(
+  current: Map<string, ReadonlySet<string>>,
+  agentId: string,
+  incoming: readonly string[] | undefined,
+): Map<string, ReadonlySet<string>> {
+  if (!incoming || incoming.length === 0) return current;
+  const existing = current.get(agentId);
+  let hasNew = false;
+  for (const id of incoming) {
+    if (!existing?.has(id)) {
+      hasNew = true;
+      break;
+    }
+  }
+  if (!hasNew) return current;
+  const merged = new Set(existing);
+  for (const id of incoming) {
+    merged.delete(id);
+    merged.add(id);
+  }
+  while (merged.size > MAX_OBSERVED_DELIVERED_QUEUE_IDS) {
+    const oldest = merged.values().next().value;
+    if (oldest === undefined) break;
+    merged.delete(oldest);
+  }
+  const next = new Map(current);
+  next.set(agentId, merged);
+  return next;
+}
+
 export type WorkspaceRestoreStatus = "restoring" | "failed" | "needs-host-upgrade";
 
 // Per-session state
@@ -660,6 +726,8 @@ export interface SessionState {
   agentStreamHead: Map<string, StreamItem[]>;
   agentTasks: Map<string, TodoEntry[]>;
   messageSubmissions: Map<string, MessageSubmissionRecord[]>;
+  /** Accepted queued message IDs already committed to the live timeline (bounded per agent). */
+  observedDeliveredQueueIds: Map<string, ReadonlySet<string>>;
   agentTimelineCursor: Map<string, AgentTimelineCursorState>;
   agentTimelineUnsettledTurn: Map<string, UnsettledTurn>;
   agentTimelineHasOlder: Map<string, boolean>;
@@ -669,6 +737,13 @@ export interface SessionState {
   historySyncGeneration: number;
   agentHistorySyncGeneration: Map<string, number>;
   agentAuthoritativeHistoryApplied: Map<string, boolean>;
+  /**
+   * How many mounted views render each chat's transcript, shown or not. A mounted chat keeps its
+   * transcript; the count lives here so it outlasts a replaced timeline owner.
+   */
+  mountedAgentTimelines: Map<string, number>;
+  /** Chats in the order they were last shown, as the previous timeline owner left them. */
+  shownAgentTimelines: readonly string[];
   agentCachedTimelineRestored: Map<string, boolean>;
 
   // Initializing agents (used for UI loading state)
@@ -676,6 +751,8 @@ export interface SessionState {
 
   // Agents
   agents: Map<string, Agent>;
+  // Derived from `agents`; every write to `agents` updates both of these.
+  agentIndex: SessionAgentIndex;
   workspaceAgentActivity: Map<string, WorkspaceAgentActivity>;
   agentDetails: Map<string, Agent>;
   // Pending optimistic projections layered onto `agents` / `agentDetails`.
@@ -745,6 +822,7 @@ interface SessionStoreActions {
       tail?: StreamItem[];
       head?: StreamItem[];
       acknowledgedClientMessageIds?: readonly string[];
+      deliveredQueueMessageIds?: readonly string[];
       taskSnapshot?: TodoEntry[];
     },
   ) => void;
@@ -772,6 +850,9 @@ interface SessionStoreActions {
   clearAgentStreamHead: (serverId: string, agentId: string) => void;
   /** Drops every piece of one chat's resident transcript: rows, cursors, paging and sync marks. */
   releaseAgentTimeline: (serverId: string, agentId: string) => void;
+  /** Records a mounted view of one chat's transcript. Call the result when it unmounts. */
+  mountAgentTimeline: (serverId: string, agentId: string) => () => void;
+  rememberShownAgentTimelines: (serverId: string, agentIds: readonly string[]) => void;
   setAgentTimelineCursor: (
     serverId: string,
     state:
@@ -918,6 +999,7 @@ function createInitialSessionState(
     agentStreamHead: new Map(),
     agentTasks: new Map(),
     messageSubmissions: new Map(),
+    observedDeliveredQueueIds: new Map(),
     agentTimelineCursor: new Map(),
     agentTimelineUnsettledTurn: new Map(),
     agentTimelineHasOlder: new Map(),
@@ -927,9 +1009,12 @@ function createInitialSessionState(
     historySyncGeneration: 0,
     agentHistorySyncGeneration: new Map(),
     agentAuthoritativeHistoryApplied: new Map(),
+    mountedAgentTimelines: new Map(),
+    shownAgentTimelines: [],
     agentCachedTimelineRestored: new Map(),
     initializingAgents: new Map(),
     agents: new Map(),
+    agentIndex: createSessionAgentIndex(),
     workspaceAgentActivity: new Map(),
     agentDetails: new Map(),
     agentOverlays: new Map(),
@@ -939,6 +1024,30 @@ function createInitialSessionState(
     restoringWorkspaces: new Map(),
     pendingPermissions: new Map(),
     fileExplorer: new Map(),
+  };
+}
+
+/** The only way to write `agents`, so what is derived from it cannot fall behind. */
+function replaceSessionAgents(
+  session: SessionState,
+  agents: Map<string, Agent>,
+): Pick<SessionState, "agents" | "agentIndex" | "workspaceAgentActivity"> {
+  if (agents === session.agents) {
+    const { agentIndex, workspaceAgentActivity } = session;
+    return { agents, agentIndex, workspaceAgentActivity };
+  }
+  return {
+    agents,
+    agentIndex: updateSessionAgentIndex({
+      index: session.agentIndex,
+      serverId: session.serverId,
+      previous: session.agents,
+      next: agents,
+    }),
+    workspaceAgentActivity: buildWorkspaceAgentActivityIndex(
+      agents,
+      session.workspaceAgentActivity,
+    ),
   };
 }
 
@@ -972,13 +1081,19 @@ function areServerInfoAuthFieldsEqual(
     nextPasswordManagedByEnv: boolean | undefined;
     nextLocalCredentialAuth: boolean | undefined;
     nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
+    nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
   },
 ): boolean {
+  const account = currentServerInfo.currentAccount;
+  const nextAccount = input.nextCurrentAccount;
   return (
     currentServerInfo.passwordConfigured === input.nextPasswordConfigured &&
     currentServerInfo.passwordManagedByEnv === input.nextPasswordManagedByEnv &&
     currentServerInfo.localCredentialAuth === input.nextLocalCredentialAuth &&
-    areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions)
+    areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions) &&
+    account?.id === nextAccount?.id &&
+    account?.label === nextAccount?.label &&
+    account?.avatarRevision === nextAccount?.avatarRevision
   );
 }
 
@@ -992,6 +1107,7 @@ function isSessionServerInfoUnchanged(input: {
   nextPasswordManagedByEnv: boolean | undefined;
   nextLocalCredentialAuth: boolean | undefined;
   nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
+  nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
   nextCapabilities: ServerCapabilities | undefined;
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
   nextServerId: string;
@@ -1062,7 +1178,6 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       clearSession: (serverId) => {
-        clearUnarchiveAgentPendingForServer(serverId);
         agentLastActivityCoalescer.flushNow();
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -1153,6 +1268,7 @@ export const useSessionStore = create<SessionStore>()(
           const nextPasswordManagedByEnv = info.passwordManagedByEnv;
           const nextLocalCredentialAuth = info.localCredentialAuth;
           const nextPermissions = info.permissions;
+          const nextCurrentAccount = info.currentAccount;
           const nextCapabilities = info.capabilities;
           const nextFeatures = info.features;
 
@@ -1167,6 +1283,7 @@ export const useSessionStore = create<SessionStore>()(
               nextPasswordManagedByEnv,
               nextLocalCredentialAuth,
               nextPermissions,
+              nextCurrentAccount,
               nextCapabilities,
               nextFeatures,
               nextServerId: info.serverId,
@@ -1199,6 +1316,7 @@ export const useSessionStore = create<SessionStore>()(
                     ? { localCredentialAuth: nextLocalCredentialAuth }
                     : {}),
                   ...(nextPermissions ? { permissions: nextPermissions } : {}),
+                  ...(nextCurrentAccount ? { currentAccount: nextCurrentAccount } : {}),
                   ...(nextCapabilities ? { capabilities: nextCapabilities } : {}),
                   ...(nextFeatures ? { features: nextFeatures } : {}),
                 },
@@ -1354,8 +1472,20 @@ export const useSessionStore = create<SessionStore>()(
           const changedSubmissions = observedSubmissions !== currentSubmissions;
           const agentTasks = updateAgentTasks(session.agentTasks, agentId, state.taskSnapshot);
           const changedTasks = agentTasks !== session.agentTasks;
+          const observedDeliveredQueueIds = mergeObservedDeliveredQueueIds(
+            session.observedDeliveredQueueIds,
+            agentId,
+            state.deliveredQueueMessageIds,
+          );
+          const changedDelivered = observedDeliveredQueueIds !== session.observedDeliveredQueueIds;
 
-          if (!changedTail && !changedHead && !changedSubmissions && !changedTasks) {
+          if (
+            !changedTail &&
+            !changedHead &&
+            !changedSubmissions &&
+            !changedTasks &&
+            !changedDelivered
+          ) {
             return prev;
           }
 
@@ -1379,6 +1509,7 @@ export const useSessionStore = create<SessionStore>()(
                 agentStreamHead: nextHead,
                 agentTasks,
                 messageSubmissions,
+                observedDeliveredQueueIds,
               },
             },
           };
@@ -1568,6 +1699,7 @@ export const useSessionStore = create<SessionStore>()(
             "agentStreamTail",
             "agentStreamHead",
             "agentTasks",
+            "observedDeliveredQueueIds",
             "agentTimelineCursor",
             "agentTimelineUnsettledTurn",
             "agentTimelineHasOlder",
@@ -1587,6 +1719,42 @@ export const useSessionStore = create<SessionStore>()(
           }
           if (!next) return prev;
           return { ...prev, sessions: { ...prev.sessions, [serverId]: next } };
+        });
+      },
+
+      mountAgentTimeline: (serverId, agentId) => {
+        const count = (delta: number) => {
+          set((prev) => {
+            const session = prev.sessions[serverId];
+            if (!session) return prev;
+            const mounted = new Map(session.mountedAgentTimelines);
+            const views = (mounted.get(agentId) ?? 0) + delta;
+            if (views > 0) mounted.set(agentId, views);
+            else mounted.delete(agentId);
+            return {
+              ...prev,
+              sessions: {
+                ...prev.sessions,
+                [serverId]: { ...session, mountedAgentTimelines: mounted },
+              },
+            };
+          });
+        };
+        count(1);
+        return () => count(-1);
+      },
+
+      rememberShownAgentTimelines: (serverId, agentIds) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) return prev;
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, shownAgentTimelines: agentIds },
+            },
+          };
         });
       },
 
@@ -1900,13 +2068,9 @@ export const useSessionStore = create<SessionStore>()(
               ...prev.sessions,
               [serverId]: {
                 ...session,
-                agents: projected.agents,
+                ...replaceSessionAgents(session, projected.agents),
                 agentOverlays: projected.overlays,
                 agentOverlayBases: projected.bases,
-                workspaceAgentActivity: buildWorkspaceAgentActivityIndex(
-                  projected.agents,
-                  session.workspaceAgentActivity,
-                ),
               },
             },
           };
@@ -1992,18 +2156,7 @@ export const useSessionStore = create<SessionStore>()(
                 ...session,
                 agentOverlays,
                 agentOverlayBases,
-                ...(inAgents
-                  ? {
-                      agents: nextMap,
-                      workspaceAgentActivity:
-                        nextMap === session.agents
-                          ? session.workspaceAgentActivity
-                          : buildWorkspaceAgentActivityIndex(
-                              nextMap,
-                              session.workspaceAgentActivity,
-                            ),
-                    }
-                  : { agentDetails: nextMap }),
+                ...(inAgents ? replaceSessionAgents(session, nextMap) : { agentDetails: nextMap }),
               },
             },
           };

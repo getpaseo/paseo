@@ -189,6 +189,21 @@ export async function expectWorkspaceHeaderAbsent(page: Page): Promise<void> {
   await expect(page.getByTestId("workspace-header-title")).toHaveCount(0);
 }
 
+/** What clicking an agent's desktop notification does: opens that agent's workspace. */
+export async function clickAgentNotification(
+  page: Page,
+  input: { serverId: string; workspaceId: string; agentId: string },
+): Promise<void> {
+  await page.evaluate((data) => {
+    globalThis.dispatchEvent(
+      new CustomEvent("paseo:web-notification-click", {
+        detail: { data: { ...data, reason: "finished" } },
+        cancelable: true,
+      }),
+    );
+  }, input);
+}
+
 export function workspaceDeckEntryLocator(page: Page, serverId: string, workspaceId: string) {
   return page.getByTestId(`workspace-deck-entry-${serverId}:${workspaceId}`);
 }

@@ -37,7 +37,8 @@ import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section
 import { ConnectedDevicesView } from "@/devices";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { describeActiveConnection, type HostConnectionDisplay } from "@/hosts/connection-display";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -53,7 +54,7 @@ import { HostUsageSection } from "@/usage";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
-import type { HostConnection, HostProfile } from "@/types/host-connection";
+import type { HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
 import { resolveAppVersion } from "@/utils/app-version";
@@ -106,33 +107,41 @@ const removeProfileIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiv
 const addProfileIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 
 function formatActiveConnectionBadge(
-  activeConnection: { type: HostConnection["type"]; display: string } | null,
+  display: HostConnectionDisplay | null,
   theme: ReturnType<typeof useUnistyles>["theme"],
   t: TFunction,
 ): { icon: React.ReactNode; text: string } | null {
-  if (!activeConnection) return null;
-  if (activeConnection.type === "relay") {
-    return {
-      icon: <Globe size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-      text: t("settings.host.badges.relay"),
-    };
+  if (!display) return null;
+  const { compact } = display;
+  const color = theme.colors.foregroundMuted;
+  switch (compact.kind) {
+    case "relay":
+      return {
+        icon: <Globe size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.relay"),
+      };
+    case "ssh":
+      return {
+        icon: <Globe size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.remoteSsh"),
+      };
+    case "local":
+      return {
+        icon: <Monitor size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.local"),
+      };
+    case "tailscale":
+    case "direct":
+      return {
+        icon: <Monitor size={theme.iconSize.sm} color={color} />,
+        text: compact.endpoint,
+      };
+    case "routed":
+      return {
+        icon: <Monitor size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.routedVia", { origin: compact.endpoint }),
+      };
   }
-  if (activeConnection.type === "directSocket" || activeConnection.type === "directPipe") {
-    return {
-      icon: <Monitor size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-      text: t("settings.host.badges.local"),
-    };
-  }
-  if (activeConnection.type === "remoteSsh") {
-    return {
-      icon: <Globe size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-      text: t("settings.host.badges.remoteSsh"),
-    };
-  }
-  return {
-    icon: <Monitor size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-    text: activeConnection.display,
-  };
 }
 
 function formatDaemonVersionBadge(version: string | null): string | null {
@@ -161,6 +170,8 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
   const snapshot = useHostRuntimeSnapshot(serverId);
+  const hosts = useHosts();
+  const localServerId = useLocalDaemonServerId();
   const daemonVersion = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.version ?? null,
   );
@@ -181,7 +192,15 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
     statusVariant = "error";
     statusDotColor = theme.colors.statusDotDanger;
   }
-  const connectionBadge = formatActiveConnectionBadge(activeConnection, theme, t);
+  const connectionBadge = formatActiveConnectionBadge(
+    activeConnection &&
+      describeActiveConnection(activeConnection, {
+        isLocalHost: serverId === localServerId,
+        hosts,
+      }),
+    theme,
+    t,
+  );
   const versionBadgeText = formatDaemonVersionBadge(daemonVersion);
   const statusDotStyle = useMemo(
     () => [styles.statusDot, { backgroundColor: statusDotColor }],
@@ -538,12 +557,11 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
   const handleRestartAndCloseTerminals = useCallback(() => startRestart(true), [startRestart]);
 
   return (
-    <View style={settingsStyles.card} testID="host-page-restart-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.restart.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("settings.host.daemon.restart.hint")}</Text>
-        </View>
+    <SettingsCard testID="host-page-restart-card">
+      <SettingsRow
+        label={t("settings.host.daemon.restart.title")}
+        hint={t("settings.host.daemon.restart.hint")}
+      >
         <Button
           variant="outline"
           leftIcon={restartIcon}
@@ -555,14 +573,9 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
             ? t("settings.host.daemon.restart.restarting")
             : t("settings.host.daemon.restart.confirm")}
         </Button>
-      </View>
+      </SettingsRow>
       {terminalsSurviveRestart ? (
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.host.daemon.restart.closeTerminalsHint")}
-            </Text>
-          </View>
+        <SettingsRow hint={t("settings.host.daemon.restart.closeTerminalsHint")}>
           <Button
             variant="outline"
             onPress={handleRestartAndCloseTerminals}
@@ -571,7 +584,7 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
           >
             {t("settings.host.daemon.restart.closeTerminals")}
           </Button>
-        </View>
+        </SettingsRow>
       ) : null}
       {restartError ? (
         <View style={styles.cardAlert}>
@@ -584,7 +597,7 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
           />
         </View>
       ) : null}
-    </View>
+    </SettingsCard>
   );
 }
 
@@ -736,16 +749,15 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
   const buttonLabel = isUpdating ? updateState.phase : t("settings.host.daemon.update.confirm");
 
   return (
-    <View style={settingsStyles.card} testID="host-page-update-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.update.title")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {desktopManaged
-              ? t("settings.host.daemon.update.desktopManagedHint")
-              : t("settings.host.daemon.update.hint")}
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-update-card">
+      <SettingsRow
+        label={t("settings.host.daemon.update.title")}
+        hint={
+          desktopManaged
+            ? t("settings.host.daemon.update.desktopManagedHint")
+            : t("settings.host.daemon.update.hint")
+        }
+      >
         <Button
           variant="outline"
           leftIcon={updateIcon}
@@ -755,7 +767,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
         >
           {buttonLabel}
         </Button>
-      </View>
+      </SettingsRow>
       {updateState.status === "complete" ? (
         <InlineAlert
           size="sm"
@@ -777,11 +789,12 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
           />
         </View>
       ) : null}
-    </View>
+    </SettingsCard>
   );
 }
 
 function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -801,26 +814,24 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
   if (!isConnected) return null;
 
   return (
-    <View style={settingsStyles.card} testID="host-page-auto-archive-merged-workspaces-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>Archive merged PR workspaces</Text>
-          <Text style={settingsStyles.rowHint}>
-            Automatically archive clean Paseo workspaces after their pull request is merged
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-auto-archive-merged-workspaces-card">
+      <SettingsRow
+        label={t("settings.host.workspaces.archiveAfterMerge.label")}
+        hint={t("settings.host.workspaces.archiveAfterMerge.description")}
+      >
         <Switch
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
-          accessibilityLabel="Archive merged PR workspaces"
+          accessibilityLabel={t("settings.host.workspaces.archiveAfterMerge.label")}
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
-      </View>
-    </View>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
 function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -840,23 +851,19 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
   if (!isConnected) return null;
 
   return (
-    <View style={settingsStyles.card} testID="host-page-terminal-agent-hooks-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>Enable terminal agent hooks</Text>
-          <Text style={settingsStyles.rowHint}>
-            Get notifications and status from terminal agents. This installs hooks in your agent
-            config files.
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-terminal-agent-hooks-card">
+      <SettingsRow
+        label={t("settings.host.terminalAgents.hooks.label")}
+        hint={t("settings.host.terminalAgents.hooks.description")}
+      >
         <Switch
           value={config?.enableTerminalAgentHooks === true}
           onValueChange={handleValueChange}
-          accessibilityLabel="Enable terminal agent hooks"
+          accessibilityLabel={t("settings.host.terminalAgents.hooks.label")}
           testID="host-page-terminal-agent-hooks-switch"
         />
-      </View>
-    </View>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
@@ -1014,15 +1021,9 @@ function TerminalProfileRow({
       ? `${profile.command} ${profile.args.join(" ")}`
       : profile.command;
 
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, !isFirst && settingsStyles.rowBorder, terminalProfileStyles.row],
-    [isFirst],
-  );
-
   const icon = getTerminalProfileIcon(profile);
-
-  return (
-    <View style={rowStyle} testID={`terminal-profile-row-${profile.id}`}>
+  const leading = useMemo(
+    () => (
       <View style={terminalProfileStyles.iconWrapper}>
         {icon ? (
           <ThemedDynamicProviderIcon
@@ -1034,14 +1035,17 @@ function TerminalProfileRow({
           <ThemedProfileSquareTerminal size={ICON_SIZE.md} uniProps={mutedColorMapping} />
         )}
       </View>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {profile.name}
-        </Text>
-        <Text style={settingsStyles.rowHint} numberOfLines={1}>
-          {commandText}
-        </Text>
-      </View>
+    ),
+    [icon],
+  );
+
+  return (
+    <SettingsRow
+      leading={leading}
+      label={profile.name}
+      hint={commandText}
+      testID={`terminal-profile-row-${profile.id}`}
+    >
       <View style={terminalProfileStyles.rowActions}>
         <Button
           variant="ghost"
@@ -1074,7 +1078,7 @@ function TerminalProfileRow({
           testID={`terminal-profile-remove-${profile.id}`}
         />
       </View>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -1261,7 +1265,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
         trailing={addButton}
         testID="terminal-profiles-section"
       >
-        <View style={settingsStyles.card} testID="terminal-profiles-card">
+        <SettingsCard testID="terminal-profiles-card">
           {profiles && profiles.length > 0 ? (
             profiles.map((profile, index) => (
               <TerminalProfileRow
@@ -1282,7 +1286,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
               </Text>
             </View>
           )}
-        </View>
+        </SettingsCard>
       </SettingsSection>
 
       <TerminalProfileEditModal
@@ -1308,6 +1312,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
 }
 
 export function HostTerminalsPage({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const host = useHostProfile(serverId);
 
   if (!host) {
@@ -1316,7 +1321,7 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <SettingsSection title="Terminal agents">
+      <SettingsSection title={t("settings.host.terminalAgents.title")}>
         <EnableTerminalAgentHooksCard serverId={serverId} />
       </SettingsSection>
       <TerminalProfilesSection serverId={serverId} />
@@ -1325,10 +1330,6 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
 }
 
 const terminalProfileStyles = StyleSheet.create((theme) => ({
-  row: {
-    gap: theme.spacing[2],
-    minHeight: 56,
-  },
   iconWrapper: {
     width: theme.iconSize.md,
     alignItems: "center",

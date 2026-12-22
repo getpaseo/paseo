@@ -326,6 +326,9 @@ export interface UsageHost {
   serverId: string;
   label: string;
   isConnected: boolean;
+  /** On its first connection attempt, or connected and not yet told what it supports. A host
+   * retrying after that attempt ended is not connecting: it has no usage until it is back. */
+  isConnecting: boolean;
   supportsUsage: boolean;
 }
 
@@ -346,6 +349,11 @@ export function resolveUsageHostId(choice: UsageHostChoice): string | null {
   return (
     (find(choice.pickedServerId) ?? find(choice.activeServerId) ?? reporting[0])?.serverId ?? null
   );
+}
+
+/** Whether the sidebar Usage row has no host yet only because a host is still connecting. */
+export function isUsageHostPending(choice: UsageHostChoice): boolean {
+  return resolveUsageHostId(choice) === null && choice.hosts.some((host) => host.isConnecting);
 }
 
 /**
