@@ -18,6 +18,7 @@ import {
   type AgentPermissionAction,
   type AgentCapabilityFlags,
   type AgentClient,
+  type NativeSessionStoreInstance,
   type AgentCreateSessionOptions,
   type AgentOptionControl,
   type AgentLaunchContext,
@@ -9517,8 +9518,12 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
-  nativeSessionStoreKey(): string {
-    const home = codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
+  nativeSessionStoreKey(instance?: NativeSessionStoreInstance): string {
+    // An instance's directory is its Codex home unless its own env names another. A home the
+    // instance merely inherits does not count: launching it replaces that with the directory.
+    const home = instance
+      ? path.resolve(instance.env.CODEX_HOME || instance.directory)
+      : codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
     return "codex:" + normalizePathForIdentity(home);
   }
 
