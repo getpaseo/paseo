@@ -81,9 +81,12 @@ export function useChatOutline({
   const readingSeqRef = useRef<number | null>(null);
   const nextJumpRequestIdRef = useRef(0);
   const nextIndexRequestIdRef = useRef(0);
-  // A disabled outline (every native viewport) must not pay for the timeline per delta.
-  const loadedTail = enabled ? tail : NO_STREAM_ITEMS;
-  const loadedHead = enabled ? (head ?? NO_STREAM_ITEMS) : NO_STREAM_ITEMS;
+  // A disabled outline (every native viewport) must not pay for the timeline per delta. A jump
+  // requested without the rail, such as a plugin opening an agent at a prompt, tracks it until
+  // it lands.
+  const tracksTimeline = enabled || pendingJump !== null;
+  const loadedTail = tracksTimeline ? tail : NO_STREAM_ITEMS;
+  const loadedHead = tracksTimeline ? (head ?? NO_STREAM_ITEMS) : NO_STREAM_ITEMS;
   const prompts = enabled ? (index?.prompts ?? NO_PROMPTS) : NO_PROMPTS;
 
   // The viewed timeline already owns live delivery and reconnect catch-up. Its complete
@@ -191,8 +194,8 @@ export function useChatOutline({
     nextJumpRequestIdRef.current += 1;
     setPendingJump(null);
     const loaded = findLoadedItem(
-      loadedTail,
-      loadedHead,
+      tail,
+      head ?? NO_STREAM_ITEMS,
       (item) => item.timelineCursor?.seq === seq,
     );
     if (loaded) {
@@ -204,11 +207,13 @@ export function useChatOutline({
       viewportRef.current?.scrollToMessage?.(loaded.id);
       return;
     }
-    if (!index) return;
+    // The index only exists while the rail is shown, and it always shares the timeline's epoch.
+    const epoch = index?.epoch ?? timelineEpoch;
+    if (!epoch) return;
     const requestId = nextJumpRequestIdRef.current;
     setPendingJump({ requestId, seq, fetchSettled: false, hasScrolled: false });
     void getHostRuntimeStore()
-      .fetchAgentTimeline(serverId, agentId, planTimelinePromptJump({ epoch: index.epoch, seq }))
+      .fetchAgentTimeline(serverId, agentId, planTimelinePromptJump({ epoch, seq }))
       .catch((error: unknown) => {
         console.warn("Failed to load a Chat outline window", error);
         onJumpError();

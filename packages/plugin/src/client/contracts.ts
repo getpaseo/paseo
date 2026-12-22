@@ -55,6 +55,8 @@ export interface PluginHostNavigationActions {
     readonly serverId?: string;
     /** Select only the destination host in the sidebar and clear project/label filters. */
     readonly focusHost?: boolean;
+    /** Scroll the chat to the prompt at this timeline `seq`; see `PluginAgentOpenOptions`. */
+    readonly seq?: number;
   }) => void;
   readonly openWorkspace: (input: {
     readonly workspaceId: string;
@@ -147,11 +149,20 @@ export interface PluginSidebarItemContribution<Text extends PluginText = string>
   Component: ComponentType<PluginSidebarItemProps>;
 }
 
+export interface PluginAgentOpenOptions {
+  /**
+   * Scrolls the chat to a prompt: the `seqStart` of a `user_message` entry from
+   * `agent.timeline.refetch()`. Unloaded history loads first. Web and desktop only; elsewhere,
+   * and on hosts without the Chat outline, the agent opens without scrolling.
+   */
+  readonly seq?: number;
+}
+
 export interface PluginSidebarViewProps extends Pick<PluginHostProps, "theme" | "layout"> {
   active: { workspace: WorkspaceRef | null; agent: AgentRef | null };
   navigation: {
     openWorkspace(ref: WorkspaceRef): void;
-    openAgent(ref: AgentRef): void;
+    openAgent(ref: AgentRef, options?: PluginAgentOpenOptions): void;
     openTerminal(ref: TerminalRef): void;
     openProject(ref: ProjectRef): void;
   };

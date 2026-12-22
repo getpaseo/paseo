@@ -2482,6 +2482,22 @@ if (navigation?.supportsFocusHost) {
 }
 ```
 
+Pass `seq` to `openAgent` to open the agent with its chat scrolled to one of its prompts. `seq` is
+the `seqStart` of a `user_message` entry from [`agent.timeline.refetch()`](/docs/reference/sdk#timeline-handle).
+When the prompt is not loaded, Paseo loads the history around it first, as the Chat outline does,
+whether or not the outline is shown. Scrolling works in the web and desktop apps on hosts that
+serve the Chat outline; elsewhere the agent opens without scrolling. A `seq` that is not a
+non-negative integer throws before navigating. A [sidebar view](/docs/plugins/sidebar-views)
+passes the same option as `navigation.openAgent(ref, { seq })`. Raise the app minimum to the
+release that adds `seq`: `requirements.app` if the manifest has it, otherwise `requirements.paseo`
+(see [requirements](#requirements)). This release is not yet assigned.
+
+```ts
+const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 100 });
+const prompt = page.entries.find((entry) => entry.item.type === "user_message");
+if (prompt) navigation?.openAgent({ agentId, seq: prompt.seqStart });
+```
+
 Paseo owns the route, header, close action, host picker, error boundary, and query client. The plugin owns the screen body.
 
 `addScreen({ id, title, Component })` registers a screen. `title` is the screen header's title: a

@@ -28,6 +28,7 @@ import {
   expectReadingStreamedMarkdown,
 } from "../support/helpers/chat-outline";
 import { createCreationScenario } from "../support/helpers/creation";
+import { seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import {
   PROMPT_PLUGIN_ID,
@@ -36,6 +37,15 @@ import {
   expectVirtualizedPluginPromptVisible,
   withPromptTimelinePlugin,
 } from "../support/helpers/plugin-timeline";
+import {
+  PROMPT_INDEX_PLUGIN_ID,
+  expectOneBoundedPromptJump,
+  expectWorkspaceRoute,
+  jumpWithPromptIndex,
+  openAnotherWorkspaceWithPromptIndex,
+  selectPromptIndexSidebarView,
+  withPromptIndexPlugin,
+} from "../support/helpers/prompt-index-plugin";
 import {
   expectTimelineAtMaximumScrollWithPromptVisible,
   expectTimelinePromptNotMounted,
@@ -346,6 +356,67 @@ test.describe("desktop chat outline", () => {
 
       await expectNoChatOutline(page);
     } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("a plugin sidebar view opens the agent at a prompt with the outline off", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const agent = await seedLongMockAgentTimeline({ turns: 80 });
+    try {
+      await withPromptIndexPlugin(async () => {
+        const jumps = await trackPromptJumpRequests(page, agent.agentId);
+        await page.setViewportSize(WIDE_VIEWPORT);
+        await openAgentTimeline(page, agent);
+        await approveClientPluginsInUi(page, [PROMPT_INDEX_PLUGIN_ID]);
+        await disableChatOutline(page);
+        await selectPromptIndexSidebarView(page);
+        await expectNoChatOutline(page);
+        await expectTimelinePromptNotMounted(page, agent.prompts[39]);
+
+        // Unloaded: one bounded window around the prompt, then the jump lands on it.
+        await jumpWithPromptIndex(page, agent.prompts[39]);
+        await expectTimelinePromptLandedBelowTop(page, agent.prompts[39]);
+        await expectOneBoundedPromptJump(jumps);
+
+        // Loaded by that window: lands without another fetch.
+        await jumpWithPromptIndex(page, agent.prompts[44]);
+        await expectTimelinePromptLandedBelowTop(page, agent.prompts[44]);
+        expect(jumps.requests()).toHaveLength(1);
+      });
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("a plugin sidebar view opens an agent that is not on screen at a prompt", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const agent = await seedLongMockAgentTimeline({ turns: 80 });
+    const other = await seedMockAgentWorkspace({
+      repoPrefix: "prompt-index-other-",
+      title: "Other workspace agent",
+    });
+    try {
+      await withPromptIndexPlugin(async () => {
+        await page.setViewportSize(WIDE_VIEWPORT);
+        await openAgentTimeline(page, agent);
+        await approveClientPluginsInUi(page, [PROMPT_INDEX_PLUGIN_ID]);
+        await selectPromptIndexSidebarView(page);
+
+        await openAnotherWorkspaceWithPromptIndex(page);
+        await expectWorkspaceRoute(page, other.workspaceId);
+        await expectTimelinePromptNotMounted(page, agent.prompts[39]);
+
+        await jumpWithPromptIndex(page, agent.prompts[39]);
+        await expectWorkspaceRoute(page, agent.workspaceId);
+        await expectTimelinePromptLandedBelowTop(page, agent.prompts[39]);
+      });
+    } finally {
+      await other.cleanup();
       await agent.cleanup();
     }
   });

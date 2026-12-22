@@ -11,6 +11,7 @@ interface HostNavigationOwner {
   resolveWorkspace(input: { serverId: string; workspaceId: string }): string | null;
   createBrowser(input: { initialUrl: string }): { browserId: string };
   focusHost(serverId: string): void;
+  requestPromptJump(input: { serverId: string; agentId: string; seq: number }): void;
 }
 
 export function createPluginHostNavigation(
@@ -26,7 +27,10 @@ export function createPluginHostNavigation(
 
   return {
     supportsFocusHost: true,
-    openAgent: ({ agentId, serverId: targetServerId, focusHost }) => {
+    openAgent: ({ agentId, serverId: targetServerId, focusHost, seq }) => {
+      if (seq !== undefined) {
+        owner.requestPromptJump({ serverId: targetServerId ?? serverId, agentId, seq });
+      }
       const route = owner.openAgent({ serverId: targetServerId ?? serverId, agentId });
       if (focusHost) focusRouteHost(route);
     },

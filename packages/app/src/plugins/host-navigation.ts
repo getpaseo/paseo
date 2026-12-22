@@ -10,6 +10,7 @@ import { getIsElectron } from "@/constants/platform";
 import { createWorkspaceBrowser } from "@/desktop/browser/store";
 import { createPluginHostNavigation } from "./host-navigation-model";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { requestPromptJump } from "@/agent-stream/chat-outline/prompt-jump-requests";
 
 export function usePluginHostNavigation(
   serverId: string,
@@ -26,6 +27,7 @@ export function usePluginHostNavigation(
         openWorkspace: navigateToWorkspace,
         createBrowser: createWorkspaceBrowser,
         focusHost: (targetServerId) => useSidebarViewStore.getState().focusHost(targetServerId),
+        requestPromptJump,
         resolveWorkspace: ({ serverId: targetServerId, workspaceId }) =>
           resolveWorkspaceMapKeyByIdentity({
             workspaces: useSessionStore.getState().sessions[targetServerId]?.workspaces,

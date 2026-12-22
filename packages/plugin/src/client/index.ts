@@ -19,6 +19,7 @@ export type {
   PluginScreenLocation,
   PluginSidebarItemProps,
   PluginSidebarViewController,
+  PluginAgentOpenOptions,
   PluginSidebarViewProps,
   PluginSidebarViewContribution,
   PluginSidebarItemContribution,
