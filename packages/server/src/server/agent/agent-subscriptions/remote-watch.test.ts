@@ -46,25 +46,29 @@ async function watchRemote(
     },
     onChange: () => () => {},
   };
-  const subscriptions = createAgentSubscriptions({
-    store,
-    serverId: "origin",
-    logger: createTestLogger(),
-    retryDelayMs: 1,
-    maxRetryDelayMs: 5,
-    messages: () => messages,
-    callerIsActive: async () => true,
-    async open(record, signal, reportTracker) {
-      const input = { resolver, record, signal, reportTracker };
-      const session = await openSubscriptionObservation(input);
-      opened += 1;
-      return session;
-    },
-    hasLocalRootWork: () => false,
-    wasTurnTriggeredOnlyByNotificationFrom: () => false,
-    getLocalTargetInfo: async () => null,
-  });
-  cleanup.push(() => subscriptions.close());
+  const startSubscriptions = () => {
+    const engine = createAgentSubscriptions({
+      store,
+      serverId: "origin",
+      logger: createTestLogger(),
+      retryDelayMs: 1,
+      maxRetryDelayMs: 5,
+      messages: () => messages,
+      callerIsActive: async () => true,
+      async open(record, signal, reportTracker) {
+        const input = { resolver, record, signal, reportTracker };
+        const session = await openSubscriptionObservation(input);
+        opened += 1;
+        return session;
+      },
+      hasLocalRootWork: () => false,
+      wasTurnTriggeredOnlyByNotificationFrom: () => false,
+      getLocalTargetInfo: async () => null,
+    });
+    cleanup.push(() => engine.close());
+    return engine;
+  };
+  let subscriptions = startSubscriptions();
   const edge = { subscriberAgentId: "parent", targetAgentId: agentId, targetServerId: serverId };
   if (options.saved) {
     await store.upsert({ ...edge, boundToParent: false, lastNotifiedTurnId: options.saved });
@@ -89,6 +93,12 @@ async function watchRemote(
       announce({ recipientId: "parent", id: "report", source });
     },
     savedToken: async () => (await store.list())[0]?.lastNotifiedTurnId,
+    /** Stops the daemon's subscriptions and starts new ones on the same store, as a restart does. */
+    async restart() {
+      await subscriptions.close();
+      subscriptions = startSubscriptions();
+      await subscriptions.start();
+    },
   };
 }
 
@@ -196,6 +206,25 @@ test("a catch-up notice from an older host does not quote a turn that finished a
   expect(watch.notices[0]).not.toContain("Reply");
   expect(watch.notices[1]).toContain("Reply t2");
 });
+
+test.each([{ legacy: false }, { legacy: true }])(
+  "a restarted daemon announces each finish once (legacy: $legacy)",
+  async ({ legacy }) => {
+    const remote = createRemoteHost({ legacy });
+    const watch = await watchRemote(remote);
+    const initial = await watch.savedToken();
+    remote.start("t1");
+    remote.finish("t1");
+    await expectReplies(watch, ["t1"]);
+    await vi.waitFor(async () => expect(await watch.savedToken()).not.toBe(initial));
+
+    await watch.restart();
+    await watch.waitForOpen(2);
+    remote.start("t2");
+    remote.finish("t2");
+    await expectReplies(watch, ["t1", "t2"]);
+  },
+);
 
 test.each([{ legacy: false }, { legacy: true }])(
   "a dropped link announces the turn that finished offline, then live turns again (legacy: $legacy)",
