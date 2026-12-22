@@ -1,4 +1,6 @@
+const { execFileSync } = require("child_process");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const { smokePackagedDesktopApp } = require("../e2e/packaged-app-smoke.js");
@@ -14,6 +16,12 @@ const RIPGREP_PLATFORM_DIR = {
   darwin: { arm64: "arm64-darwin", x64: "x64-darwin" },
   linux: { arm64: "arm64-linux", x64: "x64-linux" },
   win32: { arm64: "arm64-win32", x64: "x64-win32" },
+};
+
+const ESBUILD_PLATFORM_DIR = {
+  darwin: { arm64: "darwin-arm64", x64: "darwin-x64" },
+  linux: { arm64: "linux-arm64", x64: "linux-x64", armv7l: "linux-arm", ia32: "linux-ia32" },
+  win32: { arm64: "win32-arm64", x64: "win32-x64", ia32: "win32-ia32" },
 };
 
 function rmSafe(target) {
@@ -79,6 +87,72 @@ function pruneSharpLibvips(nodeModules, platform, arch) {
   }
 }
 
+function runNpmInstall(args) {
+  if (process.env.npm_execpath) {
+    execFileSync(process.execPath, [process.env.npm_execpath, ...args], { stdio: "inherit" });
+    return;
+  }
+  if (process.platform === "win32") {
+    execFileSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm", ...args], {
+      stdio: "inherit",
+    });
+    return;
+  }
+  execFileSync("npm", args, { stdio: "inherit" });
+}
+
+function ensureEsbuildBinary(nodeModules, platform, arch) {
+  const targetDirName = ESBUILD_PLATFORM_DIR[platform]?.[arch];
+  if (!targetDirName) return;
+
+  const roots = [nodeModules, path.join(nodeModules, "@getpaseo", "server", "node_modules")];
+
+  for (const root of roots) {
+    const esbuildDir = path.join(root, "@esbuild");
+    if (!fs.existsSync(esbuildDir)) continue;
+
+    const targetDir = path.join(esbuildDir, targetDirName);
+    if (!fs.existsSync(targetDir)) {
+      const sibling = fs.readdirSync(esbuildDir).find((entry) => {
+        return fs.existsSync(path.join(esbuildDir, entry, "package.json"));
+      });
+      if (!sibling) {
+        throw new Error(`Could not determine esbuild version in ${esbuildDir}`);
+      }
+
+      const { version } = JSON.parse(
+        fs.readFileSync(path.join(esbuildDir, sibling, "package.json"), "utf8"),
+      );
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-esbuild-"));
+      try {
+        runNpmInstall([
+          "install",
+          "--prefix",
+          tmpDir,
+          `@esbuild/${targetDirName}@${version}`,
+          "--no-save",
+          "--force",
+          "--ignore-scripts",
+        ]);
+        const downloadedDir = path.join(tmpDir, "node_modules", "@esbuild", targetDirName);
+        if (!fs.existsSync(downloadedDir)) {
+          throw new Error(
+            `Expected ${downloadedDir} after installing @esbuild/${targetDirName}@${version}`,
+          );
+        }
+        fs.cpSync(downloadedDir, targetDir, { recursive: true });
+        console.log(
+          `Installed @esbuild/${targetDirName}@${version} for target ${platform}-${arch}`,
+        );
+      } finally {
+        rmSafe(tmpDir);
+      }
+    }
+
+    pruneChildrenExcept(esbuildDir, new Set([targetDirName]));
+  }
+}
+
 function pruneNativeModules(appOutDir, platform, arch) {
   const resourcesDir =
     platform === "darwin"
@@ -93,6 +167,7 @@ function pruneNativeModules(appOutDir, platform, arch) {
   pruneClaudeAgentSdk(nodeModules, platform, arch);
   pruneNodePty(nodeModules, platform, arch);
   pruneSharpLibvips(nodeModules, platform, arch);
+  ensureEsbuildBinary(nodeModules, platform, arch);
 
   const after = dirSizeSync(nodeModules);
   const savedMB = ((before - after) / 1024 / 1024).toFixed(1);
