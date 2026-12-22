@@ -208,6 +208,9 @@ export async function discoverClaudeModels(
       },
       {
         runtimeSettings: options.runtimeSettings,
+        // Discovery belongs to no session, so it has no session env or wrap.
+        launchEnv: undefined,
+        wrap: undefined,
         onChildProcess: (process) => {
           child = process;
         },

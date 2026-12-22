@@ -54,6 +54,11 @@
       "source": "./src/server/config.ts",
       "default": "./dist/server/server/config.js"
     },
+    "./git-launch-args": {
+      "types": "./dist/server/server/git-launch-args.d.ts",
+      "source": "./src/server/git-launch-args.ts",
+      "default": "./dist/server/server/git-launch-args.js"
+    },
     "./process": {
       "types": "./dist/server/utils/spawn.d.ts",
       "source": "./src/utils/spawn.ts",
