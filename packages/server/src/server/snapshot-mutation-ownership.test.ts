@@ -16,6 +16,7 @@ import type { SessionOptions } from "./session.js";
 import { ProjectIconStore } from "../utils/project-custom-icon.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { toStoredAgentRecord } from "./agent/agent-projections.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 
@@ -34,34 +35,93 @@ describe("snapshot mutation ownership boundary", () => {
     vi.restoreAllMocks();
   });
 
-  test("daemon live mutations write one durable snapshot through the manager-owned path", async () => {
+  test("each live agent change writes its stored record once", async () => {
     const daemonHandle = await createTestPaseoDaemon();
     const cwd = mkdtempSync(path.join(os.tmpdir(), "snapshot-owner-live-"));
+    const { agentManager, agentStorage } = daemonHandle.daemon;
+    let writes = 0;
+    const stopCounting = agentStorage.onRecordChange(() => {
+      writes += 1;
+    });
+
+    async function writesDuring(change: () => Promise<unknown>): Promise<number> {
+      writes = 0;
+      await change();
+      await agentManager.flush();
+      await agentStorage.flush();
+      return writes;
+    }
+
+    // Every field the live agent holds must be on disk, however few writes put it there.
+    async function expectStoredRecordToMatchLiveAgent(agentId: string): Promise<void> {
+      const live = agentManager.getAgent(agentId)!;
+      const stored = await agentStorage.get(agentId);
+      expect(stored).toEqual({
+        ...toStoredAgentRecord(live, {
+          title: stored?.title,
+          createdAt: stored?.createdAt,
+          internal: live.internal,
+        }),
+        resumeOnStartup: false,
+      });
+    }
 
     try {
-      const snapshot = await daemonHandle.daemon.agentManager.createAgent(
-        {
-          provider: "codex",
-          cwd,
-          model: "gpt-5.2-codex",
-        },
-        undefined,
-        { workspaceId: undefined },
-      );
-      await daemonHandle.daemon.agentManager.flush();
-
-      const applySnapshotSpy = vi.spyOn(daemonHandle.daemon.agentStorage, "applySnapshot");
-
-      await daemonHandle.daemon.agentManager.applyAgentConfig(snapshot.id, {
-        modelId: "gpt-5.4-mini",
+      let agentId = "";
+      const createWrites = await writesDuring(async () => {
+        const snapshot = await agentManager.createAgent(
+          { provider: "codex", cwd, model: "gpt-5.4" },
+          undefined,
+          { workspaceId: undefined },
+        );
+        agentId = snapshot.id;
       });
-      await daemonHandle.daemon.agentManager.flush();
+      await expectStoredRecordToMatchLiveAgent(agentId);
+      // The first turn also stores the session's slash commands, once per session.
+      await writesDuring(() => agentManager.runAgent(agentId, "hello"));
 
-      expect(applySnapshotSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+      const changes: Array<[string, () => Promise<unknown>]> = [
+        ["turn", () => agentManager.runAgent(agentId, "hello again")],
+        ["mark read", () => agentManager.clearAgentAttention(agentId)],
+        ["mark unread", () => agentManager.markAgentUnread(agentId)],
+        ["title", () => agentManager.updateAgentMetadata(agentId, { title: "Renamed" })],
+        ["labels", () => agentManager.setLabels(agentId, { lane: "phase-1" })],
+        ["metadata", () => agentManager.setMetadata(agentId, { "plugin.key": "value" })],
+        [
+          "model, mode and thinking",
+          () =>
+            agentManager.applyAgentConfig(agentId, {
+              modelId: "gpt-5.4-mini",
+              modeId: "full-access",
+              thinkingOptionId: "high",
+            }),
+        ],
+      ];
+      const writesPerChange: Record<string, number> = { create: createWrites };
+      for (const [name, change] of changes) {
+        writesPerChange[name] = await writesDuring(change);
+        await expectStoredRecordToMatchLiveAgent(agentId);
+      }
 
-      const persisted = await daemonHandle.daemon.agentStorage.get(snapshot.id);
-      expect(persisted?.config?.model).toBe("gpt-5.4-mini");
+      const beforeClose = await agentStorage.get(agentId);
+      writesPerChange.close = await writesDuring(() => agentManager.closeAgent(agentId));
+      expect(await agentStorage.get(agentId)).toEqual({ ...beforeClose, lastStatus: "closed" });
+
+      expect(writesPerChange).toEqual({
+        // Registration stores the agent before publishing it and again once its session settles.
+        create: 2,
+        // Running and finished.
+        turn: 2,
+        "mark read": 1,
+        "mark unread": 1,
+        title: 1,
+        labels: 1,
+        metadata: 1,
+        "model, mode and thinking": 1,
+        close: 1,
+      });
     } finally {
+      stopCounting();
       rmSync(cwd, { recursive: true, force: true });
       await daemonHandle.close();
     }

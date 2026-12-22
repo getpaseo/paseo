@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { setImmediate } from "node:timers/promises";
 import type {
   AttachedAgentTool,
@@ -4962,7 +4963,8 @@ export class AgentManager {
       const stepNotice = await this.withStaleSessionRetryUnlocked(agentId, async (agent) => {
         const result = (await step(agent)) ?? null;
         this.touchUpdatedAt(agent);
-        // The awaited persistSnapshot below owns durability for the bundle.
+        // The awaited persistSnapshot below owns durability for the bundle, controls included.
+        this.syncControls(agent);
         this.emitState(agent, { persist: false });
         mutated = true;
         return result;
@@ -7032,7 +7034,7 @@ export class AgentManager {
 
       this.touchUpdatedAt(agent);
       await this.persistSnapshot(agent);
-      this.emitState(agent);
+      this.emitState(agent, { persist: false });
 
       const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
       if (bufferedResolution) {
@@ -8666,6 +8668,7 @@ export class AgentManager {
     if (agent.internal) {
       return;
     }
+    this.syncControls(agent);
     await this.registry.applySnapshot(agent, options);
   }
 
@@ -9879,12 +9882,13 @@ export class AgentManager {
     options?: { persist?: boolean; finishedTurnId?: string },
   ): void {
     // Keep attention as an edge-triggered unread signal, not a level signal.
-    this.checkAndSetAttention(agent, options?.finishedTurnId);
-    if (options?.persist !== false) {
+    const raisedAttention = this.checkAndSetAttention(agent, options?.finishedTurnId);
+    const controlsChanged = this.syncControls(agent);
+    // `persist: false` says the caller stores the state it holds. It has not seen what changed here.
+    const persist = options?.persist !== false || raisedAttention || controlsChanged;
+    if (persist) {
       this.enqueueBackgroundPersist(agent);
     }
-
-    this.syncControls(agent);
 
     this.logger.trace(
       {
@@ -9895,7 +9899,7 @@ export class AgentManager {
         lifecycle: agent.lifecycle,
         activeForegroundTurnId: agent.activeForegroundTurnId,
         pendingPermissions: agent.pendingPermissions.size,
-        persist: options?.persist !== false,
+        persist,
       },
       "agent.manager.emit_state",
     );
@@ -9906,13 +9910,20 @@ export class AgentManager {
     });
   }
 
-  private syncControls(agent: ManagedAgent): void {
-    if ("session" in agent && agent.session?.controls) {
-      agent.controls = agent.session.controls;
+  /** Copies the session's controls onto the agent. Returns whether they differ from before. */
+  private syncControls(agent: ManagedAgent): boolean {
+    if (!("session" in agent) || !agent.session?.controls) {
+      return false;
     }
+    // Sessions build the list on each read, so compare by value.
+    const controls = agent.session.controls;
+    const changed = !isDeepStrictEqual(agent.controls, controls);
+    agent.controls = controls;
+    return changed;
   }
 
-  private checkAndSetAttention(agent: ManagedAgent, finishedTurnId?: string): void {
+  /** Returns whether it raised attention on the agent. */
+  private checkAndSetAttention(agent: ManagedAgent, finishedTurnId?: string): boolean {
     const previousStatus = this.previousStatuses.get(agent.id);
     const currentStatus = agent.lifecycle;
 
@@ -9920,12 +9931,11 @@ export class AgentManager {
     this.previousStatuses.set(agent.id, currentStatus);
 
     if (!raisesAttention(agent)) {
-      return;
+      return false;
     }
 
     if (previousStatus !== "error" && currentStatus === "error") {
-      this.raiseErrorAttention(agent);
-      return;
+      return this.raiseErrorAttention(agent);
     }
 
     const finished = previousStatus === "running" && currentStatus === "idle";
@@ -9934,28 +9944,30 @@ export class AgentManager {
       if (finished && agent.attention.attentionReason === "finished") {
         this.broadcastAgentAttention(agent, "finished", finishedTurnId);
       }
-      return;
+      return false;
     }
 
-    if (finished) {
-      agent.attention = {
-        requiresAttention: true,
-        attentionReason: "finished",
-        attentionTimestamp: new Date(),
-      };
-      this.broadcastAgentAttention(agent, "finished", finishedTurnId);
+    if (!finished) {
+      return false;
     }
+    agent.attention = {
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: new Date(),
+    };
+    this.broadcastAgentAttention(agent, "finished", finishedTurnId);
+    return true;
   }
 
   // The failed state is only shown while error attention is unread, so every new failure raises
   // it, including one that keeps the lifecycle at "error". An error outranks an unread finish,
   // which would otherwise make the failure look green.
-  private raiseErrorAttention(agent: ManagedAgent): void {
+  private raiseErrorAttention(agent: ManagedAgent): boolean {
     if (!raisesAttention(agent)) {
-      return;
+      return false;
     }
     if (agent.attention.requiresAttention && agent.attention.attentionReason !== "finished") {
-      return;
+      return false;
     }
     agent.attention = {
       requiresAttention: true,
@@ -9963,6 +9975,7 @@ export class AgentManager {
       attentionTimestamp: new Date(),
     };
     this.broadcastAgentAttention(agent, "error");
+    return true;
   }
 
   private enqueueBackgroundPersist(agent: ManagedAgent): void {

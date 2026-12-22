@@ -23,6 +23,7 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
+import { writeJsonFileAtomic } from "../atomic-file.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { seedCommittedProviderSwitch } from "./test-utils/agent-loading.js";
@@ -22974,5 +22975,138 @@ describe("AgentManager.applyAgentConfig", () => {
       /archived/i,
     );
     expect(archivedHistorySession.closeCalls).toBe(0);
+  });
+});
+
+// `persist: false` tells the manager its caller already wrote the agent. These hold the writes the
+// caller could not have covered.
+async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-persistence-"));
+  const hooks: { beforeWrite: () => void } = { beforeWrite: () => {} };
+  let writes = 0;
+  const storage = new AgentStorage(join(workdir, "agents"), logger, {
+    writeRecord: async (filePath, record) => {
+      writes += 1;
+      hooks.beforeWrite();
+      await writeJsonFileAtomic(filePath, record);
+    },
+  });
+  class ControlsSession extends TestAgentSession {
+    controlKeys = ["web_search"];
+
+    get controls(): AgentOptionControl[] {
+      return this.controlKeys.map((key) => createControl({ key, label: key }));
+    }
+
+    async setModel(modelId: string | null): Promise<void> {
+      this.controlKeys = [`fast_${modelId}`];
+    }
+  }
+  const sessions: ControlsSession[] = [];
+  class ControlsClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new ControlsSession(config);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new ControlsClient() },
+    registry: storage,
+    timeline: options?.timeline,
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.flush();
+  await storage.flush();
+  onTestFinished(async () => {
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  return {
+    manager,
+    storage,
+    hooks,
+    agentId: agent.id,
+    session: sessions[0]!,
+    async writesDuring(change: () => Promise<unknown>): Promise<number> {
+      writes = 0;
+      await change();
+      await manager.flush();
+      await storage.flush();
+      return writes;
+    },
+  };
+}
+
+test("answering a permission stores the agent once", async () => {
+  const { manager, agentId, writesDuring } = await createPersistenceHarness();
+
+  const writes = await writesDuring(() =>
+    manager.respondToPermission(agentId, "permission-1", { behavior: "allow" }),
+  );
+
+  expect(writes).toBe(1);
+});
+
+test("controls that follow a model change are stored with the config bundle's one write", async () => {
+  const { manager, storage, agentId, writesDuring } = await createPersistenceHarness();
+
+  const writes = await writesDuring(() =>
+    manager.applyAgentConfig(agentId, { modelId: "gpt-5.4-mini", thinkingOptionId: "high" }),
+  );
+
+  expect(writes).toBe(1);
+  await expect(storage.get(agentId)).resolves.toMatchObject({
+    controls: [{ key: "fast_gpt-5.4-mini" }],
+  });
+});
+
+test("controls the session changes while a rename is being written are still stored", async () => {
+  const { manager, storage, hooks, session, agentId, writesDuring } =
+    await createPersistenceHarness();
+  hooks.beforeWrite = () => {
+    session.controlKeys = ["plan_mode"];
+  };
+
+  await writesDuring(() => manager.setTitle(agentId, "Renamed"));
+
+  await expect(storage.get(agentId)).resolves.toMatchObject({
+    title: "Renamed",
+    controls: [{ key: "plan_mode" }],
+  });
+});
+
+test("error attention first raised by a rename's state update is stored", async () => {
+  const appendReleased = deferred<void>();
+  class HeldTimelineBackend extends DeferredTimelineBackend {
+    override async append(
+      ...args: Parameters<DeferredTimelineBackend["append"]>
+    ): ReturnType<DeferredTimelineBackend["append"]> {
+      await appendReleased.promise;
+      return super.append(...args);
+    }
+  }
+  const { manager, storage, session, agentId } = await createPersistenceHarness({
+    timeline: new AgentTimeline(new HeldTimelineBackend()),
+  });
+  onTestFinished(() => appendReleased.resolve());
+  // A turn the agent started itself fails. The agent is in "error", but the manager publishes that
+  // only after the error message is in history.
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "own-turn" });
+  await waitForAgentLifecycle(manager, agentId, "running");
+  session.pushEvent({ type: "turn_failed", provider: "codex", turnId: "own-turn", error: "boom" });
+  await vi.waitFor(() => expect(manager.getAgent(agentId)?.lifecycle).toBe("error"));
+
+  await manager.setTitle(agentId, "Renamed");
+  await storage.flush();
+
+  await expect(storage.get(agentId)).resolves.toMatchObject({
+    requiresAttention: true,
+    attentionReason: "error",
   });
 });
