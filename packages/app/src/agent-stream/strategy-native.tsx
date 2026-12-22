@@ -10,7 +10,6 @@ import {
 } from "react";
 import {
   View,
-  Platform,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -47,7 +46,7 @@ import {
   createEndHoldDistance,
   type EndHoldDistance,
 } from "./native-disclosure-hold";
-import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
+import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
@@ -60,6 +59,7 @@ import type {
 import { createStreamStrategy, isNearBottomForStreamRenderStrategy } from "./strategy";
 import {
   isHistoryStartLoadingOperation,
+  isHistoryStartVisible,
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
@@ -328,11 +328,25 @@ function NativeStreamViewport(
     lastReportedVisibilityRef.current = { agentId, visible };
     onInitialHistoryVisibilityChange?.(visible);
   });
+  const historyStartVisible = isHistoryStartVisible(
+    historyStartPaginationState.visible,
+    Boolean(revealInitialHistory),
+  );
   useLayoutEffect(() => {
     reportInitialHistoryVisibility(
-      isNativeHistoryVisible(isListPlacedRef.current, historyStartPaginationState.visible),
+      isNativeHistoryVisible(
+        isListPlacedRef.current,
+        historyStartPaginationState.visible,
+        Boolean(revealInitialHistory),
+      ),
     );
-  }, [agentId, isListPlaced, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
+  }, [
+    agentId,
+    isListPlaced,
+    historyStartPaginationState.visible,
+    revealInitialHistory,
+    reportInitialHistoryVisibility,
+  ]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
@@ -511,12 +525,7 @@ function NativeStreamViewport(
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
-  // On iOS, EnrichedMarkdown triggers an async post-mount height update (`requestHeightUpdate` on
-  // `oldState == nullptr`), so settling on the first `onContentSizeChange` reveals before the
-  // tail row reaches its final height (`5/5` switches jumped by `+140..+470 pt` in live QA).
-  // Keep initial native end-pinning active on Android until iOS markdown reports its final height
-  // on initial layout. `PaseoScrollViewComponentView.mm` remains accurate and ready once enabled.
-  const usesInitialEndPin = Platform.OS === "android";
+  const usesInitialEndPin = getInitialEndPinMode() !== "none";
   let endPinMode: EndPinMode = "off";
   if (isEndPinned) {
     if (isListPlaced) {
@@ -833,7 +842,13 @@ function NativeStreamViewport(
     evaluateHistoryStart();
     // Report readiness immediately when the list finishes placing rows so compact switches lift
     // their cover without waiting on extra layout-effect commits.
-    if (isNativeHistoryVisible(true, historyStartPagination.state.visible)) {
+    if (
+      isNativeHistoryVisible(
+        true,
+        historyStartPagination.state.visible,
+        Boolean(revealInitialHistory),
+      )
+    ) {
       reportInitialHistoryVisibility(true);
     }
   });
@@ -906,10 +921,7 @@ function NativeStreamViewport(
   // fill means the cache had no history, so it waits on the host and shows its own loading state.
   useNativeSplashHold(isActive && !isListPlaced);
   const canExpandDrawDistance =
-    drawDistance < NATIVE_STREAM_DRAW_DISTANCE &&
-    isActive &&
-    isListPlaced &&
-    historyStartPaginationState.visible;
+    drawDistance < NATIVE_STREAM_DRAW_DISTANCE && isActive && isListPlaced && historyStartVisible;
   return (
     <View style={viewportStyle}>
       <LegendList<StreamItem>
@@ -927,7 +939,7 @@ function NativeStreamViewport(
         automaticallyAdjustContentInsets={false}
         automaticallyAdjustsScrollIndicatorInsets={false}
         contentInsetAdjustmentBehavior="never"
-        style={[listStyle, { opacity: historyStartPaginationState.visible ? 1 : 0 }]}
+        style={[listStyle, { opacity: historyStartVisible ? 1 : 0 }]}
         onLayout={handleListLayout}
         onScroll={handleScroll}
         onScrollBeginDrag={handleScrollBeginDrag}
