@@ -3,6 +3,7 @@ import {
   type AgentClient,
   type AgentClientAvailability,
   type AgentClientInstallation,
+  type AgentModelDefinition,
 } from "../../agent-sdk-types.js";
 import type { ProviderCommand, ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import type { ProviderInstancePort, ProviderInstanceRuntime } from "../index.js";
@@ -55,6 +56,7 @@ const MEMBER_PHASE: { [K in keyof AgentClient]-?: MemberPhase<K> } = {
   createSession: "runtime",
   resumeSession: "runtime",
   fetchCatalog: "runtime",
+  onCatalogPublished: "static",
   isAvailable: "runtime",
   checkAvailability: "runtime",
   resolveUsageLaunch: "runtime",
@@ -180,6 +182,10 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     },
     async shutdown() {
       await Promise.all([staticClient, launched?.client].map((client) => client?.shutdown?.()));
+    },
+    onCatalogPublished(models: readonly AgentModelDefinition[]) {
+      staticClient.onCatalogPublished?.(models);
+      launched?.client.onCatalogPublished?.(models);
     },
   };
 

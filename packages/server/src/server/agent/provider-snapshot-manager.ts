@@ -278,6 +278,8 @@ interface CatalogBinding {
 interface ProviderCatalog {
   result?: ProviderSnapshotRecord;
   binaryFingerprint?: string;
+  /** Last fingerprint whose triggered refresh failed; avoids retrying the same edit on every launch. */
+  failedBinaryFingerprint?: string;
   stale?: RefreshReason;
   load?: Promise<void>;
 }
@@ -1638,14 +1640,15 @@ export class ProviderSnapshotManager {
     if (refresh !== "manual" && catalog.load) return catalog.load;
     const retryError = options.retryError === true && catalog.result?.entry.status === "error";
     let effectiveRefresh = strongerRefresh(refresh, catalog.stale);
+    let attemptedFingerprint: string | undefined;
     if (!refresh && catalog.result && !catalog.stale && !retryError) {
-      const fingerprintChanged = await this.hasCatalogFingerprintChanged(
+      attemptedFingerprint = await this.detectChangedCatalogFingerprint(
         provider,
         client,
         catalog,
         catalogOptions,
       );
-      if (!fingerprintChanged) return;
+      if (!attemptedFingerprint) return;
       if (catalog.load) return catalog.load;
       effectiveRefresh = "background";
     }
@@ -1674,8 +1677,10 @@ export class ProviderSnapshotManager {
                 current,
                 key,
                 provider,
+                client,
                 catalogOptions,
                 background,
+                attemptedFingerprint,
                 entry,
                 ...publishMeta,
               }),
@@ -1721,21 +1726,28 @@ export class ProviderSnapshotManager {
     return catalog;
   }
 
-  private async hasCatalogFingerprintChanged(
+  private async detectChangedCatalogFingerprint(
     provider: AgentProvider,
     client: AgentClient,
     catalog: ProviderCatalog,
     catalogOptions: FetchCatalogOptions,
-  ): Promise<boolean> {
+  ): Promise<string | undefined> {
     if (!catalog.binaryFingerprint || !client.getCatalogBinaryFingerprint) {
-      return false;
+      return undefined;
     }
     const currentFingerprint = await withTimeout(
       client.getCatalogBinaryFingerprint(catalogOptions),
       this.refreshTimeoutMs,
       `Timed out resolving ${provider} catalogue fingerprint`,
     ).catch(() => undefined);
-    return Boolean(currentFingerprint && currentFingerprint !== catalog.binaryFingerprint);
+    if (
+      !currentFingerprint ||
+      currentFingerprint === catalog.binaryFingerprint ||
+      currentFingerprint === catalog.failedBinaryFingerprint
+    ) {
+      return undefined;
+    }
+    return currentFingerprint;
   }
 
   private commitCatalogPublication(input: {
@@ -1743,8 +1755,10 @@ export class ProviderSnapshotManager {
     current: ProviderCatalog;
     key: string;
     provider: AgentProvider;
+    client: AgentClient;
     catalogOptions: FetchCatalogOptions;
     background: boolean;
+    attemptedFingerprint?: string;
     entry: ProviderSnapshotEntry;
     incomplete: boolean;
     binaryFingerprint?: string;
@@ -1754,8 +1768,10 @@ export class ProviderSnapshotManager {
       current,
       key,
       provider,
+      client,
       catalogOptions,
       background,
+      attemptedFingerprint,
       entry,
       incomplete,
       binaryFingerprint,
@@ -1776,6 +1792,7 @@ export class ProviderSnapshotManager {
       (failedRefresh || current.result.contentHash === result.contentHash)
     ) {
       if (failedRefresh) {
+        if (attemptedFingerprint) current.failedBinaryFingerprint = attemptedFingerprint;
         this.logger.warn(
           {
             provider,
@@ -1786,21 +1803,34 @@ export class ProviderSnapshotManager {
           },
           "Background provider refresh failed; keeping the last catalogue",
         );
-      } else if (entry.status === "ready" && !incomplete && binaryFingerprint) {
+      } else {
         // The binary or settings changed without altering the catalog; record the
         // new fingerprint so subsequent reads do not re-probe.
-        current.binaryFingerprint = binaryFingerprint;
+        this.recordAcceptedFingerprint(current, entry.status, incomplete, binaryFingerprint);
       }
       this.recordUsageActivity(provider, isGlobal, entry.status, previousStatus);
       return false;
     }
     current.result = result;
-    if (entry.status === "ready" && !incomplete && binaryFingerprint) {
-      current.binaryFingerprint = binaryFingerprint;
+    if (entry.status === "ready") {
+      client.onCatalogPublished?.(result.entry.models ?? []);
     }
+    this.recordAcceptedFingerprint(current, entry.status, incomplete, binaryFingerprint);
     this.recordUsageActivity(provider, isGlobal, entry.status, undefined);
     this.publishTargets(boundTargets);
     return true;
+  }
+
+  private recordAcceptedFingerprint(
+    current: ProviderCatalog,
+    status: ProviderSnapshotEntry["status"],
+    incomplete: boolean,
+    binaryFingerprint: string | undefined,
+  ): void {
+    if (status === "ready" && !incomplete && binaryFingerprint) {
+      current.binaryFingerprint = binaryFingerprint;
+      current.failedBinaryFingerprint = undefined;
+    }
   }
 
   private recordUsageActivity(

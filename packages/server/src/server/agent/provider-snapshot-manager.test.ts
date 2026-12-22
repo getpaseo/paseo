@@ -5399,15 +5399,17 @@ describe("peek", () => {
     }
   });
 
-  test("keeps Claude session guards and controls aligned with the picker after a failed background refresh", async () => {
+  test("keeps Claude session guards aligned with the picker and bounds retries on failed fingerprint refreshes", async () => {
     const configDir = createWorkspaceDirectories(1, "claude-bg-incomplete")[0]!;
     let failDiscovery = false;
+    let discoveryCalls = 0;
     const claudeClient = new ClaudeAgentClient({
       logger: createTestLogger(),
       runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
       resolveBinary: async () => process.execPath,
       resolveVersion: async () => "2.1.400",
       discoverModels: async () => {
+        discoveryCalls += 1;
         if (failDiscovery) {
           throw new Error("Claude model discovery timed out");
         }
@@ -5443,15 +5445,22 @@ describe("peek", () => {
     try {
       const initial = await manager.getProvider({ provider: "claude", wait: true });
       expect(initial.models?.map((m) => m.id)).toEqual(["claude-opus-5-7"]);
+      expect(discoveryCalls).toBe(1);
 
-      // A later settings edit triggers a background refresh whose probe fails (incomplete);
+      // A settings edit triggers a background refresh whose probe fails (incomplete);
       // the snapshot manager keeps the previous picker rows.
       failDiscovery = true;
       writeFileSync(join(configDir, "settings.json"), JSON.stringify({ theme: "dark" }));
       const retained = await manager.getProvider({ provider: "claude", wait: true });
       expect(retained.models?.map((m) => m.id)).toEqual(["claude-opus-5-7"]);
+      expect(discoveryCalls).toBe(2);
 
-      // Controls and session guards must remain in sync with the retained picker catalog.
+      // A subsequent read with the same failed fingerprint does NOT re-run the failing probe.
+      const secondRead = await manager.getProvider({ provider: "claude", wait: true });
+      expect(secondRead.models?.map((m) => m.id)).toEqual(["claude-opus-5-7"]);
+      expect(discoveryCalls).toBe(2);
+
+      // Controls and session guards remain in sync with the retained picker catalog.
       const controls = await claudeClient.listControls({
         provider: "claude",
         cwd: configDir,
@@ -5470,6 +5479,16 @@ describe("peek", () => {
       } finally {
         await session.close();
       }
+
+      // A new settings edit retries immediately once discovery recovers.
+      failDiscovery = false;
+      writeFileSync(
+        join(configDir, "settings.json"),
+        JSON.stringify({ theme: "light", recovered: true }),
+      );
+      const recovered = await manager.getProvider({ provider: "claude", wait: true });
+      expect(recovered.models?.map((m) => m.id)).toEqual(["claude-opus-5-7"]);
+      expect(discoveryCalls).toBe(3);
     } finally {
       await manager.shutdown();
       manager.destroy();

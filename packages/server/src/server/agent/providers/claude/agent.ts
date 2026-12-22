@@ -55,7 +55,10 @@ import {
   synthesizeDiscoveredClaudeCatalog,
   type ClaudeModelCapabilities,
 } from "./models.js";
-import { ClaudeContextWindowStore } from "./context-window-store.js";
+import {
+  ClaudeContextWindowStore,
+  resolveClaudeContextWindowCachePath,
+} from "./context-window-store.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION,
@@ -174,6 +177,7 @@ import {
   type ListImportableSessionsOptions,
   type McpServerConfig,
   type ProviderCatalog,
+  type ProviderInstanceIdentity,
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
   type ToolCallDetail,
@@ -620,11 +624,14 @@ interface ClaudeAgentClientOptions {
   defaults?: { agents?: Record<string, AgentDefinition> };
   logger: Logger;
   runtimeSettings?: ProviderRuntimeSettings;
+  providerInstance?: ProviderInstanceIdentity;
   queryFactory?: ClaudeQueryFactory;
   resolveBinary?: () => Promise<string>;
   resolveVersion?: (signal?: AbortSignal) => Promise<string>;
-  /** Optional path to persist passively learned context windows across daemon restarts. */
+  /** Optional explicit file path for persisted learned context windows (overrides cacheDir). */
   contextWindowCachePath?: string;
+  /** Optional directory for per-profile persisted learned context windows. */
+  contextWindowCacheDir?: string;
   /** Where update checks learn the newest release; defaults to Claude Code's release channel. */
   lookupLatestRelease?: LatestReleaseLookup;
   rewindSdk?: ClaudeRewindSdk;
@@ -1914,6 +1921,7 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly runtimeSettings?: ProviderRuntimeSettings;
   private readonly queryFactory?: ClaudeQueryFactory;
   private readonly resolveBinary: () => Promise<string>;
+  private readonly resolveBinaryForFingerprint: () => Promise<string | undefined>;
   private readonly resolveVersion: (signal?: AbortSignal) => Promise<string>;
   private readonly resolveLaunchVersion: (
     launch: ClaudeLaunchVersionProbe,
@@ -1940,6 +1948,9 @@ export class ClaudeAgentClient implements AgentClient {
     this.runtimeSettings = options.runtimeSettings;
     this.queryFactory = options.queryFactory;
     this.resolveBinary = options.resolveBinary ?? (() => resolveClaudeBinary(this.runtimeSettings));
+    this.resolveBinaryForFingerprint =
+      options.resolveBinary ??
+      (() => resolveClaudeBinaryPathNoProbe(this.runtimeSettings, this.buildProviderEnv()));
     this.resolveVersion =
       options.resolveVersion ??
       ((signal) => resolveClaudeCodeVersion(this.runtimeSettings, signal));
@@ -1953,8 +1964,15 @@ export class ClaudeAgentClient implements AgentClient {
           ...input,
           configDir: claudeConfigDir(this.buildProviderEnv()),
         }));
+    const resolvedContextWindowCachePath =
+      options.contextWindowCachePath ??
+      resolveClaudeContextWindowCachePath({
+        cacheDir: options.contextWindowCacheDir,
+        profileId: options.providerInstance?.id ?? "claude",
+        runtimeSettings: this.runtimeSettings,
+      });
     this.contextWindowStore = new ClaudeContextWindowStore(
-      options.contextWindowCachePath,
+      resolvedContextWindowCachePath,
       this.logger,
     );
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
@@ -2059,15 +2077,20 @@ export class ClaudeAgentClient implements AgentClient {
 
   private async statBinaryFingerprint(): Promise<string | undefined> {
     try {
-      const binaryPath = await this.resolveBinary();
+      const binaryPath = await this.resolveBinaryForFingerprint();
+      if (!binaryPath) return undefined;
       return await statFileFingerprint("binary", path.resolve(binaryPath));
     } catch {
       return undefined;
     }
   }
 
+  onCatalogPublished(models: readonly AgentModelDefinition[]): void {
+    this.discoveredCatalog = models;
+  }
+
   async fetchCatalog(
-    options: FetchCatalogOptions,
+    _options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
     // Claude exposes a global catalog here; cwd is intentionally irrelevant.
@@ -2135,9 +2158,9 @@ export class ClaudeAgentClient implements AgentClient {
       );
     }
 
-    // Background refreshes keep the previous ready catalog on incomplete probes; keep
-    // session guards and draft controls aligned with the catalog the picker retains.
-    if (!incomplete || options.force === true || this.discoveredCatalog === null) {
+    // When ProviderSnapshotManager manages publication, onCatalogPublished supplies the
+    // accepted rows once. For direct fetchCatalog callers, seed or update on complete probes.
+    if (!incomplete || this.discoveredCatalog === null) {
       this.discoveredCatalog = models;
     }
     return {
@@ -2354,6 +2377,20 @@ async function statFileFingerprint(prefix: string, filePath: string): Promise<st
   } catch {
     return undefined;
   }
+}
+
+async function resolveClaudeBinaryPathNoProbe(
+  runtimeSettings: ProviderRuntimeSettings | undefined,
+  env: Record<string, string>,
+): Promise<string | undefined> {
+  const launch = await resolveProviderLaunch({
+    commandConfig: runtimeSettings?.command,
+    defaultBinary: "claude",
+  });
+  const availability = await checkProviderLaunchAvailable({ ...launch, env }, undefined, {
+    probe: false,
+  });
+  return availability.resolvedPath ?? undefined;
 }
 
 async function resolveClaudeBinary(runtimeSettings?: ProviderRuntimeSettings): Promise<string> {

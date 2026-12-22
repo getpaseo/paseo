@@ -1158,6 +1158,11 @@ export interface AgentClient {
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog>;
+  /**
+   * Notifies the client of the catalog rows accepted and published by ProviderSnapshotManager,
+   * so session guards and draft controls stay aligned with the picker across rejected refreshes.
+   */
+  onCatalogPublished?(models: readonly AgentModelDefinition[]): void;
   /** Apply provider-owned defaults to a model supplied through provider configuration. */
   resolveConfiguredModel?(model: AgentModelDefinition): AgentModelDefinition;
   resolveDefaultModeId?(input: ResolveAgentDefaultModeInput): Promise<string | undefined>;

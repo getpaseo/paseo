@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import path from "node:path";
 import type { Logger } from "pino";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
@@ -167,7 +165,6 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
     logger: Logger,
     runtimeSettings?: ProviderRuntimeSettings,
     providerInstance?: ProviderInstanceIdentity,
-    providerId?: string,
   ) => AgentClient;
   /**
    * Release a client that an instance's new runtime replaced, once nothing runs on it. Absent for
@@ -199,7 +196,6 @@ interface ProviderClientFactoryOptions extends Pick<
 > {
   openCodeBridge?: OpenCodeBridge;
   providerInstance?: ProviderInstanceIdentity;
-  providerId?: string;
 }
 
 type ProviderClientFactory = (
@@ -256,11 +252,8 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
     new ClaudeAgentClient({
       logger,
       runtimeSettings,
-      contextWindowCachePath: resolveClaudeContextWindowCachePath(
-        options?.claudeContextWindowCacheDir,
-        options?.providerId ?? "claude",
-        runtimeSettings,
-      ),
+      providerInstance: options?.providerInstance,
+      contextWindowCacheDir: options?.claudeContextWindowCacheDir,
     }),
   codex: (logger, runtimeSettings, options) =>
     new CodexAppServerAgentClient(logger, runtimeSettings, {
@@ -297,24 +290,6 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
   mock: (logger) => new MockLoadTestAgentClient(logger),
   "mock-slow": () => new MockSlowProviderClient(),
 };
-
-export function resolveClaudeContextWindowCachePath(
-  cacheDir: string | undefined,
-  providerId: string,
-  runtimeSettings: ProviderRuntimeSettings | undefined,
-): string | undefined {
-  if (!cacheDir) {
-    return undefined;
-  }
-  const sortedEnv = runtimeSettings?.env
-    ? Object.entries(runtimeSettings.env).sort(([a], [b]) => a.localeCompare(b))
-    : null;
-  const scopeHash = createHash("sha256")
-    .update(JSON.stringify([providerId, runtimeSettings?.command ?? null, sortedEnv]))
-    .digest("hex")
-    .slice(0, 16);
-  return path.join(cacheDir, `${scopeHash}.json`);
-}
 
 function getCursorACPCommand(
   runtimeSettings: ProviderRuntimeSettings | undefined,
@@ -589,6 +564,7 @@ function bindClientDirectMethods(inner: AgentClient) {
     requireLaunchWrap: inner.requireLaunchWrap?.bind(inner),
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     getCatalogBinaryFingerprint: inner.getCatalogBinaryFingerprint?.bind(inner),
+    onCatalogPublished: inner.onCatalogPublished?.bind(inner),
     checkAvailability: inner.checkAvailability?.bind(inner),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
   };
@@ -992,7 +968,7 @@ function registerBuiltinProviders(
       ...(hooks
         ? { createInstancePort: (input) => createInProcessInstancePort({ ...input, hooks }) }
         : {}),
-      createClient: (logger, runtimeSettings, providerInstance, providerId) =>
+      createClient: (logger, runtimeSettings, providerInstance) =>
         factory(logger, runtimeSettings, {
           workspaceGitService: options.workspaceGitService,
           managedProcesses: options.managedProcesses,
@@ -1000,7 +976,6 @@ function registerBuiltinProviders(
           openCodeBridge: options.openCodeBridge,
           claudeContextWindowCacheDir: options.claudeContextWindowCacheDir,
           providerInstance,
-          providerId: providerId ?? definition.id,
         }),
     });
   }
@@ -1088,7 +1063,7 @@ function resolveRegisteredProvider(input: {
       storage: input.instanceStorage,
     }),
     createBaseClient: (logger, settings) =>
-      definition.createClient(logger, settings, instanceIdentity, definition.id),
+      definition.createClient(logger, settings, instanceIdentity),
     retireBaseClient: definition.retireClient,
     contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
   };
@@ -1246,7 +1221,7 @@ function addDerivedProviders(
         storage: instanceStorage,
       }),
       createBaseClient: (logger, settings) =>
-        baseRegistered.createClient(logger, settings, instanceIdentity, providerId),
+        baseRegistered.createClient(logger, settings, instanceIdentity),
       retireBaseClient: baseRegistered.retireClient,
       contract: baseResolved.contract,
     });

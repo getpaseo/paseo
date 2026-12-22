@@ -1,8 +1,9 @@
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
-import { resolveClaudeContextWindowCachePath } from "../../provider-registry.js";
+import { buildProviderRegistry } from "../../provider-registry.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
 import { ClaudeAgentClient } from "./agent.js";
 import type { ClaudeQueryFactory } from "./query.js";
@@ -406,24 +407,18 @@ test("propagates an updated learned context limit (200k -> 1M) without rediscove
   }
 });
 
-test("isolates learned context window caches across distinct Claude profiles and restarts", async () => {
+test("isolates learned context window caches across distinct registered Claude profiles with identical launch settings", async () => {
   const cacheDir = await createTempDir("paseo-claude-profiles-cw-");
+  const configDir = await createTempDir("paseo-claude-profiles-cfg-");
   const sharedModel = "custom-day-zero-model";
-  const pathA = resolveClaudeContextWindowCachePath(cacheDir, "claude-gateway-a", {
-    env: { ANTHROPIC_BASE_URL: "https://gateway-a.example.com" },
-  });
-  const pathB = resolveClaudeContextWindowCachePath(cacheDir, "claude-gateway-b", {
-    env: { ANTHROPIC_BASE_URL: "https://gateway-b.example.com" },
-  });
-  expect(pathA).toBeDefined();
-  expect(pathB).toBeDefined();
-  expect(pathA).not.toBe(pathB);
-  // Same profile configuration resolves to the exact same path across restarts.
-  expect(
-    resolveClaudeContextWindowCachePath(cacheDir, "claude-gateway-a", {
-      env: { ANTHROPIC_BASE_URL: "https://gateway-a.example.com" },
-    }),
-  ).toBe(pathA);
+  const identicalRuntimeSettings = {
+    env: { CLAUDE_CONFIG_DIR: configDir },
+    command: {
+      mode: "replace" as const,
+      argv: [process.execPath, "-e", "process.exit(1)"] as [string, ...string[]],
+    },
+  };
+  await writeFile(path.join(configDir, "settings.json"), JSON.stringify({ model: sharedModel }));
 
   const runTurnAndReadInitialLiveLimit = async (
     client: ClaudeAgentClient,
@@ -439,11 +434,13 @@ test("isolates learned context window caches across distinct Claude profiles and
   };
 
   try {
-    // First daemon lifetime: profile A learns 256k for model-only-a & sharedModel; profile B learns 1M for model-only-b & sharedModel.
+    // First daemon lifetime: two profiles with identical launch settings learn different limits.
     const profileA1 = new ClaudeAgentClient({
       logger: createTestLogger(),
       resolveBinary: async () => process.execPath,
-      contextWindowCachePath: pathA,
+      runtimeSettings: identicalRuntimeSettings,
+      providerInstance: { id: "claude-profile-a", label: "Claude Profile A", extends: "claude" },
+      contextWindowCacheDir: cacheDir,
       queryFactory: ({ prompt, options }) =>
         contextQuery({
           runtimeModel: options.model ?? sharedModel,
@@ -453,7 +450,9 @@ test("isolates learned context window caches across distinct Claude profiles and
     const profileB1 = new ClaudeAgentClient({
       logger: createTestLogger(),
       resolveBinary: async () => process.execPath,
-      contextWindowCachePath: pathB,
+      runtimeSettings: identicalRuntimeSettings,
+      providerInstance: { id: "claude-profile-b", label: "Claude Profile B", extends: "claude" },
+      contextWindowCacheDir: cacheDir,
       queryFactory: ({ prompt, options }) =>
         contextQuery({
           runtimeModel: options.model ?? sharedModel,
@@ -469,11 +468,49 @@ test("isolates learned context window caches across distinct Claude profiles and
       await Promise.all([profileA1.shutdown(), profileB1.shutdown()]);
     }
 
-    // Second daemon lifetime: each profile retains only its own learned limits across restart.
+    // Second daemon lifetime: recreate BOTH profiles through buildProviderRegistry with
+    // identical launch settings — providerInstance.id alone must keep their caches isolated.
+    const registry = buildProviderRegistry(createTestLogger(), {
+      claudeContextWindowCacheDir: cacheDir,
+      providerOverrides: {
+        "claude-profile-a": {
+          extends: "claude",
+          label: "Claude Profile A",
+          env: identicalRuntimeSettings.env,
+          command: identicalRuntimeSettings.command.argv,
+        },
+        "claude-profile-b": {
+          extends: "claude",
+          label: "Claude Profile B",
+          env: identicalRuntimeSettings.env,
+          command: identicalRuntimeSettings.command.argv,
+        },
+      },
+    });
+    const regClientA = registry["claude-profile-a"]!.createClient(createTestLogger());
+    const regClientB = registry["claude-profile-b"]!.createClient(createTestLogger());
+    try {
+      const [catalogA, catalogB] = await Promise.all([
+        regClientA.fetchCatalog({ scope: "global", force: false }),
+        regClientB.fetchCatalog({ scope: "global", force: false }),
+      ]);
+      expect(catalogA.models.find((m) => m.id === sharedModel)?.contextWindowMaxTokens).toBe(
+        256_000,
+      );
+      expect(catalogB.models.find((m) => m.id === sharedModel)?.contextWindowMaxTokens).toBe(
+        1_000_000,
+      );
+    } finally {
+      await Promise.all([regClientA.shutdown?.(), regClientB.shutdown?.()]);
+    }
+
+    // Verify per-model isolation across restart on live sessions as well.
     const profileA2 = new ClaudeAgentClient({
       logger: createTestLogger(),
       resolveBinary: async () => process.execPath,
-      contextWindowCachePath: pathA,
+      runtimeSettings: identicalRuntimeSettings,
+      providerInstance: { id: "claude-profile-a", label: "Claude Profile A", extends: "claude" },
+      contextWindowCacheDir: cacheDir,
       queryFactory: ({ prompt, options }) =>
         contextQuery({
           runtimeModel: options.model ?? sharedModel,
@@ -483,7 +520,9 @@ test("isolates learned context window caches across distinct Claude profiles and
     const profileB2 = new ClaudeAgentClient({
       logger: createTestLogger(),
       resolveBinary: async () => process.execPath,
-      contextWindowCachePath: pathB,
+      runtimeSettings: identicalRuntimeSettings,
+      providerInstance: { id: "claude-profile-b", label: "Claude Profile B", extends: "claude" },
+      contextWindowCacheDir: cacheDir,
       queryFactory: ({ prompt, options }) =>
         contextQuery({
           runtimeModel: options.model ?? sharedModel,
@@ -493,15 +532,13 @@ test("isolates learned context window caches across distinct Claude profiles and
     try {
       expect(await runTurnAndReadInitialLiveLimit(profileA2, "model-only-a")).toBe(256_000);
       expect(await runTurnAndReadInitialLiveLimit(profileA2, "model-only-b")).toBeUndefined();
-      expect(await runTurnAndReadInitialLiveLimit(profileA2, sharedModel)).toBe(256_000);
-
       expect(await runTurnAndReadInitialLiveLimit(profileB2, "model-only-b")).toBe(1_000_000);
       expect(await runTurnAndReadInitialLiveLimit(profileB2, "model-only-a")).toBeUndefined();
-      expect(await runTurnAndReadInitialLiveLimit(profileB2, sharedModel)).toBe(1_000_000);
     } finally {
       await Promise.all([profileA2.shutdown(), profileB2.shutdown()]);
     }
   } finally {
     await removeTempDir(cacheDir);
+    await removeTempDir(configDir);
   }
 });

@@ -66,19 +66,19 @@ export interface SynthesizeClaudeCatalogInput {
   hasRestrictedSettings?: boolean;
 }
 
-interface MergedDiscoveredRow {
+const DISCOVERED_CAPABILITY_KEYS = [
+  "supportsEffort",
+  "supportedEffortLevels",
+  "supportsAdaptiveThinking",
+  "supportsFastMode",
+  "supportsAutoMode",
+  "supportsThinkingOff",
+] as const satisfies ReadonlyArray<keyof DiscoveredClaudeModel>;
+
+interface MergedDiscoveredRow extends Omit<DiscoveredClaudeModel, "overflow"> {
   id: string;
-  value: string;
-  displayName: string;
-  description: string;
   isDefault: boolean;
   overflow: boolean;
-  supportsEffort?: boolean;
-  supportedEffortLevels?: readonly ClaudeEffortLevel[];
-  supportsAdaptiveThinking?: boolean;
-  supportsFastMode?: boolean;
-  supportsAutoMode?: boolean;
-  supportsThinkingOff?: boolean;
 }
 
 export function getClaudeModels(claudeCodeVersion?: string): AgentModelDefinition[] {
@@ -114,18 +114,34 @@ export function getClaudeContextWindowMaxTokens(
   modelId: string | null | undefined,
   learnedContextWindows?: ReadonlyMap<string, number>,
 ): number | undefined {
-  const trimmed = typeof modelId === "string" ? modelId.trim() : "";
+  return resolveClaudeContextWindow({ modelId, learnedContextWindows });
+}
+
+function resolveClaudeContextWindow(input: {
+  modelId: string | null | undefined;
+  catalogModel?: AgentModelDefinition;
+  learnedContextWindows?: ReadonlyMap<string, number>;
+}): number | undefined {
+  const trimmed = typeof input.modelId === "string" ? input.modelId.trim() : "";
   if (!trimmed) {
     return undefined;
   }
   if (trimmed.toLowerCase().endsWith("[1m]")) {
     return 1_000_000;
   }
-  const manifestTokens = findClaudeModel(trimmed)?.contextWindowMaxTokens;
+  const manifestTokens = findClaudeManifestEntry(trimmed, {
+    allowProviderPrefix: true,
+  })?.contextWindowMaxTokens;
   if (manifestTokens !== undefined) {
     return manifestTokens;
   }
-  return lookupLearnedContextWindow(trimmed, learnedContextWindows);
+  return (
+    lookupLearnedContextWindow(trimmed, input.learnedContextWindows) ??
+    (input.catalogModel
+      ? lookupLearnedContextWindow(input.catalogModel.id, input.learnedContextWindows)
+      : undefined) ??
+    input.catalogModel?.contextWindowMaxTokens
+  );
 }
 
 interface CatalogSynthesisContext {
@@ -261,11 +277,10 @@ function buildDiscoveredModelDefinition(
         ctx.independentUltracode,
       )
     : undefined;
-  const contextWindowMaxTokens = resolveRowContextWindow(
-    row.id,
-    manifestEntry?.contextWindowMaxTokens,
-    ctx.learnedContextWindows,
-  );
+  const contextWindowMaxTokens = resolveClaudeContextWindow({
+    modelId: row.id,
+    learnedContextWindows: ctx.learnedContextWindows,
+  });
   const aliases =
     ctx.isUnrestrictedFirstParty && manifestEntry
       ? collectFirstPartyAliases(row.id, manifestEntry.id, manifestEntry.aliases, ctx.dedupedIds)
@@ -389,15 +404,6 @@ export function resolveClaudeModelCapabilities(
 
   const catalogModel = findCatalogModel(trimmed, options.catalogModels);
   if (catalogModel) {
-    const manifestWindow = findClaudeManifestEntry(trimmed, {
-      allowProviderPrefix: true,
-    })?.contextWindowMaxTokens;
-    const contextWindowMaxTokens = trimmed.toLowerCase().endsWith("[1m]")
-      ? 1_000_000
-      : (manifestWindow ??
-        lookupLearnedContextWindow(trimmed, options.learnedContextWindows) ??
-        lookupLearnedContextWindow(catalogModel.id, options.learnedContextWindows) ??
-        catalogModel.contextWindowMaxTokens);
     return {
       supportsFastMode: catalogModel.metadata?.supportsFastMode === true,
       supportsUltracode:
@@ -407,7 +413,11 @@ export function resolveClaudeModelCapabilities(
           (option) => option.id === CLAUDE_DISABLED_THINKING_OPTION_ID,
         ) === true,
       fallbackThinkingOptionId: catalogModel.defaultThinkingOptionId,
-      contextWindowMaxTokens,
+      contextWindowMaxTokens: resolveClaudeContextWindow({
+        modelId: trimmed,
+        catalogModel,
+        learnedContextWindows: options.learnedContextWindows,
+      }),
     };
   }
 
@@ -417,7 +427,10 @@ export function resolveClaudeModelCapabilities(
     supportsUltracode: claudeManifestModelSupportsUltracode(trimmed),
     supportsThinkingDisabled: disabledThinking.supported,
     fallbackThinkingOptionId: disabledThinking.fallbackThinkingOptionId,
-    contextWindowMaxTokens: getClaudeContextWindowMaxTokens(trimmed, options.learnedContextWindows),
+    contextWindowMaxTokens: resolveClaudeContextWindow({
+      modelId: trimmed,
+      learnedContextWindows: options.learnedContextWindows,
+    }),
   };
 }
 
@@ -548,18 +561,10 @@ function dedupeDiscoveredRows(rows: readonly DiscoveredClaudeModel[]): MergedDis
     const existing = byId.get(id);
     if (!existing) {
       byId.set(id, {
+        ...row,
         id,
-        value: row.value,
-        displayName: row.displayName,
-        description: row.description,
         isDefault: isDefaultRow,
         overflow: row.overflow === true,
-        supportsEffort: row.supportsEffort,
-        supportedEffortLevels: row.supportedEffortLevels,
-        supportsAdaptiveThinking: row.supportsAdaptiveThinking,
-        supportsFastMode: row.supportsFastMode,
-        supportsAutoMode: row.supportsAutoMode,
-        supportsThinkingOff: row.supportsThinkingOff,
       });
       continue;
     }
@@ -592,23 +597,15 @@ function mergeDiscoveredRow(
   } else if (!existing.description && row.description) {
     existing.description = row.description;
   }
-  existing.supportsEffort ??= row.supportsEffort;
-  existing.supportedEffortLevels ??= row.supportedEffortLevels;
-  existing.supportsAdaptiveThinking ??= row.supportsAdaptiveThinking;
-  existing.supportsFastMode ??= row.supportsFastMode;
-  existing.supportsAutoMode ??= row.supportsAutoMode;
-  existing.supportsThinkingOff ??= row.supportsThinkingOff;
+  for (const key of DISCOVERED_CAPABILITY_KEYS) {
+    if (existing[key] === undefined && row[key] !== undefined) {
+      Object.assign(existing, { [key]: row[key] });
+    }
+  }
 }
 
 function rowCarriesCapabilityMetadata(row: DiscoveredClaudeModel): boolean {
-  return (
-    row.supportsEffort !== undefined ||
-    row.supportedEffortLevels !== undefined ||
-    row.supportsFastMode !== undefined ||
-    row.supportsAdaptiveThinking !== undefined ||
-    row.supportsAutoMode !== undefined ||
-    row.supportsThinkingOff !== undefined
-  );
+  return DISCOVERED_CAPABILITY_KEYS.some((key) => row[key] !== undefined);
 }
 
 function isBuiltInAliasOnlyDiscovery(rows: readonly DiscoveredClaudeModel[]): boolean {
@@ -765,17 +762,6 @@ function resolveDefaultThinkingOptionId(
     return CLAUDE_DEFAULT_THINKING_OPTION_ID;
   }
   return effortLevels[0];
-}
-
-function resolveRowContextWindow(
-  id: string,
-  manifestContextWindow: number | undefined,
-  learnedContextWindows: ReadonlyMap<string, number> | undefined,
-): number | undefined {
-  if (id.trim().toLowerCase().endsWith("[1m]")) {
-    return 1_000_000;
-  }
-  return manifestContextWindow ?? lookupLearnedContextWindow(id, learnedContextWindows);
 }
 
 function collectFirstPartyAliases(
