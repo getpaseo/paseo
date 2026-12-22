@@ -2,9 +2,6 @@
  * Which key this device presents to which host, against a real daemon: its own SQLite, its relay
  * admission, and the app's real host runtime and storage.
  */
-import { once } from "node:events";
-import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
@@ -13,17 +10,10 @@ import {
   serializeDeviceKeypairJson,
 } from "@getpaseo/client";
 import { DaemonClient, type DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
-import {
-  daemonProcessReadySchema,
-  type DaemonProcessOptions,
-  type DaemonProcessReady,
-} from "../../../server/src/server/test-utils/daemon-process-contract";
-import {
-  startLocalRelayBridge,
-  type LocalRelayBridge,
-} from "../../../server/src/server/test-utils/local-relay";
-import { killProcessTree, spawnTsx } from "../../e2e/support/helpers/spawn-node";
+import type { DaemonProcessOptions } from "../../../server/src/server/test-utils/daemon-process-contract";
+import { startLocalRelayBridge } from "../../../server/src/server/test-utils/local-relay";
 import { HostRuntimeStore } from "@/runtime/host-runtime";
+import { startDaemonProcess } from "@/test-utils/daemon-process";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { writeHostRegistry, type HostConnection } from "@/types/host-connection";
@@ -42,15 +32,8 @@ const REGISTRY_KEY = "@paseo:daemon-registry";
 const LEGACY_KEY = "@paseo:device-keypair-v1";
 const HOST_KEY_PREFIX = "@paseo:host-device-keypair-v1:";
 const TIMEOUT_MS = 60_000;
-const DAEMON_ENTRYPOINT = path.resolve(
-  __dirname,
-  "../../../server/src/server/test-utils/daemon-process.ts",
-);
-
-const daemons: ReturnType<typeof spawnTsx>[] = [];
-const relays: LocalRelayBridge[] = [];
-const apps: HostRuntimeStore[] = [];
-const clients: DaemonClient[] = [];
+/** Everything a test started, closed newest first. */
+const cleanups: (() => unknown)[] = [];
 
 beforeEach(async () => {
   await AsyncStorage.clear();
@@ -59,10 +42,16 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  for (const app of apps.splice(0)) quit(app);
-  await Promise.all(clients.splice(0).map((client) => client.close()));
-  await Promise.all(daemons.splice(0).map(stopDaemon));
-  await Promise.all(relays.splice(0).map((relay) => relay.close()));
+  const failures: unknown[] = [];
+  // One that fails must not leave the rest running into the next test.
+  for (const cleanup of cleanups.splice(0).toReversed()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw new AggregateError(failures, "Teardown failed");
 });
 
 const noReplica: ReplicaRowStore = {
@@ -84,7 +73,7 @@ async function launchApp(
     replicaRowStore: noReplica,
     revokePushNotifications: async () => {},
   });
-  apps.push(app);
+  cleanups.push(() => quit(app));
   await app.boot();
   return app;
 }
@@ -94,41 +83,10 @@ function quit(app: HostRuntimeStore): void {
   app.dispose();
 }
 
-type TestDaemon = DaemonProcessReady & { endpoint: string };
-
-async function bootDaemon(options: DaemonProcessOptions = {}): Promise<TestDaemon> {
-  const child = spawnTsx(DAEMON_ENTRYPOINT, [JSON.stringify(options)], {
-    stdio: ["ignore", "ignore", "pipe", "ipc"],
-  });
-  daemons.push(child);
-  let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString("utf8");
-  });
-  const message = await new Promise<unknown>((resolve, reject) => {
-    child.once("message", resolve);
-    child.once("error", reject);
-    child.once("exit", () =>
-      reject(new Error(`Test daemon exited before it was ready:\n${stderr}`)),
-    );
-  });
-  const ready = daemonProcessReadySchema.parse(message);
-  return { ...ready, endpoint: `127.0.0.1:${ready.port}` };
-}
-
-async function stopDaemon(child: ReturnType<typeof spawnTsx>): Promise<void> {
-  if (!child.connected) return killProcessTree(child);
-  const grace = new AbortController();
-  const exited = once(child, "exit").then(() => grace.abort());
-  child.disconnect();
-  try {
-    await sleep(10_000, undefined, { signal: grace.signal });
-  } catch {
-    return exited;
-  }
-  // A failed kill rejects here, so teardown reports it and does not wait for an exit.
-  await killProcessTree(child);
-  await exited;
+async function bootDaemon(options?: DaemonProcessOptions) {
+  const { daemon, close } = await startDaemonProcess(options);
+  cleanups.push(close);
+  return daemon;
 }
 
 async function connectClient(
@@ -140,7 +98,7 @@ async function connectClient(
     reconnect: { enabled: false },
     ...config,
   });
-  clients.push(client);
+  cleanups.push(() => client.close());
   await client.connect();
   return client;
 }
@@ -231,7 +189,7 @@ describe("per-host device credentials", () => {
     "keeps the key when the relay refuses it while the direct connection admits it",
     async () => {
       const relay = await startLocalRelayBridge();
-      relays.push(relay);
+      cleanups.push(() => relay.close());
       const daemon = await bootDaemon({
         relayEnabled: true,
         relayEndpoint: `127.0.0.1:${relay.port}`,
@@ -280,7 +238,7 @@ describe("per-host device credentials", () => {
 
       expect(await ownerDeviceKeys(client)).toContain(admitted);
       const overRelay = await probeRelay();
-      clients.push(overRelay.client);
+      cleanups.push(() => overRelay.client.close());
       expect(overRelay.client.getLastServerInfoMessage()?.currentAccount?.id).toBe("owner");
     },
     TIMEOUT_MS,

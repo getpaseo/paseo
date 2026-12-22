@@ -16,6 +16,8 @@ import { isPlaceholderServerId } from "@/types/host-connection";
 const SHARED_KEYPAIR_STORAGE_KEY = "@paseo:device-keypair-v1";
 const HOST_KEYPAIR_STORAGE_PREFIX = "@paseo:host-device-keypair-v1:";
 const MIGRATION_MARKER_STORAGE_KEY = "@paseo:host-device-keypair-migration-v1";
+/** Stands where a removed host's key was, while the migration can still run again. */
+const REMOVED_HOST_RECORD = "removed";
 
 export interface DeviceKeyStorage {
   getItem(key: string): Promise<string | null>;
@@ -116,7 +118,11 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
         // A connection still in flight may yet be admitted with the key being removed.
         if (held) unwritten.delete(held.keypair);
         unsaved.delete(serverId);
-        await storage.removeItem(storageKey(serverId));
+        if ((await storage.getItem(MIGRATION_MARKER_STORAGE_KEY)) === null) {
+          await storage.setItem(storageKey(serverId), REMOVED_HOST_RECORD);
+        } else {
+          await storage.removeItem(storageKey(serverId));
+        }
       });
     },
     async peekPublicKeyB64(serverId: string): Promise<string | null> {
@@ -132,7 +138,8 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
         const copies = await Promise.allSettled(
           hosts.map((serverId) =>
             inOrder(async () => {
-              if (!(await readAdmitted(serverId))) await write(serverId, shared);
+              const removed = (await storage.getItem(storageKey(serverId))) === REMOVED_HOST_RECORD;
+              if (!removed && !(await readAdmitted(serverId))) await write(serverId, shared);
             }),
           ),
         );
