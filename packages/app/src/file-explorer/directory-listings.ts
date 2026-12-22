@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import type { AgentFileExplorerState, ExplorerDirectory } from "@/stores/session-store";
 
 export const DIRECTORY_LISTING_INVALIDATED = Symbol("directory-listing-invalidated");
@@ -12,6 +13,24 @@ const REFRESH_PUBLISH_INTERVAL_MS = 16;
 type UpdateExplorerState = (
   update: (state: AgentFileExplorerState) => AgentFileExplorerState,
 ) => AgentFileExplorerState | null;
+
+function reuseUnchangedEntries(
+  previous: ExplorerDirectory | undefined,
+  listing: ExplorerDirectory,
+): ExplorerDirectory {
+  if (previous === listing) return listing;
+  if (
+    !previous ||
+    previous.path !== listing.path ||
+    previous.entries.length !== listing.entries.length
+  )
+    return listing;
+  const unchanged = listing.entries.every((entry, index) =>
+    shallow(entry, previous.entries[index]),
+  );
+  if (!unchanged) return listing;
+  return { ...listing, entries: previous.entries };
+}
 
 export async function reloadExplorerDirectoryBatch({
   paths,
@@ -51,8 +70,9 @@ export async function reloadExplorerDirectoryBatch({
         const previous = published.get(path) ?? initialDirectories.get(path);
         if (state.directories.get(path) === previous) {
           if (directories === state.directories) directories = new Map(directories);
-          directories.set(path, listing);
-          published.set(path, listing);
+          const directory = reuseUnchangedEntries(previous, listing);
+          directories.set(path, directory);
+          published.set(path, directory);
         }
       }
       return { ...state, directories, lastError };
@@ -113,11 +133,12 @@ export async function loadExplorerDirectory({
   if (!initial) return null;
   const generation = initial.listingGeneration;
   try {
-    const directory = await listDirectory();
+    let directory = await listDirectory();
     let accepted = false;
     updateState((state) => {
       if (state.listingGeneration !== generation) return state;
       accepted = true;
+      directory = reuseUnchangedEntries(state.directories.get(directory.path), directory);
       const directories = new Map(state.directories);
       directories.set(directory.path, directory);
       return { ...state, directories, isLoading: false, lastError: null, pendingRequest: null };

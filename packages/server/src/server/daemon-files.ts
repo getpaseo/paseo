@@ -1,12 +1,19 @@
 import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+  DEFAULT_DAEMON_LISTEN,
+  getDaemonConfigPath,
+  getDefaultDaemonLogPath,
+  resolveDaemonLogPath,
+} from "./daemon-config-layout.js";
+import { getMainListenAddress } from "./listeners.js";
 import {
   getPidLockInfo,
   isPidLockOwnerRunning,
   isSamePidLock,
   type PidLockInfo,
 } from "./pid-lock.js";
+import { withWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
 // Zero-Zod local daemon file helpers for thin CLI and desktop callers.
 // Keep persisted-config schemas, daemon bootstrap, and terminal-worker reaping out of this graph.
@@ -28,29 +35,61 @@ export class DaemonInstanceError extends Error {
 
 export async function readDaemonInstance(home: string): Promise<PidLockInfo | null> {
   const lock = await getPidLockInfo(home);
-  return lock && isPidLockOwnerRunning(lock) ? lock : null;
+  if (!lock || !isPidLockOwnerRunning(lock)) return null;
+  // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+  return withWorkerOwnerEndpoint(home, lock);
 }
 
-export async function readDaemonLogPath(home: string): Promise<string> {
-  try {
-    const raw = JSON.parse(await readFile(path.join(home, "config.json"), "utf8")) as {
-      log?: { file?: { path?: unknown } };
-    };
-    const configured = raw?.log?.file?.path;
-    if (typeof configured === "string" && configured.length > 0) {
-      return path.resolve(home, configured);
-    }
-  } catch {
-    // Missing or unreadable config falls back to the default daemon log path.
-  }
-  return path.join(home, "daemon.log");
+export interface DaemonConfigSummary {
+  configuredListen: string;
+  logPath: string;
 }
+
+/**
+ * Validate config.json once and return both `configuredListen` and `logPath`,
+ * keeping missing-config calls fast and zero-Zod.
+ */
+export async function readDaemonConfigSummary(home: string): Promise<DaemonConfigSummary> {
+  const configPath = getDaemonConfigPath(home);
+  let rawText: string;
+  try {
+    rawText = await readFile(configPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {
+        configuredListen: DEFAULT_DAEMON_LISTEN,
+        logPath: getDefaultDaemonLogPath(home),
+      };
+    }
+    throw error;
+  }
+
+  const { parsePersistedConfigFile } = await import("./persisted-config.js");
+  const config = parsePersistedConfigFile(configPath, rawText);
+  const listen = config.daemon?.listen;
+  return {
+    configuredListen: listen !== undefined ? getMainListenAddress(listen) : DEFAULT_DAEMON_LISTEN,
+    logPath: resolveDaemonLogPath(home, config.log?.file?.path),
+  };
+}
+
+export async function daemonLogPath(home: string): Promise<string> {
+  try {
+    return (await readDaemonConfigSummary(home)).logPath;
+  } catch {
+    // Missing, unreadable, or invalid config falls back to the default daemon log path.
+  }
+  return getDefaultDaemonLogPath(home);
+}
+
+// COMPAT(readDaemonLogPath): added in v0.21.6, remove after 2027-06-18.
+export { daemonLogPath as readDaemonLogPath };
 
 export async function createDaemonNotReadyError(
   home: string,
   instance: PidLockInfo,
 ): Promise<DaemonInstanceError> {
-  const logPath = await readDaemonLogPath(home);
+  const logPath = await daemonLogPath(home);
   return new DaemonInstanceError(
     "DAEMON_NOT_READY",
     `Daemon PID ${instance.pid} remains running but is not ready for ${home}.\nLogs: ${logPath}\nStatus: paseo daemon status --home ${JSON.stringify(home)}\nStop: paseo daemon stop --home ${JSON.stringify(home)}`,

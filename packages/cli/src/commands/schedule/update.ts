@@ -1,10 +1,6 @@
 import type { Command } from "commander";
-import type { ListResult } from "../../output/index.js";
-import {
-  createScheduleInspectRows,
-  createScheduleInspectSchema,
-  type ScheduleInspectRow,
-} from "./schema.js";
+import type { InspectRow, ListResult } from "../../output/index.js";
+import { createScheduleInspectRows, createScheduleInspectSchema } from "./schema.js";
 import {
   connectScheduleClient,
   parseScheduleUpdateInput,
@@ -32,8 +28,9 @@ export async function runUpdateCommand(
   id: string,
   options: ScheduleUpdateOptions,
   _command: Command,
-): Promise<ListResult<ScheduleInspectRow>> {
+): Promise<ListResult<InspectRow>> {
   const input = parseScheduleUpdateInput({
+    daemonTarget: options.daemonTarget,
     id,
     every: options.every,
     cron: options.cron,

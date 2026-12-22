@@ -14,7 +14,7 @@ const SPOTS_OPEN = `${openSpotCount()} of ${SPONSOR_SPOT_COUNT} spots open`;
 
 const PAGES: ReadonlyArray<{ path: string; surface: SponsorSurface }> = [
   { path: "/", surface: "home" },
-  { path: "/docs/connectivity", surface: "docs-footer" },
+  { path: "/docs/server/remote-access", surface: "docs-footer" },
   { path: "/changelog", surface: "footer" },
   { path: "/sponsor", surface: "sponsor-page" },
 ];
@@ -45,7 +45,7 @@ for (const { path, surface } of PAGES) {
 }
 
 test("the docs sponsors sit in one row", async ({ page }) => {
-  await page.goto("/docs/connectivity");
+  await page.goto("/docs/server/remote-access");
 
   const logos = page.getByRole("region", { name: "Sponsors", exact: true }).getByRole("img");
   await expect(logos).toHaveCount(SPONSORS.length);
@@ -56,7 +56,7 @@ test("the docs sponsors sit in one row", async ({ page }) => {
 });
 
 test("the docs right rail holds only the page outline", async ({ page }) => {
-  await page.goto("/docs/plugins/hooks");
+  await page.goto("/docs/reference/plugins");
 
   const outline = page.getByRole("navigation", { name: "On this page" });
   await expect(outline).toBeVisible();
@@ -68,7 +68,7 @@ test("the docs right rail holds only the page outline", async ({ page }) => {
 });
 
 test("the docs footer shows each sponsor's logo and tagline below the page", async ({ page }) => {
-  await page.goto("/docs/connectivity");
+  await page.goto("/docs/server/remote-access");
 
   const main = page.getByRole("main");
   const sponsors = main.getByRole("region", { name: "Sponsors", exact: true });

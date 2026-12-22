@@ -10,6 +10,8 @@ export interface PresentationCapabilities {
   usesDesktopPopoverSpacing: boolean;
   /** Sidebar workspace rows show running service indicators when wide. */
   showsSidebarServiceStatus: boolean;
+  /** Wide Explorer separates Changes navigation (tree) from workspace diff and PR views. */
+  opensSupportingViewsInWorkspace: boolean;
   /** Initial UI font size (pt) when no user preference is saved. */
   initialUiBaseFontSize: number;
   /** Initial chat content font size (pt) when no user preference is saved. */
@@ -29,6 +31,7 @@ export function resolvePresentationCapabilities(input: {
     usesCompactBottomSheet: input.isNative,
     usesDesktopPopoverSpacing: input.isWeb,
     showsSidebarServiceStatus: !input.isNative,
+    opensSupportingViewsInWorkspace: !input.isNative,
     initialUiBaseFontSize: input.isNative ? 15 : FONT_SIZE.base,
     initialContentFontSize: input.isNative ? 16 : FONT_SIZE.content,
     usesMobileContentFontMigration: input.isNative,
@@ -42,6 +45,7 @@ export const allowsInlineWorkspaceRename = CAPABILITIES.allowsInlineWorkspaceRen
 export const usesCompactBottomSheet = CAPABILITIES.usesCompactBottomSheet;
 export const usesDesktopPopoverSpacing = CAPABILITIES.usesDesktopPopoverSpacing;
 export const showsSidebarServiceStatus = CAPABILITIES.showsSidebarServiceStatus;
+export const opensSupportingViewsInWorkspace = CAPABILITIES.opensSupportingViewsInWorkspace;
 export const initialUiBaseFontSize = CAPABILITIES.initialUiBaseFontSize;
 export const initialContentFontSize = CAPABILITIES.initialContentFontSize;
 export const usesMobileContentFontMigration = CAPABILITIES.usesMobileContentFontMigration;

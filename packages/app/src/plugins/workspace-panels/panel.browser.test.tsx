@@ -1,6 +1,6 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { act, cleanup, render } from "@testing-library/react";
+import React from "react";
 import { Text, View } from "react-native";
 import {
   SafeAreaInsetsContext,
@@ -8,12 +8,10 @@ import {
   type EdgeInsets,
 } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SheetBottomInset } from "@/components/adaptive-modal-sheet";
 import {
   createPaneFocusContextValue,
   PaneFocusProvider,
   PaneProvider,
-  type PaneContextValue,
 } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
@@ -27,8 +25,14 @@ import {
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import {
+  expectClearsBottomInset,
+  expectConsumesBottomInsetOnce,
+  expectPreservesZeroBottomInset,
+} from "@/test/safe-area-inset";
 import { workspaceRef } from "@/workspace/ref";
 import { pluginPanelRegistration } from "./panel";
+import { testPane } from "@/test/pane";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -38,16 +42,12 @@ const WORKSPACE_ID = "panel-safe-area-workspace";
 const WORKSPACE_KEY = `${SERVER_ID}:${WORKSPACE_ID}`;
 const AGENT_ID = "panel-safe-area-agent";
 const PLUGIN_ID = "panel-safe-area-plugin";
-const FRAME_HEIGHT = 600;
 const FILL_STYLE = { flex: 1, minHeight: 0 };
 const BAR_STYLE = { padding: 12 };
 const INSETS_48: EdgeInsets = { top: 24, right: 0, bottom: 48, left: 0 };
 const INSETS_34: EdgeInsets = { top: 47, right: 0, bottom: 34, left: 0 };
 const INSETS_0: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const noop = () => {};
-
-let root: Root | null = null;
-let container: HTMLDivElement | null = null;
 
 function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
   const controllers = (
@@ -183,69 +183,38 @@ function installPanelPlugin(context: "workspace" | "agent") {
   return plugin;
 }
 
-function buildPaneValue(tab: ReturnType<typeof collectAllTabs>[number]): PaneContextValue {
-  return {
+function buildPane(tab: ReturnType<typeof collectAllTabs>[number]) {
+  return testPane({
     workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
-    host: "main",
     tabId: tab.tabId,
     target: tab.target,
     state: tab.state,
     panelRevision: 1,
-    openTab: noop,
-    openPreferredTarget: noop,
-    closeCurrentTab: noop,
-    retargetCurrentTab: noop,
-    setCurrentTabState: noop,
-    openFileInWorkspace: noop,
-    openImportSheet: noop,
-  };
+  });
 }
 
-function mountPanel(tabId: string, insets: EdgeInsets, options?: { insideSheet?: boolean }) {
+function createPanelProbe(tabId: string) {
   const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
   const tab = layout ? collectAllTabs(layout.root).find((c) => c.tabId === tabId) : undefined;
   if (!tab) throw new Error(`Missing tab ${tabId}`);
   const PanelComponent = pluginPanelRegistration.component;
-  const paneValue = buildPaneValue(tab);
+  const pane = buildPane(tab);
 
-  container = document.createElement("div");
-  container.style.width = "390px";
-  container.style.height = `${FRAME_HEIGHT}px`;
-  container.style.display = "flex";
-  container.style.flexDirection = "column";
-  document.body.appendChild(container);
-  root = createRoot(container);
-
-  const panelNode = (
-    <CoreRegistriesProvider>
-      <PaneProvider value={paneValue}>
-        <PaneFocusProvider
-          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
-        >
-          <PanelComponent />
-        </PaneFocusProvider>
-      </PaneProvider>
-    </CoreRegistriesProvider>
-  );
-  const body = options?.insideSheet ? (
-    <SheetBottomInset style={FILL_STYLE} testID="sheet-body">
-      {panelNode}
-    </SheetBottomInset>
-  ) : (
-    panelNode
-  );
-  act(() =>
-    root?.render(
-      <SafeAreaInsetsContext.Provider value={insets}>{body}</SafeAreaInsetsContext.Provider>,
+  return {
+    renderSubject: () => (
+      <CoreRegistriesProvider>
+        <PaneProvider {...pane}>
+          <PaneFocusProvider
+            value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
+          >
+            <PanelComponent />
+          </PaneFocusProvider>
+        </PaneProvider>
+      </CoreRegistriesProvider>
     ),
-  );
-  return container;
-}
-
-function queryEl(host: HTMLElement, testID: string): HTMLElement {
-  const el = host.querySelector(`[data-testid="${testID}"]`);
-  if (!(el instanceof HTMLElement)) throw new Error(`Missing element ${testID}`);
-  return el;
+    barTestID: "panel-bottom-bar",
+    descendantTestID: "panel-descendant-insets",
+  };
 }
 
 describe("PluginPanel bottom safe-area inset (browser)", () => {
@@ -272,10 +241,7 @@ describe("PluginPanel bottom safe-area inset (browser)", () => {
   });
 
   afterEach(() => {
-    act(() => root?.unmount());
-    container?.remove();
-    root = null;
-    container = null;
+    cleanup();
     pluginRegistry.removeHost(SERVER_ID);
     pluginExecutionApprovals.clearHost(SERVER_ID);
     seedSessionHosts([]);
@@ -284,24 +250,22 @@ describe("PluginPanel bottom safe-area inset (browser)", () => {
   it.each([
     { label: "48", insets: INSETS_48 },
     { label: "34", insets: INSETS_34 },
-  ])("pads workspace panel bottom=$label and clears layout below bottom bar", ({ insets }) => {
-    const plugin = installPanelPlugin("workspace");
-    const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({
-      panelId: "decision",
-    });
-    const host = mountPanel(opened.tabId, insets);
+  ])(
+    "clears workspace panel bottom=$label relative to zero inset and zeroes descendant bottom inset",
+    ({ insets }) => {
+      const plugin = installPanelPlugin("workspace");
+      const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({
+        panelId: "decision",
+      });
+      expectClearsBottomInset({
+        ...createPanelProbe(opened.tabId),
+        insets,
+        expectedDescendantInsets: `${insets.top}|0`,
+      });
+    },
+  );
 
-    const frameRect = host.getBoundingClientRect();
-    const boundary = queryEl(host, "plugin-panel-safe-area");
-    const barRect = queryEl(host, "panel-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(boundary).paddingBottom).toBe(`${insets.bottom}px`);
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - insets.bottom + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - insets.bottom - 1);
-    expect(queryEl(host, "panel-descendant-insets").textContent).toBe(`${insets.top}|0`);
-  });
-
-  it("pads agent panel and zeroes descendant bottom inset", () => {
+  it("clears agent panel bottom inset relative to zero inset and zeroes descendant bottom inset", () => {
     useSessionStore.getState().setAgents(SERVER_ID, new Map([[AGENT_ID, agentDescriptor()]]));
     const plugin = installPanelPlugin("agent");
     const opened = pluginWorkspaceLayoutSource(plugin)
@@ -310,16 +274,11 @@ describe("PluginPanel bottom safe-area inset (browser)", () => {
         panelId: "decision",
         params: { agentId: AGENT_ID },
       });
-    const host = mountPanel(opened.tabId, INSETS_48);
-
-    const frameRect = host.getBoundingClientRect();
-    const boundary = queryEl(host, "plugin-panel-safe-area");
-    const barRect = queryEl(host, "panel-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(boundary).paddingBottom).toBe("48px");
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - 48 + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 48 - 1);
-    expect(queryEl(host, "panel-descendant-insets").textContent).toBe("24|0");
+    expectClearsBottomInset({
+      ...createPanelProbe(opened.tabId),
+      insets: INSETS_48,
+      expectedDescendantInsets: "24|0",
+    });
   });
 
   it("offers Allow on a declined plugin's panel through the shared blocked state", async () => {
@@ -327,54 +286,46 @@ describe("PluginPanel bottom safe-area inset (browser)", () => {
     const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({
       panelId: "decision",
     });
-    const host = mountPanel(opened.tabId, INSETS_0);
-    expect(queryEl(host, "panel-bottom-bar")).toBeInstanceOf(HTMLElement);
+    const probe = createPanelProbe(opened.tabId);
+    const view = render(
+      <SafeAreaInsetsContext.Provider value={INSETS_0}>
+        {probe.renderSubject()}
+      </SafeAreaInsetsContext.Provider>,
+    );
+    expect(view.getByTestId("panel-bottom-bar")).toBeInstanceOf(HTMLElement);
 
     await act(async () => {
       pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "declined");
       pluginRegistry.pruneDisallowed(SERVER_ID);
     });
 
-    expect(queryEl(host, "plugin-blocked-state")).toBeInstanceOf(HTMLElement);
+    expect(view.getByTestId("plugin-blocked-state")).toBeInstanceOf(HTMLElement);
     await act(async () => {
-      queryEl(host, "plugin-blocked-allow").click();
+      view.getByTestId("plugin-blocked-allow").click();
     });
     expect(pluginExecutionApprovals.getEffectiveDecision(SERVER_ID, PLUGIN_ID)).toBe("approved");
   });
 
-  it("does not double-pad when nested inside SheetBottomInset", () => {
+  it("consumes bottom safe-area inset once when nested inside SheetBottomInset", () => {
     const plugin = installPanelPlugin("workspace");
     const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({
       panelId: "decision",
     });
-    const host = mountPanel(opened.tabId, INSETS_48, { insideSheet: true });
-
-    const frameRect = host.getBoundingClientRect();
-    const sheet = queryEl(host, "sheet-body");
-    const boundary = queryEl(host, "plugin-panel-safe-area");
-    const barRect = queryEl(host, "panel-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(sheet).paddingBottom).toBe("48px");
-    expect(getComputedStyle(boundary).paddingBottom).toBe("0px");
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - 48 + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 48 - 1);
-    expect(queryEl(host, "panel-descendant-insets").textContent).toBe("24|0");
+    expectConsumesBottomInsetOnce({
+      ...createPanelProbe(opened.tabId),
+      insets: INSETS_48,
+      expectedDescendantInsets: "24|0",
+    });
   });
 
-  it("adds no bottom padding when insets.bottom is 0", () => {
+  it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
     const plugin = installPanelPlugin("workspace");
     const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({
       panelId: "decision",
     });
-    const host = mountPanel(opened.tabId, INSETS_0);
-
-    const frameRect = host.getBoundingClientRect();
-    const boundary = queryEl(host, "plugin-panel-safe-area");
-    const barRect = queryEl(host, "panel-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(boundary).paddingBottom).toBe("0px");
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 1);
-    expect(queryEl(host, "panel-descendant-insets").textContent).toBe("0|0");
+    expectPreservesZeroBottomInset({
+      ...createPanelProbe(opened.tabId),
+      expectedDescendantInsets: "0|0",
+    });
   });
 });

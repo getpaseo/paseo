@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentFileExplorerState, ExplorerDirectory } from "@/stores/session-store";
 import {
+  flattenExplorerTree,
   refreshExplorerDirectories,
   restoreExpandedDirectories,
   showHiddenFilesAndRestoreExpandedDirectories,
@@ -244,3 +245,58 @@ it.each([false, true])(
     expect(expanded).toEqual([".", folder]);
   },
 );
+
+it("reuses identical refreshed directory entries and publishes a metadata change", async () => {
+  const root = directory(".", ["index.ts"]);
+  const model = explorer();
+  await model.load(".", Promise.resolve(root));
+
+  await model.load(".", Promise.resolve(structuredClone(root)));
+  expect(model.state().directories.get(".")?.entries).toBe(root.entries);
+
+  const modifiedAt = "2026-02-01T00:00:00.000Z";
+  const changed = { ...root, entries: [{ ...root.entries[0]!, modifiedAt }] };
+  await model.load(".", Promise.resolve(changed));
+  const stored = model.state().directories.get(".");
+  expect(stored?.entries[0]?.modifiedAt).toBe(modifiedAt);
+  expect(stored?.entries).not.toBe(root.entries);
+});
+
+it("reuses identical entries when a folder batch refreshes them", async () => {
+  const docs = directory("docs", ["guide.md"]);
+  const model = explorer();
+  await model.load("docs", Promise.resolve(docs));
+
+  await model.reload(["docs"], async () => structuredClone(docs));
+  expect(model.state().directories.get("docs")?.entries).toBe(docs.entries);
+
+  const changed = directory("docs", ["guide.md", "new.md"]);
+  await model.reload(["docs"], async () => changed);
+  expect(model.state().directories.get("docs")?.entries).toBe(changed.entries);
+});
+
+it("reorders a cached size sort when only a file size changes", async () => {
+  const model = explorer();
+  const root = directory(".", ["a", "b"]);
+  const names = () =>
+    flattenExplorerTree({
+      directories: model.state().directories,
+      expandedPaths: new Set<string>(),
+      sortOption: "size",
+      showHiddenFiles: true,
+    }).map(({ entry }) => entry.name);
+  await model.load(".", Promise.resolve(root));
+  expect(names()).toEqual(["a", "b"]);
+  const changed = { ...root, entries: [root.entries[0]!, { ...root.entries[1]!, size: 10 }] };
+  await model.load(".", Promise.resolve(changed));
+  expect(names()).toEqual(["b", "a"]);
+});
+
+it("preserves additional metadata received on refresh", async () => {
+  const model = explorer();
+  const root = directory(".", ["a"]);
+  await model.load(".", Promise.resolve(root));
+  const updated = { ...root.entries[0]!, executable: true };
+  await model.load(".", Promise.resolve({ ...root, entries: [updated] }));
+  expect(model.state().directories.get(".")?.entries).toEqual([updated]);
+});
