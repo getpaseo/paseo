@@ -86,8 +86,8 @@ export async function agentsOfWorkspaces(
   );
   const records = await agentStorage.listHeadsByWorkspaces(byId.keys());
   for (const record of records) {
-    const workspace = record.workspaceId ? byId.get(record.workspaceId) : undefined;
-    if (!workspace || record.internal || (record.background && !workspace.background)) continue;
+    const workspace = byId.get(record.workspaceId)!;
+    if (record.internal || (record.background && !workspace.background)) continue;
     agents.get(workspace.workspaceId)!.push(record);
   }
   for (const list of agents.values()) {

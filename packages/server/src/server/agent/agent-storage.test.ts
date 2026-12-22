@@ -13,6 +13,7 @@ import {
   agentStorageSchema,
   parseStoredAgentRecord,
   type StoredAgentRecord,
+  type AgentOrderPosition,
 } from "./agent-storage.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
@@ -1211,32 +1212,42 @@ describe("AgentStorage", () => {
     const observed = openStorage(
       interceptDatabase(database, { onQuery: (query) => queries.push(query) }),
     );
-    for (const id of ["a", "b", "c"]) {
-      await observed.upsert({ ...storedRecord(id), workspaceId: "w" });
+    for (const [day, id] of ["a", "b", "c"].entries()) {
+      const at = `2026-03-0${day + 1}T00:00:00.000Z`;
+      const record = storedRecord(id);
+      await observed.upsert({ ...record, workspaceId: "w", updatedAt: at, lastActivityAt: at });
     }
-    queries.length = 0;
-
-    const first = await observed.listOrdered({
-      key: "updated_at",
-      direction: "desc",
-      archived: "include",
-      limit: 1,
-    });
-    await observed.listOrdered({
-      key: "updated_at",
-      direction: "desc",
-      archived: "include",
-      from: first.next!,
-      limit: 1,
-    });
-
-    const plans = queries.map((query) => queryPlan(database, query).join("; "));
-    expect(plans.length).toBeGreaterThan(1);
-    for (const plan of plans) {
-      expect(plan).toContain("USING INDEX idx_agents_history");
-      expect(plan).not.toContain("TEMP B-TREE");
+    async function page(from?: AgentOrderPosition) {
+      queries.length = 0;
+      const batch = await observed.listOrdered({
+        key: "updated_at",
+        direction: "desc",
+        archived: "include",
+        from,
+        limit: 1,
+      });
+      return {
+        ids: batch.rows.map((row) => row.id),
+        next: batch.next,
+        plans: queries.map((query) => queryPlan(database, query).join("; ")),
+        sql: queries.map((query) => query.sql).join(),
+      };
     }
-    expect(queries.map((query) => query.sql).join()).not.toContain("record_json");
+
+    const first = await page();
+    expect(first.ids).toEqual(["c"]);
+    if (!first.next) throw new Error("expected a second page");
+    const second = await page(first.next);
+    expect(second.ids).toEqual(["b"]);
+
+    for (const { plans, sql } of [first, second]) {
+      expect(plans).not.toEqual([]);
+      for (const plan of plans) {
+        expect(plan).toContain("USING INDEX idx_agents_history");
+        expect(plan).not.toContain("TEMP B-TREE");
+      }
+      expect(sql).not.toContain("record_json");
+    }
   });
 
   test("upgrades a database an older daemon made and leaves it readable by one", async () => {

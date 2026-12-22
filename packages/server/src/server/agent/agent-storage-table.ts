@@ -1,3 +1,4 @@
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { z } from "zod";
 
 import type { DaemonDatabase, SchemaModule, SqlValue, WriteSql } from "../database/index.js";
@@ -60,12 +61,20 @@ const ORDER_EXPRESSIONS: Record<AgentOrderKey, string> = {
   archived_at: millisecondsSql(secondsSql("archived_at")),
 };
 
+// The characters `String.prototype.trim` removes; SQLite's own `trim` takes only spaces.
+const TRIMMED_BY_JS =
+  "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+  "\u2028\u2029\u202f\u205f\u3000\ufeff";
+
+/** Columns of a record that is filed under a workspace. */
+type WorkspaceAgent<Field extends keyof StoredAgentRecord> = Pick<StoredAgentRecord, Field> & {
+  workspaceId: string;
+};
+
 /** What listing needs from a record before deciding to read all of it. */
-export type AgentListRow = Pick<
-  StoredAgentRecord,
+export type AgentListRow = WorkspaceAgent<
   | "id"
   | "provider"
-  | "workspaceId"
   | "title"
   | "lastStatus"
   | "internal"
@@ -77,16 +86,8 @@ export type AgentListRow = Pick<
 >;
 
 /** What a list of a workspace's agents shows and orders them by. */
-export type AgentHead = Pick<
-  StoredAgentRecord,
-  | "id"
-  | "provider"
-  | "workspaceId"
-  | "title"
-  | "internal"
-  | "background"
-  | "createdAt"
-  | "lastUserMessageAt"
+export type AgentHead = WorkspaceAgent<
+  "id" | "provider" | "title" | "internal" | "background" | "createdAt" | "lastUserMessageAt"
 >;
 
 /** A place in the order. `inclusive` keeps the rows that sort there. */
@@ -103,6 +104,8 @@ export interface AgentOrderQuery {
   archived: "exclude" | "include" | "only";
   labels?: Record<string, string>;
   statuses?: readonly string[];
+  /** Leave out agents labelled with a parent agent, as `isDelegatedAgent` reads the label. */
+  excludeSubagents?: boolean;
   from?: AgentOrderPosition;
   limit: number;
 }
@@ -341,6 +344,13 @@ export class AgentStorageTable {
         "EXISTS (SELECT 1 FROM json_each(record_json, '$.labels') WHERE key = ? AND value = ?)",
       );
       params.push(key, value);
+    }
+    if (query.excludeSubagents) {
+      conditions.push(
+        "NOT EXISTS (SELECT 1 FROM json_each(record_json, '$.labels') " +
+          "WHERE key = ? AND trim(value, ?) <> '')",
+      );
+      params.push(PARENT_AGENT_ID_LABEL, TRIMMED_BY_JS);
     }
     if (query.statuses?.length) {
       conditions.push("last_status IN (SELECT value FROM json_each(?))");

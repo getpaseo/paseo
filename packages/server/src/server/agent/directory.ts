@@ -115,6 +115,14 @@ class DirectoryCandidate implements OrderedAgent {
   get archivedAt() {
     return this.source.archivedAt;
   }
+  get listingState(): ListingState {
+    const source = this.source;
+    return {
+      status: "lastStatus" in source ? source.lastStatus : source.status,
+      archivedAt: source.archivedAt,
+      labels: source.labels ?? {},
+    };
+  }
   get title() {
     return this.source.title;
   }
@@ -220,15 +228,14 @@ function databaseOrder(
   return sort.length === 1 && first && key ? { key, direction: first.direction } : null;
 }
 
-export interface ScanAgentsInput {
-  filter: Omit<AgentDirectoryFilter, "workspaceIds" | "includeAncestors"> & {
+/** What a scan yields, for live and stored agents and under every sort. */
+export type ScanAgentsFilter = Omit<AgentDirectoryFilter, "workspaceIds" | "includeAncestors"> &
+  Pick<QueryAgentsInput, "statuses" | "archivedOnly" | "excludeSubagents"> & {
     workspaceId?: string;
   };
-  /**
-   * Spares reading stored agents the caller is going to reject. It does not filter the result:
-   * the caller still checks every agent.
-   */
-  narrow?: { archivedOnly?: boolean; statuses?: readonly string[] };
+
+export interface ScanAgentsInput {
+  filter: ScanAgentsFilter;
   sort: readonly SortSpec<FetchAgentsSortKey>[];
   cursor: DecodedCursor<FetchAgentsSortKey> | null;
   /** Rows the first batch reads: enough for the page the caller is filling. */
@@ -405,6 +412,18 @@ function isAfterAgentAttentionCursor(
   return agent.id.localeCompare(cursor.id) > 0;
 }
 
+type ListingState = Pick<AgentSnapshotPayload, "status" | "archivedAt" | "labels">;
+
+/** The filters an agent's own record answers, without projecting it. */
+function matchesListingState(
+  agent: ListingState,
+  filter: Pick<QueryAgentsInput, "statuses" | "archivedOnly" | "excludeSubagents">,
+): boolean {
+  if (filter.statuses?.length && !filter.statuses.includes(agent.status)) return false;
+  if (filter.archivedOnly && !agent.archivedAt) return false;
+  return !(filter.excludeSubagents && isDelegatedAgent(agent));
+}
+
 export function matchesAgentSnapshotFilters(
   agent: AgentSnapshotPayload,
   filter: {
@@ -417,13 +436,7 @@ export function matchesAgentSnapshotFilters(
   },
   cwdMatcher: (filterCwd: string | undefined, candidateCwd: string) => boolean = matchesAgentCwd,
 ): boolean {
-  if (filter.statuses && filter.statuses.length > 0 && !filter.statuses.includes(agent.status)) {
-    return false;
-  }
-  if (filter.archivedOnly && !agent.archivedAt) {
-    return false;
-  }
-  if (filter.excludeSubagents && isDelegatedAgent(agent)) {
+  if (!matchesListingState(agent, filter)) {
     return false;
   }
   if (!cwdMatcher(filter.cwd, agent.cwd)) {
@@ -596,17 +609,9 @@ export class AgentDirectory {
       matchesDirectoryFilter(agent, filter, backgroundWorkspaceIds);
     const providers = new Set(this.deps.registeredProviders());
     const project = (record: StoredAgentRecord) => this.deps.projectStored(record, providers);
+    const listing = { liveIds, providers, includeUnavailable: filter?.includeUnavailablePersisted };
     const stored = records
-      .filter(
-        (record) =>
-          !liveIds.has(record.id) &&
-          matches(record) &&
-          this.deps.isProviderVisible(record.provider),
-      )
-      .filter(
-        (record) =>
-          filter?.includeUnavailablePersisted || isStoredAgentProviderAvailable(record, providers),
-      )
+      .filter((record) => matches(record) && this.listsStored(record, listing))
       .map((record) => new DirectoryCandidate(record, project));
     return [...(await this.liveCandidates(selectedLive, matches, project)), ...stored];
   }
@@ -622,6 +627,22 @@ export class AgentDirectory {
     return active
       .filter((agent) => matches(agent) && this.deps.isProviderVisible(agent.provider))
       .map((agent) => new DirectoryCandidate(agent, project));
+  }
+
+  /** A stored agent is listed unless it is live, hidden, or left without its provider. */
+  private listsStored(
+    agent: Pick<StoredAgentRecord, "id" | "provider">,
+    listing: {
+      liveIds: ReadonlySet<string>;
+      providers: ReadonlySet<string>;
+      includeUnavailable: boolean | undefined;
+    },
+  ): boolean {
+    return (
+      !listing.liveIds.has(agent.id) &&
+      this.deps.isProviderVisible(agent.provider) &&
+      (listing.includeUnavailable || isStoredAgentProviderAvailable(agent, listing.providers))
+    );
   }
 
   private async backgroundWorkspaceIds(
@@ -643,17 +664,22 @@ export class AgentDirectory {
   /**
    * Agents after `cursor` in `sort` order, a batch at a time, so a listing reads only as far as it
    * gets. The database has no title or status order, so those read every record into one batch.
-   * Stored agents without a workspace are left out when it does the ordering.
+   * A listing files agents under their workspace, so one without a workspace is never yielded.
    */
   async *scan(input: ScanAgentsInput): AsyncGenerator<ListedAgent[]> {
-    const { filter, sort, cursor } = input;
+    const { sort, cursor } = input;
+    const filter = input.filter.archivedOnly
+      ? { ...input.filter, includeArchived: true }
+      : input.filter;
+    const listed = (agent: DirectoryCandidate) =>
+      agent.workspaceId !== undefined && matchesListingState(agent.listingState, filter);
     const order = databaseOrder(sort);
     if (!order) {
       const candidates = await this.listCandidates({
         ...filter,
         workspaceIds: filter.workspaceId ? [filter.workspaceId] : undefined,
       });
-      const sorted = this.pager.sorted(candidates, sort);
+      const sorted = this.pager.sorted(candidates.filter(listed), sort);
       yield cursor
         ? sorted.filter((agent) => this.pager.compareWithCursor(agent, cursor, sort) > 0)
         : sorted;
@@ -674,11 +700,13 @@ export class AgentDirectory {
       selectedLive,
       filter.includeBackground ?? false,
     );
-    let pendingLive = await this.liveCandidates(
+    const liveListed = await this.liveCandidates(
       selectedLive,
       (agent) => matchesDirectoryFilter(agent, filter, liveBackground),
       project,
     );
+    let pendingLive = liveListed.filter(listed);
+    const listing = { liveIds, providers, includeUnavailable: filter.includeUnavailablePersisted };
 
     let from: AgentOrderPosition | undefined = cursor
       ? { sortValue: Number(cursor.values[order.key]), inclusive: true }
@@ -689,9 +717,10 @@ export class AgentDirectory {
         key: order.key,
         direction: order.direction,
         workspaceId: filter.workspaceId,
-        archived: input.narrow?.archivedOnly ? "only" : archivedState(filter),
+        archived: archivedState(filter),
         labels: filter.labels,
-        statuses: input.narrow?.statuses,
+        statuses: filter.statuses,
+        excludeSubagents: filter.excludeSubagents,
         from,
         limit,
       });
@@ -702,10 +731,8 @@ export class AgentDirectory {
       const stored = batch.rows
         .filter(
           (row) =>
-            !liveIds.has(row.id) &&
             admitsIn(row, background, filter.includeBackground ?? false) &&
-            this.deps.isProviderVisible(row.provider) &&
-            (filter.includeUnavailablePersisted || isStoredAgentProviderAvailable(row, providers)),
+            this.listsStored(row, listing),
         )
         .map((row) => new StoredRowAgent(row, () => this.loadStored(row.id, project)));
 
@@ -1041,7 +1068,8 @@ function admitsIn(
   );
 }
 
-function archivedState(filter: ScanAgentsInput["filter"]): "exclude" | "include" {
+function archivedState(filter: ScanAgentsFilter): "exclude" | "include" | "only" {
+  if (filter.archivedOnly) return "only";
   return filter.includeArchived ? "include" : "exclude";
 }
 

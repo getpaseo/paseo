@@ -33,7 +33,6 @@ import {
 import type { SessionOptions } from "../session.js";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { asInternals, createStub } from "./class-mocks.js";
-import { agentReadsFromListAll } from "./agent-storage.js";
 
 // ---------------------------------------------------------------------------
 // Typed stub wrappers — unsafe cast is in createStub (class-mocks.ts), never
@@ -72,7 +71,6 @@ export function asAgentStorage(stub: {
   [K in keyof SessionOptions["agentStorage"]]?: unknown;
 }): SessionOptions["agentStorage"] {
   return createStub<SessionOptions["agentStorage"]>({
-    ...agentReadsFromListAll,
     listAll: async () => [],
     listActive: async function (options) {
       return (await this.listAll()).filter(
