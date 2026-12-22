@@ -44,7 +44,7 @@ export function droppedItemsToSelectedFiles(
       continue;
     }
 
-    if (isRasterImagePath(item.path)) {
+    if (item.isDirectory || isRasterImagePath(item.path)) {
       continue;
     }
     const path = item.path;

@@ -265,6 +265,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
   const paseo = createPaseoApi(daemonClient);
 
   expect(Object.keys(paseo).sort()).toEqual([
+    "access",
     "agents",
     "authentication",
     "config",

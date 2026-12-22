@@ -367,7 +367,9 @@ describe("OpenCodeBridge", () => {
             sessionID: "bound",
             ask: async () => undefined,
           }),
-        ).resolves.toMatchObject({ output: expect.stringContaining('"deliveryStatus":"queued"') });
+        ).resolves.toMatchObject({
+          output: expect.stringContaining('"disposition":"turn_started"'),
+        });
         await agentMessages.waitForDispatch(child.id, new AbortController().signal);
       } finally {
         await dispose();
@@ -719,7 +721,7 @@ describe("OpenCodeBridge", () => {
         ).rejects.toMatchObject({
           status: 400,
           message: expect.stringContaining(
-            "Invalid tool input: provider: provider must be provider/model, for example codex/gpt-5.4",
+            "Invalid tool input: provider: provider must use the <provider>/<model> format",
           ),
         });
       } finally {

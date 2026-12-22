@@ -2212,7 +2212,7 @@ export const es: TranslationResources = {
       role: "Rol",
       roleHint: "Los propietarios pueden invitar a personas y gestionar el acceso",
       openRouteWarning:
-        "La protección está desactivada. Cualquiera con esta dirección puede conectarse como propietario hasta que la actives.",
+        "El control de acceso está desactivado. Cualquiera con esta dirección puede conectarse como propietario hasta que lo actives.",
       connection: "Conexión",
       direct: "Directa",
       create: "Crear invitación",
@@ -2237,7 +2237,7 @@ export const es: TranslationResources = {
       noLink: "La dirección del host cambió mientras se creaba la invitación. Inténtalo de nuevo.",
     },
     access: {
-      title: "Acceso",
+      title: "Control de acceso",
       passwordLabel: "Contraseña",
       passwordNotSetSummary: "Sin configurar",
       passwordNotSetHint: "Cualquiera con un enlace de emparejamiento puede conectarse",
@@ -2247,12 +2247,14 @@ export const es: TranslationResources = {
       passwordEnvHint: "Controlada por PASEO_PASSWORD en este host",
       yourAccountTitle: "Tu cuenta",
       sharedTitle: "Acceso compartido",
-      protectionLabel: "Protección",
-      protectionHint: "Solo las cuentas invitadas pueden conectarse",
-      relayOnlyLabel: "Solo con invitación por relay",
-      relayOnlyHint: "Directo y Tailscale siguen abiertos",
-      protectionHintPassword: "Las cuentas invitadas y quien tenga la contraseña pueden conectarse",
-      relayOnlyHintPassword: "El relay requiere una invitación o la contraseña",
+      enableLabel: "Activar el control de acceso",
+      enableHint: "Solo las cuentas invitadas pueden conectarse",
+      enableHintPassword: "Las cuentas invitadas y quien tenga la contraseña pueden conectarse",
+      enableEnvHint: "Controlado por PASEO_PASSWORD",
+      relayUpgradeLabel: "Los enlaces de relay antiguos aún se conectan sin invitación.",
+      relayUpgradeAction: "Exigir invitaciones por relay",
+      relayLatchWarning:
+        "Si desactivas el control de acceso más adelante, las conexiones por relay seguirán necesitando una invitación.",
       roleOwner: "Propietario",
       roleCollaborator: "Colaborador",
       deviceCountNone: "Sin dispositivos",
@@ -2268,13 +2270,13 @@ export const es: TranslationResources = {
       inviteeUnnamed: "Cuenta invitada",
       loading: "Cargando acceso...",
       loadError: "No se pudo cargar el acceso",
-      turnOffProtectionTitle: "¿Desactivar la protección?",
-      turnOffProtectionMessage:
-        "Cualquiera con un enlace o acceso a la red podrá conectarse sin invitación.",
-      turnOffProtectionConfirm: "Desactivar",
-      turnOffProtectionMessagePassword:
-        "Cualquiera con la contraseña puede conectarse sin invitación.",
-      turnOffProtectionRelayNote: "Solo con invitación por relay sigue activado.",
+      disableTitle: "¿Desactivar el control de acceso?",
+      disableMessage: "Cualquiera en tu red podrá conectarse sin invitación.",
+      disableRelayNote: "Las conexiones por relay seguirán necesitando una invitación.",
+      disableConfirm: "Desactivar",
+      disableRemovePasswordMessage:
+        "Cualquiera en tu red podrá conectarse sin invitación y se quitará la contraseña del host.",
+      disabling: "Desactivando...",
       otherConnectionsTitle: "Otras conexiones",
       revokeDeviceTitle: "¿Revocar {{name}}?",
       revokeDeviceMessage: "Este dispositivo se desconecta y pierde su acceso.",
@@ -2283,19 +2285,22 @@ export const es: TranslationResources = {
       revokeInviteTitle: "¿Revocar la invitación de {{name}}?",
       revokeInviteMessage: "El enlace de invitación deja de funcionar.",
       revokePasswordNote: "Cualquiera con la contraseña del host puede seguir conectándose.",
-      protectionError: "No se pudo cambiar la protección",
+      changeError: "No se pudo cambiar el control de acceso",
       revokeError: "No se pudo revocar",
     },
-    protection: {
-      title: "Activar la protección",
-      intro:
+    accessImpact: {
+      enableTitle: "Activar el control de acceso",
+      enableIntro:
         "Solo las cuentas invitadas pueden conectarse. Las demás pueden volver a conectarse con una invitación.",
+      enableConfirm: "Activar el control de acceso",
+      enabling: "Activando...",
+      relayTitle: "Exigir invitaciones por relay",
+      relayIntro:
+        "Las conexiones por relay necesitarán una invitación. Las conexiones por LAN y Tailscale siguen abiertas. Esto no se puede deshacer.",
+      relayConfirm: "Exigir invitaciones",
+      relayConfirming: "Actualizando...",
       staysConnected: "Siguen conectados",
       disconnects: "Se desconectan",
-      confirm: "Activar la protección",
-      confirming: "Activando...",
-      introPassword:
-        "Las cuentas invitadas y quien tenga la contraseña pueden conectarse. Los demás pueden reconectarse con una invitación o la contraseña.",
       clientsLoading: "Comprobando quién está conectado...",
       clientsUnavailable:
         "No se pudo comprobar quién está conectado. Algunas conexiones podrían desconectarse.",
@@ -2314,10 +2319,14 @@ export const es: TranslationResources = {
       hide: "Ocultar contraseña",
       setInfo:
         "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán esta contraseña. Este dispositivo seguirá conectado.",
+      setInfoAccessControl:
+        "Una contraseña mantiene activado el control de acceso. Los demás dispositivos remotos se desconectarán de inmediato y necesitarán la contraseña o una invitación. Este dispositivo seguirá conectado.",
       changeInfo:
         "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán la nueva contraseña. Este dispositivo seguirá conectado.",
       removeWarning:
         "Cualquiera con un enlace de emparejamiento o acceso a la red podrá conectarse sin contraseña.",
+      removeWarningKeepsAccessControl:
+        "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación.",
       fields: {
         current: "Contraseña actual",
         new: "Nueva contraseña",
@@ -2444,16 +2453,25 @@ export const es: TranslationResources = {
     inviteRequired: {
       title: "Invitación requerida",
       description:
-        "{{hostName}} solo acepta cuentas invitadas. Pide una invitación a un propietario.",
+        "Solo las cuentas invitadas pueden usar {{hostName}}. Pide una invitación a un propietario.",
     },
     accessRevoked: {
       title: "Acceso revocado",
       description: "Un propietario eliminó tu acceso a este host. Pídele una nueva invitación.",
     },
-    deviceNotRecognized: {
-      title: "Dispositivo no reconocido",
+    deviceRevoked: {
+      title: "Acceso del dispositivo revocado",
       description:
-        "{{hostName}} no reconoce este dispositivo. Pide una nueva invitación a un propietario.",
+        "Este dispositivo ya no tiene acceso a {{hostName}}. Pide una nueva invitación a un propietario.",
+    },
+    deviceNotVerified: {
+      title: "No se pudo verificar el dispositivo",
+      description:
+        "No se pudo verificar este dispositivo en {{hostName}}. Pide una nueva invitación a un propietario.",
+    },
+    inviteUsed: {
+      title: "Invitación ya usada",
+      description: "Esta invitación ya se usó o se canceló. Pide una nueva a un propietario.",
     },
     inviteExpired: {
       title: "Invitación caducada",
@@ -2482,6 +2500,7 @@ export const es: TranslationResources = {
       pairLink: "Pegar enlace de invitación",
       scanQr: "Escanear código QR",
       checkForUpdates: "Buscar actualizaciones",
+      openSignIn: "Iniciar sesión",
     },
     passwordSheet: {
       title: "Contraseña para {{hostName}}",
@@ -2493,6 +2512,7 @@ export const es: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "este host",
     hostPassword: {
       title: "Contraseña de {{host}}",
       label: "Contraseña del host",

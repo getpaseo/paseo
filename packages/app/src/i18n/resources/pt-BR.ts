@@ -2196,7 +2196,7 @@ export const ptBR: TranslationResources = {
       role: "Função",
       roleHint: "Proprietários podem convidar pessoas e gerenciar o acesso",
       openRouteWarning:
-        "A proteção está desativada. Qualquer pessoa com este endereço pode se conectar como proprietária até você ativar a proteção.",
+        "O controle de acesso está desativado. Qualquer pessoa com este endereço pode se conectar como proprietária até você ativá-lo.",
       connection: "Conexão",
       direct: "Direta",
       create: "Criar convite",
@@ -2220,7 +2220,7 @@ export const ptBR: TranslationResources = {
       noLink: "O endereço do host mudou enquanto o convite era criado. Tente novamente.",
     },
     access: {
-      title: "Acesso",
+      title: "Controle de acesso",
       passwordLabel: "Senha",
       passwordNotSetSummary: "Não definida",
       passwordNotSetHint: "Qualquer pessoa com um link de pareamento pode conectar",
@@ -2230,12 +2230,14 @@ export const ptBR: TranslationResources = {
       passwordEnvHint: "Controlada por PASEO_PASSWORD neste host",
       yourAccountTitle: "Sua conta",
       sharedTitle: "Acesso compartilhado",
-      protectionLabel: "Proteção",
-      protectionHint: "Somente contas convidadas podem se conectar",
-      relayOnlyLabel: "Somente com convite pelo relay",
-      relayOnlyHint: "Direto e Tailscale continuam abertos",
-      protectionHintPassword: "Contas convidadas e quem tem a senha podem se conectar",
-      relayOnlyHintPassword: "O relay exige um convite ou a senha",
+      enableLabel: "Ativar o controle de acesso",
+      enableHint: "Somente contas convidadas podem se conectar",
+      enableHintPassword: "Contas convidadas e quem tem a senha podem se conectar",
+      enableEnvHint: "Controlado por PASEO_PASSWORD",
+      relayUpgradeLabel: "Links de relay antigos ainda conectam sem convite.",
+      relayUpgradeAction: "Exigir convites pelo relay",
+      relayLatchWarning:
+        "Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
       roleOwner: "Proprietário",
       roleCollaborator: "Colaborador",
       deviceCountNone: "Nenhum dispositivo",
@@ -2251,12 +2253,13 @@ export const ptBR: TranslationResources = {
       inviteeUnnamed: "Conta convidada",
       loading: "Carregando acesso...",
       loadError: "Não foi possível carregar o acesso",
-      turnOffProtectionTitle: "Desativar a proteção?",
-      turnOffProtectionMessage:
-        "Qualquer pessoa com um link ou acesso à rede poderá se conectar sem convite.",
-      turnOffProtectionConfirm: "Desativar",
-      turnOffProtectionMessagePassword: "Qualquer pessoa com a senha pode se conectar sem convite.",
-      turnOffProtectionRelayNote: "Somente com convite via relay continua ativado.",
+      disableTitle: "Desativar o controle de acesso?",
+      disableMessage: "Qualquer pessoa na sua rede poderá se conectar sem convite.",
+      disableRelayNote: "Conexões pelo relay continuam exigindo convite.",
+      disableConfirm: "Desativar",
+      disableRemovePasswordMessage:
+        "Qualquer pessoa na sua rede poderá se conectar sem convite, e a senha do host será removida.",
+      disabling: "Desativando...",
       otherConnectionsTitle: "Outras conexões",
       revokeDeviceTitle: "Revogar {{name}}?",
       revokeDeviceMessage: "Este dispositivo é desconectado e perde o acesso.",
@@ -2266,19 +2269,22 @@ export const ptBR: TranslationResources = {
       revokeInviteTitle: "Revogar o convite de {{name}}?",
       revokeInviteMessage: "O link do convite deixa de funcionar.",
       revokePasswordNote: "Quem tiver a senha do host ainda pode se conectar.",
-      protectionError: "Não foi possível alterar a proteção",
+      changeError: "Não foi possível alterar o controle de acesso",
       revokeError: "Não foi possível revogar",
     },
-    protection: {
-      title: "Ativar a proteção",
-      intro:
+    accessImpact: {
+      enableTitle: "Ativar o controle de acesso",
+      enableIntro:
         "Somente contas convidadas podem se conectar. As demais podem se reconectar com um convite.",
+      enableConfirm: "Ativar o controle de acesso",
+      enabling: "Ativando...",
+      relayTitle: "Exigir convites pelo relay",
+      relayIntro:
+        "Conexões pelo relay vão precisar de um convite. Conexões por LAN e Tailscale continuam abertas. Isso não pode ser desfeito.",
+      relayConfirm: "Exigir convites",
+      relayConfirming: "Atualizando...",
       staysConnected: "Continuam conectados",
       disconnects: "São desconectados",
-      confirm: "Ativar a proteção",
-      confirming: "Ativando...",
-      introPassword:
-        "Contas convidadas e quem tem a senha podem se conectar. Os demais podem se reconectar com um convite ou a senha.",
       clientsLoading: "Verificando quem está conectado...",
       clientsUnavailable:
         "Não foi possível verificar quem está conectado. Algumas conexões podem ser desconectadas.",
@@ -2297,10 +2303,14 @@ export const ptBR: TranslationResources = {
       hide: "Ocultar senha",
       setInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão desta senha. Este dispositivo permanece conectado.",
+      setInfoAccessControl:
+        "Uma senha mantém o controle de acesso ativado. Outros dispositivos remotos desconectam imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
       changeInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão da nova senha. Este dispositivo permanece conectado.",
       removeWarning:
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
+      removeWarningKeepsAccessControl:
+        "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite.",
       fields: {
         current: "Senha atual",
         new: "Nova senha",
@@ -2424,16 +2434,26 @@ export const ptBR: TranslationResources = {
     },
     inviteRequired: {
       title: "Convite necessário",
-      description: "{{hostName}} só aceita contas convidadas. Peça um convite a um proprietário.",
+      description:
+        "Apenas contas convidadas podem usar {{hostName}}. Peça um convite a um proprietário.",
     },
     accessRevoked: {
       title: "Acesso revogado",
       description: "Um proprietário removeu seu acesso a este host. Peça um novo convite.",
     },
-    deviceNotRecognized: {
-      title: "Dispositivo não reconhecido",
+    deviceRevoked: {
+      title: "Acesso do dispositivo revogado",
       description:
-        "{{hostName}} não reconhece este dispositivo. Peça um novo convite a um proprietário.",
+        "Este dispositivo não tem mais acesso a {{hostName}}. Peça um novo convite a um proprietário.",
+    },
+    deviceNotVerified: {
+      title: "Falha na verificação do dispositivo",
+      description:
+        "Não foi possível verificar este dispositivo em {{hostName}}. Peça um novo convite a um proprietário.",
+    },
+    inviteUsed: {
+      title: "Convite já usado",
+      description: "Este convite já foi usado ou cancelado. Peça um novo a um proprietário.",
     },
     inviteExpired: {
       title: "Convite expirado",
@@ -2462,6 +2482,7 @@ export const ptBR: TranslationResources = {
       pairLink: "Colar link de convite",
       scanQr: "Escanear código QR",
       checkForUpdates: "Verificar atualizações",
+      openSignIn: "Entrar",
     },
     passwordSheet: {
       title: "Senha para {{hostName}}",
@@ -2473,6 +2494,7 @@ export const ptBR: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "este host",
     hostPassword: {
       title: "Senha de {{host}}",
       label: "Senha do host",
