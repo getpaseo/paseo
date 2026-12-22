@@ -1,4 +1,5 @@
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plugin/server/provider";
@@ -55,6 +56,10 @@ describe("provider snapshot manager instances", () => {
 
   const workEntry = async () =>
     (await manager.listProviders({ wait: true })).find((entry) => entry.provider === "work");
+
+  function publishedWorkEntry(snapshot = manager.getSnapshot()) {
+    return snapshot.records.find((record) => record.entry.provider === "work")?.entry;
+  }
 
   beforeEach(async () => {
     vi.stubEnv("INSTANCE_AMBIENT", "ambient-login");
@@ -330,11 +335,43 @@ describe("provider snapshot manager instances", () => {
 
     await manager.setInstanceSecrets("work", { apiKey: "sk" });
 
-    const published = manager.getSnapshot().records.map((record) => record.entry);
-    expect(published.find((entry) => entry.provider === "work")).toMatchObject({
+    expect(publishedWorkEntry()).toMatchObject({
       enabled: false,
       instanceSettings: { secretStatus: { apiKey: true } },
     });
+  });
+
+  test("an instance that cannot launch carries its settings from the first outcome on", async () => {
+    const storage = createProviderInstanceStorage({ paseoHome: home });
+    manager.destroy();
+    manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      // Reading which secrets are set is slower than finding out that one is missing.
+      instanceStorage: {
+        directoryPath: (id) => storage.directoryPath(id),
+        forInstance(id, baseProvider) {
+          const state = storage.forInstance(id, baseProvider);
+          return {
+            ...state,
+            async secretStatus(keys) {
+              await delay(100);
+              return state.secretStatus(keys);
+            },
+          };
+        },
+      },
+    });
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    useInstance();
+    const outcomes: unknown[] = [];
+    manager.on("change", ({ current }) => {
+      const entry = publishedWorkEntry(current);
+      if (entry?.status === "error") outcomes.push(entry.instanceSettings?.secretStatus);
+    });
+
+    await workEntry();
+
+    expect(outcomes[0]).toEqual({ apiKey: false });
   });
 
   test("an instance keeps its settings while it reloads and after a relabel", async () => {
@@ -345,15 +382,15 @@ describe("provider snapshot manager instances", () => {
 
     useInstance("inst", "Renamed");
 
-    const entry = manager.getSnapshot().records.find((r) => r.entry.provider === "work")?.entry;
-    expect(entry).toMatchObject({
+    expect(publishedWorkEntry()).toMatchObject({
       label: "Renamed",
       instanceSettings: { secretStatus: { apiKey: true } },
     });
     manager.invalidateProviders(["work"]);
-    expect(
-      manager.getSnapshot().records.find((r) => r.entry.provider === "work")?.entry,
-    ).toMatchObject({ status: "loading", instanceSettings: { secretStatus: { apiKey: true } } });
+    expect(publishedWorkEntry()).toMatchObject({
+      status: "loading",
+      instanceSettings: { secretStatus: { apiKey: true } },
+    });
   });
 
   test("built-in providers take their instance hooks from the manager's options", async () => {

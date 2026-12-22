@@ -57,6 +57,7 @@ import {
   type ProviderDefinition,
 } from "./provider-registry.js";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
+import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
 import { applyMutableProviderConfigToOverrides } from "../daemon-config-store.js";
 import {
   formatProviderDiagnostic,
@@ -75,6 +76,7 @@ import {
   type ProviderInstancePort,
   type ProviderInstanceStorage,
 } from "./provider-instances/index.js";
+import { LatestReading } from "./latest-reading.js";
 import { ProviderInstallations } from "./provider-installation/provider-installations.js";
 import {
   ProviderRefreshSchedule,
@@ -302,9 +304,6 @@ interface RegistryGeneration {
   shownModels: ReadonlyMap<AgentProvider, readonly string[]>;
 }
 
-/** What a snapshot says about an instance, read whether or not its catalogue can be. */
-type InstanceDescription = Pick<ProviderSnapshotEntry, "instanceSettings" | "signInCommand">;
-
 interface Target {
   bindings: Map<AgentProvider, CatalogBinding>;
   snapshot: ProviderSnapshot;
@@ -341,10 +340,12 @@ export class ProviderSnapshotManager {
   private readonly openCodeBridge?: OpenCodeBridge;
   private readonly instanceStorage?: ProviderInstanceStorage;
   private readonly builtinInstanceHooks?: Record<string, ProviderInstanceHooks>;
-  /** Keyed by port, so a reconfigured instance never shows what described its predecessor. */
-  private readonly instanceDescriptions = new WeakMap<ProviderInstancePort, InstanceDescription>();
-  /** The newest description in flight per port; an older one never overwrites it. */
-  private readonly describingInstances = new WeakMap<ProviderInstancePort, Promise<void>>();
+  // Keyed by port, so a reconfigured instance never shows what was read from its predecessor.
+  private readonly instanceSettings = new LatestReading<
+    ProviderInstancePort,
+    ProviderInstanceSettingsSnapshot
+  >();
+  private readonly signInCommands = new LatestReading<ProviderInstancePort, string>();
   private readonly isDev: boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -1251,10 +1252,11 @@ export class ProviderSnapshotManager {
       throw new Error(`Provider "${provider}" has no configurable instance settings`);
     }
     const secretStatus = await port.setSecrets(updates);
-    this.invalidateProviders([provider]);
     const definition = this.generation.definitions[provider];
     if (definition) {
-      await this.describeInstance(provider, definition);
+      await this.readInstanceSettings(provider, definition);
+      this.invalidateProviders([provider]);
+      await this.readSignInCommand(provider, definition);
       const base = definition.derivedFromProviderId;
       this.events.emit("instance-secrets-changed", base ? [provider, base] : [provider]);
     }
@@ -1551,10 +1553,9 @@ export class ProviderSnapshotManager {
     const label = definition?.label ?? record.entry.label;
     const description = definition?.description ?? record.entry.description;
     const port = definition?.instancePort;
-    const described = port ? this.instanceDescriptions.get(port) : undefined;
-    const instanceSettings = described?.instanceSettings;
+    const instanceSettings = port ? this.instanceSettings.get(port) : undefined;
     // A disabled provider offers nothing to run.
-    const signInCommand = definition?.enabled ? described?.signInCommand : undefined;
+    const signInCommand = port && definition?.enabled ? this.signInCommands.get(port) : undefined;
     const matchesPublished = (entry: ProviderSnapshotEntry) =>
       isDeepStrictEqual(entry.instanceSettings, instanceSettings) &&
       entry.signInCommand === signInCommand &&
@@ -1635,9 +1636,8 @@ export class ProviderSnapshotManager {
       promise: Promise.resolve(),
     };
     bindings.set(options.provider, binding);
-    // Beside the catalogue, not ahead of it, and for disabled providers too: a client can ask for
-    // what an instance is missing, and a slow sign-in command never holds up discovery.
-    const described = this.describeInstance(
+    // Beside the catalogue, not ahead of it: a slow hook never holds up discovery.
+    const signIn = this.readSignInCommand(
       options.provider,
       this.generation.definitions[options.provider]!,
     );
@@ -1645,7 +1645,7 @@ export class ProviderSnapshotManager {
       { ...options, refresh: binding.refresh, retryError: binding.retryError },
       binding,
     );
-    binding.promise = Promise.all([described, resolved]).then(() => undefined);
+    binding.promise = Promise.all([signIn, resolved]).then(() => undefined);
     return binding.promise;
   }
 
@@ -1656,6 +1656,9 @@ export class ProviderSnapshotManager {
     const { provider, snapshotCwd, refresh } = options;
     const definition = this.generation.definitions[provider]!;
     this.getOrCreateTarget(snapshotCwd);
+    // Ahead of the catalogue, and for disabled providers too, so every outcome carries the settings
+    // and a client can ask for what is missing.
+    await this.readInstanceSettings(provider, definition);
     if (!definition.enabled) return;
     const initial = this.generation.providerStates.get(provider)!.initial.entry;
     const currentBinding = () => this.targets.get(snapshotCwd)?.bindings.get(provider);
@@ -1796,48 +1799,46 @@ export class ProviderSnapshotManager {
     return probe;
   }
 
-  private describeInstance(provider: AgentProvider, definition: ProviderDefinition): Promise<void> {
+  private readInstanceSettings(
+    provider: AgentProvider,
+    definition: ProviderDefinition,
+  ): Promise<void> {
     const port = definition.instancePort;
     if (!port) return Promise.resolve();
-    const describing: Promise<void> = Promise.all([
-      this.describeSettings(provider, port),
-      definition.enabled ? this.readSignInCommand(provider, port) : undefined,
-    ]).then(([instanceSettings, signInCommand]) => {
-      const newest = this.describingInstances.get(port);
-      if (newest !== describing) return newest;
-      this.instanceDescriptions.set(port, {
-        ...(instanceSettings ? { instanceSettings } : {}),
-        ...(signInCommand ? { signInCommand } : {}),
-      });
-      this.publishTargets(this.targets.keys());
-      return undefined;
-    });
-    this.describingInstances.set(port, describing);
-    // Resolving for the command runs provider hooks, which shutdown waits for like a probe.
-    return this.trackProbe(describing);
-  }
-
-  private async describeSettings(provider: AgentProvider, port: ProviderInstancePort) {
-    try {
-      return await port.describeSettings();
-    } catch (error) {
-      this.logger.warn({ err: error, provider }, "Failed to describe provider instance settings");
-      return undefined;
-    }
+    const load = async () => {
+      try {
+        return await port.describeSettings();
+      } catch (error) {
+        this.logger.warn({ err: error, provider }, "Failed to describe provider instance settings");
+        return undefined;
+      }
+    };
+    return this.instanceSettings.read(port, load, () => this.publishTargets(this.targets.keys()));
   }
 
   /** Omitted when the instance cannot resolve, such as while a required secret is missing. */
-  private async readSignInCommand(provider: AgentProvider, port: ProviderInstancePort) {
-    try {
-      return await withTimeout(
-        port.signInCommand(),
-        this.refreshTimeoutMs,
-        `Timed out resolving the ${provider} sign-in command`,
-      );
-    } catch (error) {
-      this.logger.warn({ err: error, provider }, "Failed to resolve provider sign-in command");
-      return undefined;
-    }
+  private readSignInCommand(
+    provider: AgentProvider,
+    definition: ProviderDefinition,
+  ): Promise<void> {
+    const port = definition.instancePort;
+    if (!port || !definition.enabled) return Promise.resolve();
+    const load = async () => {
+      try {
+        return await withTimeout(
+          port.signInCommand(),
+          this.refreshTimeoutMs,
+          `Timed out resolving the ${provider} sign-in command`,
+        );
+      } catch (error) {
+        this.logger.warn({ err: error, provider }, "Failed to resolve provider sign-in command");
+        return undefined;
+      }
+    };
+    // Resolving for the command runs provider hooks, which shutdown waits for like a probe.
+    return this.trackProbe(
+      this.signInCommands.read(port, load, () => this.publishTargets(this.targets.keys())),
+    );
   }
 
   private async refreshProvider(options: {
