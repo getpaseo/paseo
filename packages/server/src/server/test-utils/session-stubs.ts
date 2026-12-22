@@ -84,16 +84,8 @@ export function asAgentStorage(stub: {
       );
     },
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
-    listIdsByPrefix: async function (prefix) {
-      return (await this.listAll())
-        .filter((record) => !record.internal && record.id.startsWith(prefix))
-        .map((record) => record.id);
-    },
-    listIdsByTitle: async function (title) {
-      return (await this.listAll())
-        .filter((record) => !record.internal && record.title === title)
-        .map((record) => record.id);
-    },
+    listIdsByPrefix: async () => [],
+    listIdsByTitle: async () => [],
     listByProviderSession: async () => [],
     readImportHoldings: async () => ({ sessions: [], restorableAgentIds: new Set<string>() }),
     listByWorkspace: async () => [],

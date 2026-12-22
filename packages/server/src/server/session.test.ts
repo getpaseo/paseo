@@ -6786,6 +6786,8 @@ function createStoredAgentSessionFixture(options: {
     agentStorage: {
       get: async (agentId: string) => storedById.get(agentId) ?? null,
       listAll: async () => [...storedById.values()],
+      // Tests here ask for agents by their full ID.
+      listIdsByPrefix: async (agentId: string) => (storedById.has(agentId) ? [agentId] : []),
     },
     workspaceRegistry: { get: async () => workspace },
     projectRegistry: { get: async () => project },
