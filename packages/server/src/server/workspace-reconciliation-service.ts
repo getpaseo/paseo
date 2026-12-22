@@ -144,6 +144,12 @@ type DirectoryInspection = DirectoryState | CheckoutDirectory;
 
 export type DirectoryState = "directory" | "missing" | "unreadable";
 
+class WorkspaceReconciliationDisposedError extends Error {
+  constructor() {
+    super("Workspace reconciliation is disposed");
+  }
+}
+
 export class WorkspaceReconciliationService {
   // Timed-out fs operations retain their slot until the OS returns. Never use
   // the deadline to admit more work into libuv's shared threadpool.
@@ -177,6 +183,8 @@ export class WorkspaceReconciliationService {
   private disposed = false;
   private started = false;
   private activePass: Promise<void> | null = null;
+  private readonly disposeController = new AbortController();
+  private readonly pendingCheckoutReads = new Set<Promise<unknown>>();
   // Watched roots whose `.git` changed since the last observed pass. A metadata
   // pass reads only these; the periodic full pass covers everything else.
   private readonly changedRoots = new Set<string>();
@@ -243,11 +251,12 @@ export class WorkspaceReconciliationService {
   }
 
   /**
-   * Stops reconciliation. Resolves once the pass under way has ended, so no Git command it started
-   * still holds a project directory open.
+   * Stops reconciliation and cancels its queued Git commands. Resolves once the pass and every
+   * checkout read under way have ended, so none of its Git processes holds a directory open.
    */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.disposeController.abort(new WorkspaceReconciliationDisposedError());
     this.wakeInspectionWaiters();
     this.unsubscribeRegistry?.();
     this.unsubscribeRegistry = null;
@@ -258,6 +267,8 @@ export class WorkspaceReconciliationService {
     for (const { watcher } of this.watchers) watcher.close();
     this.watchers.length = 0;
     await this.activePass;
+    // A pass ends at its first rejected read, which can leave sibling reads running.
+    await Promise.allSettled(this.pendingCheckoutReads);
   }
 
   /**
@@ -503,7 +514,7 @@ export class WorkspaceReconciliationService {
             ),
           );
         } catch (error) {
-          if (this.disposed) return;
+          if (error instanceof WorkspaceReconciliationDisposedError) return;
           this.logger.warn(
             { err: error, rootPath },
             "Skipped workspace reconciliation after Git read failed",
@@ -555,7 +566,7 @@ export class WorkspaceReconciliationService {
             fields,
           });
         } catch (error) {
-          if (this.disposed) return;
+          if (error instanceof WorkspaceReconciliationDisposedError) return;
           this.logger.warn(
             { err: error, workspaceId: workspace.workspaceId, cwd: workspace.cwd },
             "Skipped unowned workspace reconciliation after Git read failed",
@@ -816,11 +827,23 @@ export class WorkspaceReconciliationService {
         mainRepoRoot: null,
       };
     }
-    // Reads still queued behind the concurrency limit when dispose arrives must not start.
-    if (this.disposed) throw new Error("Workspace reconciliation is disposed");
+    const { signal } = this.disposeController;
+    // Reads still waiting on the concurrency limit when dispose arrives must not start.
+    signal.throwIfAborted();
     // Reconciliation converges in the background; it must not queue ahead of
     // Git work a user is waiting for.
-    return this.workspaceGitService.getCheckout(cwd, { priority: "background", readSession });
+    const read = this.workspaceGitService.getCheckout(cwd, {
+      priority: "background",
+      readSession,
+      signal,
+    });
+    this.pendingCheckoutReads.add(read);
+    const [result] = await Promise.allSettled([read]);
+    this.pendingCheckoutReads.delete(read);
+    // A read that outlived disposal may have had commands cancelled, so its answer can be partial.
+    signal.throwIfAborted();
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
   }
 
   private wakeInspectionWaiters(): void {

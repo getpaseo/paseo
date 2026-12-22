@@ -1241,7 +1241,7 @@ describe("paseo daemon bootstrap", () => {
   });
 
   test.each(["a failed start", "stop"] as const)(
-    "%s leaves no Git command queued or running",
+    "%s waits for the checkout read under way",
     async (ending) => {
       const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-git-teardown-"));
       onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true }));
@@ -1259,12 +1259,7 @@ describe("paseo daemon bootstrap", () => {
           }),
         ),
       );
-      const gitCommands = () => {
-        const { active, pending } = snapshotGitCommandRuntimeMetrics();
-        return { active, pending };
-      };
-      await vi.waitFor(() => expect(gitCommands()).toEqual({ active: 0, pending: 0 }));
-      onTestFinished(() => configureGitProcessPolicy(DEFAULT_GIT_PROCESS_POLICY));
+      const read = gate();
       const speech = createSpeechService({ logger: pino({ level: "silent" }) });
       const daemon = await createPaseoDaemon(
         {
@@ -1276,13 +1271,16 @@ describe("paseo daemon bootstrap", () => {
           agentStoragePath: path.join(paseoHome, "agents"),
           relayEnabled: false,
           appBaseUrl: "https://app.paseo.sh",
-          // One command a second, so the background read is still queued when the daemon ends.
-          git: { maxProcessConcurrency: 1, maxProcessesPerSecond: 1 },
         },
         pino({ level: "silent" }),
         {
           builtinPlugins: new BuiltinPluginLoader(undefined, []),
           lazyTerminalWorker: true,
+          getCheckoutIdentity: async (_cwd, context) => {
+            // Reconciliation reads carry a session; first-boot materialization does not.
+            if (context?.readSession) await read.pass();
+            return { isGit: false };
+          },
           speechService:
             ending === "stop"
               ? speech
@@ -1295,17 +1293,26 @@ describe("paseo daemon bootstrap", () => {
         },
       );
       onTestFinished(async () => {
+        read.release();
         await Promise.allSettled([daemon.stop()]);
       });
+      await read.entered;
 
-      if (ending === "stop") {
-        await daemon.start();
-        await daemon.stop();
-      } else {
-        await expect(daemon.start()).rejects.toThrow("speech failed to start");
-      }
-
-      expect(gitCommands()).toEqual({ active: 0, pending: 0 });
+      let ended = false;
+      const teardown = (async () => {
+        if (ending === "stop") {
+          await daemon.start();
+          await daemon.stop();
+        } else {
+          await expect(daemon.start()).rejects.toThrow("speech failed to start");
+        }
+        ended = true;
+      })();
+      // Longer than this daemon takes to start and stop, so only the held read can delay it.
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(ended).toBe(false);
+      read.release();
+      await teardown;
     },
   );
 

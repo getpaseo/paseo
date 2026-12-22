@@ -251,6 +251,27 @@ describe("runGitCommand", () => {
     expect(fakeSpawnController.activeCount).toBe(0);
   });
 
+  it("never spawns a queued command whose signal aborted while it waited", async () => {
+    const { runGitCommand } = await loadRunGitCommand(1);
+    const controller = new AbortController();
+    const reason = new Error("caller is gone");
+
+    // Long enough that the first command is still running when the abort lands.
+    enqueueSpawnBehaviors({ delayMs: 200 });
+
+    const running = runGitCommand(["status"], { cwd: process.cwd(), signal: controller.signal });
+    const queued = runGitCommand(["status"], { cwd: process.cwd(), signal: controller.signal });
+    await vi.waitFor(() => expect(fakeSpawnController.processes).toHaveLength(1));
+    controller.abort(reason);
+
+    await expect(queued).rejects.toBe(reason);
+    await expect(running).resolves.toMatchObject({ exitCode: 0 });
+    expect(fakeSpawnController.processes).toHaveLength(1);
+
+    await runGitCommand(["status"], { cwd: process.cwd() });
+    expect(fakeSpawnController.processes).toHaveLength(2);
+  });
+
   it("kills timed out processes and releases the limiter slot", async () => {
     const { runGitCommand } = await loadRunGitCommand(1);
 

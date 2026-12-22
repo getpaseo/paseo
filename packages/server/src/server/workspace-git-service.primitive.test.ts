@@ -471,6 +471,22 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     service.dispose();
   });
 
+  test("getCheckout starts no Git command once its signal aborts", async () => {
+    const service = createService({
+      getCheckoutIdentity: async (cwd, context): Promise<CheckoutIdentity> => {
+        await context?.runGitCommand?.(["version"], { cwd });
+        return { isGit: false };
+      },
+    });
+    const reason = new Error("caller is gone");
+
+    await expect(service.getCheckout(REPO_CWD, { signal: AbortSignal.abort(reason) })).rejects.toBe(
+      reason,
+    );
+
+    service.dispose();
+  });
+
   test("getSnapshot returns the current snapshot without shelling out", async () => {
     let nowMs = Date.parse("2026-04-12T00:00:00.000Z");
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));

@@ -908,23 +908,36 @@ describe("WorkspaceReconciliationService", () => {
     expect(maxInFlight).toBe(4);
   });
 
-  test("dispose resolves after the Git reads under way and starts no more", async () => {
-    const { projects, projectRegistry, workspaceRegistry } = createTestRegistries();
-    for (let index = 0; index < 6; index++) {
-      projects.set(
-        `p${index}`,
-        createPersistedProjectRecord({
-          projectId: `p${index}`,
-          rootPath: `/reconcile/dispose/${index}`,
-          kind: "non_git",
-          displayName: `project-${index}`,
+  test("dispose cancels queued Git reads and waits for every one under way", async () => {
+    const { projects, workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    const root = "/reconcile/dispose";
+    projects.set(
+      "p1",
+      createPersistedProjectRecord({
+        projectId: "p1",
+        rootPath: root,
+        kind: "non_git",
+        displayName: "project",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    for (let index = 0; index < 5; index++) {
+      workspaces.set(
+        `w${index}`,
+        createPersistedWorkspaceRecord({
+          workspaceId: `w${index}`,
+          projectId: "p1",
+          cwd: `${root}/worktree-${index}`,
+          kind: "directory",
+          displayName: `worktree-${index}`,
           createdAt: timestamp,
           updatedAt: timestamp,
         }),
       );
     }
-    const reads: string[] = [];
-    const released = deferred();
+    const siblingReads: Array<ReturnType<typeof deferred>> = [];
+    const signals: AbortSignal[] = [];
     const { logger, warnRecords } = createCapturingLogger();
     const service = new WorkspaceReconciliationService({
       projectRegistry,
@@ -932,27 +945,33 @@ describe("WorkspaceReconciliationService", () => {
       logger,
       inspectDirectory: async () => "directory",
       workspaceGitService: {
-        async getCheckout(cwd) {
-          reads.push(cwd);
-          await released.promise;
+        async getCheckout(cwd, options) {
+          if (options?.signal) signals.push(options.signal);
+          if (cwd === root) return createCheckout(cwd);
+          const read = deferred();
+          siblingReads.push(read);
+          await read.promise;
           return createCheckout(cwd);
         },
       },
     });
     const pass = service.reconcileNow();
-    await vi.waitFor(() => expect(reads).toHaveLength(4));
+    await vi.waitFor(() => expect(siblingReads).toHaveLength(4));
 
     let disposed = false;
-    const disposal = Promise.resolve(service.dispose()).then(() => {
+    const disposal = service.dispose().then(() => {
       disposed = true;
       return;
     });
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true, true, true, true]);
+    // The freed slot goes to the fifth read, which is refused and ends the pass early.
+    siblingReads[0].resolve();
     await new Promise((resolve) => setImmediate(resolve));
     expect(disposed).toBe(false);
-    released.resolve();
+    for (const read of siblingReads) read.resolve();
     await disposal;
 
-    expect(reads).toHaveLength(4);
+    expect(siblingReads).toHaveLength(4);
     expect(warnRecords).toEqual([]);
     await pass;
   });

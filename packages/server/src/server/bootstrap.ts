@@ -151,6 +151,7 @@ import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
 import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "./agent/provider-refresh-schedule.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
+import type { getCheckoutIdentity } from "../utils/checkout-git.js";
 import { SqliteWorkspaceRegistry, workspaceRegistrySchema } from "./sqlite-workspace-registry.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
 import { FileBackedProjectRegistry, type WorkspaceArchiveContext } from "./workspace-registry.js";
@@ -505,6 +506,7 @@ export interface PaseoDaemonDependencies {
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
   speechService?: SpeechService;
+  getCheckoutIdentity?: typeof getCheckoutIdentity;
   getTailscaleNetwork?: () => TailscaleNetwork;
   hubRelationshipRemote?: HubRelationshipRemote;
   hubRelationshipClock?: HubRelationshipClock;
@@ -1209,6 +1211,9 @@ async function assemblePaseoDaemon({
     worktreesRoot: config.worktreesRoot,
     deps: {
       forgeResolver,
+      ...(dependencies.getCheckoutIdentity
+        ? { getCheckoutIdentity: dependencies.getCheckoutIdentity }
+        : {}),
     },
   });
   const workspaceRuntimeStore = createWorkspaceRuntimeStore();
@@ -1410,14 +1415,15 @@ async function assemblePaseoDaemon({
   });
   // Its pass runs Git in project directories and writes the registries, so both teardown paths
   // wait for it before they close the database and hand those directories back.
+  let reconciliationDisposal: Promise<void> | null = null;
   const disposeWorkspaceReconciliation = () =>
-    withTimeout({
+    (reconciliationDisposal ??= withTimeout({
       promise: workspaceReconciliation.dispose(),
       timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
       label: "finish workspace reconciliation",
     }).catch((error) =>
       logger.warn({ err: error }, "Workspace reconciliation did not finish before shutdown"),
-    );
+    ));
   await workspaceReconciliation.start();
   void workspaceReconciliation.reconcileNow().catch((error) => {
     logger.warn({ err: error }, "Initial workspace reconciliation failed");
