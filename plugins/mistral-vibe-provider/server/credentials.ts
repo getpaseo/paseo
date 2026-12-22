@@ -93,8 +93,8 @@ export interface UsageEnvironment {
   homeDir: string;
   /** Current wall-clock time in milliseconds. */
   now: () => number;
-  /** Read a secret stored under `(service, account)` in the OS keyring, if any. */
-  readKeyring(service: string, account: string): Promise<string | undefined>;
+  /** Read a secret stored under `(service, account)` in the OS keyring, when supported on this platform. */
+  readKeyring?: (service: string, account: string) => Promise<string | undefined>;
 }
 
 export type ReopenedLogin =
@@ -122,48 +122,57 @@ interface PersistedAuthMechanism {
 
 type ApiKeyInput = Exclude<UsageInput, { store: "oidc" }>;
 
-async function readSystemKeyring(
+async function readDarwinKeychain(service: string, account: string): Promise<string | undefined> {
+  try {
+    // The absolute path, as Vibe uses: a `security` planted on PATH must not see Keychain queries.
+    const { stdout } = await execCommand(
+      "/usr/bin/security",
+      ["find-generic-password", "-s", service, "-a", account, "-w"],
+      { timeout: KEYRING_TIMEOUT_MS },
+    );
+    return stdout.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readLinuxSecretService(
   service: string,
   account: string,
-  platform: NodeJS.Platform = process.platform,
 ): Promise<string | undefined> {
-  if (platform === "darwin") {
-    try {
-      // The absolute path, as Vibe uses: a `security` planted on PATH must not see Keychain queries.
-      const { stdout } = await execCommand(
-        "/usr/bin/security",
-        ["find-generic-password", "-s", service, "-a", account, "-w"],
-        { timeout: KEYRING_TIMEOUT_MS },
-      );
-      return stdout.trim() || undefined;
-    } catch {
-      return undefined;
-    }
+  try {
+    // `secret-tool` reads the same `service` and `username` attributes written by Python keyring.
+    const { stdout } = await execCommand(
+      "secret-tool",
+      ["lookup", "service", service, "username", account],
+      { timeout: KEYRING_TIMEOUT_MS },
+    );
+    return stdout.trim() || undefined;
+  } catch {
+    return undefined;
   }
-  if (platform === "linux") {
-    try {
-      // `secret-tool` reads the same `service` and `username` attributes written by Python keyring.
-      const { stdout } = await execCommand(
-        "secret-tool",
-        ["lookup", "service", service, "username", account],
-        { timeout: KEYRING_TIMEOUT_MS },
-      );
-      return stdout.trim() || undefined;
-    } catch {
-      return undefined;
-    }
-  }
+}
+
+function selectSystemKeyringReader(platform: NodeJS.Platform): UsageEnvironment["readKeyring"] {
+  if (platform === "darwin") return readDarwinKeychain;
+  if (platform === "linux") return readLinuxSecretService;
   return undefined;
 }
 
-export const systemEnvironment: UsageEnvironment = {
-  fetch: (input, init) => fetch(input, init),
-  platform: process.platform,
-  variables: process.env,
-  homeDir: homedir(),
-  now: Date.now,
-  readKeyring: (service, account) => readSystemKeyring(service, account),
-};
+export function createSystemEnvironment(
+  platform: NodeJS.Platform = process.platform,
+): UsageEnvironment {
+  return {
+    fetch: (input, init) => fetch(input, init),
+    platform,
+    variables: process.env,
+    homeDir: homedir(),
+    now: Date.now,
+    readKeyring: selectSystemKeyringReader(platform),
+  };
+}
+
+export const systemEnvironment: UsageEnvironment = createSystemEnvironment();
 
 function resolveVibeHome(
   variables: Readonly<Record<string, string | undefined>>,
@@ -219,15 +228,14 @@ async function readDotenvApiKey(path: string): Promise<string | undefined> {
   return content === undefined ? undefined : parseDotenvValue(content, API_KEY_ENV);
 }
 
-async function readKeyringIfSupported(
+async function readKeyring(
   env: UsageEnvironment,
   service: string,
   account: string,
   variables: Readonly<Record<string, string | undefined>> = env.variables,
 ): Promise<string | undefined> {
   if (variables["VIBE_TEST_DISABLE_KEYRING"] === "1") return undefined;
-  if (env.platform !== "darwin" && env.platform !== "linux") return undefined;
-  return env.readKeyring(service, account);
+  return env.readKeyring?.(service, account);
 }
 
 function isOidcEnabled(variables: Readonly<Record<string, string | undefined>>): boolean {
@@ -470,23 +478,13 @@ async function readOidcTokens(
     return parseMatchingOidcTokens(entries?.[OIDC_TOKEN_ENTRY], lookup);
   }
   if (lookup.tokenStore === "keyring") {
-    const raw = await readKeyringIfSupported(
-      env,
-      OIDC_KEYRING_SERVICE,
-      OIDC_TOKEN_ENTRY,
-      variables,
-    );
+    const raw = await readKeyring(env, OIDC_KEYRING_SERVICE, OIDC_TOKEN_ENTRY, variables);
     return parseMatchingOidcTokens(raw, lookup);
   }
 
   // Auto mode: consult the platform keyring (macOS Keychain / Linux Secret Service) and
   // `$VIBE_HOME/oidc_tokens.json` fallback/overflow entries using Vibe's recency rules.
-  const rawKeyring = await readKeyringIfSupported(
-    env,
-    OIDC_KEYRING_SERVICE,
-    OIDC_TOKEN_ENTRY,
-    variables,
-  );
+  const rawKeyring = await readKeyring(env, OIDC_KEYRING_SERVICE, OIDC_TOKEN_ENTRY, variables);
   const keyringTokens = parseMatchingOidcTokens(rawKeyring, lookup);
   const entries = await readOidcFileEntries(lookup.vibeHome);
   const fallbackTokens = parseMatchingOidcTokens(entries?.[OIDC_FALLBACK_ENTRY], lookup);
@@ -503,7 +501,7 @@ async function readOidcTokens(
     // Without a keyring backend, Vibe prefers `:fallback` on ties against plain `cli-oidc:v1:tokens`.
     return pickFresher(fallbackTokens, plainTokens);
   }
-  return pickFresher(overflowTokens, plainTokens) ?? fallbackTokens;
+  return pickFresher(keyringTokens, pickFresher(overflowTokens, plainTokens)) ?? fallbackTokens;
 }
 
 function selectKnownOidcTenant(
@@ -562,7 +560,7 @@ async function readApiKey(
 ): Promise<string | undefined> {
   if (input.store === "env") return env.variables[API_KEY_ENV] || undefined;
   if (input.store === "keychain") {
-    return readKeyringIfSupported(env, API_KEY_KEYRING_SERVICE, API_KEY_ENV, variables);
+    return readKeyring(env, API_KEY_KEYRING_SERVICE, API_KEY_ENV, variables);
   }
   return readDotenvApiKey(input.path);
 }

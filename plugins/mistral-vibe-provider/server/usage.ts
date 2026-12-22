@@ -19,7 +19,7 @@ import {
   type UsageEnvironment,
 } from "./credentials.js";
 
-export type { UsageEnvironment } from "./credentials.js";
+export { createSystemEnvironment, type UsageEnvironment } from "./credentials.js";
 
 const DEFAULT_API_ORIGIN = "https://api.mistral.ai";
 const BUDGET_PATH = "/v1/billing/budget";

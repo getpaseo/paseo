@@ -5,7 +5,7 @@ import { execCommand } from "@getpaseo/plugin/server";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { inputSchema, type UsageInput } from "../shared/input.js";
-import { discover, fetchUsage, type UsageEnvironment } from "./usage.js";
+import { createSystemEnvironment, discover, fetchUsage, type UsageEnvironment } from "./usage.js";
 
 // Independent literals from Mistral Vibe 3.2.7's storage contract (never imported from production).
 const VIBE_API_KEY_SERVICE = "ai.mistral.vibe";
@@ -175,20 +175,26 @@ function useCredentialStores(): CredentialStores {
   });
 
   return {
-    environment: (overrides = {}) => ({
-      fetch: async () => {
-        throw new Error("unexpected network request");
-      },
-      platform: "linux",
-      variables,
-      homeDir,
-      now: () => FIXED_NOW_MS,
-      readKeyring: async (service, account) => {
-        queries.push([service, account]);
-        return keyring.get(`${service}\0${account}`);
-      },
-      ...overrides,
-    }),
+    environment: (overrides = {}) => {
+      const platform = overrides.platform ?? "linux";
+      const hasSystemKeyring = createSystemEnvironment(platform).readKeyring !== undefined;
+      return {
+        fetch: async () => {
+          throw new Error("unexpected network request");
+        },
+        platform,
+        variables,
+        homeDir,
+        now: () => FIXED_NOW_MS,
+        readKeyring: hasSystemKeyring
+          ? async (service, account) => {
+              queries.push([service, account]);
+              return keyring.get(`${service}\0${account}`);
+            }
+          : undefined,
+        ...overrides,
+      };
+    },
     vibeHome: () => homeDir,
     envFile: () => join(homeDir, ".env"),
     oidcFile: () => join(homeDir, "oidc_tokens.json"),
@@ -306,14 +312,16 @@ describe("mistral vibe API-key credential discovery", () => {
     );
   });
 
-  it("never reads the OS keyring on Windows or when VIBE_TEST_DISABLE_KEYRING=1", async () => {
-    const win = stores.environment({
-      platform: "win32",
-      readKeyring: async () => {
-        throw new Error("Keyring read on Windows");
-      },
-    });
+  it("selects a system keyring reader only on macOS and Linux, and honors VIBE_TEST_DISABLE_KEYRING=1", async () => {
+    expect(createSystemEnvironment("darwin").readKeyring).toBeTypeOf("function");
+    expect(createSystemEnvironment("linux").readKeyring).toBeTypeOf("function");
+    expect(createSystemEnvironment("win32").readKeyring).toBeUndefined();
+
+    stores.setApiKeyring("keyring-key");
+    const win = stores.environment({ platform: "win32" });
+    expect(win.readKeyring).toBeUndefined();
     expect(await discover(GLOBAL_SCOPE, win)).toEqual([]);
+    expect(stores.keyringQueries()).toEqual([]);
 
     stores.setEnv("VIBE_TEST_DISABLE_KEYRING", "1");
     const disabled = stores.environment({
@@ -856,12 +864,9 @@ describe("mistral vibe cross-platform OIDC store precedence", () => {
   it("Windows: prefers the fresher entry between overflow and plain without calling keyring", async () => {
     const newerOverflow = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "win-ov" });
     const olderPlain = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "win-plain" });
-    const winEnv = stores.environment({
-      platform: "win32",
-      readKeyring: async () => {
-        throw new Error("Keyring must not be called on Windows");
-      },
-    });
+    stores.setOidcKeyring(makeOidcBundle({ iat: FIXED_NOW_S, nonce: "win-kr" }).json);
+    const winEnv = stores.environment({ platform: "win32" });
+    expect(winEnv.readKeyring).toBeUndefined();
 
     stores.writeOidcFile({
       [VIBE_OIDC_OVERFLOW_SLOT]: newerOverflow.json,
@@ -876,6 +881,7 @@ describe("mistral vibe cross-platform OIDC store precedence", () => {
       [VIBE_OIDC_TOKENS_SLOT]: newerPlain.json,
     });
     expect(await discoveredBearer(stores, winEnv)).toBe(newerPlain.idToken);
+    expect(stores.keyringQueries()).toEqual([]);
   });
 });
 
