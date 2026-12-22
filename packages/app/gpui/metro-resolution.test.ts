@@ -533,4 +533,28 @@ describe("GPUI Metro platform rule", () => {
       path.join(GPUI_DIR, "adapters/masked-view.jsx"),
     ]);
   });
+
+  test("GPUI resolves expo-clipboard and paste-input to the GPUI adapters", () => {
+    const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
+    const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
+      resolve: (...args: unknown[]) => unknown;
+    };
+    const resolve = (origin: string, specifier: string) => {
+      const ctx = createResolutionContext(origin, config.resolver.sourceExts, true, resolver);
+      return config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+    };
+
+    expect(resolve(path.join(APP_DIR, "src/composer/index.tsx"), "expo-clipboard")).toBe(
+      path.join(GPUI_DIR, "adapters/clipboard.js"),
+    );
+    expect(resolve(path.join(APP_DIR, "src/components/terminal-pane.tsx"), "expo-clipboard")).toBe(
+      path.join(GPUI_DIR, "adapters/clipboard.js"),
+    );
+    expect(
+      resolve(
+        path.join(APP_DIR, "src/components/ui/text-input/text-input.native.tsx"),
+        "@mattermost/react-native-paste-input",
+      ),
+    ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
+  });
 });

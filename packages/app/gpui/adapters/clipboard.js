@@ -8,9 +8,20 @@ export async function setStringAsync(value) {
 export async function hasStringAsync() {
   return (await getStringAsync()).length > 0;
 }
-export async function getImageAsync() {
-  throw new Error("Image clipboard is not implemented for GPUI yet");
+export async function hasImageAsync() {
+  return clipboard.hasImage();
 }
-export async function setImageAsync() {
-  throw new Error("Image clipboard is not implemented for GPUI yet");
+export async function getImageAsync(options) {
+  const format = options?.format;
+  const image = format ? await clipboard.getImage(format) : await clipboard.getImage();
+  if (!image) {
+    return null;
+  }
+  return {
+    data: `data:${image.mimeType};base64,${image.data}`,
+    size: { width: image.width, height: image.height },
+  };
+}
+export async function setImageAsync(base64Image) {
+  return clipboard.setImage(base64Image);
 }

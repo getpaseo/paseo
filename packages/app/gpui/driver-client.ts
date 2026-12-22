@@ -4,6 +4,17 @@ import { expect } from "vitest";
 
 export type DriverNode = TreeNode;
 
+export interface ClipboardImageResult {
+  hasImage: boolean;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  data?: string;
+  error?: string;
+}
+
+export type SetClipboardImageInput = string | { base64?: string; path?: string };
+
 export interface ElementCapture {
   /** The PNG as the renderer returned it. */
   bytes: Buffer;
@@ -94,6 +105,8 @@ export interface GpuiDriver {
   typeText(tag: number, text: string): Promise<void>;
   getText(tag: number): Promise<string>;
   replaceText(tag: number, text: string): Promise<void>;
+  clipboardImage(): Promise<ClipboardImageResult>;
+  setClipboardImage(input: SetClipboardImageInput): Promise<void>;
   openWorkspace(workspaceRow: DriverNode): Promise<void>;
   openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode>;
   /** The visible composer's input, once draft hydration has stopped replacing it. */
@@ -170,6 +183,18 @@ export async function connectGpuiDriver(options: {
     await pressKey("backspace");
     if (text) await typeText(tag, text);
     await expect.poll(() => getText(tag)).toBe(text);
+  }
+
+  function clipboardImage(): Promise<ClipboardImageResult> {
+    return request<ClipboardImageResult>("clipboardImage");
+  }
+
+  async function setClipboardImage(input: SetClipboardImageInput): Promise<void> {
+    const params = typeof input === "string" ? { base64: input } : input;
+    const result = await request<{ set: boolean; error?: string }>("setClipboardImage", params);
+    if (!result.set) {
+      throw new Error(result.error ?? "setClipboardImage failed");
+    }
   }
 
   async function openWorkspace(workspaceRow: DriverNode): Promise<void> {
@@ -276,6 +301,8 @@ export async function connectGpuiDriver(options: {
     typeText,
     getText,
     replaceText,
+    clipboardImage,
+    setClipboardImage,
     openWorkspace,
     openWorkspaceAndWaitForComposer,
     waitForComposer,
