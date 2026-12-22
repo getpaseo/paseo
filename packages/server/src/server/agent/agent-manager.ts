@@ -784,6 +784,7 @@ interface CreateAgentRegistrationOptions {
 }
 
 export interface AgentManagerOptions {
+  rewindGates?: RewindGates;
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
   clients?: ProviderClientMap;
@@ -1599,7 +1600,7 @@ export class AgentManager {
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
-  private readonly rewindGates = new RewindGates();
+  private readonly rewindGates: RewindGates;
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly stopListeners = new Set<(agentId: string) => void>();
   private queuedFollowUpHook: {
@@ -1676,6 +1677,7 @@ export class AgentManager {
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
+    this.rewindGates = options.rewindGates ?? new RewindGates();
     this.pluginLifecycle = options.pluginLifecycle;
     this.pluginSessions = options.pluginSessions;
     this.timeline = options.timeline ?? new AgentTimeline();
@@ -4576,6 +4578,8 @@ export class AgentManager {
     requestedArchivedAt: string | undefined,
     archive: () => Promise<{ archivedAt: string }>,
   ): Promise<{ archivedAt: string }> {
+    // An unreported rewind needs the lifecycle queue to reload provider history.
+    if (this.rewindGates.isClosed(agentId)) await this.rewindGates.waitUntilOpen(agentId);
     const current = this.lifecycleMutationTails.get(agentId)?.archive;
     if (current && current.requestedArchivedAt === requestedArchivedAt) return current.result;
 
@@ -5777,8 +5781,17 @@ export class AgentManager {
     };
   }
 
-  waitForPromptAdmission(agentId: string): Promise<void> {
-    return this.rewindGates.waitUntilOpen(agentId);
+  async waitForPromptAdmission(
+    agentId: string,
+    options?: { idleOnly?: boolean; switchReservationToken?: string },
+  ): Promise<void> {
+    await this.rewindGates.waitUntilOpen(agentId);
+    if (
+      options?.idleOnly &&
+      this.hasInFlightRun(agentId, { ignoreSwitchReservationToken: options.switchReservationToken })
+    ) {
+      throw new AgentTurnBusyError(`Agent ${agentId} is running`);
+    }
   }
 
   /**

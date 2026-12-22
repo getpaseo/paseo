@@ -271,14 +271,7 @@ async function startAgentRunInner(
   const steered = options?.idleOnly
     ? null
     : await steerOrReplaceActiveRun(agentManager, agentId, prompt, options, promptStart);
-  if (
-    options?.idleOnly &&
-    agentManager.hasInFlightRun(agentId, {
-      ignoreSwitchReservationToken: options.switchReservationToken,
-    })
-  ) {
-    throw new AgentTurnBusyError(`Agent ${agentId} is running`);
-  }
+  if (options?.idleOnly) await agentManager.waitForPromptAdmission(agentId, options);
   if (steered?.disposition === "steered") {
     options?.onDispatch?.("steered");
     return steered;
@@ -606,10 +599,8 @@ export async function sendPreparedPromptToAgent(
     throw error;
   }
 
-  if (params.idleOnly) await params.agentManager.waitForPromptAdmission(params.agentId);
-  if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {
-    throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
-  }
+  if (params.idleOnly)
+    await params.agentManager.waitForPromptAdmission(params.agentId, { idleOnly: true });
   if (params.sessionMode) {
     try {
       await params.agentManager.applyAgentConfig(params.agentId, { modeId: params.sessionMode });

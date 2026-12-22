@@ -22,6 +22,7 @@ import {
 import { AgentStorage } from "../agent-storage.js";
 import { AgentTimeline } from "../timeline/index.js";
 import { DeferredTimelineBackend } from "../timeline/testing.js";
+import { RewindGates } from "./rewind-gate.js";
 import { FakeRewindSession, REWIND_TEST_CAPABILITIES } from "./test-rewind-session.js";
 
 class FakeRewindClient implements AgentClient {
@@ -80,6 +81,7 @@ async function createRewindHarness(
     registry?: AgentStorage;
     interruptSessionMs?: number;
     backend?: DeferredTimelineBackend;
+    rewindGates?: RewindGates;
   } = {},
 ) {
   const backend = options.backend ?? new DeferredTimelineBackend();
@@ -89,6 +91,7 @@ async function createRewindHarness(
     logger: createTestLogger(),
     idFactory: () => "00000000-0000-4000-8000-000000000901",
     timeline: new AgentTimeline(backend),
+    rewindGates: options.rewindGates,
     registry: options.registry,
     rescueTimeouts: { interruptSessionMs: options.interruptSessionMs },
   });
@@ -789,9 +792,8 @@ describe("AgentManager rewind run ownership", () => {
     };
     const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
     await chat.entered;
-    // A reload already in the lifecycle queue would close the session before this completes.
-    await chat.manager.clearAgentAttention(chat.agentId);
-    chat.release();
+    if (!reload) throw new Error("Target lookup did not start Reload");
+    await chat.releaseWhenWaiting(reload);
     await Promise.all([rewind, reload]);
     expect(chat.order).toEqual(["rewind begins", "rewind ends", "close"]);
   });
@@ -831,7 +833,7 @@ type Send = keyof typeof SENDS;
 const EVERY_SEND: Send[] = ["steer", "interrupt", "queued"];
 
 /** A chat holding A and B whose provider takes a while to rewind. */
-async function createSlowRewind(backend?: DeferredTimelineBackend) {
+async function createSlowRewind(backend?: DeferredTimelineBackend, registry?: AgentStorage) {
   const order: string[] = [];
   let enter!: () => void;
   let release!: () => void;
@@ -841,6 +843,17 @@ async function createSlowRewind(backend?: DeferredTimelineBackend) {
   const released = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let notifyWaiting!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    notifyWaiting = resolve;
+  });
+  class ObservableGates extends RewindGates {
+    override waitUntilOpen(agentId: string) {
+      const open = super.waitUntilOpen(agentId);
+      if (this.isClosed(agentId)) notifyWaiting();
+      return open;
+    }
+  }
   const steered: unknown[] = [];
   class SlowRewindSession extends FakeRewindSession {
     override async close() {
@@ -872,6 +885,8 @@ async function createSlowRewind(backend?: DeferredTimelineBackend) {
   session.history = [];
   const { manager, agentId } = await createRewindHarness(session, {
     backend,
+    registry,
+    rewindGates: new ObservableGates(),
     interruptSessionMs: RESCUE_MS,
   });
   async function send(text: string, how: Send) {
@@ -921,6 +936,18 @@ async function createSlowRewind(backend?: DeferredTimelineBackend) {
     }
   }
   return {
+    async releaseWhenWaiting(operation: Promise<unknown>) {
+      try {
+        await Promise.race([
+          waiting,
+          operation.then(() => {
+            throw new Error("Operation completed before rewind");
+          }),
+        ]);
+      } finally {
+        release();
+      }
+    },
     rewindAndSend,
     entered,
     release,
@@ -937,11 +964,24 @@ async function createSlowRewind(backend?: DeferredTimelineBackend) {
 }
 
 describe("a prompt sent while a rewind is underway", () => {
+  test("Archive lets an unreported rewind reload its session before closing it", async () => {
+    const registry = await createFlakyStorage();
+    const chat = await createSlowRewind(undefined, registry);
+    chat.session.nextRewind = { kind: "unreported", applied: true };
+    const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
+    await chat.entered;
+    const archive = chat.manager.archiveAgentForClient(chat.agentId);
+    await chat.releaseWhenWaiting(archive);
+    await Promise.all([rewind, archive]);
+    expect(chat.manager.getAgent(chat.agentId)).toBeNull();
+    expect((await registry.get(chat.agentId))?.archivedAt).toBeTruthy();
+    expect(await chat.shown()).toEqual(["A"]);
+  });
+
   test("a prepared queued prompt waits through provider rewind before checking idle", async () => {
     const chat = await createSlowRewind();
     const storage = await createFlakyStorage();
-    // Load the cache before dispatch so the live agent and storage reads need no I/O.
-    await storage.get(chat.agentId);
+
     const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
     await chat.entered;
     const sent = sendPreparedPromptToAgent({
@@ -953,7 +993,7 @@ describe("a prompt sent while a rewind is underway", () => {
       runOptions: { clientMessageId: "C" },
       logger: createTestLogger(),
     });
-    setImmediate(chat.release);
+    await chat.releaseWhenWaiting(sent);
     const [result] = await Promise.all([sent, rewind]);
     expect(result.disposition).toBe("turn_started");
     if (result.disposition === "turn_started") await result.started;
