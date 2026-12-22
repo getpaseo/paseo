@@ -1129,7 +1129,7 @@ interface Dispatched {
   ids: readonly string[];
   behavior: string;
   idleOnly: boolean;
-  replaceRunning?: boolean;
+  replaceRunning: boolean;
   mode?: string;
   /** The provider a queued switch moves the recipient to. */
   switchTo?: string;
@@ -1201,7 +1201,7 @@ function createRecipient(
         ids: request.messageIds,
         behavior: request.activeTurnBehavior,
         idleOnly: request.idleOnly,
-        ...(options.refuseSteer ? { replaceRunning: request.replaceRunning } : {}),
+        replaceRunning: request.replaceRunning,
         mode: request.sessionMode,
         ...(request.providerSwitch ? { switchTo: request.providerSwitch.provider } : {}),
       });
@@ -1368,7 +1368,13 @@ test.each(["sender", "another-sender"])(
     recipient.send("interrupt", "pause", interrupter);
     await recipient.settle();
     expect(recipient.sent).toEqual([
-      { ids: ["go-ahead", "pause"], behavior: "interrupt", idleOnly: false, mode: undefined },
+      {
+        ids: ["go-ahead", "pause"],
+        behavior: "interrupt",
+        idleOnly: false,
+        replaceRunning: true,
+        mode: undefined,
+      },
     ]);
 
     await recipient.endTurn();
@@ -1403,6 +1409,7 @@ test("a steer enters the running turn at admission and carries the messages queu
       ids: ["report", "course-correction"],
       behavior: "steer",
       idleOnly: false,
+      replaceRunning: false,
       mode: undefined,
     },
   ]);
@@ -1752,7 +1759,13 @@ test("a person's prompt runs alone without sweeping the queued messages ahead of
 
   await recipient.endTurn();
   expect(recipient.sent).toEqual([
-    { ids: ["go-ahead"], behavior: "steer", idleOnly: true, mode: undefined },
+    {
+      ids: ["go-ahead"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -1801,7 +1814,13 @@ test("Stop holds the messages queued before it until the recipient's next prompt
   recipient.send("queue", "later");
   await recipient.tick();
   expect(recipient.sent).toEqual([
-    { ids: ["go-ahead", "later"], behavior: "steer", idleOnly: true, mode: undefined },
+    {
+      ids: ["go-ahead", "later"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -1816,7 +1835,13 @@ test("a person's prompt after Stop runs alone and reopens the held messages", as
   expect(recipient.sent).toEqual([]);
   await recipient.endTurn();
   expect(recipient.sent).toEqual([
-    { ids: ["go-ahead"], behavior: "steer", idleOnly: true, mode: undefined },
+    {
+      ids: ["go-ahead"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -1916,6 +1941,7 @@ test("Stop holds an interrupt that was still waiting for the provider", async ()
     ids: ["first", "second"],
     behavior: "steer",
     idleOnly: true,
+    replaceRunning: false,
     mode: undefined,
   });
   await recipient.delivery.close();
@@ -1938,6 +1964,7 @@ test("a held interrupt waits like any other message once a later message release
     ids: ["first", "second", "later"],
     behavior: "steer",
     idleOnly: true,
+    replaceRunning: false,
     mode: undefined,
   });
   await recipient.delivery.close();
@@ -2057,6 +2084,7 @@ test("an interrupt keeps its place ahead of a later person's prompt when a queue
     ids: ["older", "pause"],
     behavior: "interrupt",
     idleOnly: false,
+    replaceRunning: true,
     mode: undefined,
   });
   expect(recipient.received).toEqual(["first", "older", "pause", "person-1"]);
@@ -2078,7 +2106,13 @@ test("an interrupt that was waiting when Stop arrived stays held when a later me
   // The held interrupt goes with the later message, as a steer.
   await recipient.tick();
   expect(recipient.sent).toEqual([
-    { ids: ["pause", "later"], behavior: "steer", idleOnly: true, mode: undefined },
+    {
+      ids: ["pause", "later"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -2158,7 +2192,13 @@ test("a queue step reserved before Stop releases nothing once the queue reopens"
 
   // One turn after the Stop: the held messages, then the interrupt that follows them.
   expect(recipient.sent.slice(1)).toEqual([
-    { ids: ["first", "older", "newer"], behavior: "interrupt", idleOnly: false, mode: undefined },
+    {
+      ids: ["first", "older", "newer"],
+      behavior: "interrupt",
+      idleOnly: false,
+      replaceRunning: true,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -2553,6 +2593,7 @@ test("releasing a queued switch replaces the running turn", async () => {
       ids: ["switch"],
       behavior: "steer",
       idleOnly: false,
+      replaceRunning: true,
       mode: undefined,
       switchTo: "codex",
     },
@@ -2633,6 +2674,7 @@ test("a direct broader-mode send runs alone without disturbing a queued plan-mod
       ids: ["plan-1"],
       behavior: "steer",
       idleOnly: true,
+      replaceRunning: false,
       mode: "plan",
     },
   ]);
@@ -2669,6 +2711,7 @@ test("a direct plan-mode send runs alone without disturbing a queued broader-mod
       ids: ["broad-1"],
       behavior: "steer",
       idleOnly: true,
+      replaceRunning: false,
       mode: "bypassPermissions",
     },
   ]);
@@ -2714,7 +2757,13 @@ test.each([
     await recipient.endTurn();
     await expect(queued.dispatched).resolves.toBe("turn_started");
     expect(recipient.sent).toEqual([
-      { ids: ["queued-1"], behavior: "steer", idleOnly: true, mode: queuedMode },
+      {
+        ids: ["queued-1"],
+        behavior: "steer",
+        idleOnly: true,
+        replaceRunning: false,
+        mode: queuedMode,
+      },
     ]);
     await recipient.delivery.close();
   },
@@ -2752,8 +2801,14 @@ test("multiple queued messages across a mode boundary stay separate after a dire
   await recipient.endTurn();
   await expect(broad.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
-    { ids: ["plan-1"], behavior: "steer", idleOnly: true, mode: "plan" },
-    { ids: ["broad-1"], behavior: "steer", idleOnly: true, mode: "bypassPermissions" },
+    { ids: ["plan-1"], behavior: "steer", idleOnly: true, replaceRunning: false, mode: "plan" },
+    {
+      ids: ["broad-1"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: "bypassPermissions",
+    },
   ]);
   expect(recipient.received).toEqual(["direct-broad", "plan-1", "broad-1"]);
   await recipient.delivery.close();
@@ -2843,6 +2898,7 @@ test("an agent urgent interrupt with a conflicting mode does not merge a queued 
       ids: ["plan-1"],
       behavior: "interrupt",
       idleOnly: false,
+      replaceRunning: true,
       mode: "plan",
     },
   ]);
@@ -2854,12 +2910,14 @@ test("an agent urgent interrupt with a conflicting mode does not merge a queued 
       ids: ["plan-1"],
       behavior: "interrupt",
       idleOnly: false,
+      replaceRunning: true,
       mode: "plan",
     },
     {
       ids: ["urgent-broad"],
       behavior: "steer",
       idleOnly: true,
+      replaceRunning: false,
       mode: "bypassPermissions",
     },
   ]);
@@ -2895,6 +2953,7 @@ test("a direct broader-mode send after Stop reopens a held plan-mode message wit
       ids: ["plan-held"],
       behavior: "steer",
       idleOnly: true,
+      replaceRunning: false,
       mode: "plan",
     },
   ]);
@@ -3089,7 +3148,13 @@ test("retrying a direct provider switch that is already queued returns its queue
   expect(expectQueuedReceipt(retry)).toBe(firstReceipt);
   expect(directCalls).toBe(0);
   expect(recipient.sent).toEqual([
-    { ids: ["plan-1"], behavior: "interrupt", idleOnly: false, mode: "plan" },
+    {
+      ids: ["plan-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      replaceRunning: true,
+      mode: "plan",
+    },
   ]);
 
   await expect(
@@ -3109,11 +3174,18 @@ test("retrying a direct provider switch that is already queued returns its queue
   await recipient.endTurn();
   await expect(firstReceipt.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
-    { ids: ["plan-1"], behavior: "interrupt", idleOnly: false, mode: "plan" },
+    {
+      ids: ["plan-1"],
+      behavior: "interrupt",
+      idleOnly: false,
+      replaceRunning: true,
+      mode: "plan",
+    },
     {
       ids: ["direct-retry"],
       behavior: "steer",
       idleOnly: true,
+      replaceRunning: false,
       mode: "bypassPermissions",
       switchTo: "codex",
     },
@@ -3230,7 +3302,13 @@ test("an explicit-mode direct send runs alone while queued implicit-mode items s
   await recipient.endTurn();
   await expect(implicit.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
-    { ids: ["implicit-1"], behavior: "steer", idleOnly: true, mode: undefined },
+    {
+      ids: ["implicit-1"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
 
   // Ordinary queue draining also refuses to promote an earlier implicit-mode message.
@@ -3331,6 +3409,7 @@ test.each(["steer", "interrupt"] as const)(
         ids: ["notif-1", "user-q1"],
         behavior: "steer",
         idleOnly: true,
+        replaceRunning: false,
         mode: undefined,
       },
     ]);
@@ -3419,7 +3498,13 @@ test("a direct prompt while idle with a Stop-held queue runs alone, unpauses the
   await recipient.endTurn();
   await expect(queued.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
-    { ids: ["held-notif"], behavior: "steer", idleOnly: true, mode: undefined },
+    {
+      ids: ["held-notif"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -3452,7 +3537,13 @@ test("parallel finish notifications with activeTurnBehavior steer batch within t
     expect(child2.dispatched).resolves.toBe("turn_started"),
   ]);
   expect(recipient.sent).toEqual([
-    { ids: ["finish-1", "finish-2"], behavior: "steer", idleOnly: false, mode: undefined },
+    {
+      ids: ["finish-1", "finish-2"],
+      behavior: "steer",
+      idleOnly: false,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -3487,7 +3578,13 @@ test("agent and finish steers never sweep human-queued items ahead of them while
   ]);
   // Human-queued item stayed intact while the agent/finish batch steered.
   expect(recipient.sent).toEqual([
-    { ids: ["agent-q1", "finish-1"], behavior: "steer", idleOnly: false, mode: undefined },
+    {
+      ids: ["agent-q1", "finish-1"],
+      behavior: "steer",
+      idleOnly: false,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   expect(await recipient.delivery.list("recipient")).toMatchObject({
     held: false,
@@ -3500,6 +3597,7 @@ test("agent and finish steers never sweep human-queued items ahead of them while
     ids: ["human-q1"],
     behavior: "steer",
     idleOnly: true,
+    replaceRunning: false,
     mode: undefined,
   });
   await recipient.delivery.close();
@@ -3522,7 +3620,13 @@ test("a non-steering provider keeps agent and finish steers queued until turn en
   await recipient.endTurn();
   await expect(finish.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
-    { ids: ["finish-acp"], behavior: "steer", idleOnly: true, mode: undefined },
+    {
+      ids: ["finish-acp"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -3686,7 +3790,13 @@ test("agent interrupt leaves human-queued messages intact while interrupting the
 
   await expect(agentInterrupt.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
-    { ids: ["agent-int"], behavior: "interrupt", idleOnly: false, mode: undefined },
+    {
+      ids: ["agent-int"],
+      behavior: "interrupt",
+      idleOnly: false,
+      replaceRunning: true,
+      mode: undefined,
+    },
   ]);
   expect((await recipient.delivery.list("recipient")).items.map((item) => item.id)).toEqual([
     "human-q1",
@@ -3698,6 +3808,7 @@ test("agent interrupt leaves human-queued messages intact while interrupting the
     ids: ["human-q1"],
     behavior: "steer",
     idleOnly: true,
+    replaceRunning: false,
     mode: undefined,
   });
   await recipient.delivery.close();

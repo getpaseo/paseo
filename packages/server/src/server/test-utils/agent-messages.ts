@@ -105,34 +105,22 @@ export async function waitForDispatchOrEnqueueFailure(
   ready: Promise<void>,
   enqueues: readonly Promise<unknown>[],
 ): Promise<void> {
-  let done = false;
-  const outcome = await new Promise<{ ok: true } | { ok: false; error: unknown }>((resolve) => {
-    const finish = (result: { ok: true } | { ok: false; error: unknown }) => {
-      if (done) return;
-      done = true;
-      resolve(result);
-    };
-    for (const enqueue of enqueues) {
-      void (async () => {
-        try {
-          const receipt = await enqueue;
-          finish({
-            ok: false,
-            error: new Error(`Enqueue settled before dispatch (${JSON.stringify(receipt)})`),
-          });
-        } catch (error) {
-          finish({ ok: false, error });
-        }
-      })();
-    }
-    void (async () => {
-      try {
-        await ready;
-        finish({ ok: true });
-      } catch (error) {
-        finish({ ok: false, error });
-      }
-    })();
-  });
-  if (!outcome.ok) throw outcome.error;
+  let readySettled = false;
+  const earlySettlements = enqueues.map((enqueue) =>
+    enqueue.then(
+      (receipt) => {
+        if (readySettled) return new Promise<never>(() => undefined);
+        throw new Error(`Enqueue settled before dispatch (${JSON.stringify(receipt)})`);
+      },
+      (error: unknown) => {
+        if (readySettled) return new Promise<never>(() => undefined);
+        throw error;
+      },
+    ),
+  );
+  try {
+    await Promise.race([ready, ...earlySettlements]);
+  } finally {
+    readySettled = true;
+  }
 }

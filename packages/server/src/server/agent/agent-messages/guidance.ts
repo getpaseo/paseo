@@ -49,7 +49,7 @@ export function describeAgentMessage(outcome: AgentMessageOutcome): string {
       return "Steered the running turn. The agent reads your message at its next step and keeps working.";
     }
     if (outcome.disposition === "out_of_band") {
-      return "Ran alongside the running turn.";
+      return "Handled directly by the provider.";
     }
     if (outcome.activeTurnBehavior === "interrupt" && outcome.interruptedRunningTurn) {
       return "Interrupted the running turn and started a new turn with your message.";
