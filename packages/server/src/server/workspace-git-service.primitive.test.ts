@@ -309,6 +309,7 @@ function createGitHubServiceStub(): ForgeService {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     })),
     getCurrentPullRequestStatus: vi.fn(async () => null),
     // The real GitHub adapter drives PR status through a retained poll rather than
