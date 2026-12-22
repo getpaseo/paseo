@@ -139,6 +139,8 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
 interface ScopedPathParams {
   root: string;
   relativePath?: string;
+  /** The realpath of `root`, when this request has already resolved it. */
+  canonicalRoot?: string;
 }
 
 interface ScopedPath {
@@ -148,6 +150,7 @@ interface ScopedPath {
 }
 
 interface EntryPayloadParams {
+  root: string;
   canonicalRoot: string;
   relativeDirectory: string;
   name: string;
@@ -174,6 +177,7 @@ export async function listDirectoryEntries({
     names.map(async (name) => {
       try {
         return await buildEntryPayload({
+          root,
           canonicalRoot: directoryPath.canonicalRoot,
           relativeDirectory,
           name,
@@ -826,11 +830,12 @@ async function isCaseOnlyRename(
 async function resolveScopedPath({
   root,
   relativePath = ".",
+  canonicalRoot: knownRoot,
 }: ScopedPathParams): Promise<ScopedPath> {
   const workspacePath = expandUserPath(root);
   const requestedPath = resolvePathFromBase(workspacePath, relativePath);
   assertWithinWorkspace(workspacePath, requestedPath);
-  const canonicalRoot = await fs.realpath(workspacePath);
+  const canonicalRoot = knownRoot ?? (await fs.realpath(workspacePath));
   if (requestedPath === workspacePath) {
     return { canonicalRoot, requestedPath, resolvedPath: canonicalRoot };
   }
@@ -858,16 +863,16 @@ async function openFileForRead(filePath: string): Promise<FileHandle> {
 }
 
 async function buildEntryPayload({
+  root,
   canonicalRoot,
   relativeDirectory,
   name,
 }: EntryPayloadParams): Promise<FileExplorerEntry> {
   const listedPath = path.posix.join(relativeDirectory, name);
-  // Resolve the path the client will send back, where a leading `~` means the home directory.
-  const target = await fs.realpath(resolvePathFromBase(canonicalRoot, listedPath));
-  // Check the link target for access and metadata, but keep the requested path in the listing.
-  assertWithinWorkspace(canonicalRoot, target);
-  const stats = await fs.stat(target);
+  // Resolve the listed path the way a later request for it will.
+  const entry = await resolveScopedPath({ root, canonicalRoot, relativePath: listedPath });
+  // Follow symlinks for metadata, but keep the requested path in the listing.
+  const stats = await fs.stat(entry.resolvedPath);
   const kind: ExplorerEntryKind = stats.isDirectory() ? "directory" : "file";
   return {
     name,

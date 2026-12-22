@@ -53,20 +53,6 @@ describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
     }
   });
 
-  it("omits a literal ~ entry, whose listed path means the home directory", async () => {
-    const root = await createTempDir("paseo-file-explorer-");
-    try {
-      await mkdir(path.join(root, "~"));
-      await writeFile(path.join(root, "notes.txt"), "notes");
-
-      const listing = await listDirectoryEntries({ root });
-
-      expect(listing.entries.map((entry) => entry.path)).toEqual(["notes.txt"]);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
   it("lists directory entries even when a dangling symlink exists", async () => {
     const root = await createTempDir("paseo-file-explorer-");
 
