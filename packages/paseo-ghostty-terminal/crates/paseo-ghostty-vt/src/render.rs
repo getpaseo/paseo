@@ -289,6 +289,18 @@ impl Row<'_> {
         RowId(id.bits)
     }
 
+    /// The first and last selected columns, both included. A cell is selected when
+    /// its first column is in the range: a wide character may end it on either of
+    /// its columns.
+    pub fn selection(&self) -> Option<(u16, u16)> {
+        let mut selection = ffi::GhosttyRenderStateRowSelection {
+            size: std::mem::size_of::<ffi::GhosttyRenderStateRowSelection>(),
+            ..Default::default()
+        };
+        present(self.get(RowData::SELECTION, &mut selection))
+            .then_some((selection.start_x, selection.end_x))
+    }
+
     /// The row's cells, left to right.
     pub fn cells(&mut self) -> Cells<'_> {
         let mut cells = self.state.cells;
@@ -307,9 +319,13 @@ impl Row<'_> {
     }
 
     fn read<T>(&self, data: RowData<T>, out: &mut T) {
+        expect(self.get(data, out));
+    }
+
+    fn get<T>(&self, data: RowData<T>, out: &mut T) -> ffi::GhosttyResult {
         let out = ptr::from_mut(out).cast();
         // SAFETY: the selector fixes `T`.
-        expect(unsafe { ffi::ghostty_render_state_row_get(self.state.rows, data.raw(), out) });
+        unsafe { ffi::ghostty_render_state_row_get(self.state.rows, data.raw(), out) }
     }
 }
 
