@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
@@ -58,6 +59,103 @@ describe("Unistyles web component props", () => {
     expect(rendered.light).toContain('stroke="red"');
     expect(rendered.dark).toContain('stroke="blue"');
     expect(rendered.overridden).toContain('stroke="green"');
+  });
+});
+
+describe("Unistyles native component props", () => {
+  it("consumes uniProps in src/core/withUnistyles/withUnistyles.native.tsx without forwarding it", async () => {
+    const appDir = path.resolve(import.meta.dirname, "../..");
+    const appRequire = createRequire(path.join(appDir, "package.json"));
+    const unistylesDir = path.dirname(appRequire.resolve("react-native-unistyles/package.json"));
+    const nativeWithUnistylesPath = path.join(
+      unistylesDir,
+      "src/core/withUnistyles/withUnistyles.native.tsx",
+    );
+    const { outputFiles } = await build({
+      stdin: {
+        contents: `
+          import React from 'react';
+          import { renderToStaticMarkup } from 'react-dom/server';
+          import { withUnistyles } from ${JSON.stringify(nativeWithUnistylesPath)};
+          const received = [];
+          const Probe = withUnistyles(props => { received.push(props); return null; });
+          const mapping = theme => ({ color: theme.color });
+          renderToStaticMarkup(React.createElement(Probe, { uniProps: mapping, id: 'probe' }));
+          renderToStaticMarkup(React.createElement(Probe, { uniProps: mapping, color: 'green', id: 'override' }));
+          console.log(JSON.stringify({
+            firstKeys: Object.keys(received[0]).sort(),
+            firstColor: received[0].color,
+            overrideKeys: Object.keys(received[1]).sort(),
+            overrideColor: received[1].color,
+          }));
+        `,
+        resolveDir: appDir,
+        loader: "jsx",
+      },
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      write: false,
+      resolveExtensions: [".native.tsx", ".native.ts", ".tsx", ".ts", ".js", ".json"],
+      jsx: "automatic",
+      define: { __DEV__: "true", "process.env.NODE_ENV": '"development"' },
+      plugins: [
+        {
+          name: "stub-unistyles-native-runtime",
+          setup(buildApi) {
+            buildApi.onResolve(
+              {
+                filter: /^(\.\.\/\.\.\/specs|\.\.\/useProxifiedUnistyles(\/listener)?|\.\.\/warn)$/,
+              },
+              (args) => ({ path: args.path, namespace: "unistyles-native-stub" }),
+            );
+            buildApi.onLoad({ filter: /.*/, namespace: "unistyles-native-stub" }, (args) => {
+              if (args.path === "../../specs") {
+                return {
+                  contents: `
+                    export const UnistyleDependency = { Theme: 0 };
+                    export const UnistylesShadowRegistry = {
+                      getScopedTheme: () => undefined,
+                      setScopedTheme: () => {},
+                    };
+                  `,
+                  loader: "js",
+                };
+              }
+              if (args.path === "../useProxifiedUnistyles") {
+                return {
+                  contents: `
+                    export const useProxifiedUnistyles = () => ({
+                      proxifiedTheme: { color: 'red' },
+                      proxifiedRuntime: {},
+                      addDependencies: () => {},
+                    });
+                  `,
+                  loader: "js",
+                };
+              }
+              if (args.path === "../useProxifiedUnistyles/listener") {
+                return { contents: `export const listener = () => () => {};`, loader: "js" };
+              }
+              return {
+                contents: `export const maybeWarnAboutMultipleUnistyles = () => {};`,
+                loader: "js",
+              };
+            });
+          },
+        },
+      ],
+    });
+    const result = spawnSync(process.execPath, ["-"], {
+      input: outputFiles[0].text,
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const rendered = JSON.parse(result.stdout);
+    expect(rendered.firstKeys).toEqual(["color", "id", "ref"]);
+    expect(rendered.firstColor).toBe("red");
+    expect(rendered.overrideKeys).toEqual(["color", "id", "ref"]);
+    expect(rendered.overrideColor).toBe("green");
   });
 });
 

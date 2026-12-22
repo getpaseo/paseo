@@ -30,28 +30,13 @@ const patchedPackages = [
   // Adaptive themes: also keep setAdaptiveThemes(true) from leaving a `:root.<theme>` class that
   // outranks the OS color scheme rules (#12536, jpudysz/react-native-unistyles#1411).
   // withUnistyles: also keep the uniProps filter until upstream consumes its control prop.
-  // Android configuration: backport 3.5.3; remove the two NativePlatform hunks at >= 3.5.3.
-  // https://github.com/jpudysz/react-native-unistyles/compare/v3.5.2...v3.5.3
-  // Layout constraints: backport of https://github.com/jpudysz/react-native-unistyles/pull/1357
-  // (commit from the root the commit hands us, so a concurrent window-size commit is kept).
-  // Remove the ShadowTreeManager hunk when the installed release includes that PR.
-  // Web stylesheet: backport of https://github.com/jpudysz/react-native-unistyles/pull/1354
-  // (3.8.0). Classes are added and removed as CSSOM rules, not by rewriting the style tag, which
-  // made the browser restyle the whole document. Remove the web/css hunks at >= 3.8.0.
   // Breakpoint value unions: distribute ParseNestedObject style-value extraction over unions so
   // `number | Record<"xs" | "md", number>` (scalar on touch, breakpoint object on pointer)
   // resolves cleanly to `number` inside StyleSheet.create.
-  // Family pinning: backport of https://github.com/jpudysz/react-native-unistyles/pull/1266 (3.4.0)
-  // with the 3.8/3.9 hardening. Registry entries and pending updates pin their ShadowNodeFamily,
-  // families no shadow tree owns are swept on link and on each dependency change, pins drop after
-  // the traffic lock is released, updates drain after each commit, and nativeProps_DEPRECATED is
-  // written under nativePropsMutex (React Native >= 0.86.1). A node removed under a suspended
-  // <Suspense> only gets suspend(), never unlink, and a theme change then wrote through its freed
-  // family (#12362). Remove the LinkedFamily, PinnedShadowLeafUpdate and mergeNativeProps hunks
-  // at >= 3.9.1.
   {
-    nodeModulesPath: "node_modules/react-native-unistyles",
+    nodeModulesPath: "packages/app/node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",
+    cwd: "packages/app",
   },
   // Portal state lives in a store that each host subscribes to. As the provider's context value it
   // changed on every portal add, update and remove, and React searched every fiber under the
