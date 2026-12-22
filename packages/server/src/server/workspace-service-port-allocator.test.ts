@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,7 +69,8 @@ describe("allocateWorkspaceServicePort", () => {
         branchName: "feature/allocator-context",
       }),
     ).resolves.toBe(port);
-    expect(readFileSync(join(tempDir, "cwd"), "utf8")).toBe(tempDir);
+    // The shell reports the resolved directory, and macOS's temp directory is behind a symlink.
+    expect(readFileSync(join(tempDir, "cwd"), "utf8")).toBe(realpathSync(tempDir));
     expect(readFileSync(join(tempDir, "argv"), "utf8")).toBe(
       `app-server|wks_port_allocator|feature/allocator-context|${tempDir}`,
     );

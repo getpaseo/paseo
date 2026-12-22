@@ -851,13 +851,9 @@ export default function contribute(server) {
   }
 }, 120_000);
 
-// Each row has its own ports because the daemon reserves them for the whole process.
-test.each([
-  { source: "paseo.json", ports: { web: 41_873, api: 41_874 } },
-  { source: "daemon config", ports: { web: 41_875, api: 41_876 } },
-])(
-  "a port script from $source runs behind the command.run.before wrap, and a refusal stops the service",
-  async ({ source, ports }) => {
+test.each(["paseo.json", "daemon config"])(
+  "a port script from %s runs behind the command.run.before wrap, and a refusal stops the service",
+  async (source) => {
     const root = await realpath(await mkdtemp(path.join(tmpdir(), "paseo-port-script-hook-")));
     const repository = path.join(root, "repository");
     const pluginDirectory = path.join(root, "plugin");
@@ -865,6 +861,7 @@ test.each([
     const refusal = path.join(root, "refuse");
     await mkdir(repository);
     const recorder = createLaunchRecorder(root);
+    const ports = { web: 41_873, api: 41_874 };
     const portScript = path.join(root, process.platform === "win32" ? "portmake.cmd" : "portmake");
     await writeFile(
       portScript,
@@ -911,6 +908,7 @@ export default function contribute(server) {
       appVersion: "0.8.0",
     });
     const sdk = createPaseoClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    let createdWorkspaceId: string | undefined;
     try {
       await client.connect();
       await client.fetchAgents({ subscribe: {} });
@@ -927,6 +925,7 @@ export default function contribute(server) {
       });
       expect(created.error).toBeNull();
       const workspaceId = created.workspace!.id;
+      createdWorkspaceId = workspaceId;
 
       const hookRequest = (scriptName: string) => ({
         workspaceId,
@@ -981,6 +980,8 @@ export default function contribute(server) {
       expect((await webService())?.lifecycle).toBe("stopped");
       expect(recorder.launches()).toHaveLength(3);
     } finally {
+      // Port reservations are process-wide and outlive the daemon; archiving releases them.
+      if (createdWorkspaceId) await client.archiveWorkspace(createdWorkspaceId);
       await sdk.close();
       await client.close();
       await daemon.close();
