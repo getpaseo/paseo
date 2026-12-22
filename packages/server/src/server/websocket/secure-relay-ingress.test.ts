@@ -17,6 +17,7 @@ class FakeIngressSocket {
   terminateCalls = 0;
   closes: Array<{ code?: number; reason?: string }> = [];
   deferSendCompletion = false;
+  sendError: Error | undefined;
   onSend: ((data: string | Uint8Array | ArrayBuffer) => void) | null = null;
   private pendingSendCallbacks: Array<(error?: Error) => void> = [];
   private listeners = new Map<string, Listener[]>();
@@ -32,7 +33,7 @@ class FakeIngressSocket {
       this.pendingSendCallbacks.push(callback);
       return;
     }
-    callback();
+    callback(this.sendError);
   }
 
   completeNextSend() {
@@ -269,4 +270,41 @@ test("encrypted sends wait for the physical socket send callback", async () => {
   socket.completeNextSend();
   await sending;
   expect(completed).toBe(true);
+});
+
+test.each([
+  { state: "closing", readyState: 2, level: "debug" as const },
+  { state: "closed", readyState: 3, level: "debug" as const },
+  { state: "open", readyState: 1, level: "warn" as const },
+])("rejects a failed send on a $state socket and logs it at level $level", async (scenario) => {
+  const socket = new FakeIngressSocket();
+  const daemonKeyPair = generateKeyPair();
+  const entries: Array<{ level: number; msg: string; err?: { message: string } }> = [];
+  const capturing = pino(
+    { level: "debug" },
+    { write: (line: string) => entries.push(JSON.parse(line)) },
+  );
+  let secured: SecuredRelaySocket | null = null;
+  const admitted = admitSecuredRelaySocket(
+    socket,
+    { daemonKeyPair, logger: capturing, ...allowLegacy },
+    async (next) => {
+      secured = next;
+      next.socket.on("error", () => undefined);
+    },
+  );
+  await openClientAgainst(socket, exportPublicKey(daemonKeyPair.publicKey));
+  await admitted;
+
+  socket.readyState = scenario.readyState;
+  socket.sendError = new Error("send failed");
+  await expect(secured!.socket.send("late")).rejects.toBe(socket.sendError);
+
+  expect(entries).toEqual([
+    expect.objectContaining({
+      level: pino.levels.values[scenario.level],
+      msg: "relay_socket_send_failed",
+      err: expect.objectContaining({ message: "send failed" }),
+    }),
+  ]);
 });

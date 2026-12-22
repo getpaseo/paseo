@@ -493,6 +493,8 @@ describe("secure channel: protected mode", () => {
     link.setToDaemon((frame) => {
       if (typeof frame.data === "string" && frame.data.includes('"e2ee_hello"')) {
         const changed = frame.data.replace('"v":1', '"v":1 ');
+        // An exact repeat ahead of the different hello must not mask it.
+        deliverLater(link.daemon, frame);
         deliverLater(link.daemon, { data: changed, isBinary: false });
       }
       return frame;
@@ -692,6 +694,62 @@ describe("secure channel: negotiation and policy", () => {
     });
     expect((link.daemon.send as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
   });
+
+  it.each([
+    {
+      mode: "protected",
+      connect: (link: TestLink, daemonPublicKeyB64: string) =>
+        openClientSecureChannel(link.client, { daemonPublicKeyB64 }),
+    },
+    {
+      mode: "legacy",
+      connect: (link: TestLink, daemonPublicKeyB64: string) =>
+        createClientChannel(link.client, daemonPublicKeyB64),
+    },
+  ])(
+    "answers repeated $mode hellos buffered behind one ready send only once",
+    async ({ connect }) => {
+      const link = createLink();
+      const daemonKeyPair = generateKeyPair();
+      const daemonReceived: Array<string | ArrayBuffer> = [];
+      const readySendSettled = deferred();
+      const send = link.daemon.send;
+      // The ready reaches the client before the daemon's send settles, so what follows is buffered.
+      link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
+        send(data);
+        await readySendSettled.promise;
+      });
+      const readyCount = () =>
+        link.recordedToClient.filter(
+          (frame) => typeof frame.data === "string" && frame.data.includes('"e2ee_ready"'),
+        ).length;
+
+      const daemonPromise = openDaemonSecureChannel(link.daemon, {
+        daemonKeyPair,
+        events: { onmessage: (data) => daemonReceived.push(data) },
+      });
+      const client = await connect(link, exportPublicKey(daemonKeyPair.publicKey));
+      await settle();
+      const hello = link.recordedToDaemon[0];
+      for (const text of ["first", "second"]) {
+        link.daemon.onmessage?.(hello);
+        link.daemon.onmessage?.(hello);
+        await client.send(text);
+        await settle();
+      }
+
+      readySendSettled.resolve();
+      await daemonPromise;
+      await settle();
+      expect(readyCount()).toBe(2);
+      expect(daemonReceived).toEqual(["first", "second"]);
+
+      link.daemon.onmessage?.(hello);
+      await settle();
+      expect(readyCount()).toBe(3);
+      expect(link.daemon.close).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("secure channel: legacy compatibility", () => {
