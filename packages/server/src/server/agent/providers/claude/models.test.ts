@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { invalidateExecutableCache } from "../../../../executable-resolution/executable-resolution.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
 import {
@@ -1727,6 +1728,87 @@ describe("Claude discovery-first catalog synthesis", () => {
     expect(afterBinaryUpgrade).toBeDefined();
     expect(afterBinaryUpgrade).not.toBe(afterSettingsCreate);
     expect(await client.getCatalogBinaryFingerprint()).toBe(afterBinaryUpgrade);
+  });
+
+  it("fingerprints and launches the same profile-PATH claude binary without probing on warm reads", async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-two-path-"));
+    createdClaudeConfigDirs.push(rootDir);
+    const daemonBinDir = path.join(rootDir, "daemon-bin");
+    const profileBinDir = path.join(rootDir, "profile-bin");
+    const configDir = path.join(rootDir, "config");
+    const execMarkerPath = path.join(rootDir, "profile-bin-executed.txt");
+    await Promise.all([
+      fs.mkdir(daemonBinDir, { recursive: true }),
+      fs.mkdir(profileBinDir, { recursive: true }),
+      fs.mkdir(configDir, { recursive: true }),
+    ]);
+
+    const isWin = process.platform === "win32";
+    const binName = isWin ? "claude.cmd" : "claude";
+    const daemonBin = path.join(daemonBinDir, binName);
+    const profileBin = path.join(profileBinDir, binName);
+    const writeFakeBin = async (target: string, versionText: string, marker?: string) => {
+      if (isWin) {
+        const markerLine = marker ? `echo ran>>"${marker}"\r\n` : "";
+        await fs.writeFile(target, `@echo off\r\n${markerLine}echo ${versionText}\r\n`);
+      } else {
+        const markerLine = marker ? `echo ran >> "${marker}"\n` : "";
+        await fs.writeFile(target, `#!/bin/sh\n${markerLine}echo ${versionText}\n`);
+        await fs.chmod(target, 0o755);
+      }
+    };
+    await writeFakeBin(daemonBin, "2.1.300");
+    await writeFakeBin(profileBin, "2.1.354", execMarkerPath);
+
+    const pathKey = process.env.Path !== undefined ? "Path" : "PATH";
+    const existingPath = process.env[pathKey] ?? "";
+    vi.stubEnv(pathKey, `${daemonBinDir}${path.delimiter}${existingPath}`);
+    invalidateExecutableCache();
+
+    let discoveredBinary: string | undefined;
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: {
+        env: {
+          CLAUDE_CONFIG_DIR: configDir,
+          [pathKey]: `${profileBinDir}${path.delimiter}${existingPath}`,
+        },
+      },
+      discoverModels: async ({ resolveBinary }) => {
+        discoveredBinary = await resolveBinary();
+        return {
+          claudeCodeVersion: "2.1.354",
+          apiProvider: "firstParty",
+          models: [discoveredRow("default", "claude-opus-5-6", "Default (recommended)")],
+        };
+      },
+    });
+
+    try {
+      await client.fetchCatalog({ scope: "global", force: false });
+      expect(discoveredBinary).toBeDefined();
+      expect(path.resolve(discoveredBinary!)).toBe(path.resolve(profileBin));
+
+      // Clear any marker created by discovery's initial binary probe, then verify warm
+      // fingerprint reads do not execute the binary.
+      await fs.rm(execMarkerPath, { force: true });
+      const initialFingerprint = await client.getCatalogBinaryFingerprint();
+      expect(initialFingerprint).toBeDefined();
+      await expect(fs.access(execMarkerPath)).rejects.toThrow();
+
+      // Upgrading the daemon-PATH binary (unused by this profile) must not bust the fingerprint.
+      await writeFakeBin(daemonBin, "2.1.999-upgraded-daemon-binary-longer");
+      expect(await client.getCatalogBinaryFingerprint()).toBe(initialFingerprint);
+
+      // Upgrading the profile-PATH binary (actually used for discovery) must bust the fingerprint.
+      await writeFakeBin(profileBin, "2.1.400-upgraded-profile-binary-longer", execMarkerPath);
+      const upgradedFingerprint = await client.getCatalogBinaryFingerprint();
+      expect(upgradedFingerprint).toBeDefined();
+      expect(upgradedFingerprint).not.toBe(initialFingerprint);
+      await expect(fs.access(execMarkerPath)).rejects.toThrow();
+    } finally {
+      invalidateExecutableCache();
+    }
   });
 });
 

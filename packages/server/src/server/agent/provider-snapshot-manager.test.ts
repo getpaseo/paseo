@@ -5518,14 +5518,14 @@ describe("peek", () => {
           markOlderProbeStarted();
           await olderProbePending;
           return {
-            claudeCodeVersion: "2.1.400",
+            claudeCodeVersion: "2.1.200",
             apiProvider: "firstParty",
             models: [
               {
                 value: "default",
                 resolvedModel: "claude-opus-5-7",
                 displayName: "Opus 5.7",
-                description: "Superseded probe with Fast Mode",
+                description: "Superseded probe with Fast Mode and older CLI version",
                 supportsEffort: true,
                 supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
                 supportsFastMode: true,

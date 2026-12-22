@@ -323,6 +323,60 @@ export function getClaudeManifestOneMillionSibling(
   return CLAUDE_MODEL_MANIFEST.find((candidate) => candidate.id === siblingId);
 }
 
+export interface BuildClaudeModelDefinitionInput {
+  id: string;
+  label: string;
+  description?: string;
+  aliases?: readonly string[];
+  isDefault?: boolean;
+  legacy?: boolean;
+  contextWindowMaxTokens?: number;
+  effortLevels?: readonly ClaudeEffortLevel[];
+  supportsThinkingDisabled?: boolean;
+  defaultThinkingOptionId?: ClaudeEffortLevel;
+  independentUltracode: boolean;
+  supportsFastMode?: boolean;
+}
+
+/**
+ * Single capability encoder for Claude `AgentModelDefinition` rows (discovered, manifest
+ * fallback, and derived `[1m]` siblings) so capability fields never drift across builders.
+ */
+export function buildClaudeModelDefinition(
+  input: BuildClaudeModelDefinitionInput,
+): AgentModelDefinition {
+  const thinkingOptions =
+    input.defaultThinkingOptionId && input.effortLevels && input.effortLevels.length > 0
+      ? buildClaudeThinkingOptions(
+          input.effortLevels,
+          input.supportsThinkingDisabled === true,
+          input.defaultThinkingOptionId,
+          input.independentUltracode,
+        )
+      : undefined;
+  const definition: AgentModelDefinition = {
+    provider: "claude",
+    id: input.id,
+    label: input.label,
+    ...(input.description ? { description: input.description } : {}),
+    ...(input.aliases && input.aliases.length > 0 ? { aliases: [...input.aliases] } : {}),
+    ...(input.contextWindowMaxTokens !== undefined
+      ? { contextWindowMaxTokens: input.contextWindowMaxTokens }
+      : {}),
+    ...(thinkingOptions && input.defaultThinkingOptionId
+      ? { thinkingOptions, defaultThinkingOptionId: input.defaultThinkingOptionId }
+      : {}),
+    ...(input.supportsFastMode ? { metadata: { supportsFastMode: true } } : {}),
+  };
+  if (input.isDefault) {
+    definition.isDefault = true;
+  } else if (input.legacy) {
+    // An older Claude Code can default to a previous release; the default stays current.
+    definition.legacy = true;
+  }
+  return definition;
+}
+
 export function buildClaudeManifestModelDefinition(
   model: ClaudeModelManifestEntry,
   options: {
@@ -332,38 +386,20 @@ export function buildClaudeManifestModelDefinition(
     allowFastMode?: boolean;
   } = {},
 ): AgentModelDefinition {
-  const thinkingOptions = buildClaudeThinkingOptions(
-    model.effortLevels,
-    model.supportsThinkingDisabled === true,
-    getDefaultThinkingOptionId(model),
-    supportsIndependentClaudeUltracode(options.claudeCodeVersion),
-  );
-  const definition: AgentModelDefinition = {
-    provider: "claude",
+  return buildClaudeModelDefinition({
     id: model.id,
     label: model.label,
     description: model.description,
-  };
-  if (model.aliases) {
-    definition.aliases = [...model.aliases];
-  }
-  if (options.isDefault) {
-    definition.isDefault = true;
-  } else if (options.forceLegacy || model.legacy) {
-    // An older Claude Code can default to a previous release; the default stays current.
-    definition.legacy = true;
-  }
-  if (model.contextWindowMaxTokens !== undefined) {
-    definition.contextWindowMaxTokens = model.contextWindowMaxTokens;
-  }
-  if (thinkingOptions) {
-    definition.thinkingOptions = thinkingOptions;
-    definition.defaultThinkingOptionId = getDefaultThinkingOptionId(model);
-  }
-  if (model.supportsFastMode === true && options.allowFastMode !== false) {
-    definition.metadata = { supportsFastMode: true };
-  }
-  return definition;
+    aliases: model.aliases,
+    isDefault: options.isDefault,
+    legacy: options.forceLegacy || model.legacy,
+    contextWindowMaxTokens: model.contextWindowMaxTokens,
+    effortLevels: model.effortLevels,
+    supportsThinkingDisabled: model.supportsThinkingDisabled === true,
+    defaultThinkingOptionId: getDefaultThinkingOptionId(model),
+    independentUltracode: supportsIndependentClaudeUltracode(options.claudeCodeVersion),
+    supportsFastMode: model.supportsFastMode === true && options.allowFastMode !== false,
+  });
 }
 
 export function buildClaudeCompatAliasDefinitions(

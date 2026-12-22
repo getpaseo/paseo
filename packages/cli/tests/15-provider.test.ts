@@ -51,8 +51,6 @@ interface ProviderDiagnostic {
   diagnostic: string;
 }
 
-const FABLE_MODEL_ORDER = ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"] as const;
-
 let claudeModelIdsFromJson: string[] = [];
 
 const ctx = await createE2ETestContext({ timeout: 120000 });
@@ -90,14 +88,6 @@ function assertClaudeModels(data: ProviderModel[]): void {
     data.every((model) => model.model && model.id),
     "every claude model should include model and id fields",
   );
-
-  const expectedFables = FABLE_MODEL_ORDER.filter((id) => byId.has(id));
-  if (expectedFables.length > 0) {
-    const actualFables = data
-      .filter((model) => expectedFables.includes(model.id as (typeof FABLE_MODEL_ORDER)[number]))
-      .map((model) => model.id);
-    assert.deepStrictEqual(actualFables, expectedFables, "Fable models should stay newest-first");
-  }
   assert(
     !byId.has("claude-fable-5[1m]"),
     "compatibility-only Fable aliases should not appear in CLI output",

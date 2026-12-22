@@ -240,7 +240,6 @@ test("keeps the custom Opus minor version after SDK init", async () => {
 
 test("passively learns and persists turn-1 context windows for day-0 models across sessions and restarts", async () => {
   const cacheDir = await createTempDir("paseo-claude-cw-");
-  const cachePath = path.join(cacheDir, "claude-context-windows.json");
   const dayZeroModel = "claude-opus-5-7";
   const discovery = async () => ({
     claudeCodeVersion: "2.1.400",
@@ -265,7 +264,7 @@ test("passively learns and persists turn-1 context windows for day-0 models acro
       queryFactory: contextQuery({ runtimeModel: dayZeroModel, reportedLimit: 1_000_000 }),
       resolveBinary: async () => process.execPath,
       discoverModels: discovery,
-      contextWindowCachePath: cachePath,
+      providerCacheDir: cacheDir,
     });
     const initialCatalog = await client1.fetchCatalog({ scope: "global", force: false });
     expect(initialCatalog.models[0]?.contextWindowMaxTokens).toBeUndefined();
@@ -315,7 +314,7 @@ test("passively learns and persists turn-1 context windows for day-0 models acro
       queryFactory: contextQuery({ runtimeModel: dayZeroModel, reportedLimit: 1_000_000 }),
       resolveBinary: async () => process.execPath,
       discoverModels: discovery,
-      contextWindowCachePath: cachePath,
+      providerCacheDir: cacheDir,
     });
     try {
       const reloadedCatalog = await client2.fetchCatalog({ scope: "global", force: false });

@@ -628,8 +628,6 @@ interface ClaudeAgentClientOptions {
   queryFactory?: ClaudeQueryFactory;
   resolveBinary?: () => Promise<string>;
   resolveVersion?: (signal?: AbortSignal) => Promise<string>;
-  /** Optional explicit file path for persisted learned context windows (overrides providerCacheDir). */
-  contextWindowCachePath?: string;
   /** Optional provider-neutral cache root directory; Claude stores learned context windows underneath. */
   providerCacheDir?: string;
   /** Where update checks learn the newest release; defaults to Claude Code's release channel. */
@@ -1931,6 +1929,7 @@ export class ClaudeAgentClient implements AgentClient {
     launch: ClaudeLaunchVersionProbe,
   ) => Promise<string | null>;
   private version: Promise<string | undefined> | undefined;
+  private catalogProbeSeq = 0;
   private discoveredCatalog: readonly AgentModelDefinition[] | null = null;
   private readonly contextWindowStore: ClaudeContextWindowStore;
   private readonly lookupLatestRelease: LatestReleaseLookup;
@@ -1951,10 +1950,17 @@ export class ClaudeAgentClient implements AgentClient {
     this.logger = options.logger.child({ module: "agent", provider: "claude" });
     this.runtimeSettings = options.runtimeSettings;
     this.queryFactory = options.queryFactory;
-    this.resolveBinary = options.resolveBinary ?? (() => resolveClaudeBinary(this.runtimeSettings));
+    this.resolveBinary =
+      options.resolveBinary ??
+      (() => resolveClaudeBinary(this.runtimeSettings, this.buildProviderEnv()));
     this.resolveBinaryForFingerprint =
       options.resolveBinary ??
-      (() => resolveClaudeBinaryPathNoProbe(this.runtimeSettings, this.buildProviderEnv()));
+      (async () =>
+        (
+          await resolveClaudeBinaryPath(this.runtimeSettings, this.buildProviderEnv(), {
+            probe: false,
+          })
+        ).resolvedPath);
     this.resolveVersion =
       options.resolveVersion ??
       ((signal) => resolveClaudeCodeVersion(this.runtimeSettings, signal));
@@ -1968,13 +1974,11 @@ export class ClaudeAgentClient implements AgentClient {
           ...input,
           configDir: claudeConfigDir(this.buildProviderEnv()),
         }));
-    const resolvedContextWindowCachePath =
-      options.contextWindowCachePath ??
-      resolveClaudeContextWindowCachePath({
-        providerCacheDir: options.providerCacheDir,
-        profileId: options.providerInstance?.id ?? "claude",
-        runtimeSettings: this.runtimeSettings,
-      });
+    const resolvedContextWindowCachePath = resolveClaudeContextWindowCachePath({
+      providerCacheDir: options.providerCacheDir,
+      profileId: options.providerInstance?.id ?? "claude",
+      runtimeSettings: this.runtimeSettings,
+    });
     this.contextWindowStore = new ClaudeContextWindowStore(
       resolvedContextWindowCachePath,
       this.logger,
@@ -2109,6 +2113,7 @@ export class ClaudeAgentClient implements AgentClient {
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
     // Claude exposes a global catalog here; cwd is intentionally irrelevant.
+    const probeSeq = ++this.catalogProbeSeq;
     await this.contextWindowStore.ready();
     const env = this.buildProviderEnv();
     const configDir = claudeConfigDir(env);
@@ -2133,19 +2138,7 @@ export class ClaudeAgentClient implements AgentClient {
       );
     }
 
-    let claudeCodeVersion = discovery?.claudeCodeVersion;
-    if (!claudeCodeVersion) {
-      try {
-        claudeCodeVersion = await runProviderRefreshActivity(context, "version", () =>
-          this.resolveVersion(context?.signal),
-        );
-      } catch (error) {
-        this.logger.warn({ err: error }, "Failed to resolve Claude Code version for model catalog");
-      }
-    }
-    if (claudeCodeVersion !== undefined || this.version === undefined) {
-      this.version = Promise.resolve(claudeCodeVersion);
-    }
+    const claudeCodeVersion = await this.resolveCatalogVersion(discovery, probeSeq, context);
 
     let models: AgentModelDefinition[] | null = null;
     if (discovery && discovery.models.length > 0) {
@@ -2190,6 +2183,30 @@ export class ClaudeAgentClient implements AgentClient {
       defaultModeId: claudeDefaultMode(env),
       ...(incomplete ? { incomplete } : {}),
     };
+  }
+
+  private async resolveCatalogVersion(
+    discovery: Awaited<ReturnType<typeof discoverClaudeModels>> | undefined,
+    probeSeq: number,
+    context?: ProviderRefreshContext,
+  ): Promise<string | undefined> {
+    let claudeCodeVersion = discovery?.claudeCodeVersion;
+    if (!claudeCodeVersion) {
+      try {
+        claudeCodeVersion = await runProviderRefreshActivity(context, "version", () =>
+          this.resolveVersion(context?.signal),
+        );
+      } catch (error) {
+        this.logger.warn({ err: error }, "Failed to resolve Claude Code version for model catalog");
+      }
+    }
+    if (
+      probeSeq === this.catalogProbeSeq &&
+      (claudeCodeVersion !== undefined || this.version === undefined)
+    ) {
+      this.version = Promise.resolve(claudeCodeVersion);
+    }
+    return claudeCodeVersion;
   }
 
   async shutdown(): Promise<void> {
@@ -2384,28 +2401,32 @@ async function statFileFingerprint(prefix: string, filePath: string): Promise<st
   }
 }
 
-async function resolveClaudeBinaryPathNoProbe(
+async function resolveClaudeBinaryPath(
   runtimeSettings: ProviderRuntimeSettings | undefined,
   env: Record<string, string>,
-): Promise<string | undefined> {
+  options: { probe: boolean },
+): Promise<{ available: boolean; command: string; resolvedPath?: string }> {
   const launch = await resolveProviderLaunch({
     commandConfig: runtimeSettings?.command,
     defaultBinary: "claude",
   });
   const availability = await checkProviderLaunchAvailable({ ...launch, env }, undefined, {
-    probe: false,
+    probe: options.probe,
   });
-  return availability.resolvedPath ?? undefined;
+  return {
+    available: availability.available,
+    command: launch.command,
+    resolvedPath: availability.resolvedPath ?? undefined,
+  };
 }
 
-async function resolveClaudeBinary(runtimeSettings?: ProviderRuntimeSettings): Promise<string> {
-  const launch = await resolveProviderLaunch({
-    commandConfig: runtimeSettings?.command,
-    defaultBinary: "claude",
-  });
-  const availability = await checkProviderLaunchAvailable(launch);
-  if (availability.available) {
-    return availability.resolvedPath ?? launch.command;
+async function resolveClaudeBinary(
+  runtimeSettings: ProviderRuntimeSettings | undefined,
+  env: Record<string, string>,
+): Promise<string> {
+  const resolution = await resolveClaudeBinaryPath(runtimeSettings, env, { probe: true });
+  if (resolution.available) {
+    return resolution.resolvedPath ?? resolution.command;
   }
   throw new Error(
     "Claude binary not found. Install Claude Code (https://github.com/anthropics/claude-code) and ensure it is available in your shell PATH.",

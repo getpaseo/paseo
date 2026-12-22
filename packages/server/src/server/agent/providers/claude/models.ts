@@ -12,7 +12,7 @@ import {
   type ClaudeEffortLevel,
   buildClaudeCompatAliasDefinitions,
   buildClaudeManifestModelDefinition,
-  buildClaudeThinkingOptions,
+  buildClaudeModelDefinition,
   claudeManifestModelSupportsFastMode,
   claudeManifestModelSupportsUltracode,
   findClaudeManifestEntry,
@@ -191,12 +191,12 @@ export function synthesizeDiscoveredClaudeCatalog(
       ctx.normalizedDiscoveredManifestIds.add(manifestEntry.id);
     }
 
-    const definition = buildDiscoveredModelDefinition(row, manifestEntry, ctx);
-    definitions.push(definition);
-    ctx.emittedIds.add(definition.id);
+    const built = buildDiscoveredModelDefinition(row, manifestEntry, ctx);
+    definitions.push(built.definition);
+    ctx.emittedIds.add(built.definition.id);
 
     if (ctx.allowFirstPartyManifestEnrichment && manifestEntry) {
-      appendFirstPartyManifestEnrichment(definitions, definition, manifestEntry, ctx);
+      appendFirstPartyManifestEnrichment(definitions, built, manifestEntry, ctx);
     }
   }
 
@@ -250,11 +250,19 @@ function createSynthesisContext(
   };
 }
 
+interface BuiltDiscoveredModel {
+  definition: AgentModelDefinition;
+  effortLevels: readonly ClaudeEffortLevel[] | undefined;
+  supportsThinkingDisabled: boolean;
+  defaultThinkingOptionId: ClaudeEffortLevel | undefined;
+  supportsFastMode: boolean;
+}
+
 function buildDiscoveredModelDefinition(
   row: MergedDiscoveredRow,
   manifestEntry: ReturnType<typeof findClaudeManifestEntry>,
   ctx: CatalogSynthesisContext,
-): AgentModelDefinition {
+): BuiltDiscoveredModel {
   const label = resolveDiscoveredLabel(row);
   const description = row.description || manifestEntry?.description || "";
   const isLegacy = resolveRowLegacyFlag(row, ctx.hasExplicitOverflow, ctx.maxVersionByFamily);
@@ -273,14 +281,6 @@ function buildDiscoveredModelDefinition(
     manifestEntry,
   );
   const defaultThinkingOptionId = resolveDefaultThinkingOptionId(effortLevels, manifestEntry);
-  const thinkingOptions = defaultThinkingOptionId
-    ? buildClaudeThinkingOptions(
-        effortLevels,
-        supportsThinkingDisabled,
-        defaultThinkingOptionId,
-        ctx.independentUltracode,
-      )
-    : undefined;
   const contextWindowMaxTokens = resolveClaudeContextWindow({
     modelId: row.id,
     learnedContextWindows: ctx.learnedContextWindows,
@@ -290,33 +290,36 @@ function buildDiscoveredModelDefinition(
       ? collectFirstPartyAliases(row.id, manifestEntry.id, manifestEntry.aliases, ctx.dedupedIds)
       : [];
 
-  const definition: AgentModelDefinition = {
-    provider: "claude",
+  const definition = buildClaudeModelDefinition({
     id: row.id,
     label,
-    ...(description ? { description } : {}),
-    ...(aliases.length > 0 ? { aliases } : {}),
-    ...(contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {}),
-    ...(thinkingOptions && defaultThinkingOptionId
-      ? { thinkingOptions, defaultThinkingOptionId }
-      : {}),
-    ...(supportsFastMode ? { metadata: { supportsFastMode: true } } : {}),
+    description,
+    aliases,
+    isDefault: row.isDefault,
+    legacy: isLegacy,
+    contextWindowMaxTokens,
+    effortLevels,
+    supportsThinkingDisabled,
+    defaultThinkingOptionId,
+    independentUltracode: ctx.independentUltracode,
+    supportsFastMode,
+  });
+  return {
+    definition,
+    effortLevels,
+    supportsThinkingDisabled,
+    defaultThinkingOptionId,
+    supportsFastMode,
   };
-  if (row.isDefault) {
-    definition.isDefault = true;
-  } else if (isLegacy) {
-    definition.legacy = true;
-  }
-  return definition;
 }
 
 function appendFirstPartyManifestEnrichment(
   definitions: AgentModelDefinition[],
-  definition: AgentModelDefinition,
+  built: BuiltDiscoveredModel,
   manifestEntry: NonNullable<ReturnType<typeof findClaudeManifestEntry>>,
   ctx: CatalogSynthesisContext,
 ): void {
-  for (const compat of buildClaudeCompatAliasDefinitions(definition, manifestEntry.aliases)) {
+  for (const compat of buildClaudeCompatAliasDefinitions(built.definition, manifestEntry.aliases)) {
     if (!ctx.dedupedIds.has(compat.id) && !ctx.emittedIds.has(compat.id)) {
       definitions.push(compat);
       ctx.emittedIds.add(compat.id);
@@ -332,19 +335,20 @@ function appendFirstPartyManifestEnrichment(
     return;
   }
 
-  definitions.push({
-    provider: "claude",
-    id: oneMillionSibling.id,
-    label: oneMillionSibling.label,
-    description: oneMillionSibling.description,
-    legacy: true,
-    contextWindowMaxTokens: 1_000_000,
-    ...(definition.thinkingOptions ? { thinkingOptions: definition.thinkingOptions } : {}),
-    ...(definition.defaultThinkingOptionId
-      ? { defaultThinkingOptionId: definition.defaultThinkingOptionId }
-      : {}),
-    ...(definition.metadata ? { metadata: { ...definition.metadata } } : {}),
-  });
+  definitions.push(
+    buildClaudeModelDefinition({
+      id: oneMillionSibling.id,
+      label: oneMillionSibling.label,
+      description: oneMillionSibling.description,
+      legacy: true,
+      contextWindowMaxTokens: 1_000_000,
+      effortLevels: built.effortLevels,
+      supportsThinkingDisabled: built.supportsThinkingDisabled,
+      defaultThinkingOptionId: built.defaultThinkingOptionId,
+      independentUltracode: ctx.independentUltracode,
+      supportsFastMode: built.supportsFastMode,
+    }),
+  );
   ctx.emittedIds.add(oneMillionSibling.id);
 }
 
