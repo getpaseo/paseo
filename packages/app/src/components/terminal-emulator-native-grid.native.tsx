@@ -95,6 +95,8 @@ function NativeTerminalEmulator({
   fontSize,
   keyboardInset = 0,
   isKeyboardVisible = false,
+  inputEnabled = true,
+  onInputEdit,
   onInput,
   onTerminalKey,
   onResize,
@@ -106,15 +108,17 @@ function NativeTerminalEmulator({
   resizeRequestToken = 0,
 }: TerminalEmulatorProps) {
   const terminalRef = useRef<NativeHeadlessTerminal | null>(null);
-  const mountInputRef = useRef({ streamKey });
+  const mountInputRef = useRef({ streamKey, inputEnabled });
   if (
+    mountInputRef.current.inputEnabled !== inputEnabled ||
     resolveNativeTerminalMountAction({
       mountedStreamKey: mountInputRef.current.streamKey,
       nextStreamKey: streamKey,
     }) === "mount"
   ) {
-    mountInputRef.current = { streamKey };
+    mountInputRef.current = { streamKey, inputEnabled };
   }
+  const inputMount = mountInputRef.current;
   const inputRef = useRef<TerminalInputHandle>(null);
   const terminalSizeRef = useRef<TerminalMeasuredSize>(initialNativeTerminalSize());
   const resizePolicyRef = useRef(createTerminalResizePolicy(initialNativeTerminalSize()));
@@ -496,9 +500,10 @@ function NativeTerminalEmulator({
   }, [focusRequestToken]);
 
   const handleTerminalFocus = useCallback(() => {
+    if (inputMount !== mountInputRef.current) return;
     callbacksRef.current.onFocus?.();
     claimActiveTerminalSizeForAction("focus");
-  }, [claimActiveTerminalSizeForAction]);
+  }, [claimActiveTerminalSizeForAction, inputMount]);
 
   const handleTerminalInput = useCallback(
     (data: string) => {
@@ -508,12 +513,25 @@ function NativeTerminalEmulator({
     [claimActiveTerminalSizeForAction],
   );
 
+  const handleInputEdit = useCallback<NonNullable<TerminalEmulatorProps["onInputEdit"]>>(
+    (state, edit) => {
+      // A native callback can outlive a stream, even across an A → B → A switch.
+      if (inputMount !== mountInputRef.current) return;
+      if (edit.kind === "edit" || edit.kind === "return" || edit.kind === "delete") {
+        claimActiveTerminalSizeForAction("text");
+      }
+      onInputEdit?.(state, edit);
+    },
+    [claimActiveTerminalSizeForAction, inputMount, onInputEdit],
+  );
+
   const handleNativeTerminalKey = useCallback(
     (event: NativeTerminalKeyEvent) => {
+      if (inputMount !== mountInputRef.current) return;
       claimActiveTerminalSizeForAction("key");
       callbacksRef.current.onTerminalKey?.(event);
     },
-    [claimActiveTerminalSizeForAction],
+    [claimActiveTerminalSizeForAction, inputMount],
   );
 
   const focusTerminalFromTap = useCallback(() => {
@@ -763,13 +781,17 @@ function NativeTerminalEmulator({
             </View>
           ))}
         </View>
-        <TerminalInput
-          ref={inputRef}
-          isKeyboardVisible={isKeyboardVisible}
-          onFocus={handleTerminalFocus}
-          onInput={handleTerminalInput}
-          onTerminalKey={handleNativeTerminalKey}
-        />
+        {inputEnabled && (
+          <TerminalInput
+            key={onInputEdit ? streamKey : undefined}
+            ref={inputRef}
+            isKeyboardVisible={isKeyboardVisible}
+            onFocus={handleTerminalFocus}
+            onInput={handleTerminalInput}
+            onEdit={handleInputEdit}
+            onTerminalKey={handleNativeTerminalKey}
+          />
+        )}
       </View>
       {isScrolled ? (
         <Pressable

@@ -34,6 +34,7 @@ import type {
   TerminalLocalFileLinkTarget,
 } from "../terminal/local-links/terminal-local-link-provider";
 import type { TerminalClipboardWriter } from "../terminal/native-renderer/terminal-selection";
+import type { TerminalEmulatorProps as TerminalEmulatorContract } from "./terminal-emulator-contract";
 import type { TerminalRendererReadyChange } from "../utils/terminal-renderer-readiness";
 import { openExternalUrl } from "../utils/open-external-url";
 import { focusWithRetries } from "../utils/web-focus";
@@ -99,7 +100,10 @@ function buildXtermThemeKey(theme: ITheme): string {
   return values.join("|");
 }
 
-interface TerminalEmulatorProps {
+interface TerminalEmulatorProps extends Pick<
+  TerminalEmulatorContract,
+  "inputEnabled" | "onInputEdit"
+> {
   dom?: DOMProps;
   ref: Ref<TerminalEmulatorHandle>;
   streamKey: string;
