@@ -21,6 +21,7 @@ import {
 } from "../../../../../plugins/antigravity-provider/server/test/transcript-fixtures.js";
 import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 
 const temporaryDirectories: string[] = [];
@@ -124,13 +125,17 @@ function sha256(text: string | undefined): string {
 }
 
 function createTestRuntime(
-  dependencies: NonNullable<ConstructorParameters<typeof PluginRuntime>[2]> = {},
+  dependencies: Partial<ConstructorParameters<typeof PluginRuntime>[2]> = {},
   logger = pino({ level: "silent" }),
   version = "0.4.0",
 ): PluginRuntime {
+  const dataDirectory = createTempDirSync("paseo-plugin-data-");
+  temporaryDirectories.push(dataDirectory);
   return new PluginRuntime(logger, version, {
+    dataDirectory,
     ...dependencies,
     sessionHost: dependencies.sessionHost ?? {
+      describeHost: () => ({ id: "plugin-test", label: "plugin-test" }),
       sendPluginNotification: () => ({ status: "delivered" }),
       async attachPluginSocket(_pluginId, socket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
@@ -185,6 +190,7 @@ function createTrackedSessionHost() {
       });
     },
     host: {
+      describeHost: () => ({ id: "plugin-test", label: "plugin-test" }),
       sendPluginNotification: () => ({ status: "delivered" as const }),
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
@@ -2756,6 +2762,64 @@ export default function contribute() {
   } finally {
     await runtime.stopAll();
   }
+});
+
+describe("async plugin contribution", () => {
+  it("is ready only after setup finishes, then runs the resolved cleanup on stop", async () => {
+    const directory = await createPlugin("async-setup", "export default () => {};");
+    const cleaned = path.join(directory, "cleaned.txt");
+    await writeFile(
+      path.join(directory, "index.server.ts"),
+      `import { writeFileSync } from "node:fs";
+export default async function contribute(server) {
+  // A send that waits on the daemon must not deadlock startup.
+  const sent = await server.notifications.send({ title: "Starting", body: "Opening storage" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  console.log("setup finished: " + sent.status);
+  return () => writeFileSync(${JSON.stringify(cleaned)}, "cleaned");
+}`,
+    );
+    const runtime = createTestRuntime();
+    try {
+      await runtime.startPlugin("async-setup", directory);
+      await expect
+        .poll(() => pluginMessages(runtime, "async-setup"))
+        .toContain("setup finished: sent");
+      expect(await readTextIfPresent(cleaned)).toBeNull();
+      await runtime.stopPluginById("async-setup");
+      await expect.poll(() => readTextIfPresent(cleaned)).toBe("cleaned");
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
+  it.each([
+    {
+      outcome: "rejects",
+      body: `throw new Error("database is locked");`,
+      error: "database is locked",
+    },
+    {
+      outcome: "resolves to no cleanup",
+      body: "",
+      error: "Plugin contribution must return a cleanup function",
+    },
+  ])("fails the load when setup $outcome", async ({ body, error }) => {
+    const directory = await createPlugin(
+      "async-failure",
+      `export default async function contribute() {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ${body}
+}`,
+    );
+    const runtime = createTestRuntime();
+    try {
+      await expect(runtime.startPlugin("async-failure", directory)).rejects.toThrow(error);
+      expect(runtime.catalog()).toEqual([]);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
 });
 
 describe("open-hook launch wrap across plugins", () => {

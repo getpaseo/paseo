@@ -384,6 +384,15 @@ may be async; Paseo waits for it when stopping the server plugin. Cleanup errors
 not interrupt host teardown. Client installation retention and disposal follow the public
 [hosts and lifecycle contract](../public-docs/reference/plugins.md#hosts-and-lifecycle).
 
+A server entry may be async, and startup waits for it
+([author contract](../public-docs/reference/plugins.md#server-entry)). Serve anything the entry can
+await before the plugin reports ready: handle such a child message in the launch handler in
+`plugins/runtime.ts`, as `notification.send` is.
+
+Remove deletes a plugin's settings and leaves `<PASEO_HOME>/plugin-data/<pluginId>`, because plugins
+keep user data there that a reinstall, or a switch between a registry and a local source, must not
+lose.
+
 Paseo owns the route, screen header, icon validation, close action, theme DTO, layout facts,
 and render error boundary. The contributed component owns the complete body below the header.
 The plugin owns the header's text through the screen's `title` (`resolvePluginScreenTitle` in

@@ -10498,6 +10498,40 @@ describe("agent sender active-turn behaviors", () => {
   });
 });
 
+test.each([
+  [
+    "sendAgentMessage queue",
+    (client: DaemonClient) =>
+      client.sendAgentMessage("agent", "hi", { activeTurnBehavior: "queue" }),
+  ],
+  [
+    "sendAgentMessage provenance",
+    (client: DaemonClient) => client.sendAgentMessage("agent", "hi", { sourceAgentId: "source" }),
+  ],
+  [
+    "switchAgentProvider",
+    (client: DaemonClient) =>
+      client.switchAgentProvider("agent", { provider: "codex", text: "hi" }),
+  ],
+  ["unarchiveAgent", (client: DaemonClient) => client.unarchiveAgent("agent")],
+  ["listHosts", (client: DaemonClient) => client.listHosts()],
+  ["fetchAgents", (client: DaemonClient) => client.fetchAgents()],
+])("%s on a closed client reports the closed client", async (_name, call) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "closed_client_unit_test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { ownedSubscriptions: true } });
+  await connectPromise;
+  await client.close();
+
+  await expect(async () => call(client)).rejects.toThrow("Daemon client is disposed");
+});
+
 test("measures an outbound message in UTF-8 bytes against the daemon's message limit", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

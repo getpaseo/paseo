@@ -155,13 +155,12 @@ export function createHostActions(
   origin: DaemonClient,
   owner: {
     own<T extends { release(): Promise<void> }>(create: () => T): T;
+    assertActive(): void;
     signal: AbortSignal;
     api: typeof createPaseoApi;
   },
 ): PaseoHostActions {
-  const assertActive = () => {
-    if (owner.signal.aborted) throw new Error("Paseo API is disposed");
-  };
+  const { assertActive } = owner;
   return {
     list: () => {
       assertActive();

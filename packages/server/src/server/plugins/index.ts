@@ -180,6 +180,7 @@ export class PluginService {
       new PluginRuntime(logger, daemonVersion, {
         authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
+        dataDirectory: path.join(configStore.paseoHome, "plugin-data"),
         isPluginRequired: (pluginId) => this.isEnabledRequired(pluginId),
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();

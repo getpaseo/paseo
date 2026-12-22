@@ -58,6 +58,7 @@ export function bindTestSessionHost(service: PluginService): PluginService {
     return { closed };
   };
   service.bindPaseoSessionHost({
+    describeHost: () => ({ id: "plugin-service-test", label: "plugin-service-test" }),
     sendPluginNotification: () => ({ status: "delivered" }),
     attachPluginSocket,
     attachPluginScopedSocket: (pluginId, _caller, socket) => attachPluginSocket(pluginId, socket),

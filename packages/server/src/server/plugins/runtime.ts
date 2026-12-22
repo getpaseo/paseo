@@ -1,7 +1,12 @@
 import type { WorkerInstanceRequest } from "../agent/provider-instances/worker.js";
 import { validateWorktreePath } from "../../utils/worktree-path.js";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
-import type { PluginAccount, PluginCallOrigin, PluginHookPayload } from "@getpaseo/plugin/server";
+import type {
+  PluginAccount,
+  PluginCallOrigin,
+  PluginHookPayload,
+  PluginServerHost,
+} from "@getpaseo/plugin/server";
 import type {
   PluginLifecycleBeforeName,
   PluginLifecycleEmitContext,
@@ -328,6 +333,8 @@ interface RemoteTunnelExposure {
 interface PluginRuntimeDependencies {
   authenticationOptions?: ConstructorParameters<typeof AuthenticationService>[0];
   settingsDirectory?: string;
+  /** Holds one writable directory per plugin, which Paseo never deletes. */
+  dataDirectory: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
@@ -410,6 +417,7 @@ class PluginOutputCapture {
 }
 
 export interface PluginPaseoSessionHost {
+  describeHost(): PluginServerHost;
   attachPluginSocket(
     pluginId: string,
     socket: PluginSessionSocket,
@@ -526,7 +534,7 @@ export class PluginRuntime {
   constructor(
     logger: pino.Logger,
     private readonly daemonVersion: string,
-    private readonly dependencies: PluginRuntimeDependencies = {},
+    private readonly dependencies: PluginRuntimeDependencies,
   ) {
     this.logger = logger.child({ module: "plugins" });
     this.authentication = new AuthenticationService({
@@ -1860,6 +1868,9 @@ export class PluginRuntime {
               resolve(message);
             } else if (message.type === "fatal") {
               fail(new Error(message.error));
+            } else if (message.type === "notification.send") {
+              // A server entry may await a send, so this cannot wait for the plugin to be ready.
+              void this.handleNotificationSend(pluginId, child, message);
             } else if (loaded) {
               this.handleChildMessage(loaded, message);
             }
@@ -1881,6 +1892,8 @@ export class PluginRuntime {
             settingsDirectory: this.dependencies.settingsDirectory
               ? path.join(this.dependencies.settingsDirectory, pluginId)
               : undefined,
+            dataDir: path.join(this.dependencies.dataDirectory, pluginId),
+            host: sessionHost.describeHost(),
           }).catch(fail);
         },
       );
@@ -2078,10 +2091,6 @@ export class PluginRuntime {
       this.removeSubscription(loaded, message.subscriptionId)?.closed(message.error);
       return;
     }
-    if (message.type === "notification.send") {
-      void this.handleNotificationSend(loaded, message);
-      return;
-    }
     if (message.type !== "result" && message.type !== "error") return;
     const pending = loaded.pending.get(message.requestId);
     if (!pending) return;
@@ -2116,21 +2125,22 @@ export class PluginRuntime {
   }
 
   private async handleNotificationSend(
-    loaded: LoadedPlugin,
+    pluginId: string,
+    child: PluginChild,
     message: Extract<PluginProcessMessage, { type: "notification.send" }>,
   ): Promise<void> {
     try {
-      const result = await this.notifications.dispatch(loaded.id, message.input);
-      if (loaded.child?.connected) {
-        await send(loaded.child, {
+      const result = await this.notifications.dispatch(pluginId, message.input);
+      if (child.connected) {
+        await send(child, {
           type: "notification.result",
           requestId: message.requestId,
           result,
         }).catch(() => undefined);
       }
     } catch (error) {
-      if (loaded.child?.connected) {
-        await send(loaded.child, {
+      if (child.connected) {
+        await send(child, {
           type: "notification.error",
           requestId: message.requestId,
           error: describeError(error),

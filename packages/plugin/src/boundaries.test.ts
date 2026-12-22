@@ -196,6 +196,30 @@ describe("plugin SDK import boundaries", () => {
     ).toEqual([]);
   }, 30_000);
 
+  it("typechecks an async server entry using its host and data directory", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginServerContribution,
+        PluginServerHost,
+      } from "@getpaseo/plugin/server";
+      const contribute: PluginServerContribution = async (server) => {
+        const host: PluginServerHost = server.host;
+        const label: string = host.id + host.label + server.dataDir;
+        // @ts-expect-error the host identity is read-only
+        server.host.id = label;
+        // @ts-expect-error the data directory is read-only
+        server.dataDir = label;
+        return async () => {};
+      };
+      const synchronous: PluginServerContribution = () => () => {};
+      // @ts-expect-error an async entry still resolves to its cleanup
+      const withoutCleanup: PluginServerContribution = async () => {};
+      export { contribute, synchronous, withoutCleanup };
+    `),
+    ).toEqual([]);
+  }, 30_000);
+
   it("classifies every published entry", () => {
     expect(Object.keys(manifest.exports).sort()).toEqual(
       [...Object.keys(entries), ...compatibilityEntries].sort(),
