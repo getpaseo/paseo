@@ -18,6 +18,7 @@ import {
   invalidateExecutableCache,
 } from "./executable-resolution.js";
 import { getCachedOrInFlightExecutable } from "./cache.js";
+import { readEnvValue } from "./cache.js";
 import { windowsExecutableResolution } from "./windows.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { execCommand } from "../utils/spawn.js";
@@ -350,6 +351,11 @@ describe("findExecutable", () => {
         process.chdir(previousCwd);
       }
     });
+  });
+
+  test("reads Windows Path/PATH case-insensitively without affecting POSIX", () => {
+    expect(readEnvValue({ Path: "C:\\profile-bin" }, "PATH", "win32")).toBe("C:\\profile-bin");
+    expect(readEnvValue({ Path: "C:\\profile-bin" }, "PATH", "linux")).toBeUndefined();
   });
 
   test("returns an invokable absolute path", async () => {

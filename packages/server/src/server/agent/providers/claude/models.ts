@@ -5,16 +5,15 @@ import type { Logger } from "pino";
 import type { AgentModelDefinition } from "../../agent-sdk-types.js";
 import type { ClaudeDiscoveryResult, DiscoveredClaudeModel } from "./model-discovery.js";
 import {
-  CLAUDE_DEFAULT_THINKING_OPTION_ID,
-  CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_MODEL_FAMILIES,
   STANDARD_BUILT_IN_CLAUDE_ALIASES,
   type ClaudeEffortLevel,
+  type ClaudeModelCapabilities,
   buildClaudeCompatAliasDefinitions,
   buildClaudeManifestModelDefinition,
   buildClaudeModelDefinition,
-  claudeManifestModelSupportsFastMode,
-  claudeManifestModelSupportsUltracode,
+  capabilitiesFromManifestEntry,
+  createClaudeModelCapabilities,
   findClaudeManifestEntry,
   formatClaudeModelLabelFromId,
   getClaudeCustomModelEffortLevels,
@@ -26,9 +25,10 @@ import {
   normalizeClaudeManifestModelId,
   normalizeClaudeRuntimeModelId as normalizeClaudeManifestRuntimeModelId,
   parseClaudeFamilyVersion,
-  resolveClaudeDisabledThinkingForModel,
   supportsIndependentClaudeUltracode,
 } from "./model-manifest.js";
+
+export type { ClaudeModelCapabilities };
 
 const CLAUDE_SETTINGS_MODEL_ENV_KEYS = [
   "ANTHROPIC_MODEL",
@@ -57,13 +57,13 @@ const DISCOVERED_CAPABILITY_KEYS = [
   "supportsThinkingOff",
 ] as const satisfies ReadonlyArray<keyof DiscoveredClaudeModel>;
 
-export interface ClaudeModelCapabilities {
-  supportsFastMode: boolean;
-  supportsUltracode: boolean;
-  supportsThinkingDisabled: boolean;
-  fallbackThinkingOptionId: string | undefined;
-  contextWindowMaxTokens: number | undefined;
-}
+const EMPTY_CAPABILITIES: ClaudeModelCapabilities = {
+  fallbackThinkingOptionId: undefined,
+  supportsThinkingDisabled: false,
+  supportsFastMode: false,
+  supportsUltracode: false,
+  contextWindowMaxTokens: undefined,
+};
 
 export interface ClaudeSettingsCatalogInfo {
   models: AgentModelDefinition[];
@@ -75,6 +75,11 @@ export interface SynthesizeClaudeCatalogInput {
   discovery: ClaudeDiscoveryResult;
   isCustomGatewayEnv?: boolean;
   hasRestrictedSettings?: boolean;
+}
+
+export interface ResolvedClaudeCatalog {
+  models: AgentModelDefinition[];
+  capabilitiesById: ReadonlyMap<string, ClaudeModelCapabilities>;
 }
 
 interface MergedDiscoveredRow extends Omit<DiscoveredClaudeModel, "overflow"> {
@@ -89,7 +94,7 @@ interface CatalogSynthesisContext {
   hasCapabilityMetadata: boolean;
   isFirstParty: boolean;
   isUnrestrictedFirstParty: boolean;
-  isFiveRowAliasFallback: boolean;
+  isBuiltInAliasFallback: boolean;
   allowFirstPartyManifestEnrichment: boolean;
   fastModeBlockedByEnv: boolean;
   independentUltracode: boolean;
@@ -97,14 +102,12 @@ interface CatalogSynthesisContext {
   dedupedIds: ReadonlySet<string>;
   emittedIds: Set<string>;
   normalizedDiscoveredManifestIds: Set<string>;
+  capabilitiesById: Map<string, ClaudeModelCapabilities>;
 }
 
 interface BuiltDiscoveredModel {
   definition: AgentModelDefinition;
-  effortLevels: readonly ClaudeEffortLevel[] | undefined;
-  supportsThinkingDisabled: boolean;
-  defaultThinkingOptionId: ClaudeEffortLevel | undefined;
-  supportsFastMode: boolean;
+  capabilities: ClaudeModelCapabilities;
 }
 
 export function getClaudeModels(claudeCodeVersion?: string): AgentModelDefinition[] {
@@ -144,7 +147,7 @@ export function getClaudeContextWindowMaxTokens(
 
 function resolveClaudeContextWindow(
   modelId: string | null | undefined,
-  catalogModel?: AgentModelDefinition,
+  fallbackTokens?: number,
 ): number | undefined {
   const trimmed = typeof modelId === "string" ? modelId.trim() : "";
   if (!trimmed) {
@@ -155,17 +158,18 @@ function resolveClaudeContextWindow(
   }
   return (
     findClaudeManifestEntry(trimmed, { allowProviderPrefix: true })?.contextWindowMaxTokens ??
-    catalogModel?.contextWindowMaxTokens
+    fallbackTokens
   );
 }
 
 /**
- * Synthesize the selectable Claude model catalog directly from Claude Code's `initializationResult()`.
+ * Synthesize the selectable Claude model catalog and its canonical per-model capability map
+ * directly from Claude Code's `initializationResult()`.
  * Returns `null` when discovery yielded no models so the caller falls back to manifest + settings.
  */
-export function synthesizeDiscoveredClaudeCatalog(
+export function resolveDiscoveredClaudeCatalog(
   input: SynthesizeClaudeCatalogInput,
-): AgentModelDefinition[] | null {
+): ResolvedClaudeCatalog | null {
   if (input.discovery.models.length === 0) {
     return null;
   }
@@ -187,19 +191,35 @@ export function synthesizeDiscoveredClaudeCatalog(
     }
 
     const built = buildDiscoveredModelDefinition(row, manifestEntry, ctx);
-    definitions.push(built.definition);
-    ctx.emittedIds.add(built.definition.id);
+    recordModel(definitions, built.definition, built.capabilities, ctx);
 
     if (ctx.allowFirstPartyManifestEnrichment && manifestEntry) {
       appendFirstPartyManifestEnrichment(definitions, built, manifestEntry, ctx);
     }
   }
 
-  if (ctx.isFiveRowAliasFallback) {
-    appendFiveRowManifestFallback(definitions, ctx);
+  if (ctx.isBuiltInAliasFallback) {
+    appendBuiltInAliasManifestFallback(definitions, ctx);
   }
 
-  return definitions;
+  return { models: definitions, capabilitiesById: ctx.capabilitiesById };
+}
+
+export function synthesizeDiscoveredClaudeCatalog(
+  input: SynthesizeClaudeCatalogInput,
+): AgentModelDefinition[] | null {
+  return resolveDiscoveredClaudeCatalog(input)?.models ?? null;
+}
+
+function recordModel(
+  definitions: AgentModelDefinition[],
+  definition: AgentModelDefinition,
+  capabilities: ClaudeModelCapabilities,
+  ctx: CatalogSynthesisContext,
+): void {
+  definitions.push(definition);
+  ctx.emittedIds.add(definition.id);
+  ctx.capabilitiesById.set(definition.id, capabilities);
 }
 
 function createSynthesisContext(
@@ -208,7 +228,7 @@ function createSynthesisContext(
 ): CatalogSynthesisContext {
   const { discovery } = input;
   const claudeCodeVersion = discovery.claudeCodeVersion;
-  const hasExplicitOverflow = discovery.models.some((row) => row.overflow === true);
+  const hasExplicitOverflow = discovery.models.some((row) => row.overflow !== undefined);
   const hasCapabilityMetadata = discovery.models.some(rowCarriesCapabilityMetadata);
   const isFirstParty = discovery.apiProvider === "firstParty";
   const allStandardFirstPartyIds = deduped.every((row) => isStandardFirstPartyClaudeId(row.id));
@@ -217,7 +237,7 @@ function createSynthesisContext(
     !input.isCustomGatewayEnv &&
     !input.hasRestrictedSettings &&
     allStandardFirstPartyIds;
-  const isFiveRowAliasFallback =
+  const isBuiltInAliasFallback =
     isUnrestrictedFirstParty &&
     !hasExplicitOverflow &&
     isBuiltInAliasOnlyDiscovery(discovery.models);
@@ -228,9 +248,9 @@ function createSynthesisContext(
     hasCapabilityMetadata,
     isFirstParty,
     isUnrestrictedFirstParty,
-    isFiveRowAliasFallback,
+    isBuiltInAliasFallback,
     allowFirstPartyManifestEnrichment:
-      isUnrestrictedFirstParty && (hasExplicitOverflow || isFiveRowAliasFallback),
+      isUnrestrictedFirstParty && (hasExplicitOverflow || isBuiltInAliasFallback),
     fastModeBlockedByEnv:
       discovery.fastModeDisabledReason !== undefined &&
       FAST_MODE_ENV_BLOCKED_REASONS.has(discovery.fastModeDisabledReason),
@@ -241,6 +261,7 @@ function createSynthesisContext(
     dedupedIds: new Set(deduped.map((row) => row.id)),
     emittedIds: new Set<string>(),
     normalizedDiscoveredManifestIds: new Set<string>(),
+    capabilitiesById: new Map<string, ClaudeModelCapabilities>(),
   };
 }
 
@@ -249,21 +270,24 @@ function buildDiscoveredModelDefinition(
   manifestEntry: ReturnType<typeof findClaudeManifestEntry>,
   ctx: CatalogSynthesisContext,
 ): BuiltDiscoveredModel {
-  const effortLevels = resolveRowEffortLevels(row, ctx.hasCapabilityMetadata, manifestEntry);
-  const supportsThinkingDisabled = resolveRowSupportsThinkingDisabled(
-    row,
-    ctx.hasCapabilityMetadata,
-    ctx.isUnrestrictedFirstParty,
-    manifestEntry,
-  );
-  const supportsFastMode = resolveRowSupportsFastMode(
-    row,
-    ctx.hasCapabilityMetadata,
-    ctx.fastModeBlockedByEnv,
-    ctx.isUnrestrictedFirstParty,
-    manifestEntry,
-  );
-  const defaultThinkingOptionId = resolveDefaultThinkingOptionId(effortLevels, manifestEntry);
+  const capabilities = createClaudeModelCapabilities({
+    effortLevels: resolveRowEffortLevels(row, ctx.hasCapabilityMetadata, manifestEntry),
+    defaultThinkingOptionId: manifestEntry?.defaultThinkingOptionId,
+    supportsThinkingDisabled: resolveRowSupportsThinkingDisabled(
+      row,
+      ctx.hasCapabilityMetadata,
+      ctx.isUnrestrictedFirstParty,
+      manifestEntry,
+    ),
+    supportsFastMode: resolveRowSupportsFastMode(
+      row,
+      ctx.hasCapabilityMetadata,
+      ctx.fastModeBlockedByEnv,
+      ctx.isUnrestrictedFirstParty,
+      manifestEntry,
+    ),
+    contextWindowMaxTokens: resolveClaudeContextWindow(row.id),
+  });
   const aliases =
     ctx.isUnrestrictedFirstParty && manifestEntry
       ? collectFirstPartyAliases(row.id, manifestEntry.id, manifestEntry.aliases, ctx.dedupedIds)
@@ -276,20 +300,10 @@ function buildDiscoveredModelDefinition(
     aliases,
     isDefault: row.isDefault,
     legacy: resolveRowLegacyFlag(row, ctx.hasExplicitOverflow, ctx.maxVersionByFamily),
-    contextWindowMaxTokens: resolveClaudeContextWindow(row.id),
-    effortLevels,
-    supportsThinkingDisabled,
-    defaultThinkingOptionId,
+    capabilities,
     independentUltracode: ctx.independentUltracode,
-    supportsFastMode,
   });
-  return {
-    definition,
-    effortLevels,
-    supportsThinkingDisabled,
-    defaultThinkingOptionId,
-    supportsFastMode,
-  };
+  return { definition, capabilities };
 }
 
 function appendFirstPartyManifestEnrichment(
@@ -300,8 +314,7 @@ function appendFirstPartyManifestEnrichment(
 ): void {
   for (const compat of buildClaudeCompatAliasDefinitions(built.definition, manifestEntry.aliases)) {
     if (!ctx.dedupedIds.has(compat.id) && !ctx.emittedIds.has(compat.id)) {
-      definitions.push(compat);
-      ctx.emittedIds.add(compat.id);
+      recordModel(definitions, compat, built.capabilities, ctx);
     }
   }
 
@@ -314,24 +327,22 @@ function appendFirstPartyManifestEnrichment(
     return;
   }
 
-  definitions.push(
-    buildClaudeModelDefinition({
-      id: oneMillionSibling.id,
-      label: oneMillionSibling.label,
-      description: oneMillionSibling.description,
-      legacy: true,
-      contextWindowMaxTokens: 1_000_000,
-      effortLevels: built.effortLevels,
-      supportsThinkingDisabled: built.supportsThinkingDisabled,
-      defaultThinkingOptionId: built.defaultThinkingOptionId,
-      independentUltracode: ctx.independentUltracode,
-      supportsFastMode: built.supportsFastMode,
-    }),
-  );
-  ctx.emittedIds.add(oneMillionSibling.id);
+  const siblingCapabilities: ClaudeModelCapabilities = {
+    ...built.capabilities,
+    contextWindowMaxTokens: 1_000_000,
+  };
+  const siblingDefinition = buildClaudeModelDefinition({
+    id: oneMillionSibling.id,
+    label: oneMillionSibling.label,
+    description: oneMillionSibling.description,
+    legacy: true,
+    capabilities: siblingCapabilities,
+    independentUltracode: ctx.independentUltracode,
+  });
+  recordModel(definitions, siblingDefinition, siblingCapabilities, ctx);
 }
 
-function appendFiveRowManifestFallback(
+function appendBuiltInAliasManifestFallback(
   definitions: AgentModelDefinition[],
   ctx: CatalogSynthesisContext,
 ): void {
@@ -343,18 +354,16 @@ function appendFiveRowManifestFallback(
     ) {
       continue;
     }
-    const fallbackDef = buildClaudeManifestModelDefinition(entry, {
+    const { definition: fallbackDef, capabilities } = buildClaudeManifestModelDefinition(entry, {
       claudeCodeVersion: ctx.claudeCodeVersion,
       isDefault: false,
       forceLegacy: true,
       allowFastMode: !ctx.fastModeBlockedByEnv,
     });
-    definitions.push(fallbackDef);
-    ctx.emittedIds.add(fallbackDef.id);
+    recordModel(definitions, fallbackDef, capabilities, ctx);
     for (const compat of buildClaudeCompatAliasDefinitions(fallbackDef, entry.aliases)) {
       if (!ctx.emittedIds.has(compat.id)) {
-        definitions.push(compat);
-        ctx.emittedIds.add(compat.id);
+        recordModel(definitions, compat, capabilities, ctx);
       }
     }
   }
@@ -362,46 +371,46 @@ function appendFiveRowManifestFallback(
 
 /**
  * Resolve runtime capabilities (Fast Mode, Ultracode, Thinking Off, fallback thinking,
- * context window) from the active discovered catalog, falling back to the manifest before
- * first discovery or for models absent from the current catalog.
+ * context window) from the active resolved catalog's capability record, falling back to
+ * the manifest before first discovery or for models absent from the current catalog.
  */
 export function resolveClaudeModelCapabilities(
   modelId: string | null | undefined,
-  options: { catalogModels?: readonly AgentModelDefinition[] | null } = {},
+  activeCatalog?: ResolvedClaudeCatalog | null,
 ): ClaudeModelCapabilities {
   const trimmed = typeof modelId === "string" ? modelId.trim() : "";
   if (!trimmed) {
-    return {
-      supportsFastMode: false,
-      supportsUltracode: false,
-      supportsThinkingDisabled: false,
-      fallbackThinkingOptionId: undefined,
-      contextWindowMaxTokens: undefined,
-    };
+    return EMPTY_CAPABILITIES;
   }
 
-  const catalogModel = findCatalogModel(trimmed, options.catalogModels);
+  const catalogModel = findCatalogModel(trimmed, activeCatalog?.models);
   if (catalogModel) {
-    return {
-      supportsFastMode: catalogModel.metadata?.supportsFastMode === true,
-      supportsUltracode:
-        catalogModel.thinkingOptions?.some((option) => option.id === "xhigh") === true,
-      supportsThinkingDisabled:
-        catalogModel.thinkingOptions?.some(
-          (option) => option.id === CLAUDE_DISABLED_THINKING_OPTION_ID,
-        ) === true,
-      fallbackThinkingOptionId: catalogModel.defaultThinkingOptionId,
-      contextWindowMaxTokens: resolveClaudeContextWindow(trimmed, catalogModel),
-    };
+    const capabilities = activeCatalog?.capabilitiesById.get(catalogModel.id);
+    if (capabilities) {
+      const contextWindowMaxTokens = resolveClaudeContextWindow(
+        trimmed,
+        capabilities.contextWindowMaxTokens,
+      );
+      return contextWindowMaxTokens === capabilities.contextWindowMaxTokens
+        ? capabilities
+        : { ...capabilities, contextWindowMaxTokens };
+    }
   }
 
-  const disabledThinking = resolveClaudeDisabledThinkingForModel(trimmed);
+  const firstPartyEntry = findClaudeManifestEntry(trimmed);
+  if (firstPartyEntry) {
+    return capabilitiesFromManifestEntry(firstPartyEntry);
+  }
+  const runtimeEntry = findClaudeManifestEntry(trimmed, { allowProviderPrefix: true });
   return {
-    supportsFastMode: claudeManifestModelSupportsFastMode(trimmed),
-    supportsUltracode: claudeManifestModelSupportsUltracode(trimmed),
-    supportsThinkingDisabled: disabledThinking.supported,
-    fallbackThinkingOptionId: disabledThinking.fallbackThinkingOptionId,
-    contextWindowMaxTokens: resolveClaudeContextWindow(trimmed),
+    fallbackThinkingOptionId: undefined,
+    supportsThinkingDisabled: false,
+    supportsFastMode: false,
+    supportsUltracode: runtimeEntry?.effortLevels?.includes("xhigh") === true,
+    contextWindowMaxTokens: resolveClaudeContextWindow(
+      trimmed,
+      runtimeEntry?.contextWindowMaxTokens,
+    ),
   };
 }
 
@@ -422,18 +431,33 @@ export function resolveClaudeCatalogRuntimeModelId(
   return matched ? matched.id : normalizeClaudeRuntimeModelId(trimmed);
 }
 
-export async function getClaudeModelsWithSettings(
+export async function resolveClaudeFallbackCatalog(
   logger: Logger,
   configDir: string,
   claudeCodeVersion?: string,
-): Promise<AgentModelDefinition[]> {
-  const hardcodedModels = getClaudeManifestModels(claudeCodeVersion);
-  const { models: settingsModels } = await readClaudeSettingsCatalogInfo(logger, configDir);
-  if (settingsModels.length === 0) {
-    return hardcodedModels;
+): Promise<ResolvedClaudeCatalog> {
+  const entries = getClaudeManifestEntries(claudeCodeVersion);
+  const defaultEntry = entries.reduce<(typeof entries)[number] | undefined>(
+    (selected, candidate) =>
+      (candidate.defaultPriority ?? 0) > (selected?.defaultPriority ?? 0) ? candidate : selected,
+    undefined,
+  );
+  const models: AgentModelDefinition[] = [];
+  const capabilitiesById = new Map<string, ClaudeModelCapabilities>();
+  for (const entry of entries) {
+    const { definition, capabilities } = buildClaudeManifestModelDefinition(entry, {
+      claudeCodeVersion,
+      isDefault: entry === defaultEntry,
+    });
+    models.push(definition);
+    capabilitiesById.set(definition.id, capabilities);
+    for (const compat of buildClaudeCompatAliasDefinitions(definition, entry.aliases)) {
+      models.push(compat);
+      capabilitiesById.set(compat.id, capabilities);
+    }
   }
 
-  const models = [...hardcodedModels];
+  const { models: settingsModels } = await readClaudeSettingsCatalogInfo(logger, configDir);
   for (const model of settingsModels) {
     const existingIndex = models.findIndex((candidate) => candidate.id === model.id);
     if (existingIndex !== -1) {
@@ -443,13 +467,30 @@ export async function getClaudeModelsWithSettings(
       }
       continue;
     }
-    const manifestModel = getClaudeModels(claudeCodeVersion).find(
-      (candidate) => candidate.id === model.id,
+    const manifestModel = models.find((candidate) => candidate.id === model.id);
+    const resolved = resolveConfiguredClaudeModel({ ...manifestModel, ...model });
+    models.push(resolved);
+    const manifestEntry = findClaudeManifestEntry(resolved.id);
+    capabilitiesById.set(
+      resolved.id,
+      manifestEntry
+        ? capabilitiesFromManifestEntry(manifestEntry)
+        : createClaudeModelCapabilities({
+            effortLevels: getClaudeCustomModelEffortLevels(),
+            contextWindowMaxTokens: resolveClaudeContextWindow(resolved.id),
+          }),
     );
-    models.push(resolveConfiguredClaudeModel({ ...manifestModel, ...model }));
   }
 
-  return models;
+  return { models, capabilitiesById };
+}
+
+export async function getClaudeModelsWithSettings(
+  logger: Logger,
+  configDir: string,
+  claudeCodeVersion?: string,
+): Promise<AgentModelDefinition[]> {
+  return (await resolveClaudeFallbackCatalog(logger, configDir, claudeCodeVersion)).models;
 }
 
 export async function readClaudeSettingsCatalogInfo(
@@ -706,23 +747,6 @@ function resolveRowSupportsFastMode(
     return row.supportsFastMode === true;
   }
   return isUnrestrictedFirstParty && manifestEntry?.supportsFastMode === true;
-}
-
-function resolveDefaultThinkingOptionId(
-  effortLevels: readonly ClaudeEffortLevel[] | undefined,
-  manifestEntry: ReturnType<typeof findClaudeManifestEntry>,
-): ClaudeEffortLevel | undefined {
-  if (!effortLevels || effortLevels.length === 0) {
-    return undefined;
-  }
-  const manifestDefault = manifestEntry?.defaultThinkingOptionId;
-  if (manifestDefault && effortLevels.includes(manifestDefault)) {
-    return manifestDefault;
-  }
-  if (effortLevels.includes(CLAUDE_DEFAULT_THINKING_OPTION_ID)) {
-    return CLAUDE_DEFAULT_THINKING_OPTION_ID;
-  }
-  return effortLevels[0];
 }
 
 function collectFirstPartyAliases(

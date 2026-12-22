@@ -27,6 +27,7 @@ import {
   resolveClaudeCatalogRuntimeModelId,
   resolveClaudeModelCapabilities,
   resolveConfiguredClaudeModel,
+  resolveDiscoveredClaudeCatalog,
   synthesizeDiscoveredClaudeCatalog,
 } from "./models.js";
 
@@ -539,11 +540,12 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       if (isWin) {
         await fs.writeFile(target, `@echo off\r\necho ${versionText}\r\n`);
       } else {
-        await fs.writeFile(target, `#!/bin/sh\necho ${versionText}\n`);
+        await fs.writeFile(target, `#!/bin/sh\necho "${versionText}"\n`);
         await fs.chmod(target, 0o755);
       }
     };
-    await writeFakeBin(daemonBin, "2.1.300 (Claude Code)");
+    // Daemon binary is below 2.1.284 (no independent Ultracode); profile binary is 2.1.354.
+    await writeFakeBin(daemonBin, "2.1.280 (Claude Code)");
     await writeFakeBin(profileBin, "2.1.354 (Claude Code)");
 
     const pathKey = process.env.Path !== undefined ? "Path" : "PATH";
@@ -564,10 +566,17 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       },
       discoverModels: async ({ resolveBinary }) => {
         discoveredBinary = await resolveBinary();
+        // Omit claudeCodeVersion so fetchCatalog runs the real `--version` fallback against
+        // the resolved profile binary and exercises profile-PATH version selection too.
         return {
-          claudeCodeVersion: "2.1.354",
           apiProvider: "firstParty",
-          models: [discoveredRow("default", "claude-opus-5-6", "Default (recommended)")],
+          models: [
+            discoveredRow("default", "claude-opus-5-6", "Default (recommended)", {
+              overflow: false,
+              supportsEffort: true,
+              supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            }),
+          ],
         };
       },
     });
@@ -578,7 +587,8 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       expect(discoveredBinary).toBeDefined();
       expect(normalize(discoveredBinary!)).toBe(normalize(profileBin));
 
-      // Two-binary case: profile PATH still wins over a different binary on daemon PATH.
+      // Two-binary case: profile PATH wins for both binary resolution and `--version` fallback
+      // (2.1.354 enables independent Ultracode; daemon's 2.1.280 would hide it).
       const existingPath = process.env[pathKey] ?? "";
       vi.stubEnv(pathKey, `${daemonBinDir}${path.delimiter}${existingPath}`);
       invalidateExecutableCache();
@@ -587,6 +597,15 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       await profileOnlyClient.fetchCatalog({ scope: "global", force: true });
       expect(discoveredBinary).toBeDefined();
       expect(normalize(discoveredBinary!)).toBe(normalize(profileBin));
+      expect(
+        (
+          await profileOnlyClient.listControls({
+            provider: "claude",
+            cwd: configDir,
+            model: "claude-opus-5-6",
+          })
+        ).controls.map((c) => c.key),
+      ).toEqual(["ultracode"]);
     } finally {
       invalidateExecutableCache();
     }
@@ -1372,7 +1391,7 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
   });
 
   it("attaches canonical alias for dated first-party rows and resolves capabilities & runtime IDs from active catalog", () => {
-    const catalog = synthesizeDiscoveredClaudeCatalog({
+    const resolved = resolveDiscoveredClaudeCatalog({
       discovery: {
         claudeCodeVersion: "2.1.354",
         apiProvider: "firstParty",
@@ -1395,9 +1414,9 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
       },
     })!;
 
-    expect(catalog[0]?.aliases).toEqual(["claude-opus-5-6"]);
+    expect(resolved.models[0]?.aliases).toEqual(["claude-opus-5-6"]);
     // Live SDK capabilities override manifest defaults (manifest has Fast Mode=false, Thinking Off=false on Opus 5.6).
-    expect(resolveClaudeModelCapabilities("claude-opus-5-6", { catalogModels: catalog })).toEqual({
+    expect(resolveClaudeModelCapabilities("claude-opus-5-6", resolved)).toMatchObject({
       supportsFastMode: true,
       supportsUltracode: true,
       supportsThinkingDisabled: true,
@@ -1405,15 +1424,17 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
       contextWindowMaxTokens: 1_000_000,
     });
     // Day-0 model inherits live capabilities with undefined pre-turn-1 context window.
-    expect(resolveClaudeModelCapabilities("claude-opus-6-0", { catalogModels: catalog })).toEqual({
+    expect(resolveClaudeModelCapabilities("claude-opus-6-0", resolved)).toMatchObject({
       supportsFastMode: true,
       supportsUltracode: true,
       supportsThinkingDisabled: false,
       fallbackThinkingOptionId: "high",
       contextWindowMaxTokens: undefined,
     });
-    expect(resolveClaudeCatalogRuntimeModelId("claude-opus-6-0", catalog)).toBe("claude-opus-6-0");
-    expect(resolveClaudeCatalogRuntimeModelId("claude-opus-5-6", catalog)).toBe(
+    expect(resolveClaudeCatalogRuntimeModelId("claude-opus-6-0", resolved.models)).toBe(
+      "claude-opus-6-0",
+    );
+    expect(resolveClaudeCatalogRuntimeModelId("claude-opus-5-6", resolved.models)).toBe(
       "claude-opus-5-6-20261221",
     );
   });

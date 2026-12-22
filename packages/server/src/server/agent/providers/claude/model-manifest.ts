@@ -322,6 +322,68 @@ export function getClaudeManifestOneMillionSibling(
   return CLAUDE_MODEL_MANIFEST.find((candidate) => candidate.id === siblingId);
 }
 
+/** Single canonical capability record used for both picker encoding and session guards. */
+export interface ClaudeModelCapabilities {
+  effortLevels?: readonly ClaudeEffortLevel[];
+  fallbackThinkingOptionId: ClaudeEffortLevel | undefined;
+  supportsThinkingDisabled: boolean;
+  supportsFastMode: boolean;
+  supportsUltracode: boolean;
+  contextWindowMaxTokens: number | undefined;
+}
+
+function resolveDefaultThinkingOptionId(
+  effortLevels: readonly ClaudeEffortLevel[] | undefined,
+  preferred: ClaudeEffortLevel | undefined,
+): ClaudeEffortLevel | undefined {
+  if (!effortLevels || effortLevels.length === 0) {
+    return undefined;
+  }
+  if (preferred && effortLevels.includes(preferred)) {
+    return preferred;
+  }
+  if (effortLevels.includes(CLAUDE_DEFAULT_THINKING_OPTION_ID)) {
+    return CLAUDE_DEFAULT_THINKING_OPTION_ID;
+  }
+  return effortLevels[0];
+}
+
+export function createClaudeModelCapabilities(input: {
+  effortLevels?: readonly ClaudeEffortLevel[];
+  defaultThinkingOptionId?: ClaudeEffortLevel;
+  supportsThinkingDisabled?: boolean;
+  supportsFastMode?: boolean;
+  contextWindowMaxTokens?: number;
+}): ClaudeModelCapabilities {
+  const effortLevels =
+    input.effortLevels && input.effortLevels.length > 0 ? input.effortLevels : undefined;
+  const fallbackThinkingOptionId = resolveDefaultThinkingOptionId(
+    effortLevels,
+    input.defaultThinkingOptionId,
+  );
+  return {
+    ...(effortLevels ? { effortLevels } : {}),
+    fallbackThinkingOptionId,
+    supportsThinkingDisabled: input.supportsThinkingDisabled === true,
+    supportsFastMode: input.supportsFastMode === true,
+    supportsUltracode: effortLevels?.includes("xhigh") === true,
+    contextWindowMaxTokens: input.contextWindowMaxTokens,
+  };
+}
+
+export function capabilitiesFromManifestEntry(
+  model: ClaudeModelManifestEntry,
+  options: { allowFastMode?: boolean } = {},
+): ClaudeModelCapabilities {
+  return createClaudeModelCapabilities({
+    effortLevels: model.effortLevels,
+    defaultThinkingOptionId: getDefaultThinkingOptionId(model),
+    supportsThinkingDisabled: model.supportsThinkingDisabled === true,
+    supportsFastMode: model.supportsFastMode === true && options.allowFastMode !== false,
+    contextWindowMaxTokens: model.contextWindowMaxTokens,
+  });
+}
+
 export interface BuildClaudeModelDefinitionInput {
   id: string;
   label: string;
@@ -329,12 +391,8 @@ export interface BuildClaudeModelDefinitionInput {
   aliases?: readonly string[];
   isDefault?: boolean;
   legacy?: boolean;
-  contextWindowMaxTokens?: number;
-  effortLevels?: readonly ClaudeEffortLevel[];
-  supportsThinkingDisabled?: boolean;
-  defaultThinkingOptionId?: ClaudeEffortLevel;
+  capabilities: ClaudeModelCapabilities;
   independentUltracode: boolean;
-  supportsFastMode?: boolean;
 }
 
 /**
@@ -344,12 +402,13 @@ export interface BuildClaudeModelDefinitionInput {
 export function buildClaudeModelDefinition(
   input: BuildClaudeModelDefinitionInput,
 ): AgentModelDefinition {
+  const { capabilities } = input;
   const thinkingOptions =
-    input.defaultThinkingOptionId && input.effortLevels && input.effortLevels.length > 0
+    capabilities.fallbackThinkingOptionId && capabilities.effortLevels
       ? buildClaudeThinkingOptions(
-          input.effortLevels,
-          input.supportsThinkingDisabled === true,
-          input.defaultThinkingOptionId,
+          capabilities.effortLevels,
+          capabilities.supportsThinkingDisabled,
+          capabilities.fallbackThinkingOptionId,
           input.independentUltracode,
         )
       : undefined;
@@ -359,13 +418,13 @@ export function buildClaudeModelDefinition(
     label: input.label,
     ...(input.description ? { description: input.description } : {}),
     ...(input.aliases && input.aliases.length > 0 ? { aliases: [...input.aliases] } : {}),
-    ...(input.contextWindowMaxTokens !== undefined
-      ? { contextWindowMaxTokens: input.contextWindowMaxTokens }
+    ...(capabilities.contextWindowMaxTokens !== undefined
+      ? { contextWindowMaxTokens: capabilities.contextWindowMaxTokens }
       : {}),
-    ...(thinkingOptions && input.defaultThinkingOptionId
-      ? { thinkingOptions, defaultThinkingOptionId: input.defaultThinkingOptionId }
+    ...(thinkingOptions && capabilities.fallbackThinkingOptionId
+      ? { thinkingOptions, defaultThinkingOptionId: capabilities.fallbackThinkingOptionId }
       : {}),
-    ...(input.supportsFastMode ? { metadata: { supportsFastMode: true } } : {}),
+    ...(capabilities.supportsFastMode ? { metadata: { supportsFastMode: true } } : {}),
   };
   if (input.isDefault) {
     definition.isDefault = true;
@@ -384,21 +443,21 @@ export function buildClaudeManifestModelDefinition(
     forceLegacy?: boolean;
     allowFastMode?: boolean;
   } = {},
-): AgentModelDefinition {
-  return buildClaudeModelDefinition({
+): { definition: AgentModelDefinition; capabilities: ClaudeModelCapabilities } {
+  const capabilities = capabilitiesFromManifestEntry(model, {
+    allowFastMode: options.allowFastMode,
+  });
+  const definition = buildClaudeModelDefinition({
     id: model.id,
     label: model.label,
     description: model.description,
     aliases: model.aliases,
     isDefault: options.isDefault,
     legacy: options.forceLegacy || model.legacy,
-    contextWindowMaxTokens: model.contextWindowMaxTokens,
-    effortLevels: model.effortLevels,
-    supportsThinkingDisabled: model.supportsThinkingDisabled === true,
-    defaultThinkingOptionId: getDefaultThinkingOptionId(model),
+    capabilities,
     independentUltracode: supportsIndependentClaudeUltracode(options.claudeCodeVersion),
-    supportsFastMode: model.supportsFastMode === true && options.allowFastMode !== false,
   });
+  return { definition, capabilities };
 }
 
 export function buildClaudeCompatAliasDefinitions(
@@ -428,7 +487,7 @@ export function getClaudeManifestModels(claudeCodeVersion?: string): AgentModelD
 
   const definitions: AgentModelDefinition[] = [];
   for (const model of availableModels) {
-    const definition = buildClaudeManifestModelDefinition(model, {
+    const { definition } = buildClaudeManifestModelDefinition(model, {
       claudeCodeVersion,
       isDefault: model === defaultModel,
     });

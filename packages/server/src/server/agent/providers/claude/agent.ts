@@ -46,14 +46,15 @@ import {
 } from "./task-notification-tool-call.js";
 import { isClaudeInterruptPlaceholderText } from "./interrupt-placeholder.js";
 import {
-  getClaudeModelsWithSettings,
   isCustomAnthropicBaseUrl,
   readClaudeSettingsCatalogInfo,
   resolveClaudeCatalogRuntimeModelId,
+  resolveClaudeFallbackCatalog,
   resolveClaudeModelCapabilities,
   resolveConfiguredClaudeModel,
-  synthesizeDiscoveredClaudeCatalog,
+  resolveDiscoveredClaudeCatalog,
   type ClaudeModelCapabilities,
+  type ResolvedClaudeCatalog,
 } from "./models.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
@@ -1921,7 +1922,7 @@ export class ClaudeAgentClient implements AgentClient {
   ) => Promise<string | null>;
   private version: Promise<string | undefined> | undefined;
   private catalogProbeSeq = 0;
-  private discoveredCatalog: readonly AgentModelDefinition[] | null = null;
+  private activeCatalog: ResolvedClaudeCatalog | null = null;
   private readonly lookupLatestRelease: LatestReleaseLookup;
   private readonly rewindSdk: ClaudeRewindSdk;
   private readonly scheduleImportDescriptors = createImportDescriptorScheduler(
@@ -1960,10 +1961,9 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   private readonly catalogAccess: ClaudeCatalogAccess = {
-    resolveCapabilities: (modelId) =>
-      resolveClaudeModelCapabilities(modelId, { catalogModels: this.discoveredCatalog }),
+    resolveCapabilities: (modelId) => resolveClaudeModelCapabilities(modelId, this.activeCatalog),
     resolveRuntimeModelId: (runtimeModelId) =>
-      resolveClaudeCatalogRuntimeModelId(runtimeModelId, this.discoveredCatalog),
+      resolveClaudeCatalogRuntimeModelId(runtimeModelId, this.activeCatalog?.models),
   };
 
   resolveConfiguredModel(model: AgentModelDefinition): AgentModelDefinition {
@@ -2069,7 +2069,7 @@ export class ClaudeAgentClient implements AgentClient {
 
     const claudeCodeVersion = await this.resolveCatalogVersion(discovery, context);
 
-    let models: AgentModelDefinition[] | null = null;
+    let resolvedCatalog: ResolvedClaudeCatalog | null = null;
     if (discovery && discovery.models.length > 0) {
       const resolvedDiscovery =
         discovery.claudeCodeVersion || !claudeCodeVersion
@@ -2078,7 +2078,7 @@ export class ClaudeAgentClient implements AgentClient {
       const settingsInfo = await runProviderRefreshActivity(context, "settings", () =>
         readClaudeSettingsCatalogInfo(this.logger, configDir),
       );
-      models = synthesizeDiscoveredClaudeCatalog({
+      resolvedCatalog = resolveDiscoveredClaudeCatalog({
         discovery: resolvedDiscovery,
         isCustomGatewayEnv:
           isCustomAnthropicBaseUrl(env.ANTHROPIC_BASE_URL) || settingsInfo.hasCustomBaseUrl,
@@ -2088,9 +2088,9 @@ export class ClaudeAgentClient implements AgentClient {
       incomplete = true;
     }
 
-    if (!models) {
-      models = await runProviderRefreshActivity(context, "settings", () =>
-        getClaudeModelsWithSettings(this.logger, configDir, claudeCodeVersion),
+    if (!resolvedCatalog) {
+      resolvedCatalog = await runProviderRefreshActivity(context, "settings", () =>
+        resolveClaudeFallbackCatalog(this.logger, configDir, claudeCodeVersion),
       );
     }
 
@@ -2098,15 +2098,15 @@ export class ClaudeAgentClient implements AgentClient {
     // that retains the previous catalog never mutates version-derived controls either.
     const acceptCatalog =
       probeSeq === this.catalogProbeSeq &&
-      (!incomplete || options.force === true || this.discoveredCatalog === null);
+      (!incomplete || options.force === true || this.activeCatalog === null);
     if (acceptCatalog) {
-      this.discoveredCatalog = models;
+      this.activeCatalog = resolvedCatalog;
       if (claudeCodeVersion !== undefined || this.version === undefined) {
         this.version = Promise.resolve(claudeCodeVersion);
       }
     }
     return {
-      models,
+      models: resolvedCatalog.models,
       modes: DEFAULT_MODES,
       defaultModeId: claudeDefaultMode(env),
       ...(incomplete ? { incomplete } : {}),
@@ -2311,36 +2311,6 @@ export class ClaudeAgentClient implements AgentClient {
   }
 }
 
-function findCaseInsensitiveEnvValue(
-  env: Record<string, string | undefined> | undefined,
-  targetLower: string,
-): string | undefined {
-  if (!env) return undefined;
-  let matched: string | undefined;
-  for (const [key, value] of Object.entries(env)) {
-    if (key.toLowerCase() === targetLower && value !== undefined) {
-      matched = value;
-    }
-  }
-  return matched;
-}
-
-function normalizePathEnvForExecutableResolution(
-  env: Record<string, string>,
-  profileEnv: Record<string, string> | undefined,
-): Record<string, string> {
-  if (process.platform !== "win32") {
-    return env;
-  }
-  // On Windows, `process.env` carries `Path` while `findExecutable` reads `env.PATH`.
-  const effectivePath =
-    findCaseInsensitiveEnvValue(profileEnv, "path") ?? findCaseInsensitiveEnvValue(env, "path");
-  if (effectivePath === undefined || env.PATH === effectivePath) {
-    return env;
-  }
-  return { ...env, PATH: effectivePath };
-}
-
 async function resolveClaudeLaunchAvailability(
   runtimeSettings: ProviderRuntimeSettings | undefined,
   env: Record<string, string>,
@@ -2353,8 +2323,7 @@ async function resolveClaudeLaunchAvailability(
     commandConfig: runtimeSettings?.command,
     defaultBinary: "claude",
   });
-  const resolutionEnv = normalizePathEnvForExecutableResolution(env, runtimeSettings?.env);
-  const launchWithEnv: ResolvedProviderLaunch = { ...launch, env: resolutionEnv };
+  const launchWithEnv: ResolvedProviderLaunch = { ...launch, env };
   const availability = await checkProviderLaunchAvailable(launchWithEnv, undefined, {
     probe: options.probe,
   });
