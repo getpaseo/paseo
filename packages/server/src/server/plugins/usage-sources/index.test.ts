@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
-import type { ProviderUsageEnvironment } from "../../agent/agent-sdk-types.js";
+import type { HostUsageProvider, ProviderUsageEnvironment } from "../../agent/agent-sdk-types.js";
 import { UsageSourceRegistry } from "./index.js";
 import { selectProviderUsageEnv } from "./provider-env.js";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -1701,7 +1701,9 @@ test("#3589: renaming a provider preserves cached usage and recovery history whi
     hasAgent: () => false,
     usageSession: () => null,
     usageProviders: async () => ({
-      environments: [{ provider: "claude", label, env: { CLAUDE_CONFIG_DIR: "/work" } }],
+      environments: [
+        { id: "claude-work", provider: "claude", label, env: { CLAUDE_CONFIG_DIR: "/work" } },
+      ],
       hostProviders: [],
     }),
   });

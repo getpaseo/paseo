@@ -6,7 +6,9 @@ import { createInterface } from "node:readline";
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
+import type { CodexUsageResponse } from "./usage.js";
 
+/** How to start Codex. The store points it at the home it reads. */
 export interface CodexLaunch {
   command: string;
   args: readonly string[];
@@ -22,7 +24,7 @@ export interface KeyringAccount {
 export type KeyringLogin = KeyringAccount & { launch: string };
 
 /** The limits Codex reported, in the shape of its usage API, or why it could not read them. */
-export type KeyringUsage = { usage: unknown } | { error: string };
+export type KeyringUsage = { usage: CodexUsageResponse } | { error: string };
 
 export type KeyringReading = KeyringAccount & KeyringUsage;
 
@@ -36,8 +38,8 @@ export interface CodexKeyringLogins {
     launch: CodexLaunch,
     options: { offline: boolean },
   ): Promise<KeyringLogin | (KeyringLogin & KeyringUsage) | null>;
-  /** Reads the account and its limits now, from the launch `find` named. */
-  read(launch: string): Promise<KeyringReading>;
+  /** Reads the limits of the account `find` reported, from the launch it named. */
+  read(launch: string, accountKey: string): Promise<KeyringReading>;
 }
 
 /** What `codex app-server` said; it may not name the account when it cannot read its limits. */
@@ -57,6 +59,11 @@ interface KnownLaunch {
   reading?: Promise<KeyringReading | null>;
 }
 
+// The key of an account Codex has not named.
+function unnamedKey(label: string | undefined, codexHome: string): string {
+  return hashAccountKey(label ?? codexHome);
+}
+
 // What selects the Codex that answers. The rest of its environment differs from agent to agent.
 function launchId(codexHome: string, { command, args }: CodexLaunch): string {
   return hashAccountKey(JSON.stringify([codexHome, command, args]));
@@ -70,7 +77,7 @@ function accountKey(
   if (accountId) return accountId;
   // An unnamed account with the same email is the one already known, not another one.
   if (previous && previous.label === label) return previous.key;
-  return hashAccountKey(label ?? codexHome);
+  return unnamedKey(label, codexHome);
 }
 
 export function createCodexKeyringLogins({
@@ -99,9 +106,10 @@ export function createCodexKeyringLogins({
   }
 
   return {
-    async find(codexHome, launch, { offline }) {
+    async find(codexHome, how, { offline }) {
+      const launch = { ...how, env: { ...how.env, CODEX_HOME: codexHome } };
       const id = launchId(codexHome, launch);
-      const known = launches.get(id) ?? { codexHome, launch, at: 0 };
+      const known: KnownLaunch = launches.get(id) ?? { codexHome, launch, at: 0 };
       known.launch = launch;
       launches.set(id, known);
       const named = (account: KeyringAccount | null) => account && { ...account, launch: id };
@@ -121,11 +129,14 @@ export function createCodexKeyringLogins({
       }
     },
 
-    async read(id) {
+    async read(id, expected) {
       const known = launches.get(id);
       if (!known) throw new Error("Codex launch no longer exists");
       const reading = await read(known);
       if (!reading) throw new Error("Codex is no longer signed in with ChatGPT");
+      // A login first seen unnamed was listed by its email; the next list names it properly.
+      if (reading.key !== expected && unnamedKey(reading.label, known.codexHome) !== expected)
+        throw new Error("Codex is signed in to another account");
       return reading;
     },
   };
@@ -168,7 +179,9 @@ const RateLimitsSchema = z.object({
   accountId: z.string().nullish(),
 });
 
-function toApiWindow(window: z.infer<typeof WindowSchema>) {
+type ApiRateLimit = NonNullable<CodexUsageResponse["rate_limit"]>;
+
+function toApiWindow(window: z.infer<typeof WindowSchema>): ApiRateLimit["primary_window"] {
   if (!window) return null;
   return {
     used_percent: window.usedPercent,
@@ -178,14 +191,17 @@ function toApiWindow(window: z.infer<typeof WindowSchema>) {
   };
 }
 
-function toApiRateLimit(snapshot: z.infer<typeof SnapshotSchema>) {
+function toApiRateLimit(snapshot: z.infer<typeof SnapshotSchema>): ApiRateLimit {
   return {
     primary_window: toApiWindow(snapshot.primary),
     secondary_window: toApiWindow(snapshot.secondary),
   };
 }
 
-function toApiUsage({ rateLimits, rateLimitsByLimitId }: z.infer<typeof RateLimitsSchema>) {
+function toApiUsage({
+  rateLimits,
+  rateLimitsByLimitId,
+}: z.infer<typeof RateLimitsSchema>): CodexUsageResponse {
   const limit = rateLimits.individualLimit;
   return {
     plan_type: rateLimits.planType ?? undefined,

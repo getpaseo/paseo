@@ -131,6 +131,17 @@ interface DiscoverOptions {
   ) => void;
 }
 
+type SessionScope = Extract<UsageScope, { kind: "session" }>;
+
+// A scope the host lists on its own: its global logins, or one configured provider's.
+type HostScope =
+  | Extract<UsageScope, { kind: "global" }>
+  | (SessionScope & { instance: NonNullable<SessionScope["instance"]> });
+
+interface HostDiscoverOptions extends DiscoverOptions {
+  scope: HostScope;
+}
+
 interface PresentReportOptions {
   entry: UsageReportEntry;
   known: KnownReport;
@@ -682,7 +693,7 @@ export class UsageSourceRegistry {
     // never delays already-discovered reports from other sources.
     const scopeTasksBySource = new Map<
       string,
-      Array<Promise<readonly [string, Map<string, KnownReport>]>>
+      Array<Promise<{ key: string; scope: HostScope; reports: Map<string, KnownReport> }>>
     >();
     const agentTasksBySource = new Map<
       string,
@@ -710,7 +721,7 @@ export class UsageSourceRegistry {
             forceRefresh: options.forceRefresh,
             previous: previousScopes.get(key),
             discoveredReports,
-          }).then((reports) => [key, reports] as const),
+          }).then((reports) => ({ key, scope: entry.scope, reports })),
         );
       }
     }
@@ -746,8 +757,7 @@ export class UsageSourceRegistry {
 
         const prefix = `${source.id}:`;
         const sourceDefaults = new Map<string, KnownReport>();
-        for (const [key, discovered] of scopeResults) {
-          const { scope } = sourceScopeKeys.get(key)!;
+        for (const { key, scope, reports: discovered } of scopeResults) {
           const reports = nameProviders({ reports: discovered, scope, hostProviders });
           let stored = this.defaultsByScope.get(key);
           if (!stored) {
@@ -989,7 +999,7 @@ export class UsageSourceRegistry {
 
   private async resolveHostScopes(sources: readonly UsageSource[]): Promise<{
     activeScopeKeys: Set<string>;
-    scopesBySource: Map<string, Map<string, DiscoverOptions>>;
+    scopesBySource: Map<string, Map<string, HostDiscoverOptions>>;
     hostProviders: readonly HostUsageProvider[];
   }> {
     // A configured provider's own locator env can name a login the daemon's default env doesn't,
@@ -1000,11 +1010,11 @@ export class UsageSourceRegistry {
     // which also receive the provider's resolved launch.
     const globalKey = canonicalJson({ scope: { kind: "global" } });
     const activeScopeKeys = new Set<string>([globalKey]);
-    const scopesBySource = new Map<string, Map<string, DiscoverOptions>>();
+    const scopesBySource = new Map<string, Map<string, HostDiscoverOptions>>();
     for (const source of sources) {
       scopesBySource.set(
         source.id,
-        new Map<string, DiscoverOptions>([[globalKey, { scope: { kind: "global" } }]]),
+        new Map<string, HostDiscoverOptions>([[globalKey, { scope: { kind: "global" } }]]),
       );
     }
 
@@ -1865,14 +1875,14 @@ function nameProviders({
   hostProviders,
 }: {
   reports: ReadonlyMap<string, KnownReport>;
-  scope: UsageScope;
+  scope: HostScope;
   hostProviders: readonly HostUsageProvider[];
 }): Map<string, KnownReport> {
   const named = new Map<string, KnownReport>();
   for (const [id, report] of reports) {
     const running =
       scope.kind === "session"
-        ? [scope.instance!]
+        ? [scope.instance]
         : hostProviders.filter((host) =>
             report.logins.some(
               (login) => (login.provider ?? report.source.provider) === host.provider,

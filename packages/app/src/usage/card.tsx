@@ -116,7 +116,11 @@ export function UsageCard({
           />
         ) : null}
         <UsageSourceIcon svg={entry.icon ?? null} size={14} />
-        <Text style={styles.name} numberOfLines={1}>
+        {/* A shared card names several providers, which a phone cannot fit on one line. */}
+        <Text
+          style={styles.name}
+          numberOfLines={(entry.providerInstances?.length ?? 0) > 1 ? 2 : 1}
+        >
           {sourceName}
         </Text>
         {planLabel ? <StatusBadge label={planLabel} variant="muted" size="xs" /> : null}

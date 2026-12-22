@@ -86,6 +86,9 @@ const responseSchema = z.object({
   credits: z.object({ balance: optionalNumber }).nullish(),
 });
 
+/** A usage response before it is read; a keyring reading is converted into it. */
+export type CodexUsageResponse = z.input<typeof responseSchema>;
+
 export interface CodexLookup extends StoreLookup {
   /** Reads logins Codex keeps outside `auth.json`; without it only files are read. */
   keyring?: CodexKeyringLogins;
@@ -139,7 +142,7 @@ async function keyringAccount(
   { keyring }: CodexLookup,
 ): Promise<UsageAccount | null> {
   if (!keyring || !existsSync(codexHome) || existsSync(join(codexHome, "auth.json"))) return null;
-  const login = await keyring.find(codexHome, keyringLaunch(scope, codexHome), {
+  const login = await keyring.find(codexHome, keyringLaunch(scope), {
     offline: scope.kind === "session" && scope.offline === true,
   });
   if (!login) return null;
@@ -153,16 +156,12 @@ async function keyringAccount(
   };
 }
 
-function keyringLaunch(scope: UsageScope, codexHome: string): CodexLaunch {
+function keyringLaunch(scope: UsageScope): CodexLaunch {
   // A launch carries the provider's whole env; adding the daemon's back would undo what it unset.
   const env =
     scope.launch?.env ??
     (scope.kind === "session" ? { ...process.env, ...scope.env } : process.env);
-  return {
-    command: scope.launch?.command ?? "codex",
-    args: scope.launch?.args ?? [],
-    env: { ...env, CODEX_HOME: codexHome },
-  };
+  return { command: scope.launch?.command ?? "codex", args: scope.launch?.args ?? [], env };
 }
 
 function keyringReport(reading: KeyringUsage): UsageReport {
@@ -389,10 +388,7 @@ export async function fetchUsage(
 ): Promise<UsageReport> {
   if (input.route.store === "codex-app-server") {
     if (!lookup.keyring) throw new Error("Codex login store cannot be read");
-    const login = await lookup.keyring.read(input.route.launch);
-    if (login.key !== input.route.accountKey)
-      throw new Error("Codex is signed in to another account");
-    return keyringReport(login);
+    return keyringReport(await lookup.keyring.read(input.route.launch, input.route.accountKey));
   }
   const auth = await readAuth(input, lookup);
   if (!auth) throw new Error("Codex login store no longer exists");

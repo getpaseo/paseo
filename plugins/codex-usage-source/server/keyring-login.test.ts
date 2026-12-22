@@ -250,6 +250,39 @@ test("a limits error does not change which account a login is", async () => {
   expect(await fetchUsage(input, fetch, codexLookup)).toMatchObject({ status: "available" });
 });
 
+test("a login first seen without an account ID fetches once its limits can be read", async () => {
+  await answer({
+    ...SIGNED_IN,
+    "account/rateLimits/read": { error: { message: "rate limits unavailable" } },
+  });
+  const codexLookup = lookup();
+  const [first] = await discover(session(), codexLookup);
+
+  await answer(SIGNED_IN);
+  const report = await fetchUsage(inputSchema.parse(first!.input), fetch, codexLookup);
+
+  expect(report).toMatchObject({ status: "available" });
+  expect(await discover(session(), codexLookup)).toMatchObject([{ key: "acct-work" }]);
+});
+
+test("a remembered answer is asked for again once it is old", async () => {
+  const codexLookup = lookup();
+  await answer({ "account/read": { result: { account: null } } });
+  expect(await discover(session(), codexLookup)).toEqual([]);
+
+  await answer(SIGNED_IN);
+  time = 59_999;
+  expect(await discover(session(), codexLookup)).toEqual([]);
+  time = 60_000;
+  expect(await discover(session(), codexLookup)).toMatchObject([{ key: "acct-work" }]);
+
+  await answer({ "account/read": { result: { account: null } } });
+  time = 359_999;
+  expect(await discover(session(), codexLookup)).toMatchObject([{ key: "acct-work" }]);
+  time = 360_000;
+  expect(await discover(session(), codexLookup)).toEqual([]);
+});
+
 test("each Codex launch reports and fetches its own login", async () => {
   const otherFolder = join(root, "other");
   const other = await installCodex(otherFolder, {
