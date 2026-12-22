@@ -7,11 +7,11 @@ import {
   areEquivalentPaths,
   createPathContainmentMatcher,
   createPathEquivalenceMatcher,
+  createPathIdentityNormalizer,
   createPathIdentityResolver,
   getRealpathAwareRelativePath,
   getRealpathAwareRelativePathAsync,
   isPathInsideRoot,
-  normalizePathForIdentity,
   type SyncRealpath,
 } from "./path.js";
 
@@ -138,7 +138,10 @@ describe("path equivalence", () => {
 });
 
 describe.each([
-  ["normalizePathForIdentity", normalizePathForIdentity],
+  [
+    "createPathIdentityNormalizer",
+    (value: string, realpath: SyncRealpath) => createPathIdentityNormalizer(realpath)(value),
+  ],
   [
     "createPathIdentityResolver",
     (value: string, realpath: SyncRealpath) => createPathIdentityResolver(realpath)(value),

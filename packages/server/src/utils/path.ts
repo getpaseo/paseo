@@ -146,12 +146,14 @@ export function isPathInsideRoot(root: string, candidate: string): boolean {
   return getRelativePathInsideRoot(root, candidate) !== null;
 }
 
-export function normalizePathForIdentity(
-  value: string,
+/** Binds the resolver, so the normalizer stays unary and can be passed to `map`. */
+export function createPathIdentityNormalizer(
   resolver: SyncRealpath = realpathSync,
-): string {
-  return identifyPath(value, (path) => resolveSyncRealpath(path, resolver));
+): (value: string) => string {
+  return (value) => identifyPath(value, (path) => resolveSyncRealpath(path, resolver));
 }
+
+export const normalizePathForIdentity = createPathIdentityNormalizer();
 
 /**
  * `normalizePathForIdentity` for many paths at once: a shared parent is resolved once, and a missing

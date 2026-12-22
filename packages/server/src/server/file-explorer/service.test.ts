@@ -73,8 +73,9 @@ describe("file explorer service", () => {
 
   it("fails the listing when entry lookups run out of file descriptors", async () => {
     const root = await createCrowdedDir(50);
+    // Neither lookup reads the disk, so no queued entry is still running at cleanup.
     const entryFileSystem: EntryFileSystem = {
-      realpath,
+      realpath: async (target) => target,
       stat: () =>
         Promise.reject(Object.assign(new Error("too many open files"), { code: "EMFILE" })),
     };
