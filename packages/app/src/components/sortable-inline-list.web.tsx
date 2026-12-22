@@ -1,5 +1,7 @@
-import { useCallback, useMemo, type ReactElement } from "react";
-import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
+import { useDragHandleProps } from "./use-drag-handle.web";
+import { useCallback, useId, useMemo, type ReactElement } from "react";
+import { useDraggable, useDroppable } from "@dnd-kit/core";
+import { useCombinedRefs } from "@dnd-kit/utilities";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import type {
   SortableInlineItemStyle,
@@ -10,6 +12,8 @@ export type { SortableInlineItemStyle } from "./sortable-inline-list.types";
 
 function SortableItem<T>({
   id,
+  ids,
+  containerId,
   item,
   index,
   renderItem,
@@ -19,6 +23,8 @@ function SortableItem<T>({
   itemStyle,
 }: {
   id: string;
+  ids: string[];
+  containerId: string;
   item: T;
   index: number;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
@@ -27,11 +33,24 @@ function SortableItem<T>({
   externalDndContext: boolean;
   itemStyle?: SortableInlineItemStyle;
 }): ReactElement {
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useSortable({
+  const data = useMemo(
+    () => ({ sortable: { containerId, index, items: ids }, ...itemData }),
+    [containerId, index, ids, itemData],
+  );
+  const draggable = useDraggable({
     id,
+    data,
     disabled: !externalDndContext,
-    data: itemData,
+    attributes: { roleDescription: "sortable" },
   });
+  const droppable = useDroppable({
+    id,
+    data,
+    disabled: !externalDndContext,
+    resizeObserverConfig: { updateMeasurementsFor: ids },
+  });
+
+  const nodeRef = useCombinedRefs(draggable.setNodeRef, droppable.setNodeRef);
 
   const drag = useCallback(() => {
     // dnd-kit handles drag initiation via listeners
@@ -45,10 +64,10 @@ function SortableItem<T>({
       flexDirection: "row" as const,
       flexGrow: 0,
       ...itemStyle,
-      opacity: isDragging ? 0.3 : 1,
-      zIndex: isDragging ? 1000 : 1,
+      opacity: draggable.isDragging ? 0.3 : 1,
+      zIndex: draggable.isDragging ? 1000 : 1,
     }),
-    [isDragging, itemStyle],
+    [draggable.isDragging, itemStyle],
   );
 
   const info: DraggableRenderItemInfo<T> = {
@@ -56,15 +75,11 @@ function SortableItem<T>({
     index,
     drag,
     isActive: activeId === id,
-    dragHandleProps: {
-      attributes: attributes as unknown as Record<string, unknown>,
-      listeners: listeners as unknown as Record<string, unknown>,
-      setActivatorNodeRef: setActivatorNodeRef as unknown as (node: unknown) => void,
-    },
+    dragHandleProps: useDragHandleProps(true, draggable),
   };
 
   return (
-    <div ref={setNodeRef} style={style}>
+    <div ref={nodeRef} style={style}>
       {renderItem(info)}
     </div>
   );
@@ -78,30 +93,29 @@ export function SortableInlineList<T>({
   activeId = null,
   getItemData,
   itemStyle,
-}: SortableInlineListProps<T>): ReactElement {
+}: SortableInlineListProps<T>) {
   const ids = useMemo(
     () => data.map((item, index) => keyExtractor(item, index)),
     [data, keyExtractor],
   );
 
-  return (
-    <SortableContext items={ids} strategy={horizontalListSortingStrategy}>
-      {data.map((item, index) => {
-        const id = keyExtractor(item, index);
-        return (
-          <SortableItem
-            key={id}
-            id={id}
-            item={item}
-            index={index}
-            renderItem={renderItem}
-            activeId={activeId}
-            itemData={getItemData?.(item, index)}
-            externalDndContext={externalDndContext}
-            itemStyle={itemStyle}
-          />
-        );
-      })}
-    </SortableContext>
-  );
+  const containerId = useId();
+  return data.map((item, index) => {
+    const id = ids[index]!;
+    return (
+      <SortableItem
+        key={id}
+        id={id}
+        ids={ids}
+        containerId={containerId}
+        item={item}
+        index={index}
+        renderItem={renderItem}
+        activeId={activeId}
+        itemData={getItemData?.(item, index)}
+        externalDndContext={externalDndContext}
+        itemStyle={itemStyle}
+      />
+    );
+  });
 }
