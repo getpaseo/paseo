@@ -22,6 +22,22 @@ export interface STTConfig {
   confidenceThreshold?: number; // Default: -3.0
 }
 
+const DEFAULT_STT_REQUEST_TIMEOUT_MS = 60_000;
+
+/**
+ * A transcription request must end on the client side, not only on the server: without a timeout the
+ * OpenAI SDK waits 10 minutes and retries twice, so a daemon that has already given up on a voice turn
+ * keeps the connection (and the server's decode) open and the server never sees the client leave.
+ * PASEO_VOICE_STT_TIMEOUT_MS overrides the 60 s default. Retries are off: they would re-upload the audio.
+ */
+export function sttRequestOptions(): { timeout: number; maxRetries: number } {
+  const raw = Number(process.env.PASEO_VOICE_STT_TIMEOUT_MS);
+  return {
+    timeout: Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STT_REQUEST_TIMEOUT_MS,
+    maxRetries: 0,
+  };
+}
+
 function isObject(value: unknown): value is { [key: string]: unknown } {
   return typeof value === "object" && value !== null;
 }
@@ -203,14 +219,17 @@ export class OpenAISTT implements SpeechToTextProvider {
         modelToUse === "gpt-4o-transcribe" || modelToUse === "gpt-4o-mini-transcribe";
       const includeLogprobs: ["logprobs"] = ["logprobs"];
 
-      const response = await this.openaiClient.audio.transcriptions.create({
-        file: await import("fs").then((fs) => fs.createReadStream(tempFilePath!)),
-        ...(language ? { language } : {}),
-        model: modelToUse,
-        ...(prompt ? { prompt } : {}),
-        ...(supportsLogprobs ? { include: includeLogprobs } : {}),
-        response_format: "json",
-      });
+      const response = await this.openaiClient.audio.transcriptions.create(
+        {
+          file: await import("fs").then((fs) => fs.createReadStream(tempFilePath!)),
+          ...(language ? { language } : {}),
+          model: modelToUse,
+          ...(prompt ? { prompt } : {}),
+          ...(supportsLogprobs ? { include: includeLogprobs } : {}),
+          response_format: "json",
+        },
+        sttRequestOptions(),
+      );
 
       const duration = Date.now() - startTime;
       const confidenceThreshold = this.config.confidenceThreshold ?? -3.0;
