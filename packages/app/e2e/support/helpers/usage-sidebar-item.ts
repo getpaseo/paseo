@@ -296,44 +296,6 @@ export async function dragUsageCardAbove(
   await page.mouse.up();
 }
 
-/**
- * Starts recording where the cards are painted on every frame after the next mouse release.
- * Call the returned function to stop and read the frames, each as "id@top" for every card.
- */
-export async function recordUsageCardPositionsAfterRelease(
-  page: Page,
-): Promise<() => Promise<string[]>> {
-  const recording = await usageModal(page).evaluateHandle((modal) => {
-    const state = { released: false, stopped: false, frames: [] as string[] };
-    const markReleased = () => {
-      state.released = true;
-    };
-    window.addEventListener("mouseup", markReleased, { capture: true, once: true });
-    const recordFrame = () => {
-      if (state.stopped) return;
-      if (state.released) {
-        const cards = Array.from(modal.querySelectorAll('[data-testid^="usage-report-"]'));
-        state.frames.push(
-          cards
-            .map((card) => {
-              const id = card.getAttribute("data-testid")?.slice("usage-report-".length);
-              return `${id}@${Math.round(card.getBoundingClientRect().top)}`;
-            })
-            .join(" "),
-        );
-      }
-      requestAnimationFrame(recordFrame);
-    };
-    requestAnimationFrame(recordFrame);
-    return state;
-  });
-  return () =>
-    recording.evaluate((state) => {
-      state.stopped = true;
-      return state.frames;
-    });
-}
-
 /** Each pinned value as it reads: a percent or amount and its short label, "31% 5h". */
 export async function expectPinnedUsage(
   page: Page,
@@ -490,7 +452,8 @@ function summaryInSidebarSwitch(page: Page): Locator {
 export async function setSummaryInSidebar(page: Page, on: boolean): Promise<void> {
   await openUsageOptions(page);
   await summaryInSidebarSwitch(page).click();
-  await expectSummaryInSidebar(page, on);
+  await expect(summaryInSidebarSwitch(page)).toBeChecked({ checked: on });
+  await closeUsageOptions(page);
 }
 
 export async function expectSummaryInSidebar(page: Page, on: boolean): Promise<void> {
@@ -501,9 +464,7 @@ export async function expectSummaryInSidebar(page: Page, on: boolean): Promise<v
 
 /** Open the cog's settings popover or compact sheet. */
 export async function openUsageOptions(page: Page): Promise<void> {
-  if (!(await visible(page, "usage-display-used").isVisible())) {
-    await visible(page, "usage-options-menu").click();
-  }
+  await visible(page, "usage-options-menu").click();
   await expect(visible(page, "usage-display-used")).toBeVisible();
 }
 
@@ -526,14 +487,6 @@ export function usageOptionsSurface(page: Page): Locator {
       '[data-testid="usage-options-surface"]:visible, [data-testid="usage-options-surface-content"]:visible',
     )
     .first();
-}
-
-export async function expectUsageOptionsFitContent(page: Page): Promise<void> {
-  await waitForSettledPosition(usageOptionsSurface(page));
-  const surface = await usageOptionsSurface(page).boundingBox();
-  const fields = await page.getByTestId("usage-options-fields").boundingBox();
-  if (!surface || !fields) throw new Error("Settings must be visible before measuring its fit.");
-  expect(surface.y + surface.height - (fields.y + fields.height)).toBeLessThanOrEqual(10);
 }
 
 export async function closeUsageOptions(page: Page): Promise<void> {
@@ -588,90 +541,6 @@ export async function seedUsagePins(page: Page, pins: SeededUsagePin[]): Promise
       }),
     );
   }, pins);
-}
-
-/** Where the footer's top edge and the Usage item were painted in one frame. */
-export interface UsageItemFrame {
-  time: number;
-  footerTop: number;
-  itemTop: number | null;
-  itemHeight: number | null;
-  /** The item's accessible name, which says whether it is loading. */
-  itemName: string | null;
-  busy: boolean;
-}
-
-declare global {
-  interface Window {
-    __usageItemFrames?: UsageItemFrame[];
-  }
-}
-
-/** From the first frame on, records where the sidebar footer and its Usage item paint. */
-export async function recordUsageItemFramesFromLoad(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const frames: UsageItemFrame[] = [];
-    window.__usageItemFrames = frames;
-    const shown = (testID: string) =>
-      Array.from(document.querySelectorAll(`[data-testid="${testID}"]`)).find(
-        (node) => node.getClientRects().length > 0,
-      );
-    const tick = (time: number) => {
-      const footer = shown("sidebar-footer");
-      if (footer) {
-        const item = shown("sidebar-usage");
-        const itemRect = item?.getBoundingClientRect();
-        frames.push({
-          time: Math.round(time),
-          footerTop: Math.round(footer.getBoundingClientRect().top),
-          itemTop: itemRect ? Math.round(itemRect.top) : null,
-          itemHeight: itemRect ? Math.round(itemRect.height) : null,
-          itemName: item?.getAttribute("aria-label") ?? null,
-          busy: item?.getAttribute("aria-busy") === "true",
-        });
-      }
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  });
-}
-
-export async function readUsageItemFrames(page: Page): Promise<UsageItemFrame[]> {
-  return page.evaluate(() => window.__usageItemFrames ?? []);
-}
-
-function usageItemState(frame: UsageItemFrame): "missing" | "loading" | "entry" | "summary" {
-  if (frame.itemName === null) return "missing";
-  if (frame.busy) return "loading";
-  return frame.itemName === "Usage" ? "entry" : "summary";
-}
-
-/**
- * From the footer's first painted frame until now, the Usage item was always there and never
- * moved: the footer's top edge, the item's top and its height held in every frame. It showed its
- * placeholder and then went straight to what it settled on, the summary or the plain Usage row.
- */
-export async function expectUsageItemHeldItsPlace(
-  page: Page,
-  settledOn: "summary" | "entry",
-): Promise<void> {
-  // The DOM can settle before the recorder's next frame: wait for a frame of the settled state.
-  await expect
-    .poll(async () => (await readUsageItemFrames(page)).map(usageItemState).at(-1))
-    .toBe(settledOn);
-  const frames = await readUsageItemFrames(page);
-  const [first] = frames;
-  const moved = frames.filter(
-    (frame) =>
-      frame.footerTop !== first!.footerTop ||
-      frame.itemTop !== first!.itemTop ||
-      frame.itemHeight !== first!.itemHeight,
-  );
-  expect(moved, JSON.stringify(frames.slice(0, 40))).toEqual([]);
-  const states = frames
-    .map(usageItemState)
-    .filter((state, index, all) => index === 0 || state !== all[index - 1]);
-  expect(states).toEqual(["loading", settledOn]);
 }
 
 /** The Usage item is on screen as a busy skeleton placeholder named Usage, before any report arrives. */

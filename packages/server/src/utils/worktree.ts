@@ -39,7 +39,7 @@ import {
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { resolveManagedWorkspaceScopeAsync } from "./managed-workspace.js";
-import { getCurrentBranch } from "./checkout-git.js";
+import { getCurrentBranch, isValidGitBranchName } from "./checkout-git.js";
 import { isSyntheticPrRemote, sortGitRemoteNames } from "../git-metadata/index.js";
 import {
   resolveBaseRefBranch,
@@ -69,6 +69,7 @@ import {
 import { terminateWithTreeKill } from "./tree-kill.js";
 import { validateWorktreePath } from "./worktree-path.js";
 import type { PluginWorktreeManagerRuntime } from "../server/plugins/runtime.js";
+import type { DaemonCaller } from "../server/authorization/index.js";
 
 export { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
 
@@ -1559,6 +1560,7 @@ export type DeletePaseoWorktreeOptions = {
   force?: boolean;
   untrusted?: boolean;
   signal?: AbortSignal;
+  caller?: DaemonCaller;
 } & DeletePaseoWorktreeTeardownOptions;
 
 // Project scoping for delete: a proof for some other repo's worktree must
@@ -1637,6 +1639,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   force = true,
   untrusted = false,
   signal,
+  caller,
   projectConfigStore,
 }: DeletePaseoWorktreeOptions): Promise<void> {
   if (!worktreePath && !worktreeSlug) {
@@ -1692,6 +1695,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
       force,
       untrusted,
       signal,
+      caller,
     });
     if (removedByPlugin) {
       await pruneWorktreesBestEffort(cwd);
@@ -1823,6 +1827,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   force: boolean;
   untrusted: boolean;
   signal?: AbortSignal;
+  caller?: DaemonCaller;
 }): Promise<boolean> {
   const {
     cwd,
@@ -1834,6 +1839,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
     force,
     untrusted,
     signal,
+    caller,
   } = options;
   if (teardown) {
     for (const teardownCwd of teardown.targets) {
@@ -1875,7 +1881,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       force,
       untrusted,
     },
-    { preferredPluginId: effectiveManagerPluginId, signal },
+    { preferredPluginId: effectiveManagerPluginId, signal, caller },
   );
   if (removedByPlugin === null) {
     return false;
@@ -3088,12 +3094,7 @@ async function configureWorktreeTrackingRemote(options: {
 }
 
 async function validateGitBranchName(cwd: string, branchName: string): Promise<void> {
-  const result = await runGitCommand(["check-ref-format", "--branch", branchName], {
-    cwd,
-    timeout: 30_000,
-    acceptExitCodes: [0, 1, 128],
-  });
-  if (result.exitCode !== 0) {
+  if (!(await isValidGitBranchName(cwd, branchName))) {
     throw new InvalidGitBranchNameError(branchName);
   }
 }

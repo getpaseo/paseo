@@ -35,6 +35,7 @@ import {
   createDefaultLayout,
   createWorkspaceLayoutWithExplorerSidebar,
   findPaneById,
+  selectPaneTabs,
   findTabById,
   findTabMatching,
   findPaneContainingTab,
@@ -170,6 +171,10 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
     replaceDemandedAgentIds: () => undefined,
     prepare: async () => undefined,
     isArchived: () => false,
+    isInUse: () => false,
+    hiddenTimelineLimit: Number.POSITIVE_INFINITY,
+    residentAgentIds: [],
+    onMembershipPublished: () => undefined,
     canCheckFreshness: () => false,
     applyCurrentTimeline: () => undefined,
     observe: (agentIds) => {
@@ -411,6 +416,19 @@ describe("workspace-layout-store helpers", () => {
       "tab-c",
       "tab-d",
     ]);
+  });
+
+  it("returns the same pane tabs on every read of an unchanged layout", () => {
+    const root = createPane({ id: "left", tabIds: ["tab-a"] });
+    const state = { layoutByWorkspace: { ws: { root, focusedPaneId: "left" } } };
+
+    const tabs = selectPaneTabs(state, "ws", "left");
+    const missing = selectPaneTabs(state, "ws", "missing");
+
+    expect(tabs.map((tab) => tab.tabId)).toEqual(["tab-a"]);
+    expect(selectPaneTabs(state, "ws", "left")).toBe(tabs);
+    expect(missing).toEqual([]);
+    expect(selectPaneTabs(state, "ws", "missing")).toBe(missing);
   });
 
   it("derives the focused browser id from the focused pane active tab", () => {

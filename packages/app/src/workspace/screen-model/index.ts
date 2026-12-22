@@ -29,7 +29,6 @@ export type {
 } from "./internal/host";
 export type { MountedTabs, MountedTabSet, MountedTabsInput } from "./internal/mounted-tabs";
 export type { Readable } from "./internal/readable";
-export type { TabLabelMeasurement, TabMeasurements } from "./internal/tab-measurements";
 export type {
   ScriptObservation,
   ScriptOperations,

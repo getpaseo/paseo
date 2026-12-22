@@ -19,95 +19,19 @@ import {
   MAX_CHUNK_DATA_BYTES,
   protectedRecordByteLength,
 } from "./protected-records.js";
+import { createLink, deferred, type TestLink } from "./test-support/test-links.js";
 
-interface Frame {
-  data: string | ArrayBuffer;
-  isBinary: boolean;
-}
-type Interceptor = (frame: Frame) => Frame | null;
-
-/**
- * Two transports wired back to back through an optional interceptor per
- * direction, standing in for a relay that may record, drop, reorder, or
- * rewrite frames.
- */
 /** Delivers a frame to a transport a few milliseconds later, like a relay retry. */
 function deliverLater(transport: Transport, frame: TransportMessage, ms = 5): void {
   setTimeout(() => transport.onmessage?.(frame), ms);
-}
-
-function createLink() {
-  const toDaemon: Frame[] = [];
-  const toClient: Frame[] = [];
-  let interceptToDaemon: Interceptor = (frame) => frame;
-  let interceptToClient: Interceptor = (frame) => frame;
-
-  const daemon: Transport = {
-    send: vi.fn((data: string | ArrayBuffer) => {
-      const recorded = toFrame(data);
-      toClient.push(recorded);
-      const frame = interceptToClient(recorded);
-      if (frame) setTimeout(() => client.onmessage?.(frame), 0);
-    }),
-    close: vi.fn(),
-    onmessage: null,
-    onclose: null,
-    onerror: null,
-  };
-  const client: Transport = {
-    send: vi.fn((data: string | ArrayBuffer) => {
-      const recorded = toFrame(data);
-      toDaemon.push(recorded);
-      const frame = interceptToDaemon(recorded);
-      if (frame) setTimeout(() => daemon.onmessage?.(frame), 0);
-    }),
-    // The client may run in a browser: WebSocket.close throws on any code other
-    // than 1000 or 3000-4999 and leaves the socket open, so mirror that here.
-    close: vi.fn((code?: number, reason?: string) => {
-      if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
-        throw new DOMException(
-          `The code must be either 1000, or between 3000 and 4999. ${code} is neither.`,
-          "InvalidAccessError",
-        );
-      }
-      setTimeout(() => client.onclose?.(code ?? 1005, reason ?? ""), 0);
-    }),
-    onmessage: null,
-    onclose: null,
-    onerror: null,
-  };
-  return {
-    daemon,
-    client,
-    recordedToDaemon: toDaemon,
-    recordedToClient: toClient,
-    setToDaemon(fn: Interceptor) {
-      interceptToDaemon = fn;
-    },
-    setToClient(fn: Interceptor) {
-      interceptToClient = fn;
-    },
-  };
-}
-
-function toFrame(data: string | ArrayBuffer): Frame {
-  return { data, isBinary: data instanceof ArrayBuffer };
 }
 
 async function settle(ms = 30): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function deferred<T = void>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
-
 interface Pair {
-  link: ReturnType<typeof createLink>;
+  link: TestLink;
   daemonKeyPair: ReturnType<typeof generateKeyPair>;
   client: SecureChannel;
   daemon: SecureChannel;
@@ -117,7 +41,7 @@ interface Pair {
 
 async function openProtectedPair(
   options: {
-    link?: ReturnType<typeof createLink>;
+    link?: TestLink;
     daemonKeyPair?: ReturnType<typeof generateKeyPair>;
     clientMinimum?: "legacy" | "protected";
     daemonMinimum?: "legacy" | "protected";
@@ -214,7 +138,7 @@ describe("secure channel: protected mode", () => {
   });
 
   it("interoperates with older peers sending base64 text frames in both directions", async () => {
-    const toBase64TextFrame = (frame: Frame): Frame => {
+    const toBase64TextFrame = (frame: TransportMessage): TransportMessage => {
       if (!frame.isBinary) return frame;
       return {
         data: Buffer.from(frame.data as ArrayBuffer).toString("base64"),
@@ -323,7 +247,7 @@ describe("secure channel: protected mode", () => {
     expect(selectedPayload).toEqual(new Uint8Array([0x01, 0x00]));
     const { send: clientSend, receive: clientReceive } = initiator.split();
 
-    const daemonWireFrames: Frame[] = [];
+    const daemonWireFrames: TransportMessage[] = [];
     Object.assign(link.client, {
       onmessage: (message: TransportMessage) => {
         daemonWireFrames.push({ data: message.data, isBinary: message.isBinary });
@@ -399,7 +323,7 @@ describe("secure channel: protected mode", () => {
 
   it("rejects an exact duplicate record and delivers nothing twice", async () => {
     const pair = await openProtectedPair();
-    let captured: Frame | null = null;
+    let captured: TransportMessage | null = null;
     pair.link.setToDaemon((frame) => {
       captured ??= frame;
       return frame;
@@ -416,7 +340,7 @@ describe("secure channel: protected mode", () => {
 
   it("rejects a reflected record", async () => {
     const pair = await openProtectedPair();
-    let captured: Frame | null = null;
+    let captured: TransportMessage | null = null;
     pair.link.setToDaemon((frame) => {
       captured ??= frame;
       return frame;
@@ -451,7 +375,7 @@ describe("secure channel: protected mode", () => {
 
   it("rejects out-of-order records and delivers nothing from them", async () => {
     const pair = await openProtectedPair();
-    const held: Frame[] = [];
+    const held: TransportMessage[] = [];
     pair.link.setToDaemon((frame) => {
       held.push(frame);
       return null;
@@ -530,10 +454,10 @@ describe("secure channel: protected mode", () => {
   it("answers an identical hello that arrives while the ready send is in flight", async () => {
     const link = createLink();
     const daemonKeyPair = generateKeyPair();
-    const sendFromDaemon = link.daemon.send;
+    const originalDaemonSend = link.daemon.send;
     link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
       await settle(20);
-      sendFromDaemon(data);
+      await originalDaemonSend(data);
     });
     link.setToDaemon((frame) => {
       // The relay delivers the client's 1s retry while the daemon is still sending ready.
@@ -561,10 +485,10 @@ describe("secure channel: protected mode", () => {
   it("closes when a different hello arrives while the ready send is in flight", async () => {
     const link = createLink();
     const daemonKeyPair = generateKeyPair();
-    const sendFromDaemon = link.daemon.send;
+    const originalDaemonSend = link.daemon.send;
     link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
       await settle(20);
-      sendFromDaemon(data);
+      await originalDaemonSend(data);
     });
     link.setToDaemon((frame) => {
       if (typeof frame.data === "string" && frame.data.includes('"e2ee_hello"')) {

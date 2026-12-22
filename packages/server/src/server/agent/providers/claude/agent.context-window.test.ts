@@ -216,3 +216,20 @@ test.each([
     await session.close();
   }
 });
+
+test("keeps the custom Opus minor version after SDK init", async () => {
+  const model = "claude-opus-5-99";
+  const client = new ClaudeAgentClient({
+    logger: createTestLogger(),
+    queryFactory: contextQuery({ runtimeModel: model, reportedLimit: 800_000 }),
+    resolveBinary: async () => process.execPath,
+  });
+  const session = await client.createSession({ provider: "claude", cwd: process.cwd(), model });
+  try {
+    expect((await session.getRuntimeInfo()).model).toBe(model);
+    await collectSessionTurnEvents(session, "first turn");
+    expect(await session.getRuntimeInfo()).toMatchObject({ model, extra: { runtimeModel: model } });
+  } finally {
+    await session.close();
+  }
+});

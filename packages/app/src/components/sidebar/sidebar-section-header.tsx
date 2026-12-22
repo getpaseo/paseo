@@ -1,3 +1,11 @@
+import {
+  type SidebarItemKind,
+  sidebarMetrics,
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_TRAILING_CONTROL_GAP,
+  SIDEBAR_SECTION_RULE,
+  sectionHeaderHitSlop,
+} from "@/components/sidebar/sidebar-metrics";
 import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -10,21 +18,7 @@ import {
 } from "@/components/sidebar/sidebar-group-header";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  SIDEBAR_CONTENT_END_INSET,
-  SIDEBAR_TRAILING_CONTROL_GAP,
-  SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
-  SIDEBAR_FOLDED_SECTION_TAIL,
-  SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
-  SIDEBAR_SECTION_TITLE_PADDING_TOP,
-  SIDEBAR_SECTION_HEADER_HEIGHT,
-  SIDEBAR_SECTION_RULE,
-  SIDEBAR_TEXT_LINE,
-  sectionBodyLead,
-  sectionHeaderHitSlop,
-  sectionBodyTail,
-  type SidebarItemKind,
-} from "@/components/sidebar/sidebar-metrics";
+
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { densityIconBox } from "@/styles/density";
 
@@ -157,14 +151,15 @@ export function SidebarSectionHeader({
 }
 
 const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
   const header = {
-    height: SIDEBAR_SECTION_HEADER_HEIGHT,
+    height: metrics.sectionHeight,
     marginHorizontal: -LIST_INSET,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingTop: SIDEBAR_SECTION_TITLE_PADDING_TOP,
-    paddingBottom: SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
+    paddingTop: metrics.sectionTop,
+    paddingBottom: metrics.sectionBottom,
     paddingLeft: EDGE_INSET,
     // Ends where the rows' content ends, so the actions and chevron share their trailing rail.
     paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
@@ -173,24 +168,24 @@ const styles = StyleSheet.create((theme) => {
   const title = {
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
-    lineHeight: SIDEBAR_TEXT_LINE,
+    lineHeight: metrics.textLine,
   } as const;
   return {
     header,
     ruledHeader: {
       ...header,
-      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
+      height: metrics.ruledHeight,
       borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: theme.colors.border,
     },
     ruledHeaderQuiet: {
       ...header,
-      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
+      height: metrics.ruledHeight,
       borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: "transparent",
     },
     foldedTail: {
-      marginBottom: SIDEBAR_FOLDED_SECTION_TAIL,
+      marginBottom: metrics.foldedTail,
     },
     rule: {
       borderTopWidth: SIDEBAR_SECTION_RULE,
@@ -269,21 +264,24 @@ export function SidebarSectionBody({
   return <View style={style}>{children}</View>;
 }
 
-const bodyStyles = StyleSheet.create({
-  "lead-row": { paddingTop: sectionBodyLead("row") },
-  "lead-headerRow": { paddingTop: sectionBodyLead("headerRow") },
-  "lead-groupHeader": { paddingTop: sectionBodyLead("groupHeader") },
-  "lead-link": { paddingTop: sectionBodyLead("link") },
-  "tail-row": { paddingBottom: sectionBodyTail("row") },
-  "tail-headerRow": { paddingBottom: sectionBodyTail("headerRow") },
-  "tail-groupHeader": { paddingBottom: sectionBodyTail("groupHeader") },
-  "tail-link": { paddingBottom: sectionBodyTail("link") },
-  "tail-row-above": { paddingTop: sectionBodyTail("row") },
-  "tail-headerRow-above": { paddingTop: sectionBodyTail("headerRow") },
-  "tail-groupHeader-above": { paddingTop: sectionBodyTail("groupHeader") },
-  "tail-link-above": { paddingTop: sectionBodyTail("link") },
-  "lead-row-above": { paddingBottom: sectionBodyLead("row") },
-  "lead-headerRow-above": { paddingBottom: sectionBodyLead("headerRow") },
-  "lead-groupHeader-above": { paddingBottom: sectionBodyLead("groupHeader") },
-  "lead-link-above": { paddingBottom: sectionBodyLead("link") },
+const bodyStyles = StyleSheet.create((theme) => {
+  const { lead, tail } = sidebarMetrics(theme.fontSize.base);
+  return {
+    "lead-row": { paddingTop: lead("row") },
+    "lead-headerRow": { paddingTop: lead("headerRow") },
+    "lead-groupHeader": { paddingTop: lead("groupHeader") },
+    "lead-link": { paddingTop: lead("link") },
+    "tail-row": { paddingBottom: tail("row") },
+    "tail-headerRow": { paddingBottom: tail("headerRow") },
+    "tail-groupHeader": { paddingBottom: tail("groupHeader") },
+    "tail-link": { paddingBottom: tail("link") },
+    "tail-row-above": { paddingTop: tail("row") },
+    "tail-headerRow-above": { paddingTop: tail("headerRow") },
+    "tail-groupHeader-above": { paddingTop: tail("groupHeader") },
+    "tail-link-above": { paddingTop: tail("link") },
+    "lead-row-above": { paddingBottom: lead("row") },
+    "lead-headerRow-above": { paddingBottom: lead("headerRow") },
+    "lead-groupHeader-above": { paddingBottom: lead("groupHeader") },
+    "lead-link-above": { paddingBottom: lead("link") },
+  };
 });

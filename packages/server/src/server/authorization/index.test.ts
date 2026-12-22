@@ -253,4 +253,33 @@ describe("SessionAuthorization", () => {
       "workspace.write",
     ]);
   });
+
+  test("gates access.account.upsert_external and access.session.evict on access.manage", () => {
+    const collaborator = new SessionAuthorization(["workspace.read"]);
+    expect(
+      collaborator.allowsInbound(inboundMessage("access.account.upsert_external.request")),
+    ).toBe(false);
+    expect(collaborator.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(false);
+    expect(collaborator.allowsInbound(inboundMessage("access.session.set_scope.request"))).toBe(
+      false,
+    );
+
+    const accessManager = new SessionAuthorization(["access.manage"]);
+    expect(
+      accessManager.allowsInbound(inboundMessage("access.account.upsert_external.request")),
+    ).toBe(true);
+    expect(
+      accessManager.allowsOutbound(outboundMessage("access.account.upsert_external.response")),
+    ).toBe(true);
+    expect(accessManager.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(true);
+    expect(accessManager.allowsOutbound(outboundMessage("access.session.evict.response"))).toBe(
+      true,
+    );
+    expect(accessManager.allowsInbound(inboundMessage("access.session.set_scope.request"))).toBe(
+      true,
+    );
+    expect(accessManager.allowsOutbound(outboundMessage("access.session.set_scope.response"))).toBe(
+      true,
+    );
+  });
 });

@@ -535,16 +535,40 @@ export type BranchCheckoutResolution =
   | RemoteOnlyBranchCheckoutResolution
   | NotFoundBranchCheckoutResolution;
 
+export async function isValidGitBranchName(cwd: string, branchName: string): Promise<boolean> {
+  // --branch can expand previous-checkout shorthand. Only accept literal names.
+  if (branchName.includes("@{") || branchName.includes("\0")) return false;
+  const result = await runGitCommand(["check-ref-format", "--branch", branchName], {
+    cwd,
+    timeout: 30_000,
+    acceptExitCodes: [0, 1, 128],
+  });
+  return result.exitCode === 0;
+}
+
+export async function assertCheckoutBranchName(
+  cwd: string,
+  name: string,
+  label = "branch",
+): Promise<void> {
+  if (name === "@" || !(await isValidGitBranchName(cwd, name))) {
+    throw new Error(`Invalid ${label}: ${name}`);
+  }
+}
+
 export async function resolveBranchCheckout(
   cwd: string,
   name: string,
 ): Promise<BranchCheckoutResolution> {
+  await assertCheckoutBranchName(cwd, name);
   await requireGitRepo(cwd);
 
   const normalized = normalizeBranchSuggestionName(name);
   if (!normalized) {
     return { kind: "not-found" };
   }
+
+  if (normalized !== name) await assertCheckoutBranchName(cwd, normalized);
 
   const localRef = `refs/heads/${normalized}`;
   const localResult = await runGitCommand(["rev-parse", "--verify", "--quiet", localRef], {
