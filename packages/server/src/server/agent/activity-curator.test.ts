@@ -67,6 +67,14 @@ function backgroundTaskItem(input: { status: "running" | "completed"; log: strin
 }
 
 describe("curateAgentActivity", () => {
+  it("omits error notifications unless requested", () => {
+    const items: AgentTimelineItem[] = [
+      { type: "notification", level: "error", message: "Retry." },
+    ];
+    expect(curateAgentActivity(items)).toBe("No activity to display.");
+    expect(curateAgentActivity(items, { includeErrorNotifications: true })).toBe("[Error] Retry.");
+  });
+
   it("keeps reasoning before the assistant text that followed it", () => {
     const timeline: AgentTimelineItem[] = [
       { type: "reasoning", text: "Check the commands first." },
@@ -252,6 +260,21 @@ second line'`,
     expect(result).not.toContain("npm run lint");
     expect(result).not.toContain("src/index.ts");
     expect(result).not.toContain("zod union");
+  });
+
+  it("names an MCP call by its server and tool, whatever the provider calls it", () => {
+    const result = curateAgentActivity([
+      {
+        ...toolCallItem({
+          callId: "mcp-1",
+          name: "mcp_test_mcp_echo_ping",
+          input: { message: "hello" },
+        }),
+        mcp: { server: "test_mcp", tool: "echo_ping" },
+      },
+    ]);
+
+    expect(result).toBe('[test_mcp.echo_ping] {"message":"hello"}');
   });
 
   it("falls back to input json for likely external tools", () => {
@@ -606,6 +629,20 @@ second line'`,
     expect(result.boundaryMessageId).toBeNull();
     expect(result.attachment.text).toContain("[System Error] provider failed");
     expect(result.attachment.text).not.toContain("This belongs to a later turn.");
+  });
+
+  it("forks at trailing reasoning without an assistant message", () => {
+    const result = buildAgentForkContextAttachment({
+      cursorBoundary: { timelineEpoch: "e", cursor: { epoch: "e", seq: 2 } },
+      rows: [
+        row(1, { type: "user_message", text: "First prompt" }),
+        row(2, { type: "reasoning", text: "thinking" }),
+        row(3, { type: "user_message", text: "Next prompt" }),
+      ],
+    });
+    expect(result.attachment.text).toContain("First prompt");
+    expect(result.attachment.text).not.toContain("Next prompt");
+    expect(result.boundaryCursor).toEqual({ epoch: "e", seq: 2 });
   });
 
   it("rejects a cursor from a previous timeline epoch", () => {

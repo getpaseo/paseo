@@ -18,20 +18,22 @@ async function openMetadataGenerationSettings(page: Page) {
 }
 
 async function openManualMetadataModelPicker(page: Page) {
-  await page.getByRole("button", { name: "Manual", exact: true }).click();
-  await page.getByRole("button", { name: /Select model/ }).click();
+  const section = page.getByTestId("metadata-generation-settings");
+  await section.getByRole("button", { name: "Manual", exact: true }).click();
+  await section.getByRole("button", { name: /Select model/ }).click();
 }
 
 test("chooses a metadata model and can return to automatic selection", async ({
   page,
 }, testInfo) => {
   await openMetadataGenerationSettings(page);
+  const section = page.getByTestId("metadata-generation-settings");
 
   // The section explains itself through the header's info tooltip, not a paragraph.
   await expect(page.getByTestId("metadata-generation-settings-info")).toHaveAccessibleName(
     "About Metadata generation",
   );
-  await expect(page.getByRole("button", { name: "Automatic", exact: true })).toHaveAttribute(
+  await expect(section.getByRole("button", { name: "Automatic", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
   );
@@ -41,34 +43,35 @@ test("chooses a metadata model and can return to automatic selection", async ({
   });
 
   await openManualMetadataModelPicker(page);
-  await page.getByText("Mock Load Test", { exact: true }).click();
-  await expect(page.getByText("Ten second stream", { exact: true })).toBeVisible();
+  const modelPicker = page.getByRole("dialog");
+  await modelPicker.getByText("Mock Load Test", { exact: true }).click();
+  await expect(modelPicker.getByText("Ten second stream", { exact: true })).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("metadata-model-picker.png"),
     fullPage: true,
   });
-  await page.getByText("Ten second stream", { exact: true }).click();
+  await modelPicker.getByText("Ten second stream", { exact: true }).click();
 
-  await expect(page.getByRole("button", { name: /Ten second stream/ })).toBeVisible();
+  await expect(section.getByRole("button", { name: /Ten second stream/ })).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("button", { name: "Manual", exact: true })).toHaveAttribute(
+  await expect(section.getByRole("button", { name: "Manual", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  await expect(page.getByRole("button", { name: /Ten second stream/ })).toBeVisible();
+  await expect(section.getByRole("button", { name: /Ten second stream/ })).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("metadata-manual-persisted.png"),
     fullPage: true,
   });
 
-  await page.getByRole("button", { name: "Automatic", exact: true }).click();
+  await section.getByRole("button", { name: "Automatic", exact: true }).click();
   await page.reload();
 
-  await expect(page.getByRole("button", { name: "Automatic", exact: true })).toHaveAttribute(
+  await expect(section.getByRole("button", { name: "Automatic", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  await expect(page.getByRole("button", { name: /Ten second stream/ })).toHaveCount(0);
+  await expect(section.getByRole("button", { name: /Ten second stream/ })).toHaveCount(0);
 });
 
 test("replaces only the first configured metadata model", async ({ page }) => {
@@ -86,12 +89,13 @@ test("replaces only the first configured metadata model", async ({ page }) => {
     });
     await openMetadataGenerationSettings(page);
 
-    await expect(page.getByRole("button", { name: "Manual", exact: true })).toHaveAttribute(
+    const section = page.getByTestId("metadata-generation-settings");
+    await expect(section.getByRole("button", { name: "Manual", exact: true })).toHaveAttribute(
       "aria-selected",
       "true",
     );
     await openManualMetadataModelPicker(page);
-    await page.getByText("Ten second stream", { exact: true }).click();
+    await page.getByRole("dialog").getByText("Ten second stream", { exact: true }).click();
 
     await expect
       .poll(async () => (await client.getDaemonConfig()).config.metadataGeneration.providers)

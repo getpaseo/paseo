@@ -21,6 +21,7 @@ const FORK_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [
 ];
 
 interface ActivityCuratorOptions {
+  includeErrorNotifications?: boolean;
   maxItems?: number;
   labelAssistantMessages?: boolean;
   includeKinds?: readonly AgentTimelineItem["type"][];
@@ -99,6 +100,12 @@ export function projectAgentActivityItems(
 }
 
 function shouldIncludeItem(item: AgentTimelineItem, options?: ActivityCuratorOptions): boolean {
+  if (
+    item.type === "notification" &&
+    (!options?.includeErrorNotifications || item.level !== "error")
+  ) {
+    return false;
+  }
   if (!options?.includeKinds) {
     return true;
   }
@@ -112,6 +119,7 @@ function formatToolCallEntry(
   const inputJson = formatToolInputJson(inputFromUnknownDetail(item.detail));
   const display = buildToolCallDisplayModel({
     name: item.name,
+    mcp: item.mcp,
     status: item.status,
     error: item.error,
     detail: item.detail,
@@ -121,7 +129,7 @@ function formatToolCallEntry(
   const summary = formatToolSummary(display.summary);
   if (
     (options?.includeExternalToolInput ?? true) &&
-    isLikelyExternalToolName(item.name) &&
+    (item.mcp !== undefined || isLikelyExternalToolName(item.name)) &&
     inputJson
   ) {
     return activityEntry(`[${displayName}] ${inputJson}`);
@@ -190,6 +198,7 @@ export function curateProjectedActivityEntries(
           entries.push(activityEntry(text));
         }
         break;
+      case "notification":
       case "error":
         entries.push(activityEntry(`[Error] ${item.message}`));
         break;

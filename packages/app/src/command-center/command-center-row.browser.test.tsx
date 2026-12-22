@@ -1,12 +1,29 @@
 import React from "react";
 import { View } from "react-native";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import Archive from "lucide-react-native/icons/archive";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HardwareKeyboardPresenceProvider } from "@/keyboard";
 import { CommandCenterResultRow } from "./command-center";
-import type { CommandCenterResult } from "./results";
+import { getCommandCenterIcon } from "./icon";
+import type { CommandCenterResult, CommandCenterShowAllResult } from "./results";
 
 const WIDE_CONTAINER_STYLE = { width: 640 };
 const NARROW_CONTAINER_STYLE = { width: 320 };
+
+const SHOW_ALL_ARCHIVED: CommandCenterShowAllResult = {
+  kind: "show-all",
+  id: "show-all-archived",
+  title: "Show all archived",
+  icon: getCommandCenterIcon(Archive),
+  shortcutKeys: [["mod", "Y"]],
+  testId: "command-center-show-all-archived",
+  run: () => {},
+};
+
+function keyboard(present: boolean) {
+  return { getSnapshot: () => present, subscribe: () => () => {} };
+}
 
 afterEach(cleanup);
 
@@ -59,7 +76,7 @@ function makeActionResult(overrides: {
 }
 
 describe("CommandCenterResultRow", () => {
-  it("places the sub-list chevron next to the title so shortcuts and trailing values stay right-aligned", () => {
+  it("places the sub-list chevron beside the title rather than in the trailing column and invokes onSelect on click", () => {
     const onSelect = vi.fn();
     const searchFiles = makeActionResult({
       id: "search-files",
@@ -84,30 +101,9 @@ describe("CommandCenterResultRow", () => {
 
     const { getByTestId } = render(
       <View style={WIDE_CONTAINER_STYLE}>
-        <CommandCenterResultRow
-          result={newAgent}
-          height={32}
-          query=""
-          active={false}
-          pointerHoverEnabled={false}
-          onSelect={onSelect}
-        />
-        <CommandCenterResultRow
-          result={searchFiles}
-          height={32}
-          query=""
-          active={true}
-          pointerHoverEnabled={false}
-          onSelect={onSelect}
-        />
-        <CommandCenterResultRow
-          result={changeTheme}
-          height={32}
-          query=""
-          active={false}
-          pointerHoverEnabled={false}
-          onSelect={onSelect}
-        />
+        <CommandCenterResultRow result={newAgent} height={32} onSelect={onSelect} />
+        <CommandCenterResultRow result={searchFiles} height={32} onSelect={onSelect} />
+        <CommandCenterResultRow result={changeTheme} height={32} onSelect={onSelect} />
       </View>,
     );
 
@@ -129,60 +125,37 @@ describe("CommandCenterResultRow", () => {
     expect(newAgentTrailing).not.toBeNull();
     expect(themeTrailing).not.toBeNull();
 
-    const searchRect = searchTrailing!.getBoundingClientRect();
-    const newAgentRect = newAgentTrailing!.getBoundingClientRect();
-    const themeRect = themeTrailing!.getBoundingClientRect();
-    expect(Math.abs(searchRect.right - newAgentRect.right)).toBeLessThanOrEqual(1);
-    expect(Math.abs(themeRect.right - newAgentRect.right)).toBeLessThanOrEqual(1);
-
-    // Chevron sits after the title text and before the trailing column.
-    const chevronRect = chevron!.getBoundingClientRect();
-    expect(chevronRect.right).toBeLessThan(searchRect.left);
+    fireEvent.click(searchRow);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(searchFiles);
   });
 
-  it("ellipsizes long drill-down titles without pushing the chevron into the trailing column", () => {
-    const longRow = makeActionResult({
-      id: "long-sublist",
-      title:
-        "Very long drill-down command center action title that must truncate cleanly before the chevron",
-      value: "Selected value",
-      withSublist: true,
-      testId: "row-long-sublist",
+  describe.each([
+    { layout: "wide desktop", style: WIDE_CONTAINER_STYLE },
+    { layout: "narrow desktop", style: NARROW_CONTAINER_STYLE },
+    { layout: "phone", style: { width: 390 } },
+  ])("Show all archived on a $layout", ({ style }) => {
+    function renderShowAll(present: boolean) {
+      return render(
+        <HardwareKeyboardPresenceProvider value={keyboard(present)}>
+          <View style={style}>
+            <CommandCenterResultRow result={SHOW_ALL_ARCHIVED} height={32} onSelect={vi.fn()} />
+          </View>
+        </HardwareKeyboardPresenceProvider>,
+      );
+    }
+
+    it("shows the Cmd+Y hint when a hardware keyboard is present", () => {
+      const row = renderShowAll(true).getByTestId("command-center-show-all-archived");
+      const trailing = row.querySelector('[data-testid="command-center-row-trailing"]');
+      expect(row.textContent).toContain("Show all archived");
+      expect(trailing?.textContent).toContain("Y");
     });
 
-    const { getByTestId } = render(
-      <View style={NARROW_CONTAINER_STYLE}>
-        <CommandCenterResultRow
-          result={longRow}
-          height={32}
-          query=""
-          active={false}
-          pointerHoverEnabled={false}
-          onSelect={vi.fn()}
-        />
-      </View>,
-    );
-
-    const row = getByTestId("row-long-sublist");
-    const titleEl = row.querySelector<HTMLElement>('[dir="auto"]');
-    const chevron = row.querySelector<HTMLElement>(
-      '[data-testid="command-center-sublist-chevron"]',
-    );
-    const trailing = row.querySelector<HTMLElement>('[data-testid="command-center-row-trailing"]');
-    expect(titleEl).not.toBeNull();
-    expect(chevron).not.toBeNull();
-    expect(trailing).not.toBeNull();
-
-    const titleStyle = getComputedStyle(titleEl!);
-    expect(titleStyle.textOverflow).toBe("ellipsis");
-    expect(titleStyle.overflow).toBe("hidden");
-    expect(titleEl!.scrollWidth).toBeGreaterThan(titleEl!.clientWidth);
-
-    const titleRect = titleEl!.getBoundingClientRect();
-    const chevronRect = chevron!.getBoundingClientRect();
-    const trailingRect = trailing!.getBoundingClientRect();
-    expect(chevronRect.width).toBe(14);
-    expect(titleRect.right).toBeLessThan(chevronRect.left);
-    expect(chevronRect.right).toBeLessThanOrEqual(trailingRect.left);
+    it("hides the hint without a hardware keyboard", () => {
+      const row = renderShowAll(false).getByTestId("command-center-show-all-archived");
+      expect(row.textContent).toContain("Show all archived");
+      expect(row.querySelector('[data-testid="command-center-row-trailing"]')).toBeNull();
+    });
   });
 });

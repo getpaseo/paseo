@@ -5,6 +5,17 @@ a community starting point: the real workspace UI runs, but terminal/diff
 renderers and several native services still need porting. The normal desktop
 build remains Electron. The native app connects to a separately running daemon.
 
+## Nightly experimental downloads
+
+Experimental GPUI tester builds (`Paseo-GPUI-NATIVE-EXPERIMENTAL-*`) are published inside each
+[Paseo Nightly prerelease](https://github.com/getpaseo/paseo/releases); see the
+[Nightly release notes](../../../docs/release.md#nightly) for build details and asset names.
+
+Both macOS (15+, Apple silicon) and Linux (x64, graphical desktop with Vulkan) builds require a
+separately running Paseo daemon. Use Direct connection or paste a pairing link (QR scanning is
+unavailable), and download updates manually. Electron remains the default desktop download and
+auto-update channel.
+
 ## Run it
 
 Start from the repository's [development setup](../../../docs/development.md).
@@ -23,7 +34,8 @@ inlined at bundle time. The app's normal connection/authentication rules apply.
 
 You also need Rust stable through rustup, CMake, Ninja, Clang, Linux X11/Wayland
 development libraries, and Vulkan. The tested Linux x86_64 host already had
-most build tools; it additionally needed `libxkbcommon-x11-dev`. A clean-machine
+most build tools; it additionally needed `libxkbcommon-x11-dev`. Microphone capture links ALSA, so
+install `libasound2-dev` (Debian, Ubuntu) or `alsa-lib-devel` (Fedora). A clean-machine
 prerequisite check is still needed. The first native build downloads dependencies
 and builds Rust/C++; allow several minutes and several GB of disk.
 
@@ -65,14 +77,22 @@ notarized or signed with Developer ID. Copy it out of the mounted DMG before tes
 address is fixed at bundle time, and the installer does not include a daemon.
 Native terminals and diff rendering remain unsupported.
 
+The CLI does not yet apply `bundle.macos.infoPlist` from `desktop/desktop.json`, so the
+packaged app has no `NSMicrophoneUsageDescription` and macOS refuses the microphone
+without asking. Merge the keys and re-sign before testing dictation or sharing the app:
+
+```sh
+node scripts/gpui.mjs apply-macos-info-plist --adhoc-resign "<path to Paseo GPUI.app>"
+```
+
 Check the installed bundle before sharing it:
 
 ```sh
 node packages/app/gpui/verify-macos-package.mjs "/Applications/Paseo GPUI.app"
 ```
 
-This checks the sealed signature, ad-hoc library-loading entitlement, and the
-minimum macOS version of each bundled dylib. A successful launch on a Mac with
+This checks the sealed signature, ad-hoc library-loading entitlement, microphone
+usage description and entitlement, and the minimum macOS version of each bundled dylib. A successful launch on a Mac with
 SIP disabled does not test Team ID library validation; verify the signing policy
 and use a Mac with SIP enabled for distribution launch acceptance.
 
@@ -325,6 +345,12 @@ Run `native.test.ts` from the root with the driver URL/token above and
 `PASEO_GPUI_TEST_SCENE=appearance`. It checks the rendered border pixels,
 Pressable hover callbacks and render props, and hover across nested controls.
 No daemon is needed for this scene.
+
+For the workspace pane page and the sidebar resize cursor, bundle `pane-surface-regression.fixture.js`
+the same way and set `PASEO_GPUI_TEST_SCENE=pane-surface` for `pane-surface.native.test.ts`. The driver does
+not report a node's cursor, so also launch the binary with `RUST_LOG=react_native_gpui::style=debug`, redirect
+its output to a file, and pass that path as `PASEO_GPUI_TEST_APP_LOG`. The renderer prints each cursor it
+resolves there, and the scene gives a cursor to the resize handle alone. No daemon is needed.
 
 On macOS, test WebSocket cleanup against a compiled native executable:
 

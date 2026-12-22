@@ -17,6 +17,7 @@ import {
   type SharedKey,
 } from "./crypto.js";
 import { arrayBufferToBase64, base64ToArrayBuffer } from "./base64.js";
+import { enqueuePendingSend } from "./pending-sends.js";
 
 export interface Transport {
   send(data: string | ArrayBuffer): void | Promise<void>;
@@ -116,7 +117,6 @@ function buildInvalidHelloError(rawText: string, parsed?: unknown): Error {
 }
 
 const HANDSHAKE_RETRY_MS = 1000;
-const MAX_PENDING_SENDS = 200;
 const REHANDSHAKE_REJECTION_CODE = 1008;
 const ENCRYPTED_PAYLOAD_OVERHEAD_BYTES = 40;
 
@@ -150,6 +150,9 @@ function hasUnref(timeout: unknown): timeout is TimeoutWithUnref {
  * 2. Generates own keypair
  * 3. Sends e2ee_hello with own public key
  * 4. Derives shared key and starts encrypted communication
+ *
+ * Sends queued before open are flushed in order after the handshake; a send
+ * beyond the pre-open cap rejects and is not queued (see pending-sends.ts).
  */
 export async function createClientChannel(
   transport: Transport,
@@ -461,10 +464,7 @@ export class EncryptedChannel {
 
   async send(data: string | ArrayBuffer): Promise<void> {
     if (this.state === "handshaking") {
-      if (this.pendingSends.length >= MAX_PENDING_SENDS) {
-        this.pendingSends.shift();
-      }
-      this.pendingSends.push(data);
+      enqueuePendingSend(this.pendingSends, data);
       return;
     }
 

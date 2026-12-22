@@ -5,7 +5,7 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
 import { FileExplorerPane } from "@/components/file-explorer-pane";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTarget } from "@/panels/pane-context";
 import { definePanel, type PanelPresentation } from "@/panels/panel-registry";
 import { useAddFileToChat } from "@/panels/use-add-file-to-chat";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
@@ -20,9 +20,12 @@ const filesPanelPresentation = {
 
 function FilesPanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, target, openPreferredTarget, openTargetToSide } = usePaneContext();
+  const { workspace, commands } = usePaneContext();
+  const { openPreferredTarget, openTargetToSide } = commands;
+  const target = usePaneTarget();
+  const { serverId, workspaceId } = workspace;
   const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId);
-  const { addFile, canAddToChat } = useAddFileToChat({ serverId, workspaceId });
+  const { addFile, canAddToChat } = useAddFileToChat(workspace);
   invariant(target.kind === "files", "FilesPanel requires files target");
   const onOpenFile = useCallback(
     (path: string) => openPreferredTarget({ kind: "file", path }, "explorerFiles"),
@@ -41,8 +44,7 @@ function FilesPanel() {
   }
   return (
     <FileExplorerPane
-      serverId={serverId}
-      workspaceId={workspaceId}
+      workspace={workspace}
       workspaceRoot={workspaceRoot}
       onOpenFile={onOpenFile}
       onOpenFileToSide={openTargetToSide ? onOpenFileToSide : undefined}

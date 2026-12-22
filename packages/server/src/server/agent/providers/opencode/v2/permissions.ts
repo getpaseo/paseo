@@ -8,6 +8,7 @@ import type {
   AgentStreamEvent,
 } from "../../../agent-sdk-types.js";
 import { splitMultiSelectAnswer } from "../../question-card-answer.js";
+import type { SessionMcp } from "./session-mcp.js";
 import { isOpenCodeNotFound } from "../http-error.js";
 
 // OpenCode drops a pending request without a reply event when the tool call that asked is
@@ -27,6 +28,7 @@ export class SessionPermissions {
     private readonly id: string,
     private readonly config: AgentSessionConfig,
     private readonly emit: (event: AgentStreamEvent) => void,
+    private readonly mcp?: Pick<SessionMcp, "identify">,
   ) {}
   observe(event: import("@opencode/client").OpenCodeEvent) {
     if (event.type === "permission.replied") {
@@ -48,6 +50,12 @@ export class SessionPermissions {
       this.forms.get(requestId)?.sessionID === sessionID ||
       this.permissionOwners.get(requestId) === sessionID
     );
+  }
+  hasPendingForSession(sessionID: string): boolean {
+    for (const requestId of this.pending.keys()) {
+      if (this.isOwnedBy(requestId, sessionID)) return true;
+    }
+    return false;
   }
   async respondToPermission(requestId: string, response: AgentPermissionResponse) {
     this.replying.add(requestId);
@@ -108,11 +116,13 @@ export class SessionPermissions {
     }
     for (const request of permissions) {
       if (this.pending.has(request.id)) continue;
+      const mcp = this.mcp?.identify(request.action);
       const pending: AgentPermissionRequest = {
         id: request.id,
         provider: "opencode",
         kind: "tool",
         name: request.action,
+        ...(mcp ? { mcp } : {}),
         description: request.message ?? request.resources.join("\n"),
         actions: [
           { id: "once", label: "Allow once", behavior: "allow" },
@@ -122,7 +132,7 @@ export class SessionPermissions {
       };
       this.pending.set(request.id, pending);
       this.permissionOwners.set(request.id, sessionID);
-      if (!this.config.toolPolicy && this.config.providerOptions?.["auto_accept"] === true)
+      if (this.config.providerOptions?.["auto_accept"] === true)
         await this.respondToPermission(request.id, { behavior: "allow" });
       else this.emit({ type: "permission_requested", provider: "opencode", request: pending });
     }
