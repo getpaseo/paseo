@@ -89,17 +89,16 @@ default_approval_policy = "smart-approve"
 - **API · Monthly** 是你的 API 额度。
 - **Extra usage** 和 **API extra usage** 分别显示这两项额度是否启用了按量付费。
 
-当 Paseo 找到 Mistral API 密钥时，卡片才会出现。卡片只显示 Mistral 为你的账号返回的项目。
+当 Paseo 找到 Mistral Vibe 账号登录或 API 密钥时，卡片才会出现。卡片只显示 Mistral 为你的账号返回的项目。
 
-Paseo 只读取你的 Mistral API 密钥，从不修改它。查找顺序如下：
+Paseo 只读取 Vibe 现有的凭据，从不修改或刷新它们，并遵循 Vibe 自身的认证优先级（`VIBE_AUTH_MECHANISM`、`MISTRAL_API_KEY` 和 `$VIBE_HOME/auth_mechanism.json`）：
 
-1. daemon 环境中的 `MISTRAL_API_KEY`。
-2. `$VIBE_HOME/.env`，默认为 `~/.vibe/.env`。
-3. macOS 钥匙串。
+- **账号登录（`vibe --setup`，OIDC）**：从 macOS 钥匙串或 Linux Secret Service（通过 `secret-tool`）读取 `ai.mistral.vibe.oidc` 条目，并读取 `$VIBE_HOME/oidc_tokens.json`（用于无图形界面的 Linux、SSH 下的 macOS，或启用 `VIBE_TOKEN_STORE=file` 时）。如果 OIDC ID 令牌已过期，运行 `vibe` 或启动一个 Mistral Vibe Agent 即可刷新。
+- **API 密钥**：依次检查 daemon 环境中的 `MISTRAL_API_KEY`、`$VIBE_HOME/.env`（默认为 `~/.vibe/.env`），以及 macOS 钥匙串或 Linux Secret Service（通过 `secret-tool`）中的 `ai.mistral.vibe` 条目。
 
-在 Linux 和 Windows 上，`vibe --setup` 将 API 密钥保存到系统密钥环。只有密钥环写入失败时，它才使用 `$VIBE_HOME/.env`。Paseo 不读取 Linux 或 Windows 的密钥环。要在这些系统上看到用量卡片，请在 daemon 环境中设置 `MISTRAL_API_KEY`，或将它添加到 `$VIBE_HOME/.env`。
+在 Windows 上，`vibe --setup` 将加密密钥和 API 密钥保存在 Windows 凭据管理器中，Paseo 不读取它。要在 Windows 上看到用量卡片，请使用 `VIBE_TOKEN_STORE=file` 登录，或改用 API 密钥（在 daemon 环境中设置 `MISTRAL_API_KEY` 或将其添加到 `$VIBE_HOME/.env`；如果你已通过 OIDC 登录，还需设置 `VIBE_AUTH_MECHANISM=api_key`）。
 
-用量读取的是 daemon 环境，而不是 `agents.providers.mistral-vibe` 下的 `env` 设置。
+配置了 `VIBE_HOME`、`VIBE_TOKEN_STORE` 或 `VIBE_CLI_OIDC_*` 的自定义 Mistral Vibe 配置会在用量中显示为独立账号。对于 API 密钥，用量读取的是 daemon 环境，而不是 `agents.providers.mistral-vibe.env` 中的 `MISTRAL_API_KEY`。
 
 ## 如果你从 ACP 目录添加过 Vibe {#if-you-added-vibe-from-the-acp-catalog}
 
