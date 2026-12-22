@@ -1,4 +1,12 @@
-import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
+import {
+  useCallback,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  type Ref,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -44,7 +52,12 @@ const QUEUE_MAX_HEIGHT = 240;
 /** Keep ~2 rows readable on phones without crowding the conversation or composer. */
 const QUEUE_MAX_HEIGHT_COMPACT = 140;
 
+export interface ComposerQueueHandle {
+  editNewest: () => boolean;
+}
+
 interface ComposerQueueTrackProps {
+  ref?: Ref<ComposerQueueHandle>;
   serverId: string;
   agentId: string;
   /** The user's send behavior setting. Send now interrupts only when it is `interrupt`; otherwise it steers. */
@@ -58,6 +71,7 @@ interface ComposerQueueTrackProps {
 
 /** The messages the host holds for this agent, in the order it will send them. */
 export function ComposerQueueTrack({
+  ref,
   serverId,
   agentId,
   sendBehavior,
@@ -87,17 +101,38 @@ export function ComposerQueueTrack({
     [deliveredIds, providerLabel, queue, t, titles],
   );
 
+  const editing = useRef(false);
   const handleEdit = useCallback(
     (messageId: string) => {
+      editing.current = true;
       editQueuedMessage({
         model,
         messageId,
         restore: onRestore,
         alreadySending: onAlreadySending,
-      }).catch(onError);
+      })
+        .catch(onError)
+        .finally(() => {
+          editing.current = false;
+        });
     },
     [model, onRestore, onAlreadySending, onError],
   );
+  useImperativeHandle(
+    ref,
+    () => ({
+      editNewest() {
+        // Holding Up while the host withdraws a message must not withdraw a second one.
+        if (editing.current) return true;
+        const row = view.rows.findLast((item) => item.canEdit && !item.disabled);
+        if (!row) return false;
+        handleEdit(row.id);
+        return true;
+      },
+    }),
+    [handleEdit, view.rows],
+  );
+
   const handleCancel = useCallback(
     (messageId: string) => {
       cancelQueuedMessage({ model, messageId, alreadySending: onAlreadySending }).catch(onError);

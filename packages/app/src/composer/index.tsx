@@ -155,7 +155,7 @@ import type { MessageInputKeyboardActionKind } from "./input/state";
 import { resolveActiveSendBehavior } from "./input/state";
 import type { ActionDeclined, ActionInvocation } from "@/actions";
 import { submitAgentInput } from "@/composer/submit";
-import { ComposerRecall } from "@/composer/recall";
+import { ComposerRecall, shouldEditNewestQueuedMessage } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import {
   ComposerKeyboardScopeProvider,
@@ -188,7 +188,7 @@ import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { forgeItemKey } from "@/composer/attachments/forge-item-key";
 import { ComposerCompactAttachments } from "@/composer/attachments/compact-tray";
 import type { RestoredQueuedMessage } from "@/composer/queue/actions";
-import { ComposerQueueTrack } from "@/composer/queue/track";
+import { ComposerQueueTrack, type ComposerQueueHandle } from "@/composer/queue/track";
 import { ComposerInputCap } from "@/composer/dock";
 import { useHostFeature } from "@/runtime/host-features";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
@@ -1088,6 +1088,7 @@ function ComposerContentImpl({
   );
   useEffect(() => () => cursorPublication.cancel(), [cursorPublication]);
   const autocompleteRef = useRef<ComposerAutocompleteHandle>(null);
+  const queueRef = useRef<ComposerQueueHandle>(null);
   const recall = useMemo(() => new ComposerRecall(), []);
   const [isProcessing, setIsProcessing] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<PendingFileAttachment[]>([]);
@@ -1839,6 +1840,7 @@ function ComposerContentImpl({
 
   const handleRestoreQueuedMessage = useCallback(
     (message: RestoredQueuedMessage) => {
+      recall.forget();
       replaceUserInput(message.text);
       setSelectedAttachments(message.attachments);
       if (message.providerSwitch) {
@@ -1846,7 +1848,7 @@ function ComposerContentImpl({
       }
       focusInput();
     },
-    [agentId, focusInput, replaceUserInput, serverId, setSelectedAttachments],
+    [agentId, focusInput, recall, replaceUserInput, serverId, setSelectedAttachments],
   );
   const handleQueuedMessageAlreadySending = useCallback(() => {
     toastErrorRef.current(t("composer.queue.alreadySending"));
@@ -1867,10 +1869,14 @@ function ComposerContentImpl({
     [attachments, buildOutgoingAttachments, runComposerClientCommand, sendMessageWithContent],
   );
 
-  // An open autocomplete owns the arrows; otherwise they may recall sent messages.
+  // Autocomplete owns the arrows first, then the queue, then sent history.
   const handleCommandKeyPress = useCallback(
     (event: ComposerKeyPressEvent) => {
       if (autocompleteRef.current?.onKeyPress(event)) return true;
+      if (shouldEditNewestQueuedMessage(event, trayOccupied) && queueRef.current?.editNewest()) {
+        event.preventDefault();
+        return true;
+      }
       const recalledText = recall.handleKeyPress(event, () =>
         selectAgentSentMessages(useSessionStore.getState().sessions[serverId], agentId),
       );
@@ -1880,7 +1886,7 @@ function ComposerContentImpl({
       replaceUserInput(recalledText, undefined, { undoable: true });
       return true;
     },
-    [agentId, recall, replaceUserInput, serverId],
+    [agentId, recall, replaceUserInput, serverId, trayOccupied],
   );
 
   const cancelButtonStyle = useCallback(
@@ -2404,6 +2410,7 @@ function ComposerContentImpl({
           <View style={inputAreaContentStyle}>
             {!isFullscreen && hasAgent && supportsQueue ? (
               <ComposerQueueTrack
+                ref={queueRef}
                 serverId={serverId}
                 agentId={agentId}
                 sendBehavior={appSettings.sendBehavior}
