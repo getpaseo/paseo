@@ -13,7 +13,7 @@ use paseo_ghostty_vt::{
     MouseTracking, Pointer, SurfaceGeometry, Terminal, WheelDirection,
 };
 
-use crate::session::TerminalSession;
+use crate::session::{TerminalSession, Wheeled};
 use keys::{is_app_shortcut, physical_key, PhysicalKey};
 pub use keys::{AppShortcut, Intent, Platform};
 use wheel::WheelAccumulator;
@@ -115,44 +115,34 @@ impl TerminalInput {
     /// wheel itself: mouse reports while it tracks the mouse, and arrow keys on
     /// the alternate screen.
     pub fn wheel(&mut self, session: &TerminalSession, wheel: &Wheel) -> Vec<u8> {
-        let Some((cols, rows)) = session.read(|terminal| (terminal.cols(), terminal.rows())) else {
-            return Vec::new();
-        };
+        session.wheel(|terminal| self.route_wheel(terminal, wheel))
+    }
+
+    fn route_wheel(&mut self, terminal: &Terminal, wheel: &Wheel) -> Wheeled {
         let shift = wheel.modifiers.shift;
         let scrolled = self.wheel.rows(
             wheel.delta,
             shift,
             self.platform,
             f32::from(wheel.cell.height),
-            rows,
+            terminal.rows(),
         );
         if scrolled == 0 {
-            return Vec::new();
+            return Wheeled::Send(Vec::new());
         }
         let up = scrolled > 0;
         let steps = scrolled.unsigned_abs() as usize;
-        let bytes = session.read(|terminal| {
-            let modes = terminal.input_modes();
-            // Shift scrolls past a program that tracks the mouse.
-            if modes.mouse_tracking != MouseTracking::None && !shift {
-                Some(self.wheel_reports(terminal, wheel, (cols, rows), up, steps))
-            } else if modes.alternate_screen {
-                let arrow = if up { "up" } else { "down" };
-                Some(if modes.alternate_scroll {
-                    self.arrows(terminal, arrow, steps)
-                } else {
-                    Vec::new()
-                })
-            } else {
-                None
-            }
-        });
-        match bytes.flatten() {
-            Some(bytes) => bytes,
-            None => {
-                session.scroll(-(scrolled as isize));
-                Vec::new()
-            }
+        let modes = terminal.input_modes();
+        // Shift scrolls past a program that tracks the mouse.
+        if modes.mouse_tracking != MouseTracking::None && !shift {
+            Wheeled::Send(self.wheel_reports(terminal, wheel, up, steps))
+        } else if !modes.alternate_screen {
+            Wheeled::Scroll(-(scrolled as isize))
+        } else if modes.alternate_scroll {
+            let arrow = if up { "up" } else { "down" };
+            Wheeled::Send(self.arrows(terminal, arrow, steps))
+        } else {
+            Wheeled::Send(Vec::new())
         }
     }
 
@@ -169,7 +159,6 @@ impl TerminalInput {
         &mut self,
         terminal: &Terminal,
         wheel: &Wheel,
-        (cols, rows): (u16, u16),
         up: bool,
         steps: usize,
     ) -> Vec<u8> {
@@ -180,9 +169,11 @@ impl TerminalInput {
         let cell_width = size(wheel.cell.width);
         let cell_height = size(wheel.cell.height);
         let geometry = SurfaceGeometry {
-            screen_width: u32::from(cols) * cell_width.get(),
-            screen_height: std::num::NonZeroU32::new(u32::from(rows) * cell_height.get())
-                .expect("a terminal has a row"),
+            screen_width: u32::from(terminal.cols()) * cell_width.get(),
+            screen_height: std::num::NonZeroU32::new(
+                u32::from(terminal.rows()) * cell_height.get(),
+            )
+            .expect("a terminal has a row"),
             cell_width,
             cell_height,
             padding_top: 0,

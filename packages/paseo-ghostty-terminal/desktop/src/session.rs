@@ -44,6 +44,14 @@ impl ReportedModes {
     }
 }
 
+/// Where a turn of the wheel goes.
+pub enum Wheeled {
+    /// These bytes, to the program.
+    Send(Vec<u8>),
+    /// The viewport, by this many rows; negative is up, into the scrollback.
+    Scroll(isize),
+}
+
 #[derive(Default)]
 pub struct SessionRegistry {
     /// A session is listed while it has a terminal or a viewer. Lock this before
@@ -312,15 +320,22 @@ impl TerminalSession {
         }
     }
 
-    /// Scrolls the viewport; negative is up, into the scrollback.
-    pub fn scroll(&self, rows: isize) {
+    /// Lets `route` decide where a turn of the wheel goes and carries that out
+    /// before the terminal can change. Returns what to send the program.
+    pub fn wheel(&self, route: impl FnOnce(&Terminal) -> Wheeled) -> Vec<u8> {
         let mut state = lock(&self.state);
         let Some(terminal) = state.terminal.as_mut() else {
-            return;
+            return Vec::new();
         };
-        terminal.scroll_delta(rows);
-        if !state.replaying {
-            state.repaint();
+        match route(terminal) {
+            Wheeled::Send(bytes) => bytes,
+            Wheeled::Scroll(rows) => {
+                terminal.scroll_delta(rows);
+                if !state.replaying {
+                    state.repaint();
+                }
+                Vec::new()
+            }
         }
     }
 

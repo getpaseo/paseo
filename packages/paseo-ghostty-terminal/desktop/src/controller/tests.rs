@@ -142,15 +142,20 @@ impl Terminal<'_> {
 
     /// What has been sent to the program since this was last asked.
     fn input(&mut self) -> String {
-        let mut input = String::new();
+        self.writes().concat()
+    }
+
+    /// Like [`Self::input`], one entry for each write.
+    fn writes(&mut self) -> Vec<String> {
+        let mut writes = Vec::new();
         self.outputs.borrow_mut().retain(|output| match output {
             Output::Input(data) => {
-                input.push_str(data);
+                writes.push(data.clone());
                 false
             }
             Output::Resize { .. } => true,
         });
-        input
+        writes
     }
 
     fn resizes(&mut self) -> Vec<(u16, u16)> {
@@ -400,15 +405,15 @@ fn the_wheel_moves_through_an_alternate_screen_with_arrows(cx: &mut TestAppConte
     let mut terminal = mount(cx);
     terminal.program("\x1b[?1049h");
 
+    // Each event is one write.
     terminal.scroll(lines(3.), Modifiers::default());
-    assert_eq!(terminal.input(), "\x1b[A\x1b[A\x1b[A");
+    assert_eq!(terminal.writes(), ["\x1b[A\x1b[A\x1b[A"]);
     terminal.program("\x1b[?1h");
     terminal.scroll(lines(-2.), Modifiers::default());
-    assert_eq!(terminal.input(), "\x1bOB\x1bOB");
-    // Each event is one write.
+    assert_eq!(terminal.writes(), ["\x1bOB\x1bOB"]);
     terminal.program("\x1b[?1007l");
     terminal.scroll(lines(3.), Modifiers::default());
-    assert_eq!(terminal.input(), "");
+    assert!(terminal.writes().is_empty());
 }
 
 #[gpui::test]

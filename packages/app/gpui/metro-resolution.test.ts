@@ -480,7 +480,10 @@ describe("GPUI Metro platform rule", () => {
 
   function walkGpuiImportGraph(entry: string) {
     const resolve = createDesktopResolver();
-    const sourceRoot = path.join(APP_DIR, "src") + path.sep;
+    const sourceRoots = [
+      path.join(APP_DIR, "src") + path.sep,
+      path.join(APP_DIR, "../paseo-ghostty-terminal/src") + path.sep,
+    ];
     const visited = new Set<string>();
     const specifiers = new Set<string>();
     const bareImports: Array<{ origin: string; specifier: string }> = [];
@@ -497,7 +500,8 @@ describe("GPUI Metro platform rule", () => {
           continue;
         }
         const resolved = resolve(file, specifier);
-        if (resolved?.startsWith(sourceRoot) && /\.[cm]?[jt]sx?$/.test(resolved)) {
+        const followed = sourceRoots.some((root) => resolved?.startsWith(root));
+        if (resolved && followed && /\.[cm]?[jt]sx?$/.test(resolved)) {
           pending.push(resolved);
         }
       }
@@ -531,7 +535,7 @@ describe("GPUI Metro platform rule", () => {
       path.join(APP_DIR, "src/components/terminal-emulator.gpui.tsx"),
     );
 
-    expect(visited).toContain(path.join(APP_DIR, "src/terminal/gpui-emulator/session.ts"));
+    expect(visited).toContain(path.join(APP_DIR, "../paseo-ghostty-terminal/src/index.ts"));
     expect(
       [...specifiers].filter(
         (name) => name.startsWith("@xterm/") || name.includes("modules/paseo-terminal"),

@@ -49,6 +49,7 @@ function createTerminalHost() {
   const shortcutListeners = new Set<(shortcuts: readonly ClaimedShortcut[]) => void>();
   let surface: GhosttySurfaceProps | null = null;
   let selection = "";
+  let creation = Promise.resolve();
 
   const record =
     (name: string) =>
@@ -72,6 +73,9 @@ function createTerminalHost() {
     native: {
       createSession: async (sessionId: string, config: SessionConfig) => {
         calls.push(["createSession", sessionId, config]);
+        const pending = creation;
+        creation = Promise.resolve();
+        await pending;
       },
       destroySession: record("destroySession"),
       writeOutput: record("writeOutput"),
@@ -102,6 +106,14 @@ function createTerminalHost() {
     surface(): GhosttySurfaceProps {
       if (!surface) throw new Error("The terminal view is not mounted");
       return surface;
+    },
+    /** Leaves the next terminal unfinished until the returned function is called. */
+    holdNextCreation(): () => void {
+      let finish = () => {};
+      creation = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return () => finish();
     },
     select(text: string) {
       selection = text;
@@ -247,6 +259,22 @@ describe("GPUI terminal emulator", () => {
       { streamKey: "one", isReady: false },
       { streamKey: "two", isReady: true },
     ]);
+  });
+
+  it("says nothing for a terminal created after its stream was replaced", async () => {
+    const terminal = mount();
+    const finishFirst = terminal.host.holdNextCreation();
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    await terminal.update({ streamKey: "two" });
+    await terminal.measure(90, 30);
+    await act(async () => finishFirst());
+
+    expect(terminal.named("resize")).toEqual([
+      { cols: 90, rows: 30, shouldClaim: false, forceClaim: false },
+    ]);
+    expect(terminal.named("ready")).toEqual([{ streamKey: "two", isReady: true }]);
   });
 
   it("resizes the terminal and claims the size only when asked", async () => {
