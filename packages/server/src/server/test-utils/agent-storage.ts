@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
-import { afterAll, afterEach } from "vitest";
+import { afterAll, onTestFinished } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
@@ -32,14 +32,24 @@ export async function withHomeAgentStorage<T>(
 
 // Instances made for one directory share a database, like a daemon before and after a restart.
 const databases = new Map<string, DaemonDatabase>();
-const opened: DaemonDatabase[] = [];
+// Opened outside a test, as in `beforeAll`, so no test owns them.
+const fileDatabases: DaemonDatabase[] = [];
 
-afterEach(() => databases.clear());
-
-// Not afterEach: a test's `onTestFinished` cleanup runs after it and still writes agents.
 afterAll(() => {
-  for (const database of opened.splice(0)) database.close();
+  for (const database of fileDatabases.splice(0)) database.close();
 });
+
+function closeWithOwner(key: string, database: DaemonDatabase): void {
+  try {
+    // Runs after `afterEach`, newest callback first: cleanups the test registers later can still write.
+    onTestFinished(() => {
+      databases.delete(key);
+      database.close();
+    });
+  } catch {
+    fileDatabases.push(database);
+  }
+}
 
 function testDatabaseFor(baseDir: string): DaemonDatabase {
   const key = path.resolve(baseDir);
@@ -51,11 +61,11 @@ function testDatabaseFor(baseDir: string): DaemonDatabase {
     logger: createTestLogger(),
   });
   databases.set(key, database);
-  opened.push(database);
+  closeWithOwner(key, database);
   return database;
 }
 
-/** `AgentStorage` for one test, over an in-memory database that is closed with the test file. */
+/** `AgentStorage` for one test, over an in-memory database that is closed when the test finishes. */
 export class TestAgentStorage extends AgentStorage {
   constructor(baseDir: string, logger: Logger, options?: AgentStorageOptions) {
     super(baseDir, logger, options ?? { database: testDatabaseFor(baseDir) });

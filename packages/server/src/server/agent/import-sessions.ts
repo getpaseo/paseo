@@ -6,7 +6,11 @@ import type {
   ManagedAgent,
   ManagedImportableProviderSession,
 } from "./agent-manager.js";
-import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+import {
+  providerSessionHandles,
+  type AgentStorage,
+  type StoredAgentRecord,
+} from "./agent-storage.js";
 import type { AgentProvider } from "./agent-sdk-types.js";
 import { ensureAgentLoaded, type AgentLoaderManager } from "./agent-loading.js";
 import { unarchiveAgentState } from "./agent-prompt.js";
@@ -420,8 +424,9 @@ async function collectImportedProviderSessions(
   for (const { provider, persistence, id, background, internal } of liveAgents) {
     if (stored.restorableAgentIds.has(id) && !background && !internal) continue;
     if (!persistence) continue;
-    collect(provider, persistence.sessionId, true);
-    if (persistence.nativeHandle) collect(provider, persistence.nativeHandle, false);
+    for (const { handle, isSessionId } of providerSessionHandles(persistence)) {
+      collect(provider, handle, isSessionId);
+    }
   }
 
   for (const { provider, handle, isSessionId } of stored.sessions) {

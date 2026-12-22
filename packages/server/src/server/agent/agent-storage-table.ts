@@ -29,6 +29,19 @@ export interface ImportHoldings {
   restorableAgentIds: Set<string>;
 }
 
+/** The ids one persisted session is listed by. An empty native handle is not one of them. */
+export function providerSessionHandles(persistence: {
+  sessionId: string;
+  nativeHandle?: unknown;
+}): Pick<HeldProviderSession, "handle" | "isSessionId">[] {
+  const { sessionId, nativeHandle } = persistence;
+  const handles = [{ handle: sessionId, isSessionId: true }];
+  if (typeof nativeHandle === "string" && nativeHandle !== "") {
+    handles.push({ handle: nativeHandle, isSessionId: false });
+  }
+  return handles;
+}
+
 export function isMidTurn(status: StoredAgentRecord["lastStatus"]): boolean {
   return MID_TURN_STATUSES.includes(status);
 }
@@ -394,7 +407,6 @@ function upsertAgent(
   return changes > 0;
 }
 
-/** A session is found by its id or, for providers that have one, its native handle. */
 function replaceProviderSessions(sql: WriteSql, record: StoredAgentRecord): void {
   sql.run("DELETE FROM agent_provider_sessions WHERE agent_id = ?", record.id);
   const handles = [
@@ -402,11 +414,7 @@ function replaceProviderSessions(sql: WriteSql, record: StoredAgentRecord): void
     ...(record.previousSessions ?? []).map((handle) => ({ handle, isCurrent: 0 })),
   ];
   for (const { handle, isCurrent } of handles) {
-    for (const [sessionId, isSessionId] of [
-      [handle.sessionId, 1],
-      [handle.nativeHandle, 0],
-    ] as const) {
-      if (typeof sessionId !== "string") continue;
+    for (const { handle: sessionId, isSessionId } of providerSessionHandles(handle)) {
       sql.run(
         "INSERT INTO agent_provider_sessions " +
           "(agent_id, provider, session_id, is_current, is_session_id) VALUES (?, ?, ?, ?, ?) " +
@@ -415,7 +423,7 @@ function replaceProviderSessions(sql: WriteSql, record: StoredAgentRecord): void
         handle.provider,
         sessionId,
         isCurrent,
-        isSessionId,
+        isSessionId ? 1 : 0,
       );
     }
   }

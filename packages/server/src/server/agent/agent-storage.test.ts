@@ -1131,6 +1131,10 @@ describe("AgentStorage", () => {
     await observed.upsert({ ...agent("background", "plugin"), background: true, archivedAt });
     await observed.upsert({ ...agent("internal", "helper"), internal: true, archivedAt });
     await observed.upsert({ ...agent("restorable", "old"), archivedAt });
+    await observed.upsert({
+      ...agent("blank-native", "blank"),
+      persistence: { provider: "codex", sessionId: "blank", nativeHandle: "" },
+    });
 
     queries.length = 0;
     const holdings = await observed.readImportHoldings(["active", "background", "restorable"]);
@@ -1141,6 +1145,7 @@ describe("AgentStorage", () => {
     ).toEqual([
       "claude:before:true",
       "claude:both:true",
+      "codex:blank:true",
       "codex:current:true",
       "codex:helper:true",
       "codex:native:false",

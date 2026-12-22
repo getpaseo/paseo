@@ -18,6 +18,7 @@ import {
   encodeAgentRecord,
   isMidTurn,
   type ImportHoldings,
+  providerSessionHandles,
 } from "./agent-storage-table.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import {
@@ -187,7 +188,7 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
 
 const STORED_AGENT_SCHEMA = RAW_STORED_AGENT_SCHEMA.transform(foldLegacyRecordFields);
 
-export { agentStorageSchema, isMidTurn };
+export { agentStorageSchema, isMidTurn, providerSessionHandles };
 
 export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
   return STORED_AGENT_SCHEMA.parse(value);
