@@ -57,7 +57,7 @@ base provider's options unless it sets its own options record.
 }
 ```
 
-See the [SDK provider options guide](../public-docs/sdk/provider-options.md) for
+See the [SDK provider options guide](../public-docs/reference/sdk.md#provider-options) for
 per-agent examples and provider-specific keys.
 
 ---
@@ -79,7 +79,7 @@ per-agent examples and provider-specific keys.
 
 ## Extending a built-in provider
 
-Use `extends` to create a new provider entry that inherits from a built-in provider (claude, codex, copilot, opencode, pi, omp). The new provider gets its own entry in the provider list, with its own label, environment, and model definitions.
+Use `extends` to create a new provider entry that inherits from a registered provider: a built-in (claude, codex, copilot, opencode, pi, omp) or a plugin provider. The new provider gets its own entry in the provider list, with its own label, environment, and model definitions.
 
 ```json
 {
@@ -101,7 +101,7 @@ Use `extends` to create a new provider entry that inherits from a built-in provi
 
 Required fields for custom providers:
 
-- `extends` — which built-in provider to inherit from (or `"acp"`)
+- `extends` — which registered provider to inherit from (or `"acp"`)
 - `label` — display name in the UI
 
 See [Codex with a custom OpenAI-compatible endpoint](#codex-with-a-custom-openai-compatible-endpoint) below for the dedicated Codex example.
@@ -704,7 +704,41 @@ Example: relabel a discovered model without replacing the full list:
 }
 ```
 
-When an `additionalModels` entry has the same `id` as a discovered model, it updates that model in place.
+When an `additionalModels` entry has the same `id` as a discovered model, it changes only the fields you set. A `label` equal to the `id` keeps the discovered name, so an entry saved from **Add custom model** leaves the model as it was.
+
+#### Thinking options on static ACP models
+
+When you set `models`, Paseo replaces the discovered models and their thinking options. To show the effort picker, add `thinkingOptions` to each static model that supports it.
+
+Look for the ACP setting in the `thought_level` category. The setting ID might be `reasoning_effort`. For each choice, copy its `value` into `thinkingOptions[].id`. For example, if the High choice has the value `high`, use `high` as its ID.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "my-agent": {
+        "extends": "acp",
+        "label": "My Agent",
+        "command": ["my-agent", "--acp"],
+        "models": [
+          {
+            "id": "smart-model",
+            "label": "Smart",
+            "isDefault": true,
+            "thinkingOptions": [
+              { "id": "off", "label": "Off" },
+              { "id": "low", "label": "Low" },
+              { "id": "high", "label": "High", "isDefault": true }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+When you select High, Paseo sends `high` to the ACP agent as the value of that setting. To keep a discovered model's thinking options, use `additionalModels` instead of replacing the full list with `models`.
 
 ---
 
@@ -714,7 +748,7 @@ Every entry under `agents.providers` accepts these fields:
 
 | Field              | Type                      | Required          | Description                                                        |
 | ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------ |
-| `extends`          | `string`                  | Yes (custom only) | Built-in provider ID to inherit from, or `"acp"`                   |
+| `extends`          | `string`                  | Yes (custom only) | Registered provider ID to inherit from, or `"acp"`                 |
 | `label`            | `string`                  | Yes (custom only) | Display name in the UI                                             |
 | `description`      | `string`                  | No                | Short description shown in the UI                                  |
 | `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                 |
@@ -755,6 +789,33 @@ This lets users who already configured Claude Code for Bedrock, OpenRouter, olla
 
 Paseo's effort selector does not inherit `effortLevel` from Claude's settings.json. Select an effort in Paseo to choose a specific value.
 
+### Thinking options on Claude models
+
+For a Claude model ID it does not know, Paseo offers Off and every effort level, and Claude Code rejects a value the model cannot run.
+
+To choose the list yourself, set `thinkingOptions` on the model. The IDs are `off`, `low`, `medium`, `high`, `xhigh`, and `max`. Listing `xhigh` also gives the model the Ultracode toggle on Claude Code 2.1.284 or later.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "claude": {
+        "additionalModels": [
+          {
+            "id": "my-gateway/coder",
+            "label": "Gateway Coder",
+            "thinkingOptions": [
+              { "id": "high", "label": "High", "isDefault": true },
+              { "id": "xhigh", "label": "Extra High" }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
 ### Gotcha: `extends: "claude"` with third-party endpoints
 
 When a custom provider extends `"claude"` but points `ANTHROPIC_BASE_URL` at a non-Anthropic API (Z.AI, Alibaba/Qwen, proxies), the Claude Agent SDK may try to use Anthropic-only server-side tools like `WebSearch`. Third-party APIs don't support these tools, causing errors.
@@ -780,7 +841,7 @@ Use `disallowedTools` to disable unsupported tools:
 
 ### Valid `extends` values
 
-Built-in providers: `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`
+Any registered provider: the built-ins `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`, or a plugin provider's ID. A profile inherits its base's runtime settings, host services, `options` and icon. An unknown base puts only that profile in an error state.
 
 Special value: `acp` — creates a generic ACP provider (requires `command`)
 

@@ -13,7 +13,6 @@ import {
 } from "fs";
 import { join } from "path";
 import { win32 } from "node:path";
-import { tmpdir } from "os";
 import pino from "pino";
 import { base64EncryptedWireByteLength, maxSecuredPlaintextByteLength } from "@getpaseo/relay";
 import {
@@ -34,6 +33,7 @@ import {
   getCheckoutWorktreeState,
   checkoutResolvedBranch,
   listBranchSuggestions,
+  listCheckoutCommits,
   setCheckoutBaseBranch,
   mergeToBase,
   mergeFromBase,
@@ -43,7 +43,6 @@ import {
   pullCurrentBranch,
   pushCurrentBranch,
   resolveBranchCheckout,
-  resolveRepositoryDefaultBranch,
   parseWorktreeList,
   renameCurrentBranch,
   isPaseoWorktreePath,
@@ -51,6 +50,7 @@ import {
   warmCheckoutShortstatInBackground,
 } from "./checkout-git.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
+import { resolveRepositoryDefaultBranch } from "./worktree-base-ref.js";
 import { createForgeResolver } from "../services/forge-resolver.js";
 import { GitHubCommandError, GitHubCliMissingError } from "../services/github-service.js";
 import type { CurrentPullRequestStatus, ForgeService } from "../services/forge-service.js";
@@ -98,36 +98,62 @@ import {
   readPaseoWorktreeMetadata,
   writePaseoWorktreeMetadata,
 } from "./worktree-metadata.js";
+import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 
 let templateRepoRoot: string | null = null;
 let templateRepoDir: string | null = null;
+let templateRemoteDir: string | null = null;
+let templateInitialHeadSha: string | null = null;
 
 function getTemplateRepoDir(): string {
   if (templateRepoDir) return templateRepoDir;
-  templateRepoRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "checkout-git-template-")));
+  templateRepoRoot = createTempDirSync("checkout-git-template-", { cleanup: "manual" });
   templateRepoDir = join(templateRepoRoot, "repo");
   mkdirSync(templateRepoDir, { recursive: true });
   execFileSync("git", ["init", "-b", "main"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "maintenance.auto", "false"], { cwd: templateRepoDir });
   writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
   execFileSync("git", ["add", "."], { cwd: templateRepoDir });
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
     cwd: templateRepoDir,
   });
+  templateInitialHeadSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: templateRepoDir })
+    .toString()
+    .trim();
   return templateRepoDir;
+}
+
+function getTemplateRemoteDir(): string {
+  if (templateRemoteDir) return templateRemoteDir;
+  const repo = getTemplateRepoDir();
+  templateRemoteDir = join(templateRepoRoot!, "remote.git");
+  execFileSync("git", ["init", "--bare", "-b", "main", templateRemoteDir]);
+  // Disable auto-maintenance before pushing so git receive-pack does not detach
+  // and unlink objects/maintenance.lock concurrently with cpSync().
+  execFileSync("git", ["--git-dir", templateRemoteDir, "config", "gc.auto", "0"]);
+  execFileSync("git", ["--git-dir", templateRemoteDir, "config", "maintenance.auto", "false"]);
+  execFileSync("git", ["push", templateRemoteDir, "refs/heads/main:refs/heads/main"], {
+    cwd: repo,
+  });
+  return templateRemoteDir;
 }
 
 afterAll(() => {
   if (templateRepoRoot) {
-    rmSync(templateRepoRoot, { recursive: true, force: true });
+    removeTempDirSync(templateRepoRoot);
     templateRepoRoot = null;
     templateRepoDir = null;
+    templateRemoteDir = null;
+    templateInitialHeadSha = null;
   }
 });
 
 function initRepo(): { tempDir: string; repoDir: string } {
-  const tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "checkout-git-test-")));
+  const tempDir = createTempDirSync("checkout-git-test-");
   const repoDir = join(tempDir, "repo");
   cpSync(getTemplateRepoDir(), repoDir, { recursive: true });
   return { tempDir, repoDir };
@@ -168,6 +194,7 @@ function createGitHubServiceForStatus(
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     getCurrentPullRequestStatus: async () => {
       options?.onStatus?.();
@@ -252,16 +279,44 @@ function setupRemoteTrackingMain(
   repoDir: string,
   tempDir: string,
   remoteName = "origin",
-): { remoteDir: string; cloneDir: string } {
+): { remoteDir: string; cloneUpstream: () => string } {
   const remoteDir = join(tempDir, "remote.git");
-  const cloneDir = join(tempDir, "upstream-clone");
-  execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
-  execFileSync("git", ["remote", "add", remoteName, remoteDir], { cwd: repoDir });
-  execFileSync("git", ["push", "-u", remoteName, "main"], { cwd: repoDir });
-  execFileSync("git", ["clone", remoteDir, cloneDir]);
-  execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: cloneDir });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: cloneDir });
-  return { remoteDir, cloneDir };
+  const mainRefPath = join(repoDir, ".git", "refs", "heads", "main");
+  const configPath = join(repoDir, ".git", "config");
+  const currentMainSha = existsSync(mainRefPath) ? readFileSync(mainRefPath, "utf8").trim() : null;
+  const currentConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+  const canUseTemplate =
+    currentMainSha !== null &&
+    currentMainSha === templateInitialHeadSha &&
+    !currentConfig.includes(`[remote "${remoteName}"]`) &&
+    !currentConfig.includes('[branch "main"]');
+
+  if (canUseTemplate) {
+    cpSync(getTemplateRemoteDir(), remoteDir, { recursive: true });
+    const remoteRefDir = join(repoDir, ".git", "refs", "remotes", remoteName);
+    mkdirSync(remoteRefDir, { recursive: true });
+    writeFileSync(join(remoteRefDir, "main"), `${currentMainSha}\n`);
+    const escapedUrl = remoteDir.replaceAll("\\", "/");
+    writeFileSync(
+      configPath,
+      `${currentConfig.trimEnd()}\n[remote "${remoteName}"]\n\turl = ${escapedUrl}\n\tfetch = +refs/heads/*:refs/remotes/${remoteName}/*\n[branch "main"]\n\tremote = ${remoteName}\n\tmerge = refs/heads/main\n`,
+    );
+  } else {
+    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    execFileSync("git", ["remote", "add", remoteName, remoteDir], { cwd: repoDir });
+    execFileSync("git", ["push", "-u", remoteName, "main"], { cwd: repoDir });
+  }
+
+  return {
+    remoteDir,
+    cloneUpstream() {
+      const cloneDir = join(tempDir, "upstream-clone");
+      execFileSync("git", ["clone", remoteDir, cloneDir]);
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: cloneDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: cloneDir });
+      return cloneDir;
+    },
+  };
 }
 
 function commitFile(cwd: string, path: string, content: string, message: string): void {
@@ -287,7 +342,6 @@ describe("checkout git utilities", () => {
   afterEach(() => {
     __resetCheckoutShortstatCacheForTests();
     __resetPullRequestStatusCacheForTests();
-    rmSync(tempDir, { recursive: true, force: true });
   });
 
   it("rejects changing the base of a local checkout without creating metadata", async () => {
@@ -318,6 +372,31 @@ describe("checkout git utilities", () => {
     });
     expect(await getCheckoutSnapshotFacts(worktree.worktreePath, { paseoHome })).toMatchObject({
       storedBaseRef: "refs/heads/release",
+    });
+  });
+
+  it("resolves bare base changes to the remote and preserves explicit local choices", async () => {
+    setupRemoteTrackingMain(repoDir, tempDir);
+    const worktree = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "feature/change-base",
+      baseBranch: "refs/heads/main",
+      worktreeSlug: "change-base",
+      paseoHome,
+      runSetup: false,
+    });
+    const context = { paseoHome };
+    await expect(
+      setCheckoutBaseBranch({ cwd: worktree.worktreePath, baseRef: "main", context }),
+    ).resolves.toBe("refs/remotes/origin/main");
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/remotes/origin/main",
+    });
+    await expect(
+      setCheckoutBaseBranch({ cwd: worktree.worktreePath, baseRef: "refs/heads/main", context }),
+    ).resolves.toBe("refs/heads/main");
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/heads/main",
     });
   });
 
@@ -369,6 +448,36 @@ describe("checkout git utilities", () => {
       url: "https://gitlab.com/group/proj/-/merge_requests/7",
       number: 7,
     });
+  });
+
+  it("targets the branch of a base on a remote whose name contains a slash", async () => {
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    execFileSync("git", ["remote", "add", "team/company", remoteDir], { cwd: repoDir });
+    execFileSync("git", ["fetch", "team/company"], { cwd: repoDir });
+    const worktree = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "feature/team-pr",
+      baseBranch: "team/company/main",
+      worktreeSlug: "team-pr",
+      paseoHome,
+      runSetup: false,
+    });
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/remotes/team/company/main",
+    });
+    commitFile(worktree.worktreePath, "change.txt", "feature work\n", "feature");
+    const targets: string[] = [];
+    const adapter = createGitHubServiceForStatus(null);
+    adapter.createPullRequest = async ({ base }) => {
+      targets.push(base);
+      return { url: "https://github.com/getpaseo/paseo/pull/2", number: 2 };
+    };
+
+    await createPullRequest(worktree.worktreePath, { title: "Add thing", body: "desc" }, adapter, {
+      paseoHome,
+    });
+
+    expect(targets).toEqual(["main"]);
   });
 
   it("resolves a gitlab remote through the resolver and creates via the gitlab adapter", async () => {
@@ -439,7 +548,7 @@ describe("checkout git utilities", () => {
       await expect(getCheckoutStatus(nonGitDir, { logger })).resolves.toEqual({ isGit: false });
       expect(records).toEqual([]);
     } finally {
-      rmSync(nonGitDir, { recursive: true, force: true });
+      removeTempDirSync(nonGitDir);
     }
   });
 
@@ -748,21 +857,21 @@ describe("checkout git utilities", () => {
     expect(diff.diff).not.toContain("+added source line");
   });
 
-  it("reads the origin URL once when collecting facts for an origin-tracking branch", async () => {
+  it("reads Git config once via config --list --show-origin -z when collecting facts for an origin-tracking branch", async () => {
     setupRemoteTrackingMain(repoDir, tempDir);
 
     startGitCommandMetrics();
     const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome });
     const metrics = stopGitCommandMetrics();
-    const originUrlCommands = metrics.commands.filter(
-      (command) => command.args.join(" ") === "config --get remote.origin.url",
-    );
+    const configCommands = metrics.commands.filter((command) => command.args[0] === "config");
 
     expect(facts.isGit).toBe(true);
-    expect(originUrlCommands).toHaveLength(1);
+    expect(configCommands.map((command) => command.args)).toEqual([
+      ["config", "--list", "--show-origin", "-z"],
+    ]);
   });
 
-  it("reads a non-origin branch remote without replacing it with the origin URL", async () => {
+  it("reads a non-origin branch remote without replacing it with the origin URL in one config listing", async () => {
     setupRemoteTrackingMain(repoDir, tempDir);
     execFileSync("git", ["remote", "set-url", "origin", "git@github.com:upstream/repo.git"], {
       cwd: repoDir,
@@ -776,15 +885,16 @@ describe("checkout git utilities", () => {
     startGitCommandMetrics();
     const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome });
     const metrics = stopGitCommandMetrics();
-    const commands = metrics.commands.map((command) => command.args.join(" "));
+    const configCommands = metrics.commands.filter((command) => command.args[0] === "config");
 
     expect(facts.isGit).toBe(true);
-    expect(commands.filter((command) => command === "config --get remote.origin.url")).toHaveLength(
-      1,
-    );
-    expect(commands.filter((command) => command === "config --get remote.fork.url")).toHaveLength(
-      1,
-    );
+    if (!facts.isGit) return;
+    expect(facts.remoteUrl).toBe("git@github.com:upstream/repo.git");
+    expect(facts.branchRemoteName).toBe("fork");
+    expect(facts.pullRequestLookupTarget?.headRepositoryOwner).toBe("contributor");
+    expect(configCommands.map((command) => command.args)).toEqual([
+      ["config", "--list", "--show-origin", "-z"],
+    ]);
   });
 
   it("reuses checkout snapshot facts across status, shortstat, and PR status reads", async () => {
@@ -983,7 +1093,7 @@ const x = 1;
     const metrics = stopGitCommandMetrics();
     const upstreamCountCommands = metrics.commands.filter(
       (command) =>
-        command.args[0] === "for-each-ref" && command.args.join(" ").includes("%(upstream)"),
+        command.args[0] === "for-each-ref" && command.args.join(" ").includes("%(upstream:track"),
     );
 
     expect(divergedStatus.isGit).toBe(true);
@@ -994,11 +1104,9 @@ const x = 1;
     expect(divergedStatus.aheadOfOrigin).toBe(3);
     expect(divergedStatus.behindOfOrigin).toBe(2);
     expect(upstreamCountCommands).toHaveLength(1);
-    expect(upstreamCountCommands[0]?.args).toEqual([
-      "for-each-ref",
-      "--format=%(upstream)%00%(upstream:track,nobracket)",
-      "refs/heads/main",
-    ]);
+    expect(metrics.commands.filter((command) => command.args[0] === "for-each-ref")).toHaveLength(
+      1,
+    );
   });
 
   it("reports the fork remote, not origin, when the branch tracks a second remote", async () => {
@@ -1140,6 +1248,38 @@ const x = 1;
   // With a tag of the same name, git spells the current branch "heads/release". Its settings and
   // its ref are still stored under "release".
   describe("a branch that shares its name with a tag", () => {
+    it.each([
+      { action: "Push", head: undefined },
+      { action: "Create PR", head: undefined },
+      { action: "Create PR with qualified head", head: "refs/heads/release" },
+    ])("publishes only the branch on first $action", async ({ action, head: explicitHead }) => {
+      const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["tag", "release"], { cwd: repoDir });
+      execFileSync("git", ["checkout", "-b", "release"], { cwd: repoDir });
+      commitFile(repoDir, "release.txt", "release\n", "release commit");
+
+      if (action === "Push") {
+        await pushCurrentBranch(repoDir);
+      } else {
+        await createPullRequest(
+          repoDir,
+          { title: "Release", base: "main", head: explicitHead },
+          createGitHubServiceForStatus(null),
+        );
+      }
+
+      const head = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim();
+      const refs = execFileSync("git", ["show-ref", "release"], {
+        cwd: remoteDir,
+        encoding: "utf8",
+      });
+      expect(refs.trim()).toBe(`${head} refs/heads/release`);
+      expect(getBranchUpstream(repoDir)).toBe("origin/release");
+    });
+
     it("does not publish to origin when the branch's pushRemote sends it to a fork", async () => {
       const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
       const forkDir = join(tempDir, "fork.git");
@@ -1270,7 +1410,8 @@ const x = 1;
   // Git decides whether a pull has something to pull. In a single-branch clone it pulls the one
   // fetched branch into a branch that has no upstream.
   it("pulls a branch with no upstream where git itself can pull", async () => {
-    const { remoteDir, cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { remoteDir, cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     const singleBranchDir = join(tempDir, "single-branch");
     execFileSync("git", [
       "clone",
@@ -1310,6 +1451,19 @@ const x = 1;
       execFileSync("git", ["push"], { cwd: cloneDir });
     }
 
+    it("compares a feature branch against the remote default when no local default exists", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+      execFileSync("git", ["branch", "-D", "main"], { cwd: repoDir });
+      commitFile(repoDir, "feature.txt", "feature\n", "feature");
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        baseRef: "main",
+        aheadBehind: { ahead: 1, behind: 0 },
+      });
+      expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).toContain("feature.txt");
+    });
+
     it("pushes a branch that is ahead to its upstream", async () => {
       const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
       commitFile(repoDir, "local.txt", "local\n", "local commit");
@@ -1330,7 +1484,8 @@ const x = 1;
     });
 
     it("pulls a branch that is behind from its upstream", async () => {
-      const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      const cloneDir = cloneUpstream();
       pushRemoteCommits(cloneDir, 2);
       execFileSync("git", ["fetch", "doras-mono"], { cwd: repoDir });
 
@@ -1347,7 +1502,8 @@ const x = 1;
     });
 
     it("pulls and then pushes a branch that is both ahead and behind", async () => {
-      const { remoteDir, cloneDir } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      const { remoteDir, cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      const cloneDir = cloneUpstream();
       // Git refuses to pull a diverged branch until it is told how to reconcile it.
       execFileSync("git", ["config", "pull.rebase", "false"], { cwd: repoDir });
       pushRemoteCommits(cloneDir, 2);
@@ -1751,7 +1907,8 @@ const x = 1;
   });
 
   it("does not report incoming additions when the base branch is behind its remote", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "file.txt", "remote one\nremote two\n", "remote update");
     execFileSync("git", ["push"], { cwd: cloneDir });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
@@ -1762,7 +1919,8 @@ const x = 1;
   });
 
   it("does not report incoming deletions when the base branch is behind its remote", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "file.txt", "", "remote deletion");
     execFileSync("git", ["push"], { cwd: cloneDir });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
@@ -1782,7 +1940,8 @@ const x = 1;
   });
 
   it("uses the merge-base for shortstat when the base branch diverged from its remote", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "file.txt", "remote one\nremote two\n", "remote update");
     execFileSync("git", ["push"], { cwd: cloneDir });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
@@ -1794,7 +1953,8 @@ const x = 1;
   });
 
   it("keeps base branch divergence pointed at local work when the remote has more commits", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "remote-one.txt", "remote one\n", "remote update one");
     commitFile(cloneDir, "remote-two.txt", "remote two\n", "remote update two");
     execFileSync("git", ["push"], { cwd: cloneDir });
@@ -1808,7 +1968,8 @@ const x = 1;
 
   it("reports only working tree changes when the base branch is behind", async () => {
     commitFile(repoDir, "tracked.txt", "tracked base\n", "add tracked file");
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "incoming.txt", "incoming\n", "remote incoming");
     execFileSync("git", ["push"], { cwd: cloneDir });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
@@ -1820,7 +1981,8 @@ const x = 1;
   });
 
   it("keeps feature shortstat scoped to feature changes when the base remote is ahead", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     commitFile(repoDir, "feature.txt", "feature\n", "feature update");
     execFileSync("git", ["checkout", "main"], { cwd: cloneDir });
@@ -1834,7 +1996,8 @@ const x = 1;
   });
 
   it("does not report incoming base changes when a feature branch has no local work beyond merge-base", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     execFileSync("git", ["checkout", "main"], { cwd: cloneDir });
     commitFile(cloneDir, "incoming.txt", "incoming\n", "remote incoming");
@@ -1907,7 +2070,8 @@ const x = 1;
   });
 
   it("uses the remote-only base branch as the feature shortstat comparison", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     execFileSync("git", ["remote", "set-head", "origin", "main"], { cwd: repoDir });
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     commitFile(repoDir, "feature.txt", "feature\n", "feature update");
@@ -2314,7 +2478,7 @@ const x = 1;
     startGitCommandMetrics();
     const diff = await getCheckoutDiff(repoDir, { mode: "uncommitted", includeStructured: true });
     const metrics = stopGitCommandMetrics();
-    const commands = metrics.commands.map((command) => command.args.join(" "));
+    const diffs = metrics.commands.filter(({ args }) => args.includes("diff"));
 
     expect(
       diff.structured?.map((file) => ({
@@ -2329,12 +2493,12 @@ const x = 1;
     expect(diff.diff).toContain("# generated.js: diff too large omitted");
     expect(diff.diff).toContain(`-export const value = "old";`);
     expect(diff.diff).toContain(`+export const value = "new";`);
-    expect(commands).toContain(
-      "diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ -z --numstat HEAD",
-    );
-    expect(commands).toContain(
-      "diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ HEAD -- :(literal)generated.js :(literal)small.ts",
-    );
+    expect(diffs.filter(({ args }) => args.includes("--numstat"))).toHaveLength(1);
+    expect(
+      diffs
+        .filter(({ args }) => args.includes("--"))
+        .map(({ args }) => args.slice(args.indexOf("--") + 1)),
+    ).toEqual([[":(literal)generated.js", ":(literal)small.ts"]]);
     expect(metrics.maxConcurrent).toBeLessThanOrEqual(8);
   });
 
@@ -2435,12 +2599,17 @@ const x = 1;
     startGitCommandMetrics();
     const facts = await getCheckoutSnapshotFacts(result.worktreePath, { paseoHome });
     const metrics = stopGitCommandMetrics();
-    const commonDirCommands = metrics.commands.filter(
+    const topologyCommands = metrics.commands.filter(
+      (command) =>
+        command.args.join(" ") === "rev-parse --show-toplevel --absolute-git-dir --git-common-dir",
+    );
+    const separateCommonDirCommands = metrics.commands.filter(
       (command) => command.args.join(" ") === "rev-parse --git-common-dir",
     );
 
     expect(facts.isGit).toBe(true);
-    expect(commonDirCommands).toHaveLength(1);
+    expect(topologyCommands).toHaveLength(1);
+    expect(separateCommonDirCommands).toHaveLength(0);
   });
 
   it("handles status/diff/commit in a .paseo worktree", async () => {
@@ -2536,11 +2705,32 @@ const x = 1;
   });
 
   it("rejects merging a branch into its own same-named remote base", async () => {
+    execFileSync("git", ["remote", "add", "origin", "https://example.invalid/repo.git"], {
+      cwd: repoDir,
+    });
     execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repoDir });
     await expect(mergeToBase(repoDir, { baseRef: "refs/remotes/origin/main" })).rejects.toThrow(
       "Cannot merge a branch into itself",
     );
   });
+
+  it.each(["merge", "squash"] as const)(
+    "uses the checked out branch over a same-named tag for %s to base",
+    async (mode) => {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+      git("checkout", "-b", "previous");
+      commitFile(repoDir, "file.txt", "tag\n", "old release");
+      git("tag", "release");
+      git("checkout", "-b", "release", "main");
+      commitFile(repoDir, "file.txt", "branch\n", "new release");
+
+      await mergeToBase(repoDir, { baseRef: "main", mode });
+
+      expect(git("show", "main:file.txt")).toBe("branch");
+      expect(git("symbolic-ref", "HEAD")).toBe("refs/heads/release");
+    },
+  );
 
   it("merges the current branch into base from a worktree checkout", async () => {
     const worktree = await createLegacyWorktreeForTest({
@@ -2617,6 +2807,29 @@ const x = 1;
 
     expect(realpathSync.native(mutatedCwd)).toBe(realpathSync.native(baseWorktreePath));
     expect(mutatedCwd).not.toBe(featureWorktree.worktreePath);
+  });
+
+  it.each([
+    ["main", "refs/heads/main"],
+    ["origin/main", "refs/remotes/origin/main"],
+  ])("updates and lists history from %s despite a same-named tag", async (name, ref) => {
+    setupRemoteTrackingMain(repoDir, tempDir);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    git("remote", "set-head", "origin", "main");
+    git("tag", name);
+    git("switch", "--detach");
+    commitFile(repoDir, "update.txt", "new base\n", "advance base");
+    const tip = git("rev-parse", "HEAD");
+    git("update-ref", ref, tip);
+    git("switch", "-c", "feature", `refs/tags/${name}`);
+
+    await mergeFromBase(repoDir, { baseRef: "main" });
+
+    expect(git("rev-parse", "HEAD")).toBe(tip);
+    const history = await listCheckoutCommits({ cwd: repoDir });
+    expect(history.baseRef).toBe(name);
+    expect(history.commits[0]).toMatchObject({ sha: tip, isOnBase: true });
   });
 
   it("merges from the most-ahead base ref (origin/main when it is ahead)", async () => {
@@ -3148,6 +3361,45 @@ const x = 1;
     });
   });
 
+  it.each([
+    "bad branch",
+    "-f",
+    "--orphan",
+    "a..b",
+    "a@{1}",
+    "a~1",
+    "a^",
+    "a:b",
+    "a?",
+    "a*",
+    "a[b",
+    "a\\b",
+    "a\nb",
+    "a/",
+    "/a",
+    "a//b",
+    ".a",
+    "a/.b",
+    "a.lock",
+    "a.lock/b",
+    "a.",
+    "@",
+    "",
+  ])("rejects invalid checkout target %j", async (name) => {
+    await expect(resolveBranchCheckout(repoDir, name)).rejects.toThrow(/Invalid branch/);
+  });
+
+  it("rejects previous-checkout shorthand even when Git expands it", async () => {
+    execFileSync("git", ["checkout", "-b", "next"], { cwd: repoDir });
+    expect(
+      execFileSync("git", ["check-ref-format", "--branch", "@{-1}"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("main");
+    await expect(resolveBranchCheckout(repoDir, "@{-1}")).rejects.toThrow(/Invalid branch/);
+  });
+
   it("resolves branch checkout targets with local precedence and origin normalization", async () => {
     const remoteDir = join(tempDir, "remote.git");
     execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
@@ -3178,6 +3430,8 @@ const x = 1;
     execFileSync("git", ["push", "-u", "origin", "feature/remote-only"], { cwd: otherClone });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
 
+    execFileSync("git", ["update-ref", "refs/remotes/origin/-f", "HEAD"], { cwd: repoDir });
+    await expect(resolveBranchCheckout(repoDir, "origin/-f")).rejects.toThrow("Invalid branch: -f");
     await expect(resolveBranchCheckout(repoDir, "feature/local")).resolves.toEqual({
       kind: "local",
       name: "feature/local",
@@ -4558,6 +4812,204 @@ const x = 1;
     await expect(resolveRepositoryDefaultBranch(repoDir)).resolves.toBe("main");
   });
 
+  it("compares a local checkout against the default branch new worktrees start from", async () => {
+    execFileSync("git", ["branch", "-m", "main", "trunk"], { cwd: repoDir });
+    execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+    commitFile(repoDir, "feature.txt", "feature\n", "feature");
+
+    expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+      baseRef: "trunk",
+      aheadBehind: { ahead: 1, behind: 0 },
+    });
+
+    execFileSync("git", ["checkout", "trunk"], { cwd: repoDir });
+    __resetCheckoutShortstatCacheForTests();
+    expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+      baseRef: "trunk",
+      aheadBehind: null,
+    });
+  });
+
+  // New Workspace preselects the default the daemon reports, and Git actions read whether the
+  // checkout is on its base from the daemon instead of parsing refs.
+  describe("the base a checkout reports", () => {
+    it("reports the repository default while the checkout sits on a feature branch", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        currentBranch: "feature",
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: null, isCurrent: false },
+      });
+
+      execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: null, isCurrent: true },
+      });
+    });
+
+    it("recognizes a worktree checked out on the default branch as on its base", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["checkout", "-b", "unrelated"], { cwd: repoDir });
+      const onMain = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "on-main",
+        source: { kind: "checkout-branch", branchName: "main" },
+        paseoHome,
+      });
+      const feature = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        branchName: "feature",
+        baseBranch: "main",
+        worktreeSlug: "feature",
+        paseoHome,
+      });
+
+      expect(await getCheckoutStatus(onMain.worktreePath, { paseoHome })).toMatchObject({
+        currentBranch: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+      });
+      expect(await getCheckoutStatus(feature.worktreePath, { paseoHome })).toMatchObject({
+        currentBranch: "feature",
+        baseRefExact: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: false },
+      });
+    });
+
+    it("reports a branch that only shares its name with a remote base as off base", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["checkout", "-b", "unrelated"], { cwd: repoDir });
+      execFileSync("git", ["branch", "--unset-upstream", "main"], { cwd: repoDir });
+      const onMain = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "untracked-main",
+        source: { kind: "checkout-branch", branchName: "main" },
+        paseoHome,
+      });
+
+      expect(await getCheckoutStatus(onMain.worktreePath, { paseoHome })).toMatchObject({
+        currentBranch: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: false },
+      });
+    });
+
+    // A fork whose local main tracks upstream/main. Origin holds main as it was when the fork
+    // was made, and upstream has moved on. The checkout sits on a feature branch off old main.
+    function setupForkOnFeatureBranch(): void {
+      const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir, "upstream");
+      const cloneDir = cloneUpstream();
+      execFileSync("git", ["remote", "add", "origin", join(tempDir, "fork.git")], {
+        cwd: repoDir,
+      });
+      execFileSync("git", ["update-ref", "refs/remotes/origin/main", "refs/heads/main"], {
+        cwd: repoDir,
+      });
+      commitFile(cloneDir, "upstream.txt", "upstream\n", "upstream moved on");
+      execFileSync("git", ["push"], { cwd: cloneDir });
+      execFileSync("git", ["fetch", "upstream"], { cwd: repoDir });
+      execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+      commitFile(repoDir, "feature.txt", "feature\n", "feature");
+    }
+
+    it("compares a fork's checkout against the upstream its default branch tracks", async () => {
+      setupForkOnFeatureBranch();
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+        aheadBehind: { ahead: 1, behind: 1 },
+        baseRefBranch: { branch: "main", remote: null, isCurrent: false },
+      });
+
+      const onMain = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "fork-main",
+        source: { kind: "checkout-branch", branchName: "main" },
+        paseoHome,
+      });
+      expect(await getCheckoutStatus(onMain.worktreePath, { paseoHome })).toMatchObject({
+        baseRefExact: "refs/remotes/upstream/main",
+        baseRefBranch: { branch: "main", remote: "upstream", isCurrent: true },
+      });
+    });
+
+    it("updates a fork's checkout from the upstream it compares against", async () => {
+      setupForkOnFeatureBranch();
+
+      await mergeFromBase(repoDir, { baseRef: "main", requireCleanTarget: true });
+
+      expect(existsSync(join(repoDir, "upstream.txt"))).toBe(true);
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        aheadBehind: { ahead: 2, behind: 0 },
+      });
+    });
+
+    it("compares and updates against the default it selected when main tracks another remote", async () => {
+      setupForkOnFeatureBranch();
+      // Only upstream advertises a default branch, while local main tracks origin.
+      execFileSync("git", ["remote", "set-head", "upstream", "main"], { cwd: repoDir });
+      execFileSync("git", ["branch", "--set-upstream-to=origin/main", "main"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        baseRef: "main",
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+        aheadBehind: { ahead: 1, behind: 1 },
+      });
+
+      await mergeFromBase(repoDir, { baseRef: "main", requireCleanTarget: true });
+
+      expect(existsSync(join(repoDir, "upstream.txt"))).toBe(true);
+      const diff = await getCheckoutDiff(repoDir, { mode: "base", baseRef: "main" });
+      expect(diff.diff).not.toContain("upstream.txt");
+      expect(diff.diff).toContain("feature.txt");
+    });
+
+    it("compares the default branch and a detached checkout against the default it selected", async () => {
+      setupForkOnFeatureBranch();
+      execFileSync("git", ["remote", "set-head", "upstream", "main"], { cwd: repoDir });
+      execFileSync("git", ["branch", "--set-upstream-to=origin/main", "main"], { cwd: repoDir });
+      execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+      execFileSync("git", ["merge", "--ff-only", "upstream/main"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+      });
+      expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).not.toContain("upstream.txt");
+      const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome });
+      expect(await getCheckoutShortstat(repoDir, { paseoHome, facts }, { force: true })).toBeNull();
+
+      execFileSync("git", ["checkout", "--detach"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+      });
+      expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).not.toContain("upstream.txt");
+    });
+
+    it("keeps origin when a fork's diff names origin/main", async () => {
+      setupForkOnFeatureBranch();
+      execFileSync("git", ["merge", "--no-edit", "upstream/main"], { cwd: repoDir });
+
+      const againstOrigin = await getCheckoutDiff(repoDir, {
+        mode: "base",
+        baseRef: "origin/main",
+      });
+      const againstMain = await getCheckoutDiff(repoDir, { mode: "base", baseRef: "main" });
+
+      expect(againstOrigin.diff).toContain("upstream.txt");
+      expect(againstMain.diff).not.toContain("upstream.txt");
+      expect(againstMain.diff).toContain("feature.txt");
+    });
+  });
+
   it("merges to stored baseRefName when baseRef is not provided", async () => {
     // Create a non-default base branch with a unique commit.
     execFileSync("git", ["checkout", "-b", "develop"], { cwd: repoDir });
@@ -4733,129 +5185,101 @@ const x = 1;
 
 describe("discardChanges", () => {
   it("discards staged and unstaged modifications, deletions, and untracked files", async () => {
-    const { tempDir, repoDir } = initRepo();
-    try {
-      writeFileSync(join(repoDir, "file.txt"), "changed\n");
-      writeFileSync(join(repoDir, "staged.txt"), "staged\n");
-      execFileSync("git", ["add", "staged.txt"], { cwd: repoDir });
-      mkdirSync(join(repoDir, "junk"), { recursive: true });
-      writeFileSync(join(repoDir, "junk", "scratch.txt"), "scratch\n");
+    const { repoDir } = initRepo();
+    writeFileSync(join(repoDir, "file.txt"), "changed\n");
+    writeFileSync(join(repoDir, "staged.txt"), "staged\n");
+    execFileSync("git", ["add", "staged.txt"], { cwd: repoDir });
+    mkdirSync(join(repoDir, "junk"), { recursive: true });
+    writeFileSync(join(repoDir, "junk", "scratch.txt"), "scratch\n");
 
-      await discardChanges(repoDir, ["file.txt", "staged.txt", "junk"]);
+    await discardChanges(repoDir, ["file.txt", "staged.txt", "junk"]);
 
-      expect(readTextFile(join(repoDir, "file.txt"))).toBe("hello\n");
-      expect(existsSync(join(repoDir, "staged.txt"))).toBe(false);
-      expect(existsSync(join(repoDir, "junk"))).toBe(false);
-      const status = execFileSync("git", ["status", "--porcelain"], { cwd: repoDir })
-        .toString()
-        .trim();
-      expect(status).toBe("");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    expect(readTextFile(join(repoDir, "file.txt"))).toBe("hello\n");
+    expect(existsSync(join(repoDir, "staged.txt"))).toBe(false);
+    expect(existsSync(join(repoDir, "junk"))).toBe(false);
+    const status = execFileSync("git", ["status", "--porcelain"], { cwd: repoDir })
+      .toString()
+      .trim();
+    expect(status).toBe("");
   });
 
   it("restores both sides of a staged rename", async () => {
-    const { tempDir, repoDir } = initRepo();
-    try {
-      execFileSync("git", ["mv", "file.txt", "renamed.txt"], { cwd: repoDir });
+    const { repoDir } = initRepo();
+    execFileSync("git", ["mv", "file.txt", "renamed.txt"], { cwd: repoDir });
 
-      await discardChanges(repoDir, ["file.txt", "renamed.txt"]);
+    await discardChanges(repoDir, ["file.txt", "renamed.txt"]);
 
-      expect(readTextFile(join(repoDir, "file.txt"))).toBe("hello\n");
-      expect(existsSync(join(repoDir, "renamed.txt"))).toBe(false);
-      expect(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir }).toString()).toBe("");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    expect(readTextFile(join(repoDir, "file.txt"))).toBe("hello\n");
+    expect(existsSync(join(repoDir, "renamed.txt"))).toBe(false);
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir }).toString()).toBe("");
   });
 
   it("unstages and removes files in a repository with an unborn HEAD", async () => {
-    const tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "checkout-git-unborn-")));
+    const tempDir = createTempDirSync("checkout-git-unborn-");
     const repoDir = join(tempDir, "repo");
     mkdirSync(repoDir, { recursive: true });
-    try {
-      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
-      writeFileSync(join(repoDir, "new.txt"), "new\n");
-      execFileSync("git", ["add", "new.txt"], { cwd: repoDir });
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+    writeFileSync(join(repoDir, "new.txt"), "new\n");
+    execFileSync("git", ["add", "new.txt"], { cwd: repoDir });
 
-      await discardChanges(repoDir, ["new.txt"]);
+    await discardChanges(repoDir, ["new.txt"]);
 
-      expect(existsSync(join(repoDir, "new.txt"))).toBe(false);
-      expect(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir }).toString()).toBe("");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    expect(existsSync(join(repoDir, "new.txt"))).toBe(false);
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir }).toString()).toBe("");
   });
 
   it("discards a nested folder pathspec without touching sibling changes", async () => {
-    const { tempDir, repoDir } = initRepo();
-    try {
-      mkdirSync(join(repoDir, "nested"));
-      writeFileSync(join(repoDir, "nested", "tracked.txt"), "original\n");
-      execFileSync("git", ["add", "nested/tracked.txt"], { cwd: repoDir });
-      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add nested"], {
-        cwd: repoDir,
-      });
-      writeFileSync(join(repoDir, "nested", "tracked.txt"), "changed\n");
-      writeFileSync(join(repoDir, "nested", "untracked.txt"), "remove\n");
-      writeFileSync(join(repoDir, "outside.txt"), "keep\n");
+    const { repoDir } = initRepo();
+    mkdirSync(join(repoDir, "nested"));
+    writeFileSync(join(repoDir, "nested", "tracked.txt"), "original\n");
+    execFileSync("git", ["add", "nested/tracked.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add nested"], {
+      cwd: repoDir,
+    });
+    writeFileSync(join(repoDir, "nested", "tracked.txt"), "changed\n");
+    writeFileSync(join(repoDir, "nested", "untracked.txt"), "remove\n");
+    writeFileSync(join(repoDir, "outside.txt"), "keep\n");
 
-      await discardChanges(repoDir, ["nested"]);
+    await discardChanges(repoDir, ["nested"]);
 
-      expect(readTextFile(join(repoDir, "nested", "tracked.txt"))).toBe("original\n");
-      expect(existsSync(join(repoDir, "nested", "untracked.txt"))).toBe(false);
-      expect(readFileSync(join(repoDir, "outside.txt"), "utf8")).toBe("keep\n");
-      expect(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir }).toString()).toBe(
-        "?? outside.txt\n",
-      );
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    expect(readTextFile(join(repoDir, "nested", "tracked.txt"))).toBe("original\n");
+    expect(existsSync(join(repoDir, "nested", "untracked.txt"))).toBe(false);
+    expect(readFileSync(join(repoDir, "outside.txt"), "utf8")).toBe("keep\n");
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir }).toString()).toBe(
+      "?? outside.txt\n",
+    );
   });
 
   it("restores a staged deletion", async () => {
-    const { tempDir, repoDir } = initRepo();
-    try {
-      execFileSync("git", ["rm", "file.txt"], { cwd: repoDir });
-      await discardChanges(repoDir, ["file.txt"]);
-      expect(readTextFile(join(repoDir, "file.txt"))).toBe("hello\n");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    const { repoDir } = initRepo();
+    execFileSync("git", ["rm", "file.txt"], { cwd: repoDir });
+    await discardChanges(repoDir, ["file.txt"]);
+    expect(readTextFile(join(repoDir, "file.txt"))).toBe("hello\n");
   });
 
   it("leaves files outside the given pathspecs untouched", async () => {
-    const { tempDir, repoDir } = initRepo();
-    try {
-      writeFileSync(join(repoDir, "file.txt"), "changed\n");
-      writeFileSync(join(repoDir, "other.txt"), "keep\n");
-      await discardChanges(repoDir, ["file.txt"]);
-      expect(readTextFile(join(repoDir, "file.txt"))).toBe("hello\n");
-      expect(readFileSync(join(repoDir, "other.txt"), "utf8")).toBe("keep\n");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    const { repoDir } = initRepo();
+    writeFileSync(join(repoDir, "file.txt"), "changed\n");
+    writeFileSync(join(repoDir, "other.txt"), "keep\n");
+    await discardChanges(repoDir, ["file.txt"]);
+    expect(readTextFile(join(repoDir, "file.txt"))).toBe("hello\n");
+    expect(readFileSync(join(repoDir, "other.txt"), "utf8")).toBe("keep\n");
   });
 
   it("treats requested filenames as literal pathspecs", async () => {
-    const { tempDir, repoDir } = initRepo();
-    try {
-      writeFileSync(join(repoDir, "foo[ab].txt"), "literal original\n");
-      writeFileSync(join(repoDir, "fooa.txt"), "sibling original\n");
-      execFileSync("git", ["add", "foo[ab].txt", "fooa.txt"], { cwd: repoDir });
-      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add pathspec files"], {
-        cwd: repoDir,
-      });
-      writeFileSync(join(repoDir, "foo[ab].txt"), "literal changed\n");
-      writeFileSync(join(repoDir, "fooa.txt"), "sibling changed\n");
+    const { repoDir } = initRepo();
+    writeFileSync(join(repoDir, "foo[ab].txt"), "literal original\n");
+    writeFileSync(join(repoDir, "fooa.txt"), "sibling original\n");
+    execFileSync("git", ["add", "foo[ab].txt", "fooa.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add pathspec files"], {
+      cwd: repoDir,
+    });
+    writeFileSync(join(repoDir, "foo[ab].txt"), "literal changed\n");
+    writeFileSync(join(repoDir, "fooa.txt"), "sibling changed\n");
 
-      await discardChanges(repoDir, ["foo[ab].txt"]);
+    await discardChanges(repoDir, ["foo[ab].txt"]);
 
-      expect(readTextFile(join(repoDir, "foo[ab].txt"))).toBe("literal original\n");
-      expect(readTextFile(join(repoDir, "fooa.txt"))).toBe("sibling changed\n");
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    expect(readTextFile(join(repoDir, "foo[ab].txt"))).toBe("literal original\n");
+    expect(readTextFile(join(repoDir, "fooa.txt"))).toBe("sibling changed\n");
   });
 });

@@ -1,6 +1,7 @@
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
   AgentPromptContentBlock,
   AgentPromptInput,
@@ -218,6 +219,39 @@ export function parseAgentMessages(text: string): AgentMessage[] | null {
   return parseMarkedMessages(text) ?? parseLegacyEnvelopes(text);
 }
 
+/**
+ * When the prompt carries only `agent-notification` entries (no user text, agent messages, or
+ * other work), returns the deduplicated set of source agent IDs. Returns `null` when the prompt
+ * carries any non-notification work.
+ */
+export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set<string> | null {
+  let text: string;
+  if (typeof prompt === "string") {
+    text = prompt;
+  } else {
+    if (!Array.isArray(prompt)) return null;
+    const parts: string[] = [];
+    for (const block of prompt) {
+      if (block.type !== "text" || "mimeType" in block) return null;
+      parts.push(block.text);
+    }
+    text = parts.join("\n");
+  }
+  const messages = parseAgentMessages(text);
+  if (!messages || messages.length === 0) return null;
+  const sources = new Set<string>();
+  for (const message of messages) {
+    if (message.source?.kind !== "agent-notification") return null;
+    sources.add(message.source.agentId);
+  }
+  return sources;
+}
+
+/** True when the prompt carries only finish/status notifications and no other user or agent message. */
+export function isNotificationOnlyPrompt(prompt: AgentPromptInput): boolean {
+  return getNotificationOnlySourceAgentIds(prompt) !== null;
+}
+
 export function parseAgentMessage(text: string): AgentMessage | null {
   const messages = parseAgentMessages(text);
   return messages?.length === 1 ? messages[0]! : null;
@@ -248,6 +282,32 @@ export function prepareAgentMessage(
     if (!RESERVED_SYNTAX.test(submittedText)) return { prompt, messageId: id };
   }
   return envelopeMessage(prompt, source ?? null, id);
+}
+
+export interface AuthoredMessage {
+  prompt: AgentPromptInput;
+  messageId?: string;
+  authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
+}
+
+/**
+ * {@link prepareAgentMessage} for a prompt that may come from a person. A person's prompt is
+ * recorded under an id of its own, so the author has a timeline row to stay on.
+ */
+export function prepareAuthoredMessage(input: {
+  prompt: AgentPromptInput;
+  source?: AgentPromptSource;
+  id?: string;
+  author?: UserMessageAuthor;
+}): AuthoredMessage {
+  const prepared = prepareAgentMessage(input.prompt, input.source, input.id);
+  const messageId = prepared.messageId ?? (input.author ? randomUUID() : undefined);
+  return {
+    prompt: prepared.prompt,
+    messageId,
+    authorsByMessageId:
+      input.author && messageId ? new Map([[messageId, input.author]]) : new Map(),
+  };
 }
 
 /**

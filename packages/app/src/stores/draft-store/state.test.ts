@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   applyClearDraftRecord,
+  mergeDraftStoreStates,
   pruneFinalizedDraftRecords,
   toDraftInputIfReady,
   editDraftRecordText,
   type DraftRecord,
+  type DraftStoreState,
 } from "./state";
 
 describe("draft-store lifecycle", () => {
@@ -99,6 +101,71 @@ describe("draft-store lifecycle", () => {
       updatedAt: 2,
       version: 2,
     });
+  });
+
+  it("merges drafts from another window without clobbering local drafts and honors newer tombstones", () => {
+    const imgA = {
+      kind: "image" as const,
+      metadata: {
+        id: "att_window_a",
+        mimeType: "image/png",
+        storageType: "desktop-file" as const,
+        storageKey: "/tmp/att_window_a.png",
+        createdAt: 1,
+      },
+    };
+    const imgB = {
+      kind: "image" as const,
+      metadata: {
+        id: "att_window_b",
+        mimeType: "image/png",
+        storageType: "desktop-file" as const,
+        storageKey: "/tmp/att_window_b.png",
+        createdAt: 2,
+      },
+    };
+    const local: DraftStoreState = {
+      drafts: {
+        agentA: {
+          input: { text: "from A", attachments: [imgA] },
+          lifecycle: "active",
+          updatedAt: 100,
+          version: 1,
+        },
+        agentShared: {
+          input: { text: "old draft", attachments: [imgA] },
+          lifecycle: "active",
+          updatedAt: 50,
+          version: 1,
+        },
+      },
+      createModalDraft: null,
+    };
+    const incoming: DraftStoreState = {
+      drafts: {
+        agentB: {
+          input: { text: "from B", attachments: [imgB] },
+          lifecycle: "active",
+          updatedAt: 120,
+          version: 1,
+        },
+        agentShared: {
+          input: { text: "", attachments: [] },
+          lifecycle: "sent",
+          updatedAt: 200,
+          version: 2,
+        },
+      },
+      createModalDraft: null,
+    };
+
+    const merged = mergeDraftStoreStates(local, incoming);
+    expect(merged.drafts.agentA).toBe(local.drafts.agentA);
+    expect(merged.drafts.agentB).toBe(incoming.drafts.agentB);
+    expect(merged.drafts.agentShared).toBe(incoming.drafts.agentShared);
+    // Re-merging identical or older state is a referential no-op.
+    expect(mergeDraftStoreStates(merged, incoming)).toBe(merged);
+    expect(mergeDraftStoreStates(merged, local)).toBe(merged);
   });
 });
 

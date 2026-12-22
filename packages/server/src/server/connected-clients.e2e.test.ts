@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { createPaseoApi, type DaemonClientsSnapshot } from "@getpaseo/client";
+import {
+  createMemoryDeviceKeyStore,
+  createPaseoApi,
+  type DaemonClientsSnapshot,
+} from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
@@ -38,9 +42,15 @@ describe("daemon.clients.list", () => {
 
     const owner = createHostClient(`127.0.0.1:${host.port}`, {
       clientId: "cid_desktop_owner",
-      clientType: "mobile",
-      appVersion: "0.18.1",
-      clientInfo: { name: "Mo's MacBook Pro", platform: "macos" },
+      clientType: "browser",
+      appVersion: "0.19.0",
+      clientInfo: {
+        appKind: "desktop",
+        name: "Mo's MacBook Pro",
+        platform: "macos",
+        osName: "macOS",
+        osVersion: "15.3.1",
+      },
       reconnect: { enabled: false },
     });
     await owner.connect();
@@ -69,12 +79,19 @@ describe("daemon.clients.list", () => {
     expect(initial.sessions).toHaveLength(1);
     expect(initial.sessions[0]).toMatchObject({
       isCurrentSession: true,
+      deviceKey: "client:owner:cid_desktop_owner",
       principalId: "owner",
       name: "Mo's MacBook Pro",
-      clientType: "mobile",
+      clientType: "browser",
+      appKind: "desktop",
       platform: "macos",
-      appVersion: "0.18.1",
+      osName: "macOS",
+      osVersion: "15.3.1",
+      appVersion: "0.19.0",
       transport: "local",
+      remoteIp: "127.0.0.1",
+      ipSource: "direct",
+      authMethod: "unprotected",
       socketCount: 1,
     });
 
@@ -82,8 +99,15 @@ describe("daemon.clients.list", () => {
     const viewer = createHostClient(`127.0.0.1:${host.port}`, {
       clientId: "cid_phone_viewer",
       clientType: "mobile",
-      appVersion: "0.18.1",
-      clientInfo: { name: "Mo's iPhone", platform: "ios" },
+      appVersion: "0.19.0",
+      clientInfo: {
+        appKind: "mobile",
+        name: "Mo's iPhone",
+        platform: "ios",
+        osName: "iOS",
+        osVersion: "18.3",
+        deviceModel: "iPhone",
+      },
       sessionPermissions: ["daemon.read", "workspace.read"],
       reconnect: { enabled: false },
     });
@@ -96,10 +120,18 @@ describe("daemon.clients.list", () => {
     const phone = latest.sessions.find((entry) => entry.name === "Mo's iPhone");
     expect(phone).toMatchObject({
       isCurrentSession: false,
+      deviceKey: "client:owner:cid_phone_viewer",
       principalId: "owner",
       name: "Mo's iPhone",
       clientType: "mobile",
+      appKind: "mobile",
       platform: "ios",
+      osName: "iOS",
+      osVersion: "18.3",
+      deviceModel: "iPhone",
+      remoteIp: "127.0.0.1",
+      ipSource: "direct",
+      authMethod: "unprotected",
       permissions: ["daemon.read", "workspace.read"],
       socketCount: 1,
     });
@@ -112,6 +144,37 @@ describe("daemon.clients.list", () => {
     await expect
       .poll(() => findSessionSocketCount(observed, "Mo's iPhone"), { timeout: 5000 })
       .toBe(0);
+  });
+
+  // A password with no spaces is also sent as a bearer header, which the host reads before `hello`.
+  test("keeps one session for a device that reconnects with the password it just set", async () => {
+    const host = await startDaemon();
+    const browser = {
+      clientId: "cid_browser",
+      clientType: "browser" as const,
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      reconnect: { enabled: false },
+    };
+    const before = createHostClient(`127.0.0.1:${host.port}`, browser);
+    cleanup.push(() => before.close());
+    await before.connect();
+    await before.setDaemonPassword({ password: "correct-horse" });
+    await before.close();
+
+    const after = createHostClient(`127.0.0.1:${host.port}`, {
+      ...browser,
+      password: "correct-horse",
+    });
+    cleanup.push(() => after.close());
+    await after.connect();
+
+    const { accounts } = await after.listAccessAccounts();
+    const credentialIds = accounts
+      .flatMap((account) => account.credentials ?? [])
+      .map((credential) => credential.id);
+    expect(credentialIds).toEqual([expect.any(String)]);
+    const { sessions } = await after.listConnectedClients();
+    expect(sessions.map((session) => session.credentialId)).toEqual(credentialIds);
   });
 
   test("reports outbound host scopes/version on A and flat servesHostLink + via sessions on B", async () => {

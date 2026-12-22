@@ -14,8 +14,8 @@ import { renderRootComponent } from "expo-router/build/renderRootComponent";
 import { startWatchdog } from "./src/watchdog";
 import { RootApp } from "./src/root-app";
 
-import { sweepOrphanedWorkspaceDrafts } from "./src/workspace-tabs/sweep-orphaned-drafts";
+import { startAppRuntime } from "./src/bootstrap-app-runtime";
 
 startWatchdog();
-void sweepOrphanedWorkspaceDrafts();
+startAppRuntime();
 renderRootComponent(RootApp);

@@ -16,7 +16,7 @@ const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 export interface TerminalWorkerConnection {
   readonly connected: boolean;
   readonly workerPid: number;
-  readonly protocolVersion?: number;
+  readonly protocolVersion: number;
   send(message: TerminalWorkerRequest, callback: (error: Error | null) => void): boolean;
   /** Closes the socket. The worker keeps running and keeps its terminals. */
   disconnect(): void;

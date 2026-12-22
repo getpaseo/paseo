@@ -1,13 +1,7 @@
 import { useCallback, useMemo, useReducer, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Text,
-  View,
-  type PressableStateCallbackType,
-  type StyleProp,
-  type ViewStyle,
-} from "react-native";
-import { AlertTriangle, Eye, EyeOff } from "lucide-react-native";
+import { Text, View } from "react-native";
+import AlertTriangle from "lucide-react-native/icons/triangle-alert";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import {
@@ -18,23 +12,17 @@ import {
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { Button } from "@/components/ui/button";
-import {
-  CONTROL_HEIGHTS,
-  createControlGeometry,
-  resolveControlInteractionStyles,
-} from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
-import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import {
   getHostRefusalActionLabel,
-  isPasswordRefusal,
   resolveHostRefusal,
   type HostRefusalAction,
 } from "@/hosts/host-refusal";
 import { useHostRefusalAction } from "@/hosts/host-refusal-alert";
+import { HostRefusalFollowUps } from "@/hosts/host-refusal-body";
 import {
   clearHostRefusalFailed,
   clearManualHostRefusalOpen,
@@ -58,8 +46,6 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 const NO_SHORTCUT: ShortcutKey[] = [];
-const ThemedEye = withUnistyles(Eye, (theme) => ({ color: theme.colors.foregroundMuted }));
-const ThemedEyeOff = withUnistyles(EyeOff, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedAlertTriangle = withUnistyles(AlertTriangle, (theme) => ({
   color: theme.colors.destructive,
 }));
@@ -117,6 +103,7 @@ export function HostRefusalSheetHost() {
       serverId={target.serverId}
       rejection={target.rejection}
       episode={target.episode}
+      preferPassword={target.preferPassword}
       actionErrorMessage={target.actionErrorMessage}
     />
   );
@@ -161,10 +148,33 @@ export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
   );
 }
 
+function splitOpenUrlFooterAction(
+  presentation: ReturnType<typeof resolveHostRefusal> | null,
+  showPasswordForm: boolean,
+): {
+  footerRetryAction: HostRefusalAction | null;
+  followUpPresentation: ReturnType<typeof resolveHostRefusal> | null;
+} {
+  if (!presentation || showPasswordForm || presentation.primaryAction.kind !== "open_url") {
+    return { footerRetryAction: null, followUpPresentation: presentation };
+  }
+  const footerRetryAction =
+    presentation.secondaryActions.find((action) => action.kind === "retry") ?? null;
+  if (!footerRetryAction) {
+    return { footerRetryAction: null, followUpPresentation: presentation };
+  }
+  const remaining = presentation.secondaryActions.filter((action) => action !== footerRetryAction);
+  return {
+    footerRetryAction,
+    followUpPresentation: { ...presentation, secondaryActions: remaining },
+  };
+}
+
 interface HostRefusalSheetProps {
   serverId: string;
   rejection: DaemonHelloRejection | null;
   episode: number;
+  preferPassword: boolean;
   actionErrorMessage: string | null;
 }
 
@@ -172,6 +182,7 @@ function HostRefusalSheet({
   serverId,
   rejection,
   episode,
+  preferPassword,
   actionErrorMessage,
 }: HostRefusalSheetProps) {
   const { t } = useTranslation();
@@ -199,6 +210,12 @@ function HostRefusalSheet({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resetCount, bumpResetCount] = useReducer((count: number) => count + 1, 0);
 
+  // The sheet's own "Enter password" action and `preferPassword` (the same action tapped on an
+  // alert) both switch an invite refusal to the password form. The choice belongs to one refusal
+  // episode, so a later refusal starts on its own first step.
+  const [passwordChosenEpisode, setPasswordChosenEpisode] = useState<number | null>(null);
+  const passwordRequested = passwordChosenEpisode === episode || preferPassword;
+
   const presentation = useMemo(
     () =>
       effectiveRejection
@@ -208,12 +225,13 @@ function HostRefusalSheet({
             t,
             canUpdateApp: getIsElectron(),
             canScanQr: !isWeb,
+            passwordRequested,
           })
         : null,
-    [effectiveRejection, hostName, t],
+    [effectiveRejection, hostName, passwordRequested, t],
   );
-
-  const showPasswordForm = effectiveRejection !== null && isPasswordRefusal(effectiveRejection);
+  // The resolver decides which step this refusal is on, so the form and its copy cannot disagree.
+  const showPasswordForm = presentation?.primaryAction.kind === "enter_password";
 
   const header = useMemo<SheetHeader>(
     () => ({
@@ -258,7 +276,7 @@ function HostRefusalSheet({
       if (result.status === "rejected") {
         clearHostRefusalFailed(serverId);
         if (useHostRefusalSheetStore.getState().manualOpen?.serverId === serverId) {
-          openHostRefusalSheet(serverId);
+          openHostRefusalSheet(serverId, { preferPassword: true });
         }
         if (result.rejection.reason === "incorrect_password") {
           setPassword("");
@@ -315,6 +333,11 @@ function HostRefusalSheet({
         }
         return;
       }
+      if (action.kind === "open_url") {
+        // Keep the refusal sheet open so the user can tap Retry after finishing sign-in.
+        runRefusalAction(action);
+        return;
+      }
       dismissHostRefusalSheet(serverId, episode);
       runRefusalAction(action);
     },
@@ -326,10 +349,26 @@ function HostRefusalSheet({
     void executeNonPasswordAction(presentation.primaryAction);
   }, [executeNonPasswordAction, presentation]);
 
-  const handleSecondaryPress = useCallback(() => {
-    if (!presentation?.secondaryAction) return;
-    void executeNonPasswordAction(presentation.secondaryAction);
-  }, [executeNonPasswordAction, presentation]);
+  const { footerRetryAction, followUpPresentation } = useMemo(
+    () => splitOpenUrlFooterAction(presentation, showPasswordForm),
+    [presentation, showPasswordForm],
+  );
+
+  const handleRetryPress = useCallback(() => {
+    if (!footerRetryAction) return;
+    void executeNonPasswordAction(footerRetryAction);
+  }, [executeNonPasswordAction, footerRetryAction]);
+
+  const handleFollowUpPress = useCallback(
+    (action: HostRefusalAction) => {
+      if (action.kind === "enter_password") {
+        setPasswordChosenEpisode(episode);
+        return;
+      }
+      void executeNonPasswordAction(action);
+    },
+    [episode, executeNonPasswordAction],
+  );
 
   const primaryButtonLabel = useMemo(() => {
     if (isSubmitting) return t("hostRefusal.passwordSheet.connecting");
@@ -339,40 +378,27 @@ function HostRefusalSheet({
 
   const footer = useMemo(
     () => (
-      <View style={styles.footer}>
-        <Button
-          style={FLEX_ONE_STYLE}
-          variant="secondary"
-          size={controlSize}
-          onPress={handleDismiss}
-          disabled={isSubmitting}
-          testID="host-refusal-sheet-dismiss"
-        >
-          {t("common.actions.dismiss")}
-        </Button>
-        <Button
-          style={FLEX_ONE_STYLE}
-          variant="default"
-          size={controlSize}
-          onPress={showPasswordForm ? handleSubmitPress : handlePrimaryPress}
-          disabled={isSubmitting}
-          testID={
-            showPasswordForm ? "host-refusal-sheet-submit" : "host-refusal-sheet-primary-action"
-          }
-        >
-          {primaryButtonLabel}
-        </Button>
-      </View>
+      <HostRefusalFooter
+        controlSize={controlSize}
+        hasFooterRetry={footerRetryAction !== null}
+        isSubmitting={isSubmitting}
+        showPasswordForm={showPasswordForm}
+        primaryButtonLabel={primaryButtonLabel}
+        onDismiss={handleDismiss}
+        onRetry={handleRetryPress}
+        onPrimary={showPasswordForm ? handleSubmitPress : handlePrimaryPress}
+      />
     ),
     [
       controlSize,
+      footerRetryAction,
       handleDismiss,
       handlePrimaryPress,
+      handleRetryPress,
       handleSubmitPress,
       isSubmitting,
       primaryButtonLabel,
       showPasswordForm,
-      t,
     ],
   );
 
@@ -432,19 +458,66 @@ function HostRefusalSheet({
           />
         ) : null}
 
-        {!showPasswordForm && presentation.secondaryAction ? (
-          <Button
-            variant="outline"
+        {showPasswordForm || !followUpPresentation ? null : (
+          <HostRefusalFollowUps
+            presentation={followUpPresentation}
             size={controlSize}
-            onPress={handleSecondaryPress}
             disabled={isSubmitting}
-            testID="host-refusal-sheet-secondary-action"
-          >
-            {getHostRefusalActionLabel(presentation.secondaryAction, t)}
-          </Button>
-        ) : null}
+            onAction={handleFollowUpPress}
+            testIDPrefix="host-refusal-sheet"
+          />
+        )}
       </View>
     </AdaptiveModalSheet>
+  );
+}
+
+function HostRefusalFooter({
+  controlSize,
+  hasFooterRetry,
+  isSubmitting,
+  showPasswordForm,
+  primaryButtonLabel,
+  onDismiss,
+  onRetry,
+  onPrimary,
+}: {
+  controlSize: "sm" | "md";
+  hasFooterRetry: boolean;
+  isSubmitting: boolean;
+  showPasswordForm: boolean;
+  primaryButtonLabel: string;
+  onDismiss: () => void;
+  onRetry: () => void;
+  onPrimary: () => void;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <View style={styles.footer}>
+      <Button
+        style={FLEX_ONE_STYLE}
+        variant="secondary"
+        size={controlSize}
+        onPress={hasFooterRetry ? onRetry : onDismiss}
+        disabled={isSubmitting}
+        testID={hasFooterRetry ? "host-refusal-sheet-retry" : "host-refusal-sheet-dismiss"}
+      >
+        {hasFooterRetry ? t("common.actions.retry") : t("common.actions.dismiss")}
+      </Button>
+      <Button
+        style={FLEX_ONE_STYLE}
+        variant="default"
+        size={controlSize}
+        onPress={onPrimary}
+        disabled={isSubmitting}
+        testID={
+          showPasswordForm ? "host-refusal-sheet-submit" : "host-refusal-sheet-primary-action"
+        }
+      >
+        {primaryButtonLabel}
+      </Button>
+    </View>
   );
 }
 
@@ -471,141 +544,65 @@ function HostRefusalPasswordField({
 }) {
   const { t } = useTranslation();
 
-  const iconButtonStyle = useCallback(
-    (
-      state: PressableStateCallbackType & { hovered?: boolean; focused?: boolean },
-    ): StyleProp<ViewStyle> => [
-      styles.iconButton,
-      controlSize === "sm" ? styles.iconButtonSm : styles.iconButtonMd,
-      resolveControlInteractionStyles(
-        {
-          controlRest: styles.controlRest,
-          controlHover: styles.controlHover,
-          controlActive: styles.controlActive,
-          controlDisabled: styles.controlDisabled,
-        },
-        {
-          hovered: state.hovered,
-          pressed: state.pressed,
-          focused: state.focused,
-          disabled: isSubmitting,
-        },
-      ),
-    ],
-    [controlSize, isSubmitting],
-  );
-
   return (
     <Field
       label={t("hostRefusal.passwordSheet.label")}
       error={errorMessage}
       testID="host-password-field"
     >
-      <View style={styles.passwordRow}>
-        <View style={styles.passwordInputWrap}>
-          <FormTextInput
-            testID="host-password-input"
-            nativeID="host-password-input"
-            size={controlSize}
-            resetKey={`host-password-${serverId}-${resetCount}`}
-            initialValue=""
-            accessibilityLabel={t("hostRefusal.passwordSheet.label")}
-            placeholder={t("hostRefusal.passwordSheet.placeholder")}
-            onChangeText={onChangeText}
-            autoFocus
-            secureTextEntry={!isPasswordVisible}
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={!isSubmitting}
-            invalid={errorMessage !== null}
-            returnKeyType="done"
-            onSubmitEditing={onSubmit}
-          />
-        </View>
-        <PressHighlight
-          style={iconButtonStyle}
-          onPress={onToggleVisibility}
-          disabled={isSubmitting}
-          accessibilityRole="button"
-          accessibilityLabel={
-            isPasswordVisible
-              ? t("pairing.direct.passwordVisibility.hide")
-              : t("pairing.direct.passwordVisibility.show")
-          }
-          testID="host-password-visibility-toggle"
-        >
-          {isPasswordVisible ? <ThemedEyeOff size={18} /> : <ThemedEye size={18} />}
-        </PressHighlight>
-      </View>
+      <FormTextInput
+        testID="host-password-input"
+        nativeID="host-password-input"
+        size={controlSize}
+        resetKey={`host-password-${serverId}-${resetCount}`}
+        initialValue=""
+        accessibilityLabel={t("hostRefusal.passwordSheet.label")}
+        placeholder={t("hostRefusal.passwordSheet.placeholder")}
+        onChangeText={onChangeText}
+        autoFocus
+        secureTextEntry
+        revealable
+        revealed={isPasswordVisible}
+        onRevealedChange={onToggleVisibility}
+        revealAccessibilityLabel={t("pairing.direct.passwordVisibility.show")}
+        hideAccessibilityLabel={t("pairing.direct.passwordVisibility.hide")}
+        revealTestID="host-password-visibility-toggle"
+        autoCapitalize="none"
+        autoCorrect={false}
+        editable={!isSubmitting}
+        invalid={errorMessage !== null}
+        returnKeyType="done"
+        onSubmitEditing={onSubmit}
+      />
     </Field>
   );
 }
 
-const styles = StyleSheet.create((theme) => {
-  const geometry = createControlGeometry(theme);
-  return {
-    content: {
-      gap: theme.spacing[4],
-    },
-    description: {
-      color: theme.colors.foregroundMuted,
-      fontSize: theme.fontSize.base,
-      lineHeight: Math.round(theme.fontSize.base * 1.45),
-    },
-    hostMessageCard: {
-      backgroundColor: theme.colors.surface2,
-      borderRadius: theme.borderRadius.lg,
-      borderWidth: 1,
-      borderColor: theme.colors.border,
-      paddingHorizontal: theme.spacing[3],
-      paddingVertical: theme.spacing[3],
-    },
-    hostMessage: {
-      color: theme.colors.foreground,
-      fontSize: theme.fontSize.sm,
-      lineHeight: Math.round(theme.fontSize.sm * 1.45),
-    },
-    passwordRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      alignSelf: "stretch",
-      width: "100%",
-      gap: theme.spacing[2],
-    },
-    passwordInputWrap: {
-      flex: 1,
-      minWidth: 0,
-    },
-    iconButton: {
-      alignItems: "center",
-      justifyContent: "center",
-      borderRadius: theme.borderRadius.lg,
-      backgroundColor: theme.colors.surface2,
-    },
-    iconButtonSm: {
-      minHeight: CONTROL_HEIGHTS.sm,
-      width: CONTROL_HEIGHTS.sm,
-    },
-    iconButtonMd: {
-      minHeight: CONTROL_HEIGHTS.md,
-      width: CONTROL_HEIGHTS.md,
-    },
-    controlRest: {
-      ...geometry.controlRest,
-    },
-    controlHover: {
-      ...geometry.controlHover,
-    },
-    controlActive: {
-      ...geometry.controlActive,
-    },
-    controlDisabled: {
-      ...geometry.controlDisabled,
-    },
-    footer: {
-      flex: 1,
-      flexDirection: "row",
-      gap: theme.spacing[3],
-    },
-  };
-});
+const styles = StyleSheet.create((theme) => ({
+  content: {
+    gap: theme.spacing[4],
+  },
+  description: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.45),
+  },
+  hostMessageCard: {
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[3],
+  },
+  hostMessage: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.sm * 1.45),
+  },
+  footer: {
+    flex: 1,
+    flexDirection: "row",
+    gap: theme.spacing[3],
+  },
+}));

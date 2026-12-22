@@ -3,18 +3,15 @@ import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { Link } from "lucide-react-native";
+import Link from "lucide-react-native/icons/link";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations, type PasswordRequiredPairing } from "@/runtime/host-runtime";
-import { uriHostLabel } from "./direct-connection";
-import {
-  AdaptiveModalSheet,
-  AdaptiveTextInput,
-  type SheetHeader,
-} from "@/components/adaptive-modal-sheet";
+import { resolveFriendlyHostName } from "./direct-connection";
+import { isImportableConnectionLink } from "@/components/direct-connection-host";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import {
-  isPasswordRefusal,
+  canRecoverWithPassword,
   resolveHostRefusal,
   type HostRefusalPresentation,
 } from "@/hosts/host-refusal";
@@ -22,38 +19,14 @@ import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
 import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import { PairingTargetTracker } from "@/components/pair-link-credentials";
 import { Button } from "@/components/ui/button";
+import { Field, FormTextInput } from "@/components/ui/form-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 
-function parsedHostLabel(input: string): string {
-  return uriHostLabel(input) ?? "host";
-}
-
 const styles = StyleSheet.create((theme) => ({
   helper: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-  },
-  field: {
-    gap: theme.spacing[2],
-  },
-  label: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
-  },
-  input: {
-    backgroundColor: theme.colors.surface2,
-    borderRadius: theme.borderRadius.lg,
-    paddingHorizontal: theme.spacing[4],
-    paddingVertical: theme.spacing[3],
-    color: theme.colors.foreground,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  error: {
-    color: theme.colors.destructive,
     fontSize: theme.fontSize.base,
   },
   actions: {
@@ -148,6 +121,11 @@ function PairLinkModalContent({
     (onCancel ?? onClose)();
   }, [isSaving, clearInput, onCancel, onClose]);
 
+  const hostName = useCallback(
+    (link: string) => resolveFriendlyHostName(link, daemons) ?? t("pairing.unknownHost"),
+    [daemons, t],
+  );
+
   const handleSave = useCallback(
     async (input?: string) => {
       if (isSaving) return;
@@ -156,7 +134,7 @@ function PairLinkModalContent({
         setErrorMessage(t("pairing.link.errors.required"));
         return;
       }
-      if (!raw.includes("#offer=") && !raw.startsWith("relay://") && !raw.includes("#connect=")) {
+      if (!isImportableConnectionLink(raw)) {
         setErrorMessage(t("pairing.link.errors.missingOffer"));
         return;
       }
@@ -176,13 +154,13 @@ function PairLinkModalContent({
         if (rejection) {
           const presentation = resolveHostRefusal({
             rejection,
-            hostName: parsedHostLabel(raw),
+            hostName: hostName(raw),
             t,
             canUpdateApp: getIsElectron(),
             canScanQr: !isWeb,
           });
           setRefusalPresentation(presentation);
-          setNeedsPassword(isPasswordRefusal(rejection));
+          setNeedsPassword(canRecoverWithPassword(rejection));
           return;
         }
         const message =
@@ -195,7 +173,7 @@ function PairLinkModalContent({
         setIsSaving(false);
       }
     },
-    [daemons, handleClose, isMobile, isSaving, onSaved, password, t, pairing],
+    [daemons, handleClose, hostName, isMobile, isSaving, onSaved, password, t, pairing],
   );
 
   const handleChangeOfferUrl = useCallback((next: string) => {
@@ -224,9 +202,8 @@ function PairLinkModalContent({
     >
       <Text style={styles.helper}>{t("pairing.link.helper")}</Text>
 
-      <View style={styles.field}>
-        <Text style={styles.label}>{t("pairing.link.label")}</Text>
-        <AdaptiveTextInput
+      <Field label={t("pairing.link.label")} error={errorMessage || null}>
+        <FormTextInput
           ref={inputRef}
           initialValue={initialUrl}
           testID="pair-link-input"
@@ -234,24 +211,20 @@ function PairLinkModalContent({
           accessibilityLabel={t("pairing.link.label")}
           onChangeText={handleChangeOfferUrl}
           placeholder="https://app.paseo.sh/#offer=..."
-          style={styles.input}
           autoFocus
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="url"
+          invalid={errorMessage.length > 0}
         />
-        {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}
-        {refusalPresentation ? (
-          <HostRefusalInlineAlert presentation={refusalPresentation} testID="pair-link-refusal" />
-        ) : null}
-      </View>
+      </Field>
+      {refusalPresentation ? (
+        <HostRefusalInlineAlert presentation={refusalPresentation} testID="pair-link-refusal" />
+      ) : null}
 
       {needsPassword ? (
-        <View style={styles.field}>
-          <Text style={styles.label}>
-            {t("pairing.hostPassword.title", { host: parsedHostLabel(offerUrlRef.current) })}
-          </Text>
-          <AdaptiveTextInput
+        <Field label={t("pairing.hostPassword.title", { host: hostName(offerUrlRef.current) })}>
+          <FormTextInput
             testID="pair-link-password-input"
             resetKey={`pair-link-password-${passwordResetKey}`}
             accessibilityLabel={t("pairing.hostPassword.label")}
@@ -259,9 +232,11 @@ function PairLinkModalContent({
             onChangeText={setPassword}
             autoFocus
             secureTextEntry
-            style={styles.input}
+            revealable
+            revealAccessibilityLabel={t("pairing.direct.passwordVisibility.show")}
+            hideAccessibilityLabel={t("pairing.direct.passwordVisibility.hide")}
           />
-        </View>
+        </Field>
       ) : null}
 
       <View style={styles.actions}>

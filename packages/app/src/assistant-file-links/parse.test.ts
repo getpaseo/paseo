@@ -680,3 +680,34 @@ describe("slash-prefixed drive links in Windows workspaces", () => {
     },
   );
 });
+
+describe("opaque external URI schemes vs file:line references", () => {
+  it.each(["tel:5550100", "sms:5550100", "TEL:5550100", "mailto:support@example.com"])(
+    "classifies %s as an external URL instead of a file:line reference",
+    (href) => {
+      expect(
+        classifyAssistantFileLink(href, {
+          workspaceRoot: "/Users/test/project",
+          explicitLink: true,
+        }),
+      ).toEqual({ kind: "external", raw: href });
+    },
+  );
+
+  it("keeps extensionless workspace file:line references such as Makefile:12 as direct file targets", () => {
+    expect(
+      classifyAssistantFileLink("Makefile:12", {
+        workspaceRoot: "/Users/test/project",
+        explicitLink: true,
+      }),
+    ).toEqual({
+      kind: "directFile",
+      target: {
+        raw: "Makefile:12",
+        path: "/Users/test/project/Makefile",
+        lineStart: 12,
+        lineEnd: undefined,
+      },
+    });
+  });
+});

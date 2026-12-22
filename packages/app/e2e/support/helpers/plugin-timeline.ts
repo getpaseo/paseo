@@ -9,6 +9,7 @@ import { openAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from 
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { expectReconnectingToastVisible } from "./workspace-ui";
 import { userScrollsTimelineToHistoryStart } from "./timeline-pagination";
+import { createWsTextFrameDecoder } from "./ws-frames";
 
 const PLUGIN_ID = "timeline-transform-e2e";
 
@@ -19,13 +20,20 @@ export function trackPluginChatRecovery(page: Page) {
     payload?: { plugins?: { id: string; clientBundle?: string }[] };
   }[] = [];
   page.on("websocket", (socket) => {
-    const collect = ({ payload }: { payload: string | Buffer }) => {
-      if (typeof payload !== "string") return;
-      const frame = JSON.parse(payload);
-      if (frame.type === "session") messages.push(frame.message);
+    const collectWith = (decode: (payload: string | Buffer) => string | null) => {
+      return ({ payload }: { payload: string | Buffer }) => {
+        const text = decode(payload);
+        if (text === null) return;
+        try {
+          const frame = JSON.parse(text);
+          if (frame.type === "session") messages.push(frame.message);
+        } catch {
+          // ignore non-JSON frames
+        }
+      };
     };
-    socket.on("framesent", collect);
-    socket.on("framereceived", collect);
+    socket.on("framesent", collectWith(createWsTextFrameDecoder()));
+    socket.on("framereceived", collectWith(createWsTextFrameDecoder()));
   });
   return {
     reset() {
@@ -187,12 +195,12 @@ export async function withTimelinePlugin(
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "timeline-plugin-",
     title: "Timeline plugin regression",
-    model: "ten-second-stream",
+    model: mode === "assistant" ? "e2e-fast-stream" : "ten-second-stream",
     featureValues:
       mode === "assistant"
         ? {
             mockStreamingAssistantResponse: ASSISTANT_TEXT,
-            mockStreamingAssistantIntervalMs: 300,
+            mockStreamingAssistantIntervalMs: 120,
           }
         : {},
   });
@@ -235,6 +243,78 @@ export async function withPromptTimelinePlugin(
     pluginId: PROMPT_PLUGIN_ID,
     source: promptClientSource(prompts),
     run,
+  });
+}
+
+export const SAMPLE_COMMAND = "grep -E '^(" + "sample_event_".repeat(18) + "|example)$'";
+
+const COMMAND_PLUGIN_ID = "timeline-command-e2e";
+const COMMAND_CLIENT_SOURCE = `import React from "react";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { ScrollView, Text, View } from "react-native";
+import { z } from "zod";
+
+const header = { flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 };
+const title = { fontSize: 13, lineHeight: 18, fontWeight: "600", flexShrink: 1 };
+
+function CommandCard({ item, theme }) {
+  const command = item.data.command;
+  const text = { ...title, color: theme.colors.foreground };
+  return <View testID="sample-command-evidence" style={{ padding: 12, backgroundColor: theme.colors.surface0 }}>
+    <View style={{ maxWidth: 520, minWidth: 0, gap: 6, padding: 12, borderWidth: 1, borderRadius: 8, borderColor: theme.colors.border }}>
+      <View style={header}>
+        <Icon name="ShieldAlert" size={14} color={theme.colors.foregroundMuted} />
+        <Text testID="sample-command-title" selectable style={text}>{command}</Text>
+      </View>
+      <Text style={{ color: theme.colors.foregroundMuted }}>Review the sample command.</Text>
+      <View style={header}>
+        <Icon name="ShieldAlert" size={14} color={theme.colors.foregroundMuted} />
+        <Text testID="sample-short-title" style={text}>Review command</Text>
+      </View>
+      <Text testID="sample-single-line" numberOfLines={1} style={text}>{command}</Text>
+      <ScrollView horizontal testID="sample-code-scroll">
+        <Text testID="sample-code" selectable style={{ ...text, fontFamily: "monospace", whiteSpace: "pre" }}>{command}</Text>
+      </ScrollView>
+      <ScrollView horizontal>
+        <Text testID="sample-no-wrap" style={{ ...text, whiteSpace: "nowrap", width: 160 }}>{command}</Text>
+      </ScrollView>
+    </View>
+  </View>;
+}
+
+export default function contribute(client) {
+  client.addTimelineTransformer({
+    id: "command",
+    query: { itemType: "user_message" },
+    transform({ item }) {
+      return { items: [{ type: "plugin", kind: "command", version: 1, data: { command: item.text } }] };
+    },
+  });
+  client.addTimelineRenderer({
+    kind: "command", version: 1, schema: z.object({ command: z.string() }), Component: CommandCard,
+  });
+  return () => {};
+}`;
+
+export async function withCommandTimelinePlugin(page: Page, run: () => Promise<void>) {
+  await withDirectoryPlugin({
+    pluginId: COMMAND_PLUGIN_ID,
+    source: COMMAND_CLIENT_SOURCE,
+    run: async () => {
+      const agent = await seedMockAgentWorkspace({
+        repoPrefix: "timeline-command-",
+        title: "Review command",
+        initialPrompt: SAMPLE_COMMAND,
+      });
+      try {
+        await agent.client.waitForFinish(agent.agentId, 30_000);
+        await openAgentRoute(page, agent);
+        await approveClientPluginsInUi(page, [COMMAND_PLUGIN_ID]);
+        await run();
+      } finally {
+        await agent.cleanup();
+      }
+    },
   });
 }
 

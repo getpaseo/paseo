@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { runProviderRefreshWithDeadline } from "../provider-refresh-deadline.js";
@@ -226,6 +226,24 @@ describe("GenericACPAgentClient diagnostics", () => {
     });
   });
 
+  test("accepts unhandled vendor notifications during catalog discovery", async () => {
+    await withFakeACPAgent("vendor-notification", async (scriptPath, mode, cwd) => {
+      const client = new GenericACPAgentClient({
+        logger: createTestLogger(),
+        command: [process.execPath, scriptPath, mode],
+      });
+      const errors = vi.spyOn(console, "error");
+      try {
+        await client.fetchCatalog({ scope: "workspace", cwd, force: true });
+        expect(errors.mock.calls.flat().map(String).join(" ")).not.toContain(
+          "Error handling notification",
+        );
+      } finally {
+        errors.mockRestore();
+      }
+    });
+  });
+
   test("terminates an ACP catalog probe when session/new times out", async () => {
     await withFakeACPAgent("hang-session", async (scriptPath, mode, testDir) => {
       const pidPath = path.join(testDir, "agent.pid");
@@ -333,6 +351,7 @@ describe("GenericACPAgentClient diagnostics", () => {
 
 async function withFakeACPAgent(
   mode:
+    | "vendor-notification"
     | "success"
     | "hang-session"
     | "history-list"
@@ -405,6 +424,9 @@ function sendError(id, code, message) {
 rl.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "initialize") {
+    if (mode === "vendor-notification") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "_auth/status_update", params: {} }) + "\\n");
+    }
     if (initializeTracePath) {
       fs.appendFileSync(
         initializeTracePath,

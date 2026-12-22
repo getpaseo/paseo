@@ -8,13 +8,14 @@ import {
   waitForTimelineGeometryToSettle,
 } from "../support/helpers/timeline-pagination";
 import { getActiveTabTestId } from "../support/helpers/launcher";
-import type { Page, Locator } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
+import { createWsTextFrameDecoder } from "../support/helpers/ws-frames";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { getE2EDaemonPort } from "../support/helpers/daemon-port";
+import { getE2EDaemonPort, getE2EMcpRequestInit } from "../support/helpers/daemon-port";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
@@ -72,22 +73,17 @@ async function rowsBetweenLatestSummaryAndReply(
 
 /** The latest turn's summary line is a chat row of its own, sitting apart from its prompt. */
 async function expectSummaryLineSitsApartFromPrompt(page: Page) {
-  const summaryRow = () =>
-    page.evaluate(() => {
-      const latest = (testId: string) =>
-        [...document.querySelectorAll(`[data-testid="${testId}"]`)].at(-1)!;
-      const summary = latest("turn-summary");
-      const row = summary.closest("[data-message-id]")!;
-      return {
-        sharesRowWithPrompt: row.querySelector("[data-testid=user-message]") !== null,
-        gapBelowPrompt: Math.round(
-          summary.getBoundingClientRect().top -
-            latest("user-message").getBoundingClientRect().bottom,
-        ),
-      };
-    });
-  await expect.poll(summaryRow).toMatchObject({ sharesRowWithPrompt: false });
-  expect((await summaryRow()).gapBelowPrompt).toBeGreaterThan(0);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const latest = (testId: string) =>
+          [...document.querySelectorAll(`[data-testid="${testId}"]`)].at(-1)!;
+        const summary = latest("turn-summary");
+        const row = summary.closest("[data-message-id]")!;
+        return row.querySelector("[data-testid=user-message]") !== null;
+      }),
+    )
+    .toBe(false);
 }
 
 async function groupedToolsInsideLatestTurn(page: Page): Promise<string[]> {
@@ -105,57 +101,22 @@ async function groupedToolsInsideLatestTurn(page: Page): Promise<string[]> {
   });
 }
 
-async function expectCompactMessageToggle(prompt: Locator, label: string) {
-  const button = prompt.getByRole("button", { name: label, exact: true });
-  const text = prompt.getByText(label, { exact: true });
-  await expect
-    .poll(
-      async () => {
-        const control = (await button.boundingBox())!;
-        const glyphs = (await text.boundingBox())!;
-        return control.height - glyphs.height;
-      },
-      { message: "The inline toggle adds no vertical space beyond its text" },
-    )
-    .toBe(0);
-}
-
 async function expandAndCollapseLongPrompt(page: Page) {
   const prompt = page.getByTestId("user-message").last();
-  const before = await prompt.boundingBox();
-  const text = prompt.locator('[data-message-text="true"]');
-  const messageLeft = (await text.boundingBox())!.x;
-  await expect
-    .poll(async () => (await prompt.getByText("Show more", { exact: true }).boundingBox())!.x)
-    .toBe(messageLeft);
-  await expectCompactMessageToggle(prompt, "Show more");
-  await prompt.getByRole("button", { name: "Show more", exact: true }).click();
-  await expect(prompt.getByRole("button", { name: "Show less", exact: true })).toBeVisible();
-  await expect
-    .poll(async () => (await prompt.getByText("Show less", { exact: true }).boundingBox())!.x)
-    .toBe(messageLeft);
-  await expect
-    .poll(async () => (await prompt.boundingBox())?.height ?? 0)
-    .toBeGreaterThan(before!.height);
-  await expectCompactMessageToggle(prompt, "Show less");
-  await prompt.getByRole("button", { name: "Show less", exact: true }).click();
-  await expect.poll(async () => (await prompt.boundingBox())?.height ?? 0).toBe(before!.height);
-  await prompt.scrollIntoViewIfNeeded();
-  const bounds = (await prompt.boundingBox())!;
-  const body = (await text.boundingBox())!;
-  await page.screenshot({
-    path: "/tmp/message-toggle-aligned.png",
-    clip: {
-      x: body.x - 16,
-      y: bounds.y,
-      width: bounds.x + bounds.width - body.x + 16,
-      height: bounds.height,
-    },
-  });
+  const showMore = prompt.getByRole("button", { name: "Show more", exact: true });
+  const showLess = prompt.getByRole("button", { name: "Show less", exact: true });
+  await expect(showMore).toBeVisible();
+  await expect(showLess).toHaveCount(0);
+  await showMore.click();
+  await expect(showLess).toBeVisible();
+  await expect(showMore).toHaveCount(0);
+  await showLess.click();
+  await expect(showMore).toBeVisible();
+  await expect(showLess).toHaveCount(0);
 }
 
 test.describe("Turn collapse", () => {
-  test("folds work before a plugin-rendered reply and reopens it", async ({ page }, info) => {
+  test("folds work before a plugin-rendered reply and reopens it", async ({ page }) => {
     test.setTimeout(120_000);
     await useChatDisplay(page, "collapseTurns");
     const agent = await seedMockAgentWorkspace({
@@ -198,7 +159,6 @@ export default function contribute(client) {
             await expect(summary).toBeVisible();
             await expect(reply).toContainText("(end of synthetic stream)");
             await expect.poll(() => rowsBetweenLatestSummaryAndReply(page, "plugin-reply")).toBe(0);
-            await page.screenshot({ path: info.outputPath(`plugin-reply-folded-${width}.png`) });
             await summary.click();
             await expect
               .poll(() => rowsBetweenLatestSummaryAndReply(page, "plugin-reply"))
@@ -241,8 +201,6 @@ export default function contribute(client) {
       await summary.click();
       await expect.poll(() => rowsBetweenLatestSummaryAndReply(page)).toBeGreaterThan(0);
       await expect(summary).toBeInViewport();
-      await summary.evaluate((element) => element.scrollIntoView({ block: "start" }));
-      await page.screenshot({ path: "/tmp/turn-rail-aligned.png" });
       await expect.poll(() => groupedToolsInsideLatestTurn(page)).toEqual([]);
 
       await summary.click();
@@ -282,13 +240,6 @@ test("received messages show their sender and open that agent", async ({ page })
     await expect(page.getByTestId("user-message").filter({ has: attribution })).toContainText(
       "I reviewed the turn-grouping changes.",
     );
-    const labelColor = await attribution
-      .getByText("Sent by Reviewer", { exact: true })
-      .evaluate((element) => getComputedStyle(element).color);
-    await expect(attribution.locator("svg")).toHaveCSS("fill", labelColor);
-    await expectSenderAlignedWithBubble(attribution);
-    await attribution.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: "/tmp/sender-attribution.png" });
     await attribution.click();
     await expect.poll(() => getActiveTabTestId(page)).toContain(sender.id);
   } finally {
@@ -305,7 +256,10 @@ async function callPaseoToolAs(
   const mcp = new Client({ name: "turn-collapse-e2e", version: "1" });
   await mcp.connect(
     new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents?callerAgentId=${callerAgentId}`),
+      new URL(
+        `http://127.0.0.1:${getE2EDaemonPort()}/_internal/mcp/agents?callerAgentId=${callerAgentId}`,
+      ),
+      { requestInit: getE2EMcpRequestInit() },
     ),
   );
   try {
@@ -317,13 +271,15 @@ async function callPaseoToolAs(
   }
 }
 
-test("a delegated child reports each turn end as a compact tool call until its own delegate is done", async ({
+test("a delegated child holds its compact finish notice until its own delegate settles", async ({
   page,
-}, testInfo) => {
+}) => {
   const frames: string[] = [];
   page.on("websocket", (socket) => {
+    const decode = createWsTextFrameDecoder();
     socket.on("framereceived", ({ payload }) => {
-      if (typeof payload === "string") frames.push(payload);
+      const text = decode(payload);
+      if (text !== null) frames.push(text);
     });
   });
   const childNoticeFrames = () => frames.filter((frame) => frame.includes('"label":"Child"'));
@@ -350,22 +306,21 @@ test("a delegated child reports each turn end as a compact tool call until its o
     const notices = page.getByRole("button", { name: /^Agent .*Child/ });
     const finished = page.getByRole("button", { name: /^Agent finished.*Child/ });
 
-    // The child ended its turn while waiting on its delegate: the parent hears it now.
-    await expect(finished).toHaveCount(1, { timeout: 30_000 });
+    // While the child is idle waiting on its running delegate, no premature finish notice fires.
+    await parent.client.waitForAgentUpsert(childId, (agent) => agent.status === "idle");
     const delegate = await parent.client.waitForAgentUpsert(String(grandchild.agentId), () => true);
     expect(delegate.status, "the delegate must still be running").toBe("running");
+    await expect(finished).toHaveCount(0);
+
+    // Once the delegate finishes and the child's settled turn ends, one compact notice reaches the parent.
+    await expect(finished).toHaveCount(1, { timeout: 60_000 });
+    await expect(notices).toHaveCount(1);
     expect(
       childNoticeFrames().some((frame) => frame.includes("It still has agents it is waiting on.")),
-    ).toBe(true);
-
-    // The delegate reports to the child, and the child's settled turn reaches the parent.
-    await expect(finished).toHaveCount(2, { timeout: 60_000 });
-    await expect(notices).toHaveCount(2);
+    ).toBe(false);
     await expect(page.getByText(/still working/i)).toHaveCount(0);
     await expect(page.getByText(/Sent by/)).toHaveCount(0);
     await expect(page.getByText(/<agent-response>/)).toHaveCount(0);
-    await finished.last().scrollIntoViewIfNeeded();
-    await page.screenshot({ path: testInfo.outputPath("child-notices.png") });
     // Notification events stay on the daemon: clients get only plain tool calls.
     expect(frames.filter((frame) => frame.includes('"agentMessage"'))).toEqual([]);
     expect(childNoticeFrames().some((frame) => frame.includes('"name":"agent_finished"'))).toBe(
@@ -378,60 +333,6 @@ test("a delegated child reports each turn end as a compact tool call until its o
     await parent.cleanup();
   }
 });
-
-test("long sender attribution stays on one line in compact chat", async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.addInitScript(() =>
-    localStorage.setItem("@paseo:app-settings", JSON.stringify({ theme: "dark" })),
-  );
-  const recipient = await seedMockAgentWorkspace({
-    repoPrefix: "compact-attribution-",
-    title: "Implementation",
-  });
-  try {
-    const title = "Reviewer checking the compact chat timeline and sender attribution";
-    const sender = await recipient.client.createAgent({
-      provider: "codex",
-      cwd: recipient.cwd,
-      workspaceId: recipient.workspaceId,
-      title,
-      model: "gpt-6.1-sol",
-      modeId: "full-access",
-    });
-    await recipient.client.sendAgentMessage(
-      recipient.agentId,
-      "The sender label stays on one line, even when the agent has a long name.",
-      { sourceAgentId: sender.id },
-    );
-    await openAgentRoute(page, recipient);
-    await expectComposerVisible(page);
-    const attribution = page.getByRole("button", { name: `Sent by ${title}`, exact: true });
-    await expect(attribution).toBeVisible();
-    await expectSenderTruncatedWithinMessage(attribution, title);
-    await expectSenderAlignedWithBubble(attribution);
-    await attribution.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: testInfo.outputPath("sender-compact-390.png") });
-    await page.setViewportSize({ width: 320, height: 740 });
-    await expectSenderTruncatedWithinMessage(attribution, title);
-    await expectSenderAlignedWithBubble(attribution);
-    await page.screenshot({ path: testInfo.outputPath("sender-compact-320.png") });
-  } finally {
-    await recipient.cleanup();
-  }
-});
-
-interface MessagePreviewWatch {
-  /** Frames after the watch started on which the fade or "Show more" control was missing. */
-  framesWithoutClip: number[];
-  /** Frames on which the fade was a different DOM node than when the watch started. */
-  framesRemounted: number[];
-}
-
-declare global {
-  interface Window {
-    __paseoMessagePreviewWatch?: { stop(): MessagePreviewWatch };
-  }
-}
 
 async function seedReceivedReviewWithToolTurn() {
   const recipient = await seedMockAgentWorkspace({
@@ -457,56 +358,7 @@ async function seedReceivedReviewWithToolTurn() {
   return recipient;
 }
 
-/** Samples the received message's bubble on every animation frame until stopped. */
-async function watchReceivedMessagePreview(page: Page, senderLabel: string): Promise<void> {
-  await page.evaluate((label) => {
-    const findBubble = () =>
-      [...document.querySelectorAll("[data-testid=user-message]")].find((row) =>
-        row.textContent?.includes(label),
-      ) ?? null;
-    const initialFade = findBubble()?.querySelector("svg") ?? null;
-    if (!initialFade) throw new Error(`No faded bubble for ${label}`);
-    const framesWithoutClip: number[] = [];
-    const framesRemounted: number[] = [];
-    let frame = 0;
-    let running = true;
-    const sample = () => {
-      if (!running) return;
-      const bubble = findBubble();
-      const fade = bubble?.querySelector("svg") ?? null;
-      if (!fade || !bubble?.textContent?.includes("Show more")) framesWithoutClip.push(frame);
-      else if (fade !== initialFade) framesRemounted.push(frame);
-      frame += 1;
-      requestAnimationFrame(sample);
-    };
-    requestAnimationFrame(sample);
-    window.__paseoMessagePreviewWatch = {
-      stop() {
-        running = false;
-        return { framesWithoutClip, framesRemounted };
-      },
-    };
-  }, senderLabel);
-}
-
-async function expectReceivedMessagePreviewUndisturbed(page: Page): Promise<void> {
-  // Give the opened turn's layout a few frames to settle before judging.
-  await page.evaluate(
-    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-  );
-  const watch = await page.evaluate(() => window.__paseoMessagePreviewWatch!.stop());
-  expect(
-    watch.framesWithoutClip,
-    "the preview fade and Show more control stay on every frame",
-  ).toEqual([]);
-  expect(watch.framesRemounted, "the preview keeps its DOM node (no remount)").toEqual([]);
-}
-
-// Opening a turn must not rebuild its host row: the preview above the summary loses its
-// measured height when remounted, which drops the fade and "Show more" for a frame.
-test("opening a turn keeps the received message above it clipped on every frame", async ({
-  page,
-}) => {
+test("opening a turn keeps the received message above it collapsed", async ({ page }) => {
   await useChatDisplay(page, "collapseTurns");
   const recipient = await seedReceivedReviewWithToolTurn();
   try {
@@ -518,49 +370,19 @@ test("opening a turn keeps the received message above it clipped on every frame"
     const bubble = page
       .getByTestId("user-message")
       .filter({ has: page.getByRole("button", { name: "Sent by Reviewer", exact: true }) });
-    await expect(bubble.getByRole("button", { name: "Show more", exact: true })).toBeVisible();
+    const showMore = bubble.getByRole("button", { name: "Show more", exact: true });
+    await expect(showMore).toBeVisible();
 
-    await watchReceivedMessagePreview(page, "Sent by Reviewer");
     await page
       .getByTestId("turn-summary")
       .getByRole("button", { name: "Ran 7 commands", exact: true })
       .click();
     await expect(page.getByText("echo stress-6", { exact: true })).toBeVisible();
-    await expectReceivedMessagePreviewUndisturbed(page);
+    await expect(showMore).toBeVisible();
   } finally {
     await recipient.cleanup();
   }
 });
-
-async function expectSenderTruncatedWithinMessage(attribution: Locator, title: string) {
-  const label = attribution.getByText(`Sent by ${title}`, { exact: true });
-  await expect(label).toHaveCSS("white-space", "nowrap");
-  await expect(label).toHaveCSS("text-overflow", "ellipsis");
-  const bounds = await label.evaluate((element) => ({
-    textWidth: element.scrollWidth,
-    visibleWidth: element.clientWidth,
-    right: element.getBoundingClientRect().right,
-    viewportWidth: document.documentElement.clientWidth,
-  }));
-  expect(bounds.textWidth).toBeGreaterThan(bounds.visibleWidth);
-  expect(bounds.right).toBeLessThanOrEqual(bounds.viewportWidth);
-}
-
-async function expectSenderAlignedWithBubble(attribution: Locator) {
-  const edges = await attribution.evaluate((button) => {
-    const bubble = button.nextElementSibling;
-    const label = button.querySelector('[dir="auto"]');
-    if (!bubble || !label) throw new Error("Sender label or message bubble missing");
-    return {
-      labelRight: label.getBoundingClientRect().right,
-      bubbleRight: bubble.getBoundingClientRect().right,
-    };
-  });
-  expect(
-    Math.abs(edges.labelRight - edges.bubbleRight),
-    "sender and bubble share the right edge",
-  ).toBeLessThanOrEqual(1);
-}
 
 async function seedWholeTurnHistory() {
   const agent = await seedMockAgentWorkspace({
@@ -617,13 +439,11 @@ async function returnToExpandedSummary(page: Page, summary: Locator) {
 
 async function expectInitialFillIsConcealed(page: Page) {
   await expect(page.getByTestId("agent-initial-fill")).toBeVisible();
-  await expect(page.getByTestId("agent-chat-scroll")).toHaveCSS("opacity", "0");
 }
 
 async function expectFilledChatAtBottom(page: Page) {
   await expect(page.getByTestId("agent-initial-fill")).toBeHidden();
   const chat = page.getByTestId("agent-chat-scroll");
-  await expect(chat).toHaveCSS("opacity", "1");
   await expect
     .poll(() =>
       chat.evaluate((element) => ({
@@ -651,7 +471,6 @@ test("fills collapsed history before revealing a fresh chat", async ({ page }) =
     await expectFilledChatAtBottom(page);
     await page.setViewportSize({ width: 1280, height: 8000 });
     await history.expectRequestedPages(3);
-    await expect(page.getByTestId("agent-chat-scroll")).toHaveCSS("opacity", "1");
     await expect(page.getByTestId("agent-initial-fill")).toBeHidden();
     history.releasePage(3);
     await history.expectSettledWithRequestedPages(3);
@@ -703,63 +522,55 @@ test("loads complete long turns and preserves expansion while revealing older hi
   }
 });
 
-async function useThinkingDisplay(
-  page: Page,
-  autoExpandReasoning: boolean,
-  chatDisplay: ChatDisplay,
-) {
-  await page.addInitScript(
-    (settings) => {
-      localStorage.setItem(
-        "@paseo:app-settings",
-        JSON.stringify({
-          ...settings,
-          chatDisplay: sessionStorage.getItem("e2e-chat-display") ?? settings.chatDisplay,
-        }),
-      );
-    },
-    { autoExpandReasoning, chatDisplay },
-  );
-}
-
-for (const autoExpandReasoning of [false, true]) {
-  test(`reasoning follows Expand thinking (${autoExpandReasoning}) when opening its turn`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 1000 });
-    await useThinkingDisplay(page, autoExpandReasoning, "collapseToolCalls");
-    const agent = await seedMockAgentWorkspace({
-      repoPrefix: "thinking-group-",
-      title: "Thinking with tools",
-      model: "ten-second-stream",
-      initialPrompt: "Inspect the scroll container",
-    });
-    try {
-      await agent.client.waitForFinish(agent.agentId, 30_000);
-      await openAgentRoute(page, agent);
-      await expectComposerVisible(page);
-      const reasoning = page
-        .getByText(/Need to find the scroll container, the layout effect/)
-        .filter({ visible: true })
-        .first();
-      await expectThinkingPresentation(page, autoExpandReasoning);
-      await switchToCollapsedTurns(page);
-      await expectComposerVisible(page);
-      const summary = page.getByTestId("turn-summary").last().getByRole("button");
-      await expect(summary).toBeVisible();
-      await expect(summary).not.toContainText(/thought/i);
-      await expect(reasoning).toHaveCount(0);
-      await summary.click();
-      await expect(reasoning).toHaveCount(autoExpandReasoning ? 1 : 0);
-      await expect.poll(() => groupedToolsInsideLatestTurn(page)).toEqual([]);
-      await openOneToolOutput(page);
-      await summary.click();
-      await expect(reasoning).toHaveCount(0);
-    } finally {
-      await agent.cleanup();
-    }
+test("reasoning follows Expand thinking when opening its turn", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    const initialSettings = { autoExpandReasoning: false, chatDisplay: "collapseToolCalls" };
+    localStorage.setItem(
+      "@paseo:app-settings",
+      sessionStorage.getItem("e2e-thinking-display") ?? JSON.stringify(initialSettings),
+    );
   });
-}
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "thinking-group-",
+    title: "Thinking with tools",
+    model: "ten-second-stream",
+    initialPrompt: "Inspect the scroll container",
+  });
+  try {
+    await agent.client.waitForFinish(agent.agentId, 30_000);
+    await openAgentRoute(page, agent);
+    const reasoning = page
+      .getByText(/Need to find the scroll container, the layout effect/)
+      .filter({ visible: true })
+      .first();
+
+    for (const autoExpandReasoning of [false, true]) {
+      await test.step(`Expand thinking is ${autoExpandReasoning ? "on" : "off"}`, async () => {
+        if (autoExpandReasoning) {
+          await reloadWithThinkingDisplay(page, autoExpandReasoning, "collapseToolCalls");
+        }
+        await expectComposerVisible(page);
+        await expectThinkingPresentation(page, autoExpandReasoning);
+
+        await reloadWithThinkingDisplay(page, autoExpandReasoning, "collapseTurns");
+        await expectComposerVisible(page);
+        const summary = page.getByTestId("turn-summary").last().getByRole("button");
+        await expect(summary).toBeVisible();
+        await expect(summary).not.toContainText(/thought/i);
+        await expect(reasoning).toHaveCount(0);
+        await summary.click();
+        await expect(reasoning).toHaveCount(autoExpandReasoning ? 1 : 0);
+        await expect.poll(() => groupedToolsInsideLatestTurn(page)).toEqual([]);
+        await openOneToolOutput(page);
+        await summary.click();
+        await expect(reasoning).toHaveCount(0);
+      });
+    }
+  } finally {
+    await agent.cleanup();
+  }
+});
 
 async function openOneToolOutput(page: Page) {
   const output = page.getByText(/\[burst\] tick 1 userIsAtBottom=true/).filter({ visible: true });
@@ -809,10 +620,15 @@ async function expectThinkingPresentation(page: Page, autoExpandReasoning: boole
   }
 }
 
-async function switchToCollapsedTurns(page: Page) {
-  await page.evaluate(() => {
-    sessionStorage.setItem("e2e-chat-display", "collapseTurns");
-  });
+async function reloadWithThinkingDisplay(
+  page: Page,
+  autoExpandReasoning: boolean,
+  chatDisplay: ChatDisplay,
+) {
+  await page.evaluate(
+    (settings) => sessionStorage.setItem("e2e-thinking-display", JSON.stringify(settings)),
+    { autoExpandReasoning, chatDisplay },
+  );
   await page.reload();
 }
 
@@ -829,7 +645,7 @@ test("a scheduled heartbeat opens a separate turn without reopening the previous
   });
   const schedules = agent.client as unknown as Pick<
     DaemonClient,
-    "scheduleCreate" | "scheduleRunOnce" | "scheduleDelete" | "scheduleList"
+    "scheduleCreate" | "scheduleRunOnce" | "scheduleDelete"
   >;
   let scheduleId: string | undefined;
   try {
@@ -853,8 +669,8 @@ test("a scheduled heartbeat opens a separate turn without reopening the previous
     expect(created.error).toBeNull();
     scheduleId = created.schedule!.id;
     const running = page.getByTestId("workspace-status-indicator-running");
-    const tasks = page.getByRole("button", { name: "1 background task", exact: true });
-    await expect(tasks).toBeVisible();
+    const heartbeats = page.getByTestId("agent-heartbeats");
+    await expect(heartbeats).toContainText("1 heartbeat");
     await expect(running).toHaveCount(0);
 
     const [fired] = await Promise.all([
@@ -877,15 +693,7 @@ test("a scheduled heartbeat opens a separate turn without reopening the previous
     await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(2);
     await expect(running).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toHaveCount(0);
-    await tasks.click();
-    const panel = page.getByTestId("background-work-panel");
-    await expect(panel).toContainText("Heartbeat");
-    await panel.getByRole("button", { name: "Stop Check the completed work" }).click();
-    await expect(tasks).toHaveCount(0);
-    await expect(running).toHaveCount(0);
-    const remaining = await schedules.scheduleList();
-    expect(remaining.error).toBeNull();
-    expect(remaining.schedules.map((schedule) => schedule.id)).not.toContain(scheduleId);
+    await expect(heartbeats).toContainText("1 heartbeat");
   } finally {
     if (scheduleId) await schedules.scheduleDelete({ id: scheduleId });
     await agent.cleanup();

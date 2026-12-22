@@ -8,7 +8,11 @@ import {
 import { BottomSheetScrollView, BottomSheetFlatList } from "@gorhom/bottom-sheet";
 import { GestureDetector } from "react-native-gesture-handler";
 import { usePanelAwareHorizontalScrollGesture } from "@/mobile-panels/gestures";
-import { useAttachSheetContentDrag, useIsInsideBottomSheet } from "./bottom-sheet-scope";
+import {
+  useAttachSheetContentDrag,
+  useIsInsideBottomSheet,
+  useSheetScrollMetricsProps,
+} from "./bottom-sheet-scope";
 import { withContentDrag } from "./content-drag";
 
 // Gorhom forwards to the RN FlatList and ScrollView instances. Its published ref types disagree
@@ -20,6 +24,12 @@ const SheetFlatList = BottomSheetFlatList as unknown as typeof NativeFlatList;
 export const ScrollView = forwardRef<NativeScrollView, ScrollViewProps>(
   function ScrollView(props, ref) {
     const inSheet = useIsInsideBottomSheet();
+    const metricsProps = useSheetScrollMetricsProps(
+      inSheet && !props.horizontal,
+      props.onLayout,
+      props.onContentSizeChange,
+      props.style,
+    );
     if (props.horizontal) {
       return (
         <HorizontalScrollGesture>
@@ -27,7 +37,7 @@ export const ScrollView = forwardRef<NativeScrollView, ScrollViewProps>(
         </HorizontalScrollGesture>
       );
     }
-    if (inSheet) return <SheetScrollView {...props} ref={ref} />;
+    if (inSheet) return <SheetScrollView {...props} {...metricsProps} ref={ref} />;
     return <PageScrollView {...props} ref={ref} />;
   },
 );
@@ -47,6 +57,12 @@ const SheetScrollView = withContentDrag<ScrollViewProps, NativeScrollView>(
 
 function PresentationFlatList<Item>(props: FlatListProps<Item>, ref: Ref<NativeFlatList<Item>>) {
   const inSheet = useIsInsideBottomSheet();
+  const metricsProps = useSheetScrollMetricsProps(
+    inSheet && !props.horizontal,
+    props.onLayout,
+    props.onContentSizeChange,
+    props.style,
+  );
   if (props.horizontal) {
     return (
       <HorizontalScrollGesture>
@@ -54,7 +70,7 @@ function PresentationFlatList<Item>(props: FlatListProps<Item>, ref: Ref<NativeF
       </HorizontalScrollGesture>
     );
   }
-  if (inSheet) return <SheetFlatList {...props} ref={ref} />;
+  if (inSheet) return <SheetFlatList {...props} {...metricsProps} ref={ref} />;
   return <NativeFlatList {...props} ref={ref} />;
 }
 

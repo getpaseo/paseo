@@ -1,8 +1,10 @@
+import { LRUCache } from "lru-cache";
 import type { ChangeRequestSource } from "./change-request-source.js";
 import {
   GITHUB_POLL_CHECK_CONTEXT_FIELDS,
   describeGitHubChangeRequest,
   githubChangeRequestHost,
+  githubCheckRunRecency,
   readGitHubChangeRequests,
   resolveGitHubChangeRequest,
 } from "./github-change-requests.js";
@@ -10,12 +12,13 @@ import { z } from "zod";
 import {
   isGitHubHost,
   parseGitHubRemoteIdentity,
-  parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
-import { runGitCommand } from "../utils/run-git-command.js";
+import { isExecutableLaunchFailure } from "../executable-resolution/executable-resolution.js";
+import { createGitMetadataReader, type GitMetadataReader } from "../git-metadata/index.js";
+import { createRunGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
 import {
+  describeHeadRepository,
   buildForkLocalBranchName,
   buildPullHeadCheckoutRefs,
 } from "../utils/change-request-checkout.js";
@@ -24,12 +27,11 @@ import { resolveSshHostname } from "../utils/ssh-hostname.js";
 import {
   type CachedCliPathResolver,
   CLI_AUTH_PROBE_TIMEOUT_MS,
-  createCachedCliPathResolver,
+  createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
   parseCliJsonOutput,
-  probeHostViaCliAuthStatus,
   runWithResolvedCliPath,
   ForgeCommandError,
   type ForgeCommandFailureParams,
@@ -41,6 +43,7 @@ import {
   isOnDefaultBranch,
   normalizeForgeSearchKinds,
   parseOptionalTime,
+  resolveForgeRemoteUrl,
 } from "./forge-service.js";
 import type {
   CheckAnnotation,
@@ -140,7 +143,12 @@ const BATCH_PR_CANDIDATE_LIMIT = 10;
 // carrying the checkout's head commit is read whichever attempt it belongs to.
 const FORK_PR_VIEW_LIMIT = 3;
 const FORK_PR_PAGE_SIZE = 100;
+const ENTERPRISE_FROZEN_PR_CHECKS_TTL_MS = 10 * 60_000;
 const FROZEN_PR_CHECKS_CACHE_MAX_ENTRIES = 512;
+const GITHUB_CACHE_MAX_ENTRIES = 1024;
+const GITHUB_REPO_VIEW_CACHE_MAX_ENTRIES = 512;
+const GITHUB_CWD_CACHE_MAX_ENTRIES = 512;
+const GITHUB_POLL_REDIRECTS_MAX_ENTRIES = 512;
 const GITHUB_ENV = {
   GIT_TERMINAL_PROMPT: "0",
 } as const;
@@ -149,6 +157,8 @@ const GITHUB_ENV = {
 const GITHUB_COMMAND_TIMEOUT_MS = 30_000;
 const REPO_HOST_NULL_TTL_MS = 60_000;
 const GIT_ORIGIN_URL_READ_TIMEOUT_MS = 5_000;
+const runGitHubOriginUrlGit = createRunGitCommand("forge:github-origin-url");
+const runGitHubRemotesGit = createRunGitCommand("forge:github-remotes");
 
 const LabelSchema = z.object({
   name: z.string().optional(),
@@ -503,7 +513,7 @@ const PullRequestCheckoutTargetSchema = z.object({
           number: z.number(),
           baseRefName: z.string().catch(""),
           headRefName: z.string().catch(""),
-          isCrossRepository: z.boolean().catch(false),
+          isCrossRepository: z.boolean(),
           headRepositoryOwner: z
             .object({
               login: z.string().catch(""),
@@ -754,6 +764,15 @@ const BatchCheckRunContextSchema = z.object({
 type BatchPollPrNode = z.infer<typeof BatchPollPrNodeSchema>;
 type BatchPollRepository = z.infer<typeof BatchPollRepositorySchema>;
 
+function isUnsupportedMergeQueueField(error: unknown): boolean {
+  return (
+    error instanceof GitHubCommandError &&
+    /isMergeQueueEnabled|isInMergeQueue/.test(error.stderr) &&
+    /doesn't exist|cannot query field|undefinedField/i.test(error.stderr)
+  );
+}
+
+const MERGE_QUEUE_FIELDS = "isMergeQueueEnabled isInMergeQueue";
 const BATCH_PR_STATUS_FRAGMENT = `
 fragment PaseoPollPullRequest on PullRequest {
   number
@@ -783,8 +802,7 @@ fragment PaseoPollPullRequest on PullRequest {
   viewerCanDisableAutoMerge
   viewerCanMergeAsAdmin
   viewerCanUpdateBranch
-  isMergeQueueEnabled
-  isInMergeQueue
+  ${MERGE_QUEUE_FIELDS}
 }`;
 
 function batchAlias(index: number): string {
@@ -971,24 +989,6 @@ interface GitHubServiceDependencies {
   runner: GitHubCommandRunner;
   resolveGhPath: CachedCliPathResolver;
   now: () => number;
-  /**
-   * GitHub Enterprise host for a workspace, or null for github.com (where `gh`
-   * already defaults correctly). Used to set GH_HOST so every `gh api`/`graphql`
-   * call routes to the workspace's instance instead of github.com.
-   */
-  resolveRepoHost: (cwd: string) => Promise<string | null>;
-  /**
-   * owner/name slug for a workspace, resolved offline from the origin remote.
-   * Batched PR status polls need the repository identity up front (GraphQL
-   * repository(owner:, name:) aliases), unlike `gh pr view` which resolves it
-   * per invocation.
-   */
-  resolveRepoSlug: (cwd: string) => Promise<string | null>;
-  /**
-   * owner/name of the origin remote on any host: an SSH alias or Enterprise
-   * host included, which `resolveRepoSlug` leaves to `gh`.
-   */
-  resolveOriginRepository: (cwd: string) => Promise<string | null>;
 }
 
 export interface GitHubCommandRunnerOptions {
@@ -1083,6 +1083,7 @@ interface CreateGitHubServiceOptions {
   resolveRepoHost?: (cwd: string) => Promise<string | null>;
   resolveRepoSlug?: (cwd: string) => Promise<string | null>;
   resolveOriginRepository?: (cwd: string) => Promise<string | null>;
+  metadataReader?: GitMetadataReader;
 }
 
 type PullRequestCheckRunNode = z.infer<typeof PullRequestCheckRunNodeSchema>;
@@ -1095,6 +1096,12 @@ type GitHubPullRequestFactsRepository = NonNullable<
 type GitHubPullRequestFactsPullRequest = NonNullable<
   GitHubPullRequestFactsRepository["pullRequest"]
 >;
+
+interface CachedCwdResolution {
+  promise: Promise<string | null>;
+  expiresAt: number | null;
+  resolved?: { value: string | null };
+}
 
 interface InFlightCacheEntry {
   cwd: string;
@@ -1152,50 +1159,67 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   const ttlMs = options.ttlMs ?? DEFAULT_GITHUB_CACHE_TTL_MS;
   const deps: GitHubServiceDependencies = {
     runner: options.runner ?? runGhCommand,
-    resolveGhPath: createCachedCliPathResolver(options.resolveGhPath ?? resolveGhPath),
+    resolveGhPath: createForgeCliPathResolver("gh", options.resolveGhPath),
     now: options.now ?? Date.now,
-    resolveRepoHost: options.resolveRepoHost ?? resolveGitHubEnterpriseHost,
-    resolveRepoSlug: options.resolveRepoSlug ?? resolveGitHubSlugFromOrigin,
-    resolveOriginRepository: options.resolveOriginRepository ?? resolveOriginRepositoryPath,
   };
-  // A resolved enterprise host is cached permanently; a null resolution (no
-  // host, or the auth probe said no) expires so `gh auth login --hostname`
-  // run after the first probe is picked up without a daemon restart. The
-  // `resolved` marker survives a TTL refresh so poll batching can keep using
+  const metadataReader = options.metadataReader ?? createGitMetadataReader();
+  const ownedMetadataReader = options.metadataReader ? null : metadataReader;
+  const runGitHubOriginUrlWithTimeout: RunGitCommand = (args, runOptions) =>
+    runGitHubOriginUrlGit(args, {
+      ...runOptions,
+      timeout: runOptions?.timeout ?? GIT_ORIGIN_URL_READ_TIMEOUT_MS,
+    });
+  // Shared origin remote URL cache so host, slug, and fork-parent lookups never
+  // re-spawn `git config` for the same cwd or sibling worktrees, and so callers
+  // that already know `remoteUrl` avoid spawning git at all.
+  const originRemoteUrlByCwd = new LRUCache<string, CachedCwdResolution>({
+    max: GITHUB_CWD_CACHE_MAX_ENTRIES,
+  });
+  // Authoritative host resolutions (an Enterprise host or confirmed github.com)
+  // stay cached until invalidate() or a remote URL change. Non-authoritative null
+  // results (missing remote, transient git failure, or an injected resolver) expire
+  // so `gh auth login --hostname` or a newly added remote is picked up without restart.
+  // The `resolved` marker survives a TTL refresh so poll batching can keep using
   // the last known host synchronously while the refresh is in flight.
-  const repoHostByCwd = new Map<
-    string,
-    {
-      promise: Promise<string | null>;
-      expiresAt: number | null;
-      resolved?: { value: string | null };
-    }
-  >();
+  const repoHostByCwd = new LRUCache<string, CachedCwdResolution>({
+    max: GITHUB_CWD_CACHE_MAX_ENTRIES,
+  });
   // owner/name from the origin remote, cached until invalidate() (which fires
   // on remote changes) so batched polls can group targets synchronously. Null
-  // resolutions expire like the host cache's so transient git failures don't
-  // permanently degrade a cwd to per-target polling.
-  const repoSlugByCwd = new Map<
-    string,
-    {
-      promise: Promise<string | null>;
-      expiresAt: number | null;
-      resolved?: { value: string | null };
-    }
-  >();
-  const cache = new Map<string, CacheEntry>();
+  // resolutions expire when the origin remote could not be read so transient git
+  // failures don't permanently degrade a cwd to per-target polling.
+  const repoSlugByCwd = new LRUCache<string, CachedCwdResolution>({
+    max: GITHUB_CWD_CACHE_MAX_ENTRIES,
+  });
+  const lastKnownRemoteUrlByCwd = new LRUCache<string, { value: string | null }>({
+    max: GITHUB_CWD_CACHE_MAX_ENTRIES,
+  });
+  const cache = new LRUCache<string, CacheEntry>({ max: GITHUB_CACHE_MAX_ENTRIES });
   const inFlight = new Map<string, InFlightCacheEntry>();
+  const authByHost = new Map<string, { expiresAt: number }>();
+  const inFlightAuthByHost = new Map<string, { promise: Promise<boolean>; force: boolean }>();
+  const repoViewByKey = new LRUCache<
+    string,
+    { value: z.infer<typeof GitHubRepoViewSchema>; expiresAt: number }
+  >({ max: GITHUB_REPO_VIEW_CACHE_MAX_ENTRIES });
+  const inFlightRepoViewByKey = new Map<
+    string,
+    { promise: Promise<z.infer<typeof GitHubRepoViewSchema>>; force: boolean }
+  >();
   const pollTargets = new Map<string, GitHubPollTarget>();
   const checkLogTailCache = new Map<string, { logTail: string; logTruncated: boolean }>();
-  // Rollup nodes for merged/closed PRs keyed by repo#number@headOid: their
-  // checks can no longer change, so each is fetched at most once per daemon run.
-  const frozenPullRequestChecksCache = new Map<string, unknown[]>();
-  const pollRepositoryRedirects = new Map<
+  // Reruns can change a terminal result without changing the commit.
+  const frozenPullRequestChecksCache = new LRUCache<
+    string,
+    { rollup: unknown[]; expiresAt: number }
+  >({ max: FROZEN_PR_CHECKS_CACHE_MAX_ENTRIES });
+  const pollRepositoryRedirects = new LRUCache<
     string,
     { owner: string; name: string; headRepositoryOwner: string }
-  >();
+  >({ max: GITHUB_POLL_REDIRECTS_MAX_ENTRIES });
   const pollPausedUntilByHost = new Map<string, number>();
   const hostQueries = new Map<string, Promise<unknown>>();
+  const activePollWaveHosts = new Set<string>();
   const authenticatedWatchHosts = new Set<string>();
   interface WatchedChecks {
     headSha: string;
@@ -1232,6 +1256,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (params.readOptions?.force && !params.readOptions.reason) {
       throw new Error("ForgeService forced read requires a reason");
     }
+    syncRemoteUrlForRead({
+      cwd: params.cwd,
+      remoteUrl: params.readOptions?.remoteUrl,
+      force: params.readOptions?.force === true,
+    });
 
     const key = buildCacheKey({
       cwd: params.cwd,
@@ -1274,18 +1303,72 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     return request;
   }
 
+  async function readOriginRemoteUrl(input: {
+    readonly cwd: string;
+    readonly force?: boolean;
+  }): Promise<string | null> {
+    const force = input.force === true;
+    const dirs = await metadataReader.readTopology(input.cwd, {
+      runGit: runGitHubOriginUrlWithTimeout,
+      force,
+    });
+    if (!dirs) {
+      return null;
+    }
+    const config = await metadataReader.readConfig(input.cwd, dirs, {
+      runGit: runGitHubOriginUrlWithTimeout,
+      force,
+    });
+    return config?.get("remote.origin.url") ?? null;
+  }
+
+  function readOriginRemoteUrlCached(cwd: string): Promise<string | null> {
+    const cachedUrl = originRemoteUrlByCwd.get(cwd);
+    if (cachedUrl && (cachedUrl.expiresAt === null || deps.now() < cachedUrl.expiresAt)) {
+      return cachedUrl.promise;
+    }
+    const entry: CachedCwdResolution = {
+      promise: readOriginRemoteUrl({ cwd }).then((remoteUrl) => {
+        if (originRemoteUrlByCwd.get(cwd) === entry) {
+          entry.resolved = { value: remoteUrl };
+          if (remoteUrl === null) {
+            entry.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
+          }
+        }
+        return remoteUrl;
+      }),
+      expiresAt: null,
+      ...(cachedUrl?.resolved ? { resolved: cachedUrl.resolved } : {}),
+    };
+    originRemoteUrlByCwd.set(cwd, entry);
+    return entry.promise;
+  }
+
+  async function resolveRepoHostInternal(
+    cwd: string,
+  ): Promise<{ host: string | null; authoritative: boolean }> {
+    if (options.resolveRepoHost) {
+      const host = await options.resolveRepoHost(cwd);
+      return { host, authoritative: host !== null };
+    }
+    const remoteUrl = await readOriginRemoteUrlCached(cwd);
+    if (!remoteUrl) {
+      return { host: null, authoritative: false };
+    }
+    return resolveGitHubEnterpriseHostFromRemoteUrl(remoteUrl);
+  }
+
   function resolveRepoHostCached(cwd: string): Promise<string | null> {
     const cachedHost = repoHostByCwd.get(cwd);
     if (cachedHost && (cachedHost.expiresAt === null || deps.now() < cachedHost.expiresAt)) {
       return cachedHost.promise;
     }
-    const pending = deps
-      .resolveRepoHost(cwd)
-      .then((host) => {
+    const pending = resolveRepoHostInternal(cwd)
+      .then(({ host, authoritative }) => {
         const current = repoHostByCwd.get(cwd);
         if (current?.promise === pending) {
           current.resolved = { value: host };
-          if (host === null) {
+          if (!authoritative) {
             current.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
           }
         }
@@ -1316,54 +1399,78 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       : { settled: false, value: null };
   }
 
+  async function selectedRepository(cwd: string, origin: string): Promise<string> {
+    const selected = await run(["repo", "set-default", "--view"], { cwd });
+    return parseGitHubRemoteIdentity(selected)?.repo ?? origin;
+  }
+
+  async function resolveRepoSlugInternal(
+    cwd: string,
+  ): Promise<{ slug: string | null; authoritative: boolean }> {
+    if (options.resolveRepoSlug) {
+      const slug = await options.resolveRepoSlug(cwd);
+      return { slug, authoritative: slug !== null };
+    }
+    const remoteUrl = await readOriginRemoteUrlCached(cwd);
+    if (!remoteUrl) {
+      return { slug: null, authoritative: false };
+    }
+    const slug = parseOriginRepositoryFromRemoteUrl(remoteUrl);
+    if (slug && (await resolveRepoHostCached(cwd))) {
+      // A configured default may point outside the origin's fork network.
+      const selected = await selectedRepository(cwd, slug);
+      // The selected remote can change without an origin URL change.
+      return {
+        slug: selected.toLowerCase() === slug.toLowerCase() ? slug : null,
+        authoritative: false,
+      };
+    }
+    return { slug, authoritative: true };
+  }
+
   function resolveRepoSlugCached(cwd: string): Promise<string | null> {
     const cachedSlug = repoSlugByCwd.get(cwd);
     if (cachedSlug && (cachedSlug.expiresAt === null || deps.now() < cachedSlug.expiresAt)) {
       return cachedSlug.promise;
     }
-    // A null slug expires: resolveRepoSlug also returns null for transient git
-    // failures (lock contention, timeout), and a permanent null would silently
-    // pin this cwd to the legacy per-target poll path. The `resolved` marker
-    // survives the refresh so batching keeps the last known slug meanwhile.
-    const entry: {
-      promise: Promise<string | null>;
-      expiresAt: number | null;
-      resolved?: { value: string | null };
-    } = {
-      promise: deps
-        .resolveRepoSlug(cwd)
-        .then((slug) => {
+    // A failed lookup or mutable default must be checked again before batching.
+    const entry: CachedCwdResolution = {
+      promise: resolveRepoSlugInternal(cwd)
+        .catch(() => ({ slug: null, authoritative: false }))
+        .then(({ slug, authoritative }) => {
           if (repoSlugByCwd.get(cwd) === entry) {
+            // Individual reads share the batch response cache. Drop the old
+            // repository's status before a change of default can reuse it.
+            if (cachedSlug?.resolved && cachedSlug.resolved.value !== slug) {
+              clearCwdResponseCaches(cwd);
+            }
             entry.resolved = { value: slug };
-            if (slug === null) {
+            if (!authoritative) {
               entry.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
             }
           }
           return slug;
-        })
-        .catch(() => {
-          if (repoSlugByCwd.get(cwd) === entry) {
-            entry.resolved = { value: null };
-            entry.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
-          }
-          return null;
         }),
       expiresAt: null,
-      ...(cachedSlug?.resolved ? { resolved: cachedSlug.resolved } : {}),
     };
     repoSlugByCwd.set(cwd, entry);
     return entry.promise;
   }
 
-  function peekRepoSlug(cwd: string): { settled: boolean; value: string | null } {
-    const entry = repoSlugByCwd.get(cwd);
-    if (!entry) {
-      void resolveRepoSlugCached(cwd);
-      return { settled: false, value: null };
+  async function resolveOriginRepositoryCached(cwd: string): Promise<string | null> {
+    if (options.resolveOriginRepository) {
+      return options.resolveOriginRepository(cwd);
     }
-    return entry.resolved
-      ? { settled: true, value: entry.resolved.value }
-      : { settled: false, value: null };
+    const remoteUrl = await readOriginRemoteUrlCached(cwd);
+    return remoteUrl ? parseOriginRepositoryFromRemoteUrl(remoteUrl) : null;
+  }
+
+  async function resolveFreshOriginRepository(cwd: string): Promise<string | null> {
+    if (options.resolveOriginRepository) {
+      return options.resolveOriginRepository(cwd);
+    }
+    const remoteUrl = await readOriginRemoteUrl({ cwd, force: true });
+    return remoteUrl ? parseOriginRepositoryFromRemoteUrl(remoteUrl) : null;
   }
 
   async function run(
@@ -1391,10 +1498,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       });
       return result.stdout.trim();
     } catch (error) {
-      throw githubCliRunner.normalizeError(error, {
+      const normalized = githubCliRunner.normalizeError(error, {
         args,
         cwd: runOptions.cwd,
       });
+      if (normalized instanceof GitHubCliMissingError || isGitHubAuthenticationError(normalized)) {
+        authByHost.delete(host ?? "github.com");
+      }
+      throw normalized;
     }
   }
 
@@ -1500,10 +1611,229 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     return Math.ceil(dueAt / GITHUB_POLL_ALIGNMENT_MS) * GITHUB_POLL_ALIGNMENT_MS;
   }
 
+  async function readRepoViewCached(input: {
+    cwd: string;
+    repo?: string;
+    force?: boolean;
+  }): Promise<z.infer<typeof GitHubRepoViewSchema>> {
+    const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
+    // Explicit `gh repo view <owner/name>` depends only on the host and target
+    // repository, so worktrees on the same host share one lookup. Bare
+    // `gh repo view` follows per-clone `gh repo set-default`, so keep it
+    // scoped to `input.cwd`.
+    const key = input.repo
+      ? `${host}\nexplicit\n${input.repo.toLowerCase()}`
+      : `${host}\ndefault\n${input.cwd}`;
+    const now = deps.now();
+    const cachedEntry = repoViewByKey.get(key);
+    if (!input.force && cachedEntry && cachedEntry.expiresAt > now) {
+      return cachedEntry.value;
+    }
+    const existing = inFlightRepoViewByKey.get(key);
+    if (existing && (!input.force || existing.force)) {
+      return existing.promise;
+    }
+    const request = readGitHubRepoView({ cwd: input.cwd, repo: input.repo, run })
+      .then((value) => {
+        if (inFlightRepoViewByKey.get(key)?.promise === request) {
+          repoViewByKey.set(key, { value, expiresAt: deps.now() + ttlMs });
+        }
+        return value;
+      })
+      .finally(() => {
+        if (inFlightRepoViewByKey.get(key)?.promise === request) {
+          inFlightRepoViewByKey.delete(key);
+        }
+      });
+    inFlightRepoViewByKey.set(key, { promise: request, force: input.force === true });
+    return request;
+  }
+
+  async function getRepoViewCached(input: {
+    cwd: string;
+    repo?: string;
+    force?: boolean;
+  }): Promise<z.infer<typeof GitHubRepoViewSchema> | null> {
+    try {
+      return await readRepoViewCached(input);
+    } catch (error) {
+      if (
+        error instanceof GitHubEnterpriseHostProbeError ||
+        error instanceof GitHubCliMissingError ||
+        isGitHubAuthenticationError(error)
+      ) {
+        throw error;
+      }
+      return null;
+    }
+  }
+
+  function clearCwdResponseCaches(cwd: string): void {
+    const cacheKeysToDelete: string[] = [];
+    for (const [key, entry] of cache.entries()) {
+      if (entry.cwd === cwd) {
+        cacheKeysToDelete.push(key);
+      }
+    }
+    for (const key of cacheKeysToDelete) {
+      cache.delete(key);
+    }
+    for (const [key, entry] of inFlight.entries()) {
+      if (entry.cwd === cwd) {
+        inFlight.delete(key);
+      }
+    }
+    const defaultSuffix = `\ndefault\n${cwd}`;
+    const repoViewKeysToDelete: string[] = [];
+    for (const key of repoViewByKey.keys()) {
+      if (key.endsWith(defaultSuffix)) {
+        repoViewKeysToDelete.push(key);
+      }
+    }
+    for (const key of repoViewKeysToDelete) {
+      repoViewByKey.delete(key);
+    }
+    for (const key of inFlightRepoViewByKey.keys()) {
+      if (key.endsWith(defaultSuffix)) {
+        inFlightRepoViewByKey.delete(key);
+      }
+    }
+  }
+
+  function clearCwdRemoteIdentityCaches(cwd: string): void {
+    originRemoteUrlByCwd.delete(cwd);
+    repoHostByCwd.delete(cwd);
+    repoSlugByCwd.delete(cwd);
+    lastKnownRemoteUrlByCwd.delete(cwd);
+  }
+
+  function matchesCachedCwdValue(input: {
+    existing: string | null;
+    next: string | null;
+    caseInsensitive?: boolean;
+  }): boolean {
+    if (input.caseInsensitive) {
+      return input.existing?.toLowerCase() === input.next?.toLowerCase();
+    }
+    return input.existing === input.next;
+  }
+
+  function seedResolvedCwdEntry(input: {
+    targetCache: LRUCache<string, CachedCwdResolution>;
+    cwd: string;
+    value: string | null;
+    expiresAt: number | null;
+    caseInsensitive?: boolean;
+  }): void {
+    const existing = input.targetCache.get(input.cwd);
+    if (
+      existing?.resolved !== undefined &&
+      existing.expiresAt === input.expiresAt &&
+      matchesCachedCwdValue({
+        existing: existing.resolved.value,
+        next: input.value,
+        caseInsensitive: input.caseInsensitive,
+      })
+    ) {
+      return;
+    }
+    input.targetCache.set(input.cwd, {
+      promise: Promise.resolve(input.value),
+      expiresAt: input.expiresAt,
+      resolved: { value: input.value },
+    });
+  }
+
+  function seedGitHubCloudIdentity(cwd: string, remoteUrl: string): void {
+    const location = parseGitRemoteLocation(remoteUrl);
+    if (!location || !isGitHubHost(location.host)) {
+      return;
+    }
+    if (!options.resolveRepoHost) {
+      seedResolvedCwdEntry({
+        targetCache: repoHostByCwd,
+        cwd,
+        value: null,
+        expiresAt: null,
+      });
+    }
+    if (!options.resolveRepoSlug) {
+      const slug = parseGitHubRemoteIdentity(location.path)?.repo ?? null;
+      if (slug) {
+        seedResolvedCwdEntry({
+          targetCache: repoSlugByCwd,
+          cwd,
+          value: slug,
+          expiresAt: null,
+          caseInsensitive: true,
+        });
+      }
+    }
+  }
+
+  function syncRemoteUrlForRead(input: {
+    cwd: string;
+    remoteUrl: string | null | undefined;
+    force?: boolean;
+  }): void {
+    if (input.remoteUrl === undefined) {
+      if (input.force) {
+        clearCwdResponseCaches(input.cwd);
+        clearCwdRemoteIdentityCaches(input.cwd);
+      }
+      return;
+    }
+    syncProvidedRemoteUrl(input.cwd, input.remoteUrl);
+  }
+
+  function getPreviousKnownRemoteUrl(cwd: string): string | null | undefined {
+    const previousKnown = lastKnownRemoteUrlByCwd.get(cwd);
+    if (previousKnown !== undefined) {
+      return previousKnown.value;
+    }
+    const cachedOrigin = originRemoteUrlByCwd.get(cwd);
+    return cachedOrigin?.resolved?.value;
+  }
+
+  function syncProvidedRemoteUrl(cwd: string, remoteUrl: string | null | undefined): void {
+    if (remoteUrl === undefined) {
+      return;
+    }
+    const previousRemoteUrl = getPreviousKnownRemoteUrl(cwd);
+    if (previousRemoteUrl !== undefined && previousRemoteUrl !== remoteUrl) {
+      clearCwdResponseCaches(cwd);
+      clearCwdRemoteIdentityCaches(cwd);
+    }
+    lastKnownRemoteUrlByCwd.set(cwd, { value: remoteUrl });
+    let desiredExpiresAt: number | null = null;
+    if (remoteUrl === null) {
+      const nowMs = deps.now();
+      desiredExpiresAt = nowMs + REPO_HOST_NULL_TTL_MS;
+    }
+    seedResolvedCwdEntry({
+      targetCache: originRemoteUrlByCwd,
+      cwd,
+      value: remoteUrl,
+      expiresAt: desiredExpiresAt,
+    });
+    if (remoteUrl) {
+      seedGitHubCloudIdentity(cwd, remoteUrl);
+    }
+  }
+
+  function isHostPollWaveActive(cwd: string): boolean {
+    const host = peekRepoHost(cwd);
+    return host.settled && activePollWaveHosts.has(host.value ?? "github.com");
+  }
+
   function armGitHubPollTimer(): void {
     let earliest: number | null = null;
     for (const target of pollTargets.values()) {
-      if (target.retainCount <= 0 || target.nextDueAt === null) {
+      if (
+        target.retainCount <= 0 ||
+        target.nextDueAt === null ||
+        isHostPollWaveActive(target.cwd)
+      ) {
         continue;
       }
       if (earliest === null || target.nextDueAt < earliest) {
@@ -1511,6 +1841,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       }
     }
     for (const watch of watchedRequests.values()) {
+      if (activePollWaveHosts.has(watch.host)) continue;
       const dueAt = Math.max(watch.nextDueAt, pollPausedUntilByHost.get(watch.host) ?? 0);
       if (Number.isFinite(dueAt) && (earliest === null || dueAt < earliest)) earliest = dueAt;
     }
@@ -1530,89 +1861,114 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     );
   }
 
-  async function flushDueGitHubPolls(): Promise<void> {
-    const now = deps.now();
+  function dequeueDuePollTargets(now: number): {
+    due: GitHubPollTarget[];
+    exactGroups: Map<string, string[]>;
+  } {
     const due: GitHubPollTarget[] = [];
     for (const target of pollTargets.values()) {
-      if (target.retainCount > 0 && target.nextDueAt !== null && target.nextDueAt <= now) {
-        target.nextDueAt = null;
-        target.pollCycleStartedAt = now;
-        due.push(target);
+      if (target.retainCount <= 0 || target.nextDueAt === null || target.nextDueAt > now) {
+        continue;
       }
+      // Leave due targets in place while a wave for their host is running so
+      // staggered arrivals coalesce into one batched wave on completion.
+      if (isHostPollWaveActive(target.cwd)) {
+        continue;
+      }
+      target.nextDueAt = null;
+      target.pollCycleStartedAt = now;
+      due.push(target);
     }
     const exactGroups = new Map<string, string[]>();
     for (const [url, watch] of watchedRequests) {
+      if (activePollWaveHosts.has(watch.host)) continue;
       if (Math.max(watch.nextDueAt, pollPausedUntilByHost.get(watch.host) ?? 0) > now) continue;
       watch.nextDueAt = Infinity;
       const group = exactGroups.get(watch.host) ?? [];
       group.push(url);
       exactGroups.set(watch.host, group);
     }
+    return { due, exactGroups };
+  }
+
+  function deferUnsettledPollTarget(target: GitHubPollTarget): void {
+    target.pollCycleStartedAt = null;
+    void Promise.all([
+      resolveRepoHostCached(target.cwd).catch(() => null),
+      resolveRepoSlugCached(target.cwd),
+    ]).then(() => {
+      if (target.retainCount > 0 && target.nextDueAt === null) {
+        // A non-zero delay rejoins the shared polling grid.
+        scheduleGitHubPollAfter(target, 1);
+      }
+      return undefined;
+    });
+  }
+
+  async function flushDueGitHubPolls(): Promise<void> {
+    const now = deps.now();
+    const { due, exactGroups } = dequeueDuePollTargets(now);
     armGitHubPollTimer();
 
-    const legacyTargets: GitHubPollTarget[] = [];
-    const batchGroups = new Map<string, GitHubBatchPollEntry[]>();
+    const batchGroups = new Map<string, GitHubPollTarget[]>();
     for (const target of due) {
-      if (target.retainCount <= 0) {
-        continue;
-      }
+      if (target.retainCount <= 0) continue;
       const host = peekRepoHost(target.cwd);
-      const slug = peekRepoSlug(target.cwd);
-      if (!host.settled || !slug.settled) {
-        target.pollCycleStartedAt = null;
-        void Promise.all([
-          resolveRepoHostCached(target.cwd).catch(() => null),
-          resolveRepoSlugCached(target.cwd),
-        ]).then(() => {
-          if (target.retainCount > 0 && target.nextDueAt === null) {
-            // A non-zero delay rejoins the shared polling grid.
-            scheduleGitHubPollAfter(target, 1);
-          }
-          return undefined;
-        });
-        continue;
-      }
-      const [owner, name, extra] = slug.value?.split("/") ?? [];
-      // A cwd with no origin slug polls through the legacy per-target path;
-      // batch grouping needs a complete owner/name identity.
-      if (!owner || !name || extra !== undefined) {
-        legacyTargets.push(target);
+      if (!host.settled || !repoSlugByCwd.get(target.cwd)?.resolved) {
+        deferUnsettledPollTarget(target);
         continue;
       }
       const key = host.value ?? "github.com";
       const group = batchGroups.get(key) ?? [];
-      group.push({
-        target,
-        host: key,
-        originOwner: owner,
-        originName: name,
-        owner,
-        name,
-      });
+      group.push(target);
       batchGroups.set(key, group);
     }
 
     const hosts = new Set([...batchGroups.keys(), ...exactGroups.keys()]);
-    await Promise.all([
-      ...legacyTargets.map((target) => runGitHubPoll(target)),
-      ...[...hosts].map((host) =>
-        runGitHubPollWave(host, batchGroups.get(host) ?? [], exactGroups.get(host) ?? [], now),
+    for (const host of hosts) {
+      activePollWaveHosts.add(host);
+    }
+    await Promise.all(
+      [...hosts].map((host) =>
+        runGitHubPollWave(
+          host,
+          batchGroups.get(host) ?? [],
+          exactGroups.get(host) ?? [],
+          now,
+        ).finally(() => {
+          activePollWaveHosts.delete(host);
+          armGitHubPollTimer();
+        }),
       ),
-    ]);
+    );
   }
 
   async function runGitHubPollWave(
     host: string,
-    entries: GitHubBatchPollEntry[],
+    targets: GitHubPollTarget[],
     urls: string[],
     startedAt: number,
   ): Promise<void> {
+    // Refresh expired defaults together within this host's wave, without
+    // shifting individual workspaces to another polling tick.
+    const slugs = await Promise.all(targets.map((target) => resolveRepoSlugCached(target.cwd)));
+    const legacyTargets: GitHubPollTarget[] = [];
+    const entries: GitHubBatchPollEntry[] = [];
+    for (const [index, target] of targets.entries()) {
+      if (target.retainCount <= 0) continue;
+      const [owner, name, extra] = slugs[index]?.split("/") ?? [];
+      if (!owner || !name || extra !== undefined) {
+        legacyTargets.push(target);
+        continue;
+      }
+      entries.push({ target, host, originOwner: owner, originName: name, owner, name });
+    }
     const read = createCoDueGitHubPollReader(host);
     if (urls.length && host !== "github.com" && !authenticatedWatchHosts.has(host)) {
       const authenticating = urls.map((url) => [url, watchedRequests.get(url)] as const);
       try {
         await run(
-          ["auth", "status", "--hostname", host],
+          githubHostAuthArgs(host),
           { cwd: process.cwd(), envOverlay: watchAuthProbeEnv },
           host,
         );
@@ -1636,6 +1992,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     );
     const exactSlots = GITHUB_POLL_BATCH_MAX - workspaceSlots;
     await Promise.all([
+      ...legacyTargets.map((target) => runGitHubPoll(target)),
       runGitHubPollGroup(entries, startedAt, read, workspaceSlots),
       runWatchedChangeRequests(host, urls, startedAt, read, exactSlots),
     ]);
@@ -1664,8 +2021,15 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
               current.length === 1 ? current[0]!.query.name : "PaseoMixedPullRequestPoll";
             const selections = current.flatMap((item) => item.selections);
             const fragments = current.flatMap(({ query }) => query.fragments ?? []).join("\n");
-            const graphql = renderGitHubPollQuery(name, selections, fragments);
-            return run(["api", "graphql", "-f", `query=${graphql}`], { cwd }, host);
+            const send = (fields: string) => {
+              const graphql = renderGitHubPollQuery(name, selections, fields);
+              return run(["api", "graphql", "-f", `query=${graphql}`], { cwd }, host);
+            };
+            return send(fragments).catch((error: unknown) => {
+              if (!fragments.includes(MERGE_QUEUE_FIELDS) || !isUnsupportedMergeQueueField(error))
+                throw error;
+              return send(fragments.replace(MERGE_QUEUE_FIELDS, ""));
+            });
           },
           () => run(["api", "rate_limit"], { cwd }, host),
         );
@@ -1723,8 +2087,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             selections: () =>
               selections.filter(({ url }) => isObserved(url)).map(({ graphql }) => graphql),
           });
-          if (!response.rateLimit)
-            throw new Error("GitHub returned no rate limit for the polling request.");
           const data = { ...response.aliases };
           const errors = z
             .array(z.object({ path: z.array(z.union([z.string(), z.number()])).optional() }))
@@ -1739,8 +2101,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           return data;
         },
         batchSize: GITHUB_POLL_BATCH_MAX,
+        knownActivityRevisions: (url) => watching.get(url)?.callbacks.knownActivityRevisions?.(),
         onChecks: (url, headSha, contexts) => checks.get(url)!({ headSha, contexts }),
-        knownActivity: (url) => watching.get(url)?.callbacks.knownActivity?.(),
         firstBatchSize,
         isObserved,
       });
@@ -2029,16 +2391,15 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       }
       const frozenKey =
         node.state !== "OPEN" && node.headRefOid.length > 0
-          ? `${entry.owner}/${entry.name}#${node.number}@${node.headRefOid}`
+          ? `${entry.host}\n${entry.owner}/${entry.name}#${node.number}@${node.headRefOid}`
           : null;
       const cachedRollup = frozenKey ? frozenPullRequestChecksCache.get(frozenKey) : undefined;
-      if (frozenKey && cachedRollup) {
-        rememberFrozenPullRequestChecks(frozenKey, cachedRollup);
+      if (cachedRollup && cachedRollup.expiresAt > deps.now()) {
         finalizeBatchPollTarget({
           entry,
           node,
           repository: repository.data,
-          rollup: cachedRollup,
+          rollup: cachedRollup.rollup,
           startedAt: input.startedAt,
         });
       } else {
@@ -2128,6 +2489,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   ): Promise<void> {
     const resolved = await Promise.all(
       pending.map(async (item) => {
+        if (item.entry.target.retainCount <= 0) return null;
         const { host, owner, name } = item.entry;
         const url = `https://${host}/${owner.toLowerCase()}/${name.toLowerCase()}/pull/${item.node.number}`;
         const watch = watchedRequests.get(url)?.checks;
@@ -2188,7 +2550,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       (check) => check.status === "pending",
     );
     if (item.cacheKey && !hasPendingChecks) {
-      rememberFrozenPullRequestChecks(item.cacheKey, rollup);
+      const expiresAt =
+        item.entry.host === "github.com"
+          ? Infinity
+          : deps.now() + ENTERPRISE_FROZEN_PR_CHECKS_TTL_MS;
+      frozenPullRequestChecksCache.set(item.cacheKey, { rollup, expiresAt });
     }
     finalizeBatchPollTarget({
       entry: item.entry,
@@ -2197,18 +2563,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       rollup,
       startedAt,
     });
-  }
-
-  function rememberFrozenPullRequestChecks(key: string, rollup: unknown[]): void {
-    frozenPullRequestChecksCache.delete(key);
-    frozenPullRequestChecksCache.set(key, rollup);
-    while (frozenPullRequestChecksCache.size > FROZEN_PR_CHECKS_CACHE_MAX_ENTRIES) {
-      const oldestKey = frozenPullRequestChecksCache.keys().next().value;
-      if (!oldestKey) {
-        break;
-      }
-      frozenPullRequestChecksCache.delete(oldestKey);
-    }
   }
 
   function finalizeBatchPollTarget(input: {
@@ -2240,6 +2594,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       status = built ? { ...built, forgeSpecific: { forge: "github", ...facts } } : null;
     }
     const cacheKey = getPollTargetKey(entry.target);
+    // Drop stale results from a poll target that was unsubscribed or replaced
+    // (e.g., origin changed while the wave was in flight).
+    if (entry.target.retainCount <= 0 || pollTargets.get(cacheKey) !== entry.target) {
+      return;
+    }
     // A direct or forced read can finish between this batch becoming due and
     // its checks query returning. Its cache write is newer than this cycle, so
     // converge on it instead of overwriting fresher data with the batch's.
@@ -2412,7 +2771,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         args: { number: input.number },
         readOptions: input,
         load: async () => {
-          const repo = await getGitHubRepoView({ cwd: input.cwd, run });
+          const repo = await getRepoViewCached({ cwd: input.cwd, force: input.force === true });
           const owner = repo?.owner?.login;
           const name = repo?.name;
           if (!owner || !name) {
@@ -2443,6 +2802,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     getCurrentPullRequestStatus(input) {
+      syncRemoteUrlForRead({
+        cwd: input.cwd,
+        remoteUrl: resolveForgeRemoteUrl(input),
+        force: input.force === true,
+      });
       return cached({
         cwd: input.cwd,
         method: "getCurrentPullRequestStatus",
@@ -2461,6 +2825,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             headRepositoryOwner: input.headRepositoryOwner,
             currentBranch: input.currentBranch,
             resolveOriginRepo: () => resolveRepoSlugCached(input.cwd),
+            readRepoView: (repo) =>
+              getRepoViewCached({ cwd: input.cwd, repo, force: input.force === true }),
             run,
           });
           return addCurrentPullRequestGithubFacts({ cwd: input.cwd, status, run });
@@ -2677,6 +3043,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       if (input.force && !input.reason) {
         throw new Error("ForgeService forced read requires a reason");
       }
+      syncRemoteUrlForRead({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        force: input.force === true,
+      });
 
       const kinds = normalizeForgeSearchKinds(input.kinds);
       const shouldFetchIssues = kinds.includes("issue");
@@ -2775,14 +3146,15 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     async createPullRequest(input) {
-      const origin = await deps.resolveOriginRepository(input.cwd);
+      // Mutation path: always read fresh origin config rather than a cached URL
+      // so a `git remote set-url` without invalidate() never posts to the old repo.
+      const origin = await resolveFreshOriginRepository(input.cwd);
       let slug = origin;
       if (origin) {
         // Only a configured default overrides origin. gh repo view also
         // selects remotes by name, even when the user has set no default.
         try {
-          const selected = await run(["repo", "set-default", "--view"], { cwd: input.cwd });
-          slug = parseGitHubRemoteIdentity(selected)?.repo ?? origin;
+          slug = await selectedRepository(input.cwd, origin);
         } catch (error) {
           if (!(error instanceof GitHubCommandError)) throw error;
         }
@@ -2855,12 +3227,16 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         args: {},
         readOptions: input,
         load: async () => {
-          const repo = await deps.resolveOriginRepository(input.cwd);
+          const repo = await resolveOriginRepositoryCached(input.cwd);
           if (!repo) {
             return null;
           }
           // A failed lookup must reject: "no parent" is cached as a final answer.
-          const view = await readGitHubRepoView({ cwd: input.cwd, repo, run });
+          const view = await readRepoViewCached({
+            cwd: input.cwd,
+            repo,
+            force: input.force === true,
+          });
           const parentOwner = view.parent?.owner?.login;
           const parentName = view.parent?.name;
           return parentOwner && parentName ? `${parentOwner}/${parentName}` : null;
@@ -2868,30 +3244,53 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       });
     },
 
-    isAuthenticated(input) {
-      return cached({
+    async isAuthenticated(input) {
+      if (input.force && !input.reason) {
+        throw new Error("ForgeService forced read requires a reason");
+      }
+      syncRemoteUrlForRead({
         cwd: input.cwd,
-        method: "isAuthenticated",
-        args: {},
-        readOptions: input,
-        load: async () => {
-          try {
-            await run(["auth", "status"], { cwd: input.cwd });
-            return true;
-          } catch (error) {
-            if (isGitHubAuthenticationError(error)) {
-              throw error;
-            }
-            if (error instanceof GitHubCommandError && isAuthFailureText(error.stderr)) {
-              throw new GitHubAuthenticationError({ stderr: error.stderr });
-            }
+        remoteUrl: input.remoteUrl,
+        force: input.force === true,
+      });
+      const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
+      const cachedAuth = authByHost.get(host);
+      if (!input.force && cachedAuth && cachedAuth.expiresAt > deps.now()) {
+        return true;
+      }
+      const existing = inFlightAuthByHost.get(host);
+      if (existing && (!input.force || existing.force)) {
+        return existing.promise;
+      }
+      let request!: Promise<boolean>;
+      request = (async () => {
+        try {
+          await run(githubHostAuthArgs(host), { cwd: input.cwd });
+          if (inFlightAuthByHost.get(host)?.promise === request) {
+            authByHost.set(host, { expiresAt: deps.now() + ttlMs });
+          }
+          return true;
+        } catch (error) {
+          authByHost.delete(host);
+          if (isGitHubAuthenticationError(error)) {
             throw error;
           }
-        },
-      });
+          if (error instanceof GitHubCommandError && isAuthFailureText(error.stderr)) {
+            throw new GitHubAuthenticationError({ stderr: error.stderr });
+          }
+          throw error;
+        } finally {
+          if (inFlightAuthByHost.get(host)?.promise === request) {
+            inFlightAuthByHost.delete(host);
+          }
+        }
+      })();
+      inFlightAuthByHost.set(host, { promise: request, force: input.force === true });
+      return request;
     },
 
     retainCurrentPullRequestStatusPoll(input) {
+      syncProvidedRemoteUrl(input.cwd, input.pollRemoteUrl);
       const key = getPollTargetKey(input);
       let target = pollTargets.get(key);
       if (!target) {
@@ -2957,20 +3356,22 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     invalidate(input) {
       // Local checkout mutations that can alter the current PR identity or PR status
       // must call this with the affected cwd before broadcasting fresh git state.
-      for (const [key, entry] of cache.entries()) {
-        if (entry.cwd === input.cwd) {
-          cache.delete(key);
-        }
+      clearCwdResponseCaches(input.cwd);
+      const cachedHostEntry = repoHostByCwd.get(input.cwd);
+      const hostToInvalidate = cachedHostEntry?.resolved
+        ? (cachedHostEntry.resolved.value ?? "github.com")
+        : "github.com";
+      authByHost.delete(hostToInvalidate);
+      inFlightAuthByHost.delete(hostToInvalidate);
+      const cachedSlug = repoSlugByCwd.get(input.cwd)?.resolved?.value;
+      if (cachedSlug) {
+        const explicitRepoKey = `${hostToInvalidate}\nexplicit\n${cachedSlug.toLowerCase()}`;
+        repoViewByKey.delete(explicitRepoKey);
+        inFlightRepoViewByKey.delete(explicitRepoKey);
       }
-      for (const [key, entry] of inFlight.entries()) {
-        if (entry.cwd === input.cwd) {
-          inFlight.delete(key);
-        }
-      }
-      // Drop the cached host and slug so a changed remote re-resolves GH_HOST
-      // and the batch-poll repository identity instead of reusing stale ones.
-      repoHostByCwd.delete(input.cwd);
-      repoSlugByCwd.delete(input.cwd);
+      // Drop the cached remote, host, and slug so a changed remote re-resolves
+      // GH_HOST and the batch-poll repository identity instead of reusing stale ones.
+      clearCwdRemoteIdentityCaches(input.cwd);
     },
 
     changeRequests: {
@@ -3013,6 +3414,16 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       pollRepositoryRedirects.clear();
       pollPausedUntilByHost.clear();
       rateLimitResetLoads.clear();
+      cache.clear();
+      repoViewByKey.clear();
+      originRemoteUrlByCwd.clear();
+      repoHostByCwd.clear();
+      repoSlugByCwd.clear();
+      lastKnownRemoteUrlByCwd.clear();
+      authByHost.clear();
+      checkLogTailCache.clear();
+      frozenPullRequestChecksCache.clear();
+      ownedMetadataReader?.clear();
     },
   };
 
@@ -3133,50 +3544,86 @@ function isGitHubStatusPending(status: CurrentPullRequestStatus | null): boolean
   return status.checks.some((check) => check.status === "pending");
 }
 
-async function resolveGhPath(): Promise<string | null> {
-  return findExecutable("gh");
-}
-
 /**
  * Detect whether a self-hosted host is GitHub Enterprise Server by asking the
  * local gh CLI whether it is already authenticated to that exact hostname.
  * Cloud github.com short-circuits via the registry's host match before this runs.
  */
 export async function probeGitHubHost(host: string): Promise<boolean> {
-  return probeGitHubAuthStatus(host);
+  try {
+    return await probeGitHubHostAuthentication(host);
+  } catch {
+    return false;
+  }
 }
 
-async function probeGitHubAuthStatus(host: string): Promise<boolean> {
-  return probeHostViaCliAuthStatus({
-    cli: "gh",
-    host,
-    envOverlay: { ...GITHUB_ENV, GH_PROMPT_DISABLED: "1" },
+// gh api uses the active login, just like the repository commands it gates.
+function githubHostAuthArgs(host: string): string[] {
+  return ["api", "--hostname", host, "--silent", "user"];
+}
+
+async function probeGitHubHostAuthentication(host: string): Promise<boolean> {
+  return runWithResolvedCliPath({
+    resolvePath: createForgeCliPathResolver("gh"),
+    createMissingError: () => new GitHubCliMissingError(),
+    run: async (ghPath) => {
+      // Without a login for the host, gh api sends the request anonymously, and a server that
+      // answers 200 to every path would pass as GitHub Enterprise.
+      if (!(await hasGitHubHostLogin(ghPath, host))) {
+        return false;
+      }
+
+      const args = githubHostAuthArgs(host);
+      try {
+        await execCommand(ghPath, args, {
+          envOverlay: { ...GITHUB_ENV, GH_PROMPT_DISABLED: "1" },
+          timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+          killSignal: "SIGKILL",
+        });
+        return true;
+      } catch (error) {
+        if (isExecutableLaunchFailure(error)) {
+          throw error;
+        }
+        const normalized = githubCliRunner.normalizeError(error, {
+          args,
+          cwd: process.cwd(),
+          timeoutMs: CLI_AUTH_PROBE_TIMEOUT_MS,
+        });
+        if (isGitHubAuthenticationError(normalized)) {
+          return false;
+        }
+        throw new GitHubEnterpriseHostProbeError({ host, cause: normalized });
+      }
+    },
   });
 }
 
-async function probeGitHubAuthStatusForRouting(host: string): Promise<boolean> {
-  const ghPath = await findExecutable("gh");
-  if (!ghPath) {
-    throw new GitHubCliMissingError();
-  }
-
-  const args = ["auth", "status", "--hostname", host];
+async function hasGitHubHostLogin(ghPath: string, host: string): Promise<boolean> {
+  const args = ["auth", "token", "--hostname", host];
   try {
     await execCommand(ghPath, args, {
       envOverlay: { ...GITHUB_ENV, GH_PROMPT_DISABLED: "1" },
       timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+      killSignal: "SIGKILL",
     });
     return true;
   } catch (error) {
-    const normalized = githubCliRunner.normalizeError(error, {
-      args,
-      cwd: process.cwd(),
-      timeoutMs: CLI_AUTH_PROBE_TIMEOUT_MS,
-    });
-    if (isGitHubAuthenticationError(normalized)) {
-      return false;
+    if (isExecutableLaunchFailure(error)) {
+      throw error;
     }
-    throw new GitHubEnterpriseHostProbeError({ host, cause: normalized });
+    const stderr = String((error as { stderr?: unknown }).stderr ?? "");
+    if (/no oauth token/i.test(stderr)) return false;
+    // gh before 2.17 has no `auth token`, so only the API probe below can decide.
+    if (/unknown (command|flag)/i.test(stderr)) return true;
+    throw new GitHubEnterpriseHostProbeError({
+      host,
+      cause: githubCliRunner.normalizeError(error, {
+        args,
+        cwd: process.cwd(),
+        timeoutMs: CLI_AUTH_PROBE_TIMEOUT_MS,
+      }),
+    });
   }
 }
 
@@ -3314,11 +3761,14 @@ function isGitHubRateLimitError(error: unknown): boolean {
 async function loadCurrentPullRequestView(
   options: CurrentPullRequestLookup & {
     resolveOriginRepo(): Promise<string | null>;
+    readRepoView?(repo?: string): Promise<z.infer<typeof GitHubRepoViewSchema> | null>;
     run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   },
 ): Promise<CurrentPullRequestStatus | null> {
+  const fetchRepoView =
+    options.readRepoView ?? ((repo?: string) => getGitHubRepoView({ ...options, repo }));
   let repoRead: ReturnType<typeof getGitHubRepoView> | undefined;
-  const readRepo = () => (repoRead ??= getGitHubRepoView(options));
+  const readRepo = () => (repoRead ??= fetchRepoView());
   const status = await resolveCurrentPullRequestView({ ...options, readRepo });
   if (!status || status.state === "open") {
     return status;
@@ -3329,7 +3779,7 @@ async function loadCurrentPullRequestView(
   const repoName = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
   const origin =
     originRepo && originRepo.toLowerCase() !== repoName?.toLowerCase()
-      ? await getGitHubRepoView({ ...options, repo: originRepo })
+      ? await fetchRepoView(originRepo)
       : await readRepo();
   return isOnDefaultBranch(options, origin?.defaultBranchRef?.name) ? null : status;
 }
@@ -3587,41 +4037,17 @@ async function runCurrentPullRequestStatusCommand(options: {
   }
 }
 
-async function resolveGitHubSlugFromOrigin(cwd: string): Promise<string | null> {
-  let stdout: string;
-  try {
-    ({ stdout } = await runGitCommand(["config", "--get", "remote.origin.url"], {
-      cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-      timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
-    }));
-  } catch {
-    return null;
-  }
-  return parseGitHubRemoteUrl(stdout.trim())?.repo ?? null;
-}
-
-async function resolveOriginRepositoryPath(cwd: string): Promise<string | null> {
-  let stdout: string;
-  try {
-    ({ stdout } = await runGitCommand(["config", "--get", "remote.origin.url"], {
-      cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-      timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
-    }));
-  } catch {
-    return null;
-  }
-  const location = parseGitRemoteLocation(stdout.trim());
+function parseOriginRepositoryFromRemoteUrl(remoteUrl: string): string | null {
+  const location = parseGitRemoteLocation(remoteUrl);
   return location ? (parseGitHubRemoteIdentity(location.path)?.repo ?? null) : null;
 }
 
 async function listRemotesForRepository(cwd: string, repo: string): Promise<string[]> {
   let stdout: string;
   try {
-    ({ stdout } = await runGitCommand(["config", "--get-regexp", "^remote\\..+\\.url$"], {
+    ({ stdout } = await runGitHubRemotesGit(["config", "--get-regexp", "^remote\\..+\\.url$"], {
       cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
       timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
       acceptExitCodes: [0, 1],
     }));
@@ -3957,6 +4383,11 @@ function toPullRequestCheckoutTarget(
   }
   const remoteNames =
     repositoryRemoteNames.length > 0 ? repositoryRemoteNames : ["origin", "upstream"];
+  const headRepository = {
+    headOwnerLogin: pullRequest.headRepositoryOwner?.login || null,
+    headRepositorySshUrl: pullRequest.headRepository?.sshUrl || null,
+    headRepositoryUrl: pullRequest.headRepository?.url || null,
+  };
   return {
     number: pullRequest.number,
     baseRefName: pullRequest.baseRefName,
@@ -3965,11 +4396,12 @@ function toPullRequestCheckoutTarget(
       remoteName,
       remoteRef: `refs/pull/${pullRequest.number}/head`,
     })),
-    headOwnerLogin: pullRequest.headRepositoryOwner?.login || null,
-    headRepositorySshUrl: pullRequest.headRepository?.sshUrl || null,
-    headRepositoryUrl: pullRequest.headRepository?.url || null,
+    ...headRepository,
     isCrossRepository: pullRequest.isCrossRepository,
     headRefKind: "branch",
+    headTrust: pullRequest.isCrossRepository
+      ? { trusted: false, headRepository: describeHeadRepository(headRepository) }
+      : { trusted: true },
   };
 }
 
@@ -4428,21 +4860,12 @@ function toCurrentPullRequestStatus(
   };
 }
 
-async function resolveGitHubEnterpriseHost(cwd: string): Promise<string | null> {
-  let stdout: string;
-  try {
-    ({ stdout } = await runGitCommand(["config", "--get", "remote.origin.url"], {
-      cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-      timeout: 5_000,
-    }));
-  } catch {
-    return null;
-  }
-
-  const location = parseGitRemoteLocation(stdout.trim());
+async function resolveGitHubEnterpriseHostFromRemoteUrl(
+  remoteUrl: string,
+): Promise<{ host: string | null; authoritative: boolean }> {
+  const location = parseGitRemoteLocation(remoteUrl);
   if (!location) {
-    return null;
+    return { host: null, authoritative: false };
   }
   let host = location.host;
   if (!isGitHubHost(host) && (location.transport === "scp" || location.transport === "ssh")) {
@@ -4453,10 +4876,10 @@ async function resolveGitHubEnterpriseHost(cwd: string): Promise<string | null> 
   // github.com (including via ssh alias) needs no GH_HOST — gh defaults there.
   // Only a self-hosted/Enterprise host must be passed explicitly.
   if (isGitHubHost(host)) {
-    return null;
+    return { host: null, authoritative: true };
   }
-  if (await probeGitHubAuthStatusForRouting(host)) {
-    return host;
+  if (await probeGitHubHostAuthentication(host)) {
+    return { host, authoritative: true };
   }
   // A non-cloud (Enterprise) host that isn't authenticated must NOT resolve to
   // "no host": that would let gh default to github.com and silently query the
@@ -4528,7 +4951,7 @@ function buildPullRequestCheck(
         ? { workflowRunId: context.checkSuite.workflowRun.databaseId }
         : {}),
       ...formatCheckRunDuration(context, nowMs),
-      recency: getCheckRunRecency(context),
+      recency: githubCheckRunRecency(context),
     };
   }
   if (context.__typename === "StatusContext") {
@@ -4576,14 +4999,6 @@ function mapStatusContextState(state: unknown): PullRequestCheckStatus {
     default:
       return "pending";
   }
-}
-
-function getCheckRunRecency(context: PullRequestCheckRunNode): number {
-  const workflowRunId = context.checkSuite?.workflowRun?.databaseId;
-  if (typeof workflowRunId === "number") {
-    return workflowRunId;
-  }
-  return parseOptionalTime(context.completedAt ?? context.startedAt ?? null);
 }
 
 /**

@@ -1,9 +1,6 @@
-import type { ITheme } from "@xterm/xterm";
 import type { TerminalCell } from "@getpaseo/protocol/messages";
 import { PASEO_TERMINAL_STYLE_FLAGS } from "../../../modules/paseo-terminal/contract";
-
-import { darkTheme } from "@/styles/theme";
-import { toXtermTheme } from "@/utils/to-xterm-theme";
+import type { TerminalTheme } from "../../components/terminal-emulator-contract";
 
 const ANSI_THEME_KEYS = [
   "black",
@@ -45,18 +42,16 @@ export interface TerminalCellStyleResolver {
   resolve(cell: TerminalCell): ResolvedCellStyle;
 }
 
-export const DEFAULT_TERMINAL_THEME = toXtermTheme(darkTheme.colors.terminal);
-
 export const NATIVE_TERMINAL_SELECTION_COLORS = {
   background: 0x472684ff,
 } as const;
 
-function build256Palette(theme: ITheme): number[] {
+function build256Palette(theme: TerminalTheme): number[] {
   const palette = Array.from({ length: 256 }, () => OPAQUE_BLACK);
 
   for (let index = 0; index < ANSI_THEME_KEYS.length; index += 1) {
     const key = ANSI_THEME_KEYS[index];
-    palette[index] = parseTerminalColor(theme[key] ?? DEFAULT_TERMINAL_THEME[key], OPAQUE_BLACK);
+    palette[index] = parseTerminalColor(theme[key], OPAQUE_BLACK);
   }
 
   for (let red = 0; red < CUBE_LEVELS.length; red += 1) {
@@ -159,16 +154,10 @@ function cellFlags(cell: TerminalCell): number {
   return flags;
 }
 
-export function createTerminalCellStyleResolver(theme: ITheme): TerminalCellStyleResolver {
+export function createTerminalCellStyleResolver(theme: TerminalTheme): TerminalCellStyleResolver {
   const palette = build256Palette(theme);
-  const foregroundColor = parseTerminalColor(
-    theme.foreground ?? DEFAULT_TERMINAL_THEME.foreground,
-    0xfffafafa,
-  );
-  const backgroundColor = parseTerminalColor(
-    theme.background ?? DEFAULT_TERMINAL_THEME.background,
-    0xff181b1a,
-  );
+  const foregroundColor = parseTerminalColor(theme.foreground, 0xfffafafa);
+  const backgroundColor = parseTerminalColor(theme.background, 0xff181b1a);
   const cursorColor = parseTerminalColor(theme.cursor, foregroundColor);
 
   return {

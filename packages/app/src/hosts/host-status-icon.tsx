@@ -96,6 +96,10 @@ function backdropStyle(backdrop: SurfaceBackdrop): ViewStyle {
       return styles.backdropSurface1;
     case "surface2":
       return styles.backdropSurface2;
+    case "surfaceHover":
+      return styles.backdropSurfaceHover;
+    case "surfaceSelected":
+      return styles.backdropSurfaceSelected;
     case "surfaceSidebar":
       return styles.backdropSurfaceSidebar;
     case "surfaceSidebarHover":
@@ -154,6 +158,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   backdropSurface2: {
     borderColor: theme.colors.surface2,
+  },
+  backdropSurfaceHover: {
+    borderColor: theme.colors.surfaceHover,
+  },
+  backdropSurfaceSelected: {
+    borderColor: theme.colors.surfaceSelected,
   },
   backdropSurfaceSidebar: {
     borderColor: theme.colors.surfaceSidebar,

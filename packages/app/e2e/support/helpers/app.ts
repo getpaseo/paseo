@@ -38,6 +38,11 @@ export const openSettings = async (page: Page) => {
   await expect(page).toHaveURL(/\/settings\/general$/);
 };
 
+export async function openSettingsWithShortcut(page: Page): Promise<void> {
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(page).toHaveURL(/\/settings\/general$/);
+}
+
 export const setWorkingDirectory = async (page: Page, directory: string) => {
   const workingDirectorySelect = page
     .locator('[data-testid="working-directory-select"]:visible')
@@ -399,7 +404,7 @@ export const selectMode = async (page: Page, mode: string) => {
   }
 
   // Wait for the mode dropdown to open
-  const searchInput = page.getByRole("textbox", { name: /search mode/i });
+  const searchInput = page.getByRole("combobox", { name: /search mode/i });
   await expect(searchInput).toBeVisible({ timeout: 10000 });
 
   // Type to filter modes

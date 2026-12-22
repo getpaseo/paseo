@@ -1,15 +1,18 @@
 import React, { createContext, useContext, useCallback, useMemo } from "react";
 import type { ReactNode } from "react";
-import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BottomSheetScrollView } from "@gorhom/bottom-sheet";
-import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
 import {
   IsolatedBottomSheetModal,
   type ContextBridge,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
-import { SheetHeaderView, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import {
+  SheetBottomInset,
+  SheetHeaderView,
+  type SheetHeader,
+} from "@/components/adaptive-modal-sheet";
 import { ICON_SIZE } from "@/styles/theme";
 import type { ToolCallIconComponent } from "@/utils/tool-call-icon";
 import { ToolCallDetailsContent } from "./tool-call-details";
@@ -18,6 +21,7 @@ import { ToolCallDetailsContent } from "./tool-call-details";
 
 export interface ToolCallSheetData {
   toolName: string;
+  mcp?: McpToolIdentity;
   displayName: string;
   summary?: string;
   detail?: ToolCallDetail;
@@ -147,6 +151,7 @@ interface ToolCallSheetContentProps {
 function ToolCallSheetContent({ data, onClose }: ToolCallSheetContentProps) {
   const {
     toolName,
+    mcp,
     displayName,
     detail,
     errorText,
@@ -162,20 +167,21 @@ function ToolCallSheetContent({ data, onClose }: ToolCallSheetContentProps) {
   );
 
   return (
-    <View style={styles.container}>
+    <SheetBottomInset style={styles.container}>
       <SheetHeaderView header={header} onClose={onClose} closeTestID="tool-call-sheet-close" />
 
       {/* Content */}
       <BottomSheetScrollView style={styles.content} contentContainerStyle={styles.contentContainer}>
         <ToolCallDetailsContent
           toolName={toolName}
+          mcp={mcp}
           detail={detail}
           errorText={errorText}
           fillAvailableHeight
           showLoadingSkeleton={showLoadingSkeleton}
         />
       </BottomSheetScrollView>
-    </View>
+    </SheetBottomInset>
   );
 }
 

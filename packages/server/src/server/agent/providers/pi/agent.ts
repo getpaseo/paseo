@@ -1,3 +1,4 @@
+import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
   MessageContentStream,
@@ -27,6 +28,8 @@ import {
   type AgentPersistenceHandle,
   type AgentPromptInput,
   type AgentProvider,
+  type AgentResumePurpose,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentRunOptions,
   type AgentRunResult,
@@ -37,6 +40,7 @@ import {
   type AgentSlashCommand,
   type AgentSlashCommandKind,
   type AgentStreamEvent,
+  type AgentTimelineItem,
   type FetchCatalogOptions,
   type SteerActiveTurnOptions,
   type SteerResult,
@@ -98,6 +102,11 @@ import {
   resolveAllowedExtensionUiAnswer,
 } from "./extension-ui-answer.js";
 import { resolveResumeProcessCwd } from "../resume-process-cwd.js";
+import {
+  formatResumeModelId as modelToId,
+  parseResumeModelReference,
+  reconcileResumedModel,
+} from "../resume-model.js";
 import { revertPiConversation } from "./rewind.js";
 import {
   copyPiSessionFileWithCwd,
@@ -111,6 +120,7 @@ import type {
   PiAgentMessage,
   PiImageContent,
   PiModel,
+  PiPromptAck,
   PiRpcSlashCommand,
   PiRuntimeEvent,
   PiSessionState,
@@ -119,11 +129,19 @@ import type {
 import { PiUsagePoller, type PiUsagePollScheduler } from "./usage-poller.js";
 import { PiFirstTokenTimer, piReplyStep, piSessionMetrics } from "./metrics.js";
 import { type MeasuredStep, measuredTurnMetrics, TurnMeter } from "../turn-metrics.js";
+import {
+  renderPiPaseoToolsExtensionBridge,
+  startPiPaseoToolBridge,
+  type PiPaseoToolExtensionConfig,
+} from "./host-tools.js";
+import type { PaseoToolCatalog } from "../../tools/types.js";
 import { createSessionMetricsReporter } from "../metrics.js";
 import {
+  extractTextFromToolResult,
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
+  resolvePiToolMcpIdentity,
   splitPiToolResultImages,
   type PiToolResult,
   type PiTrackedToolCall,
@@ -141,6 +159,12 @@ const PASEO_PI_SUBMITTED_USER_ENTRY_MARKER = "PASEO_SUBMITTED_USER_ENTRY";
 const PASEO_PI_COMMAND_RESULT_MARKER = "PASEO_COMMAND_RESULT";
 const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
+const MAX_PI_MCP_ADAPTER_HINTS = 64;
+const VOLATILE_PI_SESSION_ENV_KEYS = new Set([
+  "PASEO_AGENT_ID",
+  "PASEO_AGENT_CWD",
+  "PASEO_WORKSPACE_ID",
+]);
 
 export const PiProviderOptionsSchema = z
   .object({
@@ -197,6 +221,8 @@ const PI_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: false,
+  supportsNativePaseoTools: true,
+  supportsAppendSystemPrompt: true,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: true,
@@ -237,11 +263,6 @@ interface PiPromptPayload {
   images?: PiImageContent[];
 }
 
-interface PiModelReference {
-  provider?: string;
-  id: string;
-}
-
 interface PiPersistenceMetadata {
   cwd?: string;
   model?: string;
@@ -277,6 +298,8 @@ function isPiMissingClearQueueRpc(error: unknown): boolean {
   return toDiagnosticErrorMessage(error) === "Unknown command: clear_queue";
 }
 
+type PiSessionCleanup = () => void | Promise<void>;
+
 interface PiRpcAgentSessionOptions {
   runtimeSession: PiRuntimeSession;
   config: AgentSessionConfig;
@@ -284,19 +307,12 @@ interface PiRpcAgentSessionOptions {
   capabilities: AgentCapabilityFlags;
   currentModeId?: string | null;
   persistedSessionFile?: string;
-  cleanup?: () => void;
+  paseoToolNames?: ReadonlySet<string>;
+  cleanup?: PiSessionCleanup;
   closeAfterHistory?: boolean;
   extensionTimeoutMs?: number;
   logger: Logger;
   usagePollScheduler?: PiUsagePollScheduler;
-}
-
-interface PiResumeConfig {
-  cwd: string;
-  model?: string;
-  thinkingOptionId?: string;
-  modeId?: string;
-  config: AgentSessionConfig;
 }
 
 interface PiMcpServerConfig {
@@ -307,15 +323,18 @@ interface PiMcpServerConfig {
   headers?: Record<string, string>;
 }
 
-// Pi's built-in MCP extension takes servers from Paseo's extension; pi-mcp-adapter replaces it
-// and takes them from a --mcp-config file.
-type PiMcpInjection =
-  | { kind: "builtin"; servers: Record<string, PiMcpServerConfig> }
-  | { kind: "adapter"; configFile: PiTempFile };
+interface PiStartedMcpSession {
+  runtimeSession: PiRuntimeSession;
+  initialState: PiSessionState;
+  supportsMcpServers: boolean;
+  paseoToolNames?: ReadonlySet<string>;
+  cleanup: PiSessionCleanup | undefined;
+}
 
 interface PiPaseoExtensionOptions {
   systemPrompt?: string;
   mcpServers?: Record<string, PiMcpServerConfig>;
+  paseoTools?: PiPaseoToolExtensionConfig;
 }
 
 interface PiTempFile {
@@ -437,27 +456,6 @@ async function convertPromptInput(
   return payload;
 }
 
-function parseModelReference(modelId: string | null): PiModelReference | null {
-  if (!modelId) {
-    return null;
-  }
-  if (modelId.includes("/")) {
-    const [provider, ...rest] = modelId.split("/");
-    const id = rest.join("/");
-    if (provider && id) {
-      return { provider, id };
-    }
-  }
-  if (modelId.includes(":")) {
-    const [provider, ...rest] = modelId.split(":");
-    const id = rest.join(":");
-    if (provider && id) {
-      return { provider, id };
-    }
-  }
-  return { id: modelId };
-}
-
 function parsePersistenceMetadata(metadata: AgentMetadata | undefined): PiPersistenceMetadata {
   if (!metadata) {
     return {};
@@ -473,33 +471,6 @@ function parsePersistenceMetadata(metadata: AgentMetadata | undefined): PiPersis
   };
 }
 
-function buildResumeConfig(
-  metadata: PiPersistenceMetadata,
-  overrides: Partial<AgentSessionConfig> | undefined,
-  provider: AgentProvider,
-): PiResumeConfig {
-  const overrideConfig = overrides ?? {};
-  const cwd = overrideConfig.cwd ?? metadata.cwd ?? process.cwd();
-  const model = overrideConfig.model ?? metadata.model;
-  const thinkingOptionId = overrideConfig.thinkingOptionId ?? metadata.thinkingOptionId;
-  const modeId = overrideConfig.modeId ?? metadata.modeId;
-  return {
-    cwd,
-    model,
-    thinkingOptionId,
-    modeId,
-    config: {
-      ...overrideConfig,
-      provider,
-      cwd,
-      model,
-      thinkingOptionId,
-      modeId,
-      systemPrompt: overrideConfig.systemPrompt ?? metadata.systemPrompt,
-    },
-  };
-}
-
 function resolvePiProjectTrustArgs(
   launchContext: AgentLaunchContext | undefined,
   config: AgentSessionConfig,
@@ -510,22 +481,25 @@ function resolvePiProjectTrustArgs(
 }
 
 function buildResumeStartInput(input: {
-  resumeConfig: PiResumeConfig;
+  resumeConfig: AgentSessionConfig;
   processCwd: string;
   sessionFile: string;
   launchContext: AgentLaunchContext | undefined;
   mcpConfigFile: PiTempFile | null;
   paseoExtension: PiTempFile | null;
+  authoritativeConfig?: boolean;
 }): PiStartSessionInput {
   return {
     cwd: input.processCwd,
     env: input.launchContext?.env,
     wrap: input.launchContext?.wrap,
     session: input.sessionFile,
-    thinkingOptionId: normalizePiThinkingOption(input.resumeConfig.thinkingOptionId) ?? undefined,
+    thinkingOptionId:
+      normalizePiThinkingOption(input.resumeConfig.thinkingOptionId) ??
+      (input.authoritativeConfig ? DEFAULT_PI_THINKING_LEVEL : undefined),
     mcpConfigPath: input.mcpConfigFile?.path,
     extensionPaths: input.paseoExtension ? [input.paseoExtension.path] : undefined,
-    extraArgs: resolvePiProjectTrustArgs(input.launchContext, input.resumeConfig.config),
+    extraArgs: resolvePiProjectTrustArgs(input.launchContext, input.resumeConfig),
   };
 }
 
@@ -569,6 +543,56 @@ function toPiBuiltinMcpServers(
     piServers[name] = toPiMcpConfig(config);
   }
   return piServers;
+}
+
+function preparePiBuiltinMcpServers(servers: Record<string, McpServerConfig>): {
+  servers: Record<string, PiMcpServerConfig> | undefined;
+  error: unknown;
+} {
+  try {
+    return { servers: toPiBuiltinMcpServers(servers), error: null };
+  } catch (error) {
+    return { servers: undefined, error };
+  }
+}
+
+function normalizePiLaunchEnvEntries(
+  env: Record<string, string> | undefined,
+): Array<[string, string]> {
+  if (!env) {
+    return [];
+  }
+  const entries: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || VOLATILE_PI_SESSION_ENV_KEYS.has(key)) {
+      continue;
+    }
+    entries.push([key, value]);
+  }
+  entries.sort(([a], [b]) => {
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+  });
+  return entries;
+}
+
+function buildPiMcpAdapterHintKey(input: {
+  cwd: string;
+  env: Record<string, string> | undefined;
+  wrap: readonly [string, ...string[]] | undefined;
+  approveProjectResources: boolean;
+}): string {
+  return JSON.stringify([
+    resolvePath(input.cwd),
+    normalizePiLaunchEnvEntries(input.env),
+    input.wrap ?? null,
+    input.approveProjectResources,
+  ]);
+}
+
+function isPiUnknownMcpConfigError(error: unknown): boolean {
+  return /Unknown option:\s*--mcp-config/i.test(toDiagnosticErrorMessage(error));
 }
 
 function resolvePiAgentDir(env: Record<string, string> | undefined): string {
@@ -656,6 +680,7 @@ async function createPiSessionCopy(sessionFile: string, cwd: string): Promise<Pi
 function createPiPaseoExtensionFile({
   systemPrompt,
   mcpServers = {},
+  paseoTools,
 }: PiPaseoExtensionOptions): PiTempFile {
   const dir = mkdtempSync(join(tmpdir(), "paseo-pi-extension-"));
   const filePath = join(dir, "paseo-integration.mjs");
@@ -714,9 +739,12 @@ function createPiPaseoExtensionFile({
 	}
 
 	export default function paseoIntegration(pi) {
-	  for (const [name, config] of Object.entries(${JSON.stringify(mcpServers)})) {
-	    pi.registerMcpServer(name, config);
+	  if (typeof pi.registerMcpServer === "function") {
+	    for (const [name, config] of Object.entries(${JSON.stringify(mcpServers)})) {
+	      pi.registerMcpServer(name, config);
+	    }
 	  }
+	  ${paseoTools ? renderPiPaseoToolsExtensionBridge(paseoTools) : ""}
 	  const submittedUserMessages = [];
 	  ${piExtensionRuntimeBridge}
 
@@ -744,9 +772,18 @@ function createPiPaseoExtensionFile({
 
 	  ${
       systemPrompt
-        ? `pi.on("before_agent_start", async (event) => ({
-	    systemPrompt: event.systemPrompt + "\\n\\n" + ${JSON.stringify(systemPrompt)},
-	  }));`
+        ? `// Returning \`systemPrompt\` makes Pi replace the whole prompt for the run and drop the
+	  // sections that extensions after this one write, such as Pi's own mcp_servers section.
+	  // Pi releases without \`systemPromptOptions\` only accept the whole prompt back.
+	  pi.on("before_agent_start", async (event) => {
+	    const append = ${JSON.stringify(systemPrompt)};
+	    const sections = event.systemPromptOptions?.sections;
+	    if (sections) {
+	      sections.paseo_system_prompt = append;
+	      return undefined;
+	    }
+	    return { systemPrompt: event.systemPrompt + "\\n\\n" + append };
+	  });`
         : ""
     }
 
@@ -807,14 +844,20 @@ function createPiPaseoExtensionFile({
   };
 }
 
-function combineCleanup(cleanups: Array<(() => void) | undefined>): (() => void) | undefined {
-  const activeCleanups = cleanups.filter((cleanup): cleanup is () => void => Boolean(cleanup));
+function combineCleanup(
+  cleanups: Array<PiSessionCleanup | undefined>,
+): PiSessionCleanup | undefined {
+  const activeCleanups = cleanups.filter((cleanup): cleanup is PiSessionCleanup =>
+    Boolean(cleanup),
+  );
   if (activeCleanups.length === 0) {
     return undefined;
   }
-  return () => {
-    for (const cleanup of activeCleanups) {
-      cleanup();
+  return async () => {
+    const results = await Promise.allSettled(activeCleanups.map((cleanup) => cleanup()));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed?.status === "rejected") {
+      throw failed.reason;
     }
   };
 }
@@ -850,10 +893,6 @@ function isPiRequestAbortError(error: unknown): boolean {
   }
 
   return /\brequest was aborted\b|\babort(ed)?\b/i.test(toDiagnosticErrorMessage(error));
-}
-
-function modelToId(model: PiModel | null | undefined): string | null {
-  return model?.provider && model.id ? `${model.provider}/${model.id}` : null;
 }
 
 function piAssistantText(message: Extract<PiAgentMessage, { role: "assistant" }>): string | null {
@@ -1206,7 +1245,8 @@ export class PiRpcAgentSession implements AgentSession {
   private readonly pendingNoTurnOutputs: Array<{ turnId: string; message: string }> = [];
   private activePromptRequestId: string | null = null;
   // Pi answers `prompt` only after extension preflight (input handlers, the compaction check and
-  // before_agent_start), so events can arrive for a turn whose prompt is still unanswered.
+  // before_agent_start), and a prompt is sent only after manual compaction ends, so events can
+  // arrive for a turn whose prompt is still unanswered.
   private promptPreflight: { turnId: string; sawCustomMessage: boolean } | null = null;
   private readonly pendingPromptResults = new Map<string, boolean>();
   private readonly pendingSteerSubmissions: PiPendingSteerSubmission[] = [];
@@ -1260,11 +1300,17 @@ export class PiRpcAgentSession implements AgentSession {
     this.provider = PI_PROVIDER;
     this.currentModeId = options.currentModeId ?? null;
     this.persistedSessionFile = options.persistedSessionFile;
+    this.paseoToolNames = options.paseoToolNames;
     this.cleanup = options.cleanup;
     this.closeAfterHistory = options.closeAfterHistory ?? false;
     this.extensionTimeoutMs = options.extensionTimeoutMs ?? DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS;
     this.logger = options.logger;
-    this.extensionHost = createPiExtensionHost(this.logger);
+    this.extensionHost = createPiExtensionHost(
+      this.logger,
+      undefined,
+      undefined,
+      this.mcpServerNames(),
+    );
     this.extensionHost.follow((event) => {
       if (!this.closeController.signal.aborted) this.emit(event);
     });
@@ -1293,7 +1339,8 @@ export class PiRpcAgentSession implements AgentSession {
   private readonly runtimeSession: PiRuntimeSession;
   private readonly config: AgentSessionConfig;
   private readonly persistedSessionFile?: string;
-  private readonly cleanup?: () => void;
+  private readonly paseoToolNames?: ReadonlySet<string>;
+  private readonly cleanup?: PiSessionCleanup;
   private readonly closeAfterHistory: boolean;
   private readonly extensionTimeoutMs: number;
 
@@ -1349,20 +1396,25 @@ export class PiRpcAgentSession implements AgentSession {
 
     void (async () => {
       try {
-        if (this.compactionPromise) {
-          // Pi RPC rejects prompts until the manual compaction request settles.
-          await this.compactionPromise.catch(() => undefined);
-          const turnCanceled =
-            this.closed || this.activeTurnId !== turnId || this.interruptingTurn?.turnId === turnId;
-          if (turnCanceled) {
-            return;
-          }
-        }
         const preflight = { turnId, sawCustomMessage: false };
         this.promptPreflight = preflight;
-        const ack = await this.runtimeSession.prompt(payload.text, payload.images).finally(() => {
+        let ack: PiPromptAck;
+        try {
+          if (this.compactionPromise) {
+            // Pi RPC rejects prompts until the manual compaction request settles.
+            await this.compactionPromise.catch(() => undefined);
+            const turnCanceled =
+              this.closed ||
+              this.activeTurnId !== turnId ||
+              this.interruptingTurn?.turnId === turnId;
+            if (turnCanceled) {
+              return;
+            }
+          }
+          ack = await this.runtimeSession.prompt(payload.text, payload.images);
+        } finally {
           if (this.promptPreflight === preflight) this.promptPreflight = null;
-        });
+        }
         this.activePromptRequestId = ack.requestId ?? null;
         const correlatedResult = ack.requestId
           ? this.pendingPromptResults.get(ack.requestId)
@@ -1385,7 +1437,7 @@ export class PiRpcAgentSession implements AgentSession {
           await this.completePromptIfHandledWithoutTurn(turnId);
         }
       } catch (error) {
-        if (this.activeTurnId !== turnId) {
+        if (this.closed || this.activeTurnId !== turnId) {
           return;
         }
         this.flushActiveAssistantContent(turnId);
@@ -1486,6 +1538,10 @@ export class PiRpcAgentSession implements AgentSession {
     };
   }
 
+  private mcpServerNames(): string[] {
+    return Object.keys(this.config.mcpServers ?? {});
+  }
+
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
     try {
       await this.requestEntryCapture("history");
@@ -1494,9 +1550,12 @@ export class PiRpcAgentSession implements AgentSession {
         this.provider,
         history.messages,
         history.userEntries,
-        {},
+        {
+          ...(this.paseoToolNames ? { paseoToolNames: this.paseoToolNames } : {}),
+          isAgentRunning: () => this.activeTurnId !== null || this.activeTurnStarted,
+        },
         // At most eight 2 MiB child files per replay; later cards retain their summaries.
-        createPiExtensionHost(this.logger, undefined, 16 * 1024 * 1024),
+        createPiExtensionHost(this.logger, undefined, 16 * 1024 * 1024, this.mcpServerNames()),
         this.closeController.signal,
       );
       this.lastReply ??= replay.lastReply;
@@ -1707,6 +1766,9 @@ export class PiRpcAgentSession implements AgentSession {
       this.interruptingTurn
     )
       return false;
+    // The Pi process exit was observed: getState() would throw "process is closed" on every
+    // idle sweep and the dead runtime would never be collected.
+    if (this.runtimeExit !== null) return true;
     const state = await this.runtimeSession.getState();
     return !state.isStreaming && !state.isCompacting && state.pendingMessageCount === 0;
   }
@@ -1724,7 +1786,7 @@ export class PiRpcAgentSession implements AgentSession {
     } finally {
       await Promise.all([this.pendingOutput, ...this.pendingExtensionHydrations]);
       this.rejectAllExtensionResults(new Error("Pi session closed"));
-      this.cleanup?.();
+      await this.cleanup?.();
     }
   }
 
@@ -1807,7 +1869,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   async setModel(modelId: string | null): Promise<{ model: string | null }> {
-    const parsedReference = parseModelReference(modelId);
+    const parsedReference = parseResumeModelReference(modelId);
     if (!parsedReference) {
       return { model: modelToId(this.state.model) };
     }
@@ -2326,6 +2388,8 @@ export class PiRpcAgentSession implements AgentSession {
     this.pendingSettledMessages = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
+    // Shutdown preserves unfinished work, but a timed-out Stop still cancels it.
+    if (this.closed && !stopped) return;
     this.emit(
       stopped
         ? { type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" }
@@ -2408,7 +2472,7 @@ export class PiRpcAgentSession implements AgentSession {
             turnId: this.currentTurnIdForEvent(),
           });
         }
-        this.emitToolCallEvent(event.toolCallId, toolCall, "running", null, null);
+        this.emitToolCallEvent(event.toolCallId, toolCall, "running", null);
         return;
       }
       case "tool_execution_update": {
@@ -2418,7 +2482,7 @@ export class PiRpcAgentSession implements AgentSession {
         }
 
         const partialResult = parseToolResult(event.partialResult);
-        this.emitToolCallEvent(event.toolCallId, toolCall, "running", partialResult, null);
+        this.emitToolCallEvent(event.toolCallId, toolCall, "running", partialResult);
         return;
       }
       case "tool_execution_end": {
@@ -2496,7 +2560,6 @@ export class PiRpcAgentSession implements AgentSession {
     // each one as an assistant_message markdown image after the tool_call (mirroring the Claude
     // provider, upstream #1717).
     const { images, result } = splitPiToolResultImages(parseToolResult(event.result));
-    const error = event.isError ? result : null;
     const status = event.isError ? "failed" : "completed";
     this.extensionHost.onToolEnd({
       callId: event.toolCallId,
@@ -2505,20 +2568,23 @@ export class PiRpcAgentSession implements AgentSession {
       status,
       result,
     });
-    this.emitToolCallEvent(event.toolCallId, toolCall, status, result, error);
+    this.emitToolCallEvent(event.toolCallId, toolCall, status, result);
     if (images.length === 0) return;
     const turnId = this.currentTurnIdForEvent();
-    this.emitAsync(() => this.renderToolResultImages(images, turnId));
+    this.emitAsync(() => this.renderToolResultImages(images, turnId, event.toolCallId));
   }
 
   private async renderToolResultImages(
     images: ProviderImageOutput[],
     turnId: string | undefined,
+    toolCallId: string,
   ): Promise<AgentStreamEvent[]> {
     const events: AgentStreamEvent[] = [];
-    for (const image of images) {
+    for (const [imageIndex, image] of images.entries()) {
       const imageItem = await renderProviderImageOutputAsAssistantMarkdown(image, {
         materialize: materializeProviderImage,
+        toolCallId,
+        imageIndex,
       });
       if (imageItem && !this.closed) {
         events.push({
@@ -2675,7 +2741,6 @@ export class PiRpcAgentSession implements AgentSession {
     toolCall: PiTrackedToolCall,
     status: "running" | "completed" | "failed",
     result: PiToolResult,
-    error: unknown,
   ): boolean {
     const turnId = this.currentTurnIdForEvent();
     const mapping = this.extensionHost.mapToolCall({
@@ -2689,14 +2754,29 @@ export class PiRpcAgentSession implements AgentSession {
     if (!detail) {
       return false;
     }
+    const mcp = resolvePiToolMcpIdentity({
+      toolName: toolCall.toolName,
+      result,
+      extensionMcp: mapping?.mcp,
+      paseoToolNames: this.paseoToolNames,
+    });
     const baseItem = {
       type: "tool_call" as const,
       callId: toolCallId,
       name: mapping?.name ?? toolCall.toolName,
+      ...(mcp ? { mcp } : {}),
       detail,
     };
-    const item =
-      status === "failed" ? { ...baseItem, status, error } : { ...baseItem, status, error: null };
+    let item: AgentTimelineItem;
+    if (status === "failed") {
+      let error = result;
+      if (detail.type === "search") {
+        error = extractTextFromToolResult(result) ?? result;
+      }
+      item = { ...baseItem, status, error, detail: failedToolDetail(detail, error) };
+    } else {
+      item = { ...baseItem, status, error: null };
+    }
     this.emit({
       type: "timeline",
       provider: this.provider,
@@ -2770,6 +2850,7 @@ export class PiRpcAgentClient implements AgentClient {
   private readonly runtimeSettings?: ProviderRuntimeSettings;
   private readonly runtime?: PiRuntime;
   private readonly usagePollScheduler?: PiUsagePollScheduler;
+  private readonly adapterHints = new Set<string>();
 
   constructor(options: PiRpcAgentClientOptions) {
     this.provider = PI_PROVIDER;
@@ -2803,51 +2884,88 @@ export class PiRpcAgentClient implements AgentClient {
     const runtime = this.resolveRuntime(providerOptions.rpcTimeoutMs);
     const { env, wrap } = launchContext ?? {};
     const mcpEnv = { ...this.runtimeSettings?.env, ...env };
-    const mcp = await this.prepareMcpInjection(
-      { cwd: config.cwd, env: mcpEnv, wrap },
-      config.mcpServers,
-      runtime,
-    );
-    const mcpConfigFile = mcp?.kind === "adapter" ? mcp.configFile : null;
-    const paseoExtension = createPiPaseoExtensionFile({
+    const extraArgs = resolvePiProjectTrustArgs(launchContext, config);
+    const started = await this.startSessionWithMcp({
+      cwd: config.cwd,
+      mcpEnv,
+      wrap,
+      approveProjectResources: Boolean(extraArgs?.length),
       systemPrompt: composeAgentSystemPrompt(config),
-      mcpServers: mcp?.kind === "builtin" ? mcp.servers : undefined,
+      mcpServers: config.mcpServers,
+      paseoToolsCatalog: launchContext?.paseoTools,
+      startRuntimeSession: ({ mcpConfigFile, paseoExtension }) =>
+        runtime.startSession({
+          cwd: config.cwd,
+          model: config.model,
+          thinkingOptionId: normalizePiThinkingOption(config.thinkingOptionId) ?? undefined,
+          noSession: config.internal === true,
+          env,
+          wrap,
+          mcpConfigPath: mcpConfigFile?.path,
+          extensionPaths: [paseoExtension.path],
+          extraArgs,
+        }),
     });
-    let runtimeSession: PiRuntimeSession;
-    try {
-      runtimeSession = await runtime.startSession({
-        cwd: config.cwd,
-        model: config.model,
-        thinkingOptionId: normalizePiThinkingOption(config.thinkingOptionId) ?? undefined,
-        noSession: config.internal === true,
-        env,
-        wrap,
-        mcpConfigPath: mcpConfigFile?.path,
-        extensionPaths: paseoExtension ? [paseoExtension.path] : undefined,
-        extraArgs: resolvePiProjectTrustArgs(launchContext, config),
-      });
-    } catch (error) {
-      mcpConfigFile?.cleanup();
-      paseoExtension?.cleanup();
-      throw error;
-    }
     try {
       return new PiRpcAgentSession({
-        runtimeSession,
+        runtimeSession: started.runtimeSession,
         config,
-        initialState: await runtimeSession.getState(),
-        capabilities: capabilitiesForSession(mcp !== null),
-        cleanup: combineCleanup([mcpConfigFile?.cleanup, paseoExtension?.cleanup]),
+        initialState: started.initialState,
+        capabilities: capabilitiesForSession(started.supportsMcpServers),
+        paseoToolNames: started.paseoToolNames,
+        cleanup: started.cleanup,
         extensionTimeoutMs: providerOptions.extensionTimeoutMs,
         logger: this.logger,
         usagePollScheduler: this.usagePollScheduler,
       });
     } catch (error) {
-      await runtimeSession.close().catch(() => undefined);
-      mcpConfigFile?.cleanup();
-      paseoExtension?.cleanup();
+      await started.runtimeSession.close().catch(() => undefined);
+      await started.cleanup?.();
       throw error;
     }
+  }
+
+  private buildDefaultModelProbe(input: {
+    authoritativeConfig: boolean;
+    purpose?: AgentResumePurpose;
+    runtime: PiRuntime;
+    cwd: string;
+    launchContext: AgentLaunchContext | undefined;
+  }) {
+    if (!input.authoritativeConfig || input.purpose === "history") {
+      return undefined;
+    }
+    return {
+      runtime: input.runtime,
+      cwd: input.cwd,
+      launchContext: input.launchContext,
+    };
+  }
+
+  private createResumedSession(input: {
+    started: PiStartedMcpSession;
+    resumeConfig: AgentSessionConfig;
+    initialState: PiSessionState;
+    persistedSessionFile: string | undefined;
+    closeAfterHistory: boolean;
+    extensionTimeoutMs: number;
+  }): PiRpcAgentSession {
+    return new PiRpcAgentSession({
+      runtimeSession: input.started.runtimeSession,
+      config: {
+        ...input.resumeConfig,
+        model: modelToId(input.initialState.model) ?? input.resumeConfig.model,
+      },
+      initialState: input.initialState,
+      capabilities: capabilitiesForSession(input.started.supportsMcpServers),
+      persistedSessionFile: input.persistedSessionFile,
+      paseoToolNames: input.started.paseoToolNames,
+      cleanup: input.started.cleanup,
+      closeAfterHistory: input.closeAfterHistory,
+      extensionTimeoutMs: input.extensionTimeoutMs,
+      logger: this.logger,
+      usagePollScheduler: this.usagePollScheduler,
+    });
   }
 
   async resumeSession(
@@ -2862,72 +2980,80 @@ export class PiRpcAgentClient implements AgentClient {
     }
 
     const persistenceMetadata = parsePersistenceMetadata(handle.metadata);
-    const resumeConfig = buildResumeConfig(persistenceMetadata, overrides, this.provider);
+    const authoritativeConfig = options?.authoritativeConfig === true;
+    const resumeConfig = resolveResumeSessionConfig({
+      provider: this.provider,
+      metadata: persistenceMetadata,
+      overrides,
+      authoritativeConfig,
+      fallbackCwd: process.cwd(),
+    });
     const processCwd = await resolveResumeProcessCwd(resumeConfig.cwd, options?.purpose);
 
-    const providerOptions = PiProviderOptionsSchema.parse(
-      resumeConfig.config.providerOptions ?? {},
-    );
+    const providerOptions = PiProviderOptionsSchema.parse(resumeConfig.providerOptions ?? {});
     const runtime = this.resolveRuntime(providerOptions.rpcTimeoutMs);
     const mcpEnv = {
       ...this.runtimeSettings?.env,
       ...launchContext?.env,
     };
-    const mcp = await this.prepareMcpInjection(
-      { cwd: processCwd, env: mcpEnv, wrap: launchContext?.wrap },
-      resumeConfig.config.mcpServers,
-      runtime,
-    );
-    const mcpConfigFile = mcp?.kind === "adapter" ? mcp.configFile : null;
-    const paseoExtension = createPiPaseoExtensionFile({
-      systemPrompt: composeAgentSystemPrompt(resumeConfig.config),
-      mcpServers: mcp?.kind === "builtin" ? mcp.servers : undefined,
-    });
-    const tempFiles = mcpConfigFile ? [mcpConfigFile, paseoExtension] : [paseoExtension];
-    const cleanupTempFiles = () => {
-      for (const tempFile of tempFiles) tempFile.cleanup();
-    };
-    let sessionCopy: PiTempFile | null = null;
-    let runtimeSession: PiRuntimeSession;
+    const extraArgs = resolvePiProjectTrustArgs(launchContext, resumeConfig);
+    const sessionCopy =
+      processCwd !== resumeConfig.cwd ? await createPiSessionCopy(sessionFile, processCwd) : null;
+    let started: PiStartedMcpSession;
     try {
-      if (processCwd !== resumeConfig.cwd) {
-        sessionCopy = await createPiSessionCopy(sessionFile, processCwd);
-        tempFiles.push(sessionCopy);
-      }
-      runtimeSession = await runtime.startSession(
-        buildResumeStartInput({
-          resumeConfig,
-          processCwd,
-          sessionFile: sessionCopy?.path ?? sessionFile,
-          launchContext,
-          mcpConfigFile,
-          paseoExtension,
-        }),
-      );
+      started = await this.startSessionWithMcp({
+        cwd: processCwd,
+        mcpEnv,
+        wrap: launchContext?.wrap,
+        approveProjectResources: Boolean(extraArgs?.length),
+        systemPrompt: composeAgentSystemPrompt(resumeConfig),
+        mcpServers: resumeConfig.mcpServers,
+        paseoToolsCatalog: launchContext?.paseoTools,
+        startRuntimeSession: ({ mcpConfigFile, paseoExtension }) =>
+          runtime.startSession(
+            buildResumeStartInput({
+              resumeConfig,
+              processCwd,
+              sessionFile: sessionCopy?.path ?? sessionFile,
+              launchContext,
+              mcpConfigFile,
+              paseoExtension,
+              authoritativeConfig,
+            }),
+          ),
+      });
     } catch (error) {
-      cleanupTempFiles();
+      sessionCopy?.cleanup();
       throw error;
     }
     try {
-      const initialState = await this.applyResumeModel(runtimeSession, resumeConfig.model);
-      return new PiRpcAgentSession({
-        runtimeSession,
-        config: {
-          ...resumeConfig.config,
-          model: modelToId(initialState.model) ?? resumeConfig.config.model,
+      const initialState = await this.applyResumeModel(
+        started.runtimeSession,
+        resumeConfig.model,
+        started.initialState,
+        this.buildDefaultModelProbe({
+          authoritativeConfig,
+          purpose: options?.purpose,
+          runtime,
+          cwd: processCwd,
+          launchContext,
+        }),
+      );
+      return this.createResumedSession({
+        started: {
+          ...started,
+          cleanup: combineCleanup([started.cleanup, sessionCopy?.cleanup]),
         },
+        resumeConfig,
         initialState,
-        capabilities: capabilitiesForSession(mcp !== null),
         persistedSessionFile: sessionCopy ? sessionFile : undefined,
-        cleanup: cleanupTempFiles,
         closeAfterHistory: options?.purpose === "history",
         extensionTimeoutMs: providerOptions.extensionTimeoutMs,
-        logger: this.logger,
-        usagePollScheduler: this.usagePollScheduler,
       });
     } catch (error) {
-      await runtimeSession.close().catch(() => undefined);
-      cleanupTempFiles();
+      await started.runtimeSession.close().catch(() => undefined);
+      await started.cleanup?.();
+      sessionCopy?.cleanup();
       throw error;
     }
   }
@@ -2937,28 +3063,42 @@ export class PiRpcAgentClient implements AgentClient {
   private async applyResumeModel(
     runtimeSession: PiRuntimeSession,
     requestedModel: string | undefined,
+    initialState?: PiSessionState,
+    defaultProbe?: {
+      runtime: PiRuntime;
+      cwd: string;
+      launchContext: AgentLaunchContext | undefined;
+    },
   ): Promise<PiSessionState> {
-    const state = await runtimeSession.getState();
-    const reference = parseModelReference(requestedModel ?? null);
-    if (!reference?.provider) {
-      return state;
+    return reconcileResumedModel({
+      providerLabel: "Pi",
+      runtimeSession,
+      requestedModel,
+      initialState,
+      resolveDefaultModel: defaultProbe ? () => this.findDefaultModel(defaultProbe) : undefined,
+      logger: this.logger,
+    });
+  }
+
+  private async findDefaultModel(input: {
+    runtime: PiRuntime;
+    cwd: string;
+    launchContext: AgentLaunchContext | undefined;
+  }): Promise<string | null> {
+    let probe: PiRuntimeSession | undefined;
+    try {
+      probe = await input.runtime.startSession({
+        cwd: input.cwd,
+        env: input.launchContext?.env,
+        wrap: input.launchContext?.wrap,
+        noSession: true,
+      });
+      return modelToId((await probe.getState()).model);
+    } catch {
+      return null;
+    } finally {
+      await probe?.close().catch(() => undefined);
     }
-    const { provider, id } = reference;
-    const isRequested = (model: PiModel | null | undefined) =>
-      model?.provider === provider && model.id === id;
-    if (isRequested(state.model)) {
-      return state;
-    }
-    const availableModels = await runtimeSession.getAvailableModels();
-    if (!availableModels.some(isRequested)) {
-      this.logger.warn(
-        { requestedModel, sessionModel: modelToId(state.model) },
-        "Pi resumed on the session's model because the requested model is unavailable",
-      );
-      return state;
-    }
-    await runtimeSession.setModel(provider, id);
-    return runtimeSession.getState();
   }
 
   async fetchCatalog(
@@ -3074,52 +3214,251 @@ export class PiRpcAgentClient implements AgentClient {
     return this.runtime ?? createRuntime(this.logger, this.runtimeSettings, rpcTimeoutMs);
   }
 
-  /** `probe` starts the Pi process that detects MCP support, as the agent's own process starts. */
-  private async prepareMcpInjection(
-    probe: Pick<PiStartSessionInput, "cwd" | "env" | "wrap">,
-    servers: Record<string, McpServerConfig> | undefined,
-    runtime: PiRuntime,
-  ): Promise<PiMcpInjection | null> {
-    if (!servers || Object.keys(servers).length === 0) {
-      return null;
+  private hasAdapterHint(key: string): boolean {
+    if (!this.adapterHints.has(key)) {
+      return false;
     }
-    const { env } = probe;
-    const mcpSupport = await this.detectMcpSupport(probe, runtime);
-    if (mcpSupport === "builtin") {
-      return { kind: "builtin", servers: toPiBuiltinMcpServers(servers) };
-    }
-    if (mcpSupport === "adapter") {
-      return {
-        kind: "adapter",
-        configFile: createPiMcpConfigFile(servers, { piGlobalConfigEnv: env }),
-      };
-    }
-    return null;
+    this.adapterHints.delete(key);
+    this.adapterHints.add(key);
+    return true;
   }
 
-  private async detectMcpSupport(
-    probe: Pick<PiStartSessionInput, "cwd" | "env" | "wrap">,
-    runtime: PiRuntime,
-  ): Promise<PiMcpInjection["kind"] | null> {
-    const runtimeSession = await runtime.startSession(probe).catch((error) => {
-      this.logger.debug({ err: error, cwd: probe.cwd }, "Pi MCP probe failed to start");
-      return null;
-    });
-    if (!runtimeSession) {
-      return null;
-    }
-    try {
-      const commands = await runtimeSession.getCommands();
-      if (commands.some(isPiMcpAdapterCommand)) {
-        return "adapter";
+  private recordAdapterHint(key: string): void {
+    this.adapterHints.delete(key);
+    this.adapterHints.add(key);
+    if (this.adapterHints.size > MAX_PI_MCP_ADAPTER_HINTS) {
+      const oldest = this.adapterHints.values().next().value;
+      if (oldest !== undefined) {
+        this.adapterHints.delete(oldest);
       }
-      return commands.some(isPiBuiltinMcpCommand) ? "builtin" : null;
-    } catch (error) {
-      this.logger.debug({ err: error, cwd: probe.cwd }, "Pi MCP probe failed");
-      return null;
-    } finally {
-      await runtimeSession.close().catch(() => undefined);
     }
+  }
+
+  private async startSessionWithMcp(input: {
+    cwd: string;
+    mcpEnv: Record<string, string>;
+    wrap: readonly [string, ...string[]] | undefined;
+    approveProjectResources: boolean;
+    systemPrompt: string | undefined;
+    mcpServers: Record<string, McpServerConfig> | undefined;
+    paseoToolsCatalog: PaseoToolCatalog | undefined;
+    startRuntimeSession: (files: {
+      mcpConfigFile: PiTempFile | null;
+      paseoExtension: PiTempFile;
+    }) => Promise<PiRuntimeSession>;
+  }): Promise<PiStartedMcpSession> {
+    const toolBridge = await startPiPaseoToolBridge({
+      catalog: input.paseoToolsCatalog,
+      logger: this.logger,
+    });
+    try {
+      const started = await this.startSessionWithPreparedTools({
+        cwd: input.cwd,
+        mcpEnv: input.mcpEnv,
+        wrap: input.wrap,
+        approveProjectResources: input.approveProjectResources,
+        systemPrompt: input.systemPrompt,
+        mcpServers: input.mcpServers,
+        paseoTools: toolBridge?.extensionConfig,
+        startRuntimeSession: input.startRuntimeSession,
+      });
+      return {
+        ...started,
+        paseoToolNames: toolBridge?.toolNames,
+        cleanup: combineCleanup([
+          started.cleanup,
+          toolBridge ? () => toolBridge.close() : undefined,
+        ]),
+      };
+    } catch (error) {
+      await toolBridge?.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async startSessionWithPreparedTools(input: {
+    cwd: string;
+    mcpEnv: Record<string, string>;
+    wrap: readonly [string, ...string[]] | undefined;
+    approveProjectResources: boolean;
+    systemPrompt: string | undefined;
+    mcpServers: Record<string, McpServerConfig> | undefined;
+    paseoTools: PiPaseoToolExtensionConfig | undefined;
+    startRuntimeSession: (files: {
+      mcpConfigFile: PiTempFile | null;
+      paseoExtension: PiTempFile;
+    }) => Promise<PiRuntimeSession>;
+  }): Promise<PiStartedMcpSession> {
+    if (!input.mcpServers || Object.keys(input.mcpServers).length === 0) {
+      const paseoExtension = createPiPaseoExtensionFile({
+        systemPrompt: input.systemPrompt,
+        paseoTools: input.paseoTools,
+      });
+      let runtimeSession: PiRuntimeSession | null = null;
+      try {
+        runtimeSession = await input.startRuntimeSession({ mcpConfigFile: null, paseoExtension });
+        const initialState = await runtimeSession.getState();
+        return {
+          runtimeSession,
+          initialState,
+          supportsMcpServers: false,
+          cleanup: paseoExtension.cleanup,
+        };
+      } catch (error) {
+        await runtimeSession?.close().catch(() => undefined);
+        paseoExtension.cleanup();
+        throw error;
+      }
+    }
+
+    const adapterHintKey = buildPiMcpAdapterHintKey({
+      cwd: input.cwd,
+      env: input.mcpEnv,
+      wrap: input.wrap,
+      approveProjectResources: input.approveProjectResources,
+    });
+    if (this.hasAdapterHint(adapterHintKey)) {
+      try {
+        return await this.startAdapterSession({
+          mcpServers: input.mcpServers,
+          mcpEnv: input.mcpEnv,
+          systemPrompt: input.systemPrompt,
+          paseoTools: input.paseoTools,
+          startRuntimeSession: input.startRuntimeSession,
+        });
+      } catch (error) {
+        if (!isPiUnknownMcpConfigError(error)) {
+          throw error;
+        }
+        this.logger.debug(
+          { err: error, cwd: input.cwd },
+          "Pi rejected --mcp-config on hinted adapter launch; clearing hint and retrying",
+        );
+        this.adapterHints.delete(adapterHintKey);
+        return this.startOptimisticSession({
+          mcpServers: input.mcpServers,
+          mcpEnv: input.mcpEnv,
+          systemPrompt: input.systemPrompt,
+          paseoTools: input.paseoTools,
+          adapterHintKey,
+          allowAdapterRelaunch: false,
+          startRuntimeSession: input.startRuntimeSession,
+        });
+      }
+    }
+
+    return this.startOptimisticSession({
+      mcpServers: input.mcpServers,
+      mcpEnv: input.mcpEnv,
+      systemPrompt: input.systemPrompt,
+      paseoTools: input.paseoTools,
+      adapterHintKey,
+      allowAdapterRelaunch: true,
+      startRuntimeSession: input.startRuntimeSession,
+    });
+  }
+
+  private async startAdapterSession(input: {
+    mcpServers: Record<string, McpServerConfig>;
+    mcpEnv: Record<string, string>;
+    systemPrompt: string | undefined;
+    paseoTools: PiPaseoToolExtensionConfig | undefined;
+    startRuntimeSession: (files: {
+      mcpConfigFile: PiTempFile | null;
+      paseoExtension: PiTempFile;
+    }) => Promise<PiRuntimeSession>;
+  }): Promise<PiStartedMcpSession> {
+    const mcpConfigFile = createPiMcpConfigFile(input.mcpServers, {
+      piGlobalConfigEnv: input.mcpEnv,
+    });
+    let paseoExtension: PiTempFile | null = null;
+    let runtimeSession: PiRuntimeSession | null = null;
+    try {
+      paseoExtension = createPiPaseoExtensionFile({
+        systemPrompt: input.systemPrompt,
+        paseoTools: input.paseoTools,
+      });
+      runtimeSession = await input.startRuntimeSession({ mcpConfigFile, paseoExtension });
+      const initialState = await runtimeSession.getState();
+      return {
+        runtimeSession,
+        initialState,
+        supportsMcpServers: true,
+        cleanup: combineCleanup([mcpConfigFile.cleanup, paseoExtension.cleanup]),
+      };
+    } catch (error) {
+      await runtimeSession?.close().catch(() => undefined);
+      paseoExtension?.cleanup();
+      mcpConfigFile.cleanup();
+      throw error;
+    }
+  }
+
+  private async startOptimisticSession(input: {
+    mcpServers: Record<string, McpServerConfig>;
+    mcpEnv: Record<string, string>;
+    systemPrompt: string | undefined;
+    paseoTools: PiPaseoToolExtensionConfig | undefined;
+    adapterHintKey: string;
+    allowAdapterRelaunch: boolean;
+    startRuntimeSession: (files: {
+      mcpConfigFile: PiTempFile | null;
+      paseoExtension: PiTempFile;
+    }) => Promise<PiRuntimeSession>;
+  }): Promise<PiStartedMcpSession> {
+    const builtin = preparePiBuiltinMcpServers(input.mcpServers);
+    const paseoExtension = createPiPaseoExtensionFile({
+      systemPrompt: input.systemPrompt,
+      mcpServers: builtin.servers,
+      paseoTools: input.paseoTools,
+    });
+    let runtimeSession: PiRuntimeSession | null = null;
+    let initialState: PiSessionState;
+    let commands: PiRpcSlashCommand[];
+    try {
+      runtimeSession = await input.startRuntimeSession({ mcpConfigFile: null, paseoExtension });
+      [initialState, commands] = await Promise.all([
+        runtimeSession.getState(),
+        runtimeSession.getCommands(),
+      ]);
+    } catch (error) {
+      await runtimeSession?.close().catch(() => undefined);
+      paseoExtension.cleanup();
+      throw error;
+    }
+
+    if (commands.some(isPiMcpAdapterCommand)) {
+      await runtimeSession.close().catch(() => undefined);
+      paseoExtension.cleanup();
+      if (!input.allowAdapterRelaunch) {
+        throw new Error(
+          "Pi reported pi-mcp-adapter after rejecting --mcp-config as an unknown option",
+        );
+      }
+      this.recordAdapterHint(input.adapterHintKey);
+      return this.startAdapterSession(input);
+    }
+
+    if (commands.some(isPiBuiltinMcpCommand)) {
+      if (builtin.error) {
+        await runtimeSession.close().catch(() => undefined);
+        paseoExtension.cleanup();
+        throw builtin.error;
+      }
+      return {
+        runtimeSession,
+        initialState,
+        supportsMcpServers: true,
+        cleanup: paseoExtension.cleanup,
+      };
+    }
+
+    return {
+      runtimeSession,
+      initialState,
+      supportsMcpServers: false,
+      cleanup: paseoExtension.cleanup,
+    };
   }
 
   private async resolvePiLaunch(): Promise<ResolvedProviderLaunch> {
