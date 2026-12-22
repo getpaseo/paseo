@@ -1,17 +1,12 @@
-import React, { act, type ComponentProps } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type {
   ProviderConfigField,
   ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
-import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { i18n } from "@/i18n/i18next";
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 import { ProviderSettingsForm } from "./provider-settings-form";
-
-void i18n;
+import { renderInHost } from "./render-in-host";
 
 const FIELDS: ProviderConfigField[] = [
   {
@@ -34,20 +29,6 @@ function settingsFor(
 ): ProviderInstanceSettingsSnapshot {
   return { fields: FIELDS, values: {}, secretStatus: {}, ...change };
 }
-
-function Host(props: ComponentProps<typeof ProviderSettingsForm>) {
-  return (
-    <CoreRegistriesProvider>
-      <ProviderSettingsForm {...props} />
-    </CoreRegistriesProvider>
-  );
-}
-
-const cleanups: (() => void)[] = [];
-beforeEach(() => vi.stubGlobal("React", React));
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
-});
 
 /** A writer that records what it is asked to write. */
 function recordingWriter() {
@@ -73,16 +54,14 @@ function recordingWriter() {
 
 function mount(initial: Partial<ProviderInstanceSettingsSnapshot> = {}) {
   const recording = recordingWriter();
-  const container = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(container);
-  const render = (change: Partial<ProviderInstanceSettingsSnapshot>) =>
-    act(() => root.render(<Host settings={settingsFor(change)} writer={recording.writer} />));
-  render(initial);
-  cleanups.push(() => {
-    act(() => root.unmount());
-    container.remove();
-  });
-  return { ...recording, render };
+  const form = (change: Partial<ProviderInstanceSettingsSnapshot>) => (
+    <ProviderSettingsForm settings={settingsFor(change)} writer={recording.writer} />
+  );
+  const rerender = renderInHost(form(initial));
+  return {
+    ...recording,
+    render: (change: Partial<ProviderInstanceSettingsSnapshot>) => rerender(form(change)),
+  };
 }
 
 const textbox = (name: string) => page.getByRole("textbox", { name, exact: true });
