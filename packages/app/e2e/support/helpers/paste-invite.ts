@@ -3,6 +3,7 @@ import {
   chooseSomeoneElseAsCollaborator,
   closePairOrInviteSheet,
   openPairOrInviteSheet,
+  readPairingLink,
   submitInvite,
 } from "./pair-device";
 import {
@@ -31,11 +32,9 @@ export async function createInviteLinkFor(page: Page, name: string): Promise<str
   await openPairOrInviteSheet(page);
   await chooseSomeoneElseAsCollaborator(page, name);
   await submitInvite(page);
-  const link = page.getByRole("textbox", { name: "Pairing link" });
-  await expect(link).toHaveValue(/#offer=/);
-  const value = await link.inputValue();
+  const link = await readPairingLink(page);
   await closePairOrInviteSheet(page);
-  return value;
+  return link;
 }
 
 export async function openPasteLink(page: Page): Promise<void> {

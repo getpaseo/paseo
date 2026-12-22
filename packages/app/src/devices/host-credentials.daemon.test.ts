@@ -181,6 +181,33 @@ async function rejectionReason(connecting: Promise<unknown>): Promise<string | u
   return undefined;
 }
 
+/** An app signed in as Owner to a protected daemon, and an unused invitation to a demo account. */
+async function enrollOwnerBeforeDemoInvite(storage: DeviceKeyStorage = AsyncStorage) {
+  const daemon = await bootDaemon();
+  const admin = await connectClient(daemon.port, {
+    clientId: "cid_admin",
+    deviceKeyStore: createMemoryDeviceKeyStore(),
+  });
+  await admin.setAccessPolicy({ mode: "protected" });
+  const ownerInvitation = await admin.createAccessInvitation({
+    targetKind: "existing_account",
+    targetAccountId: "owner",
+  });
+  const app = await launchApp(createAppDeviceKeyStore({ storage }));
+  await app.probeAndUpsertDirectConnection({
+    endpoint: daemon.endpoint,
+    invite: ownerInvitation.token,
+  });
+  const asOwner = await onlineClient(app, daemon.serverId);
+  const ownerKey = await persistedPublicKey(daemon.serverId);
+  const demoInvitation = await admin.createAccessInvitation({
+    targetKind: "new_account",
+    targetLabel: "demo",
+    targetPermissions: ["daemon.read", "workspace.read"],
+  });
+  return { daemon, admin, app, asOwner, ownerKey, demoInvitation };
+}
+
 describe("per-host device credentials", () => {
   it(
     "keeps a key for an open host, so turning access control on does not lock this device out",
@@ -287,33 +314,12 @@ describe("per-host device credentials", () => {
   it(
     "signs in as the invited account at once, and revokes each credential it stops using",
     async () => {
-      const daemon = await bootDaemon();
-      const admin = await connectClient(daemon.port, {
-        clientId: "cid_admin",
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-      });
-      await admin.setAccessPolicy({ mode: "protected" });
-      const ownerInvitation = await admin.createAccessInvitation({
-        targetKind: "existing_account",
-        targetAccountId: "owner",
-      });
-      const app = await launchApp();
-      await app.probeAndUpsertDirectConnection({
-        endpoint: daemon.endpoint,
-        invite: ownerInvitation.token,
-      });
-      await onlineClient(app, daemon.serverId);
-      const ownerKey = await persistedPublicKey(daemon.serverId);
+      const { daemon, admin, app, ownerKey, demoInvitation } = await enrollOwnerBeforeDemoInvite();
       expect(await activeKeys(admin)).toContain(ownerKey);
-      const invitation = await admin.createAccessInvitation({
-        targetKind: "new_account",
-        targetLabel: "demo",
-        targetPermissions: ["daemon.read", "workspace.read"],
-      });
 
       await app.probeAndUpsertDirectConnection({
         endpoint: daemon.endpoint,
-        invite: invitation.token,
+        invite: demoInvitation.token,
       });
 
       const signedIn = () => useSessionStore.getState().sessions[daemon.serverId]?.serverInfo;
@@ -339,42 +345,21 @@ describe("per-host device credentials", () => {
   it(
     "leaves the replaced credential working when the new key never reaches storage",
     async () => {
-      const daemon = await bootDaemon();
-      const admin = await connectClient(daemon.port, {
-        clientId: "cid_admin",
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-      });
-      await admin.setAccessPolicy({ mode: "protected" });
-      const ownerInvitation = await admin.createAccessInvitation({
-        targetKind: "existing_account",
-        targetAccountId: "owner",
-      });
       let storageFull = false;
-      const storage: DeviceKeyStorage = {
-        getItem: (key) => AsyncStorage.getItem(key),
-        removeItem: (key) => AsyncStorage.removeItem(key),
-        setItem: async (key, value) => {
-          if (storageFull && key.startsWith(HOST_KEY_PREFIX)) throw new Error("disk full");
-          await AsyncStorage.setItem(key, value);
-        },
-      };
-      const app = await launchApp(createAppDeviceKeyStore({ storage }));
-      await app.probeAndUpsertDirectConnection({
-        endpoint: daemon.endpoint,
-        invite: ownerInvitation.token,
-      });
-      const asOwner = await onlineClient(app, daemon.serverId);
-      const ownerKey = await persistedPublicKey(daemon.serverId);
-      const invitation = await admin.createAccessInvitation({
-        targetKind: "new_account",
-        targetLabel: "demo",
-        targetPermissions: ["daemon.read", "workspace.read"],
-      });
+      const { daemon, admin, app, asOwner, ownerKey, demoInvitation } =
+        await enrollOwnerBeforeDemoInvite({
+          getItem: (key) => AsyncStorage.getItem(key),
+          removeItem: (key) => AsyncStorage.removeItem(key),
+          setItem: async (key, value) => {
+            if (storageFull && key.startsWith(HOST_KEY_PREFIX)) throw new Error("disk full");
+            await AsyncStorage.setItem(key, value);
+          },
+        });
       storageFull = true;
 
       await app.probeAndUpsertDirectConnection({
         endpoint: daemon.endpoint,
-        invite: invitation.token,
+        invite: demoInvitation.token,
       });
       // The app closes the connection it replaced only after it is done with its credential.
       await vi.waitFor(() => expect(asOwner.getConnectionState().status).toBe("disposed"), {
