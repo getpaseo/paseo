@@ -60,6 +60,7 @@ import {
   waitForTcpPortFile,
 } from "../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
+import { recordAccessError } from "./test-utils/record-access-error.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
 import { readUnconfirmedTerminalCleanup, reapTerminalWorkers } from "./terminal-worker-reaper.js";
 import {
@@ -3496,33 +3497,49 @@ async function spawnStrandableWorker(input: { socketPath: string; recordId: stri
   };
 }
 
-it("reaps a worker that becomes stranded during reconnect and replaces it on the next terminal", async () => {
-  const paseoHome = createTemporaryHome();
-  const strandedRecordId = `stranded-reconnect-${Date.now()}`;
-  const socketPath =
-    process.platform === "win32"
-      ? `\\\\.\\pipe\\paseo-stranded-reconnect-${strandedRecordId}`
-      : join(paseoHome, `sr-${strandedRecordId.slice(-12)}.sock`);
-  const fakeWorker = await spawnStrandableWorker({ socketPath, recordId: strandedRecordId });
+// A strandable fake worker registered in `paseoHome`, killed once `run` finishes.
+async function withRegisteredWorker(
+  options: { paseoHome: string; protocolVersion: number },
+  run: (registered: {
+    worker: Awaited<ReturnType<typeof spawnStrandableWorker>>;
+    recordPath: string;
+  }) => Promise<void>,
+): Promise<void> {
+  const { paseoHome, protocolVersion } = options;
+  const recordId = `registered-${basename(paseoHome)}`;
+  const socketPath = isPlatform("win32")
+    ? `\\\\.\\pipe\\paseo-${recordId}`
+    : join(paseoHome, "worker.sock");
+  const worker = await spawnStrandableWorker({ socketPath, recordId });
   try {
-    writeTerminalWorkerRecord(paseoHome, {
-      recordId: strandedRecordId,
-      pid: fakeWorker.pid,
+    const recordPath = writeTerminalWorkerRecord(paseoHome, {
+      recordId,
+      pid: worker.pid,
       bootId: currentBootId(),
       createdAt: new Date().toISOString(),
-      protocolVersion: TERMINAL_WORKER_PROTOCOL_VERSION,
+      protocolVersion,
       paseoVersion: "0.0.0-test",
       socketPath,
-      secret: "stranded-reconnect-secret",
+      secret: "registered-worker-secret",
       terminals: [],
     });
-
-    manager = await startRealWorkerManager({ paseoHome });
-    fakeWorker.strand();
+    await run({ worker, recordPath });
+  } finally {
+    worker.kill();
     await waitForProcessExit(
-      { kind: "child-process", child: fakeWorker.child },
-      { timeoutMs: 40_000 },
-    );
+      { kind: "child-process", child: worker.child },
+      { timeoutMs: 5_000 },
+    ).catch(() => {});
+  }
+}
+
+it("reaps a worker that becomes stranded during reconnect and replaces it on the next terminal", async () => {
+  const paseoHome = createTemporaryHome();
+  const protocolVersion = TERMINAL_WORKER_PROTOCOL_VERSION;
+  await withRegisteredWorker({ paseoHome, protocolVersion }, async ({ worker }) => {
+    manager = await startRealWorkerManager({ paseoHome });
+    worker.strand();
+    await waitForProcessExit({ kind: "child-process", child: worker.child }, { timeoutMs: 40_000 });
 
     const session = trackTerminal(
       await manager.createTerminal({
@@ -3534,15 +3551,9 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
     await expectEcho(session, "replaced:", "ok");
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(fakeWorker.pid);
+    expect(records.map((record) => record.pid)).not.toContain(worker.pid);
     expect(records).toHaveLength(1);
-  } finally {
-    fakeWorker.kill();
-    await waitForProcessExit(
-      { kind: "child-process", child: fakeWorker.child },
-      { timeoutMs: 5_000 },
-    ).catch(() => {});
-  }
+  });
 }, 90000);
 
 // Starts a daemon on a home whose previous-protocol worker has no terminals: it is adopted as
@@ -3552,23 +3563,8 @@ async function withDrainedWorker(
   run: (drained: { recordPath: string; warnings: string[] }) => Promise<void>,
 ): Promise<void> {
   const { paseoHome, checkRecordAccess } = options;
-  const recordId = "drained-worker";
-  const socketPath = isPlatform("win32")
-    ? `\\\\.\\pipe\\paseo-drained-${basename(paseoHome)}`
-    : join(paseoHome, "drained.sock");
-  const fakeWorker = await spawnStrandableWorker({ socketPath, recordId });
-  try {
-    const recordPath = writeTerminalWorkerRecord(paseoHome, {
-      recordId,
-      pid: fakeWorker.pid,
-      bootId: currentBootId(),
-      createdAt: new Date().toISOString(),
-      protocolVersion: TERMINAL_WORKER_PROTOCOL_VERSION - 1,
-      paseoVersion: "0.0.0-test",
-      socketPath,
-      secret: "drained-worker-secret",
-      terminals: [],
-    });
+  const protocolVersion = TERMINAL_WORKER_PROTOCOL_VERSION - 1;
+  await withRegisteredWorker({ paseoHome, protocolVersion }, async ({ recordPath }) => {
     const warnings: string[] = [];
     manager = await startWorkerTerminalManager({
       paseoHome,
@@ -3581,17 +3577,7 @@ async function withDrainedWorker(
       checkRecordAccess,
     });
     await run({ recordPath, warnings });
-  } finally {
-    fakeWorker.kill();
-    await waitForProcessExit(
-      { kind: "child-process", child: fakeWorker.child },
-      { timeoutMs: 5_000 },
-    ).catch(() => {});
-  }
-}
-
-function accessError(code: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(`${code}: access`), { code });
+  });
 }
 
 it("keeps waiting on a drained worker record it cannot access, then prunes once it is gone", async () => {
@@ -3604,7 +3590,7 @@ it("keeps waiting on a drained worker record it cannot access, then prunes once 
     // Created after the startup prune, so only the prune that follows the wait removes it.
     mkdirSync(unusedCopy, { recursive: true });
     lockedProbes += 1;
-    throw accessError("EPERM");
+    throw recordAccessError("EPERM");
   };
   const rejections = collectUnhandledRejections();
   try {
@@ -3624,7 +3610,7 @@ it("keeps waiting on a drained worker record it cannot access, then prunes once 
 
 it("logs a failed cleanup after a drained worker instead of rejecting", async () => {
   const paseoHome = createTemporaryHome();
-  const checkRecordAccess = () => Promise.reject(accessError("EIO"));
+  const checkRecordAccess = () => Promise.reject(recordAccessError("EIO"));
   const rejections = collectUnhandledRejections();
   try {
     await withDrainedWorker({ paseoHome, checkRecordAccess }, async ({ warnings }) => {

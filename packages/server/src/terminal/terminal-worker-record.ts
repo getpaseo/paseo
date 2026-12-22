@@ -145,12 +145,12 @@ const RECORD_REMOVAL_PAUSE_MS = 100;
 export async function waitForTerminalWorkerRecordRemoval(input: {
   recordPath: string;
   timeoutMs: number;
-  checkAccess?: (recordPath: string) => Promise<void>;
+  checkRecordAccess?: (recordPath: string) => Promise<void>;
 }): Promise<boolean> {
-  const { recordPath, timeoutMs, checkAccess = access } = input;
+  const { recordPath, timeoutMs, checkRecordAccess = access } = input;
   const deadline = Date.now() + timeoutMs;
   while (
-    await checkAccess(recordPath).then(
+    await checkRecordAccess(recordPath).then(
       () => true,
       (error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return false;

@@ -1128,7 +1128,7 @@ export async function startWorkerTerminalManager(
     const removed = await waitForTerminalWorkerRecordRemoval({
       recordPath: terminalWorkerRecordPath(options.paseoHome, workerPid),
       timeoutMs: DRAINED_WORKER_EXIT_TIMEOUT_MS,
-      checkAccess: options.checkRecordAccess,
+      checkRecordAccess: options.checkRecordAccess,
     });
     if (removed) {
       await prune();
