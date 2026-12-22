@@ -142,7 +142,6 @@ export function deliverAgentAttentionOsNotification(input: {
   if (lastNotified && lastNotified >= timestampMs) {
     return false;
   }
-  input.attentionNotified.set(input.params.agentId, timestampMs);
 
   const head = input.session?.agentStreamHead.get(input.params.agentId) ?? [];
   const tail = input.session?.agentStreamTail.get(input.params.agentId) ?? [];
@@ -164,11 +163,37 @@ export function deliverAgentAttentionOsNotification(input: {
     return false;
   }
 
-  void input.sendNotification({
-    title: notification.title,
-    body: notification.body,
-    data: notification.data,
-  });
+  // Record the dedupe only once the notification resolved; roll it back if the send
+  // fails or reports failure, so a later attempt can still deliver.
+  input.attentionNotified.set(input.params.agentId, timestampMs);
+  const rollbackDedupe = () => {
+    if (input.attentionNotified.get(input.params.agentId) === timestampMs) {
+      input.attentionNotified.delete(input.params.agentId);
+    }
+  };
+  let sendResult: Promise<boolean>;
+  try {
+    sendResult = input.sendNotification({
+      title: notification.title,
+      body: notification.body,
+      data: notification.data,
+    });
+  } catch {
+    rollbackDedupe();
+    return false;
+  }
+  void sendResult.then(
+    (delivered) => {
+      if (!delivered) {
+        rollbackDedupe();
+      }
+      return delivered;
+    },
+    () => {
+      rollbackDedupe();
+      return false;
+    },
+  );
   return true;
 }
 

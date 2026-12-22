@@ -1,6 +1,7 @@
 import { AudioCaptureStartError } from "@/audio";
 import { resampleToPcm16 } from "@/audio/pcm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AttemptCancelledError } from "@/utils/attempt-guard";
 import { parsePcm16Wav } from "@/utils/pcm16-wav";
 import { isElectronRuntime } from "@/desktop/host";
 
@@ -165,6 +166,9 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
 
   const onPcmSegmentRef = useRef(config.onPcmSegment);
   const onErrorRef = useRef(config.onError);
+  // Bumped by every start/stop so an in-flight start can tell it was superseded while
+  // awaiting getUserMedia, before it creates an AudioContext or assigns refs.
+  const generationRef = useRef(0);
 
   useEffect(() => {
     onPcmSegmentRef.current = config.onPcmSegment;
@@ -239,8 +243,29 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
       throw new AudioCaptureStartError("unsupported", "Browser audio capture is unavailable.");
     }
 
-    const stream = await requestMicrophone();
-    const context = new AudioContextCtor();
+    generationRef.current += 1;
+    const generation = generationRef.current;
+
+    let stream: MediaStream;
+    try {
+      stream = await requestMicrophone();
+    } catch (err) {
+      if (generationRef.current !== generation) {
+        throw new AttemptCancelledError("Dictation start cancelled before capture began");
+      }
+      throw err;
+    }
+    if (generationRef.current !== generation) {
+      disconnectDictationAudioGraph({ processor: null, source: null, gain: null, stream });
+      throw new AttemptCancelledError("Dictation start cancelled before capture began");
+    }
+    let context: AudioContext;
+    try {
+      context = new AudioContextCtor();
+    } catch (err) {
+      disconnectDictationAudioGraph({ processor: null, source: null, gain: null, stream });
+      throw err;
+    }
 
     try {
       const source = context.createMediaStreamSource(stream);
@@ -366,6 +391,8 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
   }, []);
 
   const stop = useCallback(async () => {
+    generationRef.current += 1;
+    const generation = generationRef.current;
     refs.current.started = false;
     setVolume(0);
 
@@ -380,7 +407,11 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
           stoppedPromise: recorder.stoppedPromise,
           context,
           decodeAudioData,
-          emitPcmSegments,
+          emitPcmSegments: (pcm) => {
+            if (generationRef.current === generation) {
+              emitPcmSegments(pcm);
+            }
+          },
           onError: onErrorRef.current,
         });
       }
@@ -392,6 +423,11 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
       } catch {
         // no-op
       }
+    }
+
+    // A newer start took over while this stop was awaiting; leave its refs alone.
+    if (generationRef.current !== generation) {
+      return;
     }
 
     if (pending.length > 0) {

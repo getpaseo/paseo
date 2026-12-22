@@ -61,8 +61,15 @@ function start(resolution: TickResolution): void {
   const delay = period - (Date.now() % period);
   tier.handle = setTimeout(() => {
     tier.handle = null;
-    notify(tier);
-    tier.interval = setInterval(() => notify(tier), period);
+    try {
+      notify(tier);
+    } finally {
+      // The last listener may have unsubscribed (and stopped the tier) during the tick;
+      // only keep a timer alive while someone is listening.
+      if (tier.listeners.size > 0 && tier.handle === null && tier.interval === null) {
+        tier.interval = setInterval(() => notify(tier), period);
+      }
+    }
   }, delay);
 }
 
