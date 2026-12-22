@@ -15,7 +15,6 @@ const metrics = {
   rowPaddingHorizontal: 8,
   tabGap: 4,
   minTabWidth: 64,
-  maxTabWidth: 160,
 };
 
 describe("computeWorkspaceTabLayout", () => {

@@ -9,10 +9,10 @@ import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
 import {
   TabStrip,
-  type TabPresentationResolver,
   type TabStripItem,
   type TabStripProps,
 } from "@/screens/workspace/tabs/tab-strip";
+import { createTestTabPresentationResolver } from "@/screens/workspace/tabs/tab-strip-test-fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -20,10 +20,6 @@ const NOOP = () => {};
 const NO_MENU = () => null;
 // The strip reads no data; the shortcut hints on its buttons need the app keybindings.
 const queryClient = new QueryClient();
-
-function EmptyIcon() {
-  return null;
-}
 
 function item(id: string, activeId: string): TabStripItem {
   return {
@@ -33,28 +29,7 @@ function item(id: string, activeId: string): TabStripItem {
   };
 }
 
-function makeLabelResolver(labels: Record<string, string>): TabPresentationResolver {
-  return (tab, render) => {
-    const label = labels[tab.tabId] ?? `Tab ${tab.tabId}`;
-    return render(
-      {
-        key: tab.key,
-        kind: tab.kind,
-        label,
-        subtitle: "",
-        tooltip: label,
-        modified: false,
-        showCloseButton: true,
-        titleState: "ready",
-        icon: EmptyIcon,
-        statusBucket: null,
-      },
-      label,
-    );
-  };
-}
-
-const resolveTestPresentation = makeLabelResolver({});
+const resolveTestPresentation = createTestTabPresentationResolver();
 
 const container = document.createElement("div");
 container.style.width = "600px";
@@ -142,7 +117,7 @@ describe("TabStrip", () => {
   });
 
   it("caps long titles at 160px, shrinks mixed titles within a fitting pane, and scrolls below the minimum fit boundary", async () => {
-    const resolvePresentation = makeLabelResolver({
+    const resolvePresentation = createTestTabPresentationResolver({
       short: "Hi",
       longA: "Performance Lead workspace switching blank frame investigation",
       longB: "Security Lead workspace audit and verification notes",

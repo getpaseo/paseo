@@ -11,7 +11,13 @@ import React, {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Pressable, Text, View, type PointerEvent as RNPointerEvent } from "react-native";
+import {
+  Pressable,
+  Text,
+  View,
+  type PointerEvent as RNPointerEvent,
+  type ScrollView,
+} from "react-native";
 import Columns2 from "lucide-react-native/icons/columns-2";
 import Rows2 from "lucide-react-native/icons/rows-2";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
@@ -638,8 +644,50 @@ function buildWorkspaceTabLayoutMetrics(input: {
     rowPaddingHorizontal: TAB_ROW_PADDING_HORIZONTAL,
     tabGap: TAB_CHIP_GAP,
     minTabWidth: TAB_MIN_WIDTH,
-    maxTabWidth: TAB_MAX_WIDTH,
   };
+}
+
+/**
+ * Owns its own scroll-boundary state so transitioning back into overflow mode always starts
+ * with a clean zero scroll offset instead of carrying stale shade visibility from an earlier
+ * overflow session.
+ */
+function OverflowTabScrollView({
+  scrollRef,
+  rail,
+  children,
+}: {
+  scrollRef: React.RefObject<ScrollView | null>;
+  rail: WorkspaceTabRailSurface;
+  children: ReactNode;
+}) {
+  const tabScrollBoundary = useHorizontalScrollBoundary();
+  return (
+    <>
+      <Animated.ScrollView
+        ref={scrollRef}
+        horizontal
+        scrollEnabled
+        testID="workspace-tabs-scroll"
+        style={[styles.tabsScroll, styles.tabsScrollOverflow]}
+        contentContainerStyle={styles.tabsContent}
+        showsHorizontalScrollIndicator={false}
+        onLayout={tabScrollBoundary.onLayout}
+        onContentSizeChange={tabScrollBoundary.onContentSizeChange}
+        onScroll={tabScrollBoundary.onScroll}
+        scrollEventThrottle={16}
+      >
+        {children}
+      </Animated.ScrollView>
+      <HorizontalScrollBoundaryShades
+        visible
+        backdrop={rail}
+        testIDPrefix="workspace-tabs-scroll-shade"
+        leftStyle={tabScrollBoundary.leftShadeStyle}
+        rightStyle={tabScrollBoundary.rightShadeStyle}
+      />
+    </>
+  );
 }
 
 export function TabStrip({
@@ -669,7 +717,6 @@ export function TabStrip({
 }: TabStripProps) {
   const isCompact = useIsCompactFormFactor();
   const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
-  const tabScrollBoundary = useHorizontalScrollBoundary();
 
   const layoutMetrics = useMemo(
     () =>
@@ -815,30 +862,9 @@ export function TabStrip({
       <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
       <View style={styles.tabsScrollContainer}>
         {layout.requiresHorizontalScrollFallback ? (
-          <>
-            <Animated.ScrollView
-              ref={tabsScrollRef}
-              horizontal
-              scrollEnabled
-              testID="workspace-tabs-scroll"
-              style={[styles.tabsScroll, styles.tabsScrollOverflow]}
-              contentContainerStyle={styles.tabsContent}
-              showsHorizontalScrollIndicator={false}
-              onLayout={tabScrollBoundary.onLayout}
-              onContentSizeChange={tabScrollBoundary.onContentSizeChange}
-              onScroll={tabScrollBoundary.onScroll}
-              scrollEventThrottle={16}
-            >
-              {tabItems}
-            </Animated.ScrollView>
-            <HorizontalScrollBoundaryShades
-              visible
-              backdrop={rail}
-              testIDPrefix="workspace-tabs-scroll-shade"
-              leftStyle={tabScrollBoundary.leftShadeStyle}
-              rightStyle={tabScrollBoundary.rightShadeStyle}
-            />
-          </>
+          <OverflowTabScrollView scrollRef={tabsScrollRef} rail={rail}>
+            {tabItems}
+          </OverflowTabScrollView>
         ) : (
           <View
             testID="workspace-tabs-scroll"

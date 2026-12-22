@@ -126,15 +126,7 @@ beforeEach(async () => {
     features: { providersSnapshot: true },
   });
   store.setViewedTimelineSync(SERVER_ID, PENDING_TIMELINE);
-  useSessionStore.setState((state) => ({
-    sessions: {
-      ...state.sessions,
-      [SERVER_ID]: {
-        ...state.sessions[SERVER_ID],
-        agentHistorySyncGeneration: new Map([[AGENT_ID, 0]]),
-      },
-    },
-  }));
+  store.markAgentHistorySynchronized(SERVER_ID, AGENT_ID);
 
   container = document.createElement("div");
   container.style.width = "800px";
@@ -243,6 +235,7 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
     await expect.element(overlay).toBeVisible();
     await expect.element(composerRoot).toBeVisible();
     await expect.element(modelTrigger).toHaveTextContent("claude-opus-4-6");
+    expect(modelTrigger.element().textContent).not.toContain("Loading");
 
     // The overlay must sit strictly above the composer rather than covering it.
     const overlayRect = overlay.element().getBoundingClientRect();

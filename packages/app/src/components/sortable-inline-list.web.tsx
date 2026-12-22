@@ -17,14 +17,9 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { useDragReorderState } from "./drag-reorder";
+import type { SortableInlineItemStyle } from "./sortable-inline-list.types";
 
-export interface SortableInlineItemStyle {
-  minWidth?: number;
-  maxWidth?: number;
-  flexShrink?: number;
-  marginLeft?: number;
-  marginRight?: number;
-}
+export type { SortableInlineItemStyle } from "./sortable-inline-list.types";
 
 const restrictToHorizontalAxis: Modifier = ({ transform }) => ({
   ...transform,
@@ -91,27 +86,13 @@ function SortableItem<T>({
       display: "flex" as const,
       flexDirection: "row" as const,
       flexGrow: 0,
-      flexShrink: itemStyle?.flexShrink,
-      minWidth: itemStyle?.minWidth,
-      maxWidth: itemStyle?.maxWidth,
-      marginLeft: itemStyle?.marginLeft,
-      marginRight: itemStyle?.marginRight,
+      ...itemStyle,
       transform: combinedTransform || undefined,
       transition,
       opacity: computeDragOpacity(Boolean(externalDndContext), isDragging),
       zIndex: isDragging ? 1000 : 1,
     }),
-    [
-      combinedTransform,
-      transition,
-      externalDndContext,
-      isDragging,
-      itemStyle?.flexShrink,
-      itemStyle?.minWidth,
-      itemStyle?.maxWidth,
-      itemStyle?.marginLeft,
-      itemStyle?.marginRight,
-    ],
+    [combinedTransform, transition, externalDndContext, isDragging, itemStyle],
   );
 
   const info: DraggableRenderItemInfo<T> = {

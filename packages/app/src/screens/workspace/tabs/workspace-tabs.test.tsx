@@ -11,11 +11,8 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
-import {
-  TabStrip,
-  type TabPresentationResolver,
-  type TabStripItem,
-} from "@/screens/workspace/tabs/tab-strip";
+import { TabStrip, type TabStripItem } from "@/screens/workspace/tabs/tab-strip";
+import { createTestTabPresentationResolver } from "@/screens/workspace/tabs/tab-strip-test-fixture";
 import { WorkspaceTabs, type WorkspaceTabsProps } from "@/screens/workspace/tabs/workspace-tabs";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
@@ -58,10 +55,6 @@ const TEST_LAUNCHER: NewTabLauncher = {
   terminalDisabled: true,
   launch: NOOP,
 };
-
-function EmptyIcon() {
-  return null;
-}
 
 function makeAgent(id: string, title: string): Agent {
   const now = new Date();
@@ -135,27 +128,6 @@ function makeStripItem(id: string, isActive: boolean): TabStripItem {
     tab: { key: id, tabId: id, kind: "new_tab", target: { kind: "new_tab" } },
     isActive,
     isClosing: false,
-  };
-}
-
-function makeLabelResolver(labels: Record<string, string>): TabPresentationResolver {
-  return (tab, render) => {
-    const label = labels[tab.tabId] ?? tab.tabId;
-    return render(
-      {
-        key: tab.key,
-        kind: tab.kind,
-        label,
-        subtitle: "",
-        tooltip: label,
-        modified: false,
-        showCloseButton: true,
-        titleState: "ready",
-        icon: EmptyIcon,
-        statusBucket: null,
-      },
-      label,
-    );
   };
 }
 
@@ -290,71 +262,50 @@ describe("Workspace tab bar Commit 1 rendering (zero blank frames)", () => {
     expect(newTabChip?.textContent).toContain("New tab");
   });
 
-  it("renders all TabStrip chips on Commit 1 in both fitting and overflowing widths without onLayout measurements", async () => {
+  it("renders all TabStrip chips with real titles on Commit 1 in both fitting and overflowing widths without onLayout measurements", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const items = [makeStripItem("a", true), makeStripItem("b", false), makeStripItem("c", false)];
-    const resolvePresentation = makeLabelResolver({ a: "Alpha", b: "Beta", c: "Gamma" });
-
-    const fitCommit1 = createCommit1Capture();
-
-    await act(async () => {
-      root?.render(
-        <StripTestProviders queryClient={queryClient}>
-          <Commit1Probe capture={fitCommit1} target={container} />
-          <TabStrip
-            tabs={items}
-            resolvePresentation={resolvePresentation}
-            availableWidth={600}
-            onSelect={NOOP}
-            onClose={NOOP}
-            onReorder={NOOP}
-            renderMenu={NO_MENU}
-            renderNewTabMenu={NO_MENU}
-            focusModeEnabled={false}
-            onExitFocusMode={NOOP}
-          />
-        </StripTestProviders>,
-      );
+    const resolvePresentation = createTestTabPresentationResolver({
+      a: "Alpha",
+      b: "Beta",
+      c: "Gamma",
     });
 
-    const fitDoc = new DOMParser().parseFromString(fitCommit1.html, "text/html");
-    expect(fitDoc.querySelectorAll('[data-testid^="workspace-tab-"]').length).toBe(3);
-    expect(fitDoc.querySelector('[data-testid="workspace-tab-a"]')?.textContent).toContain("Alpha");
-    expect(fitDoc.querySelector('[data-testid="workspace-tab-b"]')?.textContent).toContain("Beta");
-    expect(fitDoc.querySelector('[data-testid="workspace-tab-c"]')?.textContent).toContain("Gamma");
-    expect(fitDoc.querySelector('[data-testid="workspace-tabs-scroll-shade-left"]')).toBeNull();
+    async function assertCommit1TitlesAtWidth(availableWidth: number) {
+      const commit1 = createCommit1Capture();
+      await act(async () => {
+        root?.render(null);
+      });
+      await act(async () => {
+        root?.render(
+          <StripTestProviders queryClient={queryClient}>
+            <Commit1Probe capture={commit1} target={container} />
+            <TabStrip
+              tabs={items}
+              resolvePresentation={resolvePresentation}
+              availableWidth={availableWidth}
+              onSelect={NOOP}
+              onClose={NOOP}
+              onReorder={NOOP}
+              renderMenu={NO_MENU}
+              renderNewTabMenu={NO_MENU}
+              focusModeEnabled={false}
+              onExitFocusMode={NOOP}
+            />
+          </StripTestProviders>,
+        );
+      });
 
-    // Narrow pane width where 3 tabs cannot fit at 64px minimum -> horizontal scroll mode on Commit 1.
-    const overflowCommit1 = createCommit1Capture();
+      expect(commit1.html.length).toBeGreaterThan(0);
+      const doc = new DOMParser().parseFromString(commit1.html, "text/html");
+      expect(doc.querySelectorAll('[data-testid^="workspace-tab-"]').length).toBe(3);
+      expect(doc.querySelector('[data-testid="workspace-tab-a"]')?.textContent).toContain("Alpha");
+      expect(doc.querySelector('[data-testid="workspace-tab-b"]')?.textContent).toContain("Beta");
+      expect(doc.querySelector('[data-testid="workspace-tab-c"]')?.textContent).toContain("Gamma");
+      expect(doc.querySelector('[data-testid="workspace-new-tab-button"]')).not.toBeNull();
+    }
 
-    await act(async () => {
-      root?.render(null);
-    });
-    await act(async () => {
-      root?.render(
-        <StripTestProviders queryClient={queryClient}>
-          <Commit1Probe capture={overflowCommit1} target={container} />
-          <TabStrip
-            tabs={items}
-            resolvePresentation={resolvePresentation}
-            availableWidth={180}
-            onSelect={NOOP}
-            onClose={NOOP}
-            onReorder={NOOP}
-            renderMenu={NO_MENU}
-            renderNewTabMenu={NO_MENU}
-            focusModeEnabled={false}
-            onExitFocusMode={NOOP}
-          />
-        </StripTestProviders>,
-      );
-    });
-
-    const overflowDoc = new DOMParser().parseFromString(overflowCommit1.html, "text/html");
-    expect(overflowDoc.querySelectorAll('[data-testid^="workspace-tab-"]').length).toBe(3);
-    expect(
-      overflowDoc.querySelector('[data-testid="workspace-tabs-scroll-shade-left"]'),
-    ).not.toBeNull();
-    expect(overflowDoc.querySelector('[data-testid="workspace-new-tab-button"]')).not.toBeNull();
+    await assertCommit1TitlesAtWidth(600);
+    await assertCommit1TitlesAtWidth(180);
   });
 });

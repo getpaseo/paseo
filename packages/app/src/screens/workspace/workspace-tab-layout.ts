@@ -12,7 +12,6 @@ export interface WorkspaceTabLayoutMetrics {
   rowPaddingHorizontal: number;
   tabGap: number;
   minTabWidth: number;
-  maxTabWidth: number;
 }
 
 export interface WorkspaceTabLayoutInput {

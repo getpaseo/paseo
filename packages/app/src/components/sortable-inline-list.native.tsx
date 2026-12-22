@@ -1,14 +1,9 @@
 import { useMemo, type ReactElement } from "react";
 import { StyleSheet, View } from "react-native";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
+import type { SortableInlineItemStyle } from "./sortable-inline-list.types";
 
-export interface SortableInlineItemStyle {
-  minWidth?: number;
-  maxWidth?: number;
-  flexShrink?: number;
-  marginLeft?: number;
-  marginRight?: number;
-}
+export type { SortableInlineItemStyle } from "./sortable-inline-list.types";
 
 export function SortableInlineList<T>({
   data,
