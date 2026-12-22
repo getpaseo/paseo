@@ -387,7 +387,6 @@ export class CheckoutSession {
 
     try {
       const resolvedCwd = expandTilde(cwd);
-      assertSafeGitRef(branchName, "branch");
 
       const resolution = await this.workspaceGitService.validateBranchRef(resolvedCwd, branchName);
       switch (resolution.kind) {
