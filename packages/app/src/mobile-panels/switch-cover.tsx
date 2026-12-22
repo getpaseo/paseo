@@ -299,6 +299,63 @@ export function useIsWorkspaceSwitchActive(): boolean {
 }
 
 /**
+ * Mounts `children` once the switch the caller mounted into has ended, or at once outside one, and
+ * keeps them through later switches. For what nothing on screen needs before the reveal; `needed`
+ * mounts them regardless.
+ */
+export function AfterWorkspaceSwitch({
+  needed = false,
+  children,
+}: {
+  needed?: boolean;
+  children: ReactNode;
+}) {
+  const subscribe = useSubscribeToWorkspaceSwitchActivity();
+  const getIsActive = useGetIsWorkspaceSwitchActive();
+  const settledRef = useRef(false);
+  const getSettled = useCallback(() => {
+    settledRef.current ||= !getIsActive();
+    return settledRef.current;
+  }, [getIsActive]);
+  const settled = useSyncExternalStore(subscribe, getSettled, getSettled);
+  return settled || needed ? children : null;
+}
+
+/**
+ * Returns a stable runner for work that nothing on screen needs before a switch reveals its
+ * destination. Work runs at once outside a switch, otherwise when the switch ends; calling what the
+ * runner returns drops work that has not run. Never subscribes the caller to switch state.
+ */
+export function useRunAfterWorkspaceSwitch(): (work: () => void) => () => void {
+  const subscribe = useSubscribeToWorkspaceSwitchActivity();
+  const getIsActive = useGetIsWorkspaceSwitchActive();
+  return useCallback(
+    (work: () => void) => {
+      if (!getIsActive()) {
+        work();
+        return noopUnsubscribe;
+      }
+      const stop = subscribe(() => {
+        if (getIsActive()) return;
+        stop();
+        work();
+      });
+      return stop;
+    },
+    [subscribe, getIsActive],
+  );
+}
+
+/** The same wait as a promise, for a read that is already asynchronous. */
+export function useWaitForWorkspaceSwitch(): () => Promise<void> {
+  const runAfterSwitch = useRunAfterWorkspaceSwitch();
+  return useCallback(
+    () => new Promise<void>((resolve) => void runAfterSwitch(resolve)),
+    [runAfterSwitch],
+  );
+}
+
+/**
  * Reads the active opening attempt for the matching focused workspace destination only.
  * Returns null for outgoing workspaces.
  */
