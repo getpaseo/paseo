@@ -228,10 +228,7 @@ describe("workspace labels", () => {
 
     const restarted = createWorkspaceLabelService({
       paseoHome,
-      workspaceRegistry: new FileBackedWorkspaceRegistry(
-        join(paseoHome, "projects", "workspaces.json"),
-        createTestLogger(),
-      ),
+      workspaceRegistry: createTestWorkspaceRegistry({ paseoHome, database }),
       writeCatalog: async () => {
         throw new Error("Unexpected catalog write during assignment-only recovery");
       },
