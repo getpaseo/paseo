@@ -493,8 +493,6 @@ function encodeOfferUrl(payload: unknown): string {
  */
 function enrollmentFixture() {
   const deviceKeys = createAppDeviceKeyStore({ storage: inMemoryDeviceKeyStorage().storage });
-  const keys = deviceKeys.perDaemon;
-  if (!keys) throw new Error("The app keeps a key for each daemon");
   return {
     deviceKeys,
     /** How a current daemon answers a probe: one that carries an invitation redeems it. */
@@ -503,6 +501,8 @@ function enrollmentFixture() {
       found: { client: FakeDaemonClient; serverId: string; hostname: string | null },
     ): Promise<DaemonProbeResult<DaemonClient>> {
       if (probe.invite) {
+        const keys = probe.deviceKeys?.perDaemon;
+        if (!keys) throw new Error("The app keeps a key for each daemon");
         await keys.saveKeypair(found.serverId, keys.createKeypair());
         found.client.signedInAnew = true;
       }
@@ -7061,11 +7061,12 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
   ) {
     const host = makeHost({ serverId: "srv_pw_routes" });
     const attempted: string[] = [];
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([host]),
+      "@paseo:e2e": "1",
+    });
     const store = new HostRuntimeStore({
-      storage: createMemoryHostRuntimeStorage({
-        "@paseo:daemon-registry": JSON.stringify([host]),
-        "@paseo:e2e": "1",
-      }),
+      storage,
       deps: {
         createClient: ({ connection }) => {
           attempted.push(connection.id);
@@ -7082,7 +7083,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       Boolean(snapshot?.helloRejection),
     );
     const connectionIds = host.connections.map((connection) => connection.id);
-    return { store, serverId: host.serverId, connectionIds, attempted };
+    return { store, storage, serverId: host.serverId, connectionIds, attempted };
   }
 
   it("submitHostPassword signs in over the other connection when the first one hangs", async () => {
@@ -7129,26 +7130,30 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.syncHosts([]);
   });
 
-  it("submitHostPassword saves nothing and closes the new login when the host is gone by then", async () => {
-    const signedIn = new FakeDaemonClient();
-    const { store, serverId } = await bootHostWantingPasswordOnBothConnections(() => signedIn);
-    const serverInfo = signedIn.getLastServerInfoMessage();
-    // Read once the host has admitted the password, which is when the host goes away.
-    signedIn.getLastServerInfoMessage = () => {
-      store.syncHosts([]);
-      return serverInfo;
+  it("submitHostPassword saves nothing when the host is removed while it signs in", async () => {
+    const dialed = createDeferred<void>();
+    const admitted = createDeferred<void>();
+    const signingIn = new FakeDaemonClient();
+    signingIn.connect = () => {
+      dialed.resolve();
+      return admitted.promise;
     };
+    const { store, storage, serverId } = await bootHostWantingPasswordOnBothConnections(
+      () => signingIn,
+    );
 
-    await expect(store.submitHostPassword(serverId, "owner-password")).resolves.toEqual({
-      status: "failed",
-      message: "Host not found",
-    });
+    const submitted = store.submitHostPassword(serverId, "owner-password");
+    await dialed.promise;
+    await store.removeHost(serverId);
+    admitted.resolve();
 
-    expect(signedIn.getConnectionState()).toEqual({
+    await expect(submitted).resolves.toMatchObject({ status: "failed" });
+    expect(signingIn.getConnectionState()).toEqual({
       status: "disconnected",
       reason: "client_closed",
     });
-    expect(store.getHosts().map((host) => host.password)).toEqual([undefined]);
+    expect(store.getHosts()).toEqual([]);
+    expect(await readRegistry(storage)).toEqual([]);
   });
 
   /** A connect link that carries its password, opened from outside the app. */
