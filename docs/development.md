@@ -481,7 +481,7 @@ so the port may already be bound. `portScript` takes precedence when both values
 
 ## Bundled daemon web UI
 
-> The user-facing guide for this feature (enabling it, reverse proxy, TLS, tunnels, security) lives at [public-docs/web-ui.md](../public-docs/web-ui.md). This section is the contributor/build reference: how the artifact is produced, bundled, and excluded from desktop packaging.
+> The user-facing guide for this feature (enabling it, reverse proxy, TLS, tunnels, security) lives at [public-docs/server/web-ui.md](../public-docs/server/web-ui.md). This section is the contributor/build reference: how the artifact is produced, bundled, and excluded from desktop packaging.
 
 The daemon can optionally serve the browser web client from the same HTTP server. This is disabled by default.
 
@@ -638,25 +638,13 @@ Canonical automation uses `paseo project create/ls/rename/delete`, `paseo worksp
 ```bash
 npm run cli -- ls -a -g              # List all agents globally
 npm run cli -- ls -a -g --json       # Same, as JSON
-npm run cli -- inbox --json          # Read owner-action items across online hosts
+npm run cli -- inbox --json          # List agents that need attention
 npm run cli -- inspect <id>          # Show detailed agent info
 npm run cli -- logs <id>             # View agent timeline
 npm run cli -- agent open <id>       # Focus an existing agent in Paseo Desktop
 npm run cli -- daemon status         # Check daemon status
 npm run cli -- clone owner/repo --dir ~/workspace # Clone GitHub repo and register project
 ```
-
-`paseo inbox` is the native read-only projection of Action inbox agent cards. It reads the
-authenticated, paginated agent and workspace APIs; there is no separate daemon plugin-state store
-for these cards. Pending questions and approvals remain distinct from historical failures and
-review-ready runs. Every item carries its source server ID, and connected hosts are scanned through
-their existing authority-limited routes. The CLI does not expose approval, reply, dismissal, or
-read-marker mutations. Device-local read markers and Action inbox pull-request rows are outside this
-command.
-
-Downstream adapters should consume `paseo inbox --json` instead of reimplementing the card
-derivation. Use exact `--workspace` and `--server` filters, and continue with
-`pageInfo.nextCursor` when `pageInfo.hasMore` is true.
 
 `attach <id> --json` (or `--format json` / `-o json`, including `agent attach`)
 streams compact NDJSON: one full received timeline item per line, first all
@@ -679,9 +667,9 @@ npm run cli -- --host ssh://user@host ls -a
 ```
 
 Set `PASEO_HOST` to use the same target across invocations. An explicit
-selector overrides both environment selectors. With both `PASEO_HOME` and `PASEO_HOST` set, pass an explicit selector. See [CLI target selection](../public-docs/cli.md#select-one-daemon).
+selector overrides both environment selectors. With both `PASEO_HOME` and `PASEO_HOST` set, pass an explicit selector. See [CLI target selection](../public-docs/cli.md#selecting-a-daemon).
 
-In an SSH URI, the URL port is the SSH server port. The remote daemon defaults to `127.0.0.1:6767`; use `?daemonPort=7777` to override it. The transport runs non-interactively through the local OpenSSH client and never installs, starts, or configures the remote daemon. User-facing setup and troubleshooting live in [public-docs/connectivity.md](../public-docs/connectivity.md#ssh).
+In an SSH URI, the URL port is the SSH server port. The remote daemon defaults to `127.0.0.1:6767`; use `?daemonPort=7777` to override it. The transport runs non-interactively through the local OpenSSH client and never installs, starts, or configures the remote daemon. User-facing setup and troubleshooting live in [public-docs/server/remote-access.md](../public-docs/server/remote-access.md#ssh).
 
 Desktop integrations can focus an existing agent without creating one or
 sending a message. Use `paseo://h/<server-id>/agent/<agent-id>`, or run

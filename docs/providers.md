@@ -6,7 +6,7 @@ server integrations.
 ## Plugin providers
 
 Keep a bundled provider in `plugins/<id>/` and register it through
-`@getpaseo/plugin/server/provider`. Antigravity and Muse Code follow this pattern. Built-in loading and SDK
+`@getpaseo/plugin/server/provider`. Antigravity, Mistral Vibe and Muse Code follow this pattern. Built-in loading and SDK
 import rules belong to [plugins.md](plugins.md#built-in-plugins); the
 [public provider guide](../public-docs/plugins/providers.md) covers the provider contract.
 
@@ -17,17 +17,18 @@ executable resolution and applies `agents.providers.<provider-id>.command` and `
 connecting. Register the provider's icon with the plugin rather than adding it to the app's
 provider icon map. You do not need a core manifest entry or provider factory.
 
-| Provider    | Transport                                  | Setup and limitations                                            |
-| ----------- | ------------------------------------------ | ---------------------------------------------------------------- |
-| Antigravity | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/supported-providers/antigravity.md) |
-| Muse Code   | MSP over one `muse serve` host per session | [Muse Code](../public-docs/supported-providers/muse-code.md)     |
+| Provider     | Transport                                  | Setup and limitations                                    |
+| ------------ | ------------------------------------------ | -------------------------------------------------------- |
+| Antigravity  | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/providers/antigravity.md)   |
+| Mistral Vibe | ACP over the installed `vibe-acp` command  | [Mistral Vibe](../public-docs/providers/mistral-vibe.md) |
+| Muse Code    | MSP over one `muse serve` host per session | [Muse Code](../public-docs/providers/muse-code.md)       |
 
 ## Provider-native session options
 
 The provider owns validation and application of the opaque record in
 `AgentSessionConfig.providerOptions`. The registry supplies the effective options
 at session startup. See [provider configuration](custom-providers.md#provider-options)
-for defaults and merge rules, and the [SDK guide](../public-docs/sdk/provider-options.md)
+for defaults and merge rules, and the [SDK guide](../public-docs/reference/sdk.md#provider-options)
 for native keys and examples.
 
 ### Options flow
@@ -354,7 +355,7 @@ updater during development replaces the CLI on your machine.
 
 ## Usage sources
 
-See the [public usage source reference](../public-docs/plugins/reference.md#usage-sources) for the
+See the [public usage source reference](../public-docs/reference/plugins.md#usage-sources) for the
 contract, account and window identity, provider-derived period names, login fallback, and
 read-only credential rules. Usage adapters own the interpretation of provider fields; the app
 renders their names and resolves pins without provider-specific duration guesses.

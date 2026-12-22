@@ -35,10 +35,10 @@ function workspace(id: string, name: string): WorkspaceDescriptorPayload {
   return { id, name } as WorkspaceDescriptorPayload;
 }
 
-function entry(snapshot: AgentSnapshotPayload, workspaceName = "Loop inbox") {
+function entry(snapshot: AgentSnapshotPayload, workspaceName = "Release prep") {
   return {
     agent: snapshot,
-    project: { projectName: "Moo Infra", workspaceName },
+    project: { projectName: "Example app", workspaceName },
   };
 }
 
@@ -198,7 +198,7 @@ describe("paseo inbox", () => {
         [
           entry(
             agent("question", {
-              workspaceId: "wks-loop",
+              workspaceId: "wks_local",
               requiresAttention: true,
               attentionReason: "permission",
               pendingPermissions: [
@@ -217,7 +217,7 @@ describe("paseo inbox", () => {
           ),
           entry(
             agent("review", {
-              workspaceId: "wks-loop",
+              workspaceId: "wks_local",
               requiresAttention: true,
               attentionReason: "finished",
             }),
@@ -226,7 +226,7 @@ describe("paseo inbox", () => {
         [
           entry(
             agent("failure", {
-              workspaceId: "wks-loop",
+              workspaceId: "wks_local",
               status: "error",
               requiresAttention: true,
               attentionReason: "error",
@@ -235,7 +235,7 @@ describe("paseo inbox", () => {
           ),
           entry(
             agent("background", {
-              workspaceId: "wks-loop",
+              workspaceId: "wks_local",
               background: true,
               requiresAttention: true,
               attentionReason: "finished",
@@ -263,7 +263,7 @@ describe("paseo inbox", () => {
       state: "pending",
       requestId: "request-question",
       serverId: "srv-self",
-      workspaceId: "wks-loop",
+      workspaceId: "wks_local",
       deepLink: "paseo://h/srv-self/agent/question",
     });
     const serialized = JSON.stringify(result.data);
@@ -280,9 +280,9 @@ describe("paseo inbox", () => {
       self: { serverId: "srv-self", label: "Self" },
       hosts: [
         {
-          registrationId: "hst-loop",
-          serverId: "srv-loop",
-          label: "Loop host",
+          registrationId: "hst-build",
+          serverId: "srv-build",
+          label: "Build server",
           source: { id: "owner", key: "manual" },
           metadata: {},
           enabled: true,
@@ -309,12 +309,12 @@ describe("paseo inbox", () => {
     };
     const origin = fakeClient({ directory });
     const remote = fakeClient({
-      workspaces: [workspace("wks_69b6ad74b7dc22a5", "Loop inbox")],
+      workspaces: [workspace("wks_release", "Release prep")],
       agentPages: [
         [
           entry(
             agent("newer", {
-              workspaceId: "wks_69b6ad74b7dc22a5",
+              workspaceId: "wks_release",
               requiresAttention: true,
               attentionReason: "finished",
               attentionTimestamp: "2026-12-17T11:00:00.000Z",
@@ -322,12 +322,12 @@ describe("paseo inbox", () => {
           ),
           entry(
             agent("older", {
-              workspaceId: "wks_69b6ad74b7dc22a5",
+              workspaceId: "wks_release",
               requiresAttention: true,
               attentionReason: "finished",
               attentionTimestamp: "2026-12-17T10:00:00.000Z",
               labels: {
-                "paseo.parent-server-id": "srv-loop",
+                "paseo.parent-server-id": "srv-build",
                 "paseo.parent-agent-id": "parent",
               },
             }),
@@ -348,8 +348,8 @@ describe("paseo inbox", () => {
     const first = await listInbox(
       {
         daemonTarget,
-        server: "Loop host",
-        workspace: "Loop inbox",
+        server: "Build server",
+        workspace: "Release prep",
         state: "historical",
         limit: 1,
       },
@@ -360,11 +360,11 @@ describe("paseo inbox", () => {
     expect(first.data.counts).toEqual({ total: 2, pending: 0, historical: 2 });
     expect(first.data.items).toHaveLength(1);
     expect(first.data.items[0]).toMatchObject({
-      id: "srv-loop:newer:review",
-      serverId: "srv-loop",
-      host: "Loop host",
-      workspaceId: "wks_69b6ad74b7dc22a5",
-      workspaceName: "Loop inbox",
+      id: "srv-build:newer:review",
+      serverId: "srv-build",
+      host: "Build server",
+      workspaceId: "wks_release",
+      workspaceName: "Release prep",
     });
     expect(first.data.pageInfo).toMatchObject({ hasMore: true, returned: 1 });
     expect(first.data.unavailableHosts).toEqual([]);
@@ -373,8 +373,8 @@ describe("paseo inbox", () => {
     const second = await listInbox(
       {
         daemonTarget,
-        server: "srv-loop",
-        workspace: "wks_69b6ad74b7dc22a5",
+        server: "srv-build",
+        workspace: "wks_release",
         state: "historical",
         limit: 1,
         cursor: first.data.pageInfo.nextCursor!,
@@ -383,7 +383,7 @@ describe("paseo inbox", () => {
       connectRouted,
     );
     expect(second.data.items[0]).toMatchObject({
-      id: "srv-loop:older:review",
+      id: "srv-build:older:review",
       isSubagent: true,
     });
     expect(second.data.pageInfo).toMatchObject({ hasMore: false, nextCursor: null });

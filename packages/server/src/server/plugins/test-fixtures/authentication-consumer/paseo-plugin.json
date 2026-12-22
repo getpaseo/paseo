@@ -1,0 +1,1 @@
+{ "id": "second-consumer", "requirements": { "paseo": ">=0.11.1" } }

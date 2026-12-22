@@ -21,7 +21,12 @@ import {
 // round trip later. The scroll view subclasses in `modules/paseo-scroll` recognise the pin by its
 // native ID and skip its correction while the user drags, so a line mounting in those frames grows
 // below the rows under the finger.
+// While the stream places its initial rows at the end, the scroll view subclasses in
+// `modules/paseo-scroll` recognise `paseo-initial-end-pin` and pin `scrollY` to `maxScrollY` in the
+// same layout pass where content height updates, skipping the JS `scrollTo` round-trip before
+// reveal. Once `onReady` fires, the anchor swaps its native ID in place to `paseo-end-pin`.
 const END_PIN_NATIVE_ID = "paseo-end-pin";
+const INITIAL_END_PIN_NATIVE_ID = "paseo-initial-end-pin";
 const END_ANCHOR_STYLE: ViewStyle = {
   position: "absolute",
   bottom: 0,
@@ -31,25 +36,36 @@ const END_ANCHOR_STYLE: ViewStyle = {
 };
 const END_ANCHOR_POSITION = { minIndexForVisible: 0 };
 
+export type EndPinMode = "off" | "initial" | "following";
+
 interface EndPinnedScrollViewProps extends ScrollViewProps {
-  pinEnd: boolean;
+  endPinMode: EndPinMode;
   children?: ReactNode;
 }
 
 export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewProps>(
-  function EndPinnedScrollView({ pinEnd, children, maintainVisibleContentPosition, ...rest }, ref) {
+  function EndPinnedScrollView(
+    { endPinMode, children, maintainVisibleContentPosition, ...rest },
+    ref,
+  ) {
+    let anchorNativeId: string | null = null;
+    if (endPinMode === "following") {
+      anchorNativeId = END_PIN_NATIVE_ID;
+    } else if (endPinMode === "initial") {
+      anchorNativeId = INITIAL_END_PIN_NATIVE_ID;
+    }
     return (
       <Animated.ScrollView
         {...rest}
         ref={ref}
         maintainVisibleContentPosition={
-          pinEnd ? END_ANCHOR_POSITION : maintainVisibleContentPosition
+          endPinMode === "following" ? END_ANCHOR_POSITION : maintainVisibleContentPosition
         }
       >
-        {pinEnd ? (
+        {anchorNativeId ? (
           <View
             collapsable={false}
-            nativeID={END_PIN_NATIVE_ID}
+            nativeID={anchorNativeId}
             pointerEvents="none"
             style={END_ANCHOR_STYLE}
           />

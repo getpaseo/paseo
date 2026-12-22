@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { createIsolatedGitEnv } from "../utils/git-test-env.js";
 import { flushGitCommandTrace } from "../utils/git-command-trace.js";
 import {
   runWithGitCommandPriority,
@@ -6,13 +8,15 @@ import {
   waitForGitCommandMetricsIdle,
 } from "../utils/run-git-command.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import pino from "pino";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { createTempDir, createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 import {
   getCheckoutStatus as readCheckoutStatus,
   getPullRequestStatus as readPullRequestStatus,
@@ -77,9 +81,7 @@ afterEach(async () => {
 test.each([false, true])(
   "disposal waits for an admitted Git refresh after observation ends (unsubscribed: %s)",
   async (unsubscribeBeforeDisposal) => {
-    const artifacts = path.resolve(".artifacts");
-    mkdirSync(artifacts, { recursive: true });
-    const root = realpathSync(mkdtempSync(path.join(artifacts, "git-refresh-shutdown-")));
+    const root = createTempDirSync("git-refresh-shutdown-");
     execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "pipe" });
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -112,13 +114,12 @@ test.each([false, true])(
       release.resolve();
       subscription.unsubscribe();
       await service.dispose();
-      rmSync(root, { recursive: true, force: true });
     }
   },
 );
 
 test("a fresh checkout read makes a newly initialized repository available to cached readers", async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-checkout-init-")));
+  const root = createTempDirSync("paseo-checkout-init-");
   const repo = path.join(root, "repo");
   mkdirSync(repo);
   const service = new WorkspaceGitServiceImpl({
@@ -127,7 +128,6 @@ test("a fresh checkout read makes a newly initialized repository available to ca
   });
   cleanup.push(async () => {
     await service.dispose();
-    rmSync(root, { recursive: true, force: true });
   });
 
   expect((await service.getSnapshot(repo, { includeForge: false })).git.isGit).toBe(false);
@@ -139,7 +139,7 @@ test("a fresh checkout read makes a newly initialized repository available to ca
 }, 30_000);
 
 test("a checkout read for reconciliation never scans the working tree", async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-checkout-read-")));
+  const root = createTempDirSync("paseo-checkout-read-");
   const repo = path.join(root, "repo");
   mkdirSync(repo);
   const git = (...args: string[]) =>
@@ -156,7 +156,6 @@ test("a checkout read for reconciliation never scans the working tree", async ()
   });
   cleanup.push(async () => {
     await service.dispose();
-    rmSync(root, { recursive: true, force: true });
   });
 
   startGitCommandMetrics();
@@ -169,7 +168,7 @@ test("a checkout read for reconciliation never scans the working tree", async ()
 }, 30_000);
 
 test("recursive observation updates tracked state and prunes ignored storms", async () => {
-  const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-git-observation-")));
+  const tempDir = createTempDirSync("paseo-git-observation-");
   const repoDir = path.join(tempDir, "repo");
   const trackedPath = path.join(repoDir, "src", "tracked.txt");
   const ignoredDir = path.join(repoDir, "build");
@@ -301,7 +300,6 @@ test("recursive observation updates tracked state and prunes ignored storms", as
     summarySubscription.unsubscribe();
     await service.dispose();
     expect(activeWatcherCount).toBe(0);
-    rmSync(tempDir, { recursive: true, force: true });
   });
 
   await vi.waitFor(
@@ -490,7 +488,7 @@ test("recursive observation updates tracked state and prunes ignored storms", as
 }, 30_000);
 
 test("a late Git-ignored tree is pruned while tracked changes still notify consumers", async () => {
-  const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-real-ignore-")));
+  const tempDir = createTempDirSync("paseo-real-ignore-");
   const repoDir = path.join(tempDir, "repo");
   mkdirSync(repoDir);
   const git = (...args: string[]) =>
@@ -572,20 +570,15 @@ test("a late Git-ignored tree is pruned while tracked changes still notify consu
     subscription?.unsubscribe();
     await service.dispose();
     await observer.close();
-    rmSync(tempDir, { recursive: true, force: true });
   }
 }, 15_000);
 
 test("Git refresh, command tracing and 10,000 ignored alias events do no synchronous IO", async () => {
-  const { execFile } = await import("node:child_process");
-  const { promisify } = await import("node:util");
-  const { fileURLToPath } = await import("node:url");
   const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
   const source = `
     import assert from 'node:assert/strict';
     import { write } from 'node:fs';
-    import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
-    import { tmpdir } from 'node:os';
+    import { mkdir, writeFile, symlink } from 'node:fs/promises';
     import { join } from 'node:path';
     import { setImmediate as tick } from 'node:timers/promises';
     import { createHook } from 'node:async_hooks';
@@ -593,7 +586,8 @@ test("Git refresh, command tracing and 10,000 ignored alias events do no synchro
     import { WorkspaceGitServiceImpl } from './packages/server/src/server/workspace-git-service.ts';
     import { runGitCommand } from './packages/server/src/utils/run-git-command.ts';
     import { writePaseoWorktreeMetadata } from './packages/server/src/utils/worktree-metadata.ts';
-    const root = await mkdtemp(join(tmpdir(), 'git-async-contract-'));
+    const root = process.env.PASEO_TEST_ROOT;
+    if (!root) throw new Error('PASEO_TEST_ROOT is required');
     const home = join(root, 'home');
     const repo = join(root, 'repo');
     const worktree = join(home, 'worktrees', 'project', 'topic');
@@ -684,10 +678,10 @@ test("Git refresh, command tracing and 10,000 ignored alias events do no synchro
       subscription.unsubscribe();
     } finally {
       await service.dispose();
-      await rm(root, { recursive: true, force: true });
     }
   `;
   for (const tracing of [false, true]) {
+    const root = await createTempDir("git-async-contract-");
     const { stdout, stderr } = await promisify(execFile)(
       process.execPath,
       [
@@ -701,7 +695,7 @@ test("Git refresh, command tracing and 10,000 ignored alias events do no synchro
       ],
       {
         cwd: repositoryRoot,
-        env: { ...process.env, GIT_IO_TRACE: tracing ? "1" : "" },
+        env: { ...process.env, GIT_IO_TRACE: tracing ? "1" : "", PASEO_TEST_ROOT: root },
         timeout: 30_000,
         maxBuffer: 4 * 1024 * 1024,
       },
@@ -731,7 +725,7 @@ test("Git event identity preserves Windows namespace, case and subtree boundarie
 
 test("concurrent alias requests establish one working-tree subscription", async () => {
   const { symlink } = await import("node:fs/promises");
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "git-observation-concurrent-")));
+  const root = createTempDirSync("git-observation-concurrent-");
   const repo = path.join(root, "repo");
   const alias = path.join(root, "alias");
   execFileSync("git", ["init", "-b", "main", repo], { stdio: "pipe" });
@@ -756,40 +750,33 @@ test("concurrent alias requests establish one working-tree subscription", async 
     for (const watch of watches) watch.unsubscribe();
   } finally {
     await service.dispose();
-    rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("Git event identity retains a symlink's literal target before canonicalizing its parent", async () => {
   const { mkdir, symlink } = await import("node:fs/promises");
   const { GitObservationPaths } = await import("./git-observation-paths.js");
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "git-observation-literal-target-")));
+  const root = createTempDirSync("git-observation-literal-target-");
   const repository = path.join(root, "repository");
   const parentAlias = path.join(root, "parent-alias");
   const workspaceAlias = path.join(root, "workspace-alias");
   const literalTarget = path.join(parentAlias, "repository");
   const linkType = process.platform === "win32" ? "junction" : "dir";
-  try {
-    await mkdir(repository);
-    await symlink(root, parentAlias, linkType);
-    await symlink(literalTarget, workspaceAlias, linkType);
-    const paths = await GitObservationPaths.create(workspaceAlias);
-    const accept = paths.createEventFilter([path.join(workspaceAlias, "ignored")]);
-    for (const spelling of [workspaceAlias, literalTarget, repository]) {
-      expect(paths.relative(path.join(spelling, "deleted.txt"))).toBe("deleted.txt");
-      expect(accept(path.join(spelling, "ignored", "deleted.txt"))).toBe(false);
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+  await mkdir(repository);
+  await symlink(root, parentAlias, linkType);
+  await symlink(literalTarget, workspaceAlias, linkType);
+  const paths = await GitObservationPaths.create(workspaceAlias);
+  const accept = paths.createEventFilter([path.join(workspaceAlias, "ignored")]);
+  for (const spelling of [workspaceAlias, literalTarget, repository]) {
+    expect(paths.relative(path.join(spelling, "deleted.txt"))).toBe("deleted.txt");
+    expect(accept(path.join(spelling, "ignored", "deleted.txt"))).toBe(false);
   }
 });
 
 test.skipIf(process.platform !== "linux")(
   "missing folders stop degraded Git polling and explicit refreshes, then recover",
   async () => {
-    const artifacts = path.resolve(".artifacts");
-    mkdirSync(artifacts, { recursive: true });
-    const root = mkdtempSync(path.join(artifacts, "workspace-git-missing-"));
+    const root = createTempDirSync("workspace-git-missing-");
     const cwd = path.join(root, "repo");
     const initializeRepo = (branch: string) => {
       mkdirSync(cwd);
@@ -860,9 +847,11 @@ test.skipIf(process.platform !== "linux")(
           { timeout: 15_000 },
         )
         .toBe(true);
-      rmSync(cwd, { recursive: true, force: true });
+      await removeTempDir(cwd);
       await expect.poll(() => suspended, { timeout: 15_000 }).toBe(true);
-      await expect.poll(() => service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
+      await expect
+        .poll(() => service.getMetrics().workspaceRefreshInFlightCount, { timeout: 15_000 })
+        .toBe(0);
       const commandsWhileMissing = await commandCount();
       await service.getSnapshot(cwd, {
         force: true,
@@ -894,16 +883,16 @@ test.skipIf(process.platform !== "linux")(
       await flushGitCommandTrace();
       if (previousTrace === undefined) delete process.env.PASEO_GIT_TRACE_FILE;
       else process.env.PASEO_GIT_TRACE_FILE = previousTrace;
-      rmSync(root, { recursive: true, force: true });
     }
   },
   60_000,
 );
 
 test("observation-driven refreshes run their Git work in the background lane", async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-git-priority-")));
+  const root = createTempDirSync("paseo-git-priority-");
   const repo = path.join(root, "repo");
-  mkdirSync(repo);
+  const coldSubdir = path.join(repo, "nested");
+  mkdirSync(coldSubdir, { recursive: true });
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "pipe" });
   git("init", "-b", "main");
@@ -923,7 +912,6 @@ test("observation-driven refreshes run their Git work in the background lane", a
   cleanup.push(async () => {
     subscription.unsubscribe();
     await service.dispose();
-    rmSync(root, { recursive: true, force: true });
   });
   // Registration, observation setup and the first refresh settle before the
   // measured change.
@@ -943,15 +931,22 @@ test("observation-driven refreshes run their Git work in the background lane", a
 
   startGitCommandMetrics();
   await service.getSnapshot(repo, { force: true, reason: "test-demand", includeForge: false });
-  await service.getCheckout(repo, { priority: "background" });
   await waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 10_000 });
-  const demand = stopGitCommandMetrics().submissions;
-  const checkoutStart = demand.findIndex((command) => command.priority === "background");
-  expect(checkoutStart).toBeGreaterThan(0);
-  expect(new Set(demand.slice(0, checkoutStart).map((command) => command.priority))).toEqual(
-    new Set(["normal"]),
+  const demandSnapshot = stopGitCommandMetrics().submissions;
+  expect(demandSnapshot.length).toBeGreaterThan(0);
+  expect(new Set(demandSnapshot.map((command) => command.priority))).toEqual(new Set(["normal"]));
+
+  // Query a pre-created cold subdirectory so getCheckout runs Git discovery without emitting
+  // filesystem events on the live watcher, proving `{ priority: "background" }` routes into
+  // the background lane.
+  startGitCommandMetrics();
+  await service.getCheckout(coldSubdir, { priority: "background" });
+  await waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 10_000 });
+  const backgroundCheckout = stopGitCommandMetrics().submissions.filter(
+    (command) => command.cwd === coldSubdir,
   );
-  expect(new Set(demand.slice(checkoutStart).map((command) => command.priority))).toEqual(
+  expect(backgroundCheckout.length).toBeGreaterThan(0);
+  expect(new Set(backgroundCheckout.map((command) => command.priority))).toEqual(
     new Set(["background"]),
   );
 
@@ -966,7 +961,7 @@ test("observation-driven refreshes run their Git work in the background lane", a
 }, 30_000);
 
 test("an edit made before the working-tree watcher starts still reaches the cached snapshot", async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-git-coverage-gap-")));
+  const root = createTempDirSync("paseo-git-coverage-gap-");
   const repo = path.join(root, "repo");
   const trackedPath = path.join(repo, "src", "tracked.txt");
   mkdirSync(path.dirname(trackedPath), { recursive: true });
@@ -996,7 +991,6 @@ test("an edit made before the working-tree watcher starts still reaches the cach
     subscription.unsubscribe();
     await service.dispose();
     await observer.close();
-    rmSync(root, { recursive: true, force: true });
   });
 
   expect((await service.getSnapshot(repo, { includeForge: false })).git.isDirty).toBe(false);
@@ -1011,7 +1005,7 @@ test("an edit made before the working-tree watcher starts still reaches the cach
 }, 30_000);
 
 test("a branch switch made before the Git metadata watcher starts still reaches the cached snapshot", async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-git-metadata-gap-")));
+  const root = createTempDirSync("paseo-git-metadata-gap-");
   const repo = path.join(root, "repo");
   mkdirSync(repo);
   const git = (...args: string[]) =>
@@ -1041,7 +1035,6 @@ test("a branch switch made before the Git metadata watcher starts still reaches 
     subscription.unsubscribe();
     await service.dispose();
     await observer.close();
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   expect((await service.getSnapshot(repo, { includeForge: false })).git.currentBranch).toBe("main");
@@ -1057,7 +1050,7 @@ test("a branch switch made before the Git metadata watcher starts still reaches 
 }, 30_000);
 
 test("adding an origin remote before the Git metadata watcher starts still reaches the cached snapshot", async () => {
-  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "paseo-git-remote-gap-")));
+  const root = createTempDirSync("paseo-git-remote-gap-");
   const repo = path.join(root, "repo");
   const remote = path.join(root, "remote.git");
   mkdirSync(repo);
@@ -1090,7 +1083,6 @@ test("adding an origin remote before the Git metadata watcher starts still reach
     subscription.unsubscribe();
     await service.dispose();
     await observer.close();
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   expect((await service.getSnapshot(repo, { includeForge: false })).git.remoteUrl).toBeNull();
@@ -1105,7 +1097,7 @@ test("adding an origin remote before the Git metadata watcher starts still reach
 }, 30_000);
 
 test("committing on the same branch before the Git metadata watcher starts updates headSha in the cached snapshot", async () => {
-  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "paseo-git-commit-gap-")));
+  const root = createTempDirSync("paseo-git-commit-gap-");
   const repo = path.join(root, "repo");
   mkdirSync(repo);
   const git = (...args: string[]) =>
@@ -1140,7 +1132,6 @@ test("committing on the same branch before the Git metadata watcher starts updat
     subscription.unsubscribe();
     await service.dispose();
     await observer.close();
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   expect((await service.getSnapshot(repo, { includeForge: false })).git.headSha).toBe(initialHead);
@@ -1158,7 +1149,7 @@ test("committing on the same branch before the Git metadata watcher starts updat
 }, 30_000);
 
 function createCheckoutWithOrigin(origin: string): string {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-forge-web-")));
+  const root = createTempDirSync("paseo-forge-web-");
   const repo = path.join(root, "repo");
   mkdirSync(repo);
   const git = (...args: string[]) =>
@@ -1170,9 +1161,6 @@ function createCheckoutWithOrigin(origin: string): string {
   git("add", ".");
   git("commit", "-m", "base");
   git("remote", "add", "origin", origin);
-  cleanup.push(async () =>
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }),
-  );
   return repo;
 }
 
@@ -1740,74 +1728,86 @@ test("a failed parent lookup is not repeated by forced refreshes before the retr
   expect(lookups).toBe(1);
 }, 30_000);
 
-test("working-tree observation stays responsive with thousands of ignored directories and wide folders", async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-large-ignore-")));
-  const repo = path.join(root, "repo");
-  mkdirSync(repo, { recursive: true });
-  cleanup.push(async () => {
-    rmSync(root, { recursive: true, force: true });
-  });
+describe("working-tree observation with thousands of ignored directories and wide folders", () => {
+  let root = "";
+  let repo = "";
+  let trackedFile = "";
 
-  execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "pipe" });
-  execFileSync("git", ["config", "user.email", "test@paseo.local"], { cwd: repo, stdio: "pipe" });
-  execFileSync("git", ["config", "user.name", "Paseo Test"], { cwd: repo, stdio: "pipe" });
-  writeFileSync(path.join(repo, ".gitignore"), "ig-*/\n");
-  const trackedDir = path.join(repo, "wide");
-  mkdirSync(trackedDir, { recursive: true });
-  const trackedFile = path.join(trackedDir, "tracked-0.txt");
-  writeFileSync(trackedFile, "initial\n");
-  execFileSync("git", ["add", ".gitignore", "wide/tracked-0.txt"], { cwd: repo, stdio: "pipe" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "pipe" });
+  beforeAll(async () => {
+    root = await createTempDir("paseo-large-ignore-", { cleanup: "manual" });
+    repo = path.join(root, "repo");
+    mkdirSync(repo, { recursive: true });
 
-  // 4,000 ignored directories reported individually by `git ls-files -o -i --directory`
-  // plus 3,000 files in one folder (12M pairs under linear matching).
-  for (let i = 0; i < 4_000; i++) {
-    const ignored = path.join(repo, `ig-${i}`);
-    mkdirSync(ignored);
-    writeFileSync(path.join(ignored, "out.bin"), "x");
-  }
-  for (let i = 1; i < 3_000; i++) {
-    writeFileSync(path.join(trackedDir, `file-${i}.txt`), "x");
-  }
+    execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "pipe" });
+    execFileSync("git", ["config", "user.email", "test@paseo.local"], { cwd: repo, stdio: "pipe" });
+    execFileSync("git", ["config", "user.name", "Paseo Test"], { cwd: repo, stdio: "pipe" });
+    writeFileSync(path.join(repo, ".gitignore"), "ig-*/\n");
+    const trackedDir = path.join(repo, "wide");
+    mkdirSync(trackedDir, { recursive: true });
+    trackedFile = path.join(trackedDir, "tracked-0.txt");
+    writeFileSync(trackedFile, "initial\n");
+    execFileSync("git", ["add", ".gitignore", "wide/tracked-0.txt"], { cwd: repo, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "pipe" });
 
-  const service = new WorkspaceGitServiceImpl({
-    logger: pino({ enabled: false }),
-    paseoHome: path.join(root, "home"),
-  });
-  cleanup.push(() => service.dispose());
+    // 4,000 ignored directories reported individually by `git ls-files -o -i --directory`
+    // plus 3,000 files in one folder (12M pairs under linear matching).
+    for (let i = 0; i < 4_000; i++) {
+      const ignored = path.join(repo, `ig-${i}`);
+      mkdirSync(ignored);
+      writeFileSync(path.join(ignored, "out.bin"), "x");
+    }
+    for (let i = 1; i < 3_000; i++) {
+      writeFileSync(path.join(trackedDir, `file-${i}.txt`), "x");
+    }
+  }, 60_000);
 
-  let notifications = 0;
-  const eld = monitorEventLoopDelay({ resolution: 10 });
-  eld.enable();
-  let watch: Awaited<ReturnType<WorkspaceGitServiceImpl["requestWorkingTreeWatch"]>> | null = null;
-  try {
-    watch = await service.requestWorkingTreeWatch(repo, () => {
-      notifications += 1;
+  afterAll(async () => {
+    if (root) {
+      await removeTempDir(root);
+    }
+  }, 60_000);
+
+  test("working-tree observation stays responsive with thousands of ignored directories and wide folders", async () => {
+    const service = new WorkspaceGitServiceImpl({
+      logger: pino({ enabled: false }),
+      paseoHome: path.join(root, "home"),
     });
-    expect(service.getMetrics().fileObserver.activeObservationCount).toBe(1);
-    // Allow one timer tick to capture any event-loop stall from setup.
-    await new Promise<void>((resolve) => setTimeout(resolve, 30));
-    eld.disable();
+    cleanup.push(() => service.dispose());
 
-    // Even under CI scheduling jitter, setup must not block the event loop for seconds.
-    expect(eld.max / 1e6).toBeLessThan(1_000);
+    let notifications = 0;
+    const eld = monitorEventLoopDelay({ resolution: 10 });
+    eld.enable();
+    let watch: Awaited<ReturnType<WorkspaceGitServiceImpl["requestWorkingTreeWatch"]>> | null =
+      null;
+    try {
+      watch = await service.requestWorkingTreeWatch(repo, () => {
+        notifications += 1;
+      });
+      expect(service.getMetrics().fileObserver.activeObservationCount).toBe(1);
+      // Allow one timer tick to capture any event-loop stall from setup.
+      await new Promise<void>((resolve) => setTimeout(resolve, 30));
+      eld.disable();
 
-    // Ignored writes stay silent while tracked writes still notify.
-    notifications = 0;
-    writeFileSync(path.join(repo, "ig-0", "out.bin"), "ignored-change");
-    await new Promise<void>((resolve) => setTimeout(resolve, 150));
-    expect(notifications).toBe(0);
+      // Even under CI scheduling jitter, setup must not block the event loop for seconds.
+      expect(eld.max / 1e6).toBeLessThan(1_000);
 
-    writeFileSync(trackedFile, "updated\n");
-    await expect.poll(() => notifications, { timeout: 5_000 }).toBeGreaterThan(0);
-  } finally {
-    eld.disable();
-    watch?.unsubscribe();
-  }
-}, 30_000);
+      // Ignored writes stay silent while tracked writes still notify.
+      notifications = 0;
+      writeFileSync(path.join(repo, "ig-0", "out.bin"), "ignored-change");
+      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      expect(notifications).toBe(0);
+
+      writeFileSync(trackedFile, "updated\n");
+      await expect.poll(() => notifications, { timeout: 5_000 }).toBeGreaterThan(0);
+    } finally {
+      eld.disable();
+      watch?.unsubscribe();
+    }
+  }, 30_000);
+});
 
 test("real git packed-refs rewrites scope refreshes to affected worktrees only", async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-packed-refs-real-")));
+  const root = createTempDirSync("paseo-packed-refs-real-");
   const origin = path.join(root, "origin.git");
   const repo = path.join(root, "repo");
   const wtA = path.join(root, "wt-a");
@@ -1853,7 +1853,6 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
     subA.unsubscribe();
     subB.unsubscribe();
     await service.dispose();
-    rmSync(root, { recursive: true, force: true });
   });
 
   startGitCommandMetrics();
@@ -1917,7 +1916,7 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
 }, 30_000);
 
 test("git push -u and repeat git push refresh only the pushed worktree even before initial fetch or after pack-refs", async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-push-fanout-")));
+  const root = createTempDirSync("paseo-push-fanout-");
   const origin = path.join(root, "origin.git");
   const repo = path.join(root, "repo");
   const worktrees = Array.from({ length: 5 }, (_, index) => path.join(root, `wt-${index}`));
@@ -1962,7 +1961,6 @@ test("git push -u and repeat git push refresh only the pushed worktree even befo
   cleanup.push(async () => {
     for (const sub of subscriptions) sub.unsubscribe();
     await service.dispose();
-    rmSync(root, { recursive: true, force: true });
   });
 
   startGitCommandMetrics();
@@ -2128,3 +2126,173 @@ test("git push -u and repeat git push refresh only the pushed worktree even befo
     }
   }
 }, 60_000);
+
+test("onWorkspaceStateMayHaveChanged refreshes watched shared refs while watcher events are held", async () => {
+  const root = createTempDirSync("paseo-watched-state-change-");
+  const bare = path.join(root, "origin.git");
+  const repo = path.join(root, "repo");
+  mkdirSync(bare);
+  mkdirSync(repo);
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd, stdio: "pipe" });
+  runGit(bare, "init", "--bare", "-b", "main");
+  runGit(repo, "init", "-b", "main");
+  runGit(repo, "config", "user.email", "test@example.com");
+  runGit(repo, "config", "user.name", "Test");
+  writeFileSync(path.join(repo, "README.md"), "base\n");
+  runGit(repo, "add", ".");
+  runGit(repo, "commit", "-m", "base");
+  runGit(repo, "remote", "add", "origin", bare);
+  runGit(repo, "push", "-u", "origin", "main");
+  runGit(repo, "branch", "release");
+  runGit(repo, "push", "origin", "release");
+  runGit(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+
+  const repoGitDir = realpathSync(path.join(repo, ".git"));
+  const realObserver = createFileObserver({ logger: pino({ enabled: false }) });
+  let repoWatchSubscribed = false;
+  let holdWatcherEvents = false;
+  let suppressedOriginHeadEvents = 0;
+  const holdingObserver: FileObserver = {
+    subscribe: async (directory, callback, options) => {
+      const subscription = await realObserver.subscribe(
+        directory,
+        (error, events) => {
+          if (holdWatcherEvents) {
+            for (const event of events) {
+              const normalizedPath = event.path.replaceAll("\\", "/");
+              if (
+                normalizedPath.endsWith("/refs/remotes/origin") ||
+                normalizedPath.includes("/refs/remotes/origin/")
+              ) {
+                suppressedOriginHeadEvents += 1;
+              }
+            }
+            return;
+          }
+          callback(error, events);
+        },
+        options,
+      );
+      if (realpathSync(directory) === repoGitDir) {
+        repoWatchSubscribed = true;
+      }
+      return subscription;
+    },
+    getDiagnostics: () => realObserver.getDiagnostics(),
+    close: () => realObserver.close(),
+  };
+
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(root, "home"),
+    fileObserver: holdingObserver,
+  });
+  const baseRefs: Array<string | null> = [];
+  const subscription = service.registerWorkspace({ cwd: repo }, (snapshot) => {
+    baseRefs.push(snapshot.git.baseRef);
+  });
+  cleanup.push(async () => {
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  startGitCommandMetrics();
+  const initial = await service.getSnapshot(repo, { includeForge: false });
+  expect(initial.git.baseRef).toBe("main");
+  await expect.poll(() => repoWatchSubscribed, { timeout: 10_000 }).toBe(true);
+  await waitForGitCommandMetricsIdle({ quietMs: 300, timeoutMs: 10_000 });
+  stopGitCommandMetrics();
+
+  // Hold all filesystem watcher events so the only path that can see the updated remote HEAD
+  // is `onWorkspaceStateMayHaveChanged` invalidating the watched shared refs snapshot.
+  holdWatcherEvents = true;
+  const deliveredBefore = baseRefs.length;
+  runGit(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release");
+  service.onWorkspaceStateMayHaveChanged(repo);
+
+  await expect
+    .poll(() => baseRefs.slice(deliveredBefore), { timeout: 10_000 })
+    .toContain("release");
+  const after = await service.getSnapshot(repo, { includeForge: false });
+  expect(after.git.baseRef).toBe("release");
+  // Prove the real `.git` watcher observed `refs/remotes/origin/HEAD` and our wrapper suppressed it.
+  await expect.poll(() => suppressedOriginHeadEvents, { timeout: 5_000 }).toBeGreaterThan(0);
+}, 30_000);
+
+async function runObservationMeasurement() {
+  const script = fileURLToPath(
+    new URL("../../scripts/measure-git-observation.ts", import.meta.url),
+  );
+  const root = await createTempDir("paseo-measurement-test-");
+  cleanup.push(() => removeTempDir(root));
+  const actualTemp = path.join(root, "actual");
+  const aliasedTemp = path.join(root, "alias");
+  const savedReport = path.join(root, "saved.json");
+  writeFileSync(savedReport, "saved");
+  vi.stubEnv("PASEO_GIT_OBSERVATION_REPORT", savedReport);
+  const gitConfig = path.join(root, "gitconfig");
+  writeFileSync(
+    gitConfig,
+    "[commit]\n  gpgsign = true\n[gpg]\n  program = missing-fixture-signer\n",
+  );
+  vi.stubEnv("GIT_CONFIG_GLOBAL", gitConfig);
+  cleanup.push(async () => {
+    vi.unstubAllEnvs();
+  });
+  mkdirSync(actualTemp);
+  symlinkSync(actualTemp, aliasedTemp, "junction");
+  const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", script], {
+    env: {
+      ...createIsolatedGitEnv(),
+      // A device path disables checkout topology caching.
+      GIT_CONFIG_GLOBAL: "",
+      PASEO_GIT_OBSERVATION_REPORT: "",
+      TMPDIR: aliasedTemp,
+      TMP: aliasedTemp,
+      TEMP: aliasedTemp,
+    },
+    timeout: 60_000,
+    maxBuffer: 1024 * 1024,
+  });
+  const summary = stdout
+    .split("\n")
+    .find((line) => line.startsWith("GIT_OBSERVATION_MEASUREMENT "));
+  if (!summary) throw new Error("Missing Git observation summary");
+  const phase = z.object({
+    gitCommands: z.number(),
+    producers: z.object({ structural: z.number(), worktree: z.number() }),
+    queueAfter: z.object({ inFlight: z.number(), queued: z.number() }),
+  });
+  const report = z
+    .object({
+      phases: z
+        .object({
+          bootstrap: phase,
+          legacyFullRefreshReference: phase,
+          idle: phase,
+          activeDiff: phase,
+          editBurst: phase,
+          ignoredStorm: phase,
+          degradedBootstrap: phase,
+          degradedWatcher: phase,
+        })
+        .strict(),
+    })
+    .parse(JSON.parse(summary.slice("GIT_OBSERVATION_MEASUREMENT ".length)));
+  return { report, savedReport };
+}
+
+test("Git observation measurement separates startup from idle and reaches its degraded summary", async () => {
+  const { report, savedReport } = await runObservationMeasurement();
+  expect(readFileSync(savedReport, "utf8")).toBe("saved");
+  expect(report.phases.idle.gitCommands).toBe(0);
+  expect(report.phases.ignoredStorm.gitCommands).toBe(0);
+  expect(report.phases.bootstrap.producers.structural).toBeGreaterThanOrEqual(1);
+  expect(report.phases.activeDiff.producers.worktree).toBeGreaterThanOrEqual(1);
+  expect(report.phases.editBurst.producers.worktree).toBeLessThanOrEqual(2);
+  expect(report.phases.degradedWatcher.producers.worktree).toBeGreaterThanOrEqual(1);
+  for (const result of Object.values(report.phases)) {
+    expect(result.queueAfter).toEqual({ inFlight: 0, queued: 0 });
+  }
+}, 65_000);

@@ -191,7 +191,7 @@ function baseItem(
   };
 }
 
-/** Mirrors the Action inbox's agent-card ownership rules without exposing mutation methods. */
+/** A pending request takes precedence over the agent's aggregate attention flag. */
 export function inboxItemsForAgent(target: HostTarget, entry: AgentDirectoryEntry): InboxItem[] {
   const { agent } = entry;
   if (agent.archivedAt || agent.background) return [];
@@ -393,7 +393,7 @@ export async function connectRoutedHost(
     appVersion: resolveCliVersion(),
     capabilities: {
       // COMPAT(projectlessWorkspaces): added in v0.22.0, remove after 2027-06-10.
-      // Match the direct CLI connection so routed reads include projectless owner-action items.
+      // Match the direct CLI connection so both paths include agents in projectless workspaces.
       [CLIENT_CAPS.projectlessWorkspaces]: true,
     },
     reconnect: { enabled: false },
@@ -602,10 +602,10 @@ export const inboxSchema: OutputSchema<InboxOutput> = {
   renderHuman(result, options) {
     const outputs = result.type === "single" ? [result.data] : result.data;
     const output = outputs[0];
-    if (!output) return "No owner-action items.";
+    if (!output) return "No agents need attention.";
     const lines = output.items.length
       ? [renderTable({ type: "list", data: output.items, schema: inboxItemSchema }, options)]
-      : ["No owner-action items."];
+      : ["No agents need attention."];
     if (output.pageInfo.nextCursor)
       lines.push(`More items: rerun with --cursor ${output.pageInfo.nextCursor}`);
     if (output.unavailableHosts.length)
@@ -619,14 +619,14 @@ export const inboxSchema: OutputSchema<InboxOutput> = {
 export function createInboxCommand(): Command {
   return addJsonAndDaemonHostOptions(
     new Command("inbox")
-      .description("Read owner-action items across connected Paseo hosts")
+      .description("List agent requests and unread results across hosts")
       .option("--workspace <name-or-id>", "Filter by exact workspace name or ID")
       .option("--server <id-or-label>", "Filter by exact server ID, registration ID, or host label")
       .addOption(
-        new Option("--state <state>", "Filter by owner-action state").choices([
-          "pending",
-          "historical",
-        ]),
+        new Option(
+          "--state <state>",
+          "Show pending requests or unread results (historical)",
+        ).choices(["pending", "historical"]),
       )
       .option(
         "--limit <n>",

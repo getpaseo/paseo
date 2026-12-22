@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { spawnTsx, killProcessTree } from "./spawn-node";
-import { expect, test as base, type Page } from "../fixtures";
+import { expect, type Page } from "../fixtures";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { addConnectedHostAndReload } from "./hosts";
 import { gotoAppShell, openSettings } from "./app";
@@ -20,72 +20,76 @@ import {
 
 const PLUGIN_ID = "requirements-example";
 
-export const test = base.extend<{
-  requirementHost: { serverId: string; port: number; directory: string; client: DaemonClient };
-}>({
-  requirementHost: async ({ e2eWorker }, provide) => {
-    void e2eWorker;
-    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-requirement-ui-"));
-    await writeRequirements(directory, "^99.0.0");
-    await writeFile(
-      path.join(directory, "index.client.ts"),
-      `export default function(client) {
+export interface RequirementHost {
+  serverId: string;
+  port: number;
+  directory: string;
+  client: DaemonClient;
+}
+
+export async function withRequirementHost(
+  run: (host: RequirementHost) => Promise<void>,
+): Promise<void> {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-requirement-ui-"));
+  await writeRequirements(directory, "^99.0.0");
+  await writeFile(
+    path.join(directory, "index.client.ts"),
+    `export default function(client) {
       return () => {};
     }`,
-    );
-    const daemon = spawnTsx(
-      path.resolve(__dirname, "../../../../server/src/server/test-utils/versioned-daemon.ts"),
-      ["99.0.0"],
-      { stdio: ["ignore", "pipe", "pipe", "ipc"] },
-    );
-    const ready = Promise.withResolvers<{ port: number; serverId: string }>();
-    const timeout = setTimeout(
-      () => ready.reject(new Error("Versioned daemon startup timed out")),
-      30_000,
-    );
-    let output = "";
-    daemon.stdout?.on("data", (data) => {
-      output += data;
-    });
-    daemon.stderr?.on("data", (data) => {
-      output += data;
-    });
-    daemon.once("error", ready.reject);
-    daemon.once("exit", () => ready.reject(new Error(`Versioned daemon exited: ${output}`)));
-    daemon.once("message", (message) => {
-      if (
-        typeof message !== "object" ||
-        message === null ||
-        !("port" in message) ||
-        typeof message.port !== "number" ||
-        !("serverId" in message) ||
-        typeof message.serverId !== "string"
-      ) {
-        ready.reject(new Error("Invalid versioned daemon startup message"));
-        return;
-      }
-      ready.resolve({ port: message.port, serverId: message.serverId });
+  );
+  const daemon = spawnTsx(
+    path.resolve(__dirname, "../../../../server/src/server/test-utils/versioned-daemon.ts"),
+    ["99.0.0"],
+    { stdio: ["ignore", "pipe", "pipe", "ipc"] },
+  );
+  const ready = Promise.withResolvers<{ port: number; serverId: string }>();
+  const timeout = setTimeout(
+    () => ready.reject(new Error("Versioned daemon startup timed out")),
+    30_000,
+  );
+  let output = "";
+  daemon.stdout?.on("data", (data) => {
+    output += data;
+  });
+  daemon.stderr?.on("data", (data) => {
+    output += data;
+  });
+  daemon.once("error", ready.reject);
+  daemon.once("exit", () => ready.reject(new Error(`Versioned daemon exited: ${output}`)));
+  daemon.once("message", (message) => {
+    if (
+      typeof message !== "object" ||
+      message === null ||
+      !("port" in message) ||
+      typeof message.port !== "number" ||
+      !("serverId" in message) ||
+      typeof message.serverId !== "string"
+    ) {
+      ready.reject(new Error("Invalid versioned daemon startup message"));
+      return;
+    }
+    ready.resolve({ port: message.port, serverId: message.serverId });
+  });
+  try {
+    const host = await ready.promise;
+    clearTimeout(timeout);
+    const client = await connectDaemonClient<DaemonClient>({
+      port: host.port,
+      clientIdPrefix: "requirements",
     });
     try {
-      const host = await ready.promise;
-      clearTimeout(timeout);
-      const client = await connectDaemonClient<DaemonClient>({
-        port: host.port,
-        clientIdPrefix: "requirements",
-      });
-      try {
-        await client.installDirectoryPlugin(directory);
-        await provide({ ...host, directory, client });
-      } finally {
-        await client.close();
-      }
+      await client.installDirectoryPlugin(directory);
+      await run({ ...host, directory, client });
     } finally {
-      clearTimeout(timeout);
-      await killProcessTree(daemon);
-      await rm(directory, { recursive: true, force: true });
+      await client.close();
     }
-  },
-});
+  } finally {
+    clearTimeout(timeout);
+    await killProcessTree(daemon);
+    await rm(directory, { recursive: true, force: true });
+  }
+}
 
 async function writeRequirements(directory: string, paseo: string) {
   await writeFile(
