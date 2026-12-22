@@ -1574,7 +1574,10 @@ describe("an instance runtime client", () => {
     runtime: ProviderInstanceRuntime | undefined;
   }
 
-  function setup(resolving: (key: string) => Promise<void> = async () => {}) {
+  function setup(
+    resolving: (key: string) => Promise<void> = async () => {},
+    cataloguing: () => Promise<void> = async () => {},
+  ) {
     const retired: AgentClient[] = [];
     const inspections: (ProviderInstanceRuntime | undefined)[] = [];
     const shutdowns: AgentClient[] = [];
@@ -1595,6 +1598,7 @@ describe("an instance runtime client", () => {
           return available;
         },
         async fetchCatalog() {
+          await cataloguing();
           return { models: [], modes: [] };
         },
         installation: {
@@ -1751,6 +1755,25 @@ describe("an instance runtime client", () => {
     expect(shutdowns).toEqual([]);
   });
 
+  test("a client in use when the wrapper is retired is retired once", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { client, port, retired, launches } = setup(undefined, async () => {
+      started.resolve();
+      await release.promise;
+    });
+    await port.setSecrets({ apiKey: "one" });
+    await client.createSession(config);
+    const catalog = client.fetchCatalog({ scope: "global" });
+    await started.promise;
+
+    client.retire?.();
+    release.resolve();
+    await catalog;
+
+    expect(retired.filter((one) => one === launches[0]?.client)).toHaveLength(1);
+  });
+
   /** Holds the launch that resolves with `held` until released. */
   function slowLaunch(held: string) {
     const started = Promise.withResolvers<void>();
@@ -1812,7 +1835,7 @@ describe("an instance runtime client", () => {
 });
 
 describe("preparing an instance while its secret changes", () => {
-  /** A port whose `held` hook call for the "old" key waits, recording what preparing wrote. */
+  /** A port whose `held` hook call for the "old" key waits, recording what preparing wrote for it. */
   function preparingPort(held: "resolve" | "prepare") {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -1823,24 +1846,32 @@ describe("preparing an instance while its secret changes", () => {
       started.resolve();
       await release.promise;
     }
-    const port = createInProcessInstancePort({
-      id: "work",
-      baseProvider: "claude",
-      override: {},
-      storage,
-      hooks: {
-        ...makeSecretHooks(),
-        async resolveInstance(ctx) {
-          await hold("resolve", ctx.secrets.apiKey);
-          if (ctx.secrets.apiKey === "new") resolvedNew.resolve();
-          return {};
+    const instance = (id: string) =>
+      createInProcessInstancePort({
+        id,
+        baseProvider: "claude",
+        override: {},
+        storage,
+        hooks: {
+          ...makeSecretHooks(),
+          async resolveInstance(ctx) {
+            await hold("resolve", ctx.secrets.apiKey);
+            if (ctx.secrets.apiKey === "new") resolvedNew.resolve();
+            return {};
+          },
+          async prepareInstance(ctx) {
+            await hold("prepare", ctx.secrets.apiKey);
+            if (ctx.id === "work") written.push(ctx.secrets.apiKey);
+          },
         },
-        async prepareInstance(ctx) {
-          await hold("prepare", ctx.secrets.apiKey);
-          written.push(ctx.secrets.apiKey);
-        },
-      },
-    });
+      });
+    const port = instance("work");
+    /** Launches another instance from start to finish, over every step a launch takes. */
+    async function launchAnother() {
+      const other = instance("other");
+      await other.setSecrets({ apiKey: "other" });
+      await other.resolveRuntime();
+    }
     /** Starts a launch with the "old" key, then replaces the key while it is held. */
     async function replaceKeyMidLaunch() {
       await port.setSecrets({ apiKey: "old" });
@@ -1849,7 +1880,13 @@ describe("preparing an instance while its secret changes", () => {
       await port.setSecrets({ apiKey: "new" });
       return { slow, next: port.resolveRuntime() };
     }
-    return { replaceKeyMidLaunch, written, resolvedNew, release: release.resolve };
+    return {
+      replaceKeyMidLaunch,
+      launchAnother,
+      written,
+      resolvedNew: resolvedNew.promise,
+      release: release.resolve,
+    };
   }
 
   test("a launch that reaches preparing with a replaced key writes nothing", async () => {
@@ -1864,11 +1901,12 @@ describe("preparing an instance while its secret changes", () => {
   });
 
   test("a new key is written after a preparation that was already writing the old one", async () => {
-    const { replaceKeyMidLaunch, written, resolvedNew, release } = preparingPort("prepare");
+    const { replaceKeyMidLaunch, launchAnother, written, resolvedNew, release } =
+      preparingPort("prepare");
     const { slow, next } = await replaceKeyMidLaunch();
-    await resolvedNew.promise;
-    // The new launch goes from resolving to preparing without I/O, so one turn takes it there.
-    await new Promise((resolve) => setImmediate(resolve));
+    // The new launch only has to prepare. A whole launch started now cannot finish before it could.
+    await resolvedNew;
+    await launchAnother();
     expect(written).toEqual([]);
 
     release();

@@ -56,9 +56,11 @@ describe("provider snapshot manager instances", () => {
   const workEntry = async () =>
     (await manager.listProviders({ wait: true })).find((entry) => entry.provider === "work");
 
-  function publishedWorkEntry(snapshot = manager.getSnapshot()) {
-    return snapshot.records.find((record) => record.entry.provider === "work")?.entry;
+  function publishedEntry(provider: string, snapshot = manager.getSnapshot()) {
+    return snapshot.records.find((record) => record.entry.provider === provider)?.entry;
   }
+
+  const publishedWorkEntry = (snapshot = manager.getSnapshot()) => publishedEntry("work", snapshot);
 
   beforeEach(async () => {
     vi.stubEnv("INSTANCE_AMBIENT", "ambient-login");
@@ -375,17 +377,17 @@ describe("provider snapshot manager instances", () => {
 
   test("an instance that cannot launch carries its settings from the first outcome on", async () => {
     const held = Promise.withResolvers<void>();
-    const statusRequested = Promise.withResolvers<void>();
     const foundUnlaunchable = Promise.withResolvers<void>();
+    const peerFailed = Promise.withResolvers<void>();
     useStorage({
-      beforeStatus: async () => {
-        statusRequested.resolve();
-        await held.promise;
+      // `peer` starts only once `work` has read what stops it launching, then goes through its
+      // settings, catalogue and outcome. A `work` that did not wait for its own settings has
+      // published before that.
+      beforeStatus: (id) => (id === "work" ? held.promise : foundUnlaunchable.promise),
+      afterSecrets: (id) => {
+        if (id === "work") foundUnlaunchable.resolve();
       },
-      afterSecrets: () => foundUnlaunchable.resolve(),
     });
-    // The catalogue key and the sign-in command both wait on one attempt to resolve the launch, so
-    // once that attempt has read the secrets, a catalogue that did not wait has its failure too.
     const signInCommand = () => ["tool", "login"];
     manager.replacePluginProviders([
       plugin("inst", hooks({ signInCommand }), { getCatalogCacheKey: async () => "shared" }),
@@ -394,13 +396,15 @@ describe("provider snapshot manager instances", () => {
     manager.on("change", ({ current }) => {
       const entry = publishedWorkEntry(current);
       if (entry?.status === "error") outcomes.push(entry.instanceSettings?.secretStatus);
+      if (publishedEntry("peer", current)?.status === "error") peerFailed.resolve();
     });
-    useInstance();
+    manager.applyMutableProviderConfig({
+      work: { extends: "inst", label: "Work", instanceDir: true },
+      peer: { extends: "inst", label: "Peer", instanceDir: true },
+    });
     const listed = workEntry();
 
-    await Promise.all([statusRequested.promise, foundUnlaunchable.promise]);
-    // The rest of that attempt does no I/O.
-    await new Promise((resolve) => setImmediate(resolve));
+    await peerFailed.promise;
     expect(outcomes).toEqual([]);
     held.resolve();
     await listed;

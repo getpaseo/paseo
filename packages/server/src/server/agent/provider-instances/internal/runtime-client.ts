@@ -106,12 +106,20 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
   // Only the client for the newest runtime is current; a new runtime retires the one before it.
   let launched: { runtime: ProviderInstanceRuntime; client: AgentClient } | undefined;
   let retired = false;
+  const retiredClients = new WeakSet<AgentClient>();
+
+  /** The one way a client built here is retired, so that each one is told once. */
+  function retireClient(client: AgentClient): void {
+    if (retiredClients.has(client)) return;
+    retiredClients.add(client);
+    client.retire?.();
+  }
 
   async function resolvedClient(): Promise<AgentClient> {
     const runtime = await port.resolveRuntime();
     if (launched?.runtime !== runtime) {
       // A new runtime means the settings or secrets changed; the client built on the old one is stale.
-      launched?.client.retire?.();
+      if (launched) retireClient(launched.client);
       launched = { runtime, client: createClient(runtime) };
     }
     return launched.client;
@@ -126,7 +134,7 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     try {
       return await run(client);
     } finally {
-      if (retired) client.retire?.();
+      if (retired) retireClient(client);
     }
   }
 
@@ -206,8 +214,8 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     },
     retire() {
       retired = true;
-      staticClient.retire?.();
-      launched?.client.retire?.();
+      retireClient(staticClient);
+      if (launched) retireClient(launched.client);
     },
     async shutdown() {
       await Promise.all([staticClient, launched?.client].map((client) => client?.shutdown?.()));

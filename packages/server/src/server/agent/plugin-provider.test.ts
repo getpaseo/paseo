@@ -358,6 +358,37 @@ test("a replaced instance client is shut down when its only session fails to ope
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
 });
 
+test("a replaced instance client is released once, however often it is retired", async () => {
+  let retireWhileOpening: () => void = () => {};
+  const harness = createProviderHarness({
+    async handleInput(input) {
+      if (input.type === "session.open") retireWhileOpening();
+      return false;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const shutdown = replaced.shutdown!.bind(replaced);
+  let stops = 0;
+  replaced.shutdown = () => {
+    stops += 1;
+    return shutdown();
+  };
+  retireWhileOpening = () => replaced.retire!();
+
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  expect(stops).toBe(0);
+  await session.close();
+  replaced.retire!();
+
+  expect(stops).toBe(1);
+});
+
 test("an instance of a plugin provider reports the capabilities its launching client negotiated", async () => {
   const paseoHome = createTempDirSync("plugin-instance-capabilities-");
   const logger = createTestLogger();

@@ -1318,7 +1318,7 @@ class PluginAgentClient implements AgentClient {
   private readonly liveSessions = new Set<PluginAgentSession>();
   private readonly pendingChildren: PendingChild[] = [];
   private openingSessions = 0;
-  private releasePending = false;
+  private retirement: "in service" | "awaiting idle" | "released" = "in service";
 
   readonly catalogRefresh?: ProviderCatalogRefreshMode;
   readonly getCatalogCacheKey?: AgentClient["getCatalogCacheKey"];
@@ -1505,14 +1505,15 @@ class PluginAgentClient implements AgentClient {
 
   /** Sessions started on this client keep running; it is released with the last of them. */
   retire(): void {
-    this.releasePending = true;
+    if (this.retirement !== "in service") return;
+    this.retirement = "awaiting idle";
     this.releaseWhenIdle();
   }
 
   private releaseWhenIdle(): void {
-    if (!this.releasePending || this.openingSessions > 0) return;
+    if (this.retirement !== "awaiting idle" || this.openingSessions > 0) return;
     if (this.liveSessions.size > 0 || this.pendingChildren.length > 0) return;
-    this.releasePending = false;
+    this.retirement = "released";
     this.release(this);
   }
 
