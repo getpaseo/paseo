@@ -72,6 +72,8 @@ export interface GpuiDriver {
   getText(tag: number): Promise<string>;
   replaceText(tag: number, text: string): Promise<void>;
   openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode>;
+  /** The composer's input, once draft hydration has stopped replacing it. */
+  waitForComposer(): Promise<DriverNode>;
   openCommandCenter(): Promise<void>;
   closeCommandCenter(): Promise<void>;
   close(): void;
@@ -153,6 +155,10 @@ export async function connectGpuiDriver(options: {
         timeout: 15_000,
       })
       .toBe(true);
+    return waitForComposer();
+  }
+
+  async function waitForComposer(): Promise<DriverNode> {
     await expect
       .poll(async () => (await nodes()).some((node) => node.component === "TextInput"), {
         timeout: 15_000,
@@ -242,6 +248,7 @@ export async function connectGpuiDriver(options: {
     getText,
     replaceText,
     openWorkspaceAndWaitForComposer,
+    waitForComposer,
     openCommandCenter,
     closeCommandCenter,
     close: () => client.disconnect(),

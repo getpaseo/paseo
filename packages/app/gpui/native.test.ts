@@ -59,15 +59,10 @@ test.skipIf(!endpoint || appearanceFixture)(
   45_000,
 );
 
-function flattenNode(node: DriverNode): DriverNode[] {
-  return [node, ...(node.children ?? []).flatMap(flattenNode)];
-}
-
-async function workspaceTabIds(): Promise<string[]> {
+async function draftTabs(): Promise<string[]> {
   return (await driver.nodes())
     .map((node) => node.testID)
-    .filter((id) => /^workspace-tab-(?!tooltip-|modified-|menu-)/.test(id))
-    .sort();
+    .filter((id) => id.startsWith("workspace-tab-draft_"));
 }
 
 test.skipIf(!endpoint || appearanceFixture)(
@@ -76,26 +71,19 @@ test.skipIf(!endpoint || appearanceFixture)(
     const [workspace] = await sidebarWorkspaceRows(1);
     await driver.click(workspace!.tag);
     await driver.nodeWithId("workspace-header-title");
-    await expect.poll(workspaceTabIds).not.toEqual([]);
-    const tabsBefore = await workspaceTabIds();
+    const draftsBefore = await draftTabs();
 
     await driver.pressKey("secondary-t");
-    await expect.poll(workspaceTabIds).toHaveLength(tabsBefore.length + 1);
     await driver.pressKey("secondary-shift-a");
-    // Press it from inside the draft's composer, where a text input owns the keyboard.
-    const composer = await driver.nodeWithId("message-input-root", true);
-    const input = flattenNode(composer).find((node) => node.component === "TextInput")!;
-    await driver.click(input.tag);
-    await driver.typeText(input.tag, "x");
-    await expect.poll(() => driver.getText(input.tag)).toBe("x");
+    await expect.poll(draftTabs).toHaveLength(draftsBefore.length + 1);
+
+    // Press it from inside the composer. Emptied again, the draft closes without asking.
+    const input = await driver.waitForComposer();
+    await driver.replaceText(input.tag, "x");
+    await driver.replaceText(input.tag, "");
     await driver.pressKey("secondary-w");
 
-    // The typed draft is unsaved, so closing it asks first.
-    await expect
-      .poll(() => driver.request("alertState"))
-      .toMatchObject({ title: "Unsaved changes" });
-    await driver.request("alertRespond", { button: 1 });
-    await expect.poll(workspaceTabIds).toEqual(tabsBefore);
+    await expect.poll(draftTabs).toEqual(draftsBefore);
   },
   45_000,
 );

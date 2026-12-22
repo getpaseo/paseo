@@ -2,7 +2,7 @@
 import "./bootstrap";
 import "../src/styles/unistyles";
 import React from "react";
-import { AppRegistry, Platform } from "react-native";
+import { AppRegistry } from "react-native";
 import { Menu } from "@react-native-gpui/core/desktop";
 import { UnistylesProvider } from "./adapters/unistyles";
 import { installApplicationMenu } from "./application-menu";
@@ -10,7 +10,7 @@ import { RootApp } from "../src/root-app";
 import { startAppRuntime } from "../src/bootstrap-app-runtime";
 
 // The runtime's default menu would close the window on the close-tab shortcut.
-void installApplicationMenu({ menu: Menu, os: Platform.OS });
+void installApplicationMenu(Menu);
 
 startAppRuntime();
 

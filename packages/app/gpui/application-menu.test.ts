@@ -1,13 +1,13 @@
 import type { MenuItemSpec } from "@react-native-gpui/core/desktop";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { installApplicationMenu } from "./application-menu";
 
 /** Stands in for the runtime's application menu. */
 class FakeMenu {
-  public items: MenuItemSpec[] = [];
+  public constructor(public items: MenuItemSpec[]) {}
 
   public async get() {
-    return { appName: "Paseo" };
+    return { items: this.items };
   }
 
   public async setApplicationMenu(items: MenuItemSpec[] | null) {
@@ -15,31 +15,46 @@ class FakeMenu {
   }
 }
 
-function roles(items: MenuItemSpec[]): string[] {
-  return items.flatMap((item) => {
-    if (item.type === "submenu") return roles(item.items);
-    return item.type === "role" ? [item.role] : [];
-  });
-}
+it("drops Close from the Window menu and keeps the runtime's other entries", async () => {
+  const menu = new FakeMenu([
+    {
+      type: "submenu",
+      label: "Paseo",
+      items: [
+        { type: "item", id: "role:hide", label: "Hide", role: "hide", accelerator: "secondary-h" },
+        { type: "separator" },
+        { type: "item", id: "role:quit", label: "Quit", role: "quit", accelerator: "secondary-q" },
+      ],
+    },
+    { type: "role", role: "editMenu" },
+    // The runtime expands this role to a menu with Close, bound to Command+W or Control+W.
+    { type: "role", role: "windowMenu" },
+    { type: "role", role: "helpMenu" },
+  ]);
 
-describe.each(["macos", "linux"])("GPUI application menu on %s", (os) => {
-  async function installedRoles() {
-    const menu = new FakeMenu();
-    await installApplicationMenu({ menu, os });
-    return roles(menu.items);
-  }
+  await installApplicationMenu(menu);
 
-  // The runtime binds Command+W or Control+W to the `close` role, and its
-  // `windowMenu` contains one.
-  it("leaves the close-tab shortcut to the app", async () => {
-    const installed = await installedRoles();
-
-    expect(installed).not.toContain("close");
-    expect(installed).not.toContain("windowMenu");
-  });
-
-  // Their shortcuts exist only while the menu has them.
-  it("keeps editing and quitting", async () => {
-    expect(await installedRoles()).toEqual(expect.arrayContaining(["editMenu", "quit"]));
-  });
+  expect(menu.items).toEqual([
+    {
+      type: "submenu",
+      label: "Paseo",
+      items: [
+        { type: "item", id: "role:hide", label: "Hide", role: "hide" },
+        { type: "separator" },
+        { type: "item", id: "role:quit", label: "Quit", role: "quit" },
+      ],
+    },
+    { type: "role", role: "editMenu" },
+    {
+      type: "submenu",
+      label: "Window",
+      items: [
+        { type: "role", role: "minimize" },
+        { type: "role", role: "zoom" },
+        { type: "separator" },
+        { type: "role", role: "toggleFullscreen" },
+      ],
+    },
+    { type: "role", role: "helpMenu" },
+  ]);
 });

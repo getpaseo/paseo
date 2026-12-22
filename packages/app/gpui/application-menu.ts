@@ -2,55 +2,47 @@ import type { MenuItemSpec } from "@react-native-gpui/core/desktop";
 
 /** The part of the runtime's `Menu` this needs. */
 interface ApplicationMenuHost {
-  get(): Promise<{ appName: string }>;
+  get(): Promise<{ items: MenuItemSpec[] }>;
   setApplicationMenu(items: MenuItemSpec[] | null): Promise<void>;
 }
 
-const SEPARATOR: MenuItemSpec = { type: "separator" };
+/** The runtime's `windowMenu` role without its Close item. */
+const WINDOW_MENU: MenuItemSpec = {
+  type: "submenu",
+  label: "Window",
+  items: [
+    { type: "role", role: "minimize" },
+    { type: "role", role: "zoom" },
+    { type: "separator" },
+    { type: "role", role: "toggleFullscreen" },
+  ],
+};
+
+// `get` spells keys as `secondary-h`, which `setApplicationMenu` rejects. An item
+// with a role gets the same keys back from the role.
+function withoutReportedKeys(item: MenuItemSpec): MenuItemSpec {
+  if (item.type === "submenu") {
+    return { ...item, items: item.items.map(withoutReportedKeys) };
+  }
+  if ("role" in item && "accelerator" in item) {
+    const { accelerator: _, ...rest } = item;
+    return rest;
+  }
+  return item;
+}
 
 /**
- * Replaces the runtime's default menu with the same menu minus Window > Close.
- * The runtime binds Command+W (Control+W off macOS) to that item and takes the
- * press before the app hears it, and Paseo closes a tab with those keys.
- * Electron's macOS menu has no Close item either.
+ * Takes Window > Close out of the runtime's menu. The runtime binds Command+W
+ * (Control+W off macOS) to that item and takes the press before the app hears
+ * it, and Paseo closes a tab with those keys. Electron's macOS menu has no Close
+ * item either.
  */
-export async function installApplicationMenu({
-  menu,
-  os,
-}: {
-  menu: ApplicationMenuHost;
-  os: string;
-}): Promise<void> {
-  const { appName } = await menu.get();
+export async function installApplicationMenu(menu: ApplicationMenuHost): Promise<void> {
+  const { items } = await menu.get();
 
-  await menu.setApplicationMenu([
-    {
-      type: "submenu",
-      label: appName,
-      items: [
-        { type: "role", role: "about", label: `About ${appName}` },
-        SEPARATOR,
-        ...(os === "macos"
-          ? [{ type: "role" as const, role: "services" as const }, SEPARATOR]
-          : []),
-        { type: "role", role: "hide", label: `Hide ${appName}` },
-        { type: "role", role: "hideOthers" },
-        { type: "role", role: "showAll" },
-        SEPARATOR,
-        { type: "role", role: "quit", label: `Quit ${appName}` },
-      ],
-    },
-    { type: "role", role: "editMenu" },
-    {
-      type: "submenu",
-      label: "Window",
-      items: [
-        { type: "role", role: "minimize" },
-        { type: "role", role: "zoom" },
-        SEPARATOR,
-        { type: "role", role: "toggleFullscreen" },
-      ],
-    },
-    { type: "role", role: "helpMenu" },
-  ]);
+  await menu.setApplicationMenu(
+    items.map((item) =>
+      item.type === "role" && item.role === "windowMenu" ? WINDOW_MENU : withoutReportedKeys(item),
+    ),
+  );
 }
