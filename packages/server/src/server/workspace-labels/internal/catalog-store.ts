@@ -10,11 +10,12 @@ import type {
   PersistedWorkspaceRecord,
   WorkspaceLabelRecords,
   WorkspaceLabelRegistry,
+  WorkspaceLabelUpdate,
 } from "../../workspace-registry.js";
 
 interface WorkspaceLabelMutation<TResult> {
   labels: WorkspaceLabelDefinition[];
-  workspaceUpdates: PersistedWorkspaceRecord[];
+  workspaceUpdates: WorkspaceLabelUpdate[];
   result: TResult;
 }
 
@@ -200,11 +201,12 @@ export class WorkspaceLabelCatalogStore {
     const labels = transaction.beforeLabels;
     const workspaceStates = transaction.beforeWorkspaces;
     await this.workspaces.commitWorkspaceLabelMutation({
-      stage: (workspaces) => ({
-        updates: workspaceStates.flatMap((state) => {
-          const current = workspaces.get(state.workspaceId);
-          return current ? [{ ...current, labels: state.labels, updatedAt: state.updatedAt }] : [];
-        }),
+      stage: () => ({
+        updates: workspaceStates.map((state) => ({
+          workspaceId: state.workspaceId,
+          labels: state.labels,
+          updatedAt: state.updatedAt,
+        })),
         result: undefined,
         forcePersist: true,
       }),
@@ -236,7 +238,9 @@ function transactionFor<TResult>(
   };
 }
 
-function workspaceState(workspace: PersistedWorkspaceRecord) {
+function workspaceState(
+  workspace: Pick<PersistedWorkspaceRecord, "workspaceId" | "labels" | "updatedAt">,
+) {
   return {
     workspaceId: workspace.workspaceId,
     ...(workspace.labels ? { labels: [...workspace.labels] } : {}),

@@ -787,19 +787,22 @@ test("untrusted workspaces pass untrusted=true to worktree manager remove and re
     await client.close();
     await daemon.close();
     const database = openTestWorkspaceDatabase(path.join(daemon.paseoHome, "paseo.db"));
-    const workspaces = createTestWorkspaceRegistry({ paseoHome: daemon.paseoHome, database });
-    await workspaces.initialize();
-    const record = await workspaces.get(workspaceId);
-    await workspaces.upsert({
-      ...record!,
-      untrustedSource: {
-        kind: "change_request",
-        forge: "github",
-        number: 42,
-        headRepository: "fork-owner/repo",
-      },
-    });
-    database.close();
+    try {
+      const workspaces = createTestWorkspaceRegistry({ paseoHome: daemon.paseoHome, database });
+      await workspaces.initialize();
+      const record = await workspaces.get(workspaceId);
+      await workspaces.upsert({
+        ...record!,
+        untrustedSource: {
+          kind: "change_request",
+          forge: "github",
+          number: 42,
+          headRepository: "fork-owner/repo",
+        },
+      });
+    } finally {
+      database.close();
+    }
 
     daemon = await createTestPaseoDaemon({
       paseoHomeRoot: stateDir,

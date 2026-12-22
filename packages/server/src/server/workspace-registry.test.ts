@@ -592,8 +592,10 @@ describe("workspace registries", () => {
 
   test("an update that changes nothing writes nothing and notifies no one", async () => {
     let writes = 0;
+    let queries = 0;
     const counted = interceptDatabase(openTestWorkspaceDatabase(), {
       beforeWrite: () => void (writes += 1),
+      onQuery: () => void (queries += 1),
     });
     const registry = createTestWorkspaceRegistry({ paseoHome: tmpDir, database: counted });
     await registry.initialize();
@@ -614,15 +616,23 @@ describe("workspace registries", () => {
     });
 
     writes = 0;
+    queries = 0;
 
     const unchanged = await registry.update("workspace-one", (current) => current);
 
     expect(unchanged?.workspaceId).toBe("workspace-one");
     expect(writes).toBe(0);
+    // An active record is compared with the copy in memory.
+    expect(queries).toBe(0);
     expect(events).toEqual([]);
 
     await registry.update("workspace-one", (current) => ({ ...current, title: "New" }));
     expect(writes).toBe(1);
+
+    await registry.update("workspace-one", (current) =>
+      Object.assign(current, { title: "Edited in place" }),
+    );
+    expect(writes).toBe(2);
   });
 
   test("preserves the first workspace archive and reports whether a queued archive applied", async () => {
@@ -987,26 +997,42 @@ describe("workspace registry in paseo.db", () => {
     );
     const directories = ["/repo/wks_live", "/repo/wks_done"];
 
-    async function labelsSeen(): Promise<Set<string>> {
-      const records = [
-        await registry.get("wks_live"),
-        await registry.get("wks_done"),
-        registry.peekSync("wks_live"),
-        registry.peekSync("wks_done"),
-        ...(registry.peekNearDirectories(directories) ?? []),
-        ...(await registry.listByDirectories(directories)),
-        ...(await registry.listActive()),
-        ...(await registry.listArchived({ limit: 5 })),
-        ...(await registry.listAll()),
-      ];
-      return new Set(records.flatMap((record) => record?.labels ?? []));
+    function labelsById(records: readonly (PersistedWorkspaceRecord | null | undefined)[]) {
+      return Object.fromEntries(
+        records.flatMap((record) => (record ? [[record.workspaceId, record.labels]] : [])),
+      );
+    }
+    async function labelsByReader() {
+      return {
+        get: labelsById([await registry.get("wks_live"), await registry.get("wks_done")]),
+        peekSync: labelsById([registry.peekSync("wks_live"), registry.peekSync("wks_done")]),
+        peekNearDirectories: labelsById(registry.peekNearDirectories(directories) ?? []),
+        listByDirectories: labelsById(await registry.listByDirectories(directories)),
+        listActive: labelsById(await registry.listActive()),
+        listArchived: labelsById(await registry.listArchived({ limit: 5 })),
+        listAll: labelsById(await registry.listAll()),
+      };
+    }
+    function everyReaderShowing({ live, done }: { live: string; done: string }) {
+      const both = { wks_live: [live], wks_done: [done] };
+      return {
+        get: both,
+        peekSync: both,
+        peekNearDirectories: both,
+        listByDirectories: both,
+        listActive: { wks_live: [live] },
+        listArchived: { wks_done: [done] },
+        listAll: both,
+      };
     }
     function relabel(label: string, afterWorkspaceWrite: () => Promise<void>): Promise<void> {
       return registry.commitWorkspaceLabelMutation({
         stage: (records) => ({
-          updates: records
-            .labeled()
-            .map((record) => Object.assign({}, record, { labels: [label] })),
+          updates: records.labeled().map(({ workspaceId, updatedAt }) => ({
+            workspaceId,
+            labels: [label],
+            updatedAt,
+          })),
           result: undefined,
           forcePersist: true,
         }),
@@ -1016,22 +1042,51 @@ describe("workspace registry in paseo.db", () => {
       });
     }
 
-    let seenBeforeCommit = new Set<string>();
+    let seenBeforeCommit: unknown;
     await relabel("New", async () => {
-      seenBeforeCommit = await labelsSeen();
+      seenBeforeCommit = await labelsByReader();
     });
-    expect(seenBeforeCommit).toEqual(new Set(["Old"]));
-    expect(await labelsSeen()).toEqual(new Set(["New"]));
+    expect(seenBeforeCommit).toEqual(everyReaderShowing({ live: "Old", done: "Old" }));
+    expect(await labelsByReader()).toEqual(everyReaderShowing({ live: "New", done: "New" }));
 
     const failed = relabel("Lost", async () => {
       throw new Error("commit marker not written");
     });
     await expect(failed).rejects.toThrow("commit marker not written");
-    expect(await labelsSeen()).toEqual(new Set(["New"]));
+    expect(await labelsByReader()).toEqual(everyReaderShowing({ live: "New", done: "New" }));
 
     await registry.update("wks_live", (record) => ({ ...record, labels: ["Later"] }));
-    expect((await registry.listAll()).map((record) => record.labels)).toContainEqual(["Later"]);
-    expect((await registry.get("wks_live"))?.labels).toEqual(["Later"]);
+    expect(await labelsByReader()).toEqual(everyReaderShowing({ live: "Later", done: "New" }));
+  });
+
+  test("a label change alters only a record's labels and update time", async () => {
+    const registry = open();
+    await registry.upsert(workspace("wks_live", { title: "Kept", labels: ["Old"] }));
+
+    await registry.commitWorkspaceLabelMutation({
+      stage: (records) => {
+        // A whole record is assignable to a label update, whatever else it carries.
+        const wholeRecord = {
+          ...records.get("wks_live")!,
+          title: "Smuggled",
+          archivedAt: "2026-07-02T00:00:00.000Z",
+          labels: ["New"],
+          updatedAt: "2026-07-03T00:00:00.000Z",
+        };
+        return { updates: [wholeRecord], result: undefined, forcePersist: true };
+      },
+      beforeWorkspaceWrite: async () => {},
+      afterWorkspaceWrite: async () => {},
+      afterCommit: () => {},
+    });
+
+    expect(await registry.listActive()).toEqual([
+      workspace("wks_live", {
+        title: "Kept",
+        labels: ["New"],
+        updatedAt: "2026-07-03T00:00:00.000Z",
+      }),
+    ]);
   });
 
   test("reads an archived workspace synchronously only once loaded", async () => {

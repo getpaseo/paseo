@@ -158,10 +158,18 @@ export interface WorkspaceLabelRecords {
   labeled(): readonly PersistedWorkspaceRecord[];
 }
 
+/** All a label change may alter. The registry builds the record from the one it holds. */
+export interface WorkspaceLabelUpdate {
+  workspaceId: string;
+  /** Undefined removes every label. */
+  labels: PersistedWorkspaceRecord["labels"];
+  updatedAt: string;
+}
+
 /** A label change: the records it rewrites and the catalog steps that surround the write. */
 export interface WorkspaceLabelCommit<TResult> {
   stage: (records: WorkspaceLabelRecords) => {
-    updates: readonly PersistedWorkspaceRecord[];
+    updates: readonly WorkspaceLabelUpdate[];
     result: TResult;
     forcePersist: boolean;
   };

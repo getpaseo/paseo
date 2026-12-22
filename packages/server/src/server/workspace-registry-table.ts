@@ -89,18 +89,18 @@ export class WorkspaceRegistryTable {
   get(workspaceId: string): PersistedWorkspaceRecord | null {
     const unshown = this.unshown.get(workspaceId);
     if (unshown) return unshown;
-    const json = this.getStoredJson(workspaceId);
-    return json === null ? null : parseRecord(json);
+    const [record] = this.readRecords(
+      "SELECT record_json FROM workspaces WHERE workspace_id = ?",
+      workspaceId,
+    );
+    return record ?? null;
   }
 
-  getStoredJson(workspaceId: string): string | null {
-    return this.database.read((sql) => {
-      const row = sql.get<RecordRow>(
-        "SELECT record_json FROM workspaces WHERE workspace_id = ?",
-        workspaceId,
-      );
-      return row?.record_json ?? null;
-    });
+  has(workspaceId: string): boolean {
+    return this.database.read(
+      (sql) =>
+        sql.get("SELECT 1 FROM workspaces WHERE workspace_id = ?", workspaceId) !== undefined,
+    );
   }
 
   // `+rowid` keeps SQLite on the partial index instead of walking the whole table in rowid order.
@@ -275,6 +275,21 @@ export class WorkspaceRegistryTable {
   }
 }
 
+/**
+ * Holds how `record` is stored as of this call. The returned check is true for a record that would
+ * be stored the same way.
+ */
+export function matcherForStored(
+  record: PersistedWorkspaceRecord,
+): (next: PersistedWorkspaceRecord) => boolean {
+  const stored = encodeRecord(record);
+  return (next) => encodeRecord(next) === stored;
+}
+
+function encodeRecord(record: PersistedWorkspaceRecord): string {
+  return JSON.stringify(record);
+}
+
 function parseRecord(json: string): PersistedWorkspaceRecord {
   return PersistedWorkspaceRecordSchema.parse(JSON.parse(json));
 }
@@ -296,7 +311,7 @@ function upsertRows(sql: WriteSql, records: readonly PersistedWorkspaceRecord[])
       record.createdAt,
       record.updatedAt,
       record.archivedAt,
-      JSON.stringify(record),
+      encodeRecord(record),
     );
   }
 }

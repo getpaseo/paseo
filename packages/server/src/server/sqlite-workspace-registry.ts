@@ -10,7 +10,11 @@ import {
   workspaceRegistryFiles,
   type WorkspaceRegistryFiles,
 } from "./workspace-registry-storage.js";
-import { WorkspaceRegistryTable, type LegacyImport } from "./workspace-registry-table.js";
+import {
+  matcherForStored,
+  WorkspaceRegistryTable,
+  type LegacyImport,
+} from "./workspace-registry-table.js";
 import {
   PersistedWorkspaceRecordSchema,
   type ArchivedWorkspaceQuery,
@@ -228,8 +232,10 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
     const updated = await this.mutate(() => {
       const existing = this.read(workspaceId);
       if (!existing) return null;
+      // Captured first: an updater may edit the record it was given.
+      const isUnchanged = matcherForStored(existing);
       const record = PersistedWorkspaceRecordSchema.parse(updater(existing));
-      const changed = JSON.stringify(record) !== this.table.getStoredJson(workspaceId);
+      const changed = !isUnchanged(record);
       if (changed) this.writeRows([record]);
       return { record, changed };
     });
@@ -419,7 +425,11 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
         get: (workspaceId) => this.read(workspaceId) ?? undefined,
         labeled: () => this.table.readLabeled(),
       });
-      changed = staged.updates.map((record) => PersistedWorkspaceRecordSchema.parse(record));
+      changed = staged.updates.flatMap(({ workspaceId, labels, updatedAt }) => {
+        const current = this.read(workspaceId);
+        if (!current) return [];
+        return [PersistedWorkspaceRecordSchema.parse({ ...current, labels, updatedAt })];
+      });
       if (changed.length === 0 && !staged.forcePersist) return staged.result;
       await input.beforeWorkspaceWrite();
       const show = changed.length > 0 ? this.writeUnshown(changed) : undefined;
@@ -512,9 +522,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
     // A record coming back from the archive belongs at its old place in registry order.
     const restores = records.some(
       (record) =>
-        !record.archivedAt &&
-        !active.has(record.workspaceId) &&
-        this.table.getStoredJson(record.workspaceId) !== null,
+        !record.archivedAt && !active.has(record.workspaceId) && this.table.has(record.workspaceId),
     );
     this.table.write(records);
     if (restores) this.active = byWorkspaceId(this.table.readActive());
