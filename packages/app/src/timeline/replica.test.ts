@@ -3565,7 +3565,7 @@ describe("tail fetch for a chat with no cached history", () => {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
     const attach = createDeferred();
     const answer = createDeferred();
-    const directions: string[] = [];
+    const requests: ProjectedTimelineForwardFetchPlan[] = [];
     const outcomes: TimelineResponseOutcome[] = [];
     const setAgentInitializing = createSetAgentInitializing(
       SERVER_ID,
@@ -3585,7 +3585,7 @@ describe("tail fetch for a chat with no cached history", () => {
           direction: request.direction,
           setAgentInitializing,
           fetch: async () => {
-            directions.push(request.direction);
+            requests.push(request);
             await answer.promise;
             const response =
               request.direction === "tail" ? page("tail", 1, 3) : page("after", 4, 4);
@@ -3599,21 +3599,24 @@ describe("tail fetch for a chat with no cached history", () => {
     );
     owner.setConnected(true);
     owner.replaceVisibleAgentIds("test", [AGENT_ID]);
-    return { owner, attach, answer, directions, outcomes };
+    return { owner, attach, answer, requests, outcomes };
   }
 
   it("shows each live and fetched row once, in order", async () => {
-    const { owner, attach, answer, directions, outcomes } = openUncachedChat();
+    const { owner, attach, answer, requests, outcomes } = openUncachedChat();
     try {
       liveReply(owner, 2);
-      expect(directions).toEqual(["tail"]);
+      expect(requests).toMatchObject([{ direction: "tail" }]);
       liveReply(owner, 3);
       liveReply(owner, 4);
 
       attach.resolve();
       answer.resolve();
       await expect.poll(() => outcomes).toEqual(["applied", "applied"]);
-      expect(directions).toEqual(["tail", "after"]);
+      expect(requests).toMatchObject([
+        { direction: "tail" },
+        { direction: "after", cursor: { epoch: "epoch-1", seq: 3 } },
+      ]);
       expect(owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
       expect(shownAssistantTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4"]);
 
@@ -3631,7 +3634,7 @@ describe("tail fetch for a chat with no cached history", () => {
   });
 
   it("shows a row appended after the tail was read and before the attach", async () => {
-    const { owner, attach, answer, directions, outcomes } = openUncachedChat();
+    const { owner, attach, answer, requests, outcomes } = openUncachedChat();
     try {
       answer.resolve();
       await expect.poll(() => owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
@@ -3640,7 +3643,10 @@ describe("tail fetch for a chat with no cached history", () => {
       // Row 4 was appended while nothing was attached, so no live event ever carries it.
       attach.resolve();
       await expect.poll(() => outcomes).toEqual(["applied", "applied"]);
-      expect(directions).toEqual(["tail", "after"]);
+      expect(requests).toMatchObject([
+        { direction: "tail" },
+        { direction: "after", cursor: { epoch: "epoch-1", seq: 3 } },
+      ]);
       expect(shownAssistantTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4"]);
     } finally {
       owner.dispose();

@@ -1407,7 +1407,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       const previous = observation;
       const handle = ports.observe(requested, cursors);
       observation = { handle, generation };
-      // Sent after the attach, so the daemon reads history with live delivery already in place.
+      // Sent after the attach request, but the daemon may read history before it has attached.
       if (!cursors) fetchWhileAttaching(requested);
       // A subscription routes events only once the daemon accepts it, so the old one delivers until then.
       const answer = await handle.ready.finally(() => {

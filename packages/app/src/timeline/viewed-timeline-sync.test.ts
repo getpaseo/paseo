@@ -1986,7 +1986,10 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     fetch.respond({ hasNewer: false });
     // The tail may have been read before the attach, even though it answered after it.
     const afterAttach = await world.nextFetch("agent-a");
-    expect(afterAttach.request.direction).toBe("after");
+    expect(afterAttach.request).toMatchObject({
+      direction: "after",
+      cursor: { epoch: "epoch-a", seq: 1 },
+    });
     expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
     afterAttach.respond({ hasNewer: false });
     world.cacheGate?.resolve();
@@ -2009,7 +2012,10 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
 
     membership.succeed();
     const afterAttach = await world.nextFetch("agent-a");
-    expect(afterAttach.request.direction).toBe("after");
+    expect(afterAttach.request).toMatchObject({
+      direction: "after",
+      cursor: { epoch: "epoch-a", seq: 1 },
+    });
     expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
     afterAttach.respond({ hasNewer: false });
     await runQueuedContinuations();
