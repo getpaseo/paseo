@@ -139,7 +139,7 @@ export async function loadExplorerDirectory({
       const directories = new Map(state.directories);
       directories.set(directory.path, directory);
       if (state.pendingRequest !== request) return { ...state, directories };
-      return { ...state, directories, isLoading: false, lastError: null, pendingRequest: null };
+      return { ...state, directories, isLoading: false, pendingRequest: null };
     });
     return accepted ? directory : DIRECTORY_LISTING_INVALIDATED;
   } catch (error) {
@@ -149,11 +149,21 @@ export async function loadExplorerDirectory({
         invalidated = true;
         return state;
       }
-      if (state.pendingRequest !== request) return state;
+      const lastError = error instanceof Error ? error.message : fallbackError;
+      if (state.pendingRequest !== request) {
+        // Another expansion owns the spinner, but an uncached failure would look empty.
+        if (
+          state.directories.has(path) ||
+          state.pendingRequest?.path === path ||
+          state.lastError !== null
+        )
+          return state;
+        return { ...state, lastError };
+      }
       return {
         ...state,
         isLoading: false,
-        lastError: error instanceof Error ? error.message : fallbackError,
+        lastError,
         pendingRequest: null,
       };
     });

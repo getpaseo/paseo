@@ -83,6 +83,30 @@ function explorer() {
 }
 
 describe("directory listings across Refresh", () => {
+  it.each(["before", "after"])(
+    "reports a failed expansion %s another folder loads",
+    async (order) => {
+      const model = explorer();
+      const docs = deferred<ExplorerDirectory>();
+      const first = model.load("docs", docs.promise);
+      const src = deferred<ExplorerDirectory>();
+      const second = model.load("src", src.promise);
+      if (order === "after") {
+        src.resolve(directory("src", ["index.ts"]));
+        await second;
+      }
+      docs.reject(new Error("Access denied"));
+      await first;
+      if (order === "before") {
+        expect(model.state().pendingRequest?.path).toBe("src");
+        src.resolve(directory("src", ["index.ts"]));
+        await second;
+      }
+      expect(model.state().lastError).toBe("Access denied");
+      expect(model.state().directories.has("src")).toBe(true);
+    },
+  );
+
   it("keeps a new expansion pending when the refresh root arrives", async () => {
     const model = explorer();
     const root = deferred<ExplorerDirectory>();
@@ -173,7 +197,19 @@ describe("directory listings across Refresh", () => {
   it("refreshes every expanded folder across multiple waves of requests", async () => {
     const model = explorer();
     const paths = Array.from({ length: 20 }, (_, index) => `folder-${index}`);
-    await model.reload(paths, async (path) => directory(path, ["fresh.md"]));
+    const list = async (path: string) => directory(path, ["fresh.md"]);
+    await refreshExplorerDirectories({
+      hasWorkspaceScope: true,
+      expandedPaths: new Set(paths),
+      showHiddenFiles: false,
+      invalidateDirectoryListings: model.refresh,
+      requestDirectoryListing: (path) => model.load(path, list(path)),
+      reloadDirectoryBatch: (children) => model.reload(children, list),
+    });
+
+    const childUpdates = model.updates.filter((state) => state.directories.size > 1);
+    expect(childUpdates).toHaveLength(1);
+    expect(model.state().directories.get(".")?.entries[0]?.name).toBe("fresh.md");
 
     for (const path of paths) {
       expect(model.state().directories.get(path)?.entries[0]?.name).toBe("fresh.md");
