@@ -7,18 +7,18 @@ use gpui::{
     fill, point, px, size, App, Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, ShapedLine,
     TextAlign, UnderlineStyle, Window,
 };
-use paseo_ghostty_vt::{CellWidth, Underline};
+use paseo_ghostty_vt::{CursorStyle, Underline};
 
 use super::metrics::{baseline, Metrics};
 use super::row::{color, Content, Decoration, DecorationKind, RowLayout, RowShaper};
 use super::sprites::{Corner, Rect, Shape, Sprite};
-use super::{CursorShape, Prepared};
+use super::{CursorMark, Prepared};
 
 impl Prepared {
     pub fn paint(
         &self,
         bounds: Bounds<Pixels>,
-        cursor: Option<CursorShape>,
+        cursor: Option<CursorMark>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -38,38 +38,34 @@ impl Prepared {
             for (line, row) in self.rows.iter().enumerate() {
                 grid.paint_row(row, line, window, cx);
             }
-            if let Some(shape) = cursor {
-                self.paint_cursor(&grid, shape, window, cx);
+            if let Some(mark) = cursor {
+                self.paint_cursor(&grid, mark, window, cx);
             }
         });
     }
 
-    fn paint_cursor(&self, grid: &Grid, shape: CursorShape, window: &mut Window, cx: &mut App) {
+    fn paint_cursor(&self, grid: &Grid, mark: CursorMark, window: &mut Window, cx: &mut App) {
         let screen = &self.screen;
-        let Some(position) = screen.cursor.position else {
-            return;
-        };
-        let line = usize::from(position.row);
-        let column = position.column - u16::from(position.on_wide_tail);
+        let line = usize::from(mark.position.row);
+        let column = mark.position.column - u16::from(mark.position.on_wide_tail);
         let Some(cell) = screen.rows.get(line).and_then(|row| row.cell(column)) else {
             return;
         };
-        let width = if cell.width == CellWidth::Wide { 2 } else { 1 };
-        let area = grid.cells(column..column + width, line);
+        let area = grid.cells(cell.columns(), line);
         let stroke = grid.metrics.stroke();
         let cursor_color = color(screen.cursor_color.unwrap_or(screen.foreground));
         let mut paint = |rect: Rect| window.paint_quad(fill(grid.bounds(rect), cursor_color));
-        match shape {
-            CursorShape::Block => paint(area),
-            CursorShape::Bar => paint(Rect {
+        match mark.style {
+            CursorStyle::Block => paint(area),
+            CursorStyle::Bar => paint(Rect {
                 x1: area.x0 + stroke,
                 ..area
             }),
-            CursorShape::Underline => paint(Rect {
+            CursorStyle::Underline => paint(Rect {
                 y0: area.y1 - 2 * stroke,
                 ..area
             }),
-            CursorShape::Hollow => {
+            CursorStyle::HollowBlock => {
                 paint(Rect {
                     y1: area.y0 + stroke,
                     ..area
@@ -88,7 +84,7 @@ impl Prepared {
                 });
             }
         }
-        if shape != CursorShape::Block {
+        if mark.style != CursorStyle::Block {
             return;
         }
         // The character under a block cursor, in the background color.

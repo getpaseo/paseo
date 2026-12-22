@@ -49,6 +49,14 @@ pub struct ScreenCell<'a> {
     pub style: CellStyle,
 }
 
+impl ScreenCell<'_> {
+    /// The columns it covers: two for a wide character.
+    pub fn columns(&self) -> Range<u16> {
+        let width = if self.width == CellWidth::Wide { 2 } else { 1 };
+        self.column..self.column + width
+    }
+}
+
 impl Row {
     pub fn cells(&self) -> impl Iterator<Item = ScreenCell<'_>> {
         let mut start = 0;

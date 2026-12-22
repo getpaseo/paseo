@@ -303,6 +303,8 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal painter", () =
   test("draws each cursor shape when focused and hollow when not", async () => {
     const color = rgb(DARK.cursor);
     const area = () => cells(CURSOR.column, CURSOR.row);
+    // The character in the cell can reach any pixel of it, so a block is told by
+    // how much of the cell has the cursor's color.
     const edges = async () => {
       const image = await capture("cursor");
       const { x0, y0, x1, y1 } = area();
@@ -311,15 +313,17 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal painter", () =
         right: solid(image, { x0: x1 - 1, y0, x1, y1 }, color),
         top: solid(image, { x0, y0, x1, y1: y0 + 1 }, color),
         bottom: solid(image, { x0, y0: y1 - 1, x1, y1 }, color),
-        middle: near(image, x0 + 2, y0 + 2, color),
+        filled:
+          points(area()).filter(({ x, y }) => near(image, x, y, color)).length >
+          points(area()).length / 2,
       };
     };
-    const hollow = { left: true, right: true, top: true, bottom: true, middle: false };
+    const hollow = { left: true, right: true, top: true, bottom: true, filled: false };
     await expect.poll(edges).toEqual(hollow);
 
     await click("cursor-block");
     await click("cursor");
-    await expect.poll(edges).toMatchObject({ left: true, top: true, middle: true });
+    await expect.poll(edges).toMatchObject({ filled: true });
     await screenshot("cursor-block");
     // The character under the block takes the background color.
     const block = await capture("cursor");
@@ -331,14 +335,14 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal painter", () =
     await click("cursor");
     await expect
       .poll(edges)
-      .toEqual({ left: true, right: false, top: false, bottom: false, middle: false });
+      .toEqual({ left: true, right: false, top: false, bottom: false, filled: false });
     await screenshot("cursor-bar");
 
     await click("cursor-underline");
     await click("cursor");
     await expect
       .poll(edges)
-      .toEqual({ left: false, right: false, top: false, bottom: true, middle: false });
+      .toEqual({ left: false, right: false, top: false, bottom: true, filled: false });
     await screenshot("cursor-underline");
 
     await click("scene");

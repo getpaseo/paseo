@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::Window;
-use paseo_ghostty_vt::{Cursor, CursorStyle, Rgb};
+use paseo_ghostty_vt::{Cursor, CursorPosition, CursorStyle, Rgb};
 
 pub use metrics::{FontSpec, Metrics};
 
@@ -37,54 +37,33 @@ pub struct Prepared {
     rows: Vec<Rc<RowLayout>>,
 }
 
-/// How the cursor is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CursorShape {
-    Block,
-    Bar,
-    Underline,
-    Hollow,
-}
-
 /// The cursor to draw, and whether it blinks meanwhile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CursorMark {
-    pub shape: CursorShape,
+    pub style: CursorStyle,
+    pub position: CursorPosition,
     pub blinks: bool,
 }
 
 /// `None` when there is no cursor to draw.
 pub fn cursor_mark(cursor: &Cursor, focused: bool) -> Option<CursorMark> {
-    if !cursor.visible || cursor.position.is_none() {
-        return None;
-    }
-    if !focused {
-        return Some(CursorMark {
-            shape: CursorShape::Hollow,
-            blinks: false,
-        });
-    }
-    let shape = match cursor.style {
-        CursorStyle::Block => CursorShape::Block,
-        CursorStyle::Bar => CursorShape::Bar,
-        CursorStyle::Underline => CursorShape::Underline,
-        CursorStyle::HollowBlock => CursorShape::Hollow,
+    let position = cursor.position.filter(|_| cursor.visible)?;
+    // Without the keyboard it is an outline that holds still.
+    let (style, blinks) = if focused {
+        (cursor.style, cursor.blinking)
+    } else {
+        (CursorStyle::HollowBlock, false)
     };
     Some(CursorMark {
-        shape,
-        blinks: cursor.blinking,
+        style,
+        position,
+        blinks,
     })
 }
 
 impl Prepared {
     pub fn cursor(&self) -> Cursor {
         self.screen.cursor
-    }
-
-    /// What this frame shows.
-    #[cfg(test)]
-    pub fn screen(&self) -> &Screen {
-        &self.screen
     }
 }
 

@@ -143,10 +143,7 @@ impl RowShaper<'_> {
             if matches!(cell.width, CellWidth::SpacerTail) {
                 continue;
             }
-            let columns = match cell.width {
-                CellWidth::Wide => cell.column..cell.column + 2,
-                _ => cell.column..cell.column + 1,
-            };
+            let columns = cell.columns();
             let (text_color, fill) = cell_colors(&cell, self.default_background);
             if let Some(fill) = fill {
                 push_fill(&mut layout.backgrounds, columns.clone(), fill);

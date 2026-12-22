@@ -211,14 +211,12 @@ impl Render for TerminalSurface {
         } else {
             self.blink.stop();
         }
-        let shape = mark
-            .filter(|mark| !mark.blinks || self.blink.on)
-            .map(|mark| mark.shape);
+        let mark = mark.filter(|mark| !mark.blinks || self.blink.on);
 
         div().size_full().child(
             canvas(
                 |_, _, _| (),
-                move |bounds, _, window, cx| frame.paint(bounds, shape, window, cx),
+                move |bounds, _, window, cx| frame.paint(bounds, mark, window, cx),
             )
             .size_full(),
         )

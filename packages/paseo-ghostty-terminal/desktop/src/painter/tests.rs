@@ -1,5 +1,5 @@
 use gpui::{TestAppContext, VisualTestContext};
-use paseo_ghostty_vt::{Palette, Terminal, Underline};
+use paseo_ghostty_vt::{CursorPosition, CursorStyle, Palette, Terminal, Underline};
 
 use super::row::{DecorationKind, Fill, RowLayout};
 use super::sprites::Shape;
@@ -244,32 +244,46 @@ fn the_cursor_mark_follows_the_program_and_focus() {
         terminal.write(output.as_bytes());
         terminal.frame().unwrap().cursor()
     };
-    let steady = |shape| {
+    let position = CursorPosition {
+        column: 2,
+        row: 0,
+        on_wide_tail: false,
+    };
+    let steady = |style| {
         Some(CursorMark {
-            shape,
+            style,
+            position,
             blinks: false,
         })
     };
+    cursor("ab");
 
-    for (decscusr, shape) in [
-        ("\x1b[2 q", CursorShape::Block),
-        ("\x1b[4 q", CursorShape::Underline),
-        ("\x1b[6 q", CursorShape::Bar),
+    for (decscusr, style) in [
+        ("\x1b[2 q", CursorStyle::Block),
+        ("\x1b[4 q", CursorStyle::Underline),
+        ("\x1b[6 q", CursorStyle::Bar),
     ] {
         let program = cursor(decscusr);
-        assert_eq!(cursor_mark(&program, true), steady(shape));
-        assert_eq!(cursor_mark(&program, false), steady(CursorShape::Hollow));
+        assert_eq!(cursor_mark(&program, true), steady(style));
+        assert_eq!(
+            cursor_mark(&program, false),
+            steady(CursorStyle::HollowBlock)
+        );
     }
 
     let blinking = cursor("\x1b[5 q");
     assert_eq!(
         cursor_mark(&blinking, true),
         Some(CursorMark {
-            shape: CursorShape::Bar,
+            style: CursorStyle::Bar,
+            position,
             blinks: true,
         })
     );
-    assert_eq!(cursor_mark(&blinking, false), steady(CursorShape::Hollow));
+    assert_eq!(
+        cursor_mark(&blinking, false),
+        steady(CursorStyle::HollowBlock)
+    );
 
     let hidden = cursor("\x1b[?25l");
     assert_eq!(cursor_mark(&hidden, true), None);

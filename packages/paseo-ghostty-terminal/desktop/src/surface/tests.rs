@@ -1,7 +1,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{AppContext, Entity, InteractiveElement, TestAppContext, VisualTestContext};
+use gpui::{
+    rgb, solid_background, AppContext, Entity, InteractiveElement, TestAppContext,
+    VisualTestContext,
+};
 
 use super::*;
 use crate::session::tests::options;
@@ -121,33 +124,49 @@ fn mounted(
     (registry, surface, repaints, cx)
 }
 
-/// The first character of the frame on screen.
-fn painted(surface: &Entity<TerminalSurface>, cx: &mut VisualTestContext) -> String {
-    surface.read_with(cx, |surface, _| {
-        let screen = surface.frame.as_ref().unwrap().screen();
-        screen.rows[0].cell(0).unwrap().text.to_string()
+/// Frames are told apart by the color of their first cell.
+const RED: u32 = 0xc80000;
+const GREEN: u32 = 0x00c800;
+
+/// Output that fills the first cell with `color`.
+fn mark(color: u32) -> Vec<u8> {
+    let [_, r, g, b] = color.to_be_bytes();
+    format!("\x1b[H\x1b[48;2;{r};{g};{b}m \x1b[0m").into_bytes()
+}
+
+/// [`mark`] as a synchronized frame that has begun and not ended.
+fn unfinished(color: u32) -> Vec<u8> {
+    [b"\x1b[?2026h".to_vec(), mark(color)].concat()
+}
+
+/// The marked frame among the rectangles the window last painted.
+fn painted(cx: &mut VisualTestContext) -> Option<u32> {
+    let quads = cx.update(|window, _| window.painted_quads());
+    [RED, GREEN].into_iter().find(|color| {
+        let fill = solid_background(rgb(*color));
+        quads.iter().any(|quad| quad.background == fill)
     })
 }
 
 #[gpui::test]
 fn an_unfinished_frame_is_held_until_it_ends(cx: &mut TestAppContext) {
-    let (registry, surface, repaints, cx) = mounted(cx);
+    let (registry, _surface, repaints, cx) = mounted(cx);
     let session = registry.get("a").unwrap();
-    session.write(b"old");
+    session.write(&mark(RED));
     settle(cx);
 
-    session.write(b"\x1b[?2026h\x1b[Hhalf");
+    session.write(&unfinished(GREEN));
     settle(cx);
     session.write(b" more");
     settle(cx);
     // Once for the old frame, and once as the hold began.
     assert_eq!(repaints.get(), 2);
-    assert_eq!(painted(&surface, cx), "o");
+    assert_eq!(painted(cx), Some(RED));
 
-    session.write(b" done\x1b[?2026l");
+    session.write(b"\x1b[?2026l");
     settle(cx);
     assert_eq!(repaints.get(), 3);
-    assert_eq!(painted(&surface, cx), "h");
+    assert_eq!(painted(cx), Some(GREEN));
 
     advance(cx, SYNC_TIMEOUT);
     settle(cx);
@@ -156,68 +175,68 @@ fn an_unfinished_frame_is_held_until_it_ends(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_frame_that_never_ends_is_painted_after_a_timeout(cx: &mut TestAppContext) {
-    let (registry, surface, repaints, cx) = mounted(cx);
+    let (registry, _surface, repaints, cx) = mounted(cx);
     let session = registry.get("a").unwrap();
 
-    session.write(b"\x1b[?2026hstuck");
+    session.write(&unfinished(RED));
     settle(cx);
-    assert_eq!(painted(&surface, cx), "");
+    assert_eq!(painted(cx), None);
     advance(cx, SYNC_TIMEOUT);
     settle(cx);
     assert_eq!(repaints.get(), 2);
-    assert_eq!(painted(&surface, cx), "s");
+    assert_eq!(painted(cx), Some(RED));
 
     // The released frame is painted as it arrives.
-    session.write(b"\x1b[H!");
+    session.write(&mark(GREEN));
     settle(cx);
-    assert_eq!(painted(&surface, cx), "!");
+    assert_eq!(painted(cx), Some(GREEN));
 }
 
 #[gpui::test]
 fn a_frame_that_follows_an_expired_one_is_held_in_its_turn(cx: &mut TestAppContext) {
-    let (registry, surface, _repaints, cx) = mounted(cx);
+    let (registry, _surface, _repaints, cx) = mounted(cx);
     let session = registry.get("a").unwrap();
-    session.write(b"\x1b[?2026hfirst");
+    session.write(&unfinished(RED));
     settle(cx);
     advance(cx, SYNC_TIMEOUT);
     settle(cx);
 
     // That frame ends and the next one begins in the same write.
-    session.write(b"\x1b[?2026l\x1b[?2026h\x1b[Hnext");
+    session.write(&[b"\x1b[?2026l".to_vec(), unfinished(GREEN)].concat());
     settle(cx);
-    assert_eq!(painted(&surface, cx), "f");
+    assert_eq!(painted(cx), Some(RED));
 
     advance(cx, SYNC_TIMEOUT);
     settle(cx);
-    assert_eq!(painted(&surface, cx), "n");
+    assert_eq!(painted(cx), Some(GREEN));
 }
 
 #[gpui::test]
 fn a_replaced_terminal_gets_its_own_timeout(cx: &mut TestAppContext) {
-    let (registry, surface, _repaints, cx) = mounted(cx);
+    let (registry, _surface, _repaints, cx) = mounted(cx);
     let soon = Duration::from_millis(100);
-    registry.get("a").unwrap().write(b"\x1b[?2026hbefore");
+    registry.get("a").unwrap().write(&unfinished(RED));
     settle(cx);
     advance(cx, SYNC_TIMEOUT - soon);
 
     // Replaced, and the new terminal mid-frame, before the view wakes.
     registry.destroy("a");
     registry.create("a", options()).unwrap();
-    registry.get("a").unwrap().write(b"\x1b[?2026hafter");
+    registry.get("a").unwrap().write(&unfinished(GREEN));
     settle(cx);
 
     advance(cx, soon);
     settle(cx);
-    assert_eq!(painted(&surface, cx), "");
+    assert_eq!(painted(cx), None);
     advance(cx, SYNC_TIMEOUT);
     settle(cx);
-    assert_eq!(painted(&surface, cx), "a");
+    assert_eq!(painted(cx), Some(GREEN));
 }
 
 #[gpui::test]
 fn a_frame_held_while_the_view_hides_is_painted_when_it_shows(cx: &mut TestAppContext) {
     let (registry, surface, repaints, cx) = mounted(cx);
-    registry.get("a").unwrap().write(b"\x1b[?2026hstuck");
+    registry.get("a").unwrap().write(&unfinished(RED));
     settle(cx);
     assert_eq!(repaints.get(), 1);
 
@@ -230,7 +249,7 @@ fn a_frame_held_while_the_view_hides_is_painted_when_it_shows(cx: &mut TestAppCo
     settle(cx);
     advance(cx, SYNC_TIMEOUT);
     settle(cx);
-    assert_eq!(painted(&surface, cx), "s");
+    assert_eq!(painted(cx), Some(RED));
 }
 
 /// Puts a surface in a focusable element, as the host component's node does.
@@ -344,9 +363,9 @@ fn every_attribute_and_cursor_paints(cx: &mut TestAppContext) {
         "\x1b[2 q\x1b[1;1H",
         "\x1b[4;1H",
     ] {
-        let (surface, _handle, _repaints, cx) = focused_surface(&format!("{rich}{cursor}"), cx);
+        let (_surface, _handle, _repaints, cx) = focused_surface(&format!("{rich}{cursor}"), cx);
         cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
-        assert!(surface.read_with(cx, |surface, _| surface.frame.is_some()));
+        assert!(!cx.update(|window, _| window.painted_quads()).is_empty());
     }
 }
