@@ -616,6 +616,7 @@ function createSessionForWorkspaceTests(
       newName: string,
     ) => Promise<{ previousBranch: string | null; currentBranch: string | null }>;
     generateWorkspaceName?: () => Promise<GeneratedWorkspaceName | null>;
+    onWarn?: (fields: unknown, message: string) => void;
   } = {},
 ): TestSession {
   const logger = {
@@ -623,7 +624,7 @@ function createSessionForWorkspaceTests(
     trace: vi.fn(),
     debug: vi.fn(),
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: vi.fn(options.onWarn),
     error: vi.fn(),
   };
   const agentManager = asAgentManager({
@@ -10083,78 +10084,250 @@ test("project.rename.request returns accepted=false when project is not found", 
   expect(response?.payload.error).toBeTruthy();
 });
 
-test("workspace.title.set.request stores the title and emits an updated descriptor", async () => {
-  const emitted: SessionOutboundMessage[] = [];
-  const session = asTestSession(
-    createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) }),
-  );
+const STUCK_AGENT_ID = "agent-stuck-observation";
 
+/**
+ * Sessions on one real registry. A session's observation pass reads the agent its client focuses,
+ * so holding that read stalls its pass without stalling anything its workspace updates need.
+ */
+async function createObservationStallHarness() {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "session-observation-stall-")));
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
   const project = createPersistedProjectRecord({
-    projectId: "proj-1",
-    rootPath: REPO_CWD,
+    projectId: "prj-stall",
+    rootPath: root,
     kind: "git",
-    displayName: "acme/repo",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+    displayName: "repo",
+    createdAt: "2026-03-01T00:00:00.000Z",
+    updatedAt: "2026-03-01T00:00:00.000Z",
   });
-  const workspace = createPersistedWorkspaceRecord({
-    workspaceId: "ws-1",
-    projectId: project.projectId,
-    cwd: REPO_CWD,
-    kind: "local_checkout",
-    displayName: "main",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+  function workspaceRecord(workspaceId: string) {
+    return createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: project.projectId,
+      cwd: path.join(root, workspaceId),
+      kind: "local_checkout",
+      displayName: workspaceId,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    });
+  }
+  const workspace = workspaceRecord("ws-stall");
+  await workspaceRegistry.upsert(workspace);
+  const sessions: TestSession[] = [];
+
+  async function connect(options: { watch?: string; failWatchOf?: string } = {}) {
+    const emitted: SessionOutboundMessage[] = [];
+    const watched: string[] = [];
+    const released: string[] = [];
+    const warnings: string[] = [];
+    let stall: Promise<void> | null = null;
+    let stalledReads = 0;
+    let markStalled = () => {};
+    const session = createSessionForWorkspaceTests({
+      workspaceRegistry,
+      onMessage: (message) => emitted.push(message),
+      onWarn: (_fields, message) => warnings.push(message),
+      projectRegistry: {
+        initialize: async () => {},
+        existsOnDisk: async () => true,
+        list: async () => [project],
+        get: async (projectId) => (projectId === project.projectId ? project : null),
+        getOrCreateActiveByRoot: async () => project,
+        upsert: async () => {},
+        archive: async () => {},
+        remove: async () => {},
+      },
+      agentStorage: {
+        listAll: async () => [],
+        get: async (agentId: string) => {
+          if (agentId !== STUCK_AGENT_ID) return null;
+          stalledReads += 1;
+          markStalled();
+          await stall;
+          return null;
+        },
+      },
+      workspaceGitService: createNoopWorkspaceGitService({
+        registerWorkspace: ({ cwd }) => {
+          if (options.failWatchOf && cwd === workspaceRecord(options.failWatchOf).cwd) {
+            throw new Error("watch limit reached");
+          }
+          watched.push(cwd);
+          return { unsubscribe: () => void released.push(cwd) };
+        },
+      }),
+    });
+    sessions.push(session);
+    if (options.watch) session.workspaceObservation.touchWorkspace(options.watch);
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "subscribe",
+      subscribe: {},
+    });
+    emitted.length = 0;
+
+    async function stallObservation() {
+      let resume = () => {};
+      stall = new Promise<void>((resolve) => (resume = resolve));
+      const stalled = new Promise<void>((resolve) => (markStalled = resolve));
+      await session.handleMessage({
+        type: "client_heartbeat",
+        deviceType: "web",
+        focusedAgentId: STUCK_AGENT_ID,
+        lastActivityAt: "2026-03-01T00:00:00.000Z",
+        appVisible: true,
+      });
+      await stalled;
+      return resume;
+    }
+
+    return {
+      session,
+      watched,
+      released,
+      warnings,
+      stallObservation,
+      observationPasses: () => stalledReads,
+      updates: () =>
+        filterByType(emitted, "workspace_update").flatMap(({ payload }) =>
+          payload.kind === "upsert"
+            ? [`upsert ${payload.workspace.id} ${payload.workspace.name}`]
+            : [`remove ${payload.id}`],
+        ),
+    };
+  }
+
+  async function close() {
+    await Promise.all(sessions.map((session) => session.cleanup()));
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  return { workspaceRegistry, workspace, workspaceRecord, connect, close };
+}
+
+function renamed(title: string) {
+  return (record: PersistedWorkspaceRecord) => ({ ...record, title });
+}
+
+test("a registry write does not wait for any session's workspace observation", async () => {
+  const harness = await createObservationStallHarness();
+  const { workspaceRegistry, workspace } = harness;
+  const other = harness.workspaceRecord("ws-created");
+  const mutator = await harness.connect();
+  const stalled = await harness.connect({ watch: workspace.workspaceId });
+  const resume = await stalled.stallObservation();
+  try {
+    await workspaceRegistry.update(workspace.workspaceId, renamed("updated"));
+    expect(stalled.updates()).toEqual(["upsert ws-stall updated"]);
+    expect(mutator.updates()).toEqual(["upsert ws-stall updated"]);
+
+    await workspaceRegistry.upsert(other);
+    expect(stalled.updates().at(-1)).toBe("upsert ws-created ws-created");
+
+    const deferToken = Symbol("creation");
+    const published = { ...harness.workspaceRecord("ws-published"), title: "published" };
+    await workspaceRegistry.upsert(published, { publish: false, deferToken });
+    const settled = workspaceRegistry.waitForDeferredPublication(published.workspaceId);
+    await workspaceRegistry.publishUpsert(published, { deferToken });
+    await settled;
+    expect(stalled.updates().at(-1)).toBe("upsert ws-published published");
+
+    await workspaceRegistry.archive(workspace.workspaceId, "2026-03-02T00:00:00.000Z");
+    expect(stalled.released).toEqual([workspace.cwd]);
+    expect(stalled.updates().at(-1)).toBe("remove ws-stall");
+  } finally {
+    resume();
+    await harness.close();
+  }
+});
+
+test("writes made during a slow observation pass share one follow-up pass", async () => {
+  const harness = await createObservationStallHarness();
+  const session = await harness.connect();
+  const resume = await session.stallObservation();
+  try {
+    for (const title of ["one", "two", "three"]) {
+      await harness.workspaceRegistry.update(harness.workspace.workspaceId, renamed(title));
+    }
+    expect(session.observationPasses()).toBe(1);
+
+    resume();
+    await vi.waitFor(() => expect(session.observationPasses()).toBe(2));
+    await flushWorkspaceUpdateBackgroundWork();
+    expect(session.observationPasses()).toBe(2);
+    expect(session.warnings).toEqual([]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a failed observation pass after a registry write is logged", async () => {
+  const harness = await createObservationStallHarness();
+  const created = harness.workspaceRecord("ws-unwatchable");
+  const session = await harness.connect({ failWatchOf: created.workspaceId });
+  try {
+    session.session.workspaceObservation.touchWorkspace(created.workspaceId);
+    await harness.workspaceRegistry.upsert(created);
+
+    await vi.waitFor(() =>
+      expect(session.warnings).toEqual(["Failed to reconcile workspace git observers immediately"]),
+    );
+    expect(session.updates()).toEqual(["upsert ws-unwatchable ws-unwatchable"]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("workspace.title.set.request stores the title and emits an updated descriptor", async () => {
+  const harness = await createObservationStallHarness();
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    workspaceRegistry: harness.workspaceRegistry,
+    onMessage: (message) => emitted.push(message),
+    agentStorage: { listAll: async () => [] },
   });
+  try {
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sub-workspaces",
+      subscribe: { subscriptionId: "sub-workspaces" },
+    });
+    emitted.length = 0;
 
-  const projects = new Map([[project.projectId, project]]);
-  const workspaces = new Map([[workspace.workspaceId, workspace]]);
-  session.projectRegistry.get = async (id: string) => projects.get(id) ?? null;
-  session.projectRegistry.list = async () => Array.from(projects.values());
-  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
-    Array.from(workspaces.values());
-  session.workspaceRegistry.get = async (id: string) => workspaces.get(id) ?? null;
-  session.workspaceRegistry.update = async (id, updater) => {
-    const existing = workspaces.get(id);
-    if (!existing) return null;
-    const updated = updater(existing);
-    workspaces.set(id, updated);
-    return updated;
-  };
+    await session.handleMessage({
+      type: "workspace.title.set.request",
+      workspaceId: harness.workspace.workspaceId,
+      title: "  Payments work  ",
+      requestId: "req-title-1",
+    });
 
-  await session.handleMessage({
-    type: "fetch_workspaces_request",
-    requestId: "sub-workspaces",
-    subscribe: { subscriptionId: "sub-workspaces" },
-  });
-
-  await session.handleMessage({
-    type: "workspace.title.set.request",
-    workspaceId: workspace.workspaceId,
-    title: "  Payments work  ",
-    requestId: "req-title-1",
-  });
-
-  const response = findByType(emitted, "workspace.title.set.response");
-  expect(response?.payload).toEqual({
-    requestId: "req-title-1",
-    workspaceId: workspace.workspaceId,
-    accepted: true,
-    title: "Payments work",
-    error: null,
-  });
-
-  expect(workspaces.get(workspace.workspaceId)?.title).toBe("Payments work");
-
-  const update = findByType(emitted, "workspace_update");
-  expect(update?.payload).toMatchObject({
-    kind: "upsert",
-    workspace: {
-      id: "ws-1",
-      name: "Payments work",
-      title: "Payments work",
-    },
-  });
+    expect((await harness.workspaceRegistry.get(harness.workspace.workspaceId))?.title).toBe(
+      "Payments work",
+    );
+    expect(emitted).toMatchObject([
+      {
+        type: "workspace_update",
+        payload: {
+          kind: "upsert",
+          workspace: { id: "ws-stall", name: "Payments work", title: "Payments work" },
+        },
+      },
+      {
+        type: "workspace.title.set.response",
+        payload: {
+          requestId: "req-title-1",
+          workspaceId: "ws-stall",
+          accepted: true,
+          title: "Payments work",
+          error: null,
+        },
+      },
+    ]);
+  } finally {
+    await session.cleanup();
+    await harness.close();
+  }
 });
 
 test("workspace.pin.set.request stores the pin timestamp and emits an updated descriptor", async () => {

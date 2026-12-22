@@ -760,6 +760,31 @@ describe("createWorkspaceObservationCoordinator", () => {
     expect(h.emittedOneShotCwds).toEqual([okCwd]);
   });
 
+  test("dispose during a pass drops the follow-up pass requested meanwhile", async () => {
+    const cwd = resolve("/repo/dispose-follow-up");
+    const agentRead = createDeferred<WorkspaceTargetRef | null>();
+    let agentReads = 0;
+    const h = createHarness({
+      descriptors: [makeDescriptor("ws-dispose", cwd)],
+      focusedAgentIds: ["agent-stored"],
+      resolveStoredAgentTarget: () => {
+        agentReads += 1;
+        return agentRead.promise;
+      },
+    });
+    h.coordinator.touchWorkspace("ws-dispose");
+
+    const pass = h.coordinator.reconcileNow();
+    h.coordinator.scheduleReconcile({ immediate: true });
+    h.coordinator.dispose();
+    agentRead.resolve(null);
+    await pass;
+
+    expect(agentReads).toBe(1);
+    expect(h.registered).toEqual([]);
+    expect(h.warnings).toEqual([]);
+  });
+
   test("lets authoritative persisted pin and background flags override stale subscription descriptors", async () => {
     const pinnedCwd = resolve("/repo/pinned-stale-sub");
     const unpinnedCwd = resolve("/repo/unpinned-newer");
