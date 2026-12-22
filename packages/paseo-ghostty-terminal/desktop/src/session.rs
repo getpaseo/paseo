@@ -128,13 +128,19 @@ pub struct Viewer {
 
 impl Viewer {
     /// What to paint, or `None` without a terminal. See [`TerminalSession::screen`].
-    pub fn screen(&self, even_mid_frame: bool) -> Option<Arc<Screen>> {
-        self.session.screen(even_mid_frame)
+    pub fn screen(&self) -> Option<Arc<Screen>> {
+        self.session.screen()
     }
 
-    /// Whether the program is in the middle of drawing a frame.
-    pub fn is_mid_frame(&self) -> bool {
-        self.session.is_mid_frame()
+    /// See [`Terminal::render_hold`].
+    pub fn render_hold(&self) -> Option<u64> {
+        self.session.render_hold()
+    }
+
+    /// Stops waiting for the frame of hold `number`, and wakes every view to
+    /// paint what there is of it.
+    pub fn release_render_hold(&self, number: u64) {
+        self.session.release_render_hold(number);
     }
 
     pub fn session_id(&self) -> &str {
@@ -169,8 +175,7 @@ struct State {
     terminal: Option<Terminal>,
     /// A replay is rebuilding the terminal.
     replaying: bool,
-    /// What views last painted, and keep painting during a replay or a frame the
-    /// program has not finished.
+    /// What views last painted, and keep painting during a replay.
     screen: Option<Arc<Screen>>,
     modes: ReportedModes,
     viewers: Vec<ViewerSlot>,
@@ -201,16 +206,13 @@ impl State {
         self.viewers.iter_mut().for_each(ViewerSlot::wake);
     }
 
-    fn is_mid_frame(&self) -> bool {
-        self.terminal
-            .as_ref()
-            .is_some_and(|terminal| terminal.input_modes().synchronized_output)
+    fn render_hold(&self) -> Option<u64> {
+        self.terminal.as_ref()?.render_hold()
     }
 
-    /// Brings the screen up to date, unless a replay or the program's unfinished
-    /// frame holds it back.
-    fn refresh(&mut self, even_mid_frame: bool) {
-        if self.replaying || (!even_mid_frame && self.is_mid_frame()) {
+    /// Brings the screen up to date, unless a replay holds it back.
+    fn refresh(&mut self) {
+        if self.replaying {
             return;
         }
         let Some(terminal) = self.terminal.as_mut() else {
@@ -245,7 +247,7 @@ impl TerminalSession {
     /// Resets the terminal and holds repaints until [`Self::replay_end`].
     pub fn replay_begin(&self) {
         let mut state = lock(&self.state);
-        state.refresh(false);
+        state.refresh();
         state.replaying = true;
         if let Some(terminal) = state.terminal.as_mut() {
             terminal.reset();
@@ -274,17 +276,29 @@ impl TerminalSession {
 
     /// The viewport to paint, or `None` without a terminal.
     ///
-    /// A replay, or a program inside synchronized output (DEC 2026), holds back
-    /// the previous screen. `even_mid_frame` overrides the latter, for a frame
-    /// that has taken too long.
-    pub fn screen(&self, even_mid_frame: bool) -> Option<Arc<Screen>> {
+    /// A replay holds back the previous screen. A program inside synchronized
+    /// output (DEC 2026) holds back everything since its frame began.
+    pub fn screen(&self) -> Option<Arc<Screen>> {
         let mut state = lock(&self.state);
-        state.refresh(even_mid_frame);
+        state.refresh();
         state.screen.clone()
     }
 
-    pub fn is_mid_frame(&self) -> bool {
-        lock(&self.state).is_mid_frame()
+    fn render_hold(&self) -> Option<u64> {
+        lock(&self.state).render_hold()
+    }
+
+    fn release_render_hold(&self, number: u64) {
+        let mut state = lock(&self.state);
+        if state.render_hold() != Some(number) {
+            return;
+        }
+        if let Some(terminal) = state.terminal.as_mut() {
+            terminal.release_render_hold(number);
+        }
+        if !state.replaying {
+            state.repaint();
+        }
     }
 
     fn change(
@@ -328,11 +342,14 @@ impl TerminalSession {
     fn set_presented(&self, id: u64, presented: bool) {
         let mut state = lock(&self.state);
         let replaying = state.replaying;
+        // A view stops timing a hold while hidden, so it has to see it again.
+        let held = state.render_hold().is_some();
         let Some(viewer) = state.viewers.iter_mut().find(|viewer| viewer.id == id) else {
             return;
         };
+        let shown = presented && !viewer.presented;
         viewer.presented = presented;
-        if presented && viewer.snapshot_stale && !replaying {
+        if shown && (viewer.snapshot_stale || held) && !replaying {
             viewer.wake();
         }
     }
@@ -465,32 +482,50 @@ pub(crate) mod tests {
         session.set_palette(&themed(20)).unwrap();
         session.replay_begin();
         assert_eq!(
-            background(session.screen(false)),
+            background(session.screen()),
             Some(Rgb { r: 10, g: 0, b: 0 })
         );
 
         session.replay_end();
         assert_eq!(
-            background(session.screen(false)),
+            background(session.screen()),
             Some(Rgb { r: 20, g: 0, b: 0 })
         );
     }
 
     #[test]
-    fn an_unfinished_frame_holds_back_the_screen_until_forced() {
-        let (_registry, session) = session();
+    fn releasing_an_unfinished_frame_shows_it_and_wakes_the_views() {
+        let (registry, session) = session();
+        let first_letter = |session: &TerminalSession| {
+            let screen = session.screen().unwrap();
+            screen.rows[0].cell(0).unwrap().text.to_string()
+        };
         session.write(b"old");
-        let before = session.screen(false).unwrap();
-
+        let (viewer, wakeups) = registry.attach("a", true);
+        wakeups.try_recv().unwrap();
         session.write(b"\x1b[?2026h\x1b[Hnew");
+        wakeups.try_recv().unwrap();
+        assert_eq!(first_letter(&session), "o");
 
-        assert!(session.is_mid_frame());
-        assert!(Arc::ptr_eq(&session.screen(false).unwrap(), &before));
-        let forced = session.screen(true).unwrap();
-        assert_eq!(forced.rows[0].cell(0).unwrap().text, "n");
+        viewer.release_render_hold(viewer.render_hold().unwrap());
 
-        session.write(b"\x1b[?2026l");
-        assert!(!session.is_mid_frame());
+        assert!(wakeups.try_recv().is_ok());
+        assert_eq!(viewer.render_hold(), None);
+        assert_eq!(first_letter(&session), "n");
+    }
+
+    #[test]
+    fn showing_a_view_during_a_hold_wakes_it_to_time_the_hold() {
+        let (registry, session) = session();
+        session.write(b"\x1b[?2026h");
+        let (viewer, wakeups) = registry.attach("a", true);
+        wakeups.try_recv().unwrap();
+        assert!(viewer.claim_repaint());
+
+        viewer.set_presented(false);
+        viewer.set_presented(true);
+
+        assert!(wakeups.try_recv().is_ok());
     }
 
     #[test]
@@ -521,16 +556,16 @@ pub(crate) mod tests {
     fn a_view_stays_attached_from_before_create_until_after_destroy() {
         let registry = Arc::<SessionRegistry>::default();
         let (viewer, wakeups) = registry.attach("a", true);
-        assert_eq!(viewer.screen(false), None);
+        assert_eq!(viewer.screen(), None);
         wakeups.try_recv().unwrap();
 
         registry.create("a", options()).unwrap();
         wakeups.try_recv().unwrap();
-        assert!(viewer.screen(false).is_some());
+        assert!(viewer.screen().is_some());
 
         registry.destroy("a");
         wakeups.try_recv().unwrap();
-        assert_eq!(viewer.screen(false), None);
+        assert_eq!(viewer.screen(), None);
 
         registry.create("a", options()).unwrap();
         assert!(wakeups.try_recv().is_ok());

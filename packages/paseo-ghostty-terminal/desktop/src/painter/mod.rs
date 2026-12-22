@@ -46,22 +46,33 @@ pub enum CursorShape {
     Hollow,
 }
 
-/// `None` when there is nothing to draw, including the off half of a blink.
-pub fn cursor_shape(cursor: &Cursor, focused: bool, blink_on: bool) -> Option<CursorShape> {
+/// The cursor to draw, and whether it blinks meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorMark {
+    pub shape: CursorShape,
+    pub blinks: bool,
+}
+
+/// `None` when there is no cursor to draw.
+pub fn cursor_mark(cursor: &Cursor, focused: bool) -> Option<CursorMark> {
     if !cursor.visible || cursor.position.is_none() {
         return None;
     }
     if !focused {
-        return Some(CursorShape::Hollow);
+        return Some(CursorMark {
+            shape: CursorShape::Hollow,
+            blinks: false,
+        });
     }
-    if cursor.blinking && !blink_on {
-        return None;
-    }
-    Some(match cursor.style {
+    let shape = match cursor.style {
         CursorStyle::Block => CursorShape::Block,
         CursorStyle::Bar => CursorShape::Bar,
         CursorStyle::Underline => CursorShape::Underline,
         CursorStyle::HollowBlock => CursorShape::Hollow,
+    };
+    Some(CursorMark {
+        shape,
+        blinks: cursor.blinking,
     })
 }
 

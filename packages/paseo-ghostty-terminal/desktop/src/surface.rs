@@ -9,8 +9,7 @@ use gpui::{
 };
 use paseo_ghostty_vt::CursorPosition;
 
-use crate::painter::{cursor_shape, FontSpec, Painter, Prepared};
-use crate::screen::Screen;
+use crate::painter::{cursor_mark, FontSpec, Painter, Prepared};
 use crate::session::{SessionRegistry, Viewer};
 
 /// The shortest time between two repaints of a view, however fast output arrives.
@@ -27,20 +26,16 @@ pub struct TerminalSurface {
     painter: Painter,
     /// The last frame laid out, painted again while the view is hidden.
     frame: Option<Prepared>,
-    hold: Hold,
+    /// The timeout on the unfinished frame the view is waiting for.
+    hold: Option<Hold>,
     blink: Blink,
     focus: Option<Focus>,
     _wakeups: Task<()>,
 }
 
-/// Where a program's unfinished frame stands.
-enum Hold {
-    None,
-    Waiting {
-        _timeout: Task<()>,
-    },
-    /// It took too long, so it is painted as it is until it ends.
-    Expired,
+struct Hold {
+    number: u64,
+    _timeout: Task<()>,
 }
 
 struct Blink {
@@ -79,7 +74,7 @@ impl TerminalSurface {
             presented,
             painter: Painter::default(),
             frame: None,
-            hold: Hold::None,
+            hold: None,
             blink: Blink {
                 on: true,
                 at: None,
@@ -99,11 +94,7 @@ impl TerminalSurface {
         self.viewer.set_presented(presented);
         if !presented {
             self.blink.stop();
-            if matches!(self.hold, Hold::Waiting { .. }) {
-                // The held change is still unpainted; this remembers it.
-                self.viewer.claim_repaint();
-            }
-            self.hold = Hold::None;
+            self.hold = None;
         }
     }
 
@@ -143,29 +134,30 @@ impl TerminalSurface {
         if !self.viewer.claim_repaint() {
             return;
         }
-        if !self.viewer.is_mid_frame() {
-            self.hold = Hold::None;
-            cx.notify();
+        let held = self.viewer.render_hold();
+        // Nothing new can show while the same hold lasts.
+        if held.is_some() && held == self.hold.as_ref().map(|hold| hold.number) {
             return;
         }
-        match self.hold {
-            Hold::None => {
-                let timeout = cx.spawn(async move |surface, cx| {
-                    cx.background_executor().timer(SYNC_TIMEOUT).await;
-                    let _ = surface.update(cx, |surface, cx| {
-                        surface.hold = Hold::Expired;
-                        cx.notify();
-                    });
-                });
-                self.hold = Hold::Waiting { _timeout: timeout };
-            }
-            Hold::Waiting { .. } => {}
-            Hold::Expired => cx.notify(),
-        }
+        self.hold = held.map(|number| Hold::time(number, cx));
+        cx.notify();
     }
+}
 
-    fn screen(&self) -> Option<Arc<Screen>> {
-        self.viewer.screen(matches!(self.hold, Hold::Expired))
+impl Hold {
+    /// Releases hold `number` after [`SYNC_TIMEOUT`], unless dropped first.
+    fn time(number: u64, cx: &mut Context<TerminalSurface>) -> Hold {
+        let timeout = cx.spawn(async move |surface, cx| {
+            cx.background_executor().timer(SYNC_TIMEOUT).await;
+            let _ = surface.update(cx, |surface, _| {
+                surface.hold = None;
+                surface.viewer.release_render_hold(number);
+            });
+        });
+        Hold {
+            number,
+            _timeout: timeout,
+        }
     }
 }
 
@@ -199,6 +191,7 @@ impl Render for TerminalSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.presented {
             self.frame = self
+                .viewer
                 .screen()
                 .map(|screen| self.painter.prepare(&screen, window));
         }
@@ -213,17 +206,15 @@ impl Render for TerminalSurface {
                 .as_ref()
                 .is_some_and(|focus| focus.handle.is_focused(window));
         let cursor = frame.cursor();
-        if self.presented
-            && focused
-            && cursor.visible
-            && cursor.blinking
-            && cursor.position.is_some()
-        {
+        let mark = cursor_mark(&cursor, focused);
+        if self.presented && mark.is_some_and(|mark| mark.blinks) {
             self.blink.run(cursor.position, cx);
         } else {
             self.blink.stop();
         }
-        let shape = cursor_shape(&cursor, focused, self.blink.on);
+        let shape = mark
+            .filter(|mark| !mark.blinks || self.blink.on)
+            .map(|mark| mark.shape);
 
         div().size_full().child(
             canvas(

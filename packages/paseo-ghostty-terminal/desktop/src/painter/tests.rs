@@ -197,8 +197,10 @@ fn decorations_merge_per_kind(cx: &mut TestAppContext) {
 fn inverse_faint_and_invisible_change_what_is_drawn(cx: &mut TestAppContext) {
     let mut fixture = Fixture::new(cx);
 
+    // Struck through, because a prepared line keeps its colors to itself and a
+    // line through it takes the same one.
     let row =
-        fixture.first_row("\x1b[38;2;200;100;0;48;2;0;100;200m\x1b[7mi\x1b[27;2mf\x1b[22;8mh");
+        fixture.first_row("\x1b[9;38;2;200;100;0;48;2;0;100;200m\x1b[7mi\x1b[27;2mf\x1b[22;8mh");
 
     let inked: Vec<_> = row
         .backgrounds
@@ -220,27 +222,31 @@ fn inverse_faint_and_invisible_change_what_is_drawn(cx: &mut TestAppContext) {
     assert_eq!(inked, [(0..1, ink), (1..3, paper)]);
     // Invisible text keeps its fill and has no glyph.
     assert_eq!(runs(&row), [(0, "i"), (1, "f")]);
-    let colors: Vec<_> = (0..2)
-        .map(|column| {
-            let screen = fixture.screen.as_ref().unwrap();
-            let cell = screen.rows[0].cell(column).unwrap();
-            row::cell_colors(&cell, screen.background).0
-        })
-        .collect();
     let halfway = Rgb {
         r: 100,
         g: 100,
         b: 100,
     };
-    assert_eq!(colors, [paper, halfway]);
+    let colors: Vec<_> = row
+        .decorations
+        .iter()
+        .map(|decoration| (decoration.columns.clone(), decoration.color))
+        .collect();
+    assert_eq!(colors, [(0..1, paper), (1..2, halfway)]);
 }
 
 #[test]
-fn the_cursor_shape_follows_the_program_focus_and_blink() {
+fn the_cursor_mark_follows_the_program_and_focus() {
     let mut terminal = Terminal::new(options()).unwrap();
     let mut cursor = |output: &str| {
         terminal.write(output.as_bytes());
         terminal.frame().unwrap().cursor()
+    };
+    let steady = |shape| {
+        Some(CursorMark {
+            shape,
+            blinks: false,
+        })
     };
 
     for (decscusr, shape) in [
@@ -248,23 +254,22 @@ fn the_cursor_shape_follows_the_program_focus_and_blink() {
         ("\x1b[4 q", CursorShape::Underline),
         ("\x1b[6 q", CursorShape::Bar),
     ] {
-        let steady = cursor(decscusr);
-        assert_eq!(cursor_shape(&steady, true, false), Some(shape));
-        assert_eq!(
-            cursor_shape(&steady, false, true),
-            Some(CursorShape::Hollow)
-        );
+        let program = cursor(decscusr);
+        assert_eq!(cursor_mark(&program, true), steady(shape));
+        assert_eq!(cursor_mark(&program, false), steady(CursorShape::Hollow));
     }
 
     let blinking = cursor("\x1b[5 q");
-    assert_eq!(cursor_shape(&blinking, true, true), Some(CursorShape::Bar));
-    assert_eq!(cursor_shape(&blinking, true, false), None);
     assert_eq!(
-        cursor_shape(&blinking, false, false),
-        Some(CursorShape::Hollow)
+        cursor_mark(&blinking, true),
+        Some(CursorMark {
+            shape: CursorShape::Bar,
+            blinks: true,
+        })
     );
+    assert_eq!(cursor_mark(&blinking, false), steady(CursorShape::Hollow));
 
     let hidden = cursor("\x1b[?25l");
-    assert_eq!(cursor_shape(&hidden, true, true), None);
-    assert_eq!(cursor_shape(&hidden, false, true), None);
+    assert_eq!(cursor_mark(&hidden, true), None);
+    assert_eq!(cursor_mark(&hidden, false), None);
 }

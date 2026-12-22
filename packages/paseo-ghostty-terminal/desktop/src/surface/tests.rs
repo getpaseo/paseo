@@ -104,23 +104,35 @@ fn a_wakeup_still_pending_when_the_view_hides_does_not_repaint_it(cx: &mut TestA
     assert_eq!(repaints.get(), 1);
 }
 
+/// The first character the surface would paint now.
+fn first_letter(surface: &Entity<TerminalSurface>, cx: &mut TestAppContext) -> String {
+    let screen = surface.read_with(cx, |surface, _| surface.viewer.screen().unwrap());
+    screen.rows[0].cell(0).unwrap().text.to_string()
+}
+
 #[gpui::test]
 fn an_unfinished_frame_is_held_until_it_ends(cx: &mut TestAppContext) {
-    let (registry, _surface, repaints) = surface(true, cx);
+    let (registry, surface, repaints) = surface(true, cx);
     let session = registry.get("a").unwrap();
+    session.write(b"old");
+    settle(cx);
 
-    session.write(b"\x1b[?2026hhalf");
+    session.write(b"\x1b[?2026h\x1b[Hhalf");
     settle(cx);
     session.write(b" more");
     settle(cx);
-    assert_eq!(repaints.get(), 0);
+    // Once for the old frame, and once as the hold began.
+    assert_eq!(repaints.get(), 2);
+    assert_eq!(first_letter(&surface, cx), "o");
 
     session.write(b" done\x1b[?2026l");
     settle(cx);
-    assert_eq!(repaints.get(), 1);
+    assert_eq!(repaints.get(), 3);
+    assert_eq!(first_letter(&surface, cx), "h");
 
     advance(cx, SYNC_TIMEOUT);
-    assert_eq!(repaints.get(), 1);
+    settle(cx);
+    assert_eq!(repaints.get(), 3);
 }
 
 #[gpui::test]
@@ -130,31 +142,54 @@ fn a_frame_that_never_ends_is_painted_after_a_timeout(cx: &mut TestAppContext) {
 
     session.write(b"\x1b[?2026hstuck");
     settle(cx);
+    assert_eq!(first_letter(&surface, cx), "");
     advance(cx, SYNC_TIMEOUT);
-    assert_eq!(repaints.get(), 1);
-    let painted = surface.read_with(cx, |surface, _| surface.screen().unwrap());
-    assert_eq!(painted.rows[0].cell(0).unwrap().text, "s");
-
-    // The hold does not start over while that frame lasts.
-    session.write(b"!");
     settle(cx);
     assert_eq!(repaints.get(), 2);
+    assert_eq!(first_letter(&surface, cx), "s");
+
+    // The released frame is painted as it arrives.
+    session.write(b"!");
+    settle(cx);
+    assert_eq!(repaints.get(), 3);
+}
+
+#[gpui::test]
+fn a_frame_that_follows_an_expired_one_is_held_in_its_turn(cx: &mut TestAppContext) {
+    let (registry, surface, _repaints) = surface(true, cx);
+    let session = registry.get("a").unwrap();
+    session.write(b"\x1b[?2026hfirst");
+    settle(cx);
+    advance(cx, SYNC_TIMEOUT);
+    settle(cx);
+
+    // That frame ends and the next one begins in the same write.
+    session.write(b"\x1b[?2026l\x1b[?2026h\x1b[Hnext");
+    settle(cx);
+    assert_eq!(first_letter(&surface, cx), "f");
+
+    advance(cx, SYNC_TIMEOUT);
+    settle(cx);
+    assert_eq!(first_letter(&surface, cx), "n");
 }
 
 #[gpui::test]
 fn a_frame_held_while_the_view_hides_is_painted_when_it_shows(cx: &mut TestAppContext) {
     let (registry, surface, repaints) = surface(true, cx);
-
     registry.get("a").unwrap().write(b"\x1b[?2026hstuck");
     settle(cx);
+    assert_eq!(repaints.get(), 1);
+
     present(&surface, false, cx);
     advance(cx, SYNC_TIMEOUT);
-    assert_eq!(repaints.get(), 0);
+    settle(cx);
+    assert_eq!(repaints.get(), 1);
 
     present(&surface, true, cx);
     settle(cx);
     advance(cx, SYNC_TIMEOUT);
-    assert_eq!(repaints.get(), 1);
+    settle(cx);
+    assert_eq!(first_letter(&surface, cx), "s");
 }
 
 /// Puts a surface in a focusable element, as the host component's node does.
@@ -208,14 +243,19 @@ fn focused_surface<'a>(
     (surface, handle, repaints, cx)
 }
 
-fn blinks(surface: &Entity<TerminalSurface>, cx: &mut VisualTestContext) -> bool {
-    surface.read_with(cx, |surface, _| surface.blink.timer.is_some())
+/// Whether a few blink intervals repaint the surface.
+fn blinks(repaints: &Cell<usize>, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    let before = repaints.get();
+    for _ in 0..4 {
+        advance(cx, BLINK_INTERVAL);
+    }
+    repaints.get() > before
 }
 
 #[gpui::test]
 fn a_blinking_cursor_repaints_on_its_interval(cx: &mut TestAppContext) {
-    let (surface, _handle, repaints, cx) = focused_surface("\x1b[1 q", cx);
-    assert!(blinks(&surface, cx));
+    let (_surface, _handle, repaints, cx) = focused_surface("\x1b[1 q", cx);
 
     for _ in 0..3 {
         advance(cx, BLINK_INTERVAL);
@@ -228,34 +268,25 @@ fn a_blinking_cursor_repaints_on_its_interval(cx: &mut TestAppContext) {
 fn a_cursor_with_nothing_to_blink_for_costs_nothing(cx: &mut TestAppContext) {
     let (surface, handle, repaints, cx) = focused_surface("\x1b[1 q", cx);
 
-    let idle = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        let before = repaints.get();
-        advance(cx, BLINK_INTERVAL * 4);
-        !blinks(&surface, cx) && repaints.get() == before
-    };
-
     cx.update(|window, cx| window.blur(cx));
-    assert!(idle(cx), "unfocused");
+    assert!(!blinks(&repaints, cx), "unfocused");
     cx.update(|window, cx| handle.focus(window, cx));
-    cx.run_until_parked();
-    assert!(blinks(&surface, cx));
+    assert!(blinks(&repaints, cx));
 
     cx.deactivate_window();
-    assert!(idle(cx), "inactive window");
+    assert!(!blinks(&repaints, cx), "inactive window");
     cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
-    assert!(blinks(&surface, cx));
+    assert!(blinks(&repaints, cx));
 
     present(&surface, false, cx);
-    assert!(idle(cx), "hidden");
+    assert!(!blinks(&repaints, cx), "hidden");
 }
 
 #[gpui::test]
 fn a_steady_or_hidden_cursor_does_not_blink(cx: &mut TestAppContext) {
     for output in ["\x1b[2 q", "\x1b[1 q\x1b[?25l"] {
-        let (surface, _handle, _repaints, cx) = focused_surface(output, cx);
-        assert!(!blinks(&surface, cx), "{output:?}");
+        let (_surface, _handle, repaints, cx) = focused_surface(output, cx);
+        assert!(!blinks(&repaints, cx), "{output:?}");
     }
 }
 

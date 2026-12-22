@@ -62,7 +62,9 @@ the program has set.
 
 ### Painting
 
-- A program inside synchronized output (DEC 2026) keeps the previous screen for up to a second.
+- While a program is inside synchronized output (DEC 2026), a view shows the screen as it was when
+  that frame began, for up to a second. The library reports each hold as it starts, so a finished
+  frame is not lost when the next one begins before a repaint.
 - Box-drawing and block characters are drawn as rectangles on device pixels. Double lines, dashes
   and diagonals come from the font.
 - Ghostty's dirty flags have one consumer, the session. Views of a session share its screen and

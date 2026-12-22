@@ -78,11 +78,48 @@ pub fn cell_colors(cell: &ScreenCell<'_>, default_background: Rgb) -> (Rgb, Opti
     (text, fill)
 }
 
+/// What a cell puts on top of its fill.
+pub enum Content<'a> {
+    /// Nothing: an empty cell, a space or invisible text.
+    Blank,
+    /// Drawn by [`super::sprites`].
+    Sprite(char),
+    /// Drawn by the font.
+    Text(&'a str),
+}
+
+impl<'a> Content<'a> {
+    pub fn of(cell: &ScreenCell<'a>) -> Content<'a> {
+        if cell.style.invisible {
+            return Content::Blank;
+        }
+        match only_character(cell.text) {
+            Some(' ') => Content::Blank,
+            Some(glyph) if is_sprite(glyph) => Content::Sprite(glyph),
+            _ if cell.text.is_empty() => Content::Blank,
+            _ => Content::Text(cell.text),
+        }
+    }
+}
+
+fn only_character(text: &str) -> Option<char> {
+    let mut characters = text.chars();
+    characters.next().filter(|_| characters.next().is_none())
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct TextStyle {
     bold: bool,
     italic: bool,
     color: Rgb,
+}
+
+fn text_style(cell: &ScreenCell<'_>, color: Rgb) -> TextStyle {
+    TextStyle {
+        bold: cell.style.bold,
+        italic: cell.style.italic,
+        color,
+    }
 }
 
 /// Narrow single-character cells of one style, waiting to be shaped together.
@@ -120,22 +157,15 @@ impl RowShaper<'_> {
             }
             self.decorate(&cell, columns, text_color, &mut layout.decorations);
 
-            let style = TextStyle {
-                bold: cell.style.bold,
-                italic: cell.style.italic,
-                color: text_color,
-            };
-            let mut chars = cell.text.chars();
-            let first = chars.next();
-            let single = chars.next().is_none();
-            match first {
+            let style = text_style(&cell, text_color);
+            match Content::of(&cell) {
                 // A blank keeps a batch going, so words shape as one run.
-                None | Some(' ') if single => {
+                Content::Blank => {
                     if let Some(batch) = &mut batch {
                         batch.text.push(' ');
                     }
                 }
-                Some(glyph) if single && is_sprite(glyph) => {
+                Content::Sprite(glyph) => {
                     self.flush(batch.take(), &mut layout.text);
                     layout.sprites.push(Sprite {
                         column: cell.column,
@@ -143,25 +173,30 @@ impl RowShaper<'_> {
                         color: text_color,
                     });
                 }
-                Some(glyph) if single && cell.width == CellWidth::Narrow => match &mut batch {
-                    Some(batch) if batch.style == style => batch.text.push(glyph),
-                    _ => {
-                        self.flush(batch.take(), &mut layout.text);
-                        batch = Some(Batch {
-                            column: cell.column,
-                            text: glyph.to_string(),
-                            style,
-                        });
+                Content::Text(text) => {
+                    match only_character(text).filter(|_| cell.width == CellWidth::Narrow) {
+                        Some(glyph) => match &mut batch {
+                            Some(batch) if batch.style == style => batch.text.push(glyph),
+                            _ => {
+                                self.flush(batch.take(), &mut layout.text);
+                                batch = Some(Batch {
+                                    column: cell.column,
+                                    text: glyph.to_string(),
+                                    style,
+                                });
+                            }
+                        },
+                        // Wide characters and clusters sit at their own column,
+                        // so whatever the font does with them moves nothing
+                        // else.
+                        None => {
+                            self.flush(batch.take(), &mut layout.text);
+                            layout.text.push(Text {
+                                column: cell.column,
+                                line: self.glyph(&cell, text_color),
+                            });
+                        }
                     }
-                },
-                // Wide characters and clusters sit at their own column, so
-                // whatever the font does with them moves nothing else.
-                _ => {
-                    self.flush(batch.take(), &mut layout.text);
-                    layout.text.push(Text {
-                        column: cell.column,
-                        line: self.shape(cell.text.to_string(), style, None),
-                    });
                 }
             }
         }
@@ -169,14 +204,9 @@ impl RowShaper<'_> {
         layout
     }
 
-    /// One cell's glyph on its own, for drawing over a block cursor.
+    /// One cell's text shaped on its own.
     pub fn glyph(&self, cell: &ScreenCell<'_>, text_color: Rgb) -> ShapedLine {
-        let style = TextStyle {
-            bold: cell.style.bold,
-            italic: cell.style.italic,
-            color: text_color,
-        };
-        self.shape(cell.text.to_string(), style, None)
+        self.shape(cell.text.to_string(), text_style(cell, text_color), None)
     }
 
     fn decorate(

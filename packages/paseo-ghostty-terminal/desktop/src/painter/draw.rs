@@ -10,8 +10,8 @@ use gpui::{
 use paseo_ghostty_vt::{CellWidth, Underline};
 
 use super::metrics::{baseline, Metrics};
-use super::row::{color, Decoration, DecorationKind, RowLayout};
-use super::sprites::{is_sprite, sprites, Corner, Rect, Sprite};
+use super::row::{color, Content, Decoration, DecorationKind, RowLayout, RowShaper};
+use super::sprites::{sprites, Corner, Rect, Sprite};
 use super::{CursorShape, Prepared};
 
 impl Prepared {
@@ -88,25 +88,25 @@ impl Prepared {
                 });
             }
         }
-        if shape != CursorShape::Block || cell.style.invisible || cell.text.is_empty() {
+        if shape != CursorShape::Block {
             return;
         }
         // The character under a block cursor, in the background color.
-        let mask = ContentMask {
-            bounds: grid.bounds(area),
-        };
-        let mut characters = cell.text.chars();
-        match (characters.next(), characters.next()) {
-            (Some(glyph), None) if is_sprite(glyph) => {
+        match Content::of(&cell) {
+            Content::Blank => {}
+            Content::Sprite(glyph) => {
                 grid.paint_sprite(glyph, column, line, color(screen.background), window);
             }
-            _ => {
-                let shaper = super::row::RowShaper {
+            Content::Text(_) => {
+                let shaper = RowShaper {
                     metrics: grid.metrics,
                     text_system: window.text_system(),
                     default_background: screen.background,
                 };
                 let glyph = shaper.glyph(&cell, screen.background);
+                let mask = ContentMask {
+                    bounds: grid.bounds(area),
+                };
                 window.with_content_mask(Some(mask), |window| {
                     grid.paint_text(&glyph, column, line, window, cx);
                 });

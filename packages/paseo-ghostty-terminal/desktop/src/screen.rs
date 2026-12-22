@@ -190,8 +190,13 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_change_copies_the_rows_it_recolors() {
-        let mut terminal = terminal("\x1b[38;2;1;2;3mfixed\x1b[0m");
+    fn a_theme_change_copies_only_the_rows_it_recolors() {
+        // The first row chooses both its colors in every cell, the second only
+        // some of them.
+        let mut terminal = terminal(&format!(
+            "\x1b[38;2;1;2;3;48;2;4;5;6m{:80}\x1b[0m\r\n\x1b[38;2;1;2;3mfixed\x1b[0m\r\nplain",
+            "kept"
+        ));
         let first = capture(&mut terminal, None);
 
         let palette = Palette {
@@ -203,7 +208,8 @@ mod tests {
         let second = capture(&mut terminal, Some(&first));
 
         assert_eq!(second.background, palette.background);
-        let cell = second.rows[1].cell(0).unwrap();
+        assert!(Arc::ptr_eq(&second.rows[0], &first.rows[0]));
+        let cell = second.rows[2].cell(0).unwrap();
         assert_eq!(cell.foreground, palette.foreground);
     }
 
