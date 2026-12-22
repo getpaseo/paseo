@@ -354,22 +354,12 @@ function commitProcessedTimeline(input: {
       acknowledgedClientMessageIds: result.acknowledgedClientMessageIds,
     });
   }
-  if (result.acknowledgedClientMessageIds.length > 0) {
-    store.setAgentStreamState(serverId, agentId, {
-      acknowledgedClientMessageIds: result.acknowledgedClientMessageIds,
-    });
-  }
-  if (payload.direction !== "before") {
-    store.setAgentTimelineHasNewer(serverId, (current) => {
-      const next = new Map(current);
-      next.set(agentId, payload.hasNewer);
-      return next;
-    });
-  }
-  store.markAgentHistorySynchronized(serverId, agentId);
-  if (synchronized) store.setAgentTimelineUnsettledTurn(serverId, agentId, null);
-  // A discarded page still moves the flags above, so it is persisted.
-  return true;
+  // Only a tail page is ever discarded, so its `hasNewer` speaks for the chat.
+  return store.applyDiscardedTimelineResponse(serverId, agentId, {
+    newer: payload.hasNewer,
+    synchronized,
+    acknowledgedClientMessageIds: result.acknowledgedClientMessageIds,
+  });
 }
 
 function finalizeProcessedTimeline(input: {

@@ -3702,7 +3702,11 @@ describe("tail fetch for a chat with no cached history", () => {
     [
       "newer rows were still owed",
       () =>
-        useSessionStore.getState().setAgentTimelineHasNewer(SERVER_ID, new Map([[AGENT_ID, true]])),
+        useSessionStore.getState().applyDiscardedTimelineResponse(SERVER_ID, AGENT_ID, {
+          newer: true,
+          synchronized: false,
+          acknowledgedClientMessageIds: [],
+        }),
     ],
     [
       "a turn was still unsettled",
@@ -3739,6 +3743,34 @@ describe("tail fetch for a chat with no cached history", () => {
       expect(syncState()).toEqual(settled);
       expect(commits).toHaveLength(persisted + 1);
       expect(commits.at(-1)?.unsettledTurn).toBeUndefined();
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it("publishes and persists a repeated tail only when it changes something", () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const commits: CachedTimeline[] = [];
+    const owner = createOwner({
+      readTimeline: async () => undefined,
+      commitTimeline: (_serverId, _agentId, timeline) => commits.push(timeline),
+    });
+    try {
+      owner.applyTimelineResponse(page("tail", 1, 3));
+      const held = useSessionStore.getState();
+      const persisted = commits.length;
+
+      owner.applyTimelineResponse(page("tail", 1, 3));
+      expect(useSessionStore.getState()).toBe(held);
+      expect(commits).toHaveLength(persisted);
+
+      useSessionStore.getState().bumpHistorySyncGeneration(SERVER_ID);
+      owner.applyTimelineResponse(page("tail", 1, 3));
+      const session = useSessionStore.getState().sessions[SERVER_ID];
+      expect(session?.agentHistorySyncGeneration.get(AGENT_ID)).toBe(
+        session?.historySyncGeneration,
+      );
+      expect(commits).toHaveLength(persisted + 1);
     } finally {
       owner.dispose();
     }
