@@ -1368,12 +1368,13 @@ process.on("message", (message) => {
   it("finishes accepted tasks and leaves no worker running once closed", async () => {
     const observed = observeCompiler();
     const task = await clientTask();
-    const running = Array.from({ length: 3 }, () => observed.compiler.run(task));
+    const results = Promise.all(Array.from({ length: 3 }, () => observed.compiler.run(task)));
 
     await observed.compiler.close();
 
-    expect(await Promise.all(running)).toEqual([compiled, compiled, compiled]);
+    // Read before anything else is awaited: close() itself has to leave no worker running.
     expect(observed.workers).toHaveLength(2);
     expect(observed.workers.map(hasExited)).toEqual([true, true]);
+    expect(await results).toEqual([compiled, compiled, compiled]);
   }, 30_000);
 });

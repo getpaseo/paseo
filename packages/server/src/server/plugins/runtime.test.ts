@@ -68,9 +68,7 @@ function spawnObservedPluginProcess(onMessage: (message: unknown) => void) {
 }
 
 // The runtime's own child contract, so a change to it fails the fake.
-type PluginChild = ReturnType<
-  NonNullable<NonNullable<ConstructorParameters<typeof PluginRuntime>[2]>["spawnChild"]>
->;
+type PluginChild = ReturnType<typeof spawnPluginChild>;
 
 type ReloadChild = PluginChild & {
   stdout: PassThrough;
