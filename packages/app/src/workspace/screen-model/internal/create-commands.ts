@@ -23,10 +23,10 @@ export interface WorkspaceCreateCommands {
 export function createWorkspaceCreateCommands(
   context: WorkspaceCommandContext,
 ): WorkspaceCreateCommands {
-  const { host, commands, live } = context;
+  const { host, commands, terminals } = context;
 
   function createTerminal(input: WorkspaceTerminalCreateRequest): void {
-    live()?.createTerminal(input);
+    terminals.request(input);
   }
 
   return {

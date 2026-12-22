@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { workspaceReadsFromListAll } from "../test-utils/workspace-reads.js";
 import { createPersistedProjectRecord } from "../workspace-registry.js";
 import type {
   PersistedProjectRecord,
@@ -63,9 +64,10 @@ export function createTestRegistries() {
 
   const workspaceRegistry: WorkspaceRegistry = {
     initialize: async () => {},
-    existsOnDisk: async () => true,
+    hasPersistedState: async () => true,
     listAll: async () => Array.from(workspaces.values()),
     listActive: async () => Array.from(workspaces.values()).filter((w) => !w.archivedAt),
+    ...workspaceReadsFromListAll,
     get: async (id: string) => workspaces.get(id) ?? null,
     update: async (id, updater) => {
       const existing = workspaces.get(id);

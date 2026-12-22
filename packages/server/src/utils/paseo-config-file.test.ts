@@ -282,6 +282,19 @@ describe("paseo config file substrate", () => {
     });
   });
 
+  it("reads a config saved with a UTF-8 byte order mark", async () => {
+    writeFileSync(join(tempDir, "paseo.json"), '\uFEFF{"worktree":{"setup":"npm ci"}}\n');
+
+    expect(await store.readForEdit(tempDir)).toMatchObject({
+      ok: true,
+      config: { worktree: { setup: "npm ci" } },
+    });
+    expect(await store.read(tempDir)).toMatchObject({
+      ok: true,
+      config: { worktree: { setup: ["npm ci"] } },
+    });
+  });
+
   it("preserves raw lifecycle string and array forms with a revision token", async () => {
     writeFileSync(
       join(tempDir, "paseo.json"),
@@ -1018,6 +1031,38 @@ describe("ProjectConfigStore observation and projection", () => {
       ok: true,
       config: { scripts: { web: { command: "npm run web" } } },
     });
+  });
+
+  it("resumes reporting edits when a missing workspace returns", async () => {
+    const root = join(makeRoot(), "workspace");
+    const observer = new FileObserver();
+    let watchError: unknown;
+    const store = new ProjectConfigStore({
+      fileObserver: observer,
+      logger: {
+        warn({ err }) {
+          watchError = err;
+        },
+      },
+    });
+    stores.push(store);
+    let changes = 0;
+    const release = store.observe({ repoRoot: root, onChange: () => changes++ });
+    try {
+      expect(await store.readForProjection(root)).toEqual({ ok: true, config: null });
+      await vi.waitFor(() => expect(watchError).toMatchObject({ code: "ENOENT" }));
+      mkdirSync(root);
+      const path = join(root, "paseo.json");
+      writeFileSync(path, JSON.stringify({ scripts: { dev: { command: "first" } } }));
+      await vi.waitFor(() => expect(changes).toBeGreaterThan(0), { timeout: 4000 });
+      const beforeEdit = changes;
+      writeFileSync(path, JSON.stringify({ scripts: { dev: { command: "second" } } }));
+      await vi.waitFor(() => expect(changes).toBeGreaterThan(beforeEdit));
+      await waitUntilWatchedReady(store, root);
+    } finally {
+      release();
+      observer.dispose();
+    }
   });
 
   it("works end-to-end with a real FileObserver on create, edit, and delete", async () => {

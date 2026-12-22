@@ -114,6 +114,20 @@ export function MuseCodeIcon(props: React.SVGProps<SVGSVGElement>) {
   );
 }
 
+export function MistralVibeIcon(props: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="1.9 1.73 24.2 24.2"
+      fill="currentColor"
+      aria-hidden="true"
+      {...props}
+    >
+      <path d="M8.8147 5.35803H5.35791V8.46914H8.8147V5.35803ZM22.6419 5.35803H19.1851V8.46914H22.6419V5.35803ZM15.7283 15.7284H12.2715V18.8395H15.7283V15.7284ZM8.8147 15.7284H5.35791V18.8395H8.8147V15.7284ZM22.6419 15.7284H19.1851V18.8395H22.6419V15.7284ZM12.2715 8.81482H5.35791V11.9259H12.2715V8.81482ZM12.2718 19.1852H1.90137V22.2963H12.2718V19.1852ZM26.0989 19.1852H15.7285V22.2963H26.0989V19.1852ZM22.6419 12.2716H5.35791V15.3827H22.6419V12.2716ZM22.6421 8.81482H15.7285V11.9259H22.6421V8.81482Z" />
+    </svg>
+  );
+}
+
 export function AntigravityIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
     <svg
@@ -130,3 +144,16 @@ export function AntigravityIcon(props: React.SVGProps<SVGSVGElement>) {
     </svg>
   );
 }
+
+/** The marks built as components, by agent page slug. Every page that shows one reads it here. */
+export const AGENT_ICONS = {
+  "claude-code": ClaudeCodeIcon,
+  codex: CodexIcon,
+  opencode: OpenCodeIcon,
+  pi: PiIcon,
+  omp: OmpIcon,
+  cursor: CursorIcon,
+  "muse-code": MuseCodeIcon,
+  antigravity: AntigravityIcon,
+  "mistral-vibe": MistralVibeIcon,
+};

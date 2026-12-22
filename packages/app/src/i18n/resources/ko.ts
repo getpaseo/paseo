@@ -2134,6 +2134,19 @@ export const ko: TranslationResources = {
       hostDisconnected: "호스트가 연결되어 있지 않습니다",
     },
   },
+  accounts: {
+    profile: {
+      edit: "편집",
+      title: "프로필 편집",
+      name: "이름",
+      avatar: "아바타",
+      chooseImage: "이미지 선택",
+      useInitials: "이니셜 사용",
+      save: "변경 사항 저장",
+      saved: "프로필을 업데이트했습니다",
+      imageTooLarge: "이미지가 너무 큽니다",
+    },
+  },
   devices: {
     title: "기기",
     waysToConnect: "연결 방법",
@@ -2170,7 +2183,7 @@ export const ko: TranslationResources = {
       role: "역할",
       roleHint: "소유자는 사람을 초대하고 접근을 관리할 수 있습니다",
       openRouteWarning:
-        "보호가 꺼져 있습니다. 보호를 켤 때까지 이 주소를 아는 사람은 누구나 소유자로 연결할 수 있습니다.",
+        "액세스 제어가 꺼져 있습니다. 액세스 제어를 켤 때까지 이 주소를 아는 사람은 누구나 소유자로 연결할 수 있습니다.",
       connection: "연결",
       direct: "직접",
       create: "초대 만들기",
@@ -2195,7 +2208,7 @@ export const ko: TranslationResources = {
       noLink: "초대를 만드는 동안 호스트 주소가 변경되었습니다. 다시 시도하세요.",
     },
     access: {
-      title: "접근",
+      title: "액세스 제어",
       passwordLabel: "비밀번호",
       passwordNotSetSummary: "설정되지 않음",
       passwordNotSetHint: "페어링 링크를 가진 누구나 연결할 수 있습니다",
@@ -2205,12 +2218,13 @@ export const ko: TranslationResources = {
       passwordEnvHint: "이 호스트의 PASEO_PASSWORD로 제어됩니다",
       yourAccountTitle: "내 계정",
       sharedTitle: "공유 액세스",
-      protectionLabel: "보호",
-      protectionHint: "초대받은 계정만 연결할 수 있습니다",
-      relayOnlyLabel: "릴레이는 초대로만 연결",
-      relayOnlyHint: "직접 연결과 Tailscale은 계속 열려 있습니다",
-      protectionHintPassword: "초대된 계정과 비밀번호를 아는 사람이 연결할 수 있습니다",
-      relayOnlyHintPassword: "릴레이에는 초대 또는 비밀번호가 필요합니다",
+      enableLabel: "액세스 제어 켜기",
+      enableHint: "초대받은 계정만 연결할 수 있습니다",
+      enableHintPassword: "초대된 계정과 비밀번호를 아는 사람이 연결할 수 있습니다",
+      enableEnvHint: "PASEO_PASSWORD로 제어됩니다",
+      relayUpgradeLabel: "이전 릴레이 링크는 아직 초대 없이 연결됩니다.",
+      relayUpgradeAction: "릴레이 연결에 초대 요구",
+      relayLatchWarning: "나중에 액세스 제어를 꺼도 릴레이 연결에는 계속 초대가 필요합니다.",
       roleOwner: "소유자",
       roleCollaborator: "협업자",
       deviceCountNone: "기기 없음",
@@ -2226,12 +2240,13 @@ export const ko: TranslationResources = {
       inviteeUnnamed: "초대한 계정",
       loading: "액세스 불러오는 중...",
       loadError: "액세스를 불러올 수 없습니다",
-      turnOffProtectionTitle: "보호를 끌까요?",
-      turnOffProtectionMessage:
-        "링크나 네트워크 접근 권한이 있는 사람은 누구나 초대 없이 연결할 수 있게 됩니다.",
-      turnOffProtectionConfirm: "끄기",
-      turnOffProtectionMessagePassword: "비밀번호를 아는 사람은 초대 없이 연결할 수 있습니다.",
-      turnOffProtectionRelayNote: "릴레이 초대 전용은 계속 켜져 있습니다.",
+      disableTitle: "액세스 제어를 끌까요?",
+      disableMessage: "네트워크의 누구나 초대 없이 연결할 수 있게 됩니다.",
+      disableRelayNote: "릴레이 연결에는 계속 초대가 필요합니다.",
+      disableConfirm: "끄기",
+      disableRemovePasswordMessage:
+        "네트워크의 누구나 초대 없이 연결할 수 있게 되며 호스트 비밀번호가 제거됩니다.",
+      disabling: "끄는 중...",
       otherConnectionsTitle: "기타 연결",
       revokeDeviceTitle: "{{name}}을(를) 취소할까요?",
       revokeDeviceMessage: "이 기기는 연결이 끊어지고 액세스를 잃습니다.",
@@ -2240,19 +2255,22 @@ export const ko: TranslationResources = {
       revokeInviteTitle: "{{name}}의 초대를 취소할까요?",
       revokeInviteMessage: "초대 링크가 더 이상 작동하지 않습니다.",
       revokePasswordNote: "호스트 비밀번호를 아는 사람은 계속 연결할 수 있습니다.",
-      protectionError: "보호 설정을 변경할 수 없습니다",
+      changeError: "액세스 제어를 변경할 수 없습니다",
       revokeError: "취소할 수 없습니다",
     },
-    protection: {
-      title: "보호 켜기",
-      intro:
-        "초대받은 계정만 연결할 수 있습니다. 다른 사용자는 초대를 받으면 다시 연결할 수 있습니다.",
+    accessImpact: {
+      enableTitle: "액세스 제어 켜기",
+      enableIntro:
+        "초대받은 계정만 연결할 수 있습니다. 다른 사람은 초대를 받아 다시 연결할 수 있습니다.",
+      enableConfirm: "액세스 제어 켜기",
+      enabling: "켜는 중...",
+      relayTitle: "릴레이 연결에 초대 요구",
+      relayIntro:
+        "릴레이 연결에 초대가 필요해집니다. LAN과 Tailscale 연결은 계속 열려 있습니다. 이 작업은 되돌릴 수 없습니다.",
+      relayConfirm: "초대 요구",
+      relayConfirming: "업데이트 중...",
       staysConnected: "연결 유지",
       disconnects: "연결 끊김",
-      confirm: "보호 켜기",
-      confirming: "켜는 중...",
-      introPassword:
-        "초대된 계정과 비밀번호를 아는 사람이 연결할 수 있습니다. 그 외에는 초대 또는 비밀번호로 다시 연결할 수 있습니다.",
       clientsLoading: "연결된 기기를 확인하는 중...",
       clientsUnavailable: "연결된 기기를 확인할 수 없습니다. 일부 연결이 끊어질 수 있습니다.",
     },
@@ -2270,10 +2288,16 @@ export const ko: TranslationResources = {
       hide: "비밀번호 숨기기",
       setInfo:
         "다른 원격 기기는 즉시 연결이 해제되며 이 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      setInfoAccessControl:
+        "비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
       changeInfo:
         "다른 원격 기기는 즉시 연결이 해제되며 새 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      changeInfoAccessControl:
+        "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 새 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
       removeWarning:
         "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
+      removeWarningKeepsAccessControl:
+        "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다.",
       fields: {
         current: "현재 비밀번호",
         new: "새 비밀번호",
@@ -2406,10 +2430,19 @@ export const ko: TranslationResources = {
       title: "액세스 취소됨",
       description: "소유자가 이 호스트에 대한 액세스를 제거했습니다. 새 초대를 요청하세요.",
     },
-    deviceNotRecognized: {
-      title: "인식되지 않는 기기",
+    deviceRevoked: {
+      title: "기기 액세스 취소됨",
       description:
-        "{{hostName}}이(가) 이 기기를 인식하지 못합니다. 소유자에게 새 초대를 요청하세요.",
+        "{{hostName}}이(가) 더 이상 이 기기를 허용하지 않습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    deviceNotVerified: {
+      title: "기기 확인 실패",
+      description:
+        "{{hostName}}이(가) 이 기기를 확인하지 못했습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    inviteUsed: {
+      title: "이미 사용된 초대",
+      description: "이 초대는 이미 사용되었거나 취소되었습니다. 소유자에게 새 초대를 요청하세요.",
     },
     inviteExpired: {
       title: "초대 만료됨",
@@ -2437,6 +2470,7 @@ export const ko: TranslationResources = {
       pairLink: "초대 링크 붙여넣기",
       scanQr: "QR 코드 스캔",
       checkForUpdates: "업데이트 확인",
+      openSignIn: "로그인",
     },
     passwordSheet: {
       title: "{{hostName}} 비밀번호",
@@ -2448,6 +2482,7 @@ export const ko: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "이 호스트",
     hostPassword: {
       title: "{{host}}의 비밀번호",
       label: "호스트 비밀번호",
@@ -3037,6 +3072,11 @@ export const ko: TranslationResources = {
         description: "이 기기에서 에이전트, 터미널, 플러그인 알림을 받습니다",
         pausedDescription: "플러그인을 포함한 모든 알림이 이 기기에서 일시 중지되었습니다",
       },
+      hidePreviews: {
+        label: "알림 미리보기 숨기기",
+        description: "메시지나 명령 텍스트 없이 일반 푸시 알림을 보냅니다",
+        info: "모바일 푸시 알림은 Expo와 Google 또는 Apple 푸시 서버를 암호화 없이 거칩니다. 코드, 프롬프트, 경로, 플러그인 세부 정보를 기기에만 남기려면 이 옵션을 켜세요.",
+      },
       events: {
         title: "이벤트",
         agentPermission: {
@@ -3070,6 +3110,9 @@ export const ko: TranslationResources = {
       },
       legacyHostTitle: "푸시 설정을 위해 호스트 업데이트 필요",
       legacyHostHint: "이 기기의 맞춤 푸시 알림 설정을 동기화하려면 연결된 호스트를 업데이트하세요",
+      legacyHidePreviewsHostTitle: "미리보기를 숨기려면 호스트 업데이트 필요",
+      legacyHidePreviewsHostHint:
+        "푸시 알림이 기기를 떠나기 전에 미리보기를 제거하도록 연결된 호스트를 업데이트하세요",
       desktop: {
         title: "시스템",
       },

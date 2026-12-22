@@ -6,7 +6,9 @@ use std::collections::HashMap;
 #[allow(dead_code)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkdownSnapshot {
-    #[serde(skip)]
+    /// The bridge's hash of everything the snapshot was built from. It identifies
+    /// the content in every cache, so nothing hashes the encoded snapshot.
+    #[serde(default)]
     pub content_hash: u64,
     pub ast: AstNode,
     #[serde(default)]
@@ -17,6 +19,9 @@ pub struct MarkdownSnapshot {
     pub allow_trailing_margin: bool,
     #[serde(default = "default_true")]
     pub selectable: bool,
+    /// ARGB of the selection highlight; `0` leaves the choice to the renderer.
+    #[serde(default)]
+    pub selection_color: u32,
     #[serde(default)]
     pub enable_image_press: bool,
     #[serde(default)]
@@ -178,51 +183,75 @@ pub struct SyntaxColors {
     #[serde(default)]
     pub keyword: u32,
     #[serde(default)]
-    pub operator_color: u32,
-    #[serde(default)]
-    pub punctuation: u32,
+    pub comment: u32,
     #[serde(default)]
     pub string: u32,
     #[serde(default)]
     pub number: u32,
     #[serde(default)]
-    pub constant: u32,
-    #[serde(default)]
-    pub comment: u32,
+    pub literal: u32,
     #[serde(default)]
     pub function: u32,
+    #[serde(default)]
+    pub definition: u32,
+    #[serde(default, rename = "classColor")]
+    pub class_color: u32,
     #[serde(default, rename = "type")]
     pub type_color: u32,
-    #[serde(default)]
-    pub variable: u32,
-    #[serde(default)]
-    pub property: u32,
     #[serde(default)]
     pub tag: u32,
     #[serde(default)]
     pub attribute: u32,
     #[serde(default)]
-    pub embedded: u32,
+    pub property: u32,
+    #[serde(default)]
+    pub variable: u32,
+    #[serde(default, rename = "operatorColor")]
+    pub operator_color: u32,
+    #[serde(default)]
+    pub punctuation: u32,
+    #[serde(default)]
+    pub regexp: u32,
+    #[serde(default)]
+    pub escape: u32,
+    #[serde(default)]
+    pub meta: u32,
+    #[serde(default)]
+    pub heading: u32,
+    #[serde(default)]
+    pub link: u32,
+    #[serde(default)]
+    pub diff_addition: u32,
+    #[serde(default)]
+    pub diff_deletion: u32,
 }
 
 impl SyntaxColors {
-    /// Maps C++ `HighlightTokenType` discriminants (0..13) to foreground ARGB.
+    /// Maps C++ `HighlightTokenType` discriminants to foreground ARGB.
     pub fn color_for(&self, token_type: u8, fallback: u32) -> u32 {
         let color = match token_type {
             0 => self.keyword,
-            1 => self.operator_color,
-            2 => self.punctuation,
-            3 => self.string,
-            4 => self.number,
-            5 => self.constant,
-            6 => self.comment,
-            7 => self.function,
+            1 => self.comment,
+            2 => self.string,
+            3 => self.number,
+            4 => self.literal,
+            5 => self.function,
+            6 => self.definition,
+            7 => self.class_color,
             8 => self.type_color,
-            9 => self.variable,
-            10 => self.property,
-            11 => self.tag,
-            12 => self.attribute,
-            13 => self.embedded,
+            9 => self.tag,
+            10 => self.attribute,
+            11 => self.property,
+            12 => self.variable,
+            13 => self.operator_color,
+            14 => self.punctuation,
+            15 => self.regexp,
+            16 => self.escape,
+            17 => self.meta,
+            18 => self.heading,
+            19 => self.link,
+            20 => self.diff_addition,
+            21 => self.diff_deletion,
             _ => 0,
         };
         if color != 0 {
@@ -415,6 +444,8 @@ pub struct ImageStyle {
     #[serde(default)]
     pub aspect_ratio: f32,
     #[serde(default)]
+    pub resize_mode: String,
+    #[serde(default)]
     pub border_radius: f32,
     #[serde(default)]
     pub margin_top: f32,
@@ -562,6 +593,39 @@ impl MarkdownStyle {
             4 => &self.h4,
             5 => &self.h5,
             _ => &self.h6,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paints_each_highlight_role_from_its_own_style_key() {
+        // The keys of `CodeHighlightRole`, in `HighlightTokenType` order.
+        let roles: Vec<String> =
+            serde_json::from_str(include_str!("../../src/codeHighlightRoles.json"))
+                .expect("role list");
+        assert_eq!(roles.len(), 22);
+
+        let json: serde_json::Map<String, serde_json::Value> = roles
+            .iter()
+            .enumerate()
+            .map(|(index, role)| {
+                let key = match role.as_str() {
+                    "class" => "classColor",
+                    "operator" => "operatorColor",
+                    other => other,
+                };
+                (key.to_string(), serde_json::json!(index as u32 + 1))
+            })
+            .collect();
+        let colors: SyntaxColors =
+            serde_json::from_value(serde_json::Value::Object(json)).expect("syntax colors");
+
+        for (index, role) in roles.iter().enumerate() {
+            assert_eq!(colors.color_for(index as u8, 0), index as u32 + 1, "{role}");
         }
     }
 }

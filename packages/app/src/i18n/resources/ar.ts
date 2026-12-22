@@ -2140,6 +2140,19 @@ export const ar: TranslationResources = {
       hostDisconnected: "Host غير متصل",
     },
   },
+  accounts: {
+    profile: {
+      edit: "تعديل",
+      title: "تعديل الملف الشخصي",
+      name: "الاسم",
+      avatar: "الصورة الرمزية",
+      chooseImage: "اختيار صورة",
+      useInitials: "استخدام الأحرف الأولى",
+      save: "حفظ التغييرات",
+      saved: "تم تحديث الملف الشخصي",
+      imageTooLarge: "الصورة كبيرة جدًا",
+    },
+  },
   devices: {
     title: "الأجهزة",
     waysToConnect: "طرق الاتصال",
@@ -2176,7 +2189,7 @@ export const ar: TranslationResources = {
       role: "الدور",
       roleHint: "يمكن للمالكين دعوة الأشخاص وإدارة الوصول",
       openRouteWarning:
-        "الحماية متوقفة. يمكن لأي شخص لديه هذا العنوان الاتصال كمالك إلى أن تفعّل الحماية.",
+        "التحكم في الوصول معطّل. يمكن لأي شخص لديه هذا العنوان الاتصال كمالك إلى أن تفعّل التحكم في الوصول.",
       connection: "الاتصال",
       direct: "مباشر",
       create: "إنشاء دعوة",
@@ -2200,7 +2213,7 @@ export const ar: TranslationResources = {
       noLink: "تغيّر عنوان المضيف أثناء إنشاء الدعوة. حاول مرة أخرى.",
     },
     access: {
-      title: "الوصول",
+      title: "التحكم في الوصول",
       passwordLabel: "كلمة المرور",
       passwordNotSetSummary: "غير مضبوطة",
       passwordNotSetHint: "يمكن لأي شخص لديه رابط اقتران الاتصال",
@@ -2210,12 +2223,13 @@ export const ar: TranslationResources = {
       passwordEnvHint: "يتم التحكم بها عبر PASEO_PASSWORD على هذا المضيف",
       yourAccountTitle: "حسابك",
       sharedTitle: "الوصول المشترك",
-      protectionLabel: "الحماية",
-      protectionHint: "الحسابات المدعوة فقط يمكنها الاتصال",
-      relayOnlyLabel: "الدعوة فقط عبر الترحيل",
-      relayOnlyHint: "يبقى الاتصال المباشر وTailscale مفتوحًا",
-      protectionHintPassword: "يمكن للحسابات المدعوة ولمن لديه كلمة المرور الاتصال",
-      relayOnlyHintPassword: "يتطلب الترحيل دعوة أو كلمة المرور",
+      enableLabel: "تفعيل التحكم في الوصول",
+      enableHint: "الحسابات المدعوة فقط يمكنها الاتصال",
+      enableHintPassword: "يمكن للحسابات المدعوة ولمن لديه كلمة المرور الاتصال",
+      enableEnvHint: "يتحكم فيه PASEO_PASSWORD",
+      relayUpgradeLabel: "روابط الترحيل القديمة لا تزال تتصل بدون دعوة.",
+      relayUpgradeAction: "طلب الدعوات عبر الترحيل",
+      relayLatchWarning: "إذا عطّلت التحكم في الوصول لاحقًا، فستظل اتصالات الترحيل تتطلب دعوة.",
       roleOwner: "المالك",
       roleCollaborator: "متعاون",
       deviceCountNone: "لا توجد أجهزة",
@@ -2235,11 +2249,13 @@ export const ar: TranslationResources = {
       inviteeUnnamed: "حساب مدعو",
       loading: "جارٍ تحميل الوصول...",
       loadError: "تعذّر تحميل الوصول",
-      turnOffProtectionTitle: "إيقاف الحماية؟",
-      turnOffProtectionMessage: "يمكن لأي شخص لديه رابط أو وصول إلى الشبكة الاتصال بدون دعوة.",
-      turnOffProtectionConfirm: "إيقاف",
-      turnOffProtectionMessagePassword: "يمكن لأي شخص لديه كلمة المرور الاتصال بدون دعوة.",
-      turnOffProtectionRelayNote: "خيار الدعوة فقط عبر الترحيل يبقى مفعّلًا.",
+      disableTitle: "تعطيل التحكم في الوصول؟",
+      disableMessage: "سيتمكن أي شخص على شبكتك من الاتصال بدون دعوة.",
+      disableRelayNote: "لا تزال اتصالات الترحيل تتطلب دعوة.",
+      disableConfirm: "تعطيل",
+      disableRemovePasswordMessage:
+        "سيتمكن أي شخص على شبكتك من الاتصال بدون دعوة، وستتم إزالة كلمة مرور المضيف.",
+      disabling: "جارٍ التعطيل...",
       otherConnectionsTitle: "اتصالات أخرى",
       revokeDeviceTitle: "إلغاء {{name}}؟",
       revokeDeviceMessage: "سيُقطع اتصال هذا الجهاز ويفقد وصوله.",
@@ -2248,18 +2264,21 @@ export const ar: TranslationResources = {
       revokeInviteTitle: "إلغاء دعوة {{name}}؟",
       revokeInviteMessage: "سيتوقف رابط الدعوة عن العمل.",
       revokePasswordNote: "لا يزال بإمكان أي شخص لديه كلمة مرور المضيف الاتصال.",
-      protectionError: "تعذّر تغيير الحماية",
+      changeError: "تعذّر تغيير التحكم في الوصول",
       revokeError: "تعذّر الإلغاء",
     },
-    protection: {
-      title: "تشغيل الحماية",
-      intro: "الحسابات المدعوة فقط يمكنها الاتصال. يمكن للآخرين إعادة الاتصال بدعوة.",
+    accessImpact: {
+      enableTitle: "تفعيل التحكم في الوصول",
+      enableIntro: "الحسابات المدعوة فقط يمكنها الاتصال. يمكن للآخرين إعادة الاتصال بدعوة.",
+      enableConfirm: "تفعيل التحكم في الوصول",
+      enabling: "جارٍ التفعيل...",
+      relayTitle: "طلب الدعوات عبر الترحيل",
+      relayIntro:
+        "ستحتاج اتصالات الترحيل إلى دعوة. تبقى اتصالات الشبكة المحلية وTailscale مفتوحة. لا يمكن التراجع عن هذا.",
+      relayConfirm: "طلب الدعوات",
+      relayConfirming: "جارٍ التحديث...",
       staysConnected: "يبقى متصلًا",
       disconnects: "يُقطع اتصاله",
-      confirm: "تشغيل الحماية",
-      confirming: "جارٍ التشغيل...",
-      introPassword:
-        "يمكن للحسابات المدعوة ولمن لديه كلمة المرور الاتصال. يمكن للآخرين إعادة الاتصال بدعوة أو بكلمة المرور.",
       clientsLoading: "جارٍ التحقق من المتصلين...",
       clientsUnavailable: "تعذّر التحقق من المتصلين. قد تنقطع بعض الاتصالات.",
     },
@@ -2277,9 +2296,15 @@ export const ar: TranslationResources = {
       hide: "إخفاء كلمة المرور",
       setInfo:
         "سيتم قطع اتصال الأجهزة البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور هذه. سيبقى هذا الجهاز متصلًا.",
+      setInfoAccessControl:
+        "تُبقي كلمة المرور التحكم في الوصول مفعّلًا. تظل الأجهزة التي لديها وصول خاص بها متصلة. سيتم قطع الاتصالات البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور أو دعوة. سيبقى هذا الجهاز متصلًا.",
       changeInfo:
         "سيتم قطع اتصال الأجهزة البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور الجديدة. سيبقى هذا الجهاز متصلًا.",
+      changeInfoAccessControl:
+        "تظل الأجهزة التي لديها وصول خاص بها متصلة. سيتم قطع الاتصالات البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور الجديدة أو دعوة. سيبقى هذا الجهاز متصلًا.",
       removeWarning: "سيتمكن أي شخص لديه رابط اقتران أو وصول إلى الشبكة من الاتصال دون كلمة مرور.",
+      removeWarningKeepsAccessControl:
+        "يبقى التحكم في الوصول مفعّلًا. ستحتاج الأجهزة الجديدة إلى دعوة.",
       fields: {
         current: "كلمة المرور الحالية",
         new: "كلمة المرور الجديدة",
@@ -2402,15 +2427,24 @@ export const ar: TranslationResources = {
     },
     inviteRequired: {
       title: "الدعوة مطلوبة",
-      description: "{{hostName}} يقبل الحسابات المدعوة فقط. اطلب دعوة من أحد المالكين.",
+      description: "لا يمكن إلا للحسابات المدعوة استخدام {{hostName}}. اطلب دعوة من أحد المالكين.",
     },
     accessRevoked: {
       title: "تم إلغاء الوصول",
       description: "أزال أحد المالكين وصولك إلى هذا المضيف. اطلب منه دعوة جديدة.",
     },
-    deviceNotRecognized: {
-      title: "الجهاز غير معروف",
-      description: "{{hostName}} لا يتعرف على هذا الجهاز. اطلب دعوة جديدة من أحد المالكين.",
+    deviceRevoked: {
+      title: "تم إلغاء وصول الجهاز",
+      description:
+        "لم يعد بإمكان هذا الجهاز الوصول إلى {{hostName}}. اطلب دعوة جديدة من أحد المالكين.",
+    },
+    deviceNotVerified: {
+      title: "فشل التحقق من الجهاز",
+      description: "تعذّر التحقق من هذا الجهاز على {{hostName}}. اطلب دعوة جديدة من أحد المالكين.",
+    },
+    inviteUsed: {
+      title: "الدعوة مستخدمة بالفعل",
+      description: "استُخدمت هذه الدعوة بالفعل أو أُلغيت. اطلب دعوة جديدة من أحد المالكين.",
     },
     inviteExpired: {
       title: "انتهت صلاحية الدعوة",
@@ -2438,6 +2472,7 @@ export const ar: TranslationResources = {
       pairLink: "لصق رابط الدعوة",
       scanQr: "مسح رمز QR",
       checkForUpdates: "التحقق من التحديثات",
+      openSignIn: "تسجيل الدخول",
     },
     passwordSheet: {
       title: "كلمة مرور {{hostName}}",
@@ -2449,6 +2484,7 @@ export const ar: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "هذا المضيف",
     hostPassword: {
       title: "كلمة المرور لـ {{host}}",
       label: "كلمة مرور المضيف",
@@ -3038,6 +3074,11 @@ export const ar: TranslationResources = {
         description: "تلقّي الإشعارات من الوكلاء والطرفيات والإضافات على هذا الجهاز",
         pausedDescription: "جميع الإشعارات، بما في ذلك الإضافات، متوقفة مؤقتًا على هذا الجهاز",
       },
+      hidePreviews: {
+        label: "إخفاء معاينات الإشعارات",
+        description: "إرسال تنبيهات فورية عامة بدون نصوص الرسائل أو الأوامر",
+        info: "تمر إشعارات الجوال الفورية عبر خوادم Expo وGoogle أو Apple دون تشفير. فعّل هذا الخيار لإبقاء الشيفرة والأوامر والمسارات وتفاصيل الإضافات على جهازك.",
+      },
       events: {
         title: "الأحداث",
         agentPermission: {
@@ -3071,6 +3112,9 @@ export const ar: TranslationResources = {
       },
       legacyHostTitle: "حدّث المضيف لتفضيلات الإشعارات الفورية",
       legacyHostHint: "حدّث المضيفين المتصلين لمزامنة تفضيلات الإشعارات المخصصة من هذا الجهاز",
+      legacyHidePreviewsHostTitle: "حدّث المضيف لإخفاء المعاينات",
+      legacyHidePreviewsHostHint:
+        "حدّث المضيفين المتصلين لإزالة المعاينات من الإشعارات الفورية قبل مغادرة جهازك",
       desktop: {
         title: "النظام",
       },

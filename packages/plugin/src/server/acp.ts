@@ -214,6 +214,11 @@ export interface AcpSessionObserverContext extends AcpContext {
   wrap?: readonly [string, ...string[]];
   /** "replay" only when an existing native session was loaded; otherwise "skip". */
   history: "replay" | "skip";
+  /**
+   * Publishes an event. A `session.opened` beneath a session that is closed or did not advertise
+   * `session.subsession` is dropped and logged, and closing a session closes its open descendants,
+   * so an observer cannot leave the host with an orphaned session.
+   */
   emit(event: AcpSessionObserverEvent): void;
 }
 

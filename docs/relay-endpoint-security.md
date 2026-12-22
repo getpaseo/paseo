@@ -44,7 +44,7 @@ When `binaryCiphertext` is negotiated, both text and binary records travel as We
 
 ## Retries and failures
 
-- The client resends its hello every second until a ready arrives. The daemon caches the exact hello text and ready text for the channel. An identical hello gets the identical ready and counters keep running. A different hello closes the channel (`1008`, transcript mismatch). A ready after the channel is open is ignored.
+- The client resends its hello every second until a ready arrives. The daemon caches the exact hello text and ready text for the channel. An identical hello gets the identical ready and counters keep running; identical hellos that arrive while the first ready is still sending share one such answer. A different hello closes the channel (`1008`, transcript mismatch). A ready after the channel is open is ignored.
 - A fresh daemon channel always generates a fresh `e`, so a recorded hello and its records fail authentication when replayed later, including after a daemon restart.
 - A present but invalid `protected` field fails the handshake. There is no fallback to legacy once protected was attempted.
 - Any record failure (bad tag, duplicate, reordered, reflected, malformed) closes the channel and nothing from that record is delivered. The daemon closes with `1011`; the client closes with `4003`, because a browser `WebSocket.close` accepts only `1000` and `3000`-`4999`.

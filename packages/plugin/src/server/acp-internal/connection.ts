@@ -55,6 +55,7 @@ import type {
   RunAcpProviderOptions,
 } from "../acp.js";
 import { AcpFormElicitation } from "./elicitation.js";
+import { ObserverSessionTree } from "./observer-session-tree.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
@@ -327,7 +328,7 @@ function emitOperationFailure(
   emit: (event: ProviderEvent) => void,
   error: unknown,
 ): void {
-  const failure = { message: describeError(error) };
+  const failure = toProviderError(error);
   if (input.type === "session.prompt") {
     emit({
       type: "session.prompt_result",
@@ -1215,7 +1216,7 @@ class AcpRuntime {
         await this.drainNotifications();
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
-        this.finishPromptTurn(turnId, "failed", { message: describeError(error) });
+        this.finishPromptTurn(turnId, "failed", toProviderError(error));
         return undefined;
       },
     );
@@ -1568,7 +1569,7 @@ class AcpRuntime {
         this.emit({
           type: "session.runtime_failed",
           sessionId: this.options.boundarySessionId,
-          error: { message: describeError(failure) },
+          error: toProviderError(failure),
         });
         await this.close();
         throw failure;
@@ -2400,6 +2401,9 @@ class AcpRuntime {
     input: Extract<ProviderInput, { type: "session.open" }>,
     isLoadedReplay: boolean,
   ): void {
+    const sessionTree = new ObserverSessionTree(input.sessionId, (reason) => {
+      this.reportObserverDrop(reason);
+    });
     const context: AcpSessionObserverContext = {
       sessionId: input.sessionId,
       nativeSessionId: this.nativeSessionId,
@@ -2407,7 +2411,7 @@ class AcpRuntime {
       launch: this.effectiveLaunch,
       wrap: input.config.wrap,
       history: isLoadedReplay ? "replay" : "skip",
-      emit: (event) => this.emitObserverEvent(event),
+      emit: (event) => this.emitObserverEvent(event, sessionTree),
     };
     for (const transformer of this.transformers) {
       this.runObserverSync("createSessionObserver", () => {
@@ -2417,7 +2421,10 @@ class AcpRuntime {
     }
   }
 
-  private emitObserverEvent(event: AcpSessionObserverEvent): void {
+  private emitObserverEvent(
+    event: AcpSessionObserverEvent,
+    sessionTree: ObserverSessionTree,
+  ): void {
     if (this.observersClosed) return;
     if (event.type === "session.opened") {
       if (event.sessionId === this.options.boundarySessionId) {
@@ -2434,7 +2441,7 @@ class AcpRuntime {
     ) {
       throw new Error(`ACP session observer cannot emit ${event.type} for the parent session`);
     }
-    this.emit(event);
+    for (const admitted of sessionTree.admit(event)) this.emit(admitted);
   }
 
   private closeObservers(): Promise<void> | undefined {
@@ -2474,6 +2481,10 @@ class AcpRuntime {
         this.reportObserverError(hook, result.reason);
       }
     }
+  }
+
+  private reportObserverDrop(reason: string): void {
+    console.error(`[acp:${this.options.options.id}] session observer event dropped: ${reason}`);
   }
 
   private reportObserverError(hook: string, error: unknown): void {
@@ -2728,7 +2739,7 @@ class AcpRuntime {
         if (this.processFailed) {
           this.finishDeferredTurn(active, {
             type: "fail",
-            error: { message: describeError(error) },
+            error: toProviderError(error),
           });
         } else {
           this.emitSteerFailure(input.prompt.clientMessageId, describeError(error));
@@ -3471,7 +3482,33 @@ function availableModes(
     : decorated;
 }
 
+interface AcpJsonRpcError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+function isAcpJsonRpcError(value: unknown): value is AcpJsonRpcError {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.code === "number" && typeof record.message === "string";
+}
+
+function toProviderError(error: unknown): ProviderError {
+  if (isAcpJsonRpcError(error)) {
+    const code = String(error.code);
+    const data = error.data === undefined ? "" : ` | data=${JSON.stringify(error.data)}`;
+    return {
+      message: error.message,
+      code,
+      diagnostic: `${error.message} | code=${code}${data}`,
+    };
+  }
+  return { message: describeError(error) };
+}
+
 function describeError(error: unknown): string {
+  if (isAcpJsonRpcError(error)) return error.message;
   return error instanceof Error ? error.message : String(error);
 }
 

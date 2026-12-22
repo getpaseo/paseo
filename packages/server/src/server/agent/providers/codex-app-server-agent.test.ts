@@ -575,7 +575,7 @@ import {
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals as castInternals, createStub } from "../../test-utils/class-mocks.js";
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
 import { isolatePaseoHome } from "../../../test-utils/isolated-paseo-home.js";
 import { mergeToolCallItems } from "../timeline-projection.js";
@@ -1015,7 +1015,149 @@ describe("Codex denied command and file-change approvals", () => {
   });
 });
 
+const legacyInterrupt = {
+  "turn/interrupt": (params: unknown) =>
+    (params as { turnId: string }).turnId
+      ? {}
+      : {
+          __jsonRpcError: {
+            code: -32600,
+            message: "no active turn to interrupt",
+          },
+        },
+};
+
+async function interruptBeforeIdentification(
+  session: CodexAppServerAgentSession,
+  appServer: ReturnType<typeof createFakeCodexAppServer>,
+) {
+  const requests = (method: string) =>
+    appServer.requests().filter((request) => request.method === method);
+  let settled = false;
+  const interrupt = session.interrupt().finally(() => {
+    settled = true;
+  });
+  void interrupt.catch(() => undefined);
+  await appServer.waitForInterruptRejection();
+  expect(settled).toBe(false);
+  appServer.startsTurn({ threadId: "thread-1", turnId: "native-late" });
+  await expect
+    .poll(() => requests("turn/interrupt").map((request) => request.params))
+    .toEqual([
+      { threadId: "thread-1", turnId: "" },
+      { threadId: "thread-1", turnId: "native-late" },
+    ]);
+  appServer.completeTurn({ status: "interrupted" });
+  await interrupt;
+}
+
 describe("Codex active-turn steering admission", () => {
+  test("steers a foreground prompt accepted into an already running autonomous turn", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/start": () => ({ turn: { id: "native-goal" } }),
+      "turn/steer": () => ({ turnId: "native-goal" }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      { provider: "codex", sessionId: "thread-1" },
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      await session.connect();
+      const started = waitForNextEvent(session, "turn_started");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-goal" });
+      await started;
+
+      const { turnId } = await session.startTurn("FIRST");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await expect(session.steerActiveTurn("SECOND", { expectedTurnId: turnId })).resolves.toEqual({
+        status: "accepted",
+      });
+      expect(await appServer.waitForRequest("turn/steer")).toMatchObject({
+        threadId: "thread-1",
+        expectedTurnId: "native-goal",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
+  test("uses the accepted native id after the notification wait expires", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/start": () => ({ turn: { id: "native-accepted" } }),
+      "turn/steer": () => ({ turnId: "native-accepted" }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const { turnId } = await session.startTurn("FIRST");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const steer = session.steerActiveTurn("SECOND", {
+        expectedTurnId: turnId,
+      });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(appServer.requests().some(({ method }) => method === "turn/steer")).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(steer).resolves.toEqual({ status: "accepted" });
+      expect(await appServer.waitForRequest("turn/steer")).toMatchObject({
+        threadId: "thread-1",
+        expectedTurnId: "native-accepted",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
+  test("times out a steer without losing late identification for Stop or later turns", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/start": () => ({ turn: { id: "" } }),
+      "turn/steer": () => ({ turnId: "native-next" }),
+      ...legacyInterrupt,
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const first = await session.startTurn("FIRST");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const refused = session.steerActiveTurn("TOO EARLY", {
+        expectedTurnId: first.turnId,
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(refused).resolves.toEqual({ status: "unavailable" });
+      expect(appServer.requests().filter(({ method }) => method === "turn/steer")).toEqual([]);
+      vi.useRealTimers();
+
+      await interruptBeforeIdentification(session, appServer);
+      const second = await session.startTurn("NEXT");
+      const started = waitForNextEvent(session, "turn_started");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-next" });
+      await started;
+      await expect(
+        session.steerActiveTurn("STALE", { expectedTurnId: first.turnId }),
+      ).resolves.toEqual({ status: "unavailable" });
+      await expect(
+        session.steerActiveTurn("FOLLOW UP", { expectedTurnId: second.turnId }),
+      ).resolves.toEqual({ status: "accepted" });
+      appServer.assertNoErrors();
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
   test("steers an accepted turn whose native id arrives after startTurn returns", async () => {
     const appServer = createFakeCodexAppServer({
       "turn/steer": () => ({ turn: { id: "native-A" } }),
@@ -2303,6 +2445,29 @@ describe("Codex app-server provider", () => {
       env: { WRAPPED_CODEX_VERSION: "codex-cli " + version },
     });
     await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(mode);
+  });
+
+  test("reads the wrapped Codex version without the environment the instance unsets", async () => {
+    vi.stubEnv("AMBIENT_CODEX_VERSION", "codex-cli 0.114.0");
+    try {
+      const client = new CodexAppServerAgentClient(createTestLogger(), {
+        command: {
+          mode: "replace",
+          argv: [
+            process.execPath,
+            "-e",
+            "if (process.argv[1] === '--version') console.log(process.env.AMBIENT_CODEX_VERSION ?? 'codex-cli 0.128.0')",
+            "--",
+          ],
+        },
+        unsetEnv: ["AMBIENT_CODEX_VERSION"],
+      });
+      await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(
+        "auto-review",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   test("getAvailableModes includes auto-review when the Codex version supports it", async () => {
@@ -4809,6 +4974,7 @@ describe("Codex app-server provider", () => {
     await timeline.create(scope);
     await timeline.append(scope, [
       prompt("zero"),
+      { ...prompt("queued"), providerMessageId: "codex-zero" },
       { item: { type: "assistant_message", text: "reply zero" } },
       prompt("first"),
       prompt("second"),
@@ -4819,6 +4985,7 @@ describe("Codex app-server provider", () => {
     await timeline.completeRewind(scope, intent.id);
     expect((await timeline.readRows(scope)).map((row) => row.item)).toEqual([
       { type: "user_message", text: "zero", messageId: "zero" },
+      { type: "user_message", text: "queued", messageId: "queued" },
       { type: "assistant_message", text: "reply zero" },
     ]);
     appServer.assertNoErrors();
@@ -7705,18 +7872,7 @@ process.stdin.on("data", (chunk) => {
   });
 
   test("does not treat no active turn to interrupt during startup as idle", async () => {
-    const interruptedTurns: unknown[] = [];
-    const appServer = createFakeCodexAppServer({
-      "turn/interrupt": (params) => {
-        interruptedTurns.push(params);
-        const turnId = (params as { turnId?: string }).turnId;
-        if (turnId === "") {
-          // Older Codex before turn/started landed on its listener.
-          return { __jsonRpcError: { code: -32600, message: "no active turn to interrupt" } };
-        }
-        return {};
-      },
-    });
+    const appServer = createFakeCodexAppServer(legacyInterrupt);
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
       null,
@@ -7731,22 +7887,7 @@ process.stdin.on("data", (chunk) => {
       const resultPromise = session.run("Start working.");
       await appServer.waitForTurnStart();
 
-      let interruptSettled = false;
-      const interruptPromise = session.interrupt().finally(() => {
-        interruptSettled = true;
-      });
-      await appServer.waitForRequest("turn/interrupt");
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
-      expect(interruptSettled).toBe(false);
-
-      appServer.startsTurn({ threadId: "thread-1", turnId: "turn-identified-late" });
-      await expect.poll(() => interruptedTurns.length, { timeout: 1_000 }).toBe(2);
-      expect(interruptedTurns).toEqual([
-        { threadId: "thread-1", turnId: "" },
-        { threadId: "thread-1", turnId: "turn-identified-late" },
-      ]);
-      appServer.completeTurn({ status: "interrupted" });
-      await interruptPromise;
+      await interruptBeforeIdentification(session, appServer);
       await resultPromise;
       expect(events).toContainEqual(expect.objectContaining({ type: "turn_canceled" }));
       appServer.assertNoErrors();

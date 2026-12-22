@@ -114,6 +114,14 @@ Paseo wraps agent CLIs (Claude Code, Codex, OpenCode) but does not manage their 
 
 Paseo only talks to a forge host that is either a known cloud host or one the forge CLI is already authenticated to. It never probes or routes credentials to an unauthenticated, remote-derived host.
 
+## Mobile push notifications
+
+Mobile push notifications are sent directly from the daemon to Expo (`exp.host`), which delivers them through Apple Push Notification service (APNs) or Google Firebase Cloud Messaging (FCM). They do not travel through the end-to-end encrypted relay, and their contents are visible to Expo and Apple or Google push servers.
+
+By default, push notifications include short previews: permission tool details, terminal names and paths, plugin notification text, and, when enabled, assistant message snippets. Desktop and web notifications stay local over the end-to-end encrypted WebSocket connection, and F-Droid builds exclude push notification services.
+
+Enable **Settings → Notifications → Hide notification previews** on mobile to strip previews, paths, and extra payload data on the daemon before sending. With this setting enabled, push servers receive only generic alerts (such as `Agent needs permission`) and routing identifiers (`serverId`, `agentId`, `terminalId`, `workspaceId`, `notificationId`, plus `pluginId` and the target `open` identifier such as `open.screenId` for plugin notifications). The daemon does the stripping, so an older daemon that does not support the setting still sends full previews; the app warns when a connected daemon is too old.
+
 ## Reporting vulnerabilities
 
 If you discover a security vulnerability, please report it privately by emailing hello@moboudra.com. Do not open a public issue.

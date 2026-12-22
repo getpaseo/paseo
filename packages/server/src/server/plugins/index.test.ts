@@ -15,14 +15,26 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { PluginService } from "./index.js";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
+import { PluginService, type PluginRpcCaller } from "./index.js";
+import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import {
   bindTestSessionHost,
   createPluginTestService as createService,
+  createPluginTestServiceForStore,
   createPluginTestStore as createStore,
 } from "./test-fixtures/plugin-service-harness.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
+import { TunnelManager } from "../tunnels/manager.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { ManagedPluginSources } from "./managed-source.js";
 import type { PluginProviderMetadata } from "./plugin-process-protocol.js";
@@ -31,20 +43,42 @@ import {
   npmPluginPackages,
 } from "../../../../../scripts/test-support/npm-registry.mjs";
 import { runGitCommand } from "../../utils/run-git-command.js";
+import { waitForProcessExit } from "../../test-utils/process-probe.js";
 
 const roots: string[] = [];
+const testOwnerCaller: PluginRpcCaller = {
+  account: {
+    id: "owner",
+    service: false,
+    label: "Owner",
+    permissions: OWNER_PERMISSIONS,
+    metadata: {},
+  },
+  origin: { transport: "local_ipc" },
+  scopedSession: {
+    principalId: "owner",
+    accountId: "owner",
+    authMethod: "local_credential",
+    transport: "local_ipc",
+  },
+};
 type TestPluginRuntime = NonNullable<ConstructorParameters<typeof PluginService>[3]["runtime"]>;
 
 const emptyUsageRuntime = {
   getUsageSourceRegistrations: () => [],
   fetchUsage: async () => undefined,
   discoverUsage: async () => [],
+  invokeWithPermissions: async () => ({ output: undefined, requiredPermissions: [] }),
   startSubscription: () => {
     throw new Error("No subscriptions in this test");
   },
 } satisfies Pick<
   TestPluginRuntime,
-  "getUsageSourceRegistrations" | "fetchUsage" | "discoverUsage" | "startSubscription"
+  | "getUsageSourceRegistrations"
+  | "fetchUsage"
+  | "discoverUsage"
+  | "invokeWithPermissions"
+  | "startSubscription"
 >;
 
 async function createPlugin(id: string, source: string): Promise<string> {
@@ -79,7 +113,6 @@ function createPausedRuntime() {
   const runtime: TestPluginRuntime = {
     ...emptyUsageRuntime,
     catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-    invoke: async () => undefined,
     getLogs: () => [],
     clearLogs: () => undefined,
     startPlugin: async (pluginId, _path, canPublish) => {
@@ -112,7 +145,6 @@ function createPluginSelectivePausedRuntime(pausedPluginId: string) {
   const runtime: TestPluginRuntime = {
     ...emptyUsageRuntime,
     catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-    invoke: async () => undefined,
     getLogs: () => [],
     clearLogs: () => undefined,
     startPlugin: async (pluginId, _path, canPublish) => {
@@ -134,7 +166,11 @@ function createPluginSelectivePausedRuntime(pausedPluginId: string) {
   return { runtime, started, releaseStart, starts };
 }
 
-function createGatedRuntime(providers: Record<string, readonly PluginProviderMetadata[]> = {}) {
+// Like the real runtime, a start becomes running only once its publish turn has come.
+function createGatedRuntime(
+  providers: Record<string, readonly PluginProviderMetadata[]> = {},
+  shared: { usageSources?: string[]; tunnelProviders?: string[] } = {},
+) {
   const gates = new Map<string, PromiseWithResolvers<void>>();
   const gate = (pluginId: string) => {
     const existing = gates.get(pluginId);
@@ -144,20 +180,38 @@ function createGatedRuntime(providers: Record<string, readonly PluginProviderMet
     return created;
   };
   const begun: string[] = [];
+  // Where each attempt's code came from: a built-in and a configured plugin can share an ID.
+  const sources: string[] = [];
   const running = new Set<string>();
+  const start = async (pluginId: string, source: string, publishTurn?: Promise<unknown>) => {
+    begun.push(pluginId);
+    sources.push(source);
+    await gate(pluginId).promise.catch((error: unknown) => {
+      // A failure belongs to this attempt. The next start of this ID waits for its own outcome.
+      gates.delete(pluginId);
+      throw error;
+    });
+    await publishTurn;
+    running.add(pluginId);
+  };
   const runtime: TestPluginRuntime = {
     ...emptyUsageRuntime,
     catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-    invoke: async () => undefined,
     getLogs: () => [],
     clearLogs: () => undefined,
     getProviderRegistrations: (pluginId) =>
       running.has(pluginId) ? (providers[pluginId] ?? []) : [],
-    startPlugin: async (pluginId) => {
-      begun.push(pluginId);
-      await gate(pluginId).promise;
-      running.add(pluginId);
-    },
+    getUsageSourceRegistrations: (pluginId) =>
+      running.has(pluginId) && shared.usageSources?.includes(pluginId)
+        ? [{ id: "shared-usage", label: pluginId }]
+        : [],
+    getTunnelProviderRegistrations: (pluginId) =>
+      running.has(pluginId) && shared.tunnelProviders?.includes(pluginId)
+        ? [{ id: "shared-tunnel", label: pluginId }]
+        : [],
+    startPlugin: (pluginId, source, _canPublish, publishTurn) =>
+      start(pluginId, source, publishTurn),
+    startBuiltinPlugin: ({ id, directory }, publishTurn) => start(id, directory, publishTurn),
     stopPluginById: async (pluginId) => running.delete(pluginId),
     stopAll: async () => {
       running.clear();
@@ -168,19 +222,10 @@ function createGatedRuntime(providers: Record<string, readonly PluginProviderMet
   return {
     runtime,
     begun,
+    sources,
     finish: (pluginId: string) => gate(pluginId).resolve(),
     fail: (pluginId: string, error: Error) => gate(pluginId).reject(error),
   };
-}
-
-function nextNotification(service: PluginService, pluginId: string): Promise<void> {
-  return new Promise((resolve) => {
-    const unsubscribe = service.subscribe((notified) => {
-      if (notified !== pluginId) return;
-      unsubscribe();
-      resolve();
-    });
-  });
 }
 
 describe("PluginService", () => {
@@ -226,7 +271,7 @@ describe("PluginService", () => {
         runtime === "builtin" ? ["provider-status"] : [],
       );
       const service = bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.4.0", { builtinPlugins }),
+        createPluginTestServiceForStore({ home, store, builtinPlugins }),
       );
       await service.start();
       try {
@@ -292,7 +337,7 @@ describe("PluginService", () => {
         runtime === "builtin" ? ["provider-update"] : [],
       );
       const service = bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.4.0", { builtinPlugins }),
+        createPluginTestServiceForStore({ home, store, builtinPlugins }),
       );
       await service.start();
       try {
@@ -373,7 +418,7 @@ describe("PluginService", () => {
         runtime === "builtin" ? ["provider-installation"] : [],
       );
       const service = bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.4.0", { builtinPlugins }),
+        createPluginTestServiceForStore({ home, store, builtinPlugins }),
       );
       await service.start();
       try {
@@ -489,6 +534,36 @@ describe("PluginService", () => {
     await service.stopAllPlugins();
   });
 
+  it("fails a plugin whose provider declares instance hooks without a command", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const directory = await createPlugin(
+      "provider-instance-without-command",
+      `export default function contribute(server) {
+  server.registerProvider({
+    id: "plugin-agent",
+    label: "Plugin agent",
+    instance: { resolveInstance: () => ({ env: { A: "1" } }) },
+    async connect() { throw new Error("not opened by this test"); },
+  });
+  return () => {};
+}`,
+    );
+    const service = createService(home);
+
+    await service.start();
+    await service.installDirectory({ path: directory }).catch(() => undefined);
+
+    expect(service.getProviderRegistrations()).toEqual([]);
+    expect(await service.listPlugins()).toMatchObject([
+      {
+        status: "failed",
+        error: "Plugin provider plugin-agent declares instance hooks and so requires a command",
+      },
+    ]);
+    await service.stopAllPlugins();
+  });
+
   it("carries a provider's launch-wrap declaration from the plugin process to its definition", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);
@@ -559,7 +634,6 @@ export default function contribute(server) {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [],
-      invoke: async () => undefined,
       getLogs: () => entries,
       clearLogs: (pluginId) => {
         cleared.push(pluginId);
@@ -641,10 +715,9 @@ export default function contribute(server) {
     await expect.poll(() => gated.begun).toEqual(["alpha", "beta", "gamma"]);
 
     gated.finish("gamma");
-    const alphaPublished = nextNotification(service, "alpha");
     gated.finish("alpha");
-    await alphaPublished;
-    expect(notified).toEqual(["alpha"]);
+    await expect.poll(() => catalogIds(service)).toEqual(["alpha"]);
+    expect(notified).toEqual([]);
     expect(started).toBe(false);
 
     gated.finish("beta");
@@ -671,9 +744,10 @@ export default function contribute(server) {
     const starting = service.start();
 
     await expect.poll(() => gated.begun).toEqual(["broken", "healthy"]);
-    const brokenPublished = nextNotification(service, "broken");
     gated.fail("broken", new Error("startup exploded"));
-    await brokenPublished;
+    await expect
+      .poll(async () => (await service.listPlugins())[0])
+      .toMatchObject({ id: "broken", status: "failed" });
     gated.finish("healthy");
     await starting;
 
@@ -898,9 +972,7 @@ export default function contribute(server) {
       `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
     );
     const store = createStore(home);
-    const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0"),
-    );
+    const service = bindTestSessionHost(createPluginTestServiceForStore({ home, store }));
     await service.start();
 
     await expect(
@@ -1091,7 +1163,10 @@ export default function contribute(server: PluginServerContext) {
         });
         const open = () =>
           bindTestSessionHost(
-            new PluginService(pino({ level: "silent" }), store, "0.8.0", {
+            createPluginTestServiceForStore({
+              home,
+              store,
+              daemonVersion: "0.8.0",
               managedSources: new ManagedPluginSources(home),
               settingsDirectory,
             }),
@@ -1157,7 +1232,10 @@ export default function contribute(server: PluginServerContext) {
           await service.disablePlugin(id);
           await service.enablePlugin(id);
           expect(await service.reloadPlugin(id)).toMatchObject({ status: "running" });
-          expect(await service.invokePluginRpc(id, "settings.preferences.read", {})).toMatchObject({
+          expect(
+            (await service.invokePluginRpc(id, "settings.preferences.read", {}, testOwnerCaller))
+              .output,
+          ).toMatchObject({
             status: "ready",
             values: { message: "keep my settings" },
           });
@@ -1213,7 +1291,9 @@ export default function contribute(server: PluginServerContext) {
 
       const store = createStore(home);
       service = bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        createPluginTestServiceForStore({
+          home,
+          store,
           managedSources: new ManagedPluginSources(home),
         }),
       );
@@ -1293,7 +1373,6 @@ export default function contribute(server: PluginServerContext) {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       validatePlugin: async (directory) => {
@@ -1377,7 +1456,6 @@ export default function contribute(server: PluginServerContext) {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       validatePlugin: async () => undefined,
@@ -1397,10 +1475,7 @@ export default function contribute(server: PluginServerContext) {
     const store = createStore(home, {
       "failed-update": { source: "directory", path: initial.directory, enabled: true },
     });
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime,
-      managedSources,
-    });
+    const service = createPluginTestServiceForStore({ home, store, runtime, managedSources });
     await service.start();
     expect(await service.listPlugins()).toMatchObject([
       expect.objectContaining({ id: "failed-update", status: "failed" }),
@@ -1451,7 +1526,6 @@ export default function contribute(server: PluginServerContext) {
             for (const id of running) entries.push({ id, clientBundle: "bundle" });
             return entries;
           },
-          invoke: async () => undefined,
           getLogs: () => [],
           clearLogs: () => undefined,
           validatePlugin: async () => undefined,
@@ -1524,9 +1598,7 @@ export default function contribute(plugin: unknown) {
 }`,
     );
     const store = createStore(home);
-    const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0"),
-    );
+    const service = bindTestSessionHost(createPluginTestServiceForStore({ home, store }));
     await service.start();
     await service.installDirectory({ path: directory });
 
@@ -1562,9 +1634,9 @@ export default function contribute(plugin: unknown) {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async (pluginId) => {
+      invokeWithPermissions: async (pluginId) => {
         if (!running.has(pluginId)) throw new Error(`Plugin is not available: ${pluginId}`);
-        return pluginId;
+        return { output: pluginId, requiredPermissions: [] };
       },
       getLogs: () => [],
       clearLogs: () => undefined,
@@ -1582,9 +1654,7 @@ export default function contribute(plugin: unknown) {
       bindPaseoSessionHost: () => undefined,
     };
     const store = createStore(home);
-    const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
-    );
+    const service = bindTestSessionHost(createPluginTestServiceForStore({ home, store, runtime }));
     try {
       await service.start();
       await service.installDirectory({ path: first });
@@ -1593,9 +1663,9 @@ export default function contribute(plugin: unknown) {
       await store.patch({ pluginsEnabled: false });
 
       expect(service.catalog()).toEqual([]);
-      await expect(service.invokePluginRpc("second", "anything", {})).rejects.toThrow(
-        "Plugin is not available",
-      );
+      await expect(
+        service.invokePluginRpc("second", "anything", {}, testOwnerCaller),
+      ).rejects.toThrow("Plugin is not available");
       await store.patch({ pluginsEnabled: true });
       expect(service.catalog()).toEqual([]);
       finishCleanup();
@@ -1621,9 +1691,7 @@ export default function contribute(plugin: unknown) {
     });
     await store.patch({ pluginsEnabled: false });
     const paused = createPausedRuntime();
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: paused.runtime,
-    });
+    const service = createPluginTestServiceForStore({ home, store, runtime: paused.runtime });
     await service.start();
 
     await store.patch({ pluginsEnabled: true });
@@ -1646,9 +1714,7 @@ export default function contribute(plugin: unknown) {
       b: { source: "directory", path: "/plugins/b", enabled: true },
     });
     const paused = createPluginSelectivePausedRuntime("unused");
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: paused.runtime,
-    });
+    const service = createPluginTestServiceForStore({ home, store, runtime: paused.runtime });
     await service.start();
     await Promise.all([service.enablePlugin("a"), service.disablePlugin("b")]);
     expect(store.get().plugins).toEqual({
@@ -1665,9 +1731,7 @@ export default function contribute(plugin: unknown) {
       slow: { source: "directory", path: "/plugins/slow", enabled: false },
     });
     const paused = createPausedRuntime();
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: paused.runtime,
-    });
+    const service = createPluginTestServiceForStore({ home, store, runtime: paused.runtime });
     await service.start();
     const enabling = service.enablePlugin("slow");
     await paused.started;
@@ -1686,9 +1750,7 @@ export default function contribute(plugin: unknown) {
       slow: { source: "directory", path: "/plugins/slow", enabled: false },
     });
     const paused = createPausedRuntime();
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: paused.runtime,
-    });
+    const service = createPluginTestServiceForStore({ home, store, runtime: paused.runtime });
     await service.start();
 
     const enabling = expect(service.enablePlugin("slow")).rejects.toThrow(
@@ -1711,9 +1773,7 @@ export default function contribute(plugin: unknown) {
       slow: { source: "directory", path: "/plugins/slow", enabled: false },
     });
     const paused = createPluginSelectivePausedRuntime("occupier");
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: paused.runtime,
-    });
+    const service = createPluginTestServiceForStore({ home, store, runtime: paused.runtime });
     await service.start();
 
     const occupying = service.enablePlugin("occupier");
@@ -1910,7 +1970,9 @@ describe("PluginService registry source resolution", () => {
     const store = createStore(home);
     await store.patch({ pluginsEnabled: false });
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      createPluginTestServiceForStore({
+        home,
+        store,
         managedSources: new ManagedPluginSources(home, { defaultUrl: url }),
       }),
     );
@@ -2024,7 +2086,10 @@ export default function contribute() {
     const store = createStore(home);
     openService = () =>
       bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.8.0", {
+        createPluginTestServiceForStore({
+          home,
+          store,
+          daemonVersion: "0.8.0",
           managedSources: new ManagedPluginSources(home),
         }),
       );
@@ -2255,7 +2320,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async (pluginId, _path, canPublish) => {
@@ -2291,7 +2355,9 @@ describe("PluginService required plugin concurrency", () => {
     };
 
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      createPluginTestServiceForStore({
+        home,
+        store,
         runtime,
         onRequiredPluginFailure: (failure) => failures.push(failure),
       }),
@@ -2349,7 +2415,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async (pluginId, _path, canPublish) => {
@@ -2367,7 +2432,9 @@ describe("PluginService required plugin concurrency", () => {
     };
 
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      createPluginTestServiceForStore({
+        home,
+        store,
         runtime,
         onRequiredPluginFailure: (failure) => failures.push(failure),
       }),
@@ -2411,7 +2478,6 @@ describe("PluginService required plugin concurrency", () => {
       const runtime: TestPluginRuntime = {
         ...emptyUsageRuntime,
         catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-        invoke: async () => undefined,
         getLogs: () => [],
         clearLogs: () => undefined,
         startPlugin: async (pluginId, _path, canPublish) => {
@@ -2431,7 +2497,9 @@ describe("PluginService required plugin concurrency", () => {
       };
 
       const service = bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        createPluginTestServiceForStore({
+          home,
+          store,
           runtime,
           onRequiredPluginFailure: (failure) => failures.push(failure),
         }),
@@ -2474,7 +2542,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async (pluginId, _path, canPublish) => {
@@ -2494,7 +2561,9 @@ describe("PluginService required plugin concurrency", () => {
     };
 
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      createPluginTestServiceForStore({
+        home,
+        store,
         runtime,
         onRequiredPluginFailure: (failure) => failures.push(failure),
       }),
@@ -2572,7 +2641,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       validatePlugin: async () => undefined,
@@ -2608,7 +2676,9 @@ describe("PluginService required plugin concurrency", () => {
       guard: { source: "directory", path: initial.directory, enabled: true, required: true },
     });
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      createPluginTestServiceForStore({
+        home,
+        store,
         runtime,
         managedSources,
         onRequiredPluginFailure: (failure) => failures.push(failure),
@@ -2684,7 +2754,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async (pluginId, _path, canPublish) => {
@@ -2704,9 +2773,7 @@ describe("PluginService required plugin concurrency", () => {
       },
     };
 
-    const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
-    );
+    const service = bindTestSessionHost(createPluginTestServiceForStore({ home, store, runtime }));
     await service.start();
     expect(running.has("guard")).toBe(false);
 
@@ -2736,7 +2803,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async () => {
@@ -2752,7 +2818,9 @@ describe("PluginService required plugin concurrency", () => {
     };
 
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      createPluginTestServiceForStore({
+        home,
+        store,
         runtime,
         onRequiredPluginFailure: (failure) => failures.push(failure),
       }),
@@ -2789,9 +2857,7 @@ describe("PluginService required plugin concurrency", () => {
     const { runtime, started, releaseStart, starts } =
       createPluginSelectivePausedRuntime("disabled");
 
-    const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
-    );
+    const service = bindTestSessionHost(createPluginTestServiceForStore({ home, store, runtime }));
     await service.start();
     expect([...starts].sort()).toEqual(["guard", "optional"]);
 
@@ -2840,6 +2906,264 @@ describe("PluginService required plugin concurrency", () => {
 
     await service.stopAllPlugins();
   });
+});
+
+describe("startup fan-out", () => {
+  const directory = (id: string) => ({ source: "directory" as const, path: `/plugins/${id}` });
+  const agent = (id: string, label: string) => [{ id, label }];
+
+  async function createHome(): Promise<string> {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    return home;
+  }
+
+  function announcedProviderIds(service: PluginService): string[][] {
+    const announced: string[][] = [];
+    service.subscribeProviderRegistrations(() =>
+      announced.push(service.getProviderRegistrations().map(({ id }) => id)),
+    );
+    return announced;
+  }
+
+  it("starts user plugins while built-ins are starting and publishes the built-ins first", async () => {
+    const gated = createGatedRuntime({
+      core: agent("shared-agent", "Built-in agent"),
+      extra: agent("shared-agent", "User agent"),
+    });
+    const service = createService(
+      await createHome(),
+      { extra: directory("extra") },
+      { runtime: gated.runtime, builtinPlugins: new BuiltinPluginLoader("/builtin", ["core"]) },
+    );
+    const starting = service.start();
+
+    await expect.poll(() => [...gated.begun].sort()).toEqual(["core", "extra"]);
+    gated.finish("extra");
+    gated.finish("core");
+    await starting;
+
+    expect(service.getProviderRegistrations()).toMatchObject([{ label: "Built-in agent" }]);
+    expect(await service.listPlugins()).toMatchObject([
+      {
+        id: "extra",
+        status: "failed",
+        error: 'Plugin extra cannot register provider ID "shared-agent" twice',
+      },
+    ]);
+    await service.stopAllPlugins();
+  });
+
+  async function startSharingBuiltinId() {
+    const gated = createGatedRuntime();
+    const service = createService(
+      await createHome(),
+      { core: directory("core") },
+      { runtime: gated.runtime, builtinPlugins: new BuiltinPluginLoader("/builtin", ["core"]) },
+    );
+    const starting = service.start();
+    await expect.poll(() => gated.begun).toEqual(["core"]);
+    return { gated, service, starting };
+  }
+
+  it("never starts a configured plugin that has a running built-in's ID", async () => {
+    const { gated, service, starting } = await startSharingBuiltinId();
+
+    gated.finish("core");
+    await starting;
+
+    expect(gated.sources).toEqual([path.join("/builtin", "core")]);
+    await service.stopAllPlugins();
+  });
+
+  it("starts a configured plugin with a built-in's ID when that built-in fails", async () => {
+    const { gated, service, starting } = await startSharingBuiltinId();
+
+    gated.fail("core", new Error("built-in exploded"));
+    await expect.poll(() => gated.begun, { timeout: 10_000 }).toEqual(["core", "core"]);
+    gated.finish("core");
+    await starting;
+
+    expect(gated.sources).toEqual([path.join("/builtin", "core"), "/plugins/core"]);
+    expect(catalogIds(service)).toEqual(["core"]);
+    expect(await service.listPlugins()).toMatchObject([{ id: "core", status: "running" }]);
+    await service.stopAllPlugins();
+  });
+
+  it("rolls back and stops a built-in that fails while publishing", async () => {
+    const gated = createGatedRuntime(
+      { core: agent("core-agent", "Core"), broken: agent("broken-agent", "Broken") },
+      // The second claim on a usage source fails after that plugin's provider was added.
+      { usageSources: ["core", "broken"] },
+    );
+    for (const id of ["core", "broken"]) gated.finish(id);
+    const service = createService(
+      await createHome(),
+      {},
+      {
+        runtime: gated.runtime,
+        builtinPlugins: new BuiltinPluginLoader("/builtin", ["core", "broken"]),
+      },
+    );
+    const announced = announcedProviderIds(service);
+
+    await service.start();
+
+    expect(announced).toEqual([["core-agent"]]);
+    expect(catalogIds(service)).toEqual(["core"]);
+    await service.stopAllPlugins();
+  });
+
+  it("keeps duplicate usage sources and tunnel providers with the plugin listed first", async () => {
+    const ids = ["usage-first", "usage-second", "tunnel-first", "tunnel-second"];
+    const gated = createGatedRuntime(
+      {},
+      { usageSources: ids.slice(0, 2), tunnelProviders: ids.slice(2) },
+    );
+    const service = createService(
+      await createHome(),
+      Object.fromEntries(ids.map((id) => [id, directory(id)])),
+      { runtime: gated.runtime, tunnelManager: new TunnelManager() },
+    );
+    const starting = service.start();
+
+    await expect.poll(() => gated.begun).toEqual(ids);
+    for (const id of ids.toReversed()) gated.finish(id);
+    await starting;
+
+    expect(await service.listPlugins()).toMatchObject([
+      { id: "tunnel-first", status: "running" },
+      {
+        id: "tunnel-second",
+        status: "failed",
+        error: 'Tunnel provider "shared-tunnel" is already registered',
+      },
+      { id: "usage-first", status: "running" },
+      { id: "usage-second", status: "failed", error: "Duplicate usage source: shared-usage" },
+    ]);
+    await service.stopAllPlugins();
+  });
+
+  it("announces boot providers once, then each runtime change as it happens", async () => {
+    const gated = createGatedRuntime({
+      core: agent("core-agent", "Core"),
+      alpha: agent("alpha-agent", "Alpha"),
+      beta: agent("beta-agent", "Beta"),
+    });
+    for (const id of ["core", "alpha", "beta"]) gated.finish(id);
+    const service = createService(
+      await createHome(),
+      { alpha: directory("alpha"), beta: directory("beta") },
+      { runtime: gated.runtime, builtinPlugins: new BuiltinPluginLoader("/builtin", ["core"]) },
+    );
+    const announced = announcedProviderIds(service);
+
+    await service.start();
+    expect(announced).toEqual([["alpha-agent", "beta-agent", "core-agent"]]);
+
+    await service.disablePlugin("alpha");
+    await service.enablePlugin("alpha");
+    expect(announced.slice(1)).toEqual([
+      ["beta-agent", "core-agent"],
+      ["alpha-agent", "beta-agent", "core-agent"],
+    ]);
+    await service.stopAllPlugins();
+  });
+
+  it("announces boot providers once when a plugin is rolled back", async () => {
+    const gated = createGatedRuntime(
+      {
+        alpha: agent("alpha-agent", "Alpha"),
+        broken: agent("broken-agent", "Broken"),
+        gamma: agent("gamma-agent", "Gamma"),
+      },
+      // The second claim on a usage source fails after that plugin's provider was added.
+      { usageSources: ["alpha", "broken"] },
+    );
+    for (const id of ["alpha", "broken", "gamma"]) gated.finish(id);
+    const service = createService(
+      await createHome(),
+      { alpha: directory("alpha"), broken: directory("broken"), gamma: directory("gamma") },
+      { runtime: gated.runtime },
+    );
+    const announced = announcedProviderIds(service);
+
+    await service.start();
+
+    expect(announced).toEqual([["alpha-agent", "gamma-agent"]]);
+    await service.stopAllPlugins();
+  });
+
+  it("starts plugins together on global enable and announces them once", async () => {
+    const gated = createGatedRuntime({
+      alpha: agent("alpha-agent", "Alpha"),
+      beta: agent("beta-agent", "Beta"),
+    });
+    const store = createStore(await createHome(), {
+      alpha: directory("alpha"),
+      beta: directory("beta"),
+    });
+    await store.patch({ pluginsEnabled: false });
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime: gated.runtime }),
+    );
+    await service.start();
+    const announced = announcedProviderIds(service);
+    const notified: string[] = [];
+    service.subscribe((pluginId) => notified.push(pluginId));
+
+    await store.patch({ pluginsEnabled: true });
+    await expect.poll(() => gated.begun).toEqual(["alpha", "beta"]);
+    gated.finish("beta");
+    gated.finish("alpha");
+
+    await expect.poll(() => notified).toEqual(["alpha", "beta"]);
+    expect(announced).toEqual([["alpha-agent", "beta-agent"]]);
+    await service.stopAllPlugins();
+  });
+
+  it("leaves no plugin process behind when a required plugin fails during a concurrent start", async () => {
+    const home = await createHome();
+    // The optional plugin holds a port for as long as its process lives.
+    const portFile = path.join(home, "optional.port");
+    const optional = await createPlugin(
+      "optional",
+      `import { writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+export default function contribute() {
+  const server = createServer().listen(0, "127.0.0.1", () => {
+    writeFileSync(${JSON.stringify(portFile)}, String((server.address() as { port: number }).port));
+  });
+  return () => {};
+}`,
+    );
+    // Fails only once the port is recorded, so the shutdown cannot outrun the listener.
+    const guard = await createPlugin(
+      "guard",
+      `import { existsSync } from "node:fs";
+export default function contribute() {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 10_000;
+  while (!existsSync(${JSON.stringify(portFile)})) {
+    if (Date.now() > deadline) throw new Error("optional never listened");
+    Atomics.wait(pause, 0, 0, 10);
+  }
+  throw new Error("guard exploded");
+}`,
+    );
+    const service = createService(home, {
+      optional: { source: "directory", path: optional },
+      guard: { source: "directory", path: guard, required: true },
+    });
+    // Stops what a regression leaves running, after the assertions have seen it.
+    onTestFinished(() => service.stopAllPlugins());
+
+    await expect(service.start()).rejects.toThrow("guard exploded");
+
+    const port = Number(await readFile(portFile, "utf8"));
+    await waitForProcessExit({ kind: "tcp", port });
+    expect(service.catalog()).toEqual([]);
+  }, 20_000);
 });
 
 async function applyReviewedUpdate(service: PluginService, pluginId: string) {

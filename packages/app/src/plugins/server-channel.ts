@@ -540,6 +540,8 @@ export function createServerPaseoApi(input: {
       if (key === "supportsDrain") {
         return lifetime.signal.aborted ? false : (channel.getClient()?.supportsDrain ?? false);
       }
+      // The channel outlives any one client, so it is never closed; `lifetime` tracks release.
+      if (key === "assertOpen") return () => {};
       if (key === "getLastServerInfoMessage") {
         return () =>
           lifetime.signal.aborted
@@ -575,6 +577,9 @@ export function createServerPaseoApi(input: {
       }
       if (key === "observeHosts") {
         return () => observeBound((client) => client.observeHosts());
+      }
+      if (key === "observeAccessAccounts") {
+        return () => observeBound((client) => client.observeAccessAccounts());
       }
       if (key === "observeAgentBackgroundWork") {
         return (options?: Parameters<DaemonClient["observeAgentBackgroundWork"]>[0]) =>

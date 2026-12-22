@@ -8,9 +8,13 @@ import {
 } from "@getpaseo/client";
 import type { AccessMode } from "@getpaseo/protocol/access";
 import { useFetchQuery } from "@/data/query";
-import { messageOf } from "./message-of";
-import { getAppDeviceKeyStore } from "@/devices/device-key-store";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useAccountDirectory, type Directory } from "@/accounts";
+import { messageOf } from "@/utils/message-of";
+import {
+  useHostRuntimeClient,
+  useHostRuntimeSnapshot,
+  useHostRuntimeStore,
+} from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { DeviceKeyState } from "./model";
 
@@ -44,14 +48,6 @@ export interface DaemonAccess {
   revokeInvitation(invitationId: string): Promise<void>;
 }
 
-export interface Directory {
-  /** The connection this snapshot arrived on. A reconnect can sign in as another account. */
-  epoch: number;
-  snapshot: AccessAccountsSnapshot | null;
-  receivedAtMs: number;
-  error: string | null;
-}
-
 export interface AccessSources {
   epoch: number;
   statusData: AccessStatusResult | undefined;
@@ -76,47 +72,6 @@ export function resolveAccessState(sources: AccessSources): DaemonAccessState {
     accounts: directory.snapshot.accounts,
     invitations: directory.snapshot.invitations,
     directoryReceivedAtMs: directory.receivedAtMs,
-  };
-}
-
-/** The part of the host client that streams the accounts directory. */
-export interface DirectorySource {
-  observeAccessAccounts(listener: (snapshot: AccessAccountsSnapshot) => void): {
-    subscribe(handlers: {
-      snapshot(): void;
-      update(): void;
-      error(cause: unknown): void;
-    }): () => void;
-    ready: Promise<unknown>;
-    release(): Promise<unknown> | void;
-  };
-}
-
-/**
- * Streams the directory of one connection, tagging every answer with that connection's epoch. After
- * the returned function runs nothing is published, so a late answer of a closed connection never
- * lands on the next one.
- */
-export function watchDirectory(
-  source: DirectorySource,
-  epoch: number,
-  publish: (next: Directory) => void,
-): () => void {
-  let active = true;
-  const emit = (directory: Directory) => {
-    if (active) publish(directory);
-  };
-  const fail = (cause: unknown) =>
-    emit({ epoch, snapshot: null, receivedAtMs: 0, error: messageOf(cause) });
-  const observation = source.observeAccessAccounts((snapshot) =>
-    emit({ epoch, snapshot, receivedAtMs: Date.now(), error: null }),
-  );
-  // The listener above receives the answers. This observer reports a failed request or stream.
-  const unsubscribe = observation.subscribe({ snapshot: () => {}, update: () => {}, error: fail });
-  return () => {
-    active = false;
-    unsubscribe();
-    void observation.release();
   };
 }
 
@@ -169,31 +124,35 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
+  const hostRuntime = useHostRuntimeStore();
   const epoch = runtimeSnapshot?.connectionEpoch ?? 0;
-  const [directory, setDirectory] = useState<Directory | null>(null);
-  const [deviceKey, setDeviceKey] = useState<DeviceKeyState>({ status: "loading" });
+  const directory = useAccountDirectory(serverId, enabled);
+  const [keyRead, setKeyRead] = useState<{ serverId: string; publicKeyB64: string | null } | null>(
+    null,
+  );
 
   useEffect(() => {
     let active = true;
     // A device with no readable key cannot be told apart by key. The live session still names it
     // when the host lists clients, so no key is a state, not a failure.
     void (async () => {
-      const publicKeyB64 = await getAppDeviceKeyStore()
-        .peekPublicKeyB64()
-        .catch(() => null);
-      if (active) setDeviceKey({ status: "ready", publicKeyB64 });
+      const publicKeyB64 = await hostRuntime.peekPublicKeyB64(serverId).catch(() => null);
+      if (active) setKeyRead({ serverId, publicKeyB64 });
     })();
     return () => {
       active = false;
     };
-  }, []);
+    // A host saves a new key when it admits this device, so read again after each connection.
+  }, [hostRuntime, serverId, epoch]);
+  const deviceKey = useMemo<DeviceKeyState>(
+    () =>
+      keyRead?.serverId === serverId
+        ? { status: "ready", publicKeyB64: keyRead.publicKeyB64 }
+        : { status: "loading" },
+    [keyRead, serverId],
+  );
 
   const statusQuery = useAccessStatus(serverId, enabled);
-
-  useEffect(() => {
-    if (!enabled || !client) return;
-    return watchDirectory(client, epoch, setDirectory);
-  }, [client, enabled, epoch]);
 
   const requireClient = useCallback(() => {
     if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));

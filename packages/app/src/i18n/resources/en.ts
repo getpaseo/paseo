@@ -2137,6 +2137,19 @@ export const en = {
       hostDisconnected: "Host is not connected",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Edit",
+      title: "Edit profile",
+      name: "Name",
+      avatar: "Avatar",
+      chooseImage: "Choose image",
+      useInitials: "Use initials",
+      save: "Save changes",
+      saved: "Profile updated",
+      imageTooLarge: "Image is too large",
+    },
+  },
   devices: {
     title: "Devices",
     waysToConnect: "Ways to connect",
@@ -2174,7 +2187,7 @@ export const en = {
       role: "Role",
       roleHint: "Owners can invite people and manage access",
       openRouteWarning:
-        "Protection is off. Anyone with this address can connect as an owner until you turn Protection on.",
+        "Access control is off. Anyone with this address can connect as an owner until you enable access control.",
       connection: "Connection",
       direct: "Direct",
       create: "Create invite",
@@ -2198,7 +2211,7 @@ export const en = {
       noLink: "The host's address changed while the invite was created. Try again.",
     },
     access: {
-      title: "Access",
+      title: "Access control",
       passwordLabel: "Password",
       passwordNotSetSummary: "Not set",
       passwordNotSetHint: "Anyone with a pairing link can connect",
@@ -2208,12 +2221,14 @@ export const en = {
       passwordEnvHint: "Controlled by PASEO_PASSWORD on this host",
       yourAccountTitle: "Your account",
       sharedTitle: "Shared access",
-      protectionLabel: "Protection",
-      protectionHint: "Only invited accounts can connect",
-      relayOnlyLabel: "Invite only over relay",
-      relayOnlyHint: "Direct and Tailscale stay open",
-      protectionHintPassword: "Invited accounts and anyone with the password can connect",
-      relayOnlyHintPassword: "Relay needs an invite or the password",
+      enableLabel: "Enable access control",
+      enableHint: "Only invited accounts can connect",
+      enableHintPassword: "Invited accounts and anyone with the password can connect",
+      enableEnvHint: "Controlled by PASEO_PASSWORD",
+      relayUpgradeLabel: "Old relay links still connect without an invite.",
+      relayUpgradeAction: "Require invites over relay",
+      relayLatchWarning:
+        "If you disable access control later, relay connections will still need an invite.",
       roleOwner: "Owner",
       roleCollaborator: "Collaborator",
       deviceCountNone: "No devices",
@@ -2229,12 +2244,13 @@ export const en = {
       inviteeUnnamed: "Invited account",
       loading: "Loading access...",
       loadError: "Could not load access",
-      turnOffProtectionTitle: "Turn off protection?",
-      turnOffProtectionMessage:
-        "Anyone with a link or network access can connect without an invite.",
-      turnOffProtectionConfirm: "Turn off",
-      turnOffProtectionMessagePassword: "Anyone with the password can connect without an invite.",
-      turnOffProtectionRelayNote: "Invite only over relay stays on.",
+      disableTitle: "Disable access control?",
+      disableMessage: "Anyone on your network will be able to connect without an invite.",
+      disableRelayNote: "Relay connections still need an invite.",
+      disableConfirm: "Disable",
+      disableRemovePasswordMessage:
+        "Anyone on your network will be able to connect without an invite, and the host password will be removed.",
+      disabling: "Disabling...",
       otherConnectionsTitle: "Other connections",
       revokeDeviceTitle: "Revoke {{name}}?",
       revokeDeviceMessage: "This device disconnects and loses its access.",
@@ -2243,18 +2259,21 @@ export const en = {
       revokeInviteTitle: "Revoke invite for {{name}}?",
       revokeInviteMessage: "The invite link stops working.",
       revokePasswordNote: "Anyone with the host password can still connect.",
-      protectionError: "Unable to change protection",
+      changeError: "Unable to change access control",
       revokeError: "Unable to revoke",
     },
-    protection: {
-      title: "Turn on protection",
-      intro: "Only invited accounts can connect. Others can reconnect with an invite.",
+    accessImpact: {
+      enableTitle: "Enable access control",
+      enableIntro: "Only invited accounts can connect. Others can reconnect with an invite.",
+      enableConfirm: "Enable access control",
+      enabling: "Enabling...",
+      relayTitle: "Require invites over relay",
+      relayIntro:
+        "Relay connections will need an invite. LAN and Tailscale connections stay open. This can't be undone.",
+      relayConfirm: "Require invites",
+      relayConfirming: "Updating...",
       staysConnected: "Stays connected",
       disconnects: "Disconnects",
-      confirm: "Turn on protection",
-      confirming: "Turning on...",
-      introPassword:
-        "Invited accounts and anyone with the password can connect. Others can reconnect with an invite or the password.",
       clientsLoading: "Checking who is connected...",
       clientsUnavailable: "Could not check who is connected. Some connections may disconnect.",
     },
@@ -2272,10 +2291,15 @@ export const en = {
       hide: "Hide password",
       setInfo:
         "Other remote devices disconnect immediately and will need this password. This device stays connected.",
+      setInfoAccessControl:
+        "A password keeps access control on. Devices with their own access stay connected. Other remote connections disconnect immediately and need the password or an invite. This device stays connected.",
       changeInfo:
         "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      changeInfoAccessControl:
+        "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
+      removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",
       fields: {
         current: "Current password",
         new: "New password",
@@ -2399,15 +2423,25 @@ export const en = {
     },
     inviteRequired: {
       title: "Invite required",
-      description: "{{hostName}} only accepts invited accounts. Ask an owner for an invite.",
+      description: "Only invited accounts can use {{hostName}}. Ask an owner for an invite.",
     },
     accessRevoked: {
       title: "Access revoked",
       description: "An owner removed your access to this host. Ask them for a new invite.",
     },
-    deviceNotRecognized: {
-      title: "Device not recognized",
-      description: "{{hostName}} does not recognize this device. Ask an owner for a new invite.",
+    deviceRevoked: {
+      title: "Device access revoked",
+      description:
+        "This device no longer has access to {{hostName}}. Ask an owner for a new invite.",
+    },
+    deviceNotVerified: {
+      title: "Device verification failed",
+      description:
+        "This device could not be verified by {{hostName}}. Ask an owner for a new invite.",
+    },
+    inviteUsed: {
+      title: "Invite already used",
+      description: "This invite was already used or cancelled. Ask an owner for a new one.",
     },
     inviteExpired: {
       title: "Invite expired",
@@ -2435,6 +2469,7 @@ export const en = {
       pairLink: "Paste invite link",
       scanQr: "Scan QR code",
       checkForUpdates: "Check for updates",
+      openSignIn: "Sign in",
     },
     passwordSheet: {
       title: "Password for {{hostName}}",
@@ -2446,6 +2481,7 @@ export const en = {
     },
   },
   pairing: {
+    unknownHost: "this host",
     hostPassword: {
       title: "Password for {{host}}",
       label: "Host password",
@@ -3037,6 +3073,11 @@ export const en = {
         description: "Receive notifications from agents, terminals, and plugins on this device",
         pausedDescription: "All notifications, including plugins, are paused on this device",
       },
+      hidePreviews: {
+        label: "Hide notification previews",
+        description: "Send generic push alerts without message or command text",
+        info: "Mobile push notifications travel through Expo and Google or Apple push servers unencrypted. Turn this on to keep code, prompts, paths, and plugin details on your device.",
+      },
       events: {
         title: "Events",
         agentPermission: {
@@ -3071,6 +3112,9 @@ export const en = {
       legacyHostTitle: "Update host for push preferences",
       legacyHostHint:
         "Update connected hosts to sync custom push notification preferences from this device",
+      legacyHidePreviewsHostTitle: "Update host to hide previews",
+      legacyHidePreviewsHostHint:
+        "Update connected hosts so push notifications strip previews before leaving your machine",
       desktop: {
         title: "System",
       },

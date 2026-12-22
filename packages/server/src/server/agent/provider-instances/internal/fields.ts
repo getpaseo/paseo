@@ -1,3 +1,4 @@
+import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 
@@ -60,4 +61,30 @@ export function missingRequiredSecrets(
         field.type === "secret" && field.required && storedSecret(secrets, field.key) === undefined,
     )
     .map((field) => field.key);
+}
+
+/** What hooks see for an instance: the settings the schema accepts and the secrets of visible fields. */
+export type InstanceContextResult =
+  | { settings: Record<string, JsonValue>; secrets: Record<string, string> }
+  | { invalid: string; cause: unknown };
+
+/**
+ * Apply the settings schema, then show hooks only the secrets of fields visible under the parsed
+ * settings. Daemon-side and worker-side hooks both build their context here, so the same plugin
+ * sees the same keys wherever it runs.
+ */
+export function buildInstanceContext(input: {
+  instanceSettings: ProviderInstanceHooks["instanceSettings"];
+  settings: Record<string, JsonValue>;
+  stored: Readonly<Record<string, string>>;
+}): InstanceContextResult {
+  const { instanceSettings, settings, stored } = input;
+  const parsed = instanceSettings
+    ? instanceSettings.schema.safeParse(settings)
+    : { success: true as const, data: settings };
+  if (!parsed.success) return { invalid: parsed.error.message, cause: parsed.error };
+  return {
+    settings: parsed.data,
+    secrets: visibleSecrets(instanceSettings?.fields ?? [], parsed.data, stored),
+  };
 }
