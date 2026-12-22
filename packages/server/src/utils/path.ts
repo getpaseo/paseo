@@ -146,20 +146,25 @@ export function isPathInsideRoot(root: string, candidate: string): boolean {
   return getRelativePathInsideRoot(root, candidate) !== null;
 }
 
-export function normalizePathForIdentity(value: string): string {
-  return identifyPath(value, resolveSyncRealpath);
+export function normalizePathForIdentity(
+  value: string,
+  resolver: SyncRealpath = realpathSync,
+): string {
+  return identifyPath(value, (path) => resolveSyncRealpath(path, resolver));
 }
 
 /**
  * `normalizePathForIdentity` for many paths at once: a shared parent is resolved once, and a missing
  * directory costs no thrown error.
  */
-export function createPathIdentityResolver(): (value: string) => string {
+export function createPathIdentityResolver(
+  resolver: SyncRealpath = realpathSync,
+): (value: string) => string {
   const resolved = new Map<string, string | null>();
   function lookup(path: string): string | null {
     let target = resolved.get(path);
     if (target === undefined) {
-      target = existsSync(path) ? resolveSyncRealpath(path) : null;
+      target = existsSync(path) ? resolveSyncRealpath(path, resolver) : null;
       resolved.set(path, target);
     }
     return target;
@@ -303,16 +308,13 @@ function resolveRealpathVariants(value: string): string[] {
   return variants.filter((variant) => variant !== null);
 }
 
-interface SyncRealpath {
+export interface SyncRealpath {
   (path: string): string;
   native(path: string): string;
 }
 
 /** One canonical spelling. The slower JavaScript resolver runs only when the native one fails. */
-export function resolveSyncRealpath(
-  value: string,
-  resolver: SyncRealpath = realpathSync,
-): string | null {
+function resolveSyncRealpath(value: string, resolver: SyncRealpath): string | null {
   return tryRealpath(resolver.native, value) ?? tryRealpath(resolver, value);
 }
 

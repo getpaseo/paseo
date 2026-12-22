@@ -14,6 +14,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { createTempDir as createTestTempDir } from "../../test-utils/temp-dir.js";
 import { runGitCommand, snapshotGitCommandRuntimeMetrics } from "../../utils/run-git-command.js";
 import {
   createExplorerEntry,
@@ -39,7 +40,7 @@ async function createTempDir(prefix: string): Promise<string> {
 }
 
 async function createCrowdedDir(entryCount: number): Promise<string> {
-  const root = await createTempDir("paseo-file-explorer-crowded-");
+  const root = await createTestTempDir("paseo-file-explorer-crowded-");
   await Promise.all(
     Array.from({ length: entryCount }, (_, index) => writeFile(path.join(root, `${index}`), "")),
   );
@@ -64,14 +65,10 @@ describe("file explorer service", () => {
       realpath: (target) => count(realpath(target)),
       stat: (target) => count(stat(target)),
     };
-    try {
-      const listing = await listDirectoryEntries({ root, entryFileSystem });
+    const listing = await listDirectoryEntries({ root, entryFileSystem });
 
-      expect(listing.entries).toHaveLength(50);
-      expect(peak).toBe(16);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    expect(listing.entries).toHaveLength(50);
+    expect(peak).toBe(16);
   });
 
   it("fails the listing when entry lookups run out of file descriptors", async () => {
@@ -81,13 +78,9 @@ describe("file explorer service", () => {
       stat: () =>
         Promise.reject(Object.assign(new Error("too many open files"), { code: "EMFILE" })),
     };
-    try {
-      await expect(listDirectoryEntries({ root, entryFileSystem })).rejects.toMatchObject({
-        code: "EMFILE",
-      });
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    await expect(listDirectoryEntries({ root, entryFileSystem })).rejects.toMatchObject({
+      code: "EMFILE",
+    });
   });
 
   it("atomically writes an existing text file at the expected revision", async () => {

@@ -171,7 +171,7 @@ async function collectExcludedRoots(
   projectRegistry: Pick<ProjectRegistry, "list">,
 ): Promise<Set<string>> {
   const home = homedir();
-  const excluded = new Set([home, parse(home).root].map(normalizePathForIdentity));
+  const excluded = new Set([home, parse(home).root].map((path) => normalizePathForIdentity(path)));
   for (const project of await projectRegistry.list()) {
     if (!project.archivedAt) {
       excluded.add(normalizePathForIdentity(project.rootPath));
