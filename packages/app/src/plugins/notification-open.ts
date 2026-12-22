@@ -3,7 +3,6 @@ import type {
   PluginNotificationOpenContext,
   PluginNotificationOpenEvent,
 } from "@getpaseo/plugin/client";
-import { requestPromptJump } from "@/agent-stream/chat-outline/prompt-jump-requests";
 import type { NotificationOpenTarget } from "@/notification-open/model";
 import { buildHostRootRoute, parseServerIdFromPathname } from "@/utils/host-routes";
 import { createPluginCapabilities } from "./actions";
@@ -28,7 +27,7 @@ export interface PluginNotificationOpenDependencies {
   createCapabilities?: (plugin: InstalledPlugin) => PluginCommandCapabilities;
   isHostRegistered?: (serverId: string) => boolean;
   focusHost?: (serverId: string) => void;
-  openAgent: (input: { serverId: string; agentId: string }) => string | void;
+  openAgent: (input: { serverId: string; agentId: string; seq?: number }) => string | void;
   openWorkspace: (input: { serverId: string; workspaceId: string }) => string | void;
   openRoute: (route: string) => void;
   onError?: (error: unknown, context: { serverId: string; pluginId: string }) => void;
@@ -184,8 +183,7 @@ export async function openPluginNotification(
       navigation: {
         openAgent: ({ agentId, serverId: targetServerId, focusHost, seq }) => {
           const resolvedServerId = targetServerId ?? target.serverId;
-          if (seq !== undefined) requestPromptJump({ serverId: resolvedServerId, agentId, seq });
-          const route = deps.openAgent({ serverId: resolvedServerId, agentId });
+          const route = deps.openAgent({ serverId: resolvedServerId, agentId, seq });
           if (focusHost) {
             focusRouteHost(route, resolvedServerId);
           }

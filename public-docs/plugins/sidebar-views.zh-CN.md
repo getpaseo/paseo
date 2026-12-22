@@ -58,7 +58,7 @@ export default function contribute(client: PluginClientContext) {
 
 注册后，用户可以在**设置 → 侧边栏 → 侧边栏视图**中选择该视图。安装插件不会切换当前视图。页眉导航、插件页眉项、提示区域和页脚保持可见。所选视图缺失或被禁用时，显示默认视图。视图抛出异常时，显示带有**使用默认视图**按钮的占位界面。
 
-视图同时展示所有已连接主机的数据。`active.workspace` 和 `active.agent` 是引用或 `null`。将引用传给 `navigation.openWorkspace`、`openAgent`、`openTerminal` 或 `openProject`；`openProject` 打开新建工作区流程。`openAgent(ref, { seq })` 还会让聊天滚动到该智能体的某条提示；见[界面和侧边栏项](/docs/reference/plugins#screens-and-sidebar-items)中的 `seq`。导航会关闭紧凑布局的侧边栏。如果插件自行执行导航，完成后调用 `dismiss()`。
+视图同时展示所有已连接主机的数据。`active.workspace` 和 `active.agent` 是引用或 `null`。将引用传给 `navigation.openWorkspace`、`openAgent`、`openTerminal` 或 `openProject`；`openProject` 打开新建工作区流程。`openAgent(ref, { seq })` 还会[将聊天滚动到某条提示](/docs/reference/plugins#screens-and-sidebar-items)。导航会关闭紧凑布局的侧边栏。如果插件自行执行导航，完成后调用 `dismiss()`。
 
 ## 查询引用，逐行读取 {#query-refs-read-each-row}
 

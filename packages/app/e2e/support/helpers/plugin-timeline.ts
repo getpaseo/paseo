@@ -151,6 +151,47 @@ export default function contribute(client) {
 }`;
 }
 
+export const PROMPT_INDEX_PLUGIN_ID = "prompt-index-e2e";
+
+/** A screen listing an agent's prompts; pressing one opens the agent there. */
+export function promptIndexClientSource(agentId: string): string {
+  return `import React, { useEffect, useState } from "react";
+import { Pressable, ScrollView, Text } from "react-native";
+import { usePaseo } from "@getpaseo/plugin/client";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
+
+const agentId = ${JSON.stringify(agentId)};
+
+function PromptIndex({ navigation }) {
+  const paseo = usePaseo();
+  const [prompts, setPrompts] = useState([]);
+  useEffect(() => {
+    void paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 200 }).then((page) =>
+      setPrompts(page.entries.filter((entry) => entry.item.type === "user_message")),
+    );
+  }, [paseo]);
+  return (
+    <ScrollView>
+      {prompts.map(({ item, seqStart }) => (
+        <Pressable key={seqStart} role="button" onPress={() => navigation.openAgent({ agentId, seq: seqStart })}>
+          <Text>{item.text}</Text>
+        </Pressable>
+      ))}
+    </ScrollView>
+  );
+}
+
+function PromptIndexItem({ openScreen }) {
+  return <SidebarRow icon="List" onPress={() => openScreen({ screenId: "prompts" })} />;
+}
+
+export default function contribute(client) {
+  client.addScreen({ id: "prompts", title: "Prompt index", Component: PromptIndex });
+  client.addSidebarHeaderItem({ id: "prompts", title: "Prompt index", Component: PromptIndexItem });
+  return () => {};
+}`;
+}
+
 export async function withDirectoryPlugin(options: {
   pluginId: string;
   source: string;

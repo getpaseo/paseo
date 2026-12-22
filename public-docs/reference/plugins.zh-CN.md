@@ -2025,11 +2025,11 @@ export default function contribute(client: PluginClientContext) {
 | `openScreen` | 在该界面所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。需要高于 0.19.1 的 Paseo 应用；请在 [`requirements.app`](#requirements) 中声明应用版本要求，或在旧版应用上先检查 `typeof openScreen === "function"`。                                       |
 | `navigation` | 可选的客户端导航。`openAgent({ agentId, serverId? })` 和 `openWorkspace({ workspaceId, serverId? })` 在 `serverId` 上打开目标，省略时在所选主机上打开。`openBrowser({ url, workspaceId, serverId? })` 仅在 Electron 上可用；见[链接和浏览器](#external-links-and-workspace-browsers)。 |
 
-向 `openAgent` 传入 `seq`，可以在打开智能体时让聊天滚动到它的某条提示。`seq` 是 [`agent.timeline.refetch()`](/docs/reference/sdk#timeline-handle) 返回的 `user_message` 条目的 `seqStart`。提示尚未加载时，Paseo 会像聊天大纲一样先加载它附近的历史，无论大纲是否显示。滚动只在网页版和桌面应用中生效，并且主机需要支持聊天大纲；其他情况下只打开智能体，不滚动。`seq` 不是非负整数时，会在导航前抛出错误。[侧边栏视图](/docs/plugins/sidebar-views)以 `navigation.openAgent(ref, { seq })` 传入同一选项，通知点击处理函数也可以向它的 `navigation.openAgent` 传入 `seq`。请将应用的最低版本提高到加入 `seq` 的版本：清单中有 `requirements.app` 时修改它，否则修改 `requirements.paseo`（参见 [requirements](#requirements)）。该版本尚未确定。
+**未发布的 API。** 向 `openAgent` 传入 `seq`，可以将聊天滚动到用户的某条提示：它是 [`agent.timeline.refetch()`](/docs/reference/sdk#timeline-handle) 返回的 `user_message` 条目的 `seqStart`。需要时会先加载更早的历史。不支持聊天大纲的主机只打开智能体，不滚动。发布插件前，请将 `requirements.paseo` 设为引入 `seq` 的版本。
 
 ```ts
-const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 100 });
-const prompt = page.entries.find((entry) => entry.item.type === "user_message");
+const { entries } = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail" });
+const prompt = entries.find((entry) => entry.item.type === "user_message");
 if (prompt) navigation?.openAgent({ agentId, seq: prompt.seqStart });
 ```
 

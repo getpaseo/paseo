@@ -29,7 +29,7 @@ import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
 import { useTranslation } from "react-i18next";
-import type { StreamItem } from "@/types/stream";
+import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
@@ -70,6 +70,9 @@ import {
   createHistoryStartSettleScheduler,
   type HistoryStartSettleScheduler,
 } from "./history-start-settle-scheduler";
+
+// Keeps a jumped-to message's text below the floating header's fade.
+const JUMP_TOP_GAP = 32;
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -548,6 +551,32 @@ function NativeStreamViewport(
     [endPinMode],
   );
   const topOverlayInset = useStreamTopOverlayInset();
+  const [jumpMessageId, setJumpMessageId] = useState<string | null>(null);
+  // Android runs a scroll before the rows still waiting to mount, and mounting them then moves the
+  // offset. So the jump repeats until a scroll event reports the list's full height as mounted.
+  const landJump = useStableEvent((mountedHeight: number | null) => {
+    const list = listRef.current;
+    if (jumpMessageId === null || !isListPlaced || !list) return;
+    // The end pin would hold the offset at the end. This runs again in the commit that drops it.
+    if (isEndPinned) {
+      cancelDisclosureHold();
+      bottomAnchorController.detachByUser();
+      return;
+    }
+    const index = rows.findIndex((item) => getStreamItemMessageId(item) === jumpMessageId);
+    if (index >= 0) {
+      void list.scrollToIndex({
+        index,
+        animated: false,
+        viewPosition: 0,
+        viewOffset: topOverlayInset + JUMP_TOP_GAP,
+      });
+    }
+    const isMounted =
+      mountedHeight !== null && Math.abs(list.getState().contentLength - mountedHeight) <= 1;
+    if (index < 0 || isMounted) setJumpMessageId(null);
+  });
+  useLayoutEffect(() => landJump(null), [isEndPinned, isListPlaced, jumpMessageId, landJump]);
   // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
   // not holding the offset (docs/agent-stream-disclosure.md).
   const listContentContainerStyle = useMemo(
@@ -572,6 +601,7 @@ function NativeStreamViewport(
   useEffect(() => {
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
+        setJumpMessageId(null);
         bottomAnchorController.requestLocalAnchor({
           agentId,
           reason,
@@ -581,6 +611,7 @@ function NativeStreamViewport(
         bottomAnchorController.prepareForStickyViewportChange();
       },
       holdRow,
+      scrollToMessage: setJumpMessageId,
     };
     viewportRef.current = handle;
     return () => {
@@ -713,6 +744,7 @@ function NativeStreamViewport(
         scrollDelta: contentOffset.y - previousOffsetY,
       });
     }
+    landJump(contentSize.height);
   });
 
   const handleScrollBeginDrag = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -725,6 +757,7 @@ function NativeStreamViewport(
     // no row LegendList may anchor a history page on. The gesture's end decides following.
     cancelDisclosureHold();
     bottomAnchorController.beginUserScroll();
+    setJumpMessageId(null);
     historyStartPagination.rearm();
     // The reserve follows the gesture. Expanding the buffer here shifted the measured
     // content and returned the viewport to the end during an Android fling.
@@ -806,6 +839,7 @@ function NativeStreamViewport(
     };
     endHold?.distance.noteContentSize(streamViewportMetricsRef.current);
     bottomAnchorController.handleContentSizeChange();
+    landJump(null);
     // Content growing below a detached viewport moves the end away without a scroll event.
     if (
       bottomAnchorController.mode === "detached" &&

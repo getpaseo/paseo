@@ -6,7 +6,6 @@ import { router } from "expo-router";
 import { useMemo, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { requestPromptJump } from "@/agent-stream/chat-outline/prompt-jump-requests";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useSidebarListBottomInsets } from "@/components/sidebar/sidebar-list-scroll";
 import { Button } from "@/components/ui/button";
@@ -17,6 +16,7 @@ import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { useSessionStore } from "@/stores/session-store";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
@@ -189,13 +189,11 @@ function SidebarView({
           toast.error(t("sidebar.view.agentUnavailable"));
           return;
         }
-        if (options?.seq !== undefined) {
-          requestPromptJump({ serverId: ref.hostId, agentId: ref.id, seq: options.seq });
-        }
-        navigateToWorkspace({
+        navigateToAgent({
           serverId: ref.hostId,
           workspaceId: agent.workspace.id,
-          target: { kind: "agent", agentId: ref.id },
+          agentId: ref.id,
+          seq: options?.seq,
         });
         dismiss();
       },

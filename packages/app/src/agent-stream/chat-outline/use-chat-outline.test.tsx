@@ -30,29 +30,6 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-const revealNothing = () => false;
-
-function createViewport() {
-  const scrollToMessage = vi.fn();
-  const handle: StreamViewportHandle = {
-    scrollToBottom: vi.fn(),
-    prepareForViewportChange: vi.fn(),
-    holdRow: vi.fn(),
-    scrollToMessage,
-  };
-  return { scrollToMessage, viewportRef: { current: handle } };
-}
-
-function promptItem(seq: number) {
-  return {
-    id: `prompt-${seq}`,
-    kind: "user_message" as const,
-    text: "prompt",
-    timestamp: new Date(seq),
-    timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
-  };
-}
-
 describe("useChatOutline", () => {
   beforeEach(() => {
     runtime.listAgentTimelinePrompts.mockReset();
@@ -327,7 +304,7 @@ describe("useChatOutline", () => {
     await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("older-prompt"));
   });
 
-  it("reveals a fetched prompt that lands outside the mounted history window", async () => {
+  it.each([true, false])("reveals a fetched prompt, rail enabled: %s", async (enabled) => {
     runtime.listAgentTimelinePrompts.mockResolvedValue({
       epoch: "epoch-1",
       prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "prompt" }],
@@ -359,7 +336,7 @@ describe("useChatOutline", () => {
           timelineEpoch: "epoch-1",
           tail,
           head: [],
-          enabled: true,
+          enabled,
           viewportRef,
           onJumpError: vi.fn(),
           mountedHistoryMessageIds,
@@ -373,7 +350,7 @@ describe("useChatOutline", () => {
       },
     );
 
-    await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+    await waitFor(() => expect(result.current.prompts).toHaveLength(enabled ? 1 : 0));
     act(() => result.current.jumpToPrompt(1));
     await waitFor(() => expect(runtime.fetchAgentTimeline).toHaveBeenCalledOnce());
 
@@ -426,68 +403,5 @@ describe("useChatOutline", () => {
     await waitFor(() => expect(result.current.prompts).toHaveLength(1));
     await act(async () => result.current.jumpToPrompt(2));
     expect(scrollToMessage).toHaveBeenCalledWith("live-prompt");
-  });
-
-  it("jumps to a loaded prompt with the rail disabled, without the prompt index", async () => {
-    const { scrollToMessage, viewportRef } = createViewport();
-    const { result } = renderHook(() =>
-      useChatOutline({
-        agentId: "agent-1",
-        serverId: "server-1",
-        timelineEpoch: "epoch-1",
-        tail: [promptItem(3)],
-        head: [],
-        enabled: false,
-        viewportRef,
-        onJumpError: vi.fn(),
-        mountedHistoryMessageIds: new Set(["prompt-3"]),
-        revealLoadedMessage: revealNothing,
-      }),
-    );
-
-    await act(async () => result.current.jumpToPrompt(3));
-    expect(scrollToMessage).toHaveBeenCalledWith("prompt-3");
-    expect(runtime.fetchAgentTimeline).not.toHaveBeenCalled();
-    expect(runtime.listAgentTimelinePrompts).not.toHaveBeenCalled();
-    expect(result.current.prompts).toEqual([]);
-  });
-
-  it("loads an unloaded prompt with the rail disabled through the timeline epoch", async () => {
-    const fetch = deferred<void>();
-    runtime.fetchAgentTimeline.mockReturnValue(fetch.promise);
-    const { scrollToMessage, viewportRef } = createViewport();
-    const { result, rerender } = renderHook(
-      ({ tail, mounted }) =>
-        useChatOutline({
-          agentId: "agent-1",
-          serverId: "server-1",
-          timelineEpoch: "epoch-1",
-          tail,
-          head: [],
-          enabled: false,
-          viewportRef,
-          onJumpError: vi.fn(),
-          mountedHistoryMessageIds: mounted,
-          revealLoadedMessage: revealNothing,
-        }),
-      { initialProps: { tail: [promptItem(90)], mounted: new Set(["prompt-90"]) } },
-    );
-
-    act(() => result.current.jumpToPrompt(5));
-    await waitFor(() => expect(runtime.fetchAgentTimeline).toHaveBeenCalledOnce());
-    expect(runtime.fetchAgentTimeline).toHaveBeenCalledWith(
-      "server-1",
-      "agent-1",
-      expect.objectContaining({ cursor: { epoch: "epoch-1", seq: 26 }, mergeWindow: true }),
-    );
-    expect(scrollToMessage).not.toHaveBeenCalled();
-
-    rerender({
-      tail: [promptItem(5), promptItem(90)],
-      mounted: new Set(["prompt-5", "prompt-90"]),
-    });
-    await waitFor(() => expect(scrollToMessage).toHaveBeenCalledWith("prompt-5"));
-    expect(runtime.listAgentTimelinePrompts).not.toHaveBeenCalled();
-    await act(async () => fetch.resolve());
   });
 });

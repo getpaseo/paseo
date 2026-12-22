@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
-import {
-  requestPromptJump,
-  takePromptJump,
-} from "@/agent-stream/chat-outline/prompt-jump-requests";
 import { createPluginHostNavigation } from "./host-navigation-model";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
 
@@ -34,35 +30,9 @@ describe("plugin host navigation", () => {
         browsers.push(initialUrl);
         return { browserId: `browser-${browsers.length}` };
       },
-      requestPromptJump,
     });
     return { navigation, destinations, browsers, workspaces, focusedHosts };
   }
-
-  it("files a prompt jump for the agent's chat on the destination host", () => {
-    const { navigation, destinations } = setup(false);
-    navigation.openAgent({ agentId: "agent-1", seq: 12 });
-    navigation.openAgent({ serverId: " remote ", agentId: "agent-2", seq: 0 });
-
-    expect(destinations).toEqual([
-      { serverId: "selected", agentId: "agent-1" },
-      { serverId: " remote ", agentId: "agent-2" },
-    ]);
-    expect(takePromptJump("selected", "agent-1")).toBe(12);
-    expect(takePromptJump("remote", "agent-2")).toBe(0);
-    expect(takePromptJump("remote", "agent-2")).toBeUndefined();
-  });
-
-  it("rejects a seq that is not a timeline position before navigating", () => {
-    const { navigation, destinations } = setup(false);
-    for (const seq of [-1, 1.5, Number.NaN]) {
-      expect(() => navigation.openAgent({ agentId: "agent-1", seq })).toThrow(
-        "seq must be a non-negative integer.",
-      );
-    }
-    expect(destinations).toEqual([]);
-    expect(takePromptJump("selected", "agent-1")).toBeUndefined();
-  });
 
   it("focuses the destination host and clears filters that could hide its workspace", () => {
     useSidebarViewStore.setState({
@@ -72,9 +42,9 @@ describe("plugin host navigation", () => {
       labelFilter: { labels: ["urgent"] },
     });
     const { navigation, destinations, focusedHosts } = setup(false);
-    navigation.openAgent({ serverId: "remote", agentId: "agent-2", focusHost: true });
+    navigation.openAgent({ serverId: "remote", agentId: "agent-2", focusHost: true, seq: 12 });
     expect(focusedHosts).toEqual(["remote"]);
-    expect(destinations).toEqual([{ serverId: "remote", agentId: "agent-2" }]);
+    expect(destinations).toEqual([{ serverId: "remote", agentId: "agent-2", seq: 12 }]);
     expect(useSidebarViewStore.getState()).toMatchObject({
       groupMode: "status",
       hostFilters: ["remote"],
@@ -200,7 +170,6 @@ describe("plugin host navigation", () => {
       openWorkspace: unavailable,
       createBrowser: unavailable,
       focusHost: (serverId) => focusedHosts.push(serverId),
-      requestPromptJump,
     });
     expect(() => navigation.openAgent({ agentId: "missing", focusHost: true })).toThrow(
       "Target unavailable",

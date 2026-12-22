@@ -93,7 +93,7 @@ import { renderStreamRow, type RenderStreamItem } from "./stream-row";
 import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
-import { usePromptJumpRequests } from "@/agent-stream/chat-outline/prompt-jump-requests";
+import { usePromptJump } from "@/agent-stream/chat-outline/prompt-jump";
 import { CHAT_COLUMN_RAIL_DATASET, useChatOutlineRail } from "@/chat-rail";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
@@ -734,19 +734,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       mountedHistoryMessageIds,
       revealLoadedMessage: revealLoadedHistory,
     });
-    // Jumps reuse the outline's timeline pages. Only the web viewport can scroll to a message.
-    const supportsPromptJumps = useSessionStore(
-      (state) =>
-        isWeb &&
-        state.sessions[resolvedServerId]?.serverInfo?.features?.agentTimelinePromptIndex === true,
-    );
-    usePromptJumpRequests({
+    usePromptJump({
       serverId: resolvedServerId,
       agentId,
-      timelineEpoch,
-      historyReady: isAuthoritativeHistoryReady,
-      active: isActive,
-      canJump: supportsPromptJumps,
+      ready: timelineEpoch !== null && isAuthoritativeHistoryReady && isActive,
       jump: chatOutline.jumpToPrompt,
     });
 

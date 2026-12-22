@@ -11,6 +11,8 @@ export interface NavigateToAgentInput {
   pin?: boolean;
   /** Opens the agent with its composer, where a compact layout would show a sheet without one. */
   asTab?: boolean;
+  /** Scrolls the chat to the prompt at this timeline position. */
+  seq?: number;
 }
 
 export interface AgentNavTarget {

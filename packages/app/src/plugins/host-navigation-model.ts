@@ -6,12 +6,11 @@ import { isHttpUrl } from "@/utils/http-url";
 interface HostNavigationOwner {
   browserAvailable: boolean;
   isHostRegistered(serverId: string): boolean;
-  openAgent(input: { serverId: string; agentId: string }): string;
+  openAgent(input: { serverId: string; agentId: string; seq?: number }): string;
   openWorkspace(input: NavigateToWorkspaceInput): string;
   resolveWorkspace(input: { serverId: string; workspaceId: string }): string | null;
   createBrowser(input: { initialUrl: string }): { browserId: string };
   focusHost(serverId: string): void;
-  requestPromptJump(input: { serverId: string; agentId: string; seq: number }): void;
 }
 
 export function createPluginHostNavigation(
@@ -28,10 +27,7 @@ export function createPluginHostNavigation(
   return {
     supportsFocusHost: true,
     openAgent: ({ agentId, serverId: targetServerId, focusHost, seq }) => {
-      if (seq !== undefined) {
-        owner.requestPromptJump({ serverId: targetServerId ?? serverId, agentId, seq });
-      }
-      const route = owner.openAgent({ serverId: targetServerId ?? serverId, agentId });
+      const route = owner.openAgent({ serverId: targetServerId ?? serverId, agentId, seq });
       if (focusHost) focusRouteHost(route);
     },
     openWorkspace: ({ workspaceId, serverId: targetServerId, focusHost }) => {

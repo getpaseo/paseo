@@ -447,6 +447,28 @@ describe("NativeStreamViewport", () => {
     expect(effectiveOpacity(firstRow!)).toBe(1);
   });
 
+  it("scrolls a list following its end to a message", async () => {
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    await act(async () => {
+      root.render(
+        renderShortHistoryViewport({
+          strategy: createNativeStreamStrategy(),
+          viewportRef,
+          agentId: "agent-1",
+          rows: makeRows(SHORT_ROW_COUNT),
+          revealInitialHistory: true,
+          suppressInitialHide: false,
+        }),
+      );
+    });
+
+    act(() => viewportRef.current?.scrollToMessage?.("msg-10"));
+
+    const top = (testId: string) =>
+      host.querySelector(`[data-testid="${testId}"]`)?.getBoundingClientRect().top ?? 0;
+    await expect.poll(() => top("native-row-msg-10") - top("agent-chat-scroll")).toBe(32);
+  });
+
   it("commits nothing while a reader scrolls between the thresholds", async () => {
     const strategy = createNativeStreamStrategy();
     const rows = makeRows(SHORT_ROW_COUNT);

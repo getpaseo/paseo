@@ -219,7 +219,7 @@ describe("openPluginNotification", () => {
         handlers: [
           ({ event, navigation }) => {
             if (typeof event.data?.agentId === "string") {
-              navigation.openAgent({ agentId: event.data.agentId, focusHost: true });
+              navigation.openAgent({ agentId: event.data.agentId, focusHost: true, seq: 12 });
             }
           },
         ],
@@ -228,7 +228,7 @@ describe("openPluginNotification", () => {
     harness.registry.setCatalogStatus("srv-1", "ready");
 
     await pending;
-    expect(harness.agents).toEqual([{ serverId: "srv-1", agentId: "agent-99" }]);
+    expect(harness.agents).toEqual([{ serverId: "srv-1", agentId: "agent-99", seq: 12 }]);
     expect(harness.focusedHosts).toEqual(["srv-1"]);
   });
 

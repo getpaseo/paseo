@@ -68,9 +68,9 @@ A view that throws shows a placeholder with **Use default view**.
 
 The view renders once across connected hosts. `active.workspace` and `active.agent` are refs or
 `null`. Use `navigation.openWorkspace`, `openAgent`, `openTerminal` or `openProject` with a ref;
-`openProject` starts the new workspace flow. `openAgent(ref, { seq })` also scrolls the chat to
-one of the agent's prompts; see `seq` in [Screens and sidebar items](/docs/reference/plugins#screens-and-sidebar-items).
-Navigation closes the compact sidebar. Call `dismiss()` after navigation you implement yourself.
+`openProject` starts the new workspace flow. `openAgent(ref, { seq })` also
+[scrolls the chat to a prompt](/docs/reference/plugins#screens-and-sidebar-items). Navigation closes
+the compact sidebar. Call `dismiss()` after navigation you implement yourself.
 
 ## Query refs, read each row
 
