@@ -1351,6 +1351,40 @@ export default function contribute(client: PluginClientContext) {
 
 Cleanup can be async. Release timers, watchers, sockets, and other resources created by the plugin. Reload, disable, and removal dispose the affected installation. Stopping a server plugin also closes its daemon session and stops its subprocess. Client installations follow [Hosts and lifecycle](#hosts-and-lifecycle), including retention during a temporary disconnect.
 
+### Server entry {#server-entry}
+
+**Unreleased API.** Set `requirements.paseo` to the release that introduces `server.dataDir`,
+`server.host`, and async server entries before publishing your plugin.
+
+The server entry can be `async`. Load saved state or open a database there, before you register
+handlers:
+
+```ts
+// index.server.ts
+import { appendFile } from "node:fs/promises";
+import path from "node:path";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+
+export default async function contribute(server: PluginServerContext) {
+  const log = path.join(server.dataDir, "starts.log");
+  await appendFile(log, `${new Date().toISOString()} ${server.host.id}\n`);
+  return () => {};
+}
+```
+
+Paseo waits for the returned promise before the plugin is ready. A rejection, or a result that is
+not a cleanup function, fails the load. The entry has 30 seconds, and daemon startup waits for it,
+so do slow network work in the background.
+
+`server.dataDir` is your plugin's writable directory on this daemon,
+`<PASEO_HOME>/plugin-data/<pluginId>`. It exists before the server entry runs. Paseo never deletes
+it: it survives reload, disable, update, and removal, so a reinstall under the same plugin ID finds
+its data.
+
+`server.host` is `{ id, label }` for the daemon running the plugin. `id` is the same value client
+code reads as `host.id`. `label` is the host name that `paseo.hosts.list()` reports. Each app can
+rename its saved hosts, so a client's `host.label` may differ.
+
 ## Notifications {#notifications}
 
 **Requires Paseo 0.18.** Call `server.notifications.send()` from a server hook, RPC handler, or background watcher—or `notifications.send()` from an [agent tool](#attach-tools-to-agents) via `AgentToolContext`—to notify the user on their active desktop/web client or via mobile push when away.
@@ -5118,7 +5152,7 @@ Inputs are parsed once in the plugin process; outputs are parsed once on the cli
 
 Inside an RPC or subscription handler, `context` carries `{ paseo, account, origin }`:
 
-- `context.paseo` acts as the calling `account` over the daemon's IPC channel. The daemon enforces the caller's live permissions (intersected with its session ceiling) and stamps the caller's account automatically. Changes to the caller's permissions or revocation take effect immediately, including mid-subscription.
+- `context.paseo` acts as the calling `account` over the daemon's IPC channel. The daemon enforces the caller's live permissions (intersected with its session ceiling) and stamps the caller's account automatically. Changes to the caller's permissions or revocation take effect immediately, including mid-subscription. It works until the RPC handler returns, or until the subscription is released. Later calls on it, or on a handle you got from it, fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
 - `context.account` is the calling `PluginAccount` (`{ id, service, label, permissions, metadata }`).
 - `context.origin` is the `PluginCallOrigin` (`{ sessionId?, agentId?, scheduleId?, transport? }`).
 

@@ -71,6 +71,7 @@ import type {
   DaemonUpdateResponseSchema,
   ActiveTurnBehavior,
   AgentActiveTurnBehavior,
+  AgentMessageDisposition,
   ServerInfoStatusPayload,
   TerminalDefaultColors,
 } from "@getpaseo/protocol/messages";
@@ -729,6 +730,8 @@ export interface DaemonClientConfig {
   clientType?: "mobile" | "browser" | "cli" | "mcp" | "hub";
   appVersion?: string;
   clientInfo?: HelloClientInfo;
+  /** The error a call raises once this client is closed. */
+  closedMessage?: string;
   hostLink?: boolean;
   runtimeGeneration?: number | null;
   password?: string;
@@ -842,8 +845,9 @@ export interface DaemonClientTrace {
   endSection(): void;
 }
 
-/** A queued agent message carries the applied behavior and what happens next. */
+/** An agent message receipt carries the observed delivery outcome and guidance. */
 export interface AgentMessageReceipt {
+  disposition?: AgentMessageDisposition;
   deliveryStatus?: "queued";
   activeTurnBehavior?: AgentActiveTurnBehavior;
   guidance?: string;
@@ -2108,9 +2112,7 @@ export class DaemonClientCore {
   // ============================================================================
 
   async connect(): Promise<void> {
-    if (this.connectionState.status === "disposed") {
-      throw new Error("Daemon client is disposed");
-    }
+    this.assertOpen();
     if (this.connectionState.status === "connected") {
       return;
     }
@@ -2437,12 +2439,13 @@ export class DaemonClientCore {
   }
 
   requireConnectedHosts(): void {
+    this.assertOpen();
     if (!this.isConnected)
       throw Object.assign(new Error("The managing daemon is offline"), {
         code: "host_offline",
         serverId: this.destinationServerId,
       });
-    if (this.lastServerInfoMessage?.features?.connectedHosts !== true)
+    if (this.hostFeatures()?.connectedHosts !== true)
       throw Object.assign(new Error("Update the managing daemon to use connected hosts"), {
         code: "unsupported_capability",
       });
@@ -2552,7 +2555,7 @@ export class DaemonClientCore {
     options?: { flowControl: true },
   ): Promise<string | { routeId: string; flowControl: boolean }> {
     this.requireConnectedHosts();
-    if (this.getLastServerInfoMessage()?.features?.hostMultiplexing !== true)
+    if (this.hostFeatures()?.hostMultiplexing !== true)
       throw Object.assign(new Error("Update the destination daemon"), {
         code: "unsupported_capability",
       });
@@ -2814,6 +2817,7 @@ export class DaemonClientCore {
       if (this.config.suppressSendErrors) {
         return;
       }
+      this.assertOpen();
       throw new Error(`Transport not connected (status: ${this.connectionState.status})`);
     }
     const payload = this.codec.parseInbound(message);
@@ -2832,6 +2836,7 @@ export class DaemonClientCore {
       if (this.config.suppressSendErrors) {
         return Promise.resolve();
       }
+      this.assertOpen();
       throw new Error(`Transport not connected (status: ${this.connectionState.status})`);
     }
     try {
@@ -3092,6 +3097,7 @@ export class DaemonClientCore {
   }
 
   private unavailableError(): DaemonConnectionError {
+    if (this.connectionState.status === "disposed") return this.closedError();
     return new DaemonConnectionError("Transport not connected", "DAEMON_CONNECTION_LOST", {
       serverId: this.destinationServerId,
       cause: this.connectionFailure,
@@ -3982,7 +3988,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
-    if (this.getLastServerInfoMessage()?.features?.workspaceScriptTunnels !== true) {
+    if (this.hostFeatures()?.workspaceScriptTunnels !== true) {
       throw Object.assign(new Error("Update the daemon to open tunnels for workspace services"), {
         code: "unsupported_capability",
       });
@@ -4024,7 +4030,7 @@ export class DaemonClientCore {
   ): Promise<
     Extract<SessionOutboundMessage, { type: "workspace.archive.inspect.response" }>["payload"]
   > {
-    if (this.lastServerInfoMessage?.features?.workspaceArchiveWarnings !== true) {
+    if (this.hostFeatures()?.workspaceArchiveWarnings !== true) {
       throw new Error("Update the host to inspect workspace archive warnings");
     }
     return this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.inspect.response">({
@@ -4067,9 +4073,10 @@ export class DaemonClientCore {
   }
 
   private requireWorkspaceSetupObservation(): void {
+    const features = this.hostFeatures();
     if (
-      this.lastServerInfoMessage?.features?.workspaceSetupObservation !== true ||
-      this.lastServerInfoMessage.features.ownedSubscriptions !== true ||
+      features?.workspaceSetupObservation !== true ||
+      features.ownedSubscriptions !== true ||
       this.config.capabilities?.[CLIENT_CAPS.workspaceSetupObservation] === false ||
       this.config.capabilities?.[CLIENT_CAPS.ownedSubscriptions] === false
     )
@@ -4147,7 +4154,7 @@ export class DaemonClientCore {
 
   private readonly creations = new CreationClient({
     supports: (feature) => {
-      return this.lastServerInfoMessage?.features?.[feature] === true;
+      return this.hostFeatures()?.[feature] === true;
     },
     requestId: () => this.createRequestId(),
     request: (kind, input) =>
@@ -4188,7 +4195,7 @@ export class DaemonClientCore {
 
   // Entity metadata is gated once at the transport boundary.
   private requireEntityMetadata(): void {
-    if (this.lastServerInfoMessage?.features?.entityMetadata !== true) {
+    if (this.hostFeatures()?.entityMetadata !== true) {
       throw new Error("Update the host to use metadata.");
     }
   }
@@ -4200,20 +4207,20 @@ export class DaemonClientCore {
       policy?.unmatched !== undefined ||
       policy?.denyMessage !== undefined ||
       policy?.preapproved.some((ref) => ref.kind === "tool");
-    if (needsEvaluation && this.lastServerInfoMessage?.features?.toolPolicyEvaluation !== true) {
+    if (needsEvaluation && this.hostFeatures()?.toolPolicyEvaluation !== true) {
       throw new Error("Update the host to use this tool policy.");
     }
   }
 
   // Background workspaces are gated once at the transport boundary.
   private requireBackgroundWorkspaces(): void {
-    if (this.lastServerInfoMessage?.features?.backgroundWorkspaces !== true) {
+    if (this.hostFeatures()?.backgroundWorkspaces !== true) {
       throw new Error("Update the host to use background workspaces.");
     }
   }
 
   private requireProjectlessWorkspaces(): void {
-    if (this.lastServerInfoMessage?.features?.projectlessWorkspaces !== true) {
+    if (this.hostFeatures()?.projectlessWorkspaces !== true) {
       throw new Error("Update the host to use projectless workspaces.");
     }
   }
@@ -4228,7 +4235,7 @@ export class DaemonClientCore {
   private requireBackgroundCreation(options: CreateAgentRequestOptions): void {
     if (options.workspaceId === undefined && options.callerAgentId === undefined) {
       this.requireBackgroundWorkspaces();
-    } else if (this.lastServerInfoMessage?.features?.backgroundAgents !== true) {
+    } else if (this.hostFeatures()?.backgroundAgents !== true) {
       throw new Error("Update the host to use background agents.");
     }
   }
@@ -4389,7 +4396,7 @@ export class DaemonClientCore {
     options: { requestId?: string; timeout?: number } = {},
   ): Promise<void> {
     // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
-    if (this.lastServerInfoMessage?.features?.unarchiveAgent !== true) {
+    if (this.hostFeatures()?.unarchiveAgent !== true) {
       throw new Error("Update the host to unarchive an agent without reloading.");
     }
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.unarchive.response">({
@@ -4918,7 +4925,7 @@ export class DaemonClientCore {
     } = {},
   ): Promise<ProviderSubagentsArchivePayload> {
     // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
-    if (this.lastServerInfoMessage?.features?.providerSubagentArchive !== true) {
+    if (this.hostFeatures()?.providerSubagentArchive !== true) {
       throw new Error("Update the host to archive provider subagents.");
     }
     const payload =
@@ -4963,7 +4970,7 @@ export class DaemonClientCore {
     options: { requestId?: string; timeout?: number } = {},
   ): Promise<void> {
     // COMPAT(agentBackgroundWorkStop): added after v0.15.0, remove after 2027-05-03.
-    if (this.lastServerInfoMessage?.features?.agentBackgroundWorkStop !== true)
+    if (this.hostFeatures()?.agentBackgroundWorkStop !== true)
       throw new Error("Update the host to stop background work.");
     if (!item.canStop || !item.stopToken) throw new Error("Background work cannot be stopped.");
     const payload =
@@ -4989,7 +4996,7 @@ export class DaemonClientCore {
 
   private assertAgentBackgroundWorkSupported(): void {
     // COMPAT(agentBackgroundWork): added after v0.11.0-beta.5, remove gate after 2027-04-06.
-    if (this.lastServerInfoMessage?.features?.agentBackgroundWork !== true) {
+    if (this.hostFeatures()?.agentBackgroundWork !== true) {
       throw new Error("Update the host to see an agent's background work.");
     }
   }
@@ -5088,7 +5095,7 @@ export class DaemonClientCore {
 
   private assertAgentMessageQueueSupported(): void {
     // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
-    if (this.lastServerInfoMessage?.features?.agentMessageQueue !== true) {
+    if (this.hostFeatures()?.agentMessageQueue !== true) {
       throw new Error("Update the host to view or manage an agent's message queue.");
     }
   }
@@ -5099,7 +5106,7 @@ export class DaemonClientCore {
     options: FetchProviderSubagentTimelineOptions = {},
   ): Promise<ProviderSubagentTimelinePayload> {
     // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove after 2027-03-14.
-    if (this.lastServerInfoMessage?.features?.projectedSubagentTimeline !== true) {
+    if (this.hostFeatures()?.projectedSubagentTimeline !== true) {
       throw new Error("Update the host to view subagent conversations.");
     }
     const requestId = this.createRequestId(options.requestId);
@@ -5206,16 +5213,10 @@ export class DaemonClientCore {
     text: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
-    if (
-      options.sourceAgentId &&
-      this.lastServerInfoMessage?.features?.agentMessageProvenance !== true
-    ) {
+    if (options.sourceAgentId && this.hostFeatures()?.agentMessageProvenance !== true) {
       throw new Error("Update the Paseo host to send messages with agent provenance.");
     }
-    if (
-      options.sourceAgentServerId &&
-      this.lastServerInfoMessage?.features?.agentMessageBatching !== true
-    ) {
+    if (options.sourceAgentServerId && this.hostFeatures()?.agentMessageBatching !== true) {
       throw new Error("Update the Paseo host to send messages with a qualified agent address.");
     }
     const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
@@ -5253,6 +5254,7 @@ export class DaemonClientCore {
       throw new Error(payload.error ?? "sendAgentMessage rejected");
     }
     return {
+      ...(payload.disposition ? { disposition: payload.disposition } : {}),
       ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
       ...(payload.activeTurnBehavior ? { activeTurnBehavior: payload.activeTurnBehavior } : {}),
       ...(payload.guidance ? { guidance: payload.guidance } : {}),
@@ -5264,7 +5266,7 @@ export class DaemonClientCore {
     agentId: string,
     options: SwitchAgentProviderOptions,
   ): Promise<SwitchAgentProviderResult> {
-    if (this.lastServerInfoMessage?.features?.providerSwitching !== true) {
+    if (this.hostFeatures()?.providerSwitching !== true) {
       throw new Error("Update the Paseo host to switch providers in an existing chat.");
     }
     // An older host drops the field and switches right away, so require the queue.
@@ -5324,17 +5326,14 @@ export class DaemonClientCore {
     if (!options.sourceAgentId) {
       // COMPAT(nonAgentMessageQueue): added in v0.18.2, remove after 2027-06-01 once daemon
       // floor >= v0.18.2. Older hosts reject activeTurnBehavior "queue" without sourceAgentId.
-      if (
-        requested === "queue" &&
-        this.lastServerInfoMessage?.features?.nonAgentMessageQueue !== true
-      ) {
+      if (requested === "queue" && this.hostFeatures()?.nonAgentMessageQueue !== true) {
         throw new Error(
           "Update the Paseo host to queue a message behind a running turn without an agent sender.",
         );
       }
       return requested;
     }
-    if (this.lastServerInfoMessage?.features?.agentActiveTurnBehaviors === true) return requested;
+    if (this.hostFeatures()?.agentActiveTurnBehaviors === true) return requested;
     // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after 2027-05-22 once daemon
     // floor >= v0.17.2. Older hosts reject queue and read an agent's steer as queue, so queue
     // goes out as the host's own agent default and a real steer needs an update.
@@ -7110,7 +7109,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
-    if (this.getLastServerInfoMessage()?.features?.networkTunnel !== true) {
+    if (this.hostFeatures()?.networkTunnel !== true) {
       throw Object.assign(new Error("Update the daemon to use the network tunnel"), {
         code: "unsupported_capability",
       });
@@ -7126,7 +7125,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
-    if (this.getLastServerInfoMessage()?.features?.tunnelProviders !== true) {
+    if (this.hostFeatures()?.tunnelProviders !== true) {
       throw Object.assign(new Error("Update the daemon to use tunnel providers"), {
         code: "unsupported_capability",
       });
@@ -7154,7 +7153,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
-    if (this.getLastServerInfoMessage()?.features?.mcpServer !== true) {
+    if (this.hostFeatures()?.mcpServer !== true) {
       throw Object.assign(new Error("Update the daemon to connect outside apps over MCP"), {
         code: "unsupported_capability",
       });
@@ -7164,7 +7163,7 @@ export class DaemonClientCore {
   private requireMcpServerOAuth(): void {
     this.requireMcpServer();
     // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
-    if (this.getLastServerInfoMessage()?.features?.mcpServerOAuth !== true) {
+    if (this.hostFeatures()?.mcpServerOAuth !== true) {
       throw Object.assign(new Error("Update the daemon to let apps sign in over MCP"), {
         code: "unsupported_capability",
       });
@@ -7459,8 +7458,9 @@ export class DaemonClientCore {
 
   /** The Tailscale disconnect flag describes the connection used for this request. */
   async getDaemonStatus(options?: DaemonStatusOptions): Promise<DaemonStatusPayload> {
+    this.assertOpen();
     if (!this.lastServerInfoMessage) throw new DaemonConnectionError("Transport not connected");
-    if (this.lastServerInfoMessage?.features?.daemonStatusRpc !== true) {
+    if (this.hostFeatures()?.daemonStatusRpc !== true) {
       throw new Error("Update the host to read daemon status.");
     }
     return this.sendCorrelatedSessionRequest({
@@ -7507,7 +7507,7 @@ export class DaemonClientCore {
       throw this.unavailableError();
     }
     // COMPAT(daemonAccounts): added in v0.24.0, remove after 2027-06-18.
-    if (this.getLastServerInfoMessage()?.features?.daemonAccounts !== true) {
+    if (this.hostFeatures()?.daemonAccounts !== true) {
       throw Object.assign(new Error("Update the host to use daemon accounts and access control."), {
         code: "unsupported_capability",
       });
@@ -7997,7 +7997,7 @@ export class DaemonClientCore {
     },
     onReport?: (report: UsageReportEntry) => void,
   ): Promise<UsageListReportsPayload> {
-    const features = this.getLastServerInfoMessage()?.features;
+    const features = this.hostFeatures();
     if (!supportsUsageReports(features)) {
       throw new Error("Update the host to see usage.");
     }
@@ -8282,7 +8282,7 @@ export class DaemonClientCore {
   }
 
   private requireAuthentication(): void {
-    if (this.lastServerInfoMessage?.features?.pluginAuthentication !== true)
+    if (this.hostFeatures()?.pluginAuthentication !== true)
       throw new Error("Update the host to use plugin authentication.");
   }
 
@@ -8388,7 +8388,7 @@ export class DaemonClientCore {
   }): Promise<PluginListItem> {
     const requestId = this.createRequestId();
     // COMPAT(pluginSourceInstallation): added in v0.8.0; remove after 2027-03-16 once daemon floor supports source identifiers.
-    if (this.getLastServerInfoMessage()?.features?.pluginSourceInstallation !== true) {
+    if (this.hostFeatures()?.pluginSourceInstallation !== true) {
       throw new Error("Update the host to install plugin sources.");
     }
     const payload = await this.sendCorrelatedSessionRequest({
@@ -8422,7 +8422,7 @@ export class DaemonClientCore {
 
   private requirePluginRegistry(): void {
     // COMPAT(pluginRegistry): added in v0.16.0; remove after 2027-05-15 once daemon floor proxies the registry.
-    if (this.getLastServerInfoMessage()?.features?.pluginRegistry !== true)
+    if (this.hostFeatures()?.pluginRegistry !== true)
       throw new Error("Update the host to browse plugins.");
   }
 
@@ -8454,7 +8454,7 @@ export class DaemonClientCore {
 
   private requirePluginUpdates(): void {
     // COMPAT(pluginSourceUpdates): added in v0.8.0; remove after 2027-03-16 once daemon floor supports reviewed updates.
-    if (this.getLastServerInfoMessage()?.features?.pluginSourceUpdates !== true)
+    if (this.hostFeatures()?.pluginSourceUpdates !== true)
       throw new Error("Update the host to review plugin updates.");
   }
 
@@ -8521,7 +8521,7 @@ export class DaemonClientCore {
 
   async setPluginRequired(pluginId: string, required: boolean): Promise<PluginListItem> {
     // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09 once daemon floor supports required plugins.
-    if (this.getLastServerInfoMessage()?.features?.pluginRequired !== true) {
+    if (this.hostFeatures()?.pluginRequired !== true) {
       throw new Error("Update the host to configure required plugins.");
     }
     const requestId = this.createRequestId();
@@ -8608,7 +8608,7 @@ export class DaemonClientCore {
   }
 
   private requirePluginSubscriptions(): void {
-    if (this.lastServerInfoMessage?.features?.pluginSubscriptions !== true)
+    if (this.hostFeatures()?.pluginSubscriptions !== true)
       throw new Error("Update the host to use plugin subscriptions and binary plugin RPC");
   }
 
@@ -8787,10 +8787,7 @@ export class DaemonClientCore {
     signal?: AbortSignal;
   }): OwnedSubscription<CorrelatedResponsePayload<"terminals_changed">> {
     // COMPAT(terminalCollection): added in v0.16, remove after 2027-06.
-    if (
-      input.cwd === undefined &&
-      this.getLastServerInfoMessage()?.features?.terminalCollection !== true
-    )
+    if (input.cwd === undefined && this.hostFeatures()?.terminalCollection !== true)
       throw new Error("Update the host to list terminals across workspaces.");
     const { signal, ...query } = input;
     return this.observe(
@@ -9160,6 +9157,30 @@ export class DaemonClientCore {
     return requestId ?? crypto.randomUUID();
   }
 
+  /** The configured reason, for clients derived from this one. */
+  getClosedMessage(): string | undefined {
+    return this.config.closedMessage;
+  }
+
+  /** Throws once this client is closed, saying why. */
+  assertOpen(): void {
+    if (this.connectionState.status === "disposed") throw this.closedError();
+  }
+
+  private closedError(): DaemonConnectionError {
+    return new DaemonConnectionError(
+      this.config.closedMessage ?? "Daemon client is disposed",
+      "DAEMON_CONNECTION_LOST",
+      { serverId: this.destinationServerId },
+    );
+  }
+
+  /** Feature flags to reject a call on. A closed client has none, so it must not blame the host. */
+  private hostFeatures(): ServerInfoStatusPayload["features"] {
+    this.assertOpen();
+    return this.lastServerInfoMessage?.features;
+  }
+
   private readonly legacyOptions = new LegacyProviderOptions();
 
   /** The translation for a daemon without `providerOptionControls`; null for a current one. */
@@ -9174,21 +9195,21 @@ export class DaemonClientCore {
 
   private requireHubRelationshipSupport(): void {
     // COMPAT(hubRelationship): added in v0.1.X, drop the gate when floor >= v0.1.X.
-    if (this.lastServerInfoMessage?.features?.hubRelationship !== true) {
+    if (this.hostFeatures()?.hubRelationship !== true) {
       throw new Error("Update the host to use Hub relationship management.");
     }
   }
 
   private requireDaemonConfigReloadSupport(): void {
     // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
-    if (this.lastServerInfoMessage?.features?.daemonConfigReload !== true) {
+    if (this.hostFeatures()?.daemonConfigReload !== true) {
       throw new Error("Update the host to reload daemon configuration.");
     }
   }
 
   private requireDaemonPasswordManagementSupport(): void {
     // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
-    if (this.lastServerInfoMessage?.features?.daemonPasswordManagement !== true) {
+    if (this.hostFeatures()?.daemonPasswordManagement !== true) {
       throw new Error("Update the host to manage the daemon password.");
     }
   }

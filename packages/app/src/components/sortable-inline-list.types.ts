@@ -1,6 +1,11 @@
 import type { ReactElement } from "react";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 
+export interface SortableInlineItemBounds {
+  x: number;
+  width: number;
+}
+
 export interface SortableInlineItemStyle {
   minWidth?: number;
   maxWidth?: number;
@@ -19,4 +24,6 @@ export interface SortableInlineListProps<T> {
   getItemData?: (item: T, index: number) => Record<string, unknown>;
   /** Sizes each item's wrapper, which is the list's flex child. */
   itemStyle?: SortableInlineItemStyle;
+  /** Reports each item wrapper's horizontal bounds relative to its parent container. */
+  onItemLayout?: (id: string, bounds: SortableInlineItemBounds) => void;
 }
