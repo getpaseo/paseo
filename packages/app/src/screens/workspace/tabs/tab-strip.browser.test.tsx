@@ -1,3 +1,4 @@
+import { DndContext, pointerWithin, type DragEndEvent } from "@dnd-kit/core";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
@@ -30,7 +31,11 @@ afterEach(async () => {
   await act(async () => root.render(null));
 });
 
-async function renderStrip(ids: string[], overrides: Partial<TabStripProps> = {}) {
+async function renderStrip(
+  ids: string[],
+  overrides: Partial<TabStripProps> = {},
+  onDrop?: (event: DragEndEvent) => void,
+) {
   const width = overrides.availableWidth ?? 600;
   container.style.width = `${width}px`;
   await act(async () => {
@@ -39,13 +44,15 @@ async function renderStrip(ids: string[], overrides: Partial<TabStripProps> = {}
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <PortalProvider>
-              <TabStrip
-                {...DEFAULT_TEST_TAB_STRIP_PROPS}
-                tabs={ids.map((id) => createTestTabStripItem(id, id === "c"))}
-                resolvePresentation={resolveTestPresentation}
-                availableWidth={width}
-                {...overrides}
-              />
+              <DragScope onDrop={onDrop}>
+                <TabStrip
+                  {...DEFAULT_TEST_TAB_STRIP_PROPS}
+                  tabs={ids.map((id) => createTestTabStripItem(id, id === "c"))}
+                  resolvePresentation={resolveTestPresentation}
+                  availableWidth={width}
+                  {...overrides}
+                />
+              </DragScope>
             </PortalProvider>
           </CoreActionsProvider>
         </I18nextProvider>
@@ -105,14 +112,18 @@ describe("TabStrip", () => {
     const tabs = ids.map((id) => createTestTabStripItem(id, false).tab);
     const withActive = (activeId: string) =>
       tabs.map((tab) => ({ tab, isActive: tab.tabId === activeId, isClosing: false }));
-    const resolvePresentation = vi.fn(resolveTestPresentation);
+    const rendered: string[] = [];
+    const resolvePresentation: TabStripProps["resolvePresentation"] = (tab, render) => {
+      rendered.push(tab.tabId);
+      return resolveTestPresentation(tab, render);
+    };
     const overrides = { externalDndContext: true, resolvePresentation };
     await renderStrip(ids, { ...overrides, tabs: withActive("c") });
 
-    resolvePresentation.mockClear();
+    rendered.length = 0;
     await renderStrip(ids, { ...overrides, tabs: withActive("b") });
     await expect.element(chip("b")).toHaveAttribute("aria-selected", "true");
-    expect(resolvePresentation.mock.calls.map(([tab]) => tab.tabId)).toEqual(["b", "c"]);
+    expect(rendered).toEqual(["b", "c"]);
   });
 
   it("caps long titles at 160px, shrinks mixed titles within a fitting pane, and scrolls below the minimum fit boundary", async () => {
@@ -168,4 +179,58 @@ describe("TabStrip", () => {
     );
     await expect.element(page.getByTestId("workspace-new-tab-button")).toBeVisible();
   });
+});
+
+function DragScope({
+  children,
+  onDrop,
+}: React.PropsWithChildren<{ onDrop?: (event: DragEndEvent) => void }>) {
+  return onDrop ? (
+    <DndContext collisionDetection={pointerWithin} onDragEnd={onDrop}>
+      {children}
+    </DndContext>
+  ) : (
+    children
+  );
+}
+
+it("drops a dragged tab on its neighbor after resizing the rail", async () => {
+  const ids = ["a", "b", "c"];
+  const resolvePresentation = createTestTabPresentationResolver({
+    a: "A long tab title to shrink",
+    b: "Another long tab title to shrink",
+  });
+  const drops: string[] = [];
+  const onDrop = ({ over }: DragEndEvent) => drops.push(String(over?.id));
+  const render = (availableWidth: number) =>
+    renderStrip(ids, { externalDndContext: true, resolvePresentation, availableWidth }, onDrop);
+  await render(800);
+  const pointer = (target: EventTarget, type: string, x: number) =>
+    act(() => {
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          isPrimary: true,
+          button: 0,
+          clientX: x,
+          clientY: chip("a").element().getBoundingClientRect().top + 10,
+        }),
+      );
+    });
+  pointer(chip("a").element(), "pointerdown", 10);
+  // Let ResizeObserver deliver the initial sizes before changing the rail.
+  await new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+  const left = () => chip("b").element().getBoundingClientRect().left;
+  const before = left();
+  await render(280);
+  expect(left()).toBeLessThan(before);
+  const target = left() + chip("b").element().getBoundingClientRect().width / 2;
+  pointer(document, "pointermove", target);
+  await expect
+    .poll(() => container.querySelector("[role=status]")?.textContent)
+    .toContain("b:new_tab");
+  pointer(document, "pointerup", target);
+  await expect.poll(() => drops).toEqual(["b:new_tab"]);
 });
