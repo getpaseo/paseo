@@ -53,13 +53,17 @@ export interface EndPinnedScrollViewProps extends ScrollViewProps {
   children?: ReactNode;
 }
 
-export function getInitialEndPinMode(): InitialEndPinMode {
+export function resolveInitialEndPinMode(os: string): InitialEndPinMode {
   // On iOS, EnrichedMarkdown triggers an async post-mount height update (`requestHeightUpdate` on
   // `oldState == nullptr`), so settling on the first `onContentSizeChange` reveals before the
   // tail row reaches its final height (`5/5` switches jumped by `+140..+470 pt` in live QA).
   // Keep initial native end-pinning active on Android until iOS markdown reports its final height
   // on initial layout. `PaseoScrollViewComponentView.mm` remains accurate and ready once enabled.
-  return Platform.OS === "android" ? "native" : "none";
+  return os === "android" ? "native" : "none";
+}
+
+export function getInitialEndPinMode(): InitialEndPinMode {
+  return resolveInitialEndPinMode(Platform.OS);
 }
 
 export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewProps>(

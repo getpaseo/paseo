@@ -59,6 +59,7 @@ import type {
 import { createStreamStrategy, isNearBottomForStreamRenderStrategy } from "./strategy";
 import {
   isHistoryStartLoadingOperation,
+  isHistoryStartVisible,
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
@@ -327,13 +328,25 @@ function NativeStreamViewport(
     lastReportedVisibilityRef.current = { agentId, visible };
     onInitialHistoryVisibilityChange?.(visible);
   });
-  const isHistoryStartVisible =
-    historyStartPaginationState.visible || Boolean(revealInitialHistory);
+  const historyStartVisible = isHistoryStartVisible(
+    historyStartPaginationState.visible,
+    Boolean(revealInitialHistory),
+  );
   useLayoutEffect(() => {
     reportInitialHistoryVisibility(
-      isNativeHistoryVisible(isListPlacedRef.current, isHistoryStartVisible),
+      isNativeHistoryVisible(
+        isListPlacedRef.current,
+        historyStartPaginationState.visible,
+        Boolean(revealInitialHistory),
+      ),
     );
-  }, [agentId, isListPlaced, isHistoryStartVisible, reportInitialHistoryVisibility]);
+  }, [
+    agentId,
+    isListPlaced,
+    historyStartPaginationState.visible,
+    revealInitialHistory,
+    reportInitialHistoryVisibility,
+  ]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
@@ -832,7 +845,8 @@ function NativeStreamViewport(
     if (
       isNativeHistoryVisible(
         true,
-        historyStartPagination.state.visible || Boolean(revealInitialHistory),
+        historyStartPagination.state.visible,
+        Boolean(revealInitialHistory),
       )
     ) {
       reportInitialHistoryVisibility(true);
@@ -907,7 +921,7 @@ function NativeStreamViewport(
   // fill means the cache had no history, so it waits on the host and shows its own loading state.
   useNativeSplashHold(isActive && !isListPlaced);
   const canExpandDrawDistance =
-    drawDistance < NATIVE_STREAM_DRAW_DISTANCE && isActive && isListPlaced && isHistoryStartVisible;
+    drawDistance < NATIVE_STREAM_DRAW_DISTANCE && isActive && isListPlaced && historyStartVisible;
   return (
     <View style={viewportStyle}>
       <LegendList<StreamItem>
@@ -925,7 +939,7 @@ function NativeStreamViewport(
         automaticallyAdjustContentInsets={false}
         automaticallyAdjustsScrollIndicatorInsets={false}
         contentInsetAdjustmentBehavior="never"
-        style={[listStyle, { opacity: isHistoryStartVisible ? 1 : 0 }]}
+        style={[listStyle, { opacity: historyStartVisible ? 1 : 0 }]}
         onLayout={handleListLayout}
         onScroll={handleScroll}
         onScrollBeginDrag={handleScrollBeginDrag}

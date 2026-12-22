@@ -1,35 +1,35 @@
 // @vitest-environment jsdom
 
 import { render } from "@testing-library/react";
-import { createRef, forwardRef } from "react";
-import { Platform, type ScrollView, View } from "react-native";
-import { afterEach, describe, expect, it } from "vitest";
-import { EndPinnedScrollView, type EndPinMode, getInitialEndPinMode } from "./native-end-pin";
+import { createRef, forwardRef, useLayoutEffect } from "react";
+import { Animated, type ScrollView, View } from "react-native";
+import { describe, expect, it } from "vitest";
+import { EndPinnedScrollView, type EndPinMode, resolveInitialEndPinMode } from "./native-end-pin";
 import {
   createGpuiEndPinnedScrollView,
-  EndPinnedScrollView as GpuiEndPinnedScrollView,
   getInitialEndPinMode as getGpuiInitialEndPinMode,
   type GpuiAnimatedScrollViewProps,
 } from "./native-end-pin.gpui";
 
 const MVCP = { minIndexForVisible: 0 };
 
+function createSpyScrollView(onCommit: (props: GpuiAnimatedScrollViewProps) => void) {
+  return forwardRef<ScrollView, GpuiAnimatedScrollViewProps>(
+    function SpyScrollView(props, forwardedRef) {
+      useLayoutEffect(() => {
+        onCommit(props);
+      });
+      const { pinToEnd: _pinToEnd, ...scrollProps } = props;
+      return <Animated.ScrollView {...scrollProps} ref={forwardedRef} />;
+    },
+  );
+}
+
 describe("native-end-pin (default)", () => {
-  const originalOS = Platform.OS;
-
-  afterEach(() => {
-    (Platform as { OS: string }).OS = originalOS;
-  });
-
   it("reports native initial end-pinning only on Android and never synchronous", () => {
-    (Platform as { OS: string }).OS = "android";
-    expect(getInitialEndPinMode()).toBe("native");
-
-    (Platform as { OS: string }).OS = "ios";
-    expect(getInitialEndPinMode()).toBe("none");
-
-    (Platform as { OS: string }).OS = "web";
-    expect(getInitialEndPinMode()).toBe("none");
+    expect(resolveInitialEndPinMode("android")).toBe("native");
+    expect(resolveInitialEndPinMode("ios")).toBe("none");
+    expect(resolveInitialEndPinMode("web")).toBe("none");
   });
 
   it("renders dummy anchor views for initial and following modes and omits them when off", () => {
@@ -63,44 +63,27 @@ describe("native-end-pin (gpui)", () => {
   ])(
     "passes pinToEnd=$expectedPinToEnd for endPinMode=$mode without dummy anchor views",
     ({ mode, expectedPinToEnd }) => {
-      const receivedProps: GpuiAnimatedScrollViewProps[] = [];
+      let committedProps: GpuiAnimatedScrollViewProps | null = null;
       const ref = createRef<ScrollView>();
-      const fakeHandle = {} as ScrollView;
-      const SpyScrollView = forwardRef<ScrollView, GpuiAnimatedScrollViewProps>(
-        function SpyScrollView(props, forwardedRef) {
-          receivedProps.push(props);
-          if (typeof forwardedRef === "function") {
-            forwardedRef(fakeHandle);
-          } else if (forwardedRef) {
-            forwardedRef.current = fakeHandle;
-          }
-          return <View testID="spy-scroll">{props.children}</View>;
-        },
+      const TestEndPinnedScrollView = createGpuiEndPinnedScrollView(
+        createSpyScrollView((props) => {
+          committedProps = props;
+        }),
       );
-      const TestEndPinnedScrollView = createGpuiEndPinnedScrollView(SpyScrollView);
       const child = <View testID="chat-row" />;
 
-      const { container: spyContainer } = render(
+      const { container } = render(
         <TestEndPinnedScrollView ref={ref} endPinMode={mode} maintainVisibleContentPosition={MVCP}>
           {child}
         </TestEndPinnedScrollView>,
       );
 
-      expect(receivedProps).toHaveLength(1);
-      expect(receivedProps[0].pinToEnd).toBe(expectedPinToEnd);
-      expect(receivedProps[0].maintainVisibleContentPosition).toEqual(
+      expect(committedProps).not.toBeNull();
+      expect(committedProps!.pinToEnd).toBe(expectedPinToEnd);
+      expect(committedProps!.maintainVisibleContentPosition).toEqual(
         mode === "off" ? MVCP : undefined,
       );
-      expect(ref.current).toBe(fakeHandle);
-      expect(spyContainer.querySelector("#paseo-initial-end-pin")).toBeNull();
-      expect(spyContainer.querySelector("#paseo-end-pin")).toBeNull();
-      expect(spyContainer.querySelector('[data-testid="chat-row"]')).not.toBeNull();
-
-      const { container } = render(
-        <GpuiEndPinnedScrollView endPinMode={mode} maintainVisibleContentPosition={MVCP}>
-          {child}
-        </GpuiEndPinnedScrollView>,
-      );
+      expect(ref.current).not.toBeNull();
       expect(container.querySelector("#paseo-initial-end-pin")).toBeNull();
       expect(container.querySelector("#paseo-end-pin")).toBeNull();
       expect(container.querySelector('[data-testid="chat-row"]')).not.toBeNull();

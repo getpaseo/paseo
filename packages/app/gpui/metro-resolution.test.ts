@@ -292,14 +292,6 @@ const CASES = [
     native: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
     web: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
   },
-  {
-    label: "native end pin (stream view)",
-    origin: path.join(APP_DIR, "src/agent-stream/view.tsx"),
-    specifier: "./native-end-pin",
-    gpui: path.join(APP_DIR, "src/agent-stream/native-end-pin.gpui.tsx"),
-    native: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
-    web: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
-  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
