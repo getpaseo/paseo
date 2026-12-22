@@ -1037,7 +1037,6 @@ export function DiffSurface(props: DiffSurfaceProps) {
             .filter(
               (file) => !file.isCollapsed && !model.wrapLines && !shouldRenderImageDiff(file.file),
             )
-
             .map((file) => (
               <HorizontalScroll
                 key={file.path}
