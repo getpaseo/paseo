@@ -994,6 +994,7 @@ describe("ScheduleService", () => {
   });
 
   test("delivers agent-target schedules through the steer-or-interrupt path", async () => {
+    const takenOver: string[] = [];
     const manager = new AgentManager({
       logger: createTestLogger(),
       clients: createTestAgentClients(),
@@ -1001,6 +1002,12 @@ describe("ScheduleService", () => {
     });
     const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
       workspaceId: undefined,
+    });
+    manager.setPendingResumes({
+      cancelPending(agentId) {
+        takenOver.push(agentId);
+        return null;
+      },
     });
     const steerOrReplace = vi.spyOn(manager, "steerOrReplaceActiveTurn");
     const service = createScheduleService({
@@ -1021,6 +1028,7 @@ describe("ScheduleService", () => {
 
     await service.runOnce(schedule.id);
 
+    expect(takenOver).toEqual([agent.id]);
     expect(steerOrReplace).toHaveBeenCalledTimes(1);
     expect(steerOrReplace.mock.calls[0]).toEqual([
       agent.id,

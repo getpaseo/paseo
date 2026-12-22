@@ -1197,6 +1197,7 @@ export class VoiceAssistantWebSocketServer {
           { replayState: false },
         ),
       onStop: (notify) => agentManager.onStop(notify),
+      onPrompt: (agentId) => void agentManager.cancelPendingResume(agentId),
       onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
       resolveSenderAccount: (sender) => {
         const resolved = this.accessService?.resolveAccount(

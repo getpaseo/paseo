@@ -41,6 +41,7 @@ export function createTestAgentMessages(params: {
         { replayState: false },
       ),
     onStop: (notify) => params.agentManager.onStop(notify),
+    onPrompt: (agentId) => void params.agentManager.cancelPendingResume(agentId),
     schedule:
       params.schedule ??
       ((delayMs, callback, kind) => {

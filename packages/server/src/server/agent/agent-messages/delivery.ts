@@ -289,6 +289,8 @@ interface Dependencies {
   hasPendingPermission?: (recipientId: string) => boolean;
   /** Notify when recipient state changes; admission still checks whether it is idle. */
   subscribe?: (listener: (recipientId: string) => void) => () => void;
+  /** A person or an agent sent the recipient a prompt. Daemon notices do not count. */
+  onPrompt?: (recipientId: string) => void;
   /** Notify before a recipient's turn is stopped with no prompt replacing it. */
   onStop?: (listener: (recipientId: string) => void) => () => void;
   /** Notify whenever a recipient no longer has a ready follow-up so a pending turn claim can release. */
@@ -1692,6 +1694,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await Promise.all(writes);
   }
 
+  /** Restart resumes and the daemon's own notices do not take the recipient over. */
+  function announcePrompt(recipientId: string, source: AgentPromptSource | undefined): void {
+    if (!source || source.kind === "agent-message") dependencies.onPrompt?.(recipientId);
+  }
+
   const isDispatched = (message: Admitted): boolean => message.receipt.status === "dispatched";
 
   async function awaitImmediateAttempt(
@@ -1942,6 +1949,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       }
     },
     enqueue(message) {
+      announcePrompt(message.recipientId, message.source);
       return enqueueMessage(message);
     },
     async sendDirect<Result extends PromptDispatchResult>(
@@ -1958,6 +1966,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         }
       }
 
+      if (!direct.resumesTurn) announcePrompt(recipientId, direct.source);
       const stopsBefore = inboxes.get(recipientId)?.stops ?? 0;
       const stopped = () => (inboxes.get(recipientId)?.stops ?? 0) !== stopsBefore;
       const hasHeldMessages = (): boolean =>
@@ -2041,6 +2050,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const stopped = before ? watchForStop(before) : () => false;
       const result = await store.promote(recipientId, messageId, urgency);
       if (result.status !== "promoted") return { status: result.status };
+      // Send now is a person asking for the turn, whoever wrote the message.
+      dependencies.onPrompt?.(recipientId);
       const inbox = inboxes.get(recipientId);
       // A Stop that arrived during the write holds the queue it just released.
       if (!inbox || stopped()) {

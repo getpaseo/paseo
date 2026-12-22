@@ -724,6 +724,12 @@ export type AgentRemovedCallback = (
 
 export type AgentDetachedCallback = (agentId: string) => Promise<void> | void;
 
+/** Turns a daemon restart still owes agents that have not been resumed yet. */
+export interface PendingResumes {
+  /** Drop the agent's resume. Null when it has none left, else resolves once that is stored. */
+  cancelPending(agentId: string): Promise<void> | null;
+}
+
 export interface ArchivedQueueBoundary {
   /** Message IDs currently queued or awaiting startup purge for `agentId`. */
   pendingIds(agentId: string): readonly string[];
@@ -1593,6 +1599,7 @@ export class AgentManager {
   private readonly runs = new AgentRunState();
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly stopListeners = new Set<(agentId: string) => void>();
+  private pendingResumes: PendingResumes | null = null;
   private queuedFollowUpHook: {
     hasReadyFollowUp: (agentId: string) => boolean;
     onForegroundTurnFinalized: (agentId: string) => void;
@@ -2212,9 +2219,30 @@ export class AgentManager {
     );
   }
 
+  setPendingResumes(pendingResumes: PendingResumes): void {
+    this.pendingResumes = pendingResumes;
+  }
+
+  /** A prompt takes over an agent that still waits for its restart resume. */
+  async cancelPendingResume(agentId: string): Promise<void> {
+    await this.pendingResumes?.cancelPending(agentId);
+  }
+
   /**
-   * Notify before a running turn is stopped with no prompt replacing it: Stop and `cancel_agent`,
-   * not a replacing prompt, a reload, or a rewind. Listeners run before the agent settles.
+   * Stop, archive or kill of an agent that still waits for its restart resume. Await it before
+   * writing the agent's record.
+   */
+  async stopPendingResume(agentId: string): Promise<void> {
+    const cancelled = this.pendingResumes?.cancelPending(agentId);
+    if (!cancelled) return;
+    for (const listener of this.stopListeners) listener(agentId);
+    await cancelled;
+  }
+
+  /**
+   * Notify before a turn, running or still owed by a restart, is stopped with no prompt replacing
+   * it: Stop, `cancel_agent`, archive and kill, not a replacing prompt, a reload, or a rewind.
+   * Listeners run before the agent settles.
    */
   onStop(listener: (agentId: string) => void): () => void {
     this.stopListeners.add(listener);
@@ -4589,6 +4617,7 @@ export class AgentManager {
     },
   ): Promise<{ archivedAt: string }> {
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
+    await this.stopPendingResume(agentId);
     const agent = this.agents.get(agentId);
     if (!agent) {
       return this.archiveUnloadedAgentUnlocked(agentId, requestedArchivedAt, {
@@ -5508,6 +5537,7 @@ export class AgentManager {
       };
     },
   ): Promise<StoredAgentRecord> {
+    await this.stopPendingResume(agentId);
     const registry = this.requireRegistry();
     // A stored-only archive can have waited behind a persisted resume. Reuse the
     // live archive transition so its newly acquired runtime is closed as well.
