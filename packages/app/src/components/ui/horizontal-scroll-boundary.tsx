@@ -39,16 +39,27 @@ const ThemedScrollBoundaryShadeSvg = withUnistyles(ScrollBoundaryShadeSvg);
 const surfaceColorMapping = (theme: Theme) => ({ color: theme.colors.surface0 });
 const sidebarColorMapping = (theme: Theme) => ({ color: theme.colors.surfaceSidebar });
 
-export function useHorizontalScrollBoundary(options?: { onScrollOffsetX?: (x: number) => void }) {
+export interface HorizontalViewportRange {
+  x: number;
+  width: number;
+}
+
+export function useHorizontalScrollBoundary(options?: {
+  onViewportChange?: (range: HorizontalViewportRange) => void;
+}) {
   const offset = useSharedValue(0);
   const viewportWidth = useSharedValue(0);
   const contentWidth = useSharedValue(0);
-  const onScrollOffsetX = options?.onScrollOffsetX;
+  const onViewportChange = options?.onViewportChange;
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      viewportWidth.value = event.nativeEvent.layout.width;
+      const width = event.nativeEvent.layout.width;
+      viewportWidth.value = width;
+      if (onViewportChange) {
+        onViewportChange({ x: offset.value, width });
+      }
     },
-    [viewportWidth],
+    [offset, onViewportChange, viewportWidth],
   );
   const onContentSizeChange = useCallback(
     (width: number) => {
@@ -59,14 +70,15 @@ export function useHorizontalScrollBoundary(options?: { onScrollOffsetX?: (x: nu
   const onScroll = useAnimatedScrollHandler(
     (event) => {
       const x = event.contentOffset.x;
+      const width = event.layoutMeasurement.width;
       offset.value = x;
-      viewportWidth.value = event.layoutMeasurement.width;
+      viewportWidth.value = width;
       contentWidth.value = event.contentSize.width;
-      if (onScrollOffsetX) {
-        scheduleOnRN(onScrollOffsetX, x);
+      if (onViewportChange) {
+        scheduleOnRN(onViewportChange, { x, width });
       }
     },
-    [onScrollOffsetX],
+    [onViewportChange],
   );
   const leftShadeStyle = useAnimatedStyle(() => ({
     opacity: Number(offset.value > EDGE_EPSILON),

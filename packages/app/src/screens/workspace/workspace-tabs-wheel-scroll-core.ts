@@ -32,6 +32,33 @@ export interface WorkspaceTabsScrollElement {
   removeEventListener: (type: string, listener: (event: unknown) => void) => void;
 }
 
+export interface WorkspaceTabRevealInput {
+  tabLeft: number;
+  tabRight: number;
+  viewportLeft: number;
+  viewportRight: number;
+}
+
+/**
+ * Returns the horizontal scroll delta needed to bring a tab into the viewport,
+ * aligning its left edge first if clipped on both sides, or `null` when it fits.
+ */
+export function resolveWorkspaceTabRevealScrollDelta(
+  input: WorkspaceTabRevealInput,
+): number | null {
+  const { tabLeft, tabRight, viewportLeft, viewportRight } = input;
+  if (tabRight <= tabLeft || viewportRight <= viewportLeft) {
+    return null;
+  }
+  if (tabLeft < viewportLeft) {
+    return tabLeft - viewportLeft;
+  }
+  if (tabRight > viewportRight) {
+    return tabRight - viewportRight;
+  }
+  return null;
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (value < min) {
     return min;

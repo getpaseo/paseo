@@ -11,13 +11,7 @@ import React, {
   type ReactElement,
   type ReactNode,
 } from "react";
-import {
-  Pressable,
-  Text,
-  View,
-  type LayoutChangeEvent,
-  type PointerEvent as RNPointerEvent,
-} from "react-native";
+import { Pressable, Text, View, type PointerEvent as RNPointerEvent } from "react-native";
 import Columns2 from "lucide-react-native/icons/columns-2";
 import Rows2 from "lucide-react-native/icons/rows-2";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
@@ -674,17 +668,8 @@ function OverflowTabScrollView({
   children: ReactNode;
 }) {
   const tabScrollBoundary = useHorizontalScrollBoundary({
-    onScrollOffsetX: scroll.onScrollOffsetX,
+    onViewportChange: scroll.onViewportChange,
   });
-  const boundaryOnLayout = tabScrollBoundary.onLayout;
-  const scrollOnViewportLayout = scroll.onViewportLayout;
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      boundaryOnLayout(event);
-      scrollOnViewportLayout?.(event);
-    },
-    [boundaryOnLayout, scrollOnViewportLayout],
-  );
   return (
     <>
       <Animated.ScrollView
@@ -695,7 +680,7 @@ function OverflowTabScrollView({
         style={[styles.tabsScroll, styles.tabsScrollOverflow]}
         contentContainerStyle={styles.tabsContent}
         showsHorizontalScrollIndicator={false}
-        onLayout={handleLayout}
+        onLayout={tabScrollBoundary.onLayout}
         onContentSizeChange={tabScrollBoundary.onContentSizeChange}
         onScroll={tabScrollBoundary.onScroll}
         scrollEventThrottle={16}
@@ -761,7 +746,12 @@ export function TabStrip({
     const activeTab = tabs.find((item) => item.isActive);
     return activeTab ? tabKeyExtractor(activeTab) : null;
   }, [tabs]);
-  const tabsScroll = useWorkspaceTabsScroll(layout.requiresHorizontalScrollFallback, activeTabKey);
+  const tabKeys = useMemo(() => tabs.map(tabKeyExtractor), [tabs]);
+  const tabsScroll = useWorkspaceTabsScroll(
+    layout.requiresHorizontalScrollFallback,
+    activeTabKey,
+    tabKeys,
+  );
   const activeDragKey = useMemo(
     () => resolveTabItemKey(tabs, activeDragTabId),
     [activeDragTabId, tabs],

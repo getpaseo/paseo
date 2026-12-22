@@ -1,5 +1,6 @@
 import { useDragHandleProps } from "./use-drag-handle.web";
-import { useCallback, useId, useMemo, type ReactElement } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, type ReactElement } from "react";
+import type { LayoutChangeEvent } from "react-native";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { useCombinedRefs } from "@dnd-kit/utilities";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
@@ -21,6 +22,7 @@ function SortableItem<T>({
   itemData,
   externalDndContext,
   itemStyle,
+  onItemLayout,
 }: {
   id: string;
   ids: string[];
@@ -32,6 +34,7 @@ function SortableItem<T>({
   itemData?: Record<string, unknown>;
   externalDndContext: boolean;
   itemStyle?: SortableInlineItemStyle;
+  onItemLayout?: (id: string, event: LayoutChangeEvent) => void;
 }): ReactElement {
   const data = useMemo(
     () => ({ sortable: { containerId, index, items: ids }, ...itemData }),
@@ -51,6 +54,37 @@ function SortableItem<T>({
   });
 
   const nodeRef = useCombinedRefs(draggable.setNodeRef, droppable.setNodeRef);
+  const elementRef = useRef<HTMLDivElement | null>(null);
+  const attachRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      elementRef.current = node;
+      nodeRef(node);
+    },
+    [nodeRef],
+  );
+
+  useLayoutEffect(() => {
+    if (!onItemLayout) return;
+    const node = elementRef.current;
+    if (!node) return;
+    const report = () => {
+      onItemLayout(id, {
+        nativeEvent: {
+          layout: {
+            x: node.offsetLeft,
+            y: node.offsetTop,
+            width: node.offsetWidth,
+            height: node.offsetHeight,
+          },
+        },
+      } as LayoutChangeEvent);
+    };
+    report();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(report);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [id, onItemLayout]);
 
   const drag = useCallback(() => {
     // dnd-kit handles drag initiation via listeners
@@ -79,7 +113,7 @@ function SortableItem<T>({
   };
 
   return (
-    <div ref={nodeRef} style={style}>
+    <div ref={attachRef} style={style}>
       {renderItem(info)}
     </div>
   );
@@ -93,6 +127,7 @@ export function SortableInlineList<T>({
   activeId = null,
   getItemData,
   itemStyle,
+  onItemLayout,
 }: SortableInlineListProps<T>) {
   const ids = useMemo(
     () => data.map((item, index) => keyExtractor(item, index)),
@@ -115,6 +150,7 @@ export function SortableInlineList<T>({
         itemData={getItemData?.(item, index)}
         externalDndContext={externalDndContext}
         itemStyle={itemStyle}
+        onItemLayout={onItemLayout}
       />
     );
   });

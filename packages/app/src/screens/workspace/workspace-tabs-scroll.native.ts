@@ -6,6 +6,7 @@ import type { WorkspaceTabsScrollHandle } from "./workspace-tabs-scroll";
 export function useWorkspaceTabsScroll(
   _enabled: boolean,
   _activeTabKey: string | null,
+  _itemKeys?: readonly string[],
 ): WorkspaceTabsScrollHandle {
   const ref = useRef<ScrollView>(null);
   return useMemo(() => ({ ref }), []);

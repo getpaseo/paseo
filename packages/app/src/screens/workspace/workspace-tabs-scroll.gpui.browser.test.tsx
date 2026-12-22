@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import type { LayoutChangeEvent, ScrollView } from "react-native";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import type { useWorkspaceTabsScroll as UseWorkspaceTabsScrollContract } from "@/screens/workspace/workspace-tabs-scroll";
 import * as gpuiScroll from "@/screens/workspace/workspace-tabs-scroll.gpui";
 import * as nativeScroll from "@/screens/workspace/workspace-tabs-scroll.native";
 import * as webScroll from "@/screens/workspace/workspace-tabs-scroll.web";
@@ -25,22 +26,35 @@ function attachScroller(
 }
 
 describe("useWorkspaceTabsScroll (GPUI)", () => {
-  it("exposes the same single-hook module interface as web and native", () => {
-    expect(Object.keys(gpuiScroll)).toEqual(["useWorkspaceTabsScroll"]);
-    expect(Object.keys(webScroll)).toEqual(["useWorkspaceTabsScroll"]);
-    expect(Object.keys(nativeScroll)).toEqual(["useWorkspaceTabsScroll"]);
+  it("conforms to the shared platform hook signature", () => {
+    expectTypeOf(gpuiScroll.useWorkspaceTabsScroll).toEqualTypeOf<
+      typeof UseWorkspaceTabsScrollContract
+    >();
+    expectTypeOf(webScroll.useWorkspaceTabsScroll).toEqualTypeOf<
+      typeof UseWorkspaceTabsScrollContract
+    >();
+    expectTypeOf(nativeScroll.useWorkspaceTabsScroll).toEqualTypeOf<
+      typeof UseWorkspaceTabsScrollContract
+    >();
   });
 
   it("scrolls a newly opened tab on the right into view once its layout and viewport are measured", () => {
     const scrollTo = vi.fn();
     const hook = renderHook(
-      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey),
-      { initialProps: { enabled: true, activeTabKey: "tab-5" as string | null } },
+      ({ enabled, activeTabKey, itemKeys }) =>
+        useWorkspaceTabsScroll(enabled, activeTabKey, itemKeys),
+      {
+        initialProps: {
+          enabled: true,
+          activeTabKey: "tab-5" as string | null,
+          itemKeys: ["tab-5"],
+        },
+      },
     );
     attachScroller(hook.result, scrollTo);
 
     act(() => {
-      hook.result.current.onViewportLayout?.(layoutEvent(0, 400));
+      hook.result.current.onViewportChange?.({ x: 0, width: 400 });
     });
     expect(scrollTo).not.toHaveBeenCalled();
 
@@ -53,14 +67,15 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
 
   it("scrolls when switching to an off-screen tab on either side and skips already visible tabs", () => {
     const scrollTo = vi.fn();
+    const itemKeys = ["tab-1", "tab-2", "tab-3", "tab-4"];
     const hook = renderHook(
-      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey),
+      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey, itemKeys),
       { initialProps: { enabled: true, activeTabKey: "tab-1" as string | null } },
     );
     attachScroller(hook.result, scrollTo);
 
     act(() => {
-      hook.result.current.onViewportLayout?.(layoutEvent(0, 300));
+      hook.result.current.onViewportChange?.({ x: 0, width: 300 });
       hook.result.current.onItemLayout?.("tab-1", layoutEvent(6, 120));
       hook.result.current.onItemLayout?.("tab-2", layoutEvent(130, 120));
       hook.result.current.onItemLayout?.("tab-4", layoutEvent(380, 120));
@@ -72,6 +87,11 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
       hook.rerender({ enabled: true, activeTabKey: "tab-4" });
     });
     expect(scrollTo).toHaveBeenLastCalledWith({ x: 200, animated: true });
+
+    // Simulate the renderer reporting the settled viewport offset.
+    act(() => {
+      hook.result.current.onViewportChange?.({ x: 200, width: 300 });
+    });
 
     // Switching to an already visible tab does not scroll.
     scrollTo.mockClear();
@@ -88,23 +108,32 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
     expect(scrollTo).toHaveBeenLastCalledWith({ x: 6, animated: true });
   });
 
-  it("uses the latest manually scrolled offset before deciding whether to scroll", () => {
+  it("keeps observed viewport separate from a pending scroll target", () => {
     const scrollTo = vi.fn();
+    const itemKeys = ["tab-1", "tab-4"];
     const hook = renderHook(
-      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey),
+      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey, itemKeys),
       { initialProps: { enabled: true, activeTabKey: "tab-4" as string | null } },
     );
     attachScroller(hook.result, scrollTo);
 
     act(() => {
-      hook.result.current.onViewportLayout?.(layoutEvent(0, 300));
+      hook.result.current.onViewportChange?.({ x: 0, width: 300 });
       hook.result.current.onItemLayout?.("tab-4", layoutEvent(380, 120));
     });
-    scrollTo.mockClear();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    expect(scrollTo).toHaveBeenLastCalledWith({ x: 200, animated: true });
 
-    // User manually scrolls back to 0, then switches away and back to tab-4.
+    // Mid-animation update at x=80 does not restart the same pending target.
     act(() => {
-      hook.result.current.onScrollOffsetX?.(0);
+      hook.result.current.onViewportChange?.({ x: 80, width: 300 });
+    });
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+
+    // Switching away and back while observed x is still 0 (animation cancelled/interrupted)
+    // still computes against the observed viewport range, not the stale target.
+    act(() => {
+      hook.result.current.onViewportChange?.({ x: 0, width: 300 });
       hook.rerender({ enabled: true, activeTabKey: "tab-1" });
     });
     act(() => {
@@ -116,20 +145,20 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
   it("scrolls the active tab back into view when the viewport shrinks or re-enters overflow", () => {
     const scrollTo = vi.fn();
     const hook = renderHook(
-      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey),
+      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey, ["tab-3"]),
       { initialProps: { enabled: true, activeTabKey: "tab-3" as string | null } },
     );
     attachScroller(hook.result, scrollTo);
 
     act(() => {
-      hook.result.current.onViewportLayout?.(layoutEvent(0, 500));
+      hook.result.current.onViewportChange?.({ x: 0, width: 500 });
       hook.result.current.onItemLayout?.("tab-3", layoutEvent(300, 120));
     });
     expect(scrollTo).not.toHaveBeenCalled();
 
     // Pane narrows so tab-3 (300..420) is clipped past 320.
     act(() => {
-      hook.result.current.onViewportLayout?.(layoutEvent(0, 320));
+      hook.result.current.onViewportChange?.({ x: 0, width: 320 });
     });
     expect(scrollTo).toHaveBeenLastCalledWith({ x: 100, animated: true });
 
@@ -142,35 +171,80 @@ describe("useWorkspaceTabsScroll (GPUI)", () => {
 
     act(() => {
       hook.rerender({ enabled: true, activeTabKey: "tab-3" });
-      hook.result.current.onViewportLayout?.(layoutEvent(0, 320));
+      hook.result.current.onViewportChange?.({ x: 0, width: 320 });
     });
     expect(scrollTo).toHaveBeenLastCalledWith({ x: 100, animated: true });
   });
 
-  it("does not scroll while disabled or before the scroll ref is attached", () => {
+  it("does not scroll while disabled even when the scroller and bounds are attached", () => {
     const scrollTo = vi.fn();
     const hook = renderHook(
-      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey),
+      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey, ["tab-2"]),
       { initialProps: { enabled: false, activeTabKey: "tab-2" as string | null } },
     );
+    attachScroller(hook.result, scrollTo);
 
     act(() => {
-      hook.result.current.onViewportLayout?.(layoutEvent(0, 200));
+      hook.result.current.onViewportChange?.({ x: 0, width: 200 });
       hook.result.current.onItemLayout?.("tab-2", layoutEvent(300, 120));
     });
     expect(scrollTo).not.toHaveBeenCalled();
+  });
 
-    // Enabled without ref attached must not advance tracked scroll offset.
+  it("scrolls once the scroller ref attaches after layout measurement", () => {
+    const scrollTo = vi.fn();
+    const hook = renderHook(
+      ({ enabled, activeTabKey }) => useWorkspaceTabsScroll(enabled, activeTabKey, ["tab-2"]),
+      { initialProps: { enabled: true, activeTabKey: "tab-2" as string | null } },
+    );
+
     act(() => {
-      hook.rerender({ enabled: true, activeTabKey: "tab-2" });
-      hook.result.current.onViewportLayout?.(layoutEvent(0, 200));
+      hook.result.current.onViewportChange?.({ x: 0, width: 200 });
+      hook.result.current.onItemLayout?.("tab-2", layoutEvent(300, 120));
     });
     expect(scrollTo).not.toHaveBeenCalled();
 
     attachScroller(hook.result, scrollTo);
     act(() => {
-      hook.result.current.onViewportLayout?.(layoutEvent(0, 200));
+      hook.result.current.onItemLayout?.("tab-2", layoutEvent(300, 120));
     });
     expect(scrollTo).toHaveBeenCalledWith({ x: 220, animated: true });
+  });
+
+  it("prunes cached bounds when a tab leaves the list", () => {
+    const scrollTo = vi.fn();
+    const hook = renderHook(
+      ({ enabled, activeTabKey, itemKeys }) =>
+        useWorkspaceTabsScroll(enabled, activeTabKey, itemKeys),
+      {
+        initialProps: {
+          enabled: true,
+          activeTabKey: "tab-1" as string | null,
+          itemKeys: ["tab-1", "tab-2"],
+        },
+      },
+    );
+    attachScroller(hook.result, scrollTo);
+
+    act(() => {
+      hook.result.current.onViewportChange?.({ x: 0, width: 200 });
+      hook.result.current.onItemLayout?.("tab-1", layoutEvent(6, 120));
+      hook.result.current.onItemLayout?.("tab-2", layoutEvent(300, 120));
+    });
+    // Closing tab-2 removes its cached frame.
+    act(() => {
+      hook.rerender({ enabled: true, activeTabKey: "tab-1", itemKeys: ["tab-1"] });
+    });
+    // Re-opening tab-2 waits for its fresh measurement instead of scrolling to the stale x=300.
+    scrollTo.mockClear();
+    act(() => {
+      hook.rerender({ enabled: true, activeTabKey: "tab-2", itemKeys: ["tab-1", "tab-2"] });
+    });
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    act(() => {
+      hook.result.current.onItemLayout?.("tab-2", layoutEvent(130, 120));
+    });
+    expect(scrollTo).toHaveBeenCalledWith({ x: 50, animated: true });
   });
 });

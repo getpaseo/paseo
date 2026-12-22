@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { ScrollView } from "react-native";
 import type { WorkspaceTabsScrollHandle } from "./workspace-tabs-scroll";
 import {
+  resolveWorkspaceTabRevealScrollDelta,
   resolveWorkspaceTabsScrollElement,
   resolveWorkspaceTabsWheelScroll,
 } from "./workspace-tabs-wheel-scroll-core";
@@ -10,6 +11,7 @@ import {
 export function useWorkspaceTabsScroll(
   enabled: boolean,
   activeTabKey: string | null,
+  _itemKeys?: readonly string[],
 ): WorkspaceTabsScrollHandle {
   const scrollRef = useRef<ScrollView>(null);
 
@@ -30,10 +32,14 @@ export function useWorkspaceTabsScroll(
     const left = strip.getBoundingClientRect().left + strip.clientLeft;
     const right = left + strip.clientWidth;
     const tabBounds = tab.getBoundingClientRect();
-    if (tabBounds.left < left) {
-      strip.scrollLeft += tabBounds.left - left;
-    } else if (tabBounds.right > right) {
-      strip.scrollLeft += tabBounds.right - right;
+    const delta = resolveWorkspaceTabRevealScrollDelta({
+      tabLeft: tabBounds.left,
+      tabRight: tabBounds.right,
+      viewportLeft: left,
+      viewportRight: right,
+    });
+    if (delta !== null) {
+      strip.scrollLeft += delta;
     }
   }, [enabled, activeTabKey]);
 
