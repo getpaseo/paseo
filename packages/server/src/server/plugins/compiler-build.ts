@@ -31,6 +31,10 @@ function directoryTarget(filePath: string, pluginDirectory: string): PluginModul
   return "invalid";
 }
 
+function isDeclarationFile(filePath: string): boolean {
+  return /\.d\.[cm]?ts$/.test(filePath);
+}
+
 function containsPath(directory: string, filePath: string): boolean {
   const relative = path.relative(directory, filePath);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
@@ -135,6 +139,11 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
     setup(buildContext) {
       const checked = new Set<string>();
       const imports = createPluginImportReader(pluginDirectory);
+      function inLinkedDependency(...files: string[]): boolean {
+        return [...linkedDependencyRoots].some((root) =>
+          files.every((file) => containsPath(root, file)),
+        );
+      }
       function resolvedBoundaryError(
         resolvedFile: string,
         specifier: string,
@@ -144,12 +153,7 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         const file = realpathSync.native(resolvedFile);
         const location = directoryTarget(file, pluginDirectory);
         if (location === "invalid") {
-          if (
-            [...linkedDependencyRoots].some(
-              (root) => containsPath(root, importer) && containsPath(root, file),
-            )
-          )
-            return null;
+          if (inLinkedDependency(importer, file)) return null;
           if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) {
             const root = findDependencyRoot(file, specifier, pluginDirectory);
             if (root) {
@@ -160,6 +164,14 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         }
         return moduleBoundaryError(location, owner, file);
       }
+      // Third-party declarations, as opposed to the plugin's own client/, server/, and
+      // shared/ files. A plugin-local file outside those directories is rejected before
+      // its imports are read.
+      function inDependencyDeclaration(file: string): boolean {
+        if (!isDeclarationFile(file)) return false;
+        const location = directoryTarget(file, pluginDirectory);
+        return location === null || (location === "invalid" && inLinkedDependency(file));
+      }
       async function resolveImportFiles(
         file: string,
         specifier: string,
@@ -168,7 +180,14 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
       ): Promise<Set<string>> {
         const declaration = imports.resolve(specifier, file, kind);
         const dependencyFiles = new Set<string>();
-        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration)))
+        if (inDependencyDeclaration(file)) {
+          // A package's declarations never reach the bundle. Follow them only to other
+          // declarations, where SDK boundaries still apply; optional type packages may be
+          // missing, and an untyped package resolves to its JavaScript.
+          if (declaration && isDeclarationFile(declaration)) dependencyFiles.add(declaration);
+          return dependencyFiles;
+        }
+        if (declaration && (typeOnly || isDeclarationFile(declaration)))
           dependencyFiles.add(declaration);
         if (typeOnly && !declaration) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
@@ -196,8 +215,15 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         const key = `${owner}:${file}`;
         if (checked.has(key) || !/\.[cm]?[jt]sx?$/.test(file)) return null;
         checked.add(key);
+        const dependencyDeclaration = inDependencyDeclaration(file);
         for (const { specifier, kind, typeOnly } of imports.read(file)) {
           const packageSpecifier = declaredPackage({ specifier, kind, typeOnly });
+          // Node types in a package's declarations describe APIs the bundle never loads.
+          if (
+            dependencyDeclaration &&
+            (isNodeSpecifier(specifier) || packageSpecifier === "@types/node")
+          )
+            continue;
           const error =
             runtimeSpecifierError(specifier, owner, file) ??
             runtimeSpecifierError(packageSpecifier, owner, file) ??

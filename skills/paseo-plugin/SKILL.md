@@ -144,7 +144,7 @@ Paseo compiles each entry into its own bundle and rejects imports across the bou
 - Put every other code module in `client/`, `server/`, or `shared/`. A code module in the plugin root is a compile error.
 - Import shared helpers such as `defineRpc` from `@getpaseo/plugin`, client contexts and hooks from `/client`, Paseo UI from `/client/ui`, and server contexts from `/server`.
 
-These rules apply to type imports and to transitive imports too.
+These rules apply to type imports and to transitive imports too. A dependency's own `.d.ts` files may still reference Node types and uninstalled type packages.
 
 Each entry default-exports one function and returns cleanup:
 

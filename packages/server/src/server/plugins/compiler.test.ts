@@ -759,6 +759,187 @@ export default function contribute() { void readFile; return () => undefined; }`
     );
   });
 
+  describe("third-party declaration paths in the client bundle", () => {
+    async function writePackage(
+      directory: string,
+      name: string,
+      files: Record<string, string>,
+    ): Promise<void> {
+      const root = path.join(directory, "node_modules", name);
+      await mkdir(root, { recursive: true });
+      await Promise.all(
+        Object.entries(files).map(async ([file, contents]) => {
+          await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+          await writeFile(path.join(root, file), contents);
+        }),
+      );
+    }
+
+    // Mirrors @apollo/client: browser-safe runtime, declarations that mention node-fetch.
+    async function createHttpClientPlugin() {
+      const entries = await createSplitPlugin();
+      await writePackage(entries.directory, "http-client", {
+        "package.json": JSON.stringify({
+          name: "http-client",
+          main: "index.js",
+          types: "index.d.ts",
+        }),
+        "index.js": 'export const httpClientLabel = "browser http client";',
+        "index.d.ts":
+          'export declare const httpClientLabel: string;\nexport type { Body } from "./iterator";',
+        "iterator.d.ts":
+          'import type { Response } from "node-fetch";\nexport type Body = Response;',
+      });
+      await writeFile(
+        entries.client,
+        `import { httpClientLabel } from "http-client";
+export default function contribute() { void httpClientLabel; return () => undefined; }`,
+      );
+      return entries;
+    }
+
+    it("accepts a declaration import of an optional type dependency that is not installed", async () => {
+      const entries = await createHttpClientPlugin();
+
+      const { clientBundle } = await compilePlugin(entries);
+
+      expect(clientBundle).toContain("browser http client");
+    });
+
+    it("accepts declarations that reach Node modules through other dependency declarations", async () => {
+      const entries = await createHttpClientPlugin();
+      await writePackage(entries.directory, "@types/node-fetch", {
+        "package.json": JSON.stringify({ name: "@types/node-fetch", types: "index.d.ts" }),
+        "index.d.ts":
+          '/// <reference types="node" />\nimport FormData = require("form-data");\nimport type { Agent } from "http";\nexport type Response = { body: FormData; agent: Agent };',
+      });
+      await writePackage(entries.directory, "form-data", {
+        "package.json": JSON.stringify({
+          name: "form-data",
+          main: "index.js",
+          types: "index.d.ts",
+        }),
+        "index.js": 'module.exports = require("stream");',
+        "index.d.ts":
+          'import * as stream from "stream";\ndeclare class FormData extends stream.Readable {}\nexport = FormData;',
+      });
+
+      const { clientBundle } = await compilePlugin(entries);
+
+      expect(clientBundle).toContain("browser http client");
+    });
+
+    it("accepts declarations whose type import resolves to an untyped dependency's JavaScript", async () => {
+      const entries = await createHttpClientPlugin();
+      await writePackage(entries.directory, "node-fetch", {
+        "package.json": JSON.stringify({ name: "node-fetch", main: "lib/index.js" }),
+        "lib/index.js": 'const Stream = require("stream");\nmodule.exports = Stream;',
+      });
+
+      const { clientBundle } = await compilePlugin(entries);
+
+      expect(clientBundle).toContain("browser http client");
+    });
+
+    it("still rejects dependency runtime code that imports a Node module", async () => {
+      const entries = await createHttpClientPlugin();
+      await writePackage(entries.directory, "http-client", {
+        "index.js":
+          'import { Readable } from "stream";\nexport const httpClientLabel = String(Readable);',
+      });
+
+      await expect(compilePlugin(entries)).rejects.toThrow(
+        "Node module cannot be imported into the plugin client bundle: stream",
+      );
+    });
+
+    it("still rejects server-only SDK types reached through dependency declarations", async () => {
+      const entries = await createHttpClientPlugin();
+      await writePackage(entries.directory, "http-client", {
+        "iterator.d.ts":
+          'import type { PluginServerContext } from "@getpaseo/plugin/server";\nexport type Body = PluginServerContext;',
+      });
+
+      await expect(compilePlugin(entries)).rejects.toThrow(
+        "server-only module cannot be imported into the plugin client bundle",
+      );
+    });
+
+    it.each([
+      'import type { Readable } from "stream"; export type Body = Readable;',
+      'export type Body = import("node:http").Agent;',
+      '/// <reference types="node" />\nexport type Body = string;',
+    ])("still rejects Node types in plugin-authored code: %s", async (typeSource) => {
+      const entries = await createSplitPlugin();
+      await writeFile(path.join(entries.directory, "client/types.ts"), typeSource);
+      await writeFile(
+        entries.client,
+        `import type { Body } from "./client/types";
+export default function contribute(body: Body) { void body; return () => undefined; }`,
+      );
+
+      await expect(compilePlugin(entries)).rejects.toThrow(
+        "Node module cannot be imported into the plugin client bundle",
+      );
+    });
+
+    it("still rejects Node types in plugin-authored declarations", async () => {
+      const entries = await createSplitPlugin();
+      await writeFile(
+        path.join(entries.directory, "client/types.d.ts"),
+        'import type { Readable } from "stream"; export type Body = Readable;',
+      );
+      await writeFile(
+        entries.client,
+        `import type { Body } from "./client/types";
+export default function contribute(body: Body) { void body; return () => undefined; }`,
+      );
+
+      await expect(compilePlugin(entries)).rejects.toThrow(
+        "Node module cannot be imported into the plugin client bundle: stream",
+      );
+    });
+
+    it("accepts Node types in linked dependency declarations", async () => {
+      const entries = await createSplitPlugin();
+      const linkedPackage = await mkdtemp(path.join(tmpdir(), "paseo-plugin-linked-dependency-"));
+      temporaryDirectories.push(linkedPackage);
+      await mkdir(path.join(entries.directory, "node_modules"));
+      await Promise.all([
+        writeFile(
+          path.join(linkedPackage, "package.json"),
+          JSON.stringify({ name: "linked-client", main: "index.js", types: "index.d.ts" }),
+        ),
+        writeFile(
+          path.join(linkedPackage, "index.js"),
+          'export const linkedLabel = "linked client";',
+        ),
+        writeFile(
+          path.join(linkedPackage, "index.d.ts"),
+          'export declare const linkedLabel: string;\nexport type { Body } from "./body";',
+        ),
+        writeFile(
+          path.join(linkedPackage, "body.d.ts"),
+          'import type { Readable } from "stream";\nexport type Body = Readable;',
+        ),
+        symlink(
+          linkedPackage,
+          path.join(entries.directory, "node_modules", "linked-client"),
+          process.platform === "win32" ? "junction" : "dir",
+        ),
+        writeFile(
+          entries.client,
+          `import { linkedLabel } from "linked-client";
+export default function contribute() { void linkedLabel; return () => undefined; }`,
+        ),
+      ]);
+
+      const { clientBundle } = await compilePlugin(entries);
+
+      expect(clientBundle).toContain("linked client");
+    });
+  });
+
   it("rejects server directory imports from the client bundle", async () => {
     const entries = await createSplitPlugin();
     await writeFile(

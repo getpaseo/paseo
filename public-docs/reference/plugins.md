@@ -260,7 +260,8 @@ only shared code: no Node, React, runtime-specific SDK entries, or runtime-speci
 The SDK root (`@getpaseo/plugin`) contains shared data, schemas, and runtime-neutral helpers only.
 Import client contexts and hooks from `/client`, server contexts and lifecycle contracts from
 `/server`, and UI from `/client/ui`. These rules include type imports and transitive
-dependencies. `/client/host` is private to the app host; plugins cannot import it.
+dependencies, except that a dependency's own `.d.ts` files may reference Node types and uninstalled
+type packages. `/client/host` is private to the app host; plugins cannot import it.
 
 ### Client runtime
 
