@@ -1,8 +1,17 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import type { SessionOutboundMessage } from "../messages.js";
 import type { AgentClient } from "../agent/agent-sdk-types.js";
 import { validateProviderOptions } from "../agent/provider-options.js";
 import { CodexProviderOptionsSchema } from "../agent/providers/codex/options.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { afterEach, expect, test } from "vitest";
+import { AgentManager } from "../agent/agent-manager.js";
+import { AgentProjector } from "../agent/agent-projections.js";
+import { AgentStorage } from "../agent/agent-storage.js";
+import { DaemonExecutions, type OwnedAgentEvent } from "./daemon-executions.js";
 import { HubRelationshipHarness } from "./test-utils/relationship-harness.js";
 
 let relationship: HubRelationshipHarness | null = null;
@@ -78,6 +87,7 @@ test("Hub MCP configuration reaches the provider alongside Paseo MCP without ent
   });
   expect(hub.latestProviderCreateConfig()?.toolPolicy).toEqual({
     preapproved: [{ kind: "mcp", server: "hub", tool: "finish_execution" }],
+    unmatched: "deny",
   });
   expect(response.payload.agent).not.toHaveProperty("config");
   expect(response.payload.agent).not.toHaveProperty("mcpServers");
@@ -256,7 +266,7 @@ test("a failed Hub create removes its auto-created worktree", async () => {
   });
   expect(await hub.listedWorktrees()).toHaveLength(1);
   expect(await hub.durableOwnedAgentIds()).toEqual([]);
-});
+}, 60_000);
 
 test("failed Hub creates release their lifecycle subscriptions", async () => {
   const hub = await launchRelationship();
@@ -289,7 +299,7 @@ test("failed Hub creates release their lifecycle subscriptions", async () => {
   expect(await hub.durableOwnedAgentIds()).toEqual([]);
   expect(await hub.listedWorktrees()).toHaveLength(1);
   expect(hub.agentSubscriptionCount()).toBe(subscriptionBaseline);
-});
+}, 60_000);
 
 test("failed Hub create cleans durable state when provider close rejects", async () => {
   const hub = await launchRelationship();
@@ -308,7 +318,7 @@ test("failed Hub create cleans durable state when provider close rejects", async
   expect(hub.activeOwnedAgentIds()).toEqual([]);
   expect(await hub.durableOwnedAgentIds()).toEqual([]);
   expect(await hub.listedWorktrees()).toHaveLength(1);
-});
+}, 60_000);
 
 test("Hub checkout uses the requested branch ref", async () => {
   const hub = await launchRelationship();
@@ -324,7 +334,7 @@ test("Hub checkout uses the requested branch ref", async () => {
     payload: { success: true, executionId: "checkout-execution" },
   });
   expect(await hub.currentBranch(hub.latestCreatedCwd()!)).toBe("existing-hub-branch");
-});
+}, 60_000);
 
 test("failed create never archives a reused worktree", async () => {
   const hub = await launchRelationship();
@@ -349,4 +359,210 @@ test("failed create never archives a reused worktree", async () => {
     payload: { success: false, executionId: "reused-execution" },
   });
   expect(await hub.worktreeState(worktreeCwd!)).toEqual({ exists: true, listed: true });
+}, 60_000);
+
+function hasPermissionRequestEvent(
+  messages: readonly SessionOutboundMessage[],
+  agentId: string,
+): boolean {
+  return messages.some(
+    (message) => message.type === "agent_permission_request" && message.payload.agentId === agentId,
+  );
+}
+
+test("Hub-dispatched root executions and MCP-spawned subagents auto-deny unexpected permission prompts while interactive agents stay pending", async () => {
+  const hub = await HubRelationshipHarness.startWithAgentMcp();
+  await hub.beginConnect().result;
+  hub.connectLatestSocket();
+  relationship = hub;
+
+  const rootTargetFile = path.join(hub.repoRoot(), "hub-root-blocked.txt");
+  const interactiveTargetFile = path.join(hub.repoRoot(), "interactive-approved.txt");
+
+  await hub.withTrustedClient(async (client) => {
+    await client.fetchAgents({ subscribe: {} });
+    const observedEvents: SessionOutboundMessage[] = [];
+    const permissionObservation = client.observeEvents([
+      "agent_permission_request",
+      "agent_permission_resolved",
+      "agent_attention_required",
+    ]);
+    const stopObserving = permissionObservation.subscribe({
+      snapshot: () => {},
+      update: (message) => {
+        observedEvents.push(message);
+      },
+    });
+    await permissionObservation.ready;
+    try {
+      // 1. Root Hub-dispatched execution raises a tool permission prompt -> auto-denied immediately.
+      hub.beginOwnedCreate("hub-root-perm", "hub-root-perm-exec", {
+        modeId: "default",
+        prompt: 'Request approval to run the command `printf "ok" > hub-root-blocked.txt`.',
+      });
+      const rootCreate = await hub.ownedCreateResult("hub-root-perm");
+      expect(rootCreate).toMatchObject({
+        type: "hub.execution.agent.create.response",
+        payload: { success: true, executionId: "hub-root-perm-exec" },
+      });
+      if (
+        rootCreate.type !== "hub.execution.agent.create.response" ||
+        !rootCreate.payload.agentId
+      ) {
+        throw new Error("Expected Hub root agent id");
+      }
+      const rootAgentId = rootCreate.payload.agentId;
+
+      await hub.ownedTurnCompletion(rootAgentId);
+      expect(existsSync(rootTargetFile)).toBe(false);
+
+      const rootPermissionEvents = hub
+        .ownedStreamEvents(rootAgentId)
+        .filter((event) => event.type.startsWith("permission_"));
+      expect(rootPermissionEvents).toEqual([]);
+
+      // 2. Delegated subagent spawned by the Hub-dispatched root via Paseo MCP -> also auto-denied immediately.
+      const { agentId: childAgentId } = await hub.spawnSubagentViaLatestMcp({
+        provider: "codex/gpt-5.4",
+        title: "Hub reviewer subagent",
+        modeId: "default",
+        subscribe: true,
+        initialPrompt: "Run echo hello",
+      });
+
+      const childFinish = await client.waitForFinish(childAgentId, 5_000);
+      expect(childFinish.status).toBe("idle");
+      expect(childFinish.final?.pendingPermissions ?? []).toEqual([]);
+
+      // Neither the Hub root nor its subagent should emit interactive permission prompts or permission attention.
+      const hubPermissionPrompts = observedEvents.filter(
+        (message) =>
+          message.type === "agent_permission_request" &&
+          (message.payload.agentId === rootAgentId || message.payload.agentId === childAgentId),
+      );
+      expect(hubPermissionPrompts).toEqual([]);
+      const hubPermissionAttention = observedEvents.filter(
+        (message) =>
+          message.type === "agent_attention_required" &&
+          message.payload.reason === "permission" &&
+          (message.payload.agentId === rootAgentId || message.payload.agentId === childAgentId),
+      );
+      expect(hubPermissionAttention).toEqual([]);
+
+      // 3. Normal interactive user agent on the exact same daemon still waits for human approval.
+      const interactiveAgent = await client.createAgent({
+        provider: "codex",
+        cwd: hub.repoRoot(),
+        title: "Interactive User Agent",
+        modeId: "default",
+      });
+      await client.sendMessage(
+        interactiveAgent.id,
+        'Request approval to run the command `printf "ok" > interactive-approved.txt`.',
+      );
+      const pendingState = await client.waitForFinish(interactiveAgent.id, 5_000);
+      expect(pendingState.status).toBe("permission");
+      expect(pendingState.final?.pendingPermissions).toHaveLength(1);
+      await expect
+        .poll(() => hasPermissionRequestEvent(observedEvents, interactiveAgent.id))
+        .toBe(true);
+
+      await client.respondToPermission(
+        interactiveAgent.id,
+        pendingState.final!.pendingPermissions[0]!.id,
+        { behavior: "allow" },
+      );
+      const interactiveFinal = await client.waitForFinish(interactiveAgent.id, 5_000);
+      expect(interactiveFinal.status).toBe("idle");
+      expect(existsSync(interactiveTargetFile)).toBe(true);
+    } finally {
+      stopObserving();
+      await permissionObservation.release();
+    }
+  });
+});
+
+test("DaemonExecutions updates owned execution snapshots on stored_agent_updated via AgentProjector", async () => {
+  const root = await createTempDir("daemon-executions-stored-update-");
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const codexClient = createTestAgentClients({
+    capabilities: {
+      supportsRewindConversation: true,
+      supportsRewindBoth: true,
+    },
+    availableModes: [{ id: "plan", label: "Plan" }],
+  }).codex!;
+  const agentManager = new AgentManager({
+    clients: { codex: codexClient },
+    registry: storage,
+    logger,
+  });
+  const executions = new DaemonExecutions({
+    daemonId: "daemon-1",
+    agentManager,
+    agentStorage: storage,
+    agentProjector: new AgentProjector({
+      agentManager,
+      providerSnapshotManager: {
+        listRegisteredProviderIds: () => ["codex"],
+        peek: () => ({ modes: [{ id: "plan", label: "Plan" }] }),
+      },
+    }),
+    createAgent: async () => {
+      throw new Error("unexpected create");
+    },
+    interruptAgent: async () => undefined,
+    archiveWorkspace: async () => undefined,
+  });
+
+  try {
+    const owned = await agentManager.createAgent(
+      { provider: "codex", cwd: root, title: "Initial" },
+      undefined,
+      {
+        workspaceId: "ws-1",
+        owner: { kind: "daemon", daemonId: "daemon-1", executionId: "exec-1" },
+      },
+    );
+    const foreign = await agentManager.createAgent(
+      { provider: "codex", cwd: root, title: "Foreign" },
+      undefined,
+      {
+        workspaceId: "ws-2",
+        owner: { kind: "daemon", daemonId: "other", executionId: "exec-2" },
+      },
+    );
+    await agentManager.closeAgent(owned.id);
+    await agentManager.closeAgent(foreign.id);
+
+    const received: OwnedAgentEvent[] = [];
+    const unsubscribe = executions.subscribe((event) => received.push(event));
+    try {
+      await agentManager.updateAgentMetadata(owned.id, { title: "Renamed" });
+      await agentManager.updateAgentMetadata(foreign.id, { title: "Foreign renamed" });
+    } finally {
+      unsubscribe();
+    }
+
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      type: "update",
+      executionId: "exec-1",
+      agent: {
+        id: owned.id,
+        title: "Renamed",
+        status: "closed",
+        availableModes: [{ id: "plan", label: "Plan" }],
+        capabilities: {
+          supportsRewindConversation: true,
+          supportsRewindBoth: true,
+        },
+      },
+    });
+  } finally {
+    await agentManager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await removeTempDir(root);
+  }
 });

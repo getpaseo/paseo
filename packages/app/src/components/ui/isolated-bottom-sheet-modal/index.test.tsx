@@ -41,25 +41,75 @@ vi.mock("@gorhom/portal", () => ({
   PortalHost: () => React.createElement("div", { "data-host": true }),
 }));
 
+/** Every `waitFor` Gorhom received, in render order. Gorhom rebuilds its content pan per value. */
+const sheetWaitFor = vi.hoisted(() => [] as unknown[]);
+const sheetSimultaneousHandlers = vi.hoisted(() => [] as unknown[]);
+/** How each `present()` reached its open detent: how long it travelled, and whether it reported. */
+const presentations = vi.hoisted(
+  () => [] as { travelMs: number | "default"; reportedOpen: boolean }[],
+);
+
 vi.mock("@gorhom/bottom-sheet", async () => {
   const { Portal } = await import("@gorhom/portal");
   return {
     BottomSheetModalProvider: ({ children }: { children?: React.ReactNode }) =>
       React.createElement("div", { "data-bottom-sheet-provider": true }, children),
     BottomSheetModal: React.forwardRef(
-      ({ children, stackBehavior }: { children?: React.ReactNode; stackBehavior?: string }, _ref) =>
-        React.createElement(
+      (
+        {
+          children,
+          stackBehavior,
+          animateOnMount,
+          animationConfigs,
+          onChange,
+          waitFor,
+          simultaneousHandlers,
+        }: {
+          children?: React.ReactNode;
+          stackBehavior?: string;
+          animateOnMount?: boolean;
+          animationConfigs?: { duration?: number };
+          onChange?: (index: number) => void;
+          waitFor?: unknown;
+          simultaneousHandlers?: unknown;
+        },
+        ref,
+      ) => {
+        // Gorhom 5.2.14 starts a sheet that skips its mount animation already at the open index, so
+        // it never reports that index. Any other open animation ends with `onChange(0)`.
+        React.useImperativeHandle(
+          ref,
+          () => ({
+            present: () => {
+              const reportedOpen = animateOnMount !== false;
+              presentations.push({
+                travelMs: animationConfigs?.duration ?? "default",
+                reportedOpen,
+              });
+              if (reportedOpen) onChange?.(0);
+            },
+          }),
+          [animateOnMount, animationConfigs, onChange],
+        );
+        sheetWaitFor.push(waitFor);
+        sheetSimultaneousHandlers.push(simultaneousHandlers);
+        return React.createElement(
           Portal,
           null,
           React.createElement("div", { "data-stack-behavior": stackBehavior }, children),
-        ),
+        );
+      },
     ),
   };
 });
 
-import { IsolatedBottomSheetModal, type ContextBridge } from ".";
+import { IsolatedBottomSheetModal, type ContextBridge, type IsolatedBottomSheetModalRef } from ".";
 import { useAnimatedLayout } from "@gorhom/bottom-sheet/src/hooks/useAnimatedLayout";
-import { useIsInsideBottomSheet } from "@/components/ui/bottom-sheet-scope";
+import {
+  useAttachSheetContentDrag,
+  useIsInsideBottomSheet,
+  type SheetContentDragGesture,
+} from "@/components/ui/bottom-sheet-scope";
 
 /** Renders whatever the portal is currently holding, from its own place in the tree. */
 function PortalHostProbe() {
@@ -134,6 +184,61 @@ describe("IsolatedBottomSheetModal presentation", () => {
     });
 
     expect(stackBehaviors()).toEqual(["replace"]);
+  });
+});
+
+describe("IsolatedBottomSheetModal motion", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    presentations.length = 0;
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    portalStore.reset();
+  });
+
+  /** Presents a sheet the way the visibility tracker does and returns the indexes it reported. */
+  function presentSheet(motion?: "slide" | "none") {
+    const onChange = vi.fn<(index: number) => void>();
+    const ref = React.createRef<IsolatedBottomSheetModalRef>();
+    act(() => {
+      root.render(
+        <>
+          <IsolatedBottomSheetModal
+            ref={ref}
+            contextBridge={null}
+            motion={motion}
+            onChange={onChange}
+          >
+            Dialog
+          </IsolatedBottomSheetModal>
+          <PortalHostProbe />
+        </>,
+      );
+    });
+    act(() => ref.current?.present());
+    return onChange.mock.calls.map(([index]) => index);
+  }
+
+  it("a motionless dialog still reports that it opened, which Android Back depends on", () => {
+    expect(presentSheet("none")).toEqual([0]);
+  });
+
+  it("a motionless dialog does not travel to its open position", () => {
+    presentSheet("none");
+    expect(presentations).toEqual([{ travelMs: 0, reportedOpen: true }]);
+  });
+
+  it("a sliding sheet keeps Gorhom's own travel", () => {
+    expect(presentSheet()).toEqual([0]);
+    expect(presentations).toEqual([{ travelMs: "default", reportedOpen: true }]);
   });
 });
 
@@ -232,4 +337,158 @@ describe("bottom sheet layout subscription", () => {
       else Reflect.deleteProperty(viewport, "clientWidth");
     }
   });
+});
+
+describe("IsolatedBottomSheetModal content drag", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    sheetWaitFor.length = 0;
+    sheetSimultaneousHandlers.length = 0;
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    portalStore.reset();
+  });
+
+  const dragGesture: SheetContentDragGesture = { current: undefined };
+
+  function ContentDrag() {
+    const attach = useAttachSheetContentDrag();
+    React.useEffect(() => attach?.(dragGesture), [attach]);
+    return null;
+  }
+
+  function renderSheet(
+    content: React.ReactNode,
+    handlers: Pick<
+      React.ComponentProps<typeof IsolatedBottomSheetModal>,
+      "waitFor" | "simultaneousHandlers"
+    > = {},
+  ) {
+    act(() => {
+      root.render(
+        <>
+          <IsolatedBottomSheetModal contextBridge={null} {...handlers}>
+            {content}
+          </IsolatedBottomSheetModal>
+          <PortalHostProbe />
+        </>,
+      );
+    });
+  }
+
+  it("makes the sheet wait for a content drag that mounts after it, until it unmounts", () => {
+    renderSheet(null);
+    expect(sheetWaitFor.at(-1)).toBeUndefined();
+
+    renderSheet(<ContentDrag />);
+    expect(sheetSimultaneousHandlers.at(-1)).toEqual([dragGesture]);
+    expect(sheetWaitFor.at(-1)).toEqual([dragGesture]);
+
+    renderSheet(null);
+    expect(sheetWaitFor.at(-1)).toBeUndefined();
+    expect(sheetSimultaneousHandlers.at(-1)).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    "preserves supplied relations when a content drag mounts and unmounts (array=%s)",
+    (array) => {
+      const waiting = React.createRef<React.ComponentType>();
+      const simultaneous = React.createRef<React.ComponentType>();
+      const handlers = {
+        waitFor: array ? [waiting] : waiting,
+        simultaneousHandlers: array ? [simultaneous] : simultaneous,
+      };
+      renderSheet(<ContentDrag />, handlers);
+      expect(sheetWaitFor.at(-1)).toEqual([waiting, dragGesture]);
+      expect(sheetSimultaneousHandlers.at(-1)).toEqual([simultaneous, dragGesture]);
+      renderSheet(null, handlers);
+      expect(sheetWaitFor.at(-1)).toBe(handlers.waitFor);
+      expect(sheetSimultaneousHandlers.at(-1)).toBe(handlers.simultaneousHandlers);
+    },
+  );
+});
+
+// Load the real vendored implementations at runtime without typechecking Gorhom's entire source
+// tree (its hooks barrel reaches upstream files that don't compile under the app's TS settings).
+const gorhomSource = "@gorhom/bottom-sheet/src";
+const { default: BottomSheetDraggableView } = await import(
+  `${gorhomSource}/components/bottomSheetDraggableView/BottomSheetDraggableView`
+);
+const { BottomSheetInternalContext } = await import(`${gorhomSource}/contexts/internal`);
+const { BottomSheetDraggableContext, BottomSheetGestureHandlersContext } = await import(
+  `${gorhomSource}/contexts/gesture`
+);
+const rnghSource = "react-native-gesture-handler/src";
+const { extractGestureRelations } = await import(
+  `${rnghSource}/handlers/gestures/GestureDetector/utils`
+);
+import { Gesture, type GestureType } from "react-native-gesture-handler";
+
+const noGestureWork = () => {};
+const gestureHandlerContext = {
+  contentPanGestureHandler: {
+    handleOnStart: noGestureWork,
+    handleOnChange: noGestureWork,
+    handleOnEnd: noGestureWork,
+    handleOnFinalize: noGestureWork,
+  },
+  handlePanGestureHandler: {
+    handleOnStart: noGestureWork,
+    handleOnChange: noGestureWork,
+    handleOnEnd: noGestureWork,
+    handleOnFinalize: noGestureWork,
+  },
+};
+function dragInternalContext(relations: SheetContentDragGesture | SheetContentDragGesture[]) {
+  return {
+    enableContentPanningGesture: true,
+    waitFor: relations,
+    simultaneousHandlers: relations,
+  };
+}
+
+describe("bottom sheet native drag relations", () => {
+  it.each([false, true])(
+    "resolves both relations through the real content pan (array=%s)",
+    (array) => {
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      const child = Gesture.Pan();
+      child.handlerTag = 42;
+      const ref = { current: child };
+      const relations = array ? [ref] : ref;
+      let resolved: ReturnType<typeof extractGestureRelations> | undefined;
+      const internal = dragInternalContext(relations);
+      function Probe() {
+        const pan = useContext(BottomSheetDraggableContext) as GestureType | null;
+        if (pan) resolved = extractGestureRelations(pan);
+        return null;
+      }
+      try {
+        act(() =>
+          root.render(
+            <BottomSheetInternalContext.Provider value={internal}>
+              <BottomSheetGestureHandlersContext.Provider value={gestureHandlerContext}>
+                <BottomSheetDraggableView>
+                  <Probe />
+                </BottomSheetDraggableView>
+              </BottomSheetGestureHandlersContext.Provider>
+            </BottomSheetInternalContext.Provider>,
+          ),
+        );
+        expect(resolved?.waitFor).toEqual([42]);
+        expect(resolved?.simultaneousHandlers).toEqual([42]);
+      } finally {
+        act(() => root.unmount());
+      }
+    },
+  );
 });

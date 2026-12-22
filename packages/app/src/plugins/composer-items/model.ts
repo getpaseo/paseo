@@ -5,6 +5,7 @@ import type { ComposerModel, ComposerState } from "@/composer/model";
 import type { InstalledPlugin } from "../types";
 import { createPluginResourceAttachment } from "../attachments/model";
 import { cloneAndFreeze, ownCopy } from "../freeze";
+import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 
 function isPluginAttachment(
   attachment: UserComposerAttachment,
@@ -20,11 +21,36 @@ function isPluginAttachment(
   );
 }
 
+const handles = new WeakMap<InstalledPlugin, WeakMap<ComposerState, PluginComposer>>();
+
 /**
  * What a plugin sees of a composer. Reads are `state`; every command goes to the model, so the
  * mounted composer, a panel's handle and a Command Center item all reach the same one.
+ *
+ * A plugin gets one handle for each state of a composer, wherever it reads it from: the item
+ * mounted in the composer and `useComposers` by reference hand out the same object, and it
+ * changes only when the composer does.
  */
 export function toPluginComposer(input: {
+  plugin: InstalledPlugin;
+  model: ComposerModel;
+  state: ComposerState;
+}): PluginComposer {
+  const { plugin, state } = input;
+  let ofPlugin = handles.get(plugin);
+  if (!ofPlugin) {
+    ofPlugin = new WeakMap();
+    handles.set(plugin, ofPlugin);
+  }
+  let handle = ofPlugin.get(state);
+  if (!handle) {
+    handle = createPluginComposer(input);
+    ofPlugin.set(state, handle);
+  }
+  return handle;
+}
+
+function createPluginComposer(input: {
   plugin: InstalledPlugin;
   model: ComposerModel;
   state: ComposerState;
@@ -49,6 +75,11 @@ export function toPluginComposer(input: {
     },
     setPrompt: (text) => model.setPrompt(text),
     insertText: (text) => model.insertText(text),
+    focus(options) {
+      // The Command Center, which may have run this command, gives focus back when it closes.
+      clearCommandCenterFocusRestoreElement();
+      return model.focus(options);
+    },
     addAttachment({ sourceId, item }) {
       const source = plugin.attachmentSources.find((candidate) => candidate.id === sourceId);
       if (!source) throw new Error(`Unknown attachment source: ${sourceId}`);

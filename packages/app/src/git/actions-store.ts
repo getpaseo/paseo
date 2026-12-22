@@ -4,6 +4,7 @@ import { queryClient as appQueryClient } from "@/data/query-client";
 import { useSessionStore } from "@/stores/session-store";
 import { invalidateCheckoutGitQueriesForClient } from "@/git/query-keys";
 import { i18n } from "@/i18n/i18next";
+import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 
 const SUCCESS_DISPLAY_MS = 1000;
 
@@ -31,7 +32,7 @@ type CheckoutKey = string;
 type StatusMap = Partial<Record<CheckoutGitAsyncActionId, CheckoutGitActionStatus>>;
 
 function checkoutKey(serverId: string, cwd: string): CheckoutKey {
-  return `${serverId}::${cwd}`;
+  return `${serverId}::${normalizeWorkspacePath(cwd) ?? cwd}`;
 }
 
 function resolveClient(serverId: string) {

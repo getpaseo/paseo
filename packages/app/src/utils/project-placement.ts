@@ -26,9 +26,16 @@ export function deriveProjectPlacementFromCwd(cwd: string): ProjectPlacementPayl
   };
 }
 
+/**
+ * Null is an answer: the agent's workspace belongs to no project. Only a placement nobody sent is
+ * derived from the working directory.
+ */
 export function resolveProjectPlacement(input: {
   projectPlacement: ProjectPlacementPayload | null | undefined;
   cwd: string;
-}): ProjectPlacementPayload {
-  return input.projectPlacement ?? deriveProjectPlacementFromCwd(input.cwd);
+}): ProjectPlacementPayload | null {
+  if (input.projectPlacement === undefined) {
+    return deriveProjectPlacementFromCwd(input.cwd);
+  }
+  return input.projectPlacement;
 }

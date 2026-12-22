@@ -1,9 +1,31 @@
-import { describe, expect, it } from "vitest";
-import { createCli } from "./cli.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createCli, createCliForArgv } from "./cli.js";
 
 describe("canonical CLI surface", () => {
+  beforeAll(async () => {
+    // Warm lazy command imports once so per-test timeouts measure parsing, not first-time Vite transform.
+    await createCli();
+  }, 30_000);
+
+  it("produces identical root help whether commands are lazy stubs or hydrated", async () => {
+    const lazyHelp = (await createCliForArgv(["--help"])).helpInformation();
+    const fullHelp = (await createCli()).helpInformation();
+    expect(lazyHelp).toBe(fullHelp);
+  });
+
+  it("produces identical daemon help whether subcommands are lazy stubs or hydrated", async () => {
+    const lazyDaemon = (await createCliForArgv(["daemon", "--help"])).commands.find(
+      (c) => c.name() === "daemon",
+    );
+    const fullDaemon = (await createCli()).commands.find((c) => c.name() === "daemon");
+    expect(lazyDaemon?.helpInformation()).toBe(fullDaemon?.helpInformation());
+  });
+
   it.each(["send", "agent send"])("%s accepts an explicit behavior override", async (path) => {
-    const cli = createCli();
+    const cli = await createCli();
     const owner =
       path === "send" ? cli : cli.commands.find((command) => command.name() === "agent")!;
     const send = owner.commands.find((command) => command.name() === "send")!;
@@ -12,18 +34,37 @@ describe("canonical CLI surface", () => {
     expect(send.opts().behavior).toBe("interrupt");
     await send.parseAsync(["target", "message", "--behavior", "steer"], { from: "user" });
     expect(send.opts().behavior).toBe("steer");
+    await send.parseAsync(["target", "message", "--behavior", "queue"], { from: "user" });
+    expect(send.opts().behavior).toBe("queue");
     send.exitOverride().configureOutput({ writeErr: () => {} });
     await expect(
-      send.parseAsync(["target", "message", "--behavior", "queue"], { from: "user" }),
+      send.parseAsync(["target", "message", "--behavior", "wait"], { from: "user" }),
     ).rejects.toThrow();
   });
 
-  it("offers daemon host selection as a global option", () => {
-    expect(createCli().helpInformation()).toContain("--host <host>");
+  it("offers source authentication independently of daemon pairing", async () => {
+    const auth = (await createCli()).commands.find((command) => command.name() === "auth");
+    expect(auth?.commands.map((command) => command.name())).toEqual([
+      "ls",
+      "login",
+      "start",
+      "observe",
+      "input",
+      "cancel",
+      "disconnect",
+      "revoke",
+    ]);
+    expect(
+      auth?.commands.find((command) => command.name() === "input")?.helpInformation(),
+    ).toContain("--file <path>");
   });
 
-  it("shows project, workspace, and heartbeat commands while hiding worktree compatibility", () => {
-    const cli = createCli();
+  it("offers daemon host selection as a global option", async () => {
+    expect((await createCli()).helpInformation()).toContain("--host <host>");
+  });
+
+  it("shows project, workspace, and heartbeat commands while hiding worktree compatibility", async () => {
+    const cli = await createCli();
     const help = cli.helpInformation();
     expect(help).toContain("project");
     expect(help).toContain("workspace");
@@ -31,8 +72,8 @@ describe("canonical CLI surface", () => {
     expect(help).not.toContain("worktree");
   });
 
-  it("offers identical top-level and daemon config reload commands", () => {
-    const cli = createCli();
+  it("offers identical top-level and daemon config reload commands", async () => {
+    const cli = await createCli();
     const reload = cli.commands.find((command) => command.name() === "reload");
     const daemon = cli.commands.find((command) => command.name() === "daemon");
     const nestedReload = daemon?.commands.find((command) => command.name() === "reload");
@@ -43,16 +84,16 @@ describe("canonical CLI surface", () => {
     expect(nestedReload?.helpInformation()).toContain("--json");
   });
 
-  it("names explicit workspace creation without exposing older syntax", () => {
-    const run = createCli().commands.find((command) => command.name() === "run");
+  it("names explicit workspace creation without exposing older syntax", async () => {
+    const run = (await createCli()).commands.find((command) => command.name() === "run");
     const help = run?.helpInformation();
     expect(help).toContain("--new-workspace <local|worktree>");
     expect(help).not.toContain("--isolation");
     expect(help).not.toContain("--worktree <name>");
   });
 
-  it("offers the worktree creation options on run", () => {
-    const run = createCli().commands.find((command) => command.name() === "run");
+  it("offers the worktree creation options on run", async () => {
+    const run = (await createCli()).commands.find((command) => command.name() === "run");
     const help = run?.helpInformation();
     expect(help).toContain("--worktree-mode <mode>");
     expect(help).toContain("--worktree-slug <slug>");
@@ -62,8 +103,8 @@ describe("canonical CLI surface", () => {
     expect(help).toContain("--forge <forge>");
   });
 
-  it("uses --no-wait for execution, --internal for visibility, and reserves detach for ownership", () => {
-    const run = createCli().commands.find((command) => command.name() === "run");
+  it("uses --no-wait for execution, --internal for visibility, and reserves detach for ownership", async () => {
+    const run = (await createCli()).commands.find((command) => command.name() === "run");
     const help = run?.helpInformation();
     expect(help).toContain("--no-wait");
     expect(help).not.toContain("--background");
@@ -71,8 +112,8 @@ describe("canonical CLI surface", () => {
     expect(help).not.toContain("--detach");
   });
 
-  it("hides internal agents and workspaces from listings unless --internal is passed", () => {
-    const cli = createCli();
+  it("hides internal agents and workspaces from listings unless --internal is passed", async () => {
+    const cli = await createCli();
     const ls = cli.commands.find((command) => command.name() === "ls");
     const workspace = cli.commands.find((command) => command.name() === "workspace");
     const workspaceLs = workspace?.commands.find((command) => command.name() === "ls");
@@ -83,8 +124,8 @@ describe("canonical CLI surface", () => {
     expect(workspaceCreate?.helpInformation()).toContain("--background");
   });
 
-  it("offers thinking configuration when running, updating, and scheduling agents", () => {
-    const cli = createCli();
+  it("offers thinking configuration when running, updating, and scheduling agents", async () => {
+    const cli = await createCli();
     const run = cli.commands.find((command) => command.name() === "run");
     const agent = cli.commands.find((command) => command.name() === "agent");
     const update = agent?.commands.find((command) => command.name() === "update");
@@ -96,16 +137,26 @@ describe("canonical CLI surface", () => {
     expect(scheduleCreate?.helpInformation()).toContain("--thinking <id>");
   });
 
-  it("offers opening an existing agent in the desktop app", () => {
-    const agent = createCli().commands.find((command) => command.name() === "agent");
+  it("offers archive on finish when creating and updating schedules", async () => {
+    const schedule = (await createCli()).commands.find((command) => command.name() === "schedule");
+
+    for (const name of ["create", "update"]) {
+      const help = schedule?.commands.find((command) => command.name() === name)?.helpInformation();
+      expect(help).toContain("--archive-on-finish");
+      expect(help).toContain("--no-archive-on-finish");
+    }
+  });
+
+  it("offers opening an existing agent in the desktop app", async () => {
+    const agent = (await createCli()).commands.find((command) => command.name() === "agent");
     const open = agent?.commands.find((command) => command.name() === "open");
 
     expect(open?.helpInformation()).toContain("<agent-id>");
     expect(open?.helpInformation()).toContain("--server <server-id>");
   });
 
-  it("offers the complete local plugin lifecycle", () => {
-    const plugin = createCli().commands.find((command) => command.name() === "plugin");
+  it("offers the complete local plugin lifecycle", async () => {
+    const plugin = (await createCli()).commands.find((command) => command.name() === "plugin");
 
     expect(plugin?.commands.map((command) => command.name())).toEqual([
       "init",
@@ -117,6 +168,8 @@ describe("canonical CLI surface", () => {
       "reload",
       "enable",
       "disable",
+      "require",
+      "unrequire",
       "remove",
     ]);
     expect(
@@ -126,16 +179,178 @@ describe("canonical CLI surface", () => {
       plugin?.commands.find((command) => command.name() === "install")?.helpInformation(),
     ).toContain("--id <id>");
   });
+
+  it("hydrates and dispatches JSON and quiet daemon status across options, -qo, and --", async () => {
+    const parseStatusOpts = async (argv: readonly string[]) => {
+      const cli = await createCliForArgv(argv);
+      const daemon = cli.commands.find((command) => command.name() === "daemon");
+      const status = daemon?.commands.find((command) => command.name() === "status");
+      expect(status?.options.some((opt) => opt.long === "--json")).toBe(true);
+      let dispatchedOpts: Record<string, unknown> | undefined;
+      status?.action((...args: unknown[]) => {
+        const command = args.at(-1) as { optsWithGlobals(): Record<string, unknown> };
+        dispatchedOpts = command.optsWithGlobals();
+      });
+      await cli.parseAsync(["node", "paseo", ...argv]);
+      return dispatchedOpts;
+    };
+
+    expect(
+      await parseStatusOpts(["daemon", "--home", "/tmp/paseo-a", "status", "--json"]),
+    ).toMatchObject({ home: "/tmp/paseo-a", json: true });
+    expect(
+      await parseStatusOpts(["daemon", "--home=/tmp/paseo-b", "status", "--json"]),
+    ).toMatchObject({ home: "/tmp/paseo-b", json: true });
+    expect(
+      await parseStatusOpts(["daemon", "-o", "json", "status", "--home", "/tmp/paseo-c"]),
+    ).toMatchObject({ home: "/tmp/paseo-c", format: "json" });
+    expect(
+      await parseStatusOpts(["daemon", "--home", "/tmp/paseo-d", "-o", "json", "--", "status"]),
+    ).toMatchObject({ home: "/tmp/paseo-d", format: "json" });
+    expect(await parseStatusOpts(["--home", "--", "daemon", "status", "--json"])).toMatchObject({
+      home: "--",
+      json: true,
+    });
+    expect(await parseStatusOpts(["daemon", "--home", "--help", "status", "--json"])).toMatchObject(
+      { home: "--help", json: true },
+    );
+    expect(
+      await parseStatusOpts(["daemon", "-qo", "json", "status", "--home", "/tmp/paseo-e"]),
+    ).toMatchObject({ home: "/tmp/paseo-e", quiet: true, format: "json" });
+    expect(
+      await parseStatusOpts(["-qo", "json", "daemon", "status", "--home", "/tmp/paseo-f"]),
+    ).toMatchObject({ home: "/tmp/paseo-f", quiet: true, format: "json" });
+  });
+
+  it("renders identical help for daemon help options, trailing --help, and daemon -- help subcommands", async () => {
+    const captureHelp = async (cli: Awaited<ReturnType<typeof createCli>>, argv: string[]) => {
+      const output: string[] = [];
+      const silent = {
+        writeOut: (chunk: string) => output.push(chunk),
+        writeErr: (chunk: string) => output.push(chunk),
+      };
+      const applyOverrides = (cmd: typeof cli) => {
+        cmd.exitOverride().configureOutput(silent);
+        for (const child of cmd.commands) applyOverrides(child);
+      };
+      applyOverrides(cli);
+      try {
+        await cli.parseAsync(["node", "paseo", ...argv]);
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code;
+        if (code !== "commander.helpDisplayed" && code !== "commander.help") {
+          throw error;
+        }
+      }
+      return output.join("");
+    };
+
+    for (const [argv, expectedOption] of [
+      [["daemon", "help", "status"], "--json"],
+      [["daemon", "help", "--json", "status"], "--json"],
+      [["daemon", "--", "help", "status"], "--json"],
+      [["daemon", "--home", "/tmp/paseo", "status", "--help"], "--json"],
+      [["daemon", "--home", "x", "config", "set", "--help"], "--string"],
+    ] as const) {
+      const lazyHelp = await captureHelp(await createCliForArgv([...argv]), [...argv]);
+      const fullHelp = await captureHelp(await createCli(), [...argv]);
+      expect(lazyHelp).toBe(fullHelp);
+      expect(lazyHelp).toContain(expectedOption);
+    }
+  });
+
+  it("does not dispatch actions after a leading -- and rejects excess flags after daemon --", async () => {
+    const defaultHome = mkdtempSync(join(tmpdir(), "paseo-cli-default-home-"));
+    const selectedHome = mkdtempSync(join(tmpdir(), "paseo-cli-selected-home-"));
+    const originalPaseoHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = defaultHome;
+
+    const applySafeOverrides = (cmd: Awaited<ReturnType<typeof createCliForArgv>>) => {
+      const silent = { writeOut: () => {}, writeErr: () => {} };
+      cmd.exitOverride().configureOutput(silent);
+      cmd.hook("preAction", () => {
+        throw new Error("unexpected action dispatch");
+      });
+      for (const child of cmd.commands) applySafeOverrides(child);
+    };
+
+    try {
+      for (const argv of [
+        [
+          "--",
+          "daemon",
+          "config",
+          "set",
+          "daemon.listen",
+          "localhost:9999",
+          "--home",
+          selectedHome,
+        ],
+        ["--", "restart", "--home", selectedHome],
+      ]) {
+        const cli = await createCliForArgv(argv);
+        applySafeOverrides(cli);
+        try {
+          await cli.parseAsync(["node", "paseo", ...argv]);
+        } catch (error) {
+          const code = (error as { code?: string } | null)?.code;
+          if (code !== "commander.helpDisplayed" && code !== "commander.help") {
+            throw error;
+          }
+        }
+      }
+
+      for (const argv of [
+        ["start", "--", "--home", selectedHome],
+        ["daemon", "start", "--", "--home", selectedHome],
+        ["status", "--", "--home", selectedHome],
+        ["daemon", "status", "--", "--home", selectedHome],
+        ["reload", "--", "--home", selectedHome],
+        ["daemon", "reload", "--", "--home", selectedHome],
+        ["pair", "--", "--home", selectedHome],
+        ["daemon", "pair", "--", "--home", selectedHome],
+        ["restart", "--", "--home", selectedHome],
+        ["daemon", "restart", "--", "--home", selectedHome],
+        ["daemon", "--", "stop", "--home", selectedHome, "--keep-terminals"],
+        [
+          "daemon",
+          "--",
+          "config",
+          "set",
+          "daemon.listen",
+          "localhost:9999",
+          "--home",
+          selectedHome,
+        ],
+      ]) {
+        const cli = await createCliForArgv(argv);
+        applySafeOverrides(cli);
+        await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toThrow(
+          /too many arguments/i,
+        );
+      }
+    } finally {
+      if (originalPaseoHome === undefined) {
+        delete process.env.PASEO_HOME;
+      } else {
+        process.env.PASEO_HOME = originalPaseoHome;
+      }
+      rmSync(defaultHome, { recursive: true, force: true });
+      rmSync(selectedHome, { recursive: true, force: true });
+    }
+  });
 });
 
-it("preserves omitted and explicit false workspace background intent", () => {
-  const readOptions = (args: string[]) => {
-    const workspace = createCli().commands.find((command) => command.name() === "workspace")!;
+it("preserves omitted and explicit false workspace background intent", async () => {
+  const readOptions = async (args: string[]) => {
+    const workspace = (await createCli()).commands.find(
+      (command) => command.name() === "workspace",
+    )!;
     const create = workspace.commands.find((command) => command.name() === "create")!;
     create.parseOptions(args);
     return create.opts();
   };
-  expect(readOptions([]).background).toBeUndefined();
-  expect(readOptions(["--background"]).background).toBe(true);
-  expect(readOptions(["--no-background"]).background).toBe(false);
+  expect((await readOptions([])).background).toBeUndefined();
+  expect((await readOptions(["--background"])).background).toBe(true);
+  expect((await readOptions(["--no-background"])).background).toBe(false);
 });

@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { openSettings } from "./app";
-import { openSettingsSection } from "./settings";
+import { clickSettingsBackToWorkspace, openSettingsSection } from "./settings";
 import { runWorkspaceActionFromCommandCenter } from "./command-center-workspace-actions";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { loadSessionMessageReaders } from "./new-workspace";
@@ -54,6 +54,34 @@ export async function expectChatOutlinePrompts(page: Page, count: number): Promi
   await expect(chatOutlineRail(page).getByRole("tab")).toHaveCount(count);
 }
 
+export function chatOutlineList(page: Page): Locator {
+  return page.getByTestId("chat-outline-list");
+}
+
+export async function openChatOutlineListAtPosition(
+  page: Page,
+  position: number,
+  totalPrompts: number,
+): Promise<void> {
+  const tickIndex = Math.max(0, Math.min(23, Math.floor((position * 24 - 1) / totalPrompts)));
+  await chatOutlineRail(page).getByRole("tab").nth(tickIndex).hover();
+  await expect(chatOutlineList(page)).toBeVisible();
+}
+
+export async function clickChatOutlineListPrompt(
+  page: Page,
+  position: number,
+  totalPrompts: number,
+): Promise<void> {
+  await openChatOutlineListAtPosition(page, position, totalPrompts);
+  const list = chatOutlineList(page);
+  await list.hover();
+  const row = list.getByRole("option", { name: new RegExp(`^${position} of ${totalPrompts}:`) });
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(list).toBeHidden();
+}
+
 export async function expectNoChatOutline(page: Page): Promise<void> {
   await expect(chatOutlineRail(page)).toBeHidden();
 }
@@ -81,12 +109,13 @@ export async function splitCurrentPanelRight(page: Page): Promise<void> {
   await runWorkspaceActionFromCommandCenter(page, "Split pane right");
 }
 
-export async function disableChatOutlineFromAppearance(page: Page): Promise<void> {
-  const timelineUrl = page.url();
+export async function disableChatOutline(page: Page): Promise<void> {
   await openSettings(page);
   await openSettingsSection(page, "chat");
-  await page.getByRole("switch", { name: "Chat outline" }).click();
-  await page.goto(timelineUrl);
+  const outlineSwitch = page.getByRole("switch", { name: "Chat outline" });
+  await outlineSwitch.click();
+  await expect(outlineSwitch).not.toBeChecked();
+  await clickSettingsBackToWorkspace(page);
 }
 
 /** Parks the pointer in the middle of the transcript, clear of the rail. */

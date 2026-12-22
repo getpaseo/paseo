@@ -195,4 +195,60 @@ describe("plugin panel tab identity", () => {
     expect(workspace).toBe("plugin_workspace_6_review_7_details");
     expect(agent).toBe("plugin_agent_6_review_7_details_7_agent-1");
   });
+
+  it("preserves legacy targets without params or identityKey and distinguishes keyed targets", () => {
+    const legacy = normalizeWorkspaceTabTarget({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "details",
+      context: "workspace",
+    });
+    expect(legacy).toEqual({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "details",
+      context: "workspace",
+    });
+
+    const pr1a = normalizeWorkspaceTabTarget({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "pr",
+      context: "workspace",
+      params: { prNumber: 1, commentId: "a" },
+      identityKey: "1",
+    });
+    const pr1b = normalizeWorkspaceTabTarget({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "pr",
+      context: "workspace",
+      params: { prNumber: 1, commentId: "b" },
+      identityKey: "1",
+    });
+    const pr2 = normalizeWorkspaceTabTarget({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "pr",
+      context: "workspace",
+      params: { prNumber: 2, commentId: "a" },
+      identityKey: "2",
+    });
+
+    expect(pr1a).toEqual({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "pr",
+      context: "workspace",
+      params: { prNumber: 1, commentId: "a" },
+      identityKey: "1",
+    });
+    expect(pr1a && pr1b && workspaceTabTargetsEqual(pr1a, pr1b)).toBe(false);
+    expect(pr1a && pr2 && buildDeterministicWorkspaceTabId(pr1a)).not.toBe(
+      pr2 && buildDeterministicWorkspaceTabId(pr2),
+    );
+    expect(pr1a && pr1b && buildDeterministicWorkspaceTabId(pr1a)).toBe(
+      pr1b && buildDeterministicWorkspaceTabId(pr1b),
+    );
+  });
 });

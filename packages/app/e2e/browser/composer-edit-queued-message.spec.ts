@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import {
   composerLocator,
-  expectComposerDraft,
+  expectComposerText,
   fillComposerDraft,
   sendDraftToQueue,
   startRunningMockAgent,
@@ -28,13 +28,13 @@ test.describe("Editing a queued message from the keyboard", () => {
       // A draft is never replaced: Up only moves the caret.
       await fillComposerDraft(page, "a draft");
       await composerLocator(page).press("ArrowUp");
-      await expectComposerDraft(page, "a draft");
+      await expectComposerText(page, "a draft");
       await expect(queuedCount(page)).toHaveCount(2);
 
       // Empty composer: Up takes the newest queued message back for editing.
       await fillComposerDraft(page, "");
       await composerLocator(page).press("ArrowUp");
-      await expectComposerDraft(page, "Second queued follow-up with a typpo");
+      await expectComposerText(page, "Second queued follow-up with a typpo");
       await expect(queuedCount(page)).toHaveCount(1);
 
       // Queueing it again keeps the order: it was last, and it is last again.
@@ -65,16 +65,16 @@ test.describe("Editing a queued message from the keyboard", () => {
       // Recall the sent prompt and queue it again.
       await fillComposerDraft(page, "");
       await composerLocator(page).press("ArrowUp");
-      await expectComposerDraft(page, sent);
+      await expectComposerText(page, sent);
       await sendDraftToQueue(page);
       await expect(queuedCount(page)).toHaveCount(1);
 
       // Take it back, then Down: it is being edited now, not recalled.
       await composerLocator(page).press("ArrowUp");
-      await expectComposerDraft(page, sent);
+      await expectComposerText(page, sent);
       await expect(queuedCount(page)).toHaveCount(0);
       await composerLocator(page).press("ArrowDown");
-      await expectComposerDraft(page, sent);
+      await expectComposerText(page, sent);
     } finally {
       await agent.cleanup();
     }

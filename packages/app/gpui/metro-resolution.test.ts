@@ -1,0 +1,468 @@
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import ts from "typescript";
+import { afterEach, describe, expect, test } from "vitest";
+
+const require = createRequire(import.meta.url);
+const GPUI_DIR = import.meta.dirname;
+const APP_DIR = path.resolve(GPUI_DIR, "..");
+
+interface MetroConfig {
+  resolver: {
+    sourceExts: string[];
+    resolveRequest: (
+      context: Record<string, unknown>,
+      moduleName: string,
+      platform: string | null,
+    ) => { type: string; filePath?: string };
+  };
+}
+
+function createResolutionContext(
+  originModulePath: string,
+  sourceExts: string[],
+  preferNativePlatform: boolean,
+  resolverModule: { resolve: (...args: unknown[]) => unknown },
+) {
+  const fileSystemLookup = (candidatePath: string) => {
+    try {
+      const stats = statSync(candidatePath);
+      if (stats.isFile() || stats.isDirectory()) {
+        return {
+          exists: true,
+          type: stats.isFile() ? "f" : "d",
+          realPath: realpathSync(candidatePath),
+        };
+      }
+    } catch {
+      // Missing candidate path.
+    }
+    return { exists: false };
+  };
+
+  return {
+    allowHaste: false,
+    assetExts: new Set(["png", "jpg", "jpeg", "gif", "webp", "svg"]),
+    customResolverOptions: {},
+    dev: false,
+    disableHierarchicalLookup: false,
+    doesFileExist: (filePath: string) => fileSystemLookup(filePath).exists,
+    extraNodeModules: {},
+    fileSystemLookup,
+    getPackage: () => null,
+    getPackageForModule: () => null,
+    mainFields: ["react-native", "browser", "main"],
+    nodeModulesPaths: [path.join(GPUI_DIR, "node_modules"), path.join(APP_DIR, "node_modules")],
+    originModulePath,
+    preferNativePlatform,
+    redirectModulePath: (modulePath: string) => modulePath,
+    resolveAsset: () => null,
+    resolveHasteModule: () => null,
+    resolveHastePackage: () => null,
+    resolveRequest: resolverModule.resolve,
+    sourceExts,
+    unstable_conditionNames: ["require", "react-native"],
+    unstable_conditionsByPlatform: {},
+    unstable_enablePackageExports: false,
+    unstable_incrementalResolution: false,
+    unstable_logWarning: () => {},
+  };
+}
+
+function loadAppMetroConfig(webPlatform?: string) {
+  const previous = process.env.PASEO_WEB_PLATFORM;
+  if (webPlatform === undefined) delete process.env.PASEO_WEB_PLATFORM;
+  else process.env.PASEO_WEB_PLATFORM = webPlatform;
+
+  const configPath = path.join(APP_DIR, "metro.config.cjs");
+  delete require.cache[configPath];
+  try {
+    return {
+      config: require(configPath) as MetroConfig,
+      resolver: require(
+        require.resolve("metro-resolver", { paths: [APP_DIR, path.resolve(APP_DIR, "../..")] }),
+      ) as { resolve: (...args: unknown[]) => unknown },
+    };
+  } finally {
+    if (previous === undefined) delete process.env.PASEO_WEB_PLATFORM;
+    else process.env.PASEO_WEB_PLATFORM = previous;
+  }
+}
+
+const CASES = [
+  {
+    label: "highlight engine",
+    origin: path.join(APP_DIR, "src/utils/highlight-cache.ts"),
+    specifier: "./highlight-engine",
+    gpui: path.join(APP_DIR, "src/utils/highlight-engine.gpui.ts"),
+    native: path.join(APP_DIR, "src/utils/highlight-engine.native.ts"),
+    web: path.join(APP_DIR, "src/utils/highlight-engine.web.ts"),
+  },
+  {
+    label: "audio engine",
+    origin: path.join(APP_DIR, "src/audio/index.ts"),
+    specifier: "./audio-engine",
+    gpui: path.join(APP_DIR, "src/audio/audio-engine.gpui.ts"),
+    native: path.join(APP_DIR, "src/audio/audio-engine.native.ts"),
+    web: path.join(APP_DIR, "src/audio/audio-engine.web.ts"),
+  },
+  {
+    label: "OS notifications",
+    origin: path.join(APP_DIR, "src/contexts/session-context.tsx"),
+    specifier: "../utils/os-notifications",
+    gpui: path.join(APP_DIR, "src/utils/os-notifications.gpui.ts"),
+    native: path.join(APP_DIR, "src/utils/os-notifications.ts"),
+    web: path.join(APP_DIR, "src/utils/os-notifications.ts"),
+  },
+  {
+    label: "notification open source",
+    origin: path.join(APP_DIR, "src/notification-open/react/index.tsx"),
+    specifier: "../source",
+    gpui: path.join(APP_DIR, "src/notification-open/source.gpui.ts"),
+    native: path.join(APP_DIR, "src/notification-open/source.native.ts"),
+    web: path.join(APP_DIR, "src/notification-open/source.web.ts"),
+    electron: path.join(APP_DIR, "src/notification-open/source.electron.ts"),
+  },
+  {
+    label: "mermaid fence host",
+    origin: path.join(APP_DIR, "src/components/markdown/fence/mermaid/index.tsx"),
+    specifier: "./host",
+    gpui: path.join(APP_DIR, "src/components/markdown/fence/mermaid/host.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/markdown/fence/mermaid/host.native.tsx"),
+    web: path.join(APP_DIR, "src/components/markdown/fence/mermaid/host.web.tsx"),
+  },
+  {
+    label: "html preview",
+    origin: path.join(APP_DIR, "src/file-panels/builtin.tsx"),
+    specifier: "./html-preview",
+    gpui: path.join(APP_DIR, "src/file-panels/html-preview.gpui.tsx"),
+    native: path.join(APP_DIR, "src/file-panels/html-preview.tsx"),
+    web: path.join(APP_DIR, "src/file-panels/html-preview.web.tsx"),
+  },
+  {
+    label: "document frame",
+    origin: path.join(APP_DIR, "src/plugins/react-native/ui.ts"),
+    specifier: "@/file-panels/document-frame",
+    gpui: path.join(APP_DIR, "src/file-panels/document-frame/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/file-panels/document-frame/index.tsx"),
+    web: path.join(APP_DIR, "src/file-panels/document-frame/index.web.tsx"),
+  },
+  {
+    label: "html frame",
+    origin: path.join(APP_DIR, "src/plugins/react-native/ui.ts"),
+    specifier: "@/html-frame",
+    gpui: path.join(APP_DIR, "src/html-frame/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/html-frame/index.tsx"),
+    web: path.join(APP_DIR, "src/html-frame/index.web.tsx"),
+  },
+  {
+    label: "press feedback",
+    origin: path.join(APP_DIR, "modules/paseo-press-feedback/src/ui/index.tsx"),
+    specifier: "./feedback",
+    gpui: path.join(APP_DIR, "modules/paseo-press-feedback/src/ui/feedback.gpui.tsx"),
+    native: path.join(APP_DIR, "modules/paseo-press-feedback/src/ui/feedback.native.tsx"),
+    web: path.join(APP_DIR, "modules/paseo-press-feedback/src/ui/feedback.tsx"),
+  },
+  {
+    label: "pointer capabilities",
+    origin: path.join(APP_DIR, "src/components/ui/control-sizing.ts"),
+    specifier: "@/hooks/pointer-capabilities",
+    gpui: path.join(APP_DIR, "src/hooks/pointer-capabilities.gpui.ts"),
+    native: path.join(APP_DIR, "src/hooks/pointer-capabilities.ts"),
+    web: path.join(APP_DIR, "src/hooks/pointer-capabilities.ts"),
+  },
+  {
+    label: "keyboard presence",
+    origin: path.join(APP_DIR, "src/keyboard/availability.ts"),
+    specifier: "./internal/presence",
+    gpui: path.join(APP_DIR, "src/keyboard/internal/presence.gpui.ts"),
+    native: path.join(APP_DIR, "src/keyboard/internal/presence.ts"),
+    web: path.join(APP_DIR, "src/keyboard/internal/presence.web.ts"),
+  },
+  {
+    label: "keyboard conventions",
+    origin: path.join(APP_DIR, "src/keyboard/index.ts"),
+    specifier: "./internal/conventions",
+    gpui: path.join(APP_DIR, "src/keyboard/internal/conventions.gpui.ts"),
+    native: path.join(APP_DIR, "src/keyboard/internal/conventions.ts"),
+    web: path.join(APP_DIR, "src/keyboard/internal/conventions.web.ts"),
+  },
+  {
+    label: "shortcut platform",
+    origin: path.join(APP_DIR, "src/components/ui/shortcut.tsx"),
+    specifier: "@/utils/shortcut-platform",
+    gpui: path.join(APP_DIR, "src/utils/shortcut-platform.gpui.ts"),
+    native: path.join(APP_DIR, "src/utils/shortcut-platform.ts"),
+    web: path.join(APP_DIR, "src/utils/shortcut-platform.ts"),
+  },
+  {
+    label: "resource budget",
+    origin: path.join(APP_DIR, "src/hooks/use-settings/storage.ts"),
+    specifier: "@/constants/resource-budget",
+    gpui: path.join(APP_DIR, "src/constants/resource-budget.gpui.ts"),
+    native: path.join(APP_DIR, "src/constants/resource-budget.ts"),
+    web: path.join(APP_DIR, "src/constants/resource-budget.ts"),
+  },
+  {
+    label: "presentation",
+    origin: path.join(APP_DIR, "src/command-center/command-center.tsx"),
+    specifier: "@/constants/presentation",
+    gpui: path.join(APP_DIR, "src/constants/presentation.gpui.ts"),
+    native: path.join(APP_DIR, "src/constants/presentation.ts"),
+    web: path.join(APP_DIR, "src/constants/presentation.ts"),
+  },
+  {
+    label: "touch timing",
+    origin: path.join(APP_DIR, "src/composer/input/input.tsx"),
+    specifier: "@/constants/touch-timing",
+    gpui: path.join(APP_DIR, "src/constants/touch-timing.gpui.ts"),
+    native: path.join(APP_DIR, "src/constants/touch-timing.ts"),
+    web: path.join(APP_DIR, "src/constants/touch-timing.ts"),
+  },
+  {
+    label: "press highlight",
+    origin: path.join(APP_DIR, "src/components/sidebar-workspace-list.tsx"),
+    specifier: "@/components/ui/press-highlight",
+    gpui: path.join(APP_DIR, "src/components/ui/press-highlight.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/ui/press-highlight.native.tsx"),
+    web: path.join(APP_DIR, "src/components/ui/press-highlight.tsx"),
+  },
+  {
+    label: "window chrome host",
+    origin: path.join(APP_DIR, "src/utils/desktop-window.tsx"),
+    specifier: "../desktop/window-chrome-host",
+    gpui: path.join(APP_DIR, "src/desktop/window-chrome-host.gpui.ts"),
+    native: path.join(APP_DIR, "src/desktop/window-chrome-host.ts"),
+    web: path.join(APP_DIR, "src/desktop/window-chrome-host.web.ts"),
+  },
+  {
+    label: "titlebar drag surface",
+    origin: path.join(APP_DIR, "src/components/headers/screen-header.tsx"),
+    specifier: "../desktop/titlebar-drag-surface",
+    gpui: path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.tsx"),
+    web: path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.web.tsx"),
+  },
+  {
+    label: "caption button",
+    origin: path.join(APP_DIR, "src/components/desktop/window-controls.tsx"),
+    specifier: "./caption-button",
+    gpui: path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/desktop/caption-button.tsx"),
+    web: path.join(APP_DIR, "src/components/desktop/caption-button.tsx"),
+  },
+  {
+    label: "diff surface",
+    origin: path.join(APP_DIR, "src/git/diff-document/index.tsx"),
+    specifier: "./surface",
+    gpui: path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx"),
+    native: path.join(APP_DIR, "src/git/diff-document/surface.native.tsx"),
+    web: path.join(APP_DIR, "src/git/diff-document/surface.web.tsx"),
+  },
+  {
+    label: "zoomable viewport",
+    origin: path.join(APP_DIR, "src/components/zoomable-viewport/image.tsx"),
+    specifier: "./index",
+    gpui: path.join(APP_DIR, "src/components/zoomable-viewport/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/zoomable-viewport/index.tsx"),
+    web: path.join(APP_DIR, "src/components/zoomable-viewport/index.web.tsx"),
+  },
+  {
+    label: "file drop zone",
+    origin: path.join(APP_DIR, "src/panels/agent-panel.tsx"),
+    specifier: "../components/file-drop/file-drop-zone",
+    gpui: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.tsx"),
+    web: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.tsx"),
+  },
+  {
+    label: "read desktop file bytes",
+    origin: path.join(APP_DIR, "src/attachments/selected-file.ts"),
+    specifier: "./read-desktop-file-bytes",
+    gpui: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.gpui.ts"),
+    native: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.ts"),
+    web: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.ts"),
+  },
+  {
+    label: "native end pin",
+    origin: path.join(APP_DIR, "src/agent-stream/strategy-native.tsx"),
+    specifier: "./native-end-pin",
+    gpui: path.join(APP_DIR, "src/agent-stream/native-end-pin.gpui.tsx"),
+    native: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
+    web: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
+  },
+];
+
+// The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
+// native or web file.
+function expectedFile(
+  item: (typeof CASES)[number],
+  target: { expected: "native" | "web" | "electron" },
+): string {
+  if (target.expected === "electron") return "electron" in item ? item.electron : item.web;
+  return item[target.expected];
+}
+
+afterEach(() => {
+  delete require.cache[path.join(APP_DIR, "metro.config.cjs")];
+});
+
+describe("GPUI Metro platform rule", () => {
+  test("GPUI resolves .gpui.* files ahead of .desktop, .native, and base files", () => {
+    const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
+    const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
+      resolve: (...args: unknown[]) => unknown;
+    };
+
+    for (const item of CASES) {
+      const ctx = createResolutionContext(item.origin, config.resolver.sourceExts, true, resolver);
+      expect(
+        config.resolver.resolveRequest(ctx, item.specifier, "desktop").filePath,
+        item.label,
+      ).toBe(item.gpui);
+    }
+
+    // GPUI must resolve @/ alias specifiers for window chrome modules to .gpui.*.
+    for (const [alias, expected] of [
+      [
+        "@/desktop/window-chrome-host",
+        path.join(APP_DIR, "src/desktop/window-chrome-host.gpui.ts"),
+      ],
+      [
+        "@/components/desktop/titlebar-drag-surface",
+        path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.gpui.tsx"),
+      ],
+      [
+        "@/components/desktop/caption-button",
+        path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
+      ],
+      [
+        "@/components/file-drop/file-drop-zone",
+        path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
+      ],
+    ] as const) {
+      const ctx = createResolutionContext(
+        path.join(APP_DIR, "src/app/_layout.tsx"),
+        config.resolver.sourceExts,
+        true,
+        resolver,
+      );
+      expect(config.resolver.resolveRequest(ctx, alias, "desktop").filePath, alias).toBe(expected);
+    }
+
+    // GPUI must not pick Electron's .electron.* files as "desktop".
+    const browserCtx = createResolutionContext(
+      path.join(APP_DIR, "src/components/split-container.tsx"),
+      config.resolver.sourceExts,
+      true,
+      resolver,
+    );
+    expect(
+      config.resolver.resolveRequest(browserCtx, "@/desktop/browser/pane", "desktop").filePath,
+    ).toBe(path.join(APP_DIR, "src/desktop/browser/pane/index.tsx"));
+  });
+
+  test("iOS, Android, web, and Electron never resolve .gpui.* files", () => {
+    const relativeCases = CASES.filter((item) => !item.specifier.startsWith("@/"));
+    const standard = loadAppMetroConfig();
+    const electron = loadAppMetroConfig("electron");
+    const targets = [
+      { ...standard, platform: "ios", preferNative: true, expected: "native" as const },
+      { ...standard, platform: "android", preferNative: true, expected: "native" as const },
+      { ...standard, platform: "web", preferNative: false, expected: "web" as const },
+      {
+        ...electron,
+        platform: "web",
+        preferNative: false,
+        expected: "electron" as const,
+      },
+    ];
+
+    for (const target of targets) {
+      for (const item of relativeCases) {
+        const ctx = createResolutionContext(
+          item.origin,
+          target.config.resolver.sourceExts,
+          target.preferNative,
+          target.resolver,
+        );
+        const filePath = target.config.resolver.resolveRequest(
+          ctx,
+          item.specifier,
+          target.platform,
+        ).filePath;
+        const expected = expectedFile(item, target);
+        expect(filePath, `${target.platform}: ${item.label}`).toBe(expected);
+        expect(filePath).not.toContain(".gpui.");
+      }
+    }
+  });
+
+  function walkGpuiImportGraph(entry: string) {
+    const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
+    const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
+      resolve: (...args: unknown[]) => unknown;
+    };
+    const sourceRoot = path.join(APP_DIR, "src") + path.sep;
+    const visited = new Set<string>();
+    const bareImports: Array<{ origin: string; specifier: string }> = [];
+    const pending = [entry];
+    while (pending.length > 0) {
+      const file = pending.pop()!;
+      if (visited.has(file)) continue;
+      visited.add(file);
+      const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
+      for (const { fileName: specifier } of importedFiles) {
+        if (!specifier.startsWith(".") && !specifier.startsWith("@/")) {
+          bareImports.push({ origin: file, specifier });
+          continue;
+        }
+        const ctx = createResolutionContext(file, config.resolver.sourceExts, true, resolver);
+        const resolved = config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+        if (resolved?.startsWith(sourceRoot) && /\.[cm]?[jt]sx?$/.test(resolved)) {
+          pending.push(resolved);
+        }
+      }
+    }
+    return {
+      visited,
+      bareImports,
+      resolve(origin: string, specifier: string) {
+        const ctx = createResolutionContext(origin, config.resolver.sourceExts, true, resolver);
+        return config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+      },
+    };
+  }
+
+  test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
+    const { visited, bareImports } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx"),
+    );
+
+    expect(visited.size).toBeGreaterThan(1);
+    expect(
+      bareImports
+        .map((entry) => entry.specifier)
+        .filter((name) => name.includes("react-native-skia")),
+    ).toEqual([]);
+    expect(
+      [...visited].filter((file) => /diff-document[\\/](text|paint)\.native\./.test(file)),
+    ).toEqual([]);
+  });
+
+  test("the GPUI AttachmentLightbox import graph resolves expo-image to the GPUI adapter", () => {
+    const graph = walkGpuiImportGraph(path.join(APP_DIR, "src/components/attachment-lightbox.tsx"));
+    const expoImageResolutions = graph.bareImports
+      .filter((entry) => entry.specifier === "expo-image")
+      .map((entry) => graph.resolve(entry.origin, entry.specifier));
+
+    expect(expoImageResolutions.length).toBeGreaterThanOrEqual(1);
+    for (const resolved of expoImageResolutions) {
+      expect(resolved).toBe(path.join(GPUI_DIR, "adapters/expo-image.js"));
+    }
+    expect(
+      graph.visited.has(path.join(APP_DIR, "src/components/zoomable-viewport/index.gpui.tsx")),
+    ).toBe(true);
+  });
+});

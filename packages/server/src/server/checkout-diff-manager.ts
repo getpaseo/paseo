@@ -2,7 +2,7 @@ import type pino from "pino";
 import type { SubscribeCheckoutDiffRequest, SessionOutboundMessage } from "./messages.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import { DiffSubscriptions, type CommitFileRead } from "./diff/index.js";
+import { DiffReadError, DiffSubscriptions, type CommitFileRead } from "./diff/index.js";
 import {
   DiffOpcode,
   materializeDiffFile,
@@ -50,7 +50,10 @@ export class CheckoutDiffManager {
     workspaceGitService: Pick<WorkspaceGitService, "requestWorkingTreeWatch">;
     workspaceRuntimeStore: WorkspaceRuntimeStore;
   }) {
-    this.streams = new DiffSubscriptions(options.workspaceGitService);
+    this.streams = new DiffSubscriptions(
+      options.workspaceGitService,
+      options.logger.child({ module: "checkout-diff" }),
+    );
     this.paseoHome = options.paseoHome;
   }
   readCommitFile(input: CommitFileRead) {
@@ -73,6 +76,7 @@ export class CheckoutDiffManager {
       resolveInitial = resolve;
     });
     let delivered = false;
+    let deliveredFingerprint = "";
     let pending: DiffBegin | null = null;
     let files = new Map<string, ParsedDiffFile>();
     let bodies = new Map<string, DiffBody>();
@@ -114,6 +118,11 @@ export class CheckoutDiffManager {
         payload = legacySnapshot(cwd, [...next.values()]);
       }
       pending = null;
+      // The engine commits a revision per observed input change, including ones that only move the
+      // resolved SHAs this snapshot omits. Old clients get a snapshot only when it differs.
+      const fingerprint = JSON.stringify(payload);
+      if (fingerprint === deliveredFingerprint) return;
+      deliveredFingerprint = fingerprint;
       if (delivered) listener(payload);
       else {
         delivered = true;
@@ -160,7 +169,11 @@ export class CheckoutDiffManager {
       await subscription.start();
       return { initial: await initial, unsubscribe };
     } catch (error) {
-      return { initial: { cwd, files: [], error: toCheckoutError(error) }, unsubscribe() {} };
+      const checkoutError =
+        error instanceof DiffReadError && error.code === "NOT_GIT_REPO"
+          ? { code: error.code, message: error.message }
+          : toCheckoutError(error);
+      return { initial: { cwd, files: [], error: checkoutError }, unsubscribe() {} };
     }
   }
   scheduleRefreshForCwd(cwd: string): Promise<void> {
@@ -172,7 +185,7 @@ export class CheckoutDiffManager {
       checkoutDiffTargetCount: metrics.targets,
       checkoutDiffSubscriptionCount: metrics.subscriptions,
       checkoutDiffWatcherCount: metrics.metadataObservers,
-      checkoutDiffFallbackRefreshTargetCount: 0,
+      checkoutDiffFallbackRefreshTargetCount: metrics.fallbackTargets,
     };
   }
   async dispose(): Promise<void> {

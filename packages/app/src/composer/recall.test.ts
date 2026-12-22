@@ -121,28 +121,18 @@ describe("ComposerRecall", () => {
 });
 
 describe("shouldEditNewestQueuedMessage", () => {
-  const queued = { queuedCount: 2, hasAttachments: false };
-
-  it("takes Up in an empty composer while something is queued", () => {
-    expect(shouldEditNewestQueuedMessage(press("ArrowUp", ""), queued)).toBe(true);
-  });
-
-  it("leaves Up to recall when nothing is queued", () => {
-    expect(shouldEditNewestQueuedMessage(press("ArrowUp", ""), { ...queued, queuedCount: 0 })).toBe(
-      false,
-    );
+  it("takes plain Up in an empty composer", () => {
+    expect(shouldEditNewestQueuedMessage(press("ArrowUp", ""), false)).toBe(true);
   });
 
   it("never replaces a draft", () => {
-    expect(shouldEditNewestQueuedMessage(press("ArrowUp", "draft"), queued)).toBe(false);
-    expect(
-      shouldEditNewestQueuedMessage(press("ArrowUp", ""), { ...queued, hasAttachments: true }),
-    ).toBe(false);
+    expect(shouldEditNewestQueuedMessage(press("ArrowUp", "draft"), false)).toBe(false);
+    expect(shouldEditNewestQueuedMessage(press("ArrowUp", ""), true)).toBe(false);
   });
 
   it("ignores other keys and modified Up", () => {
-    expect(shouldEditNewestQueuedMessage(press("ArrowDown", ""), queued)).toBe(false);
-    expect(shouldEditNewestQueuedMessage(press("ArrowUp", "", { hasModifier: true }), queued)).toBe(
+    expect(shouldEditNewestQueuedMessage(press("ArrowDown", ""), false)).toBe(false);
+    expect(shouldEditNewestQueuedMessage(press("ArrowUp", "", { hasModifier: true }), false)).toBe(
       false,
     );
   });

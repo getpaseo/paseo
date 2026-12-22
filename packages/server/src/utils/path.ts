@@ -1,5 +1,6 @@
 import os from "node:os";
 import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import nodePath from "node:path";
 
 /**
@@ -72,14 +73,87 @@ export function stopPathContainmentMetrics(): number {
   return checks;
 }
 
+export interface PathContainmentOptions {
+  roots: Iterable<string>;
+  compareAsWindows: boolean;
+}
+
+export interface PathContainmentMatcher {
+  /** True when `candidate` is one of the compiled roots or lies beneath one. */
+  matches(candidate: string): boolean;
+  /** True only when `candidate` itself is one of the compiled roots (O(1) lookup). */
+  matchesExact(candidate: string): boolean;
+}
+
+function toComparableContainmentPath(value: string, compareAsWindows: boolean): string {
+  if (
+    !compareAsWindows &&
+    value.length > 1 &&
+    !value.endsWith("/") &&
+    !value.includes("/.") &&
+    !value.includes("//")
+  ) {
+    return value;
+  }
+  return normalizePathForComparison(value, compareAsWindows);
+}
+
+/** Compile lexical subtree membership without scanning unrelated roots per candidate. */
+export function createPathContainmentMatcher({
+  roots,
+  compareAsWindows,
+}: PathContainmentOptions): PathContainmentMatcher {
+  const pathApi = compareAsWindows ? nodePath.win32 : nodePath.posix;
+  const indexed = new Set(
+    Array.from(roots, (root) => normalizePathForComparison(root, compareAsWindows)),
+  );
+  if (indexed.size === 0) {
+    return {
+      matches: () => false,
+      matchesExact: () => false,
+    };
+  }
+  return {
+    matches(candidate) {
+      let current = toComparableContainmentPath(candidate, compareAsWindows);
+      for (;;) {
+        if (indexed.has(current)) return true;
+        const parent = pathApi.dirname(current);
+        if (parent === current) return false;
+        current = parent;
+      }
+    },
+    matchesExact(candidate) {
+      return indexed.has(toComparableContainmentPath(candidate, compareAsWindows));
+    },
+  };
+}
+
 export function isPathInsideRoot(root: string, candidate: string): boolean {
   if (pathContainmentChecks !== null) pathContainmentChecks += 1;
   return getRelativePathInsideRoot(root, candidate) !== null;
 }
 
 export function normalizePathForIdentity(value: string): string {
-  const canonicalPath = resolveRealpathVariants(value)[0] ?? value;
-  return normalizePathForComparison(canonicalPath, looksLikeDefiniteWindowsPath(canonicalPath));
+  for (const { path, tail } of identityAncestors(value)) {
+    const resolved = resolveRealpathVariants(path)[0];
+    if (resolved) return pathIdentity(resolved, tail);
+  }
+  return pathIdentity(value, []);
+}
+
+export async function normalizePathForIdentityAsync({
+  value,
+  lookup,
+}: {
+  value: string;
+  lookup: (path: string) => Promise<string | null>;
+}): Promise<string> {
+  for (const { path, tail } of identityAncestors(value)) {
+    const resolved = await lookup(path);
+    if (resolved) return pathIdentity(resolved, tail);
+  }
+  return pathIdentity(value, []);
 }
 
 /**
@@ -90,9 +164,48 @@ export function normalizePathForIdentity(value: string): string {
  * must keep those two operations coupled.
  */
 export function getRealpathAwareRelativePath(root: string, candidate: string): string | null {
-  const rootVariants = collectPathVariants(root);
-  const candidateVariants = collectPathVariants(candidate);
+  return matchRelativePathVariants({
+    rootVariants: collectPathVariants(root),
+    candidateVariants: collectPathVariants(candidate),
+  });
+}
 
+/**
+ * Asynchronous counterpart to `getRealpathAwareRelativePath` for hot paths that forbid
+ * synchronous filesystem IO (e.g. git status refreshes during file observation). Resolves
+ * `realpath` for both paths first so nested directory symlinks map to their canonical locations,
+ * falling back to lexical comparison only when `realpath` fails for a non-existent path.
+ */
+export async function getRealpathAwareRelativePathAsync({
+  root,
+  candidate,
+  resolvedRoot: preResolvedRoot,
+}: {
+  root: string;
+  candidate: string;
+  /** Optional already-resolved `realpath(root)` to avoid repeating the root syscall on hot paths. */
+  resolvedRoot?: string | null;
+}): Promise<string | null> {
+  const [resolvedRoot, resolvedCandidate] = await Promise.all([
+    preResolvedRoot !== undefined ? preResolvedRoot : resolveAsyncRealpath(root),
+    resolveAsyncRealpath(candidate),
+  ]);
+  if (resolvedRoot !== null && resolvedCandidate !== null) {
+    return getRelativePathInsideRoot(resolvedRoot, resolvedCandidate);
+  }
+  const rootVariants = resolvedRoot !== null ? [resolvedRoot, root] : [root];
+  const candidateVariants =
+    resolvedCandidate !== null ? [resolvedCandidate, candidate] : [candidate];
+  return matchRelativePathVariants({ rootVariants, candidateVariants });
+}
+
+function matchRelativePathVariants({
+  rootVariants,
+  candidateVariants,
+}: {
+  rootVariants: readonly string[];
+  candidateVariants: readonly string[];
+}): string | null {
   for (const rootVariant of rootVariants) {
     for (const candidateVariant of candidateVariants) {
       const relativePath = getRelativePathInsideRoot(rootVariant, candidateVariant);
@@ -105,6 +218,10 @@ export function getRealpathAwareRelativePath(root: string, candidate: string): s
 
 export function isRealpathInsideRoot(root: string, candidate: string): boolean {
   return getRealpathAwareRelativePath(root, candidate) !== null;
+}
+
+export async function isRealpathInsideRootAsync(root: string, candidate: string): Promise<boolean> {
+  return (await getRealpathAwareRelativePathAsync({ root, candidate })) !== null;
 }
 
 export function getRelativePathInsideRoot(root: string, candidate: string): string | null {
@@ -129,10 +246,19 @@ export function getRelativePathInsideRoot(root: string, candidate: string): stri
 
 function collectPathVariants(value: string): string[] {
   const variants = new Set<string>([value]);
-  for (const realpath of resolveRealpathVariants(value)) {
-    variants.add(realpath);
+  for (const resolvedPath of resolveRealpathVariants(value)) {
+    variants.add(resolvedPath);
   }
   return Array.from(variants);
+}
+
+async function resolveAsyncRealpath(value: string): Promise<string | null> {
+  try {
+    return await realpath(value);
+  } catch {
+    // Fall back to lexical comparison when the path does not exist or cannot be resolved.
+    return null;
+  }
 }
 
 function resolveRealpathVariants(value: string): string[] {
@@ -148,6 +274,24 @@ function resolveRealpathVariants(value: string): string[] {
     // Keep string-only comparison as the fallback.
   }
   return variants;
+}
+
+function* identityAncestors(value: string) {
+  if (process.platform !== "win32" && looksLikeDefiniteWindowsPath(value)) return;
+  const tail: string[] = [];
+  let path = value;
+  while (true) {
+    yield { path, tail };
+    const parent = nodePath.dirname(path);
+    if (parent === path) return;
+    tail.push(nodePath.basename(path));
+    path = parent;
+  }
+}
+
+function pathIdentity(root: string, tail: readonly string[]): string {
+  const canonical = tail.length === 0 ? root : nodePath.join(root, ...tail.toReversed());
+  return normalizePathForComparison(canonical, looksLikeDefiniteWindowsPath(canonical));
 }
 
 function shouldCompareAsWindows(left: string, right: string): boolean {
@@ -170,7 +314,7 @@ export function looksLikeDefiniteWindowsPath(value: string): boolean {
   );
 }
 
-function normalizePathForComparison(value: string, compareAsWindows: boolean): string {
+export function normalizePathForComparison(value: string, compareAsWindows: boolean): string {
   const normalized = normalizePathPreservingCase(value, compareAsWindows);
   return compareAsWindows ? normalized.toLowerCase() : normalized;
 }

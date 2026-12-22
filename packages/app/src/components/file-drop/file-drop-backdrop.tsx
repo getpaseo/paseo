@@ -1,7 +1,7 @@
 import { View, Text, StyleSheet as RNStyleSheet } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Animated, { useAnimatedStyle, withTiming } from "react-native-reanimated";
-import { Upload } from "lucide-react-native";
+import Upload from "lucide-react-native/icons/upload";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
@@ -24,7 +24,7 @@ export function FileDropBackdrop() {
   const animatedStyle = useAnimatedStyle(() => {
     const active = isDragging?.value && hasSink?.value && !suppressed?.value;
     return { opacity: withTiming(active ? 1 : 0, { duration: 150 }) };
-  });
+  }, [isDragging, hasSink, suppressed]);
 
   const overlayStyle = useMemo(() => [positionStyles.overlay, animatedStyle], [animatedStyle]);
 

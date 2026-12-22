@@ -15,7 +15,7 @@ export const piExtensions = [
   piSubagents, // Delegation calls
   tintinwebPiSubagents,
   gotgenesPiSubagents,
-  piMcpAdapter, // MCP proxy names
+  piMcpAdapter, // MCP tool identity and proxy names
   rpivTodo,
   piExampleTodo,
   piGoalX,

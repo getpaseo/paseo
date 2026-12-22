@@ -84,10 +84,10 @@ function isCaretOnLastLine(text: string, caret: number): boolean {
  */
 export function shouldEditNewestQueuedMessage(
   event: ComposerKeyPressEvent,
-  composer: { queuedCount: number; hasAttachments: boolean },
+  hasAttachments: boolean,
 ): boolean {
   if (event.key !== "ArrowUp" || event.hasModifier) return false;
-  if (composer.queuedCount === 0 || composer.hasAttachments) return false;
+  if (hasAttachments) return false;
   const { text, selection } = event.input;
   return text.length === 0 && selection.start === selection.end;
 }

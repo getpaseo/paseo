@@ -8,7 +8,7 @@ import {
 } from "@/agent-controls/policy";
 
 export type ExplainedAgentControl = "mode" | "model" | "thinking";
-export type FeatureHighlightColor = "blue" | "default" | "green" | "yellow";
+export type FeatureHighlightColor = "blue" | "default" | "green" | "purple" | "yellow";
 export type AgentControlHintKey =
   | "agentControls.hints.thinking"
   | "agentControls.hints.model"
@@ -35,6 +35,12 @@ export function normalizeModelId(modelId: string | null | undefined): string | n
   return normalized;
 }
 
+// Drops a provider namespace ("openrouter/gpt-5.5" -> "gpt-5.5") for the compact trigger.
+// A namespace segment has no spaces, so slashes inside a display name ("52/56") survive.
+export function shortModelLabel(label: string): string {
+  return label.replace(/^(?:[^\s/]+\/)+(?=\S)/, "");
+}
+
 export function getFeatureHighlightColor(featureId: string): FeatureHighlightColor {
   switch (featureId) {
     case FAST_MODE_FEATURE_ID:
@@ -42,6 +48,8 @@ export function getFeatureHighlightColor(featureId: string): FeatureHighlightCol
       return "yellow";
     case "auto_accept":
       return "green";
+    case "ultracode":
+      return "purple";
     case PLAN_MODE_FEATURE_ID:
       return "blue";
     default:
@@ -122,6 +130,21 @@ function resolveEffectiveThinking(
   return selectedThinking ?? thinkingOptions?.[0] ?? null;
 }
 
+// The agent runs on its level even when the model's list leaves it out. The level joins the
+// list, so the controls show and check it and none of them falls back to the first option.
+function includeResolvedThinkingOption(
+  thinkingOptions: ThinkingOption[] | null,
+  resolvedThinkingId: string | null,
+): ThinkingOption[] | null {
+  if (!thinkingOptions || thinkingOptions.length === 0 || !resolvedThinkingId) {
+    return thinkingOptions;
+  }
+  if (thinkingOptions.some((option) => option.id === resolvedThinkingId)) {
+    return thinkingOptions;
+  }
+  return [...thinkingOptions, { id: resolvedThinkingId, label: resolvedThinkingId }];
+}
+
 function resolveModelDisplay(
   selectedModel: AgentModelDefinition | null,
   preferredModelId: string | null,
@@ -184,11 +207,14 @@ export function resolveAgentModelSelection(input: {
     i18n.t("agentControls.model.unknown"),
   );
 
-  const thinkingOptions = selectedModel?.thinkingOptions ?? null;
   const resolvedThinkingId = resolveThinkingId(
     runtimeThinkingOptionId,
     explicitThinkingOptionId,
     selectedModel,
+  );
+  const thinkingOptions = includeResolvedThinkingOption(
+    selectedModel?.thinkingOptions ?? null,
+    resolvedThinkingId,
   );
   const effectiveThinking = resolveEffectiveThinking(thinkingOptions, resolvedThinkingId);
   const selectedThinkingId = effectiveThinking?.id ?? resolvedThinkingId;

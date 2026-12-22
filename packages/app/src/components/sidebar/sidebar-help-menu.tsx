@@ -1,6 +1,9 @@
 import { useCallback, useState } from "react";
 import { View } from "react-native";
-import { Activity, CircleHelp, Gift, Keyboard } from "lucide-react-native";
+import Activity from "lucide-react-native/icons/activity";
+import CircleHelp from "lucide-react-native/icons/circle-question-mark";
+import Gift from "lucide-react-native/icons/gift";
+import Keyboard from "lucide-react-native/icons/keyboard";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { DiscordIcon } from "@/components/icons/discord-icon";
@@ -24,10 +27,10 @@ import type { HostProfile } from "@/types/host-connection";
 import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { resolveAppVersion } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
+import { openBugReport } from "@/utils/bug-report";
 import { openExternalUrl } from "@/utils/open-external-url";
 
 const DISCORD_URL = "https://discord.gg/jz8T2uahpH";
-const GITHUB_ISSUE_URL = "https://github.com/getpaseo/paseo/issues/new";
 const ThemedActivity = withUnistyles(Activity);
 const ThemedGift = withUnistyles(Gift);
 const ThemedKeyboard = withUnistyles(Keyboard);
@@ -110,10 +113,6 @@ export function SidebarHelpMenuItems() {
     void openExternalUrl(DISCORD_URL);
   }, []);
 
-  const openGitHubIssue = useCallback(() => {
-    void openExternalUrl(GITHUB_ISSUE_URL);
-  }, []);
-
   return (
     <>
       <DropdownMenuLabel>{t("sidebar.help.sectionHelp")}</DropdownMenuLabel>
@@ -152,7 +151,7 @@ export function SidebarHelpMenuItems() {
       <DropdownMenuItem
         testID="sidebar-help-github"
         leading={githubLeadingIcon}
-        onSelect={openGitHubIssue}
+        onSelect={openBugReport}
       >
         {t("sidebar.help.github")}
       </DropdownMenuItem>

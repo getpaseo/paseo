@@ -6,16 +6,17 @@ import { StyleSheet } from "react-native-unistyles";
 import type { DiffLine } from "@/utils/tool-call-parsers";
 import { diffLinePrefix } from "@/utils/diff-highlight";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
-import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { getCodeInsets } from "./code-insets";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { isWeb } from "@/constants/platform";
+import { ScrollView } from "@/components/ui/scroll-view";
 
-const ScrollView = isWeb ? RNScrollView : GHScrollView;
+// Horizontal code scrolls through the shared ScrollView, which keeps its swipes from the mobile
+// panels. Vertical section scrolling keeps its own scroller.
+const SectionScrollView = isWeb ? RNScrollView : GHScrollView;
 
 interface DiffViewerProps {
   diffLines: DiffLine[];
-  maxHeight?: number;
   emptyLabel?: string;
   fillAvailableHeight?: boolean;
 }
@@ -56,7 +57,7 @@ function DiffLineRow({ line }: { line: DiffLine }) {
       <View style={lineContainerStyle}>
         <Text style={styles.lineText}>
           <Text style={prefixStyle}>{diffLinePrefix(line)}</Text>
-          <DiffTokens tokens={line.tokens} />
+          <DiffTokens tokens={line.tokens} lineType={line.type} />
         </Text>
       </View>
     );
@@ -84,7 +85,13 @@ function DiffLineRow({ line }: { line: DiffLine }) {
   );
 }
 
-function DiffTokens({ tokens }: { tokens: NonNullable<DiffLine["tokens"]> }) {
+function DiffTokens({
+  tokens,
+  lineType,
+}: {
+  tokens: NonNullable<DiffLine["tokens"]>;
+  lineType: DiffLine["type"];
+}) {
   const keyed = React.useMemo(
     () => tokens.map((token, index) => ({ key: `${index}-${token.text}`, token })),
     [tokens],
@@ -92,12 +99,23 @@ function DiffTokens({ tokens }: { tokens: NonNullable<DiffLine["tokens"]> }) {
   return (
     <>
       {keyed.map(({ key, token }) => (
-        <Text key={key} style={token.style ? syntaxTokenStyleFor(token.style) : undefined}>
+        <Text
+          key={key}
+          style={[
+            token.style ? syntaxTokenStyleFor(token.style) : undefined,
+            token.changed && wordHighlightStyle(lineType),
+          ]}
+        >
           {token.text}
         </Text>
       ))}
     </>
   );
+}
+
+function wordHighlightStyle(lineType: DiffLine["type"]) {
+  if (lineType === "add") return styles.addHighlight;
+  if (lineType === "remove") return styles.removeHighlight;
 }
 
 function DiffSegment({
@@ -110,7 +128,7 @@ function DiffSegment({
   const segmentStyle = React.useMemo(
     () => [
       lineType === "add" ? styles.addText : styles.removeText,
-      segment.changed && (lineType === "add" ? styles.addHighlight : styles.removeHighlight),
+      segment.changed && wordHighlightStyle(lineType),
     ],
     [lineType, segment.changed],
   );
@@ -119,33 +137,15 @@ function DiffSegment({
 
 export function DiffViewer({
   diffLines,
-  maxHeight,
   emptyLabel,
   fillAvailableHeight = false,
 }: DiffViewerProps) {
   const { t } = useTranslation();
-  const [scrollViewWidth, setScrollViewWidth] = React.useState(0);
   const resolvedEmptyLabel = emptyLabel ?? t("diffViewer.empty");
-  const handleInnerLayout = React.useCallback(
-    (e: { nativeEvent: { layout: { width: number } } }) =>
-      setScrollViewWidth(e.nativeEvent.layout.width),
-    [],
-  );
 
   const outerScrollStyle = React.useMemo(
-    () => [
-      styles.verticalScroll,
-      maxHeight !== undefined && inlineUnistylesStyle({ maxHeight }),
-      fillAvailableHeight && styles.fillHeight,
-    ],
-    [maxHeight, fillAvailableHeight],
-  );
-  const linesContainerStyle = React.useMemo(
-    () => [
-      styles.linesContainer,
-      scrollViewWidth > 0 && inlineUnistylesStyle({ minWidth: scrollViewWidth }),
-    ],
-    [scrollViewWidth],
+    () => [styles.verticalScroll, fillAvailableHeight && styles.fillHeight],
+    [fillAvailableHeight],
   );
   const keyedDiffLines = React.useMemo(
     () => diffLines.map((line, index) => ({ key: `${index}-${line.type}-${line.content}`, line })),
@@ -165,7 +165,7 @@ export function DiffViewer({
   }
 
   const lines = (
-    <View style={linesContainerStyle} dataSet={CODE_SURFACE_DATASET}>
+    <View style={styles.linesContainer} dataSet={CODE_SURFACE_DATASET}>
       {keyedDiffLines.map(({ key, line }) => (
         <DiffLineRow key={key} line={line} />
       ))}
@@ -178,21 +178,23 @@ export function DiffViewer({
       nestedScrollEnabled
       showsHorizontalScrollIndicator
       contentContainerStyle={styles.horizontalContent}
-      onLayout={handleInnerLayout}
     >
       {lines}
     </ScrollView>
   );
 
+  // Capped tool details own vertical scrolling outside the diff.
+  if (!fillAvailableHeight) return horizontalScroll;
+
   const content = (
-    <ScrollView
+    <SectionScrollView
       style={outerScrollStyle}
       contentContainerStyle={webVerticalContentStyle}
       nestedScrollEnabled
       showsVerticalScrollIndicator
     >
       {horizontalScroll}
-    </ScrollView>
+    </SectionScrollView>
   );
 
   return content;
@@ -211,17 +213,20 @@ const styles = StyleSheet.create((theme) => {
       flexGrow: 1,
       paddingBottom: insets.extraBottom,
     },
+    // Line backgrounds reach the edge of the viewport by layout alone, however it is resized.
     horizontalContent: {
+      minWidth: "100%",
       flexDirection: "column" as const,
-      paddingRight: insets.extraRight,
     },
     linesContainer: {
+      minWidth: "100%",
       alignSelf: "flex-start",
       padding: insets.padding,
     },
     line: {
       minWidth: "100%",
-      paddingHorizontal: 0,
+      // Room past the end of the longest line. Inside the row, so it costs short rows no gutter.
+      paddingRight: insets.extraRight,
       paddingVertical: theme.spacing[1],
     },
     lineText: {
