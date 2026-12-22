@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+
+import { readImportedStore } from "./read-imported-store.mjs";
 
 /**
  * Completes a copy of a Paseo home's JSON metadata. A daemon that has moved workspaces into
@@ -25,36 +26,10 @@ export function copyStoredWorkspaces(sourceHome, targetHome) {
  * Null if the database is missing or has not taken over the workspaces.
  */
 export function readStoredWorkspaceJson(databasePath) {
-  if (!existsSync(databasePath)) {
-    return null;
-  }
-
-  const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
-  try {
-    if (!holdsWorkspaces(database)) {
-      return null;
-    }
-
-    return database
+  return readImportedStore(databasePath, "workspace_registry_meta", (database) =>
+    database
       .prepare("SELECT record_json FROM workspaces ORDER BY rowid")
       .all()
-      .map((row) => row.record_json);
-  } finally {
-    database.close();
-  }
-}
-
-/** The daemon records its import in the same transaction as the imported rows. */
-function holdsWorkspaces(database) {
-  const table = database
-    .prepare("SELECT 1 FROM sqlite_master WHERE name = 'workspace_registry_meta'")
-    .get();
-  if (!table) {
-    return false;
-  }
-
-  const marker = database
-    .prepare("SELECT 1 FROM workspace_registry_meta WHERE key = 'legacy_json_import_v1'")
-    .get();
-  return marker !== undefined;
+      .map((row) => row.record_json),
+  );
 }

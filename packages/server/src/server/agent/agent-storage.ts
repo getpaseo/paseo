@@ -507,7 +507,7 @@ export class AgentStorage {
     // provider's stray value, is kept as written rather than failing the write.
     const copy: StoredAgentRecord = JSON.parse(encodeAgentRecord(record));
     const next = STORED_AGENT_SCHEMA.safeParse(copy).data ?? copy;
-    if (!table.writeIfChanged(next, encodeAgentRecord(next))) return;
+    if (!table.writeIfChanged(next)) return;
     this.cacheRecord(next);
     this.emitRecordChange({ previous, next });
   }

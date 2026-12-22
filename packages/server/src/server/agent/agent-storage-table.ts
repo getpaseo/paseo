@@ -230,8 +230,9 @@ export class AgentStorageTable {
     );
   }
 
-  /** Writes the record unless it is already stored as `json`, and says whether it wrote. */
-  writeIfChanged(record: StoredAgentRecord, json: string): boolean {
+  /** Writes the record unless it is already stored in this form, and says whether it wrote. */
+  writeIfChanged(record: StoredAgentRecord): boolean {
+    const json = encodeAgentRecord(record);
     return this.database.write((sql) => {
       const stored = sql.get<{ record_json: string }>(
         "SELECT record_json FROM agents WHERE id = ?",

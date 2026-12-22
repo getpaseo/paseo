@@ -937,6 +937,13 @@ describe("AgentStorage", () => {
   test("imports the JSON records once, then moves the directory aside", async () => {
     await writeRecordFile("root.json", { id: "root" });
     await writeRecordFile("project/nested.json", { id: "nested" });
+    // Startup never reads an archived agent to drop its resume, so the import does.
+    await writeRecordFile("archived.json", {
+      id: "archived",
+      lastStatus: "closed",
+      archivedAt: "2026-01-02T00:00:00.000Z",
+      resumeOnStartup: true,
+    });
     // Two records for each of two agents: the newer one wins wherever it sorts.
     const older = "2026-01-01T00:00:00.000Z";
     const newer = "2026-02-01T00:00:00.000Z";
@@ -951,7 +958,14 @@ describe("AgentStorage", () => {
 
     const imported = await storage.listAll();
 
-    expect(imported.map((r) => r.id).sort()).toEqual(["first", "last", "nested", "root"]);
+    expect(imported.map((r) => r.id).sort()).toEqual([
+      "archived",
+      "first",
+      "last",
+      "nested",
+      "root",
+    ]);
+    expect((await openStorage().get("archived"))?.resumeOnStartup).toBe(false);
     expect((await storage.get("first"))?.title).toBe("new");
     expect((await storage.get("last"))?.title).toBe("new");
     expect(existsSync(storagePath)).toBe(false);
