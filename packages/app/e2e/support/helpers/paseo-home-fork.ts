@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { copyStoredWorkspaces } from "../../../../../scripts/copy-stored-workspaces.mjs";
 
 export interface PaseoHomeMetadataForkResult {
   sourceHome: string;
@@ -112,12 +113,17 @@ export async function forkPaseoHomeMetadata(input: {
   await rm(path.join(targetHome, "projects", "projects.json"), { force: true });
   await rm(path.join(targetHome, "projects", "workspaces.json"), { force: true });
   await rm(path.join(targetHome, "projects", "workspaces.v2.json"), { force: true });
+  // A database that already holds workspaces would ignore the copied registry.
+  for (const suffix of ["", "-wal", "-shm"]) {
+    await rm(path.join(targetHome, `paseo.db${suffix}`), { force: true });
+  }
 
   const agents = await copyJsonTree(
     path.join(sourceHome, "agents"),
     path.join(targetHome, "agents"),
   );
   const projects = await copyProjectRegistryFiles(sourceHome, targetHome);
+  copyStoredWorkspaces(sourceHome, targetHome);
 
   return {
     sourceHome,

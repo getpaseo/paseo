@@ -9,7 +9,7 @@ import {
   type WorkspaceLabelChange,
   type WorkspaceLabelCursor,
 } from "./sequence.js";
-import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
+import type { PersistedWorkspaceRecord, WorkspaceLabelRecords } from "../../workspace-registry.js";
 
 interface AssignmentCommit {
   definition: WorkspaceLabelDefinition;
@@ -239,7 +239,7 @@ export class WorkspaceLabelService {
       return this.catalog.commit((catalog, workspaces) => ({
         labels: [...catalog],
         workspaceUpdates: [],
-        result: [...workspaces.values()].filter((workspace) => workspaceHasLabel(workspace, key))
+        result: workspaces.labeled().filter((workspace) => workspaceHasLabel(workspace, key))
           .length,
       }));
     });
@@ -276,12 +276,12 @@ function workspaceHasLabel(workspace: PersistedWorkspaceRecord, key: string): bo
 }
 
 function rewriteAssignments(
-  workspaces: ReadonlyMap<string, PersistedWorkspaceRecord>,
+  workspaces: WorkspaceLabelRecords,
   fromKey: string,
   to?: string,
 ): PersistedWorkspaceRecord[] {
   const now = new Date().toISOString();
-  return [...workspaces.values()].flatMap((workspace) => {
+  return workspaces.labeled().flatMap((workspace) => {
     const labels = workspace.labels ?? [];
     if (!labels.some((label) => workspaceLabelKey(label) === fromKey)) return [];
     const next = labels.flatMap((label) => {

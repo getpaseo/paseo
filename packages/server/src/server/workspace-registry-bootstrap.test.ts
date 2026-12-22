@@ -8,9 +8,19 @@ import { createTestLogger } from "../test-utils/test-logger.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
-import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "./workspace-registry.js";
+import {
+  createPersistedProjectRecord,
+  createPersistedWorkspaceRecord,
+  FileBackedProjectRegistry,
+} from "./workspace-registry.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
 import { deriveProjectKey } from "./project-key.js";
+import type { SqliteWorkspaceRegistry } from "./sqlite-workspace-registry.js";
+import type { DaemonDatabase } from "./database/index.js";
+import {
+  createTestWorkspaceRegistry,
+  openTestWorkspaceDatabase,
+} from "./test-utils/workspace-registry.js";
 
 let NON_GIT_PROJECT: string;
 let ARCHIVED_PROJECT: string;
@@ -22,7 +32,8 @@ describe("bootstrapWorkspaceRegistries", () => {
   let paseoHome: string;
   let agentStorage: AgentStorage;
   let projectRegistry: FileBackedProjectRegistry;
-  let workspaceRegistry: FileBackedWorkspaceRegistry;
+  let workspaceDatabase: DaemonDatabase;
+  let workspaceRegistry: SqliteWorkspaceRegistry;
   let workspaceGitService: WorkspaceGitService;
   const logger = createTestLogger();
 
@@ -38,10 +49,12 @@ describe("bootstrapWorkspaceRegistries", () => {
       path.join(paseoHome, "projects", "projects.json"),
       logger,
     );
-    workspaceRegistry = new FileBackedWorkspaceRegistry(
-      path.join(paseoHome, "projects", "workspaces.json"),
+    workspaceDatabase = openTestWorkspaceDatabase();
+    workspaceRegistry = createTestWorkspaceRegistry({
+      paseoHome,
       logger,
-    );
+      database: workspaceDatabase,
+    });
     workspaceGitService = createNoopWorkspaceGitService();
     for (const directory of [NON_GIT_PROJECT, ARCHIVED_PROJECT, GIT_PROJECT, GIT_WORKTREE]) {
       mkdirSync(directory, { recursive: true });
@@ -623,10 +636,11 @@ describe("bootstrapWorkspaceRegistries", () => {
       path.join(paseoHome, "projects", "projects.json"),
       logger,
     );
-    const rebootWorkspaces = new FileBackedWorkspaceRegistry(
-      path.join(paseoHome, "projects", "workspaces.json"),
+    const rebootWorkspaces = createTestWorkspaceRegistry({
+      paseoHome,
       logger,
-    );
+      database: workspaceDatabase,
+    });
     const rebootAgents = new AgentStorage(path.join(paseoHome, "agents"), logger);
     await rebootAgents.initialize();
 
@@ -738,5 +752,58 @@ describe("bootstrapWorkspaceRegistries", () => {
       projectId: NON_GIT_PROJECT,
       title: "Recovered workspace title",
     });
+  });
+
+  test("does not rebuild workspaces from agents when they are stored in paseo.db only", async () => {
+    await projectRegistry.upsert(
+      createPersistedProjectRecord({
+        projectId: "prj_stored",
+        rootPath: NON_GIT_PROJECT,
+        kind: "non_git",
+        displayName: "stored",
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+      }),
+    );
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_stored",
+        projectId: "prj_stored",
+        cwd: NON_GIT_PROJECT,
+        kind: "directory",
+        displayName: "stored",
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+      }),
+    );
+    await agentStorage.initialize();
+    await agentStorage.upsert({
+      id: "agent-unowned",
+      provider: "codex",
+      cwd: ARCHIVED_PROJECT,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+      labels: {},
+      lastStatus: "idle",
+    });
+    const restarted = createTestWorkspaceRegistry({
+      paseoHome,
+      logger,
+      database: workspaceDatabase,
+    });
+
+    await bootstrapWorkspaceRegistries({
+      paseoHome,
+      agentStorage,
+      projectRegistry,
+      workspaceRegistry: restarted,
+      workspaceGitService,
+      logger,
+    });
+
+    expect((await restarted.listAll()).map((record) => record.workspaceId)).toEqual(["wks_stored"]);
+    expect((await projectRegistry.list()).map((project) => project.projectId)).toEqual([
+      "prj_stored",
+    ]);
   });
 });

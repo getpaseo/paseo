@@ -249,7 +249,7 @@ import { resolvePaseoWorktreesBaseRoot } from "../utils/worktree.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import { DaemonStateGuard } from "./daemon-state-guard.js";
 import { checkoutFromPersistedWorkspacePlacement } from "./workspace-registry-model.js";
-import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
+import { findWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
   resolveProjectDisplayName,
   resolveWorkspaceDisplayName,
@@ -1348,11 +1348,12 @@ export class Session {
         excludeWorkspaceId,
       }) => {
         const matchesCheckout = createRealpathAwarePathMatcher(worktreeRoot);
-        const workspaces = await this.workspaceRegistry.listAll();
         const timestamp = new Date().toISOString();
-        for (const candidate of workspaces) {
-          if (candidate.workspaceId === excludeWorkspaceId) continue;
-          if (!matchesCheckout(candidate.worktreeRoot ?? candidate.cwd)) continue;
+        for (const location of await this.workspaceRegistry.listDirectories()) {
+          if (location.workspaceId === excludeWorkspaceId) continue;
+          if (!matchesCheckout(location.worktreeRoot ?? location.cwd)) continue;
+          const candidate = await this.workspaceRegistry.get(location.workspaceId);
+          if (!candidate) continue;
           if ((candidate.worktreeManagerPluginId ?? null) === worktreeManagerPluginId) continue;
           const { worktreeManagerPluginId: _previous, ...withoutManager } = candidate;
           const updated: PersistedWorkspaceRecord = worktreeManagerPluginId
@@ -1614,8 +1615,8 @@ export class Session {
       getTerminalsUnavailable: () => terminalManager?.getUnavailableError?.()?.message ?? null,
       listAgents: () => this.agentManager.listAgents(),
       listProjects: () => this.projectRegistry.list(),
-      // Diagnostics report both the active count and total archived history.
-      listWorkspaces: () => this.workspaceRegistry.listAll(),
+      countWorkspaces: () => this.workspaceRegistry.countAll(),
+      listActiveWorkspaces: () => this.workspaceRegistry.listActive(),
       logger: this.sessionLogger,
       getPermissions: () => this.getPermissions(),
       hubRelationships: options.hubRelationships,
@@ -3372,7 +3373,7 @@ export class Session {
           path: project.rootPath,
         })),
       listWorkspaces: async () =>
-        (await this.workspaceRegistry.listAll()).map((ws) => ({
+        (await this.workspaceRegistry.listDirectories()).map((ws) => ({
           id: ws.workspaceId,
           projectId: ws.projectId,
           cwd: ws.cwd,
@@ -5861,7 +5862,7 @@ export class Session {
   ): Promise<void> {
     const listed = await listArchivedWorkspaces({
       dependencies: {
-        listWorkspaces: () => this.workspaceRegistry.listAll(),
+        workspaceRegistry: this.workspaceRegistry,
         listProjects: () => this.projectRegistry.list(),
         agentStorage: this.agentStorage,
       },
@@ -8163,8 +8164,7 @@ export class Session {
   // status/ownership attribution.
   private async findWorkspaceIdForCwd(cwd: string): Promise<string | null> {
     // Explicit archive administration must prefer an archived exact match to an active ancestor.
-    const workspaces = await this.workspaceRegistry.listAll();
-    return resolveWorkspaceIdForPath(cwd, workspaces);
+    return findWorkspaceIdForPath(this.workspaceRegistry, cwd);
   }
 
   private matchesWorkspaceFilter(input: {
@@ -8386,10 +8386,13 @@ export class Session {
 
   private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
     const normalizedCwd = resolve(cwd);
-    const matchingWorkspace = await findCheckoutMatchingWorkspace({
+    const location = await findCheckoutMatchingWorkspace({
       normalizedCwd,
-      workspaces: await this.workspaceRegistry.listAll(),
+      workspaces: await this.workspaceRegistry.listDirectories(),
     });
+    const matchingWorkspace = location
+      ? await this.workspaceRegistry.get(location.workspaceId)
+      : null;
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {
       checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {

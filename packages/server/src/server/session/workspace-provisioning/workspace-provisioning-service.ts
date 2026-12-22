@@ -195,7 +195,7 @@ export function createWorkspaceProvisioningService(deps: {
     const [projectsBeforeImport, workspacesBeforeImport] = await Promise.all([
       projectRegistry.list(),
       // Import rollback must distinguish restored records from newly allocated workspaces.
-      workspaceRegistry.listAll(),
+      workspaceRegistry.listDirectories(),
     ]);
     const workspace = input.newWorkspace
       ? await createWorkspaceBesideDirectory(input.cwd)
@@ -631,7 +631,7 @@ export function createWorkspaceProvisioningService(deps: {
     normalizedCwd: string,
   ): Promise<PersistedWorkspaceRecord | null> {
     // Path-based discovery selects public work; explicit-ID recovery bypasses this selector.
-    const workspaces = (await workspaceRegistry.listAll())
+    const workspaces = (await workspaceRegistry.listByDirectory(normalizedCwd))
       .filter(
         (workspace) => !workspace.background && areEquivalentPaths(workspace.cwd, normalizedCwd),
       )

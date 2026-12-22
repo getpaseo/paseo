@@ -5,6 +5,7 @@ import {
   resolveWorkspaceDisplayName,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
+  type WorkspaceRegistry,
 } from "../../workspace-registry.js";
 
 export type ArchivedRecord = PersistedWorkspaceRecord & { archivedAt: string };
@@ -19,11 +20,14 @@ function isArchived(workspace: PersistedWorkspaceRecord): workspace is ArchivedR
   return workspace.archivedAt !== null;
 }
 
+function compare(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+/** The order the registry pages archives in, for a row it was not asked to page. */
 export function latestArchiveFirst(left: ArchiveCursor, right: ArchiveCursor): number {
-  return (
-    right.archivedAt.localeCompare(left.archivedAt) ||
-    left.workspaceId.localeCompare(right.workspaceId)
-  );
+  return compare(right.archivedAt, left.archivedAt) || compare(left.workspaceId, right.workspaceId);
 }
 
 export function projectNamesOf(projects: readonly PersistedProjectRecord[]): Map<string, string> {
@@ -33,14 +37,14 @@ export function projectNamesOf(projects: readonly PersistedProjectRecord[]): Map
 }
 
 /**
- * Archived workspaces the host can still restore, latest archive first. A workspace whose
- * project was removed is left out. A projectless workspace has no project to lose, and a client
- * that cannot show one never counts it toward a page (`includeProjectless: false`).
+ * The archived workspaces the host can still restore. A workspace whose project was removed is
+ * left out. A projectless workspace has no project to lose, and a client that cannot show one
+ * never counts it toward a page (`includeProjectless: false`).
  */
-export function archivedCandidates(
+export function restorableArchives(
   workspaces: readonly PersistedWorkspaceRecord[],
   projectNames: ReadonlyMap<string, string>,
-  options: { includeProjectless: boolean } = { includeProjectless: true },
+  options: { includeProjectless: boolean },
 ): ArchivedRecord[] {
   return workspaces
     .filter(isArchived)
@@ -48,8 +52,31 @@ export function archivedCandidates(
       workspace.projectId === null
         ? options.includeProjectless
         : projectNames.has(workspace.projectId),
-    )
-    .sort(latestArchiveFirst);
+    );
+}
+
+export interface ArchivePages {
+  projectNames: ReadonlyMap<string, string>;
+  includeProjectless: boolean;
+  /** Omitted to read both kinds. */
+  background?: boolean;
+  before?: ArchiveCursor;
+  pageSize: number;
+}
+
+/** Restorable archives, latest archive first, one registry page at a time. */
+export async function* restorableArchivePages(
+  registry: Pick<WorkspaceRegistry, "listArchived">,
+  { projectNames, includeProjectless, background, before, pageSize }: ArchivePages,
+): AsyncGenerator<ArchivedRecord[]> {
+  let cursor = before;
+  for (;;) {
+    const page = await registry.listArchived({ background, before: cursor, limit: pageSize });
+    yield restorableArchives(page, projectNames, { includeProjectless });
+    const last = page.at(-1);
+    if (page.length < pageSize || !last?.archivedAt) return;
+    cursor = { archivedAt: last.archivedAt, workspaceId: last.workspaceId };
+  }
 }
 
 export function projectNameOf(

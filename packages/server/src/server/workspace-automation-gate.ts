@@ -37,25 +37,20 @@ export async function assertWorkspaceAutomationAllowedForWorkspace(
 }
 
 export async function isCheckoutUntrusted(
-  registry: Pick<WorkspaceRegistry, "listAll">,
+  registry: Pick<WorkspaceRegistry, "listUntrusted">,
   checkoutPath: string,
 ): Promise<boolean> {
   const matchesCheckout = createRealpathAwarePathMatcher(checkoutPath);
-  const workspaces = await registry.listAll();
-  return workspaces.some(
-    (workspace) =>
-      Boolean(workspace.untrustedSource) &&
-      matchesCheckout(workspace.worktreeRoot ?? workspace.cwd),
-  );
+  const untrusted = await registry.listUntrusted();
+  return untrusted.some((workspace) => matchesCheckout(workspace.worktreeRoot ?? workspace.cwd));
 }
 
 export async function clearWorkspaceAutomationBlock(
-  registry: Pick<WorkspaceRegistry, "update" | "listAll">,
+  registry: Pick<WorkspaceRegistry, "get" | "update" | "listUntrusted">,
   workspaceId: string,
   options?: { checkoutPath?: string | null },
 ): Promise<boolean> {
-  const allWorkspaces = await registry.listAll();
-  const target = allWorkspaces.find((record) => record.workspaceId === workspaceId);
+  const target = await registry.get(workspaceId);
   if (!target) throw new Error(`Workspace not found: ${workspaceId}`);
   const checkoutPath = options?.checkoutPath ?? target.worktreeRoot ?? target.cwd;
   // Clear checkout metadata before mutating workspace records so a failed metadata
@@ -63,8 +58,7 @@ export async function clearWorkspaceAutomationBlock(
   let cleared = await setPaseoWorktreeUntrustedSource(checkoutPath, null);
   const timestamp = new Date().toISOString();
   const matchesCheckout = createRealpathAwarePathMatcher(checkoutPath);
-  for (const candidate of allWorkspaces) {
-    if (!candidate.untrustedSource) continue;
+  for (const candidate of await registry.listUntrusted()) {
     if (
       candidate.workspaceId !== workspaceId &&
       !matchesCheckout(candidate.worktreeRoot ?? candidate.cwd)

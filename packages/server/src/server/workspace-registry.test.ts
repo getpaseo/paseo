@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -12,16 +13,30 @@ import {
 
 import { beforeEach, afterEach, describe, expect, test } from "vitest";
 
+import { seedPaseoHome } from "../../../../scripts/seed-dev-home.mjs";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { writeJsonFileAtomic } from "./atomic-file.js";
-import { WorkspaceRegistryStorageError } from "./workspace-registry-storage.js";
+import type { DaemonDatabase } from "./database/index.js";
+import type { SqliteWorkspaceRegistry } from "./sqlite-workspace-registry.js";
+import {
+  createTestWorkspaceRegistry,
+  interceptDatabase,
+  openTestWorkspaceDatabase,
+  type RecordedQuery,
+} from "./test-utils/workspace-registry.js";
+import {
+  loadWorkspaceRecords,
+  workspaceRegistryFiles,
+  WorkspaceRegistryStorageError,
+} from "./workspace-registry-storage.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
+  PersistedWorkspaceRecordSchema,
   resolveWorkspaceDisplayName,
   resolveWorkspaceName,
+  type PersistedWorkspaceRecord,
   type WorkspaceMutation,
 } from "./workspace-registry.js";
 
@@ -73,17 +88,16 @@ describe("workspace registries", () => {
   let tmpDir: string;
   let projectFilePath: string;
   let projectRegistry: FileBackedProjectRegistry;
-  let workspaceRegistry: FileBackedWorkspaceRegistry;
+  let workspaceRegistry: SqliteWorkspaceRegistry;
+  let database: DaemonDatabase;
   const logger = createTestLogger();
 
   beforeEach(() => {
     tmpDir = mkdtempSync(path.join(os.tmpdir(), "workspace-registry-"));
     projectFilePath = path.join(tmpDir, "projects", "projects.json");
     projectRegistry = new FileBackedProjectRegistry(projectFilePath, logger);
-    workspaceRegistry = new FileBackedWorkspaceRegistry(
-      path.join(tmpDir, "projects", "workspaces.v2.json"),
-      logger,
-    );
+    database = openTestWorkspaceDatabase();
+    workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: tmpDir, database });
   });
 
   afterEach(() => {
@@ -568,6 +582,30 @@ describe("workspace registries", () => {
     expect(await workspaceRegistry.listAll()).toEqual([]);
   });
 
+  test("an update that changes nothing writes nothing and notifies no one", async () => {
+    await workspaceRegistry.initialize();
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "workspace-one",
+        projectId: "project-one",
+        cwd: "/tmp/repo",
+        kind: "local_checkout",
+        displayName: "main",
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+      }),
+    );
+    const events: WorkspaceMutation[] = [];
+    workspaceRegistry.subscribeToMutations((event) => {
+      events.push(event);
+    });
+
+    const unchanged = await workspaceRegistry.update("workspace-one", (current) => current);
+
+    expect(unchanged?.workspaceId).toBe("workspace-one");
+    expect(events).toEqual([]);
+  });
+
   test("preserves the first workspace archive and reports whether a queued archive applied", async () => {
     await workspaceRegistry.initialize();
     await workspaceRegistry.upsert(
@@ -593,10 +631,7 @@ describe("workspace registries", () => {
       ]),
     ).toEqual([true, false]);
     expect(events.map((event) => event.kind)).toEqual(["archive"]);
-    const reloaded = new FileBackedWorkspaceRegistry(
-      path.join(tmpDir, "projects", "workspaces.v2.json"),
-      logger,
-    );
+    const reloaded = createTestWorkspaceRegistry({ paseoHome: tmpDir, database });
     expect(await reloaded.get("workspace-one")).toMatchObject({
       archivedAt: "2026-03-02T00:00:00.000Z",
       updatedAt: "2026-03-02T00:00:00.000Z",
@@ -621,10 +656,7 @@ describe("workspace registries", () => {
       autoArchivedChangeRequestUrl: "https://github.com/acme/repo/pull/123",
     });
 
-    const reloaded = new FileBackedWorkspaceRegistry(
-      path.join(tmpDir, "projects", "workspaces.v2.json"),
-      logger,
-    );
+    const reloaded = createTestWorkspaceRegistry({ paseoHome: tmpDir, database });
     await reloaded.initialize();
     expect(await reloaded.get("workspace-auto-archive")).toMatchObject({
       archivedAt: "2026-03-02T00:00:00.000Z",
@@ -659,10 +691,7 @@ describe("workspace registries", () => {
       })),
     ]);
 
-    const reloadedRegistry = new FileBackedWorkspaceRegistry(
-      path.join(tmpDir, "projects", "workspaces.v2.json"),
-      logger,
-    );
+    const reloadedRegistry = createTestWorkspaceRegistry({ paseoHome: tmpDir, database });
     await reloadedRegistry.initialize();
     expect(await reloadedRegistry.get("ws-1")).toMatchObject({
       title: "Payments work",
@@ -879,222 +908,510 @@ describe("workspace registries", () => {
   });
 });
 
-describe("workspace registry v2 file", () => {
-  const logger = createTestLogger();
-  let projectsDir: string;
-  let v1Path: string;
-  let v2Path: string;
+function workspace(
+  workspaceId: string,
+  overrides?: Partial<PersistedWorkspaceRecord>,
+): PersistedWorkspaceRecord {
+  return createPersistedWorkspaceRecord({
+    workspaceId,
+    projectId: "prj_1",
+    cwd: `/repo/${workspaceId}`,
+    kind: "worktree",
+    displayName: workspaceId,
+    createdAt: "2026-07-01T00:00:00.000Z",
+    updatedAt: "2026-07-01T00:00:00.000Z",
+    ...overrides,
+  });
+}
+
+function ids(records: readonly { workspaceId: string }[]): string[] {
+  return records.map((record) => record.workspaceId);
+}
+
+describe("workspace registry in paseo.db", () => {
+  let home: string;
+  let database: DaemonDatabase;
 
   beforeEach(() => {
-    projectsDir = path.join(
-      mkdtempSync(path.join(os.tmpdir(), "workspace-registry-v2-")),
-      "projects",
-    );
-    mkdirSync(projectsDir, { recursive: true });
-    v1Path = path.join(projectsDir, "workspaces.json");
-    v2Path = path.join(projectsDir, "workspaces.v2.json");
+    home = mkdtempSync(path.join(os.tmpdir(), "workspace-registry-db-"));
+    database = openTestWorkspaceDatabase();
   });
 
   afterEach(() => {
-    rmSync(path.dirname(projectsDir), { recursive: true, force: true });
+    database.close();
+    rmSync(home, { recursive: true, force: true });
   });
 
-  function openRegistry(options?: {
-    writeRecords?: (filePath: string, records: readonly unknown[]) => Promise<void>;
-  }) {
-    return new FileBackedWorkspaceRegistry(v2Path, logger, {
-      legacyFilePath: v1Path,
-      writeRecords: options?.writeRecords,
-    });
+  function open(over: DaemonDatabase = database): SqliteWorkspaceRegistry {
+    return createTestWorkspaceRegistry({ paseoHome: home, database: over });
   }
 
-  function owned(workspaceId: string, extra?: { archivedAt?: string; title?: string }) {
-    return createPersistedWorkspaceRecord({
-      workspaceId,
-      projectId: "prj_1",
-      cwd: `/repo/${workspaceId}`,
-      kind: "worktree",
-      displayName: workspaceId,
-      title: extra?.title ?? null,
-      branch: workspaceId,
-      worktreeRoot: `/repo/${workspaceId}`,
-      isPaseoOwnedWorktree: true,
-      mainRepoRoot: "/repo",
-      createdAt: "2026-07-01T00:00:00.000Z",
-      updatedAt: "2026-07-01T00:00:00.000Z",
-      archivedAt: extra?.archivedAt ?? null,
-    });
-  }
+  test("keeps registry order across updates, archive and unarchive", async () => {
+    const registry = open();
+    for (const id of ["wks_a", "wks_b", "wks_c"]) await registry.upsert(workspace(id));
 
-  function projectless(workspaceId: string) {
-    return createPersistedWorkspaceRecord({
-      workspaceId,
-      projectId: null,
-      cwd: `/paseo/workspaces/${workspaceId}`,
-      kind: "directory",
-      isPaseoOwnedDirectory: true,
-      displayName: "New workspace",
-      createdAt: "2026-07-02T00:00:00.000Z",
-      updatedAt: "2026-07-02T00:00:00.000Z",
-    });
-  }
+    await registry.update("wks_a", (record) => ({ ...record, title: "First" }));
+    await registry.archive("wks_b", "2026-07-02T00:00:00.000Z");
+    expect(ids(await registry.listActive())).toEqual(["wks_a", "wks_c"]);
+    await registry.update("wks_b", (record) => ({ ...record, archivedAt: null }));
 
-  function readJson(filePath: string): Array<Record<string, unknown>> {
-    return JSON.parse(readFileSync(filePath, "utf8"));
-  }
+    expect(ids(await registry.listActive())).toEqual(["wks_a", "wks_b", "wks_c"]);
+    expect(ids(await open().listAll())).toEqual(["wks_a", "wks_b", "wks_c"]);
+    expect(await registry.countAll()).toBe(3);
+  });
 
-  test("a fresh home starts empty and writes only the v2 file", async () => {
-    const registry = openRegistry();
-    expect(await registry.existsOnDisk()).toBe(false);
+  test("reads an archived workspace synchronously only once loaded", async () => {
+    const seeded = open();
+    await seeded.upsert(workspace("wks_old", { archivedAt: "2026-07-02T00:00:00.000Z" }));
+    const registry = open();
+
+    expect(registry.peekSync("wks_old")).toBeUndefined();
     await registry.initialize();
-    expect(await registry.listAll()).toEqual([]);
-    expect(existsSync(v2Path)).toBe(false);
 
-    await registry.upsert(projectless("wks_new"));
-
-    expect(readJson(v2Path).map((record) => record.workspaceId)).toEqual(["wks_new"]);
-    expect(existsSync(v1Path)).toBe(false);
+    expect(registry.peekSync("wks_old")?.archivedAt).toBe("2026-07-02T00:00:00.000Z");
+    expect(registry.peekSync("wks_missing")).toBeNull();
+    expect(await registry.listActive()).toEqual([]);
   });
 
-  test("the first start after an upgrade copies every record, active and archived, and leaves v1 untouched", async () => {
-    const active = {
-      ...owned("wks_active", { title: "Payments" }),
-      labels: ["Billing"],
-      pinnedAt: "2026-07-02T00:00:00.000Z",
-      metadata: { plugin: { seen: true } },
-    };
-    const archived = owned("wks_archived", { archivedAt: "2026-07-03T00:00:00.000Z" });
-    writeFileSync(v1Path, JSON.stringify([active, archived], null, 2));
-    const v1Before = readFileSync(v1Path, "utf8");
+  test("keeps NUL characters and lone surrogates in names and metadata", async () => {
+    const text = "a\u0000b \ud800 \udfff z";
+    await open().upsert(
+      workspace("wks_text", { title: text, metadata: { [text]: text }, labels: [text] }),
+    );
 
-    const registry = openRegistry();
-    expect(await registry.existsOnDisk()).toBe(true);
+    const stored = await open().get("wks_text");
+
+    expect(stored?.title).toBe(text);
+    expect(stored?.metadata).toEqual({ [text]: text });
+    expect(stored?.labels).toEqual([text]);
+  });
+
+  test("a failed write changes nothing and notifies no one", async () => {
+    let failing = false;
+    const registry = open(
+      interceptDatabase(database, {
+        beforeWrite: () => {
+          if (failing) throw new Error("disk full");
+        },
+      }),
+    );
+    await registry.upsert(workspace("wks_a"));
+    const events: WorkspaceMutation[] = [];
+    registry.subscribeToMutations((mutation) => {
+      events.push(mutation);
+    });
+    failing = true;
+
+    await expect(registry.archive("wks_a", "2026-07-02T00:00:00.000Z")).rejects.toThrow(
+      "disk full",
+    );
+
+    expect((await registry.get("wks_a"))?.archivedAt).toBeNull();
+    expect(events).toEqual([]);
+  });
+
+  test("lists archived workspaces latest first, by kind, a page at a time", async () => {
+    const registry = open();
+    await registry.upsert(workspace("wks_active"));
+    await registry.upsert(workspace("wks_1", { archivedAt: "2026-07-01T00:00:00.000Z" }));
+    await registry.upsert(workspace("wks_3", { archivedAt: "2026-07-03T00:00:00.000Z" }));
+    await registry.upsert(workspace("wks_2", { archivedAt: "2026-07-03T00:00:00.000Z" }));
+    await registry.upsert(
+      workspace("wks_bg", { archivedAt: "2026-07-02T00:00:00.000Z", background: true }),
+    );
+
+    expect(ids(await registry.listArchived({ limit: 10 }))).toEqual([
+      "wks_2",
+      "wks_3",
+      "wks_bg",
+      "wks_1",
+    ]);
+    expect(ids(await registry.listArchived({ background: false, limit: 2 }))).toEqual([
+      "wks_2",
+      "wks_3",
+    ]);
+    expect(
+      ids(
+        await registry.listArchived({
+          background: false,
+          before: { archivedAt: "2026-07-03T00:00:00.000Z", workspaceId: "wks_2" },
+          limit: 10,
+        }),
+      ),
+    ).toEqual(["wks_3", "wks_1"]);
+    expect(ids(await registry.listArchived({ background: true, limit: 10 }))).toEqual(["wks_bg"]);
+  });
+
+  test("finds workspaces by the spelling of their directory or checkout root", async () => {
+    const registry = open();
+    await registry.upsert(workspace("wks_cwd", { cwd: "/Code/App" }));
+    await registry.upsert(
+      workspace("wks_root", { cwd: "/code/mono/pkg", worktreeRoot: "/Code/App" }),
+    );
+    await registry.upsert(
+      workspace("wks_archived", { cwd: "/Code/App", archivedAt: "2026-07-02T00:00:00.000Z" }),
+    );
+    await registry.upsert(workspace("wks_case", { cwd: "/code/app" }));
+    await registry.upsert(workspace("wks_child", { cwd: "/Code/App/child" }));
+    await registry.upsert(workspace("wks_windows", { cwd: "C:\\Code\\Ärger" }));
+    await registry.upsert(workspace("wks_drive", { cwd: "D:\\Work\\app" }));
+
+    expect(ids(await registry.listByDirectory("/Code/App/"))).toEqual([
+      "wks_cwd",
+      "wks_root",
+      "wks_archived",
+    ]);
+    expect(ids(await registry.listByDirectory("d:/work/APP"))).toEqual(["wks_drive"]);
+    expect(ids(await registry.listByDirectory("c:/code/ärger"))).toEqual(["wks_windows"]);
+  });
+
+  test("lists where every workspace is, following later changes", async () => {
+    const registry = open();
+    await registry.upsert(workspace("wks_a", { worktreeRoot: "/repo" }));
+    expect(await registry.listDirectories()).toEqual([
+      {
+        workspaceId: "wks_a",
+        projectId: "prj_1",
+        cwd: "/repo/wks_a",
+        worktreeRoot: "/repo",
+        archivedAt: null,
+      },
+    ]);
+
+    await registry.upsert(workspace("wks_b"));
+    await registry.archive("wks_b", "2026-07-02T00:00:00.000Z");
+    await registry.remove("wks_a");
+
+    expect(await registry.listDirectories()).toEqual([
+      {
+        workspaceId: "wks_b",
+        projectId: "prj_1",
+        cwd: "/repo/wks_b",
+        worktreeRoot: null,
+        archivedAt: "2026-07-02T00:00:00.000Z",
+      },
+    ]);
+  });
+
+  test("lists only workspaces whose automation is blocked", async () => {
+    const registry = open();
+    await registry.upsert(workspace("wks_trusted"));
+    await registry.upsert(
+      workspace("wks_untrusted", {
+        untrustedSource: {
+          kind: "change_request",
+          forge: "github",
+          number: 7,
+          headRepository: "a/b",
+        },
+      }),
+    );
+
+    expect(ids(await registry.listUntrusted())).toEqual(["wks_untrusted"]);
+  });
+
+  test("narrow queries are answered by their indexes", async () => {
+    const queries: RecordedQuery[] = [];
+    const registry = open(
+      interceptDatabase(database, { onQuery: (query) => void queries.push(query) }),
+    );
+    await registry.initialize();
+
+    async function planOf(run: () => Promise<unknown>): Promise<string[]> {
+      queries.length = 0;
+      await run();
+      expect(queries).toHaveLength(1);
+      const [{ sql, params }] = queries;
+      const plan = database.read((reader) =>
+        reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params),
+      );
+      return plan.map((row) => row.detail);
+    }
+
+    const byDirectory = await planOf(() => registry.listByDirectory("/repo"));
+    expect(byDirectory).toContain("MULTI-INDEX OR");
+    expect(byDirectory.join("\n")).toContain("idx_workspaces_legacy_cwd_lower");
+    expect(byDirectory.join("\n")).toContain("idx_workspaces_legacy_worktree_root_lower");
+    expect(byDirectory.filter((detail) => detail.startsWith("SCAN workspaces"))).toEqual([]);
+
+    const before = { archivedAt: "2026-07-01T00:00:00.000Z", workspaceId: "wks_1" };
+    expect(await planOf(() => registry.listArchived({ limit: 5 }))).toEqual([
+      expect.stringContaining("USING INDEX idx_workspaces_archived_all"),
+    ]);
+    expect(await planOf(() => registry.listArchived({ before, limit: 5 }))).toEqual([
+      expect.stringContaining("USING INDEX idx_workspaces_archived_all (archived_at>? AND"),
+    ]);
+    expect(
+      await planOf(() => registry.listArchived({ background: false, before, limit: 5 })),
+    ).toEqual([expect.stringContaining("USING INDEX idx_workspaces_archived_visibility")]);
+    expect((await planOf(() => registry.listUntrusted())).join("\n")).toContain(
+      "idx_workspaces_untrusted",
+    );
+  });
+});
+
+describe("workspace registry import from JSON", () => {
+  const schema = PersistedWorkspaceRecordSchema;
+  let home: string;
+  let v1Path: string;
+  let v2Path: string;
+  let database: DaemonDatabase;
+
+  beforeEach(() => {
+    home = mkdtempSync(path.join(os.tmpdir(), "workspace-registry-import-"));
+    ({ filePath: v2Path, legacyFilePath: v1Path } = workspaceRegistryFiles(home));
+    database = openTestWorkspaceDatabase();
+  });
+
+  afterEach(() => {
+    database.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  function open(over: DaemonDatabase = database): SqliteWorkspaceRegistry {
+    return createTestWorkspaceRegistry({ paseoHome: home, database: over });
+  }
+
+  function writeLegacy(filePath: string, content: unknown): string {
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    const raw = typeof content === "string" ? content : JSON.stringify(content, null, 2);
+    writeFileSync(filePath, raw);
+    return raw;
+  }
+
+  function read(filePath: string): string {
+    return readFileSync(filePath, "utf8");
+  }
+
+  function expectTombstone(backupFile: string): void {
+    expect(JSON.parse(read(v2Path))).toMatchObject({
+      migratedToSqlite: true,
+      database: "paseo.db",
+      backupFile,
+    });
+  }
+
+  const active = workspace("wks_active", {
+    title: "Payments",
+    labels: ["Billing"],
+    pinnedAt: "2026-07-02T00:00:00.000Z",
+    metadata: { plugin: { seen: true } },
+  });
+  const archived = workspace("wks_archived", { archivedAt: "2026-07-03T00:00:00.000Z" });
+
+  test("a fresh home starts empty and creates no files", async () => {
+    const registry = open();
+    expect(await registry.hasPersistedState()).toBe(false);
+
+    await registry.initialize();
+    await registry.upsert(active);
+
+    expect(existsSync(path.join(home, "projects"))).toBe(false);
+    expect(await registry.hasPersistedState()).toBe(true);
+  });
+
+  test("a home that once started stays known after its workspaces are gone", async () => {
+    await open().initialize();
+
+    expect(await open().hasPersistedState()).toBe(true);
+  });
+
+  test("imports the v2 file once, backs up both files and leaves a tombstone", async () => {
+    const v2 = writeLegacy(v2Path, [active, archived]);
+    const v1 = writeLegacy(v1Path, [workspace("wks_stale")]);
+    const registry = open();
+    expect(await registry.hasPersistedState()).toBe(true);
+
     await registry.initialize();
 
     expect(await registry.listAll()).toEqual([active, archived]);
-    expect((await registry.listActive()).map((record) => record.workspaceId)).toEqual([
-      "wks_active",
-    ]);
-    expect(readJson(v2Path)).toEqual([active, archived]);
-    expect(readFileSync(v1Path, "utf8")).toBe(v1Before);
+    expect(ids(await registry.listActive())).toEqual(["wks_active"]);
+    expect(read(`${v2Path}.migrated`)).toBe(v2);
+    expect(read(`${v1Path}.migrated`)).toBe(v1);
+    expect(existsSync(v1Path)).toBe(false);
+    expectTombstone("workspaces.v2.json.migrated");
   });
 
-  test("after the upgrade, owned and projectless workspaces survive a restart and only v2 changes", async () => {
-    writeFileSync(v1Path, JSON.stringify([owned("wks_active")], null, 2));
-    const v1Before = readFileSync(v1Path, "utf8");
-    const first = openRegistry();
-    await first.initialize();
-    await first.upsert(projectless("wks_loose"));
-    await first.archive("wks_loose", "2026-07-04T00:00:00.000Z");
+  test("never reads the files again", async () => {
+    writeLegacy(v2Path, [active]);
+    await open().upsert(workspace("wks_new"));
+    writeLegacy(v2Path, "{not json");
 
-    const second = openRegistry();
-    await second.initialize();
+    const restarted = open();
 
-    expect(
-      (await second.listAll()).map((record) => [record.workspaceId, record.projectId]),
-    ).toEqual([
-      ["wks_active", "prj_1"],
-      ["wks_loose", null],
-    ]);
-    expect((await second.get("wks_loose"))?.archivedAt).toBe("2026-07-04T00:00:00.000Z");
-    expect((await second.get("wks_loose"))?.isPaseoOwnedDirectory).toBe(true);
-    expect(readFileSync(v1Path, "utf8")).toBe(v1Before);
+    expect(ids(await restarted.listAll())).toEqual(["wks_active", "wks_new"]);
+    expect(read(v2Path)).toBe("{not json");
   });
 
-  test("v2 stays authoritative when a downgraded daemon changes v1", async () => {
-    writeFileSync(v1Path, JSON.stringify([owned("wks_active")], null, 2));
-    const upgraded = openRegistry();
-    await upgraded.initialize();
-    await upgraded.upsert(projectless("wks_loose"));
+  test("imports the v1 file when a home has no v2 file", async () => {
+    const v1 = writeLegacy(v1Path, [active, archived]);
 
-    // An older daemon only knows v1: it adds a workspace and archives another there.
-    writeFileSync(
-      v1Path,
-      JSON.stringify(
-        [
-          owned("wks_active", { archivedAt: "2026-07-05T00:00:00.000Z" }),
-          owned("wks_from_old_daemon"),
-        ],
-        null,
-        2,
-      ),
-    );
-    const v1AfterDowngrade = readFileSync(v1Path, "utf8");
-    const v2AfterUpgrade = readFileSync(v2Path, "utf8");
+    const registry = open();
+    await registry.initialize();
 
-    const reupgraded = openRegistry();
-    await reupgraded.initialize();
-
-    expect((await reupgraded.listAll()).map((record) => record.workspaceId)).toEqual([
-      "wks_active",
-      "wks_loose",
-    ]);
-    expect((await reupgraded.get("wks_active"))?.archivedAt).toBeNull();
-    expect(readFileSync(v2Path, "utf8")).toBe(v2AfterUpgrade);
-    expect(readFileSync(v1Path, "utf8")).toBe(v1AfterDowngrade);
+    expect(await registry.listAll()).toEqual([active, archived]);
+    expect(read(`${v1Path}.migrated`)).toBe(v1);
+    expectTombstone("workspaces.json.migrated");
   });
 
   test("an empty v2 file is authoritative and does not fall back to v1", async () => {
-    writeFileSync(v1Path, JSON.stringify([owned("wks_active")], null, 2));
-    writeFileSync(v2Path, "[]");
+    writeLegacy(v2Path, "[]");
+    writeLegacy(v1Path, [active]);
 
-    const registry = openRegistry();
+    const registry = open();
     await registry.initialize();
 
     expect(await registry.listAll()).toEqual([]);
-    expect(readFileSync(v2Path, "utf8")).toBe("[]");
+    expect(await registry.hasPersistedState()).toBe(true);
+    expectTombstone("workspaces.v2.json.migrated");
   });
 
   test.each([
     ["is not JSON", "{not json"],
     ["is not a list", JSON.stringify({ workspaceId: "wks_1" })],
     ["has a record that fails validation", JSON.stringify([{ workspaceId: "wks_1" }])],
-  ])("an invalid v2 file that %s fails loudly and is never overwritten", async (_name, content) => {
-    writeFileSync(v1Path, JSON.stringify([owned("wks_active")], null, 2));
-    writeFileSync(v2Path, content);
-
-    const registry = openRegistry();
-    await expect(registry.initialize()).rejects.toBeInstanceOf(WorkspaceRegistryStorageError);
-    await expect(registry.upsert(projectless("wks_new"))).rejects.toBeInstanceOf(
-      WorkspaceRegistryStorageError,
-    );
-
-    expect(readFileSync(v2Path, "utf8")).toBe(content);
-  });
-
-  test("an invalid v1 file with no v2 file fails the upgrade and creates nothing", async () => {
-    writeFileSync(v1Path, "{not json");
-
-    const registry = openRegistry();
-    await expect(registry.initialize()).rejects.toBeInstanceOf(WorkspaceRegistryStorageError);
-
-    expect(existsSync(v2Path)).toBe(false);
-    expect(readFileSync(v1Path, "utf8")).toBe("{not json");
-  });
-
-  test("a failed upgrade write leaves v1 alone and the next load retries it", async () => {
-    writeFileSync(v1Path, JSON.stringify([owned("wks_active")], null, 2));
-    const v1Before = readFileSync(v1Path, "utf8");
-    let failWrites = true;
-    const registry = openRegistry({
-      writeRecords: async (filePath, records) => {
-        if (failWrites) throw new Error("disk full");
-        await writeJsonFileAtomic(filePath, records);
-      },
-    });
+  ])("an invalid v2 file that %s fails loudly and is left alone", async (_name, content) => {
+    writeLegacy(v2Path, content);
+    const v1 = writeLegacy(v1Path, [active]);
+    const registry = open();
 
     await expect(registry.initialize()).rejects.toMatchObject({
       name: "WorkspaceRegistryStorageError",
+      problem: "unreadable",
+    });
+    await expect(registry.upsert(workspace("wks_new"))).rejects.toBeInstanceOf(
+      WorkspaceRegistryStorageError,
+    );
+
+    expect(read(v2Path)).toBe(content);
+    expect(read(v1Path)).toBe(v1);
+  });
+
+  test("an invalid v1 file with no v2 file fails the import and changes nothing", async () => {
+    writeLegacy(v1Path, "{not json");
+
+    await expect(open().initialize()).rejects.toMatchObject({
+      name: "WorkspaceRegistryStorageError",
       problem: "migration_failed",
     });
-    expect(existsSync(v2Path)).toBe(false);
-    expect(readFileSync(v1Path, "utf8")).toBe(v1Before);
 
-    failWrites = false;
+    expect(existsSync(v2Path)).toBe(false);
+    expect(read(v1Path)).toBe("{not json");
+  });
+
+  test("a failed import leaves the files alone and the next load retries it", async () => {
+    const v2 = writeLegacy(v2Path, [active]);
+    let failing = true;
+    const registry = open(
+      interceptDatabase(database, {
+        beforeWrite: () => {
+          if (failing) throw new Error("disk full");
+        },
+      }),
+    );
+
+    await expect(registry.initialize()).rejects.toMatchObject({ problem: "migration_failed" });
+    expect(read(v2Path)).toBe(v2);
+    failing = false;
     await registry.initialize();
 
-    expect((await registry.listAll()).map((record) => record.workspaceId)).toEqual(["wks_active"]);
-    expect(readJson(v2Path).map((record) => record.workspaceId)).toEqual(["wks_active"]);
-    expect(readFileSync(v1Path, "utf8")).toBe(v1Before);
+    expect(ids(await registry.listAll())).toEqual(["wks_active"]);
+    expectTombstone("workspaces.v2.json.migrated");
+  });
+
+  /** A daemon that stops right after the import commits, before it touches the files. */
+  async function crashAfterImport(): Promise<void> {
+    const crashing = open(
+      interceptDatabase(database, {
+        afterWrite: () => {
+          throw new Error("killed");
+        },
+      }),
+    );
+    await expect(crashing.initialize()).rejects.toThrow();
+  }
+
+  test("finishes the renames a crash interrupted, without importing again", async () => {
+    const v2 = writeLegacy(v2Path, [active]);
+    const v1 = writeLegacy(v1Path, [archived]);
+    await crashAfterImport();
+    expect(read(v2Path)).toBe(v2);
+
+    const restarted = open();
+
+    expect(ids(await restarted.listAll())).toEqual(["wks_active"]);
+    expect(read(`${v2Path}.migrated`)).toBe(v2);
+    expect(read(`${v1Path}.migrated`)).toBe(v1);
+    expectTombstone("workspaces.v2.json.migrated");
+  });
+
+  test("writes the tombstone a crash interrupted after the rename", async () => {
+    const v2 = writeLegacy(v2Path, [active]);
+    await crashAfterImport();
+    renameSync(v2Path, `${v2Path}.migrated`);
+
+    await open().initialize();
+
+    expect(read(`${v2Path}.migrated`)).toBe(v2);
+    expectTombstone("workspaces.v2.json.migrated");
+  });
+
+  test("keeps the backup when a crash came after the tombstone", async () => {
+    const v2 = writeLegacy(v2Path, [active]);
+    await crashAfterImport();
+    let marked = false;
+    await open(
+      interceptDatabase(database, {
+        beforeWrite: () => {
+          marked = true;
+          throw new Error("killed");
+        },
+      }),
+    ).initialize();
+    expect(marked).toBe(true);
+    const tombstone = read(v2Path);
+
+    await open().initialize();
+
+    expect(read(`${v2Path}.migrated`)).toBe(v2);
+    expect(read(v2Path)).toBe(tombstone);
+  });
+
+  test("a daemon from before the move refuses the tombstone", async () => {
+    writeLegacy(v2Path, [active]);
+    await open().initialize();
+
+    await expect(
+      loadWorkspaceRecords({ filePath: v2Path, legacyFilePath: v1Path, schema }),
+    ).rejects.toMatchObject({ name: "WorkspaceRegistryStorageError", problem: "unreadable" });
+  });
+
+  test("a moved home without its paseo.db fails closed and points at the backup", async () => {
+    writeLegacy(v2Path, [active]);
+    await open().initialize();
+    const tombstone = read(v2Path);
+    const emptyDatabase = openTestWorkspaceDatabase();
+
+    await expect(open(emptyDatabase).initialize()).rejects.toMatchObject({
+      problem: "already_migrated",
+      message: expect.stringContaining("workspaces.v2.json.migrated"),
+    });
+
+    expect(read(v2Path)).toBe(tombstone);
+    emptyDatabase.close();
+  });
+
+  test("a dev home seeded from a moved home loads its workspaces", async () => {
+    const source = openTestWorkspaceDatabase(path.join(home, "paseo.db"));
+    writeLegacy(v2Path, [active, archived]);
+    await open(source).initialize();
+    await open(source).upsert(workspace("wks_new"));
+    const target = path.join(home, "seeded");
+
+    seedPaseoHome(home, target);
+
+    const seeded = createTestWorkspaceRegistry({ paseoHome: target, database });
+    expect(ids(await seeded.listAll())).toEqual(["wks_active", "wks_archived", "wks_new"]);
+    source.close();
   });
 });
