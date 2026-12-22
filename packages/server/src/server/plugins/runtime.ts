@@ -624,7 +624,6 @@ export class PluginRuntime {
       compileSource: this.dependencies.compileBuiltinSource ?? compileDirectoryPlugin,
     });
     const { manifest } = bundles;
-    if (!bundles.serverBundle) throw new Error(`Built-in plugin ${input.id} needs a server entry`);
     const loaded = await this.launchPlugin({
       pluginId: input.id,
       name: manifest.name ?? input.id,

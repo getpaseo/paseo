@@ -173,6 +173,16 @@ test.each([
   expect(compiled).toEqual([]);
 });
 
+test("a built-in without a server entry fails the build as it fails to start", async () => {
+  const plugin = await prebuiltFixture(true);
+  await rm(path.join(plugin.directory, "index.server.ts"));
+  const { runtime } = countingRuntime(plugin);
+  const needsServerEntry = /Built-in plugin prebuilt needs a server entry/;
+
+  await expect(prebuildBuiltinPlugin(plugin, "0.9.2")).rejects.toThrow(needsServerEntry);
+  await expect(runtime.startBuiltinPlugin(plugin)).rejects.toThrow(needsServerEntry);
+});
+
 test("starts every built-in at once and hands out publish turns in list order", async () => {
   const ids = ["first", "second", "third"];
   const gates = new Map(ids.map((id) => [id, Promise.withResolvers<void>()]));

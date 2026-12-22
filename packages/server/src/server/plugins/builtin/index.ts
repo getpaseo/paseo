@@ -74,32 +74,42 @@ export class BuiltinPluginLoader {
 
 const PREBUILT_BUNDLES_FILENAME = "paseo-plugin.bundles.json";
 const PrebuiltBundlesSchema = z.strictObject({
-  serverBundle: z.string().nullable(),
+  serverBundle: z.string().min(1),
   clientBundle: z.string().nullable(),
 });
 
 /** Compiles a built-in ahead of time, so a daemon running this output never has to. */
 export async function prebuildBuiltinPlugin(plugin: BuiltinPlugin, version: string): Promise<void> {
-  const { serverBundle, clientBundle } = await compileDirectoryPlugin(
-    plugin.directory,
+  const { serverBundle, clientBundle } = await compileBuiltin({
+    plugin,
     version,
-    plugin.id,
-  );
+    compileSource: compileDirectoryPlugin,
+  });
   await writeFile(
     path.join(plugin.directory, PREBUILT_BUNDLES_FILENAME),
     JSON.stringify({ serverBundle, clientBundle }),
   );
 }
 
-/** Built output carries prebuilt bundles. A source checkout does not, so it compiles. */
-export async function loadBuiltinPlugin(input: {
+interface BuiltinSource {
   plugin: BuiltinPlugin;
   version: string;
   compileSource: typeof compileDirectoryPlugin;
-}): ReturnType<typeof compileDirectoryPlugin> {
-  const { plugin, version, compileSource } = input;
+}
+
+/** A directory plugin may be client-only. A built-in always has a server entry. */
+async function compileBuiltin({ plugin, version, compileSource }: BuiltinSource) {
+  const compiled = await compileSource(plugin.directory, version, plugin.id);
+  const { serverBundle } = compiled;
+  if (!serverBundle) throw new Error(`Built-in plugin ${plugin.id} needs a server entry`);
+  return { ...compiled, serverBundle };
+}
+
+/** Built output carries prebuilt bundles. A source checkout does not, so it compiles. */
+export async function loadBuiltinPlugin(input: BuiltinSource) {
+  const { plugin, version } = input;
   const bundles = await readPrebuiltBundles(plugin.directory);
-  if (!bundles) return compileSource(plugin.directory, version, plugin.id);
+  if (!bundles) return compileBuiltin(input);
   const manifest = await readDaemonPluginManifest({
     directory: plugin.directory,
     version,
