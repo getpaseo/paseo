@@ -71,7 +71,10 @@ export interface GpuiDriver {
   typeText(tag: number, text: string): Promise<void>;
   getText(tag: number): Promise<string>;
   replaceText(tag: number, text: string): Promise<void>;
+  openWorkspace(workspaceRow: DriverNode): Promise<void>;
   openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode>;
+  /** The visible composer's input, once draft hydration has stopped replacing it. */
+  waitForComposer(): Promise<DriverNode>;
   openCommandCenter(): Promise<void>;
   closeCommandCenter(): Promise<void>;
   close(): void;
@@ -146,32 +149,41 @@ export async function connectGpuiDriver(options: {
     await expect.poll(() => getText(tag)).toBe(text);
   }
 
-  async function openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode> {
+  async function openWorkspace(workspaceRow: DriverNode): Promise<void> {
     await click(workspaceRow.tag);
     await expect
       .poll(async () => (await nodes()).some((node) => node.testID === "workspace-header-title"), {
         timeout: 15_000,
       })
       .toBe(true);
-    await expect
-      .poll(async () => (await nodes()).some((node) => node.component === "TextInput"), {
-        timeout: 15_000,
-      })
-      .toBe(true);
+  }
+
+  async function openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode> {
+    await openWorkspace(workspaceRow);
+    return waitForComposer();
+  }
+
+  async function visibleComposerInput(): Promise<DriverNode | undefined> {
+    const [composer] = await query("testID", "message-input-root");
+    const root = composer && (await nodes()).find((node) => node.tag === composer.tag);
+    return root && flatten(root).find((node) => node.component === "TextInput");
+  }
+
+  async function waitForComposer(): Promise<DriverNode> {
     // Wait for async draft hydration (which resets an empty native TextInput once after mount).
-    let settledTag: number | undefined;
+    let settled: DriverNode | undefined;
     await expect
       .poll(
         async () => {
-          const current = (await nodes()).find((node) => node.component === "TextInput")?.tag;
-          const stable = current !== undefined && current === settledTag;
-          settledTag = current;
+          const current = await visibleComposerInput();
+          const stable = current !== undefined && current.tag === settled?.tag;
+          settled = current;
           return stable;
         },
         { timeout: 15_000, interval: 500 },
       )
       .toBe(true);
-    return (await nodes()).find((node) => node.component === "TextInput")!;
+    return settled!;
   }
 
   async function capture(
@@ -241,7 +253,9 @@ export async function connectGpuiDriver(options: {
     typeText,
     getText,
     replaceText,
+    openWorkspace,
     openWorkspaceAndWaitForComposer,
+    waitForComposer,
     openCommandCenter,
     closeCommandCenter,
     close: () => client.disconnect(),
