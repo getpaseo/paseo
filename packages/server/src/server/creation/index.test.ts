@@ -668,8 +668,9 @@ test("an import interrupted before its claims finishes on the next start", async
   const f = await fixture();
   const identity = await writeLegacyReceipt(f.directory, "one", { phase: "completed", ageDays: 1 });
   const interrupted = interceptDatabase(f.database, {
-    onWriteStatement: ({ sql }) => {
-      if (sql.includes("INTO creation_claims")) throw new Error("killed");
+    afterWrite: () => {
+      const { receipts, claims } = storedRows(f.database);
+      if (receipts.length > claims.length) throw new Error("killed");
     },
   });
   await expect(createService(interrupted, { home: f.directory }).initialize()).rejects.toThrow(
@@ -685,13 +686,11 @@ test("a rename interrupted after the import is finished without importing again"
   const f = await fixture();
   await mkdir(join(f.directory, "creations.migrated"));
   const identity = await writeLegacyReceipt(f.directory, "one", { phase: "accepted", ageDays: 1 });
-  let marked = false;
   const interrupted = interceptDatabase(f.database, {
-    onWriteStatement: ({ params }) => {
-      marked = params.some((param) => String(param).includes('"legacyDir":"pending"'));
-    },
     afterWrite: () => {
-      if (marked) throw new Error("killed");
+      // The one row here is the import marker.
+      const marker = f.database.read((sql) => sql.get("SELECT key FROM creation_store_meta"));
+      if (marker) throw new Error("killed");
     },
   });
   await expect(createService(interrupted, { home: f.directory }).initialize()).rejects.toThrow(

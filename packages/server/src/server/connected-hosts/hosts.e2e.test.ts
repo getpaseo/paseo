@@ -2129,15 +2129,14 @@ test(
         timeout: 10000,
       })
       .toBe("idle");
+    const agentMessages = async () =>
+      (await origin.client.fetchAgentTimeline(parent.id)).entries.flatMap((row) =>
+        row.item.type === "tool_call" && row.item.callId.startsWith("paseo-agent-message:")
+          ? [row.item]
+          : [],
+      );
     await expect
-      .poll(
-        async () =>
-          (await origin.client.fetchAgentTimeline(parent.id)).entries.filter(
-            (row) =>
-              row.item.type === "tool_call" && row.item.callId.startsWith("paseo-agent-message:"),
-          ),
-        { timeout: 10000, message: "Parent accepted both reports" },
-      )
+      .poll(agentMessages, { timeout: 10000, message: "Parent accepted both reports" })
       .toHaveLength(2);
     expect(parentPrompts).toHaveLength(2);
 
@@ -2150,12 +2149,7 @@ test(
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(3);
     expect(parentPrompts[2]).toContain('event="finished"');
     expect(parentPrompts[2]).toContain(`source-agent-id="${child.id}"`);
-    const timeline = await origin.client.fetchAgentTimeline(parent.id);
-    const delivered = timeline.entries.flatMap((row) =>
-      row.item.type === "tool_call" && row.item.callId.startsWith("paseo-agent-message:")
-        ? [row.item]
-        : [],
-    );
+    const delivered = await agentMessages();
     expect(
       delivered.map(({ name, agentMessage, detail }) => [
         name,
@@ -2169,6 +2163,7 @@ test(
       ["agent_finished", undefined, undefined, "Batch child"],
     ]);
     expect(delivered[0]!.agentMessage!.text).toBe("REMOTE_REPORT <ready>");
+    const timeline = await origin.client.fetchAgentTimeline(parent.id);
     expect(timeline.entries.filter((row) => row.item.type === "user_message")).toEqual([]);
 
     const human = await aWorkspace.agents.create({
