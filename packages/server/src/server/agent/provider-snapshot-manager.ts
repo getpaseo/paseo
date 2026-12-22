@@ -177,6 +177,8 @@ export interface ProviderSnapshotManagerOptions {
   builtinInstanceHooks?: Record<string, ProviderInstanceHooks>;
   /** Optional path to persist non-background provider catalogs across daemon restarts. */
   catalogCachePath?: string;
+  /** Optional provider-neutral cache root directory passed through to provider clients. */
+  providerCacheDir?: string;
   /** Refreshes enabled providers in the background; omitted, catalogues refresh only on request. */
   backgroundRefresh?: ProviderBackgroundRefreshOptions;
 }
@@ -352,6 +354,7 @@ export class ProviderSnapshotManager {
   private readonly openCodeBridge?: OpenCodeBridge;
   private readonly instanceStorage?: ProviderInstanceStorage;
   private readonly builtinInstanceHooks?: Record<string, ProviderInstanceHooks>;
+  private readonly providerCacheDir?: string;
   // Keyed by port, so a reconfigured instance never shows what was read from its predecessor.
   private readonly instanceSettings = new LatestReading<
     ProviderInstancePort,
@@ -392,6 +395,7 @@ export class ProviderSnapshotManager {
     this.openCodeBridge = options.openCodeBridge;
     this.instanceStorage = options.instanceStorage;
     this.builtinInstanceHooks = options.builtinInstanceHooks;
+    this.providerCacheDir = options.providerCacheDir;
     this.isDev = options.isDev === true;
     this.extraClients = options.extraClients ?? {};
     this.runtimeSettings = options.runtimeSettings;
@@ -1396,6 +1400,7 @@ export class ProviderSnapshotManager {
       openCodeBridge: this.openCodeBridge,
       instanceStorage: this.instanceStorage,
       builtinInstanceHooks: this.builtinInstanceHooks,
+      providerCacheDir: this.providerCacheDir,
       isDev: this.isDev,
     });
 

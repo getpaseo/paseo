@@ -78,6 +78,7 @@ export interface SynthesizeClaudeCatalogInput {
   discovery: ClaudeDiscoveryResult;
   isCustomGatewayEnv?: boolean;
   hasRestrictedSettings?: boolean;
+  learnedContextWindows?: ReadonlyMap<string, number>;
 }
 
 interface MergedDiscoveredRow extends Omit<DiscoveredClaudeModel, "overflow"> {
@@ -99,6 +100,7 @@ interface CatalogSynthesisContext {
   maxVersionByFamily: ReadonlyMap<string, readonly [number, number]>;
   dedupedIds: ReadonlySet<string>;
   normalizedDiscoveredManifestIds: Set<string>;
+  learnedContextWindows?: ReadonlyMap<string, number>;
   catalog: ResolvedClaudeCatalog;
 }
 
@@ -114,23 +116,36 @@ export function getClaudeModels(claudeCodeVersion?: string): AgentModelDefinitio
 function resolveConfiguredClaudeModelWithCapabilities(
   model: AgentModelDefinition,
   claudeCodeVersion?: string,
+  learnedContextWindows?: ReadonlyMap<string, number>,
 ): { model: AgentModelDefinition; capabilities: ClaudeModelCapabilities } {
   const manifestEntry = findClaudeManifestEntry(model.id);
   const capabilities = manifestEntry
     ? capabilitiesFromManifestEntry(manifestEntry)
     : createClaudeModelCapabilities({
         effortLevels: getClaudeCustomModelEffortLevels(model.id),
-        contextWindowMaxTokens: resolveClaudeContextWindow(model.id),
+        contextWindowMaxTokens: resolveClaudeContextWindow(model.id, learnedContextWindows),
       });
+  const contextWindowPatch =
+    model.contextWindowMaxTokens === undefined && capabilities.contextWindowMaxTokens !== undefined
+      ? { contextWindowMaxTokens: capabilities.contextWindowMaxTokens }
+      : {};
   if (model.thinkingOptions !== undefined) {
-    return { model, capabilities };
+    return {
+      model:
+        Object.keys(contextWindowPatch).length > 0 ? { ...model, ...contextWindowPatch } : model,
+      capabilities,
+    };
   }
   const thinkingOptions = buildClaudeModelThinkingOptions(
     capabilities,
     supportsIndependentClaudeUltracode(claudeCodeVersion),
   );
   return {
-    model: thinkingOptions ? { ...model, thinkingOptions } : model,
+    model: {
+      ...model,
+      ...(thinkingOptions ? { thinkingOptions } : {}),
+      ...contextWindowPatch,
+    },
     capabilities,
   };
 }
@@ -157,6 +172,7 @@ export function getClaudeContextWindowMaxTokens(
 
 function resolveClaudeContextWindow(
   modelId: string | null | undefined,
+  learnedContextWindows?: ReadonlyMap<string, number>,
   fallbackTokens?: number,
 ): number | undefined {
   const trimmed = typeof modelId === "string" ? modelId.trim() : "";
@@ -168,6 +184,7 @@ function resolveClaudeContextWindow(
   }
   return (
     findClaudeManifestEntry(trimmed, { allowProviderPrefix: true })?.contextWindowMaxTokens ??
+    learnedContextWindows?.get(trimmed) ??
     fallbackTokens
   );
 }
@@ -255,6 +272,7 @@ function createSynthesisContext(
       : computeMaxVersionByFamily(deduped.map((row) => row.id)),
     dedupedIds: new Set(deduped.map((row) => row.id)),
     normalizedDiscoveredManifestIds: new Set<string>(),
+    learnedContextWindows: input.learnedContextWindows,
     catalog: { models: [], capabilitiesById: new Map() },
   };
 }
@@ -280,7 +298,7 @@ function buildDiscoveredModelDefinition(
       ctx.isUnrestrictedFirstParty,
       manifestEntry,
     ),
-    contextWindowMaxTokens: resolveClaudeContextWindow(row.id),
+    contextWindowMaxTokens: resolveClaudeContextWindow(row.id, ctx.learnedContextWindows),
   });
   const aliases =
     ctx.isUnrestrictedFirstParty && manifestEntry
@@ -359,6 +377,7 @@ function appendBuiltInAliasManifestFallback(ctx: CatalogSynthesisContext): void 
 export function resolveClaudeModelCapabilities(
   modelId: string | null | undefined,
   activeCatalog?: ResolvedClaudeCatalog | null,
+  learnedContextWindows?: ReadonlyMap<string, number>,
 ): ClaudeModelCapabilities {
   const trimmed = typeof modelId === "string" ? modelId.trim() : "";
   if (!trimmed) {
@@ -371,7 +390,8 @@ export function resolveClaudeModelCapabilities(
     if (capabilities) {
       const contextWindowMaxTokens = resolveClaudeContextWindow(
         trimmed,
-        capabilities.contextWindowMaxTokens,
+        learnedContextWindows,
+        learnedContextWindows?.get(catalogModel.id) ?? capabilities.contextWindowMaxTokens,
       );
       return contextWindowMaxTokens === capabilities.contextWindowMaxTokens
         ? capabilities
@@ -391,6 +411,7 @@ export function resolveClaudeModelCapabilities(
     supportsUltracode: supportsClaudeUltracodeEffort(runtimeEntry?.effortLevels),
     contextWindowMaxTokens: resolveClaudeContextWindow(
       trimmed,
+      learnedContextWindows,
       runtimeEntry?.contextWindowMaxTokens,
     ),
   };
@@ -417,6 +438,7 @@ export async function resolveClaudeFallbackCatalog(
   logger: Logger,
   configDir: string,
   claudeCodeVersion?: string,
+  learnedContextWindows?: ReadonlyMap<string, number>,
 ): Promise<ResolvedClaudeCatalog> {
   const catalog = resolveClaudeManifestCatalog(claudeCodeVersion);
   const { models: settingsModels } = await readClaudeSettingsCatalogInfo(logger, configDir);
@@ -432,6 +454,7 @@ export async function resolveClaudeFallbackCatalog(
     const { model: resolved, capabilities } = resolveConfiguredClaudeModelWithCapabilities(
       model,
       claudeCodeVersion,
+      learnedContextWindows,
     );
     registerClaudeCatalogModel(catalog, resolved, capabilities);
   }

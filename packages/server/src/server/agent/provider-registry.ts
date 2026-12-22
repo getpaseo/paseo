@@ -181,11 +181,13 @@ export interface BuildProviderRegistryOptions {
   builtinInstanceHooks?: Record<string, ProviderInstanceHooks>;
   /** Where instance directories and secrets live. Without it, instances are not configurable. */
   instanceStorage?: ProviderInstanceStorage;
+  /** Optional provider-neutral cache root directory passed through to provider clients. */
+  providerCacheDir?: string;
 }
 
 interface ProviderClientFactoryOptions extends Pick<
   BuildProviderRegistryOptions,
-  "workspaceGitService" | "managedProcesses" | "ompRuntime"
+  "workspaceGitService" | "managedProcesses" | "ompRuntime" | "providerCacheDir"
 > {
   openCodeBridge?: OpenCodeBridge;
   providerInstance?: ProviderInstanceIdentity;
@@ -240,10 +242,12 @@ const CUSTOM_ACP_PROVIDER_CONTRACT: ProviderContract = {
 };
 
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
-  claude: (logger, runtimeSettings) =>
+  claude: (logger, runtimeSettings, options) =>
     new ClaudeAgentClient({
       logger,
       runtimeSettings,
+      providerInstance: options?.providerInstance,
+      providerCacheDir: options?.providerCacheDir,
     }),
   codex: (logger, runtimeSettings, options) =>
     new CodexAppServerAgentClient(logger, runtimeSettings, {
@@ -937,6 +941,7 @@ function registerBuiltinProviders(
     | "openCodeBridge"
     | "isDev"
     | "builtinInstanceHooks"
+    | "providerCacheDir"
   >,
 ): Map<string, RegisteredProviderDefinition> {
   const registered = new Map<string, RegisteredProviderDefinition>();
@@ -963,6 +968,7 @@ function registerBuiltinProviders(
           ompRuntime: options.ompRuntime,
           openCodeBridge: options.openCodeBridge,
           providerInstance,
+          providerCacheDir: options.providerCacheDir,
         }),
     });
   }
@@ -1264,6 +1270,7 @@ export function buildProviderRegistry(
     openCodeBridge: options?.openCodeBridge,
     isDev: options?.isDev === true,
     builtinInstanceHooks: options?.builtinInstanceHooks,
+    providerCacheDir: options?.providerCacheDir,
   });
 
   registerPluginProviders({

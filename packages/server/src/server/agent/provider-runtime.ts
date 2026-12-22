@@ -34,6 +34,7 @@ export async function createAgentProviderRuntime(
     await bridge.start();
     const snapshotManager = new ProviderSnapshotManager({
       catalogCachePath: join(options.paseoHome, "cache", "provider-catalogs.json"),
+      providerCacheDir: join(options.paseoHome, "cache"),
       instanceStorage: createProviderInstanceStorage({ paseoHome: options.paseoHome }),
       ...options.snapshotManager,
       logger: options.logger.child({ module: "provider-snapshot-manager" }),

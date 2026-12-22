@@ -741,6 +741,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         id: "us.anthropic.claude-opus-4-7[1m]",
         label: "us.anthropic.claude-opus-4-7[1m]",
         description: "From Claude settings.json model",
+        contextWindowMaxTokens: 1_000_000,
         thinkingOptions: xhighThinkingOptions,
       },
       {
@@ -762,6 +763,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         id: "claude-fable-5-1[1M]",
         label: "claude-fable-5-1[1M]",
         description: "From Claude settings.json env.ANTHROPIC_DEFAULT_FABLE_MODEL",
+        contextWindowMaxTokens: 1_000_000,
         thinkingOptions: xhighThinkingOptions,
       },
       {

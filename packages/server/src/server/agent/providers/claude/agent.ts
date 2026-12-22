@@ -58,6 +58,10 @@ import {
   type ResolvedClaudeCatalog,
 } from "./models.js";
 import {
+  ClaudeContextWindowStore,
+  resolveClaudeContextWindowCachePath,
+} from "./context-window-store.js";
+import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
@@ -180,6 +184,7 @@ import {
   type ResolveAgentDefaultModeInput,
   type ToolCallDetail,
   RewindNotAppliedError,
+  type ProviderInstanceIdentity,
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { runProviderRefreshActivity } from "../../provider-refresh-deadline.js";
@@ -626,6 +631,10 @@ interface ClaudeAgentClientOptions {
   queryFactory?: ClaudeQueryFactory;
   resolveBinary?: () => Promise<string>;
   resolveVersion?: (signal?: AbortSignal) => Promise<string>;
+  /** Identity of the registered provider profile owning this client. */
+  providerInstance?: ProviderInstanceIdentity;
+  /** Optional provider-neutral cache root directory; Claude stores learned context windows underneath. */
+  providerCacheDir?: string;
   /** Where update checks learn the newest release; defaults to Claude Code's release channel. */
   lookupLatestRelease?: LatestReleaseLookup;
   rewindSdk?: ClaudeRewindSdk;
@@ -638,6 +647,7 @@ type ClaudeImportDescriptorResult =
 interface ClaudeCatalogAccess {
   resolveCapabilities: (modelId: string | null | undefined) => ClaudeModelCapabilities;
   resolveRuntimeModelId: (runtimeModelId: string | null | undefined) => string | null;
+  learnContextWindow: (runtimeModelId: string, contextWindowMaxTokens: number) => void;
 }
 
 interface ClaudeAgentSessionOptions {
@@ -1927,6 +1937,7 @@ export class ClaudeAgentClient implements AgentClient {
   /** Set by the first probe with a refresh context. From then on only accepted results commit. */
   private hasSnapshotManager = false;
   private activeCatalog: ResolvedClaudeCatalog | null = null;
+  private readonly contextWindowStore: ClaudeContextWindowStore;
   private readonly lookupLatestRelease: LatestReleaseLookup;
   private readonly rewindSdk: ClaudeRewindSdk;
   private readonly scheduleImportDescriptors = createImportDescriptorScheduler(
@@ -1961,13 +1972,37 @@ export class ClaudeAgentClient implements AgentClient {
           ...input,
           configDir: claudeConfigDir(this.buildProviderEnv()),
         }));
+    const resolvedContextWindowCachePath = resolveClaudeContextWindowCachePath({
+      providerCacheDir: options.providerCacheDir,
+      profileId: options.providerInstance?.id ?? "claude",
+      runtimeSettings: this.runtimeSettings,
+    });
+    this.contextWindowStore = new ClaudeContextWindowStore(
+      resolvedContextWindowCachePath,
+      this.logger,
+    );
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
   }
 
   private readonly catalogAccess: ClaudeCatalogAccess = {
-    resolveCapabilities: (modelId) => resolveClaudeModelCapabilities(modelId, this.activeCatalog),
+    resolveCapabilities: (modelId) =>
+      resolveClaudeModelCapabilities(
+        modelId,
+        this.activeCatalog,
+        this.contextWindowStore.snapshot(),
+      ),
     resolveRuntimeModelId: (runtimeModelId) =>
       resolveClaudeCatalogRuntimeModelId(runtimeModelId, this.activeCatalog?.models),
+    learnContextWindow: (runtimeModelId, contextWindowMaxTokens) => {
+      this.contextWindowStore.learn(runtimeModelId, contextWindowMaxTokens);
+      const catalogId = resolveClaudeCatalogRuntimeModelId(
+        runtimeModelId,
+        this.activeCatalog?.models,
+      );
+      if (catalogId && catalogId !== runtimeModelId) {
+        this.contextWindowStore.learn(catalogId, contextWindowMaxTokens);
+      }
+    },
   };
 
   resolveConfiguredModel(model: AgentModelDefinition): AgentModelDefinition {
@@ -1979,6 +2014,7 @@ export class ClaudeAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentCreateSessionOptions,
   ): Promise<AgentSession> {
+    await this.contextWindowStore.ready();
     const claudeConfig = this.assertConfig(config);
     return new ClaudeAgentSession(claudeConfig, {
       defaults: this.defaults,
@@ -2004,6 +2040,7 @@ export class ClaudeAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
+    await this.contextWindowStore.ready();
     const metadata = coerceSessionMetadata(handle.metadata);
     const merged = resolveResumeSessionConfig({
       provider: "claude",
@@ -2061,6 +2098,7 @@ export class ClaudeAgentClient implements AgentClient {
   ): Promise<ProviderCatalog> {
     // Claude exposes a global catalog here; cwd is intentionally irrelevant.
     const probeSeq = ++this.catalogProbeSeq;
+    await this.contextWindowStore.ready();
     if (context) this.hasSnapshotManager = true;
     const env = this.buildProviderEnv();
     const configDir = claudeConfigDir(env);
@@ -2098,6 +2136,7 @@ export class ClaudeAgentClient implements AgentClient {
       );
       resolvedCatalog = resolveDiscoveredClaudeCatalog({
         discovery: resolvedDiscovery,
+        learnedContextWindows: this.contextWindowStore.snapshot(),
         isCustomGatewayEnv:
           isCustomAnthropicBaseUrl(env.ANTHROPIC_BASE_URL) || settingsInfo.hasCustomBaseUrl,
         hasRestrictedSettings: settingsInfo.hasRestrictedModelPicker,
@@ -2108,7 +2147,12 @@ export class ClaudeAgentClient implements AgentClient {
 
     if (!resolvedCatalog) {
       resolvedCatalog = await runProviderRefreshActivity(context, "settings", () =>
-        resolveClaudeFallbackCatalog(this.logger, configDir, claudeCodeVersion),
+        resolveClaudeFallbackCatalog(
+          this.logger,
+          configDir,
+          claudeCodeVersion,
+          this.contextWindowStore.snapshot(),
+        ),
       );
     }
 
@@ -2156,7 +2200,7 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   async shutdown(): Promise<void> {
-    await killExitingClaudeModelDiscoveries();
+    await Promise.all([killExitingClaudeModelDiscoveries(), this.contextWindowStore.flush()]);
   }
 
   async resolveDefaultModeId({ env: launchEnv }: ResolveAgentDefaultModeInput): Promise<string> {
@@ -2670,10 +2714,17 @@ class ClaudeContextUsageState {
     this.contextWindowMaxTokens = contextWindowMaxTokens;
   }
 
-  recordModelUsage(modelUsage: unknown, modelId: string | null | undefined): number | undefined {
+  recordModelUsage(
+    modelUsage: unknown,
+    modelId: string | null | undefined,
+    onLearnContextWindow?: (modelId: string, contextWindowMaxTokens: number) => void,
+  ): number | undefined {
     const contextWindowMaxTokens = extractContextWindowSize(modelUsage, modelId);
     if (contextWindowMaxTokens !== undefined) {
       this.contextWindowMaxTokens = contextWindowMaxTokens;
+      if (modelId && onLearnContextWindow) {
+        onLearnContextWindow(modelId, contextWindowMaxTokens);
+      }
     }
     return this.contextWindowMaxTokens;
   }
@@ -2717,6 +2768,7 @@ class ClaudeContextUsageState {
   buildResultUsage(
     message: SDKResultMessage,
     modelId: string | null | undefined,
+    onLearnContextWindow?: (modelId: string, contextWindowMaxTokens: number) => void,
   ): AgentUsage | undefined {
     try {
       if (!message.usage) {
@@ -2729,7 +2781,11 @@ class ClaudeContextUsageState {
         totalCostUsd: message.total_cost_usd,
       };
 
-      const modelContextWindowMaxTokens = this.recordModelUsage(message.modelUsage, modelId);
+      const modelContextWindowMaxTokens = this.recordModelUsage(
+        message.modelUsage,
+        modelId,
+        onLearnContextWindow,
+      );
       if (this.contextWindowMaxTokens !== undefined) {
         usage.contextWindowMaxTokens = this.contextWindowMaxTokens;
       } else if (modelContextWindowMaxTokens !== undefined) {
@@ -6658,7 +6714,11 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private convertUsage(message: SDKResultMessage): AgentUsage | undefined {
-    return this.contextUsage.buildResultUsage(message, this.lastRuntimeModel ?? this.config.model);
+    return this.contextUsage.buildResultUsage(
+      message,
+      this.lastRuntimeModel ?? this.config.model,
+      this.catalog.learnContextWindow,
+    );
   }
 
   private handlePermissionRequest: CanUseTool = async (

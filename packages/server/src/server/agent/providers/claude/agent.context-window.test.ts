@@ -1,5 +1,9 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, test } from "vitest";
+import { createTempDir, removeTempDir } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { buildProviderRegistry } from "../../provider-registry.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
 import { ClaudeAgentClient } from "./agent.js";
 import type { ClaudeQueryFactory } from "./query.js";
@@ -301,5 +305,329 @@ test("enforces discovered capabilities and preserves day-0 runtime identity with
     });
   } finally {
     await session.close();
+  }
+});
+
+test("passively learns and persists turn-1 context windows for day-0 models across sessions and restarts", async () => {
+  const cacheDir = await createTempDir("paseo-claude-cw-");
+  const dayZeroModel = "claude-opus-5-7";
+  const discovery = async () => ({
+    claudeCodeVersion: "2.1.400",
+    apiProvider: "firstParty" as const,
+    models: [
+      {
+        value: "default",
+        resolvedModel: dayZeroModel,
+        displayName: "Default (recommended)",
+        description: "Day-0 model",
+        supportsEffort: true,
+        supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] as const,
+        supportsThinkingOff: false,
+      },
+    ],
+  });
+
+  try {
+    const client1 = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: contextQuery({ runtimeModel: dayZeroModel, reportedLimit: 1_000_000 }),
+      resolveBinary: async () => process.execPath,
+      discoverModels: discovery,
+      providerCacheDir: cacheDir,
+    });
+    const initialCatalog = await client1.fetchCatalog({ scope: "global", force: false });
+    expect(initialCatalog.models[0]?.contextWindowMaxTokens).toBeUndefined();
+
+    const session1 = await client1.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: dayZeroModel,
+    });
+    try {
+      const turn1 = await collectSessionTurnEvents(session1, "hello");
+      const liveBeforeResult = turn1.filter((event) => event.type === "usage_updated");
+      expect(liveBeforeResult.map((event) => event.usage.contextWindowMaxTokens)).toEqual([
+        undefined,
+        undefined,
+      ]);
+      expect(turn1).toContainEqual(
+        expect.objectContaining({
+          type: "turn_completed",
+          usage: expect.objectContaining({ contextWindowMaxTokens: 1_000_000 }),
+        }),
+      );
+    } finally {
+      await session1.close();
+    }
+
+    const session2 = await client1.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: dayZeroModel,
+    });
+    try {
+      const turn1OfSession2 = await collectSessionTurnEvents(session2, "hello again");
+      const liveEvents = turn1OfSession2.filter((event) => event.type === "usage_updated");
+      expect(liveEvents.map((event) => event.usage.contextWindowMaxTokens)).toEqual([
+        1_000_000, 1_000_000,
+      ]);
+    } finally {
+      await session2.close();
+    }
+    await client1.shutdown();
+
+    const client2 = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: contextQuery({ runtimeModel: dayZeroModel, reportedLimit: 1_000_000 }),
+      resolveBinary: async () => process.execPath,
+      discoverModels: discovery,
+      providerCacheDir: cacheDir,
+    });
+    try {
+      const reloadedCatalog = await client2.fetchCatalog({ scope: "global", force: false });
+      expect(reloadedCatalog.models[0]?.contextWindowMaxTokens).toBe(1_000_000);
+
+      const session3 = await client2.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model: dayZeroModel,
+      });
+      try {
+        const events = await collectSessionTurnEvents(session3, "after restart");
+        const liveEvents = events.filter((event) => event.type === "usage_updated");
+        expect(liveEvents.map((event) => event.usage.contextWindowMaxTokens)).toEqual([
+          1_000_000, 1_000_000,
+        ]);
+      } finally {
+        await session3.close();
+      }
+    } finally {
+      await client2.shutdown();
+    }
+  } finally {
+    await removeTempDir(cacheDir);
+  }
+});
+
+test("propagates an updated learned context limit (200k -> 1M) without rediscovery", async () => {
+  const model = "claude-opus-5-7";
+  let reportedLimit = 200_000;
+  const client = new ClaudeAgentClient({
+    logger: createTestLogger(),
+    resolveBinary: async () => process.execPath,
+    discoverModels: async () => ({
+      claudeCodeVersion: "2.1.400",
+      apiProvider: "firstParty" as const,
+      models: [
+        {
+          value: "default",
+          resolvedModel: model,
+          displayName: "Opus 5.7",
+          description: "",
+          supportsEffort: true,
+          supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] as const,
+          supportsThinkingOff: false,
+        },
+      ],
+    }),
+    queryFactory: (input) => contextQuery({ runtimeModel: model, reportedLimit })(input),
+  });
+  try {
+    await client.fetchCatalog({ scope: "global", force: false });
+
+    const s1 = await client.createSession({ provider: "claude", cwd: process.cwd(), model });
+    try {
+      await collectSessionTurnEvents(s1, "turn 1");
+    } finally {
+      await s1.close();
+    }
+
+    reportedLimit = 1_000_000;
+    const s2 = await client.createSession({ provider: "claude", cwd: process.cwd(), model });
+    try {
+      const events = await collectSessionTurnEvents(s2, "turn 2");
+      expect(
+        events
+          .filter((event) => event.type === "usage_updated")
+          .map((event) => event.usage.contextWindowMaxTokens),
+      ).toEqual([200_000, 200_000]);
+    } finally {
+      await s2.close();
+    }
+
+    const s3 = await client.createSession({ provider: "claude", cwd: process.cwd(), model });
+    try {
+      const events = await collectSessionTurnEvents(s3, "turn 3");
+      expect(
+        events
+          .filter((event) => event.type === "usage_updated")
+          .map((event) => event.usage.contextWindowMaxTokens),
+      ).toEqual([1_000_000, 1_000_000]);
+    } finally {
+      await s3.close();
+    }
+  } finally {
+    await client.shutdown();
+  }
+});
+
+test("does not override manifest-defined context limits with learned runtime values across restarts", async () => {
+  const cacheDir = await createTempDir("paseo-claude-manifest-cw-");
+  const manifestModel = "claude-haiku-4-5";
+  try {
+    const client1 = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: contextQuery({ runtimeModel: manifestModel, reportedLimit: 999_999 }),
+      resolveBinary: async () => process.execPath,
+      providerCacheDir: cacheDir,
+    });
+    try {
+      const session1 = await client1.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model: manifestModel,
+      });
+      try {
+        await collectSessionTurnEvents(session1, "hello");
+      } finally {
+        await session1.close();
+      }
+    } finally {
+      await client1.shutdown();
+    }
+
+    const client2 = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: contextQuery({ runtimeModel: manifestModel, reportedLimit: 200_000 }),
+      resolveBinary: async () => process.execPath,
+      providerCacheDir: cacheDir,
+    });
+    try {
+      const catalog = await client2.fetchCatalog({ scope: "global", force: false });
+      expect(catalog.models.find((m) => m.id === manifestModel)?.contextWindowMaxTokens).toBe(
+        200_000,
+      );
+      const session2 = await client2.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model: manifestModel,
+      });
+      try {
+        const events = await collectSessionTurnEvents(session2, "after restart");
+        expect(
+          events
+            .filter((event) => event.type === "usage_updated")
+            .map((event) => event.usage.contextWindowMaxTokens),
+        ).toEqual([200_000, 200_000]);
+      } finally {
+        await session2.close();
+      }
+    } finally {
+      await client2.shutdown();
+    }
+  } finally {
+    await removeTempDir(cacheDir);
+  }
+});
+
+test("isolates learned context window caches across distinct registered Claude profiles with identical launch settings", async () => {
+  const cacheDir = await createTempDir("paseo-claude-profiles-cw-");
+  const configDir = await createTempDir("paseo-claude-profiles-cfg-");
+  const sharedModel = "custom-day-zero-model";
+  const identicalRuntimeSettings = {
+    env: { CLAUDE_CONFIG_DIR: configDir },
+    command: {
+      mode: "replace" as const,
+      argv: [process.execPath, "-e", "process.exit(1)"] as [string, ...string[]],
+    },
+  };
+  await writeFile(path.join(configDir, "settings.json"), JSON.stringify({ model: sharedModel }));
+
+  const createProfileClient = (id: string, label: string, reportedLimit: number) =>
+    new ClaudeAgentClient({
+      logger: createTestLogger(),
+      resolveBinary: async () => process.execPath,
+      runtimeSettings: identicalRuntimeSettings,
+      providerInstance: { id, label, extends: "claude" },
+      providerCacheDir: cacheDir,
+      queryFactory: ({ prompt, options }) =>
+        contextQuery({
+          runtimeModel: options.model ?? sharedModel,
+          reportedLimit,
+        })({ prompt, options }),
+    });
+
+  const runTurnAndReadInitialLiveLimit = async (
+    client: ClaudeAgentClient,
+    model: string,
+  ): Promise<number | undefined> => {
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd(), model });
+    try {
+      const events = await collectSessionTurnEvents(session, "hello");
+      return events.find((event) => event.type === "usage_updated")?.usage.contextWindowMaxTokens;
+    } finally {
+      await session.close();
+    }
+  };
+
+  try {
+    const profileA1 = createProfileClient("claude-profile-a", "Claude Profile A", 256_000);
+    const profileB1 = createProfileClient("claude-profile-b", "Claude Profile B", 1_000_000);
+    try {
+      await runTurnAndReadInitialLiveLimit(profileA1, "model-only-a");
+      await runTurnAndReadInitialLiveLimit(profileA1, sharedModel);
+      await runTurnAndReadInitialLiveLimit(profileB1, "model-only-b");
+      await runTurnAndReadInitialLiveLimit(profileB1, sharedModel);
+    } finally {
+      await Promise.all([profileA1.shutdown(), profileB1.shutdown()]);
+    }
+
+    const registry = buildProviderRegistry(createTestLogger(), {
+      providerCacheDir: cacheDir,
+      providerOverrides: {
+        "claude-profile-a": {
+          extends: "claude",
+          label: "Claude Profile A",
+          env: identicalRuntimeSettings.env,
+          command: identicalRuntimeSettings.command.argv,
+        },
+        "claude-profile-b": {
+          extends: "claude",
+          label: "Claude Profile B",
+          env: identicalRuntimeSettings.env,
+          command: identicalRuntimeSettings.command.argv,
+        },
+      },
+    });
+    const regClientA = registry["claude-profile-a"]!.createClient(createTestLogger());
+    const regClientB = registry["claude-profile-b"]!.createClient(createTestLogger());
+    try {
+      const [catalogA, catalogB] = await Promise.all([
+        regClientA.fetchCatalog({ scope: "global", force: false }),
+        regClientB.fetchCatalog({ scope: "global", force: false }),
+      ]);
+      expect(catalogA.models.find((m) => m.id === sharedModel)?.contextWindowMaxTokens).toBe(
+        256_000,
+      );
+      expect(catalogB.models.find((m) => m.id === sharedModel)?.contextWindowMaxTokens).toBe(
+        1_000_000,
+      );
+    } finally {
+      await Promise.all([regClientA.shutdown?.(), regClientB.shutdown?.()]);
+    }
+
+    const profileA2 = createProfileClient("claude-profile-a", "Claude Profile A", 256_000);
+    const profileB2 = createProfileClient("claude-profile-b", "Claude Profile B", 1_000_000);
+    try {
+      expect(await runTurnAndReadInitialLiveLimit(profileA2, "model-only-a")).toBe(256_000);
+      expect(await runTurnAndReadInitialLiveLimit(profileA2, "model-only-b")).toBeUndefined();
+      expect(await runTurnAndReadInitialLiveLimit(profileB2, "model-only-b")).toBe(1_000_000);
+      expect(await runTurnAndReadInitialLiveLimit(profileB2, "model-only-a")).toBeUndefined();
+    } finally {
+      await Promise.all([profileA2.shutdown(), profileB2.shutdown()]);
+    }
+  } finally {
+    await removeTempDir(cacheDir);
+    await removeTempDir(configDir);
   }
 });
