@@ -23114,8 +23114,9 @@ test("error attention first raised by a rename's state update is stored", async 
   onTestFinished(() => appendReleased.resolve());
   // A turn the agent started itself fails. The agent is in "error", but the manager publishes that
   // only after the error message is in history.
+  const running = waitForAgentLifecycle(manager, agentId, "running");
   session.pushEvent({ type: "turn_started", provider: "codex", turnId: "own-turn" });
-  await waitForAgentLifecycle(manager, agentId, "running");
+  await running;
   session.pushEvent({ type: "turn_failed", provider: "codex", turnId: "own-turn", error: "boom" });
   await vi.waitFor(() => expect(manager.getAgent(agentId)?.lifecycle).toBe("error"));
 

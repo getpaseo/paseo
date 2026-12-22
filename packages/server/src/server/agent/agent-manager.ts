@@ -8667,6 +8667,19 @@ export class AgentManager {
       previousSessions?: AgentPersistenceHandle[];
     },
   ): Promise<void> {
+    this.syncControls(agent);
+    await this.writeSnapshot(agent, options);
+  }
+
+  /** Stores the agent as it is. `persistSnapshot` reads the session's controls first. */
+  private async writeSnapshot(
+    agent: ManagedAgent,
+    options?: {
+      title?: string | null;
+      internal?: boolean;
+      previousSessions?: AgentPersistenceHandle[];
+    },
+  ): Promise<void> {
     if (!this.registry) {
       return;
     }
@@ -8674,7 +8687,6 @@ export class AgentManager {
     if (agent.internal) {
       return;
     }
-    this.syncControls(agent);
     await this.registry.applySnapshot(agent, options);
   }
 
@@ -9919,11 +9931,11 @@ export class AgentManager {
 
   /** Copies the session's controls onto the agent. Returns whether they differ from before. */
   private syncControls(agent: ManagedAgent): boolean {
-    if (!("session" in agent) || !agent.session?.controls) {
+    // Sessions build the list on each read: read it once and compare by value.
+    const controls = "session" in agent ? agent.session?.controls : undefined;
+    if (!controls) {
       return false;
     }
-    // Sessions build the list on each read, so compare by value.
-    const controls = agent.session.controls;
     const changed = !isDeepStrictEqual(agent.controls, controls);
     agent.controls = controls;
     return changed;
@@ -9986,7 +9998,7 @@ export class AgentManager {
   }
 
   private enqueueBackgroundPersist(agent: ManagedAgent): void {
-    const task = this.persistSnapshot(agent).catch((err) => {
+    const task = this.writeSnapshot(agent).catch((err) => {
       this.logger.error({ err, agentId: agent.id }, "Failed to persist agent snapshot");
     });
     this.trackBackgroundTask(task);
