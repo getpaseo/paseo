@@ -66,6 +66,7 @@ import { MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage, Server as HTTPServer } from "http";
 import { join } from "path";
+import { expandTilde } from "../utils/path.js";
 import { getCachedHostMachineKind } from "./host-machine-kind.js";
 import { getHostName } from "./host-name.js";
 import { randomUUID } from "node:crypto";
@@ -3641,11 +3642,13 @@ export class VoiceAssistantWebSocketServer {
     const session = connection.session;
     const passwordStatus = this.passwordStore.getStatus();
     const currentAccount = this.resolveCurrentAccountPayload(connection);
+    const canReadHomeDirectory = session.allowsPermission("workspace.read") && !session.getScope();
     return {
       status: "server_info",
       protocolVersion: WS_PROTOCOL_VERSION,
       serverId: this.serverId,
       hostname: getHostName(),
+      ...(canReadHomeDirectory ? { homeDirectory: expandTilde("~") } : {}),
       version: this.daemonVersion,
       ...(machineKind ? { machineKind } : {}),
       sourceId: session.getHostSourceId(),

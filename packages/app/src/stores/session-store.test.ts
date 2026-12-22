@@ -9,6 +9,7 @@ import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   selectAgentTimelineState,
+  toDaemonServerInfo,
   useSessionStore,
   type Agent,
   type WorkspaceDescriptor,
@@ -943,6 +944,27 @@ describe("setAgentOverlay", () => {
 });
 
 describe("updateSessionServerInfo", () => {
+  it("updates the exact host home directory and clears it when the host omits it", () => {
+    initializeTestSession();
+    const store = useSessionStore.getState();
+    const status = {
+      status: "server_info",
+      serverId: "srv-1",
+      hostname: "devbox",
+      version: "0.22.3",
+    } as const;
+
+    store.updateSessionServerInfo("test-server", toDaemonServerInfo(status));
+    store.updateSessionServerInfo(
+      "test-server",
+      toDaemonServerInfo({ ...status, homeDirectory: "/home/acme/alice " }),
+    );
+    expect(store.getSession("test-server")?.serverInfo?.homeDirectory).toBe("/home/acme/alice ");
+
+    store.updateSessionServerInfo("test-server", toDaemonServerInfo(status));
+    expect(store.getSession("test-server")?.serverInfo?.homeDirectory).toBeUndefined();
+  });
+
   it("preserves and updates password status, auth mode, and permissions", () => {
     const store = useSessionStore.getState();
     initializeTestSession();

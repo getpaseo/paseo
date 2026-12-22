@@ -127,6 +127,7 @@ describe("leanProtocolCodec", () => {
         status: "server_info",
         serverId: "  srv_123  ",
         hostname: "  dev-box  ",
+        homeDirectory: "/home/acme/Alice ",
         version: " 0.18.1 ",
         protocolVersion: 2,
         desktopManaged: false,
@@ -158,6 +159,7 @@ describe("leanProtocolCodec", () => {
       null,
       { status: "other", serverId: "srv_1" },
       { status: "server_info", serverId: "   " },
+      { status: "server_info", serverId: "srv_1", homeDirectory: 1 },
       { status: "server_info", serverId: "srv_1", protocolVersion: 1.5 },
     ];
     for (const payload of invalidCases) {

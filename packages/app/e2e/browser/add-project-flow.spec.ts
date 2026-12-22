@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect } from "../support/fixtures";
@@ -233,6 +233,54 @@ test.describe("Add project sheet", () => {
       await expect(addProjectFlowSubmit(page)).toBeDisabled();
     } finally {
       await droppingHost.close();
+    }
+  });
+
+  test("uses the selected host's nested home in project path labels", async ({ page }) => {
+    const temp = await createTempDirectory("paseo-e2e-project-home-");
+    let host: IsolatedHostDaemon | undefined;
+    try {
+      const home = path.join(await realpath(temp.path), "home", "acme", "alice");
+      const parent = path.join(home, "team-projects");
+      const projectName = "nested-home-project";
+      await mkdir(parent, { recursive: true });
+      host = await startIsolatedHostDaemon("add-project-flow-nested-home", {
+        environment: { HOME: home, NODE_ENV: "development" },
+      });
+
+      await gotoAppShell(page);
+      await addConnectedHostAndReload(page, {
+        serverId: host.serverId,
+        label: "Nested home host",
+        port: host.port,
+      });
+      await waitForConnectedHost(page, {
+        serverId: host.serverId,
+        endpoint: `localhost:${host.port}`,
+      });
+      await openAddProjectFlow(page);
+      await chooseAddProjectHost(page, host.serverId);
+
+      await addProjectFlowInput(page).fill("team-projects");
+      const results = page.getByTestId("add-project-flow-results");
+      await expect(results.getByText("~/team-projects", { exact: true })).toBeVisible();
+
+      await chooseAddProjectTab(page, "new-folder");
+      await addProjectFlowInput(page).fill(projectName);
+      const location = page.getByTestId("add-project-flow-location");
+      await location.click();
+      await page.getByPlaceholder("Search folders or enter a path").last().fill("team-projects");
+      await page.getByText("~/team-projects", { exact: true }).click();
+      await expect(location).toContainText(`~/team-projects/${projectName}`);
+
+      await addProjectFlowSubmit(page).click();
+      await expectProjectDirectory(path.join(parent, projectName));
+    } finally {
+      try {
+        await host?.close();
+      } finally {
+        await temp.cleanup();
+      }
     }
   });
 
