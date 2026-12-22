@@ -13,8 +13,6 @@ type ManagedAgentOverrides = Omit<
   pendingPermissions?: Map<string, AgentPermissionRequest>;
   session?: AgentSession | null;
   activeForegroundTurnId?: string | null;
-  runtimeInfo?: ManagedAgent["runtimeInfo"];
-  attention?: ManagedAgent["attention"];
 };
 
 export function buildDefaultCapabilities() {
@@ -28,12 +26,14 @@ export function buildDefaultCapabilities() {
   };
 }
 
-/** A `ManagedAgent` as the agent manager would hand it to storage. Every override applies. */
+/**
+ * A `ManagedAgent` as the agent manager would hand it to storage. Every override applies unless the
+ * lifecycle rules it out, such as a session on a closed agent.
+ */
 export function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent {
   const now = overrides.updatedAt ?? new Date("2025-01-01T00:00:00.000Z");
   const provider = overrides.provider ?? "claude";
   const cwd = overrides.cwd ?? "/tmp/project";
-  const lifecycle = overrides.lifecycle ?? "idle";
   const config: AgentSessionConfig = {
     provider,
     cwd,
@@ -41,10 +41,7 @@ export function createManagedAgent(overrides: ManagedAgentOverrides = {}): Manag
     model: "gpt-5.1",
     ...overrides.config,
   };
-  const session = lifecycle === "closed" ? null : (overrides.session ?? ({} as AgentSession));
-  const activeForegroundTurnId =
-    overrides.activeForegroundTurnId ?? (lifecycle === "running" ? "test-turn-id" : null);
-  return {
+  const agent = {
     id: "agent-test",
     capabilities: buildDefaultCapabilities(),
     createdAt: now,
@@ -52,10 +49,18 @@ export function createManagedAgent(overrides: ManagedAgentOverrides = {}): Manag
     availableModes: [],
     currentModeId: config.modeId ?? null,
     pendingPermissions: new Map<string, AgentPermissionRequest>(),
-    foregroundTurnWaiters: new Set(),
+    bufferedPermissionResolutions: new Map(),
+    inFlightPermissionResponses: new Set<string>(),
+    policyAnsweredPermissions: new Set<string>(),
+    pendingTurnClaim: null,
+    activeTurnId: null,
+    activeTurnStartedAt: null,
+    turnCallers: new Map(),
+    permissionCallers: new Map(),
+    foregroundTurnWaiters: new Set<never>(),
+    finalizedForegroundTurnIds: new Set<string>(),
     unsubscribeSession: null,
-    timeline: [],
-    attention: { requiresAttention: false },
+    attention: { requiresAttention: false as const },
     runtimeInfo: {
       provider,
       sessionId: "session-123",
@@ -64,12 +69,29 @@ export function createManagedAgent(overrides: ManagedAgentOverrides = {}): Manag
     },
     persistence: null,
     lastUserMessageAt: now,
+    labels: {},
+    metadata: {},
     ...overrides,
     provider,
     cwd,
-    lifecycle,
     config,
-    session,
-    activeForegroundTurnId,
-  } as ManagedAgent;
+  };
+  const session = overrides.session ?? ({} as AgentSession);
+  switch (overrides.lifecycle) {
+    case "closed":
+      return { ...agent, lifecycle: "closed", session: null, activeForegroundTurnId: null };
+    case "running": {
+      // A default rather than `??`: a running agent can have no foreground turn.
+      const { activeForegroundTurnId = "test-turn-id" } = overrides;
+      return { ...agent, lifecycle: "running", session, activeForegroundTurnId };
+    }
+    case "error": {
+      const lastError = overrides.lastError ?? "Test agent error";
+      return { ...agent, lifecycle: "error", session, activeForegroundTurnId: null, lastError };
+    }
+    default: {
+      const lifecycle = overrides.lifecycle ?? "idle";
+      return { ...agent, lifecycle, session, activeForegroundTurnId: null };
+    }
+  }
 }
