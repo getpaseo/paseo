@@ -147,7 +147,7 @@ export function isPathInsideRoot(root: string, candidate: string): boolean {
 }
 
 export function normalizePathForIdentity(value: string): string {
-  return identifyPath(value, (path) => resolveRealpathVariants(path)[0]);
+  return identifyPath(value, resolveSyncRealpath);
 }
 
 /**
@@ -159,7 +159,7 @@ export function createPathIdentityResolver(): (value: string) => string {
   function lookup(path: string): string | null {
     let target = resolved.get(path);
     if (target === undefined) {
-      target = existsSync(path) ? (resolveRealpathVariants(path)[0] ?? null) : null;
+      target = existsSync(path) ? resolveSyncRealpath(path) : null;
       resolved.set(path, target);
     }
     return target;
@@ -167,7 +167,7 @@ export function createPathIdentityResolver(): (value: string) => string {
   return (value) => identifyPath(value, lookup);
 }
 
-function identifyPath(value: string, lookup: (path: string) => string | null | undefined): string {
+function identifyPath(value: string, lookup: (path: string) => string | null): string {
   for (const { path, tail } of identityAncestors(value)) {
     const target = lookup(path);
     if (target) return pathIdentity(target, tail);
@@ -294,19 +294,35 @@ async function resolveAsyncRealpath(value: string): Promise<string | null> {
   }
 }
 
+/**
+ * Both spellings, so containment can match either: `realpathSync` keeps the requested casing on
+ * case-insensitive filesystems, and the two can disagree about `..` after a symlink.
+ */
 function resolveRealpathVariants(value: string): string[] {
-  const variants: string[] = [];
+  const variants = [tryRealpath(realpathSync.native, value), tryRealpath(realpathSync, value)];
+  return variants.filter((variant) => variant !== null);
+}
+
+interface SyncRealpath {
+  (path: string): string;
+  native(path: string): string;
+}
+
+/** One canonical spelling. The slower JavaScript resolver runs only when the native one fails. */
+export function resolveSyncRealpath(
+  value: string,
+  resolver: SyncRealpath = realpathSync,
+): string | null {
+  return tryRealpath(resolver.native, value) ?? tryRealpath(resolver, value);
+}
+
+function tryRealpath(resolve: (path: string) => string, value: string): string | null {
   try {
-    variants.push(realpathSync.native(value));
+    return resolve(value);
   } catch {
     // Path may not exist, or the platform may reject this link flavor.
+    return null;
   }
-  try {
-    variants.push(realpathSync(value));
-  } catch {
-    // Keep string-only comparison as the fallback.
-  }
-  return variants;
 }
 
 function* identityAncestors(value: string) {

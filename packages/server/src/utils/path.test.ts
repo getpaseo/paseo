@@ -10,6 +10,7 @@ import {
   getRealpathAwareRelativePath,
   getRealpathAwareRelativePathAsync,
   isPathInsideRoot,
+  resolveSyncRealpath,
 } from "./path.js";
 
 describe("path equivalence", () => {
@@ -132,6 +133,44 @@ describe("path equivalence", () => {
       }
     },
   );
+});
+
+describe("synchronous realpath resolution", () => {
+  function recordingRealpath(native: (path: string) => string, javascript = native) {
+    const javascriptLookups: string[] = [];
+    const realpath = Object.assign(
+      (path: string) => {
+        javascriptLookups.push(path);
+        return javascript(path);
+      },
+      { native },
+    );
+    return { realpath, javascriptLookups };
+  }
+
+  function unresolvable(): string {
+    throw Object.assign(new Error("unresolvable"), { code: "ENOENT" });
+  }
+
+  test("skips the JavaScript resolver when the native one succeeds", () => {
+    const { realpath, javascriptLookups } = recordingRealpath(() => "/native");
+
+    expect(resolveSyncRealpath("/link", realpath)).toBe("/native");
+    expect(javascriptLookups).toEqual([]);
+  });
+
+  test("falls back to the JavaScript resolver when the native one fails", () => {
+    const { realpath, javascriptLookups } = recordingRealpath(unresolvable, () => "/javascript");
+
+    expect(resolveSyncRealpath("/link", realpath)).toBe("/javascript");
+    expect(javascriptLookups).toEqual(["/link"]);
+  });
+
+  test("reports a path neither resolver can follow", () => {
+    const { realpath } = recordingRealpath(unresolvable);
+
+    expect(resolveSyncRealpath("/missing", realpath)).toBeNull();
+  });
 });
 
 describe("indexed path containment", () => {

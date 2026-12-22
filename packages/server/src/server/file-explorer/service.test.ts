@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   stat,
   truncate,
@@ -26,6 +27,7 @@ import {
   renameExplorerEntry,
   streamExplorerFile,
   writeExplorerFile,
+  type EntryFileSystem,
 } from "./service.js";
 
 async function createHomeTempDir(prefix: string): Promise<string> {
@@ -36,7 +38,58 @@ async function createTempDir(prefix: string): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
+async function createCrowdedDir(entryCount: number): Promise<string> {
+  const root = await createTempDir("paseo-file-explorer-crowded-");
+  await Promise.all(
+    Array.from({ length: entryCount }, (_, index) => writeFile(path.join(root, `${index}`), "")),
+  );
+  return root;
+}
+
 describe("file explorer service", () => {
+  it("looks up at most 16 entries of a directory at once", async () => {
+    const root = await createCrowdedDir(50);
+    let running = 0;
+    let peak = 0;
+    async function count<T>(lookup: Promise<T>): Promise<T> {
+      running += 1;
+      peak = Math.max(peak, running);
+      try {
+        return await lookup;
+      } finally {
+        running -= 1;
+      }
+    }
+    const entryFileSystem: EntryFileSystem = {
+      realpath: (target) => count(realpath(target)),
+      stat: (target) => count(stat(target)),
+    };
+    try {
+      const listing = await listDirectoryEntries({ root, entryFileSystem });
+
+      expect(listing.entries).toHaveLength(50);
+      expect(peak).toBe(16);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails the listing when entry lookups run out of file descriptors", async () => {
+    const root = await createCrowdedDir(50);
+    const entryFileSystem: EntryFileSystem = {
+      realpath,
+      stat: () =>
+        Promise.reject(Object.assign(new Error("too many open files"), { code: "EMFILE" })),
+    };
+    try {
+      await expect(listDirectoryEntries({ root, entryFileSystem })).rejects.toMatchObject({
+        code: "EMFILE",
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("atomically writes an existing text file at the expected revision", async () => {
     const root = await createTempDir("paseo-file-write-");
     try {
