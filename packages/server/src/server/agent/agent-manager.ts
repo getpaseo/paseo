@@ -5756,12 +5756,9 @@ export class AgentManager {
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
     const registry = this.requireRegistry();
     // Restoring an archived provider session is an explicit recovery operation.
-    const records = await registry.listAll();
-    const matched = records.find(
-      (record) =>
-        record.persistence?.provider === handle.provider &&
-        record.persistence?.sessionId === handle.sessionId,
-    );
+    const records = await registry.listByProviderSession(handle.provider, handle.sessionId);
+    // That also matches native handles; only the session id restores an agent here.
+    const matched = records.find((record) => record.persistence?.sessionId === handle.sessionId);
     if (!matched) {
       return;
     }

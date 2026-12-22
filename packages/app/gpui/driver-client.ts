@@ -12,6 +12,12 @@ export type SetClipboardImageInput =
   | { base64: string; path?: never }
   | { path: string; base64?: never };
 
+/** `text` is the companion filename a file manager such as Finder puts beside the paths. */
+export interface SetClipboardFilesInput {
+  paths: string[];
+  text?: string;
+}
+
 export interface ElementCapture {
   /** The PNG as the renderer returned it. */
   bytes: Buffer;
@@ -104,6 +110,7 @@ export interface GpuiDriver {
   replaceText(tag: number, text: string): Promise<void>;
   clipboardImage(): Promise<ClipboardImageResult>;
   setClipboardImage(input: SetClipboardImageInput): Promise<void>;
+  setClipboardFiles(input: SetClipboardFilesInput): Promise<void>;
   openWorkspace(workspaceRow: DriverNode): Promise<void>;
   openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode>;
   /** The visible composer's input, once draft hydration has stopped replacing it. */
@@ -186,12 +193,20 @@ export async function connectGpuiDriver(options: {
     return request<ClipboardImageResult>("clipboardImage");
   }
 
+  async function writeClipboard(method: string, params: Record<string, unknown>): Promise<void> {
+    const result = await request<{ set: boolean; error?: string }>(method, params);
+    if (!result.set) {
+      throw new Error(result.error ?? `${method} failed`);
+    }
+  }
+
   async function setClipboardImage(input: SetClipboardImageInput): Promise<void> {
     const params = input.base64 !== undefined ? { base64: input.base64 } : { path: input.path };
-    const result = await request<{ set: boolean; error?: string }>("setClipboardImage", params);
-    if (!result.set) {
-      throw new Error(result.error ?? "setClipboardImage failed");
-    }
+    await writeClipboard("setClipboardImage", params);
+  }
+
+  function setClipboardFiles({ paths, text }: SetClipboardFilesInput): Promise<void> {
+    return writeClipboard("setClipboardFiles", { paths, text });
   }
 
   async function openWorkspace(workspaceRow: DriverNode): Promise<void> {
@@ -300,6 +315,7 @@ export async function connectGpuiDriver(options: {
     replaceText,
     clipboardImage,
     setClipboardImage,
+    setClipboardFiles,
     openWorkspace,
     openWorkspaceAndWaitForComposer,
     waitForComposer,

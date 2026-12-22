@@ -24,7 +24,10 @@ import {
   type AgentManagerEvent,
   type ManagedAgent,
 } from "./agent-manager.js";
-import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
+import { agentStorageSchema, parseStoredAgentRecord } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import { openDaemonDatabase } from "../database/index.js";
+import { interceptDatabase } from "../test-utils/database.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { seedCommittedProviderSwitch } from "./test-utils/agent-loading.js";
@@ -2980,7 +2983,19 @@ test("reload leaves a closed durable snapshot when shutdown starts during the sw
 test("reload does not create a replacement when the closed snapshot cannot be persisted", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-persist-failure-test-"));
   const storagePath = join(workdir, "agents");
-  const storage = new AgentStorage(storagePath, logger);
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [agentStorageSchema],
+    logger,
+  });
+  let failWrites = false;
+  const storage = new AgentStorage(storagePath, logger, {
+    database: interceptDatabase(database, {
+      beforeWrite: () => {
+        if (failWrites) throw new Error("Simulated write failure");
+      },
+    }),
+  });
   const client = new HeldReloadCloseClient();
   const agentId = "00000000-0000-4000-8000-000000000096";
   const manager = new AgentManager({
@@ -3000,8 +3015,7 @@ test("reload does not create a replacement when the closed snapshot cannot be pe
       { workspaceId: undefined },
     );
     await storage.flush();
-    rmSync(storagePath, { recursive: true, force: true });
-    writeFileSync(storagePath, "blocks the storage directory");
+    failWrites = true;
 
     const reload = manager.reloadAgentSession(agentId).catch((error: unknown) => error);
     await client.waitForCloseToStart();
@@ -3022,6 +3036,7 @@ test("reload does not create a replacement when the closed snapshot cannot be pe
     client.finishClosing();
     await manager.flushForShutdown().catch(() => undefined);
     await storage.flush().catch(() => undefined);
+    database.close();
     rmSync(workdir, { recursive: true, force: true });
   }
 });

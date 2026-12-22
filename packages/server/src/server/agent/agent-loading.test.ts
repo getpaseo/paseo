@@ -7,7 +7,10 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
-import { AgentStorage } from "./agent-storage.js";
+import {
+  TestAgentStorage as AgentStorage,
+  withHomeAgentStorage,
+} from "../test-utils/agent-storage.js";
 import { AgentTimeline } from "./timeline/index.js";
 import type {
   AgentClient,
@@ -452,19 +455,19 @@ test.each([
     const agentId = "00000000-0000-4000-8000-000000000602";
     const now = new Date().toISOString();
     try {
-      const storage = new AgentStorage(path.join(root, ".paseo", "agents"), createTestLogger());
-      await storage.upsert({
-        id: agentId,
-        provider: "codex",
-        cwd: root,
-        createdAt: now,
-        updatedAt: now,
-        labels: {},
-        lastStatus: "closed",
-        archivedAt: null,
-        persistence,
-      });
-      await storage.flush();
+      await withHomeAgentStorage(path.join(root, ".paseo"), (storage) =>
+        storage.upsert({
+          id: agentId,
+          provider: "codex",
+          cwd: root,
+          createdAt: now,
+          updatedAt: now,
+          labels: {},
+          lastStatus: "closed",
+          archivedAt: null,
+          persistence,
+        }),
+      );
       const ctx = await createDaemonTestContext({
         paseoHomeRoot: root,
         agentClients: createTestAgentClients({

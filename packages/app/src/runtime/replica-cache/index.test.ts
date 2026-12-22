@@ -342,18 +342,44 @@ async function expectLegacyWorkspaceRefresh({
 }
 
 describe("ReplicaCache", () => {
-  it("persists the complete newest turn beyond the cache item target", async () => {
+  function turnItems(turnId: string, fromSeq: number, count: number): StreamItem[] {
+    return Array.from({ length: count }, (_, index) => ({
+      ...timelineItem(`${turnId}-${index}`),
+      id: `${turnId}-${index}`,
+      turnId,
+      timelineCursor: { epoch: "epoch-1", seq: fromSeq + index, anchorSeq: fromSeq + index },
+    }));
+  }
+
+  it.each([52, 60])(
+    "keeps the coverage of a whole-turn tail of %i items, above the item target",
+    async (count) => {
+      const storage = new MemoryStorage();
+      const writer = createCache(storage);
+      const items = [...turnItems("first", 100, 20), ...turnItems("second", 120, count - 20)];
+      const range = { epoch: "epoch-1", startSeq: 100, endSeq: 99 + count };
+      writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items, range, hasOlder: true });
+      await writer.flush();
+      const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+      expect(restored?.items.map((item) => item.id)).toEqual(items.map((item) => item.id));
+      expect(restored?.range).toEqual(range);
+      expect(restored?.hasOlder).toBe(true);
+    },
+  );
+
+  it("drops coverage when it stores only the newest turns of a longer history", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
-    const items = Array.from({ length: 60 }, (_, index) => ({
-      ...timelineItem(`item-${index}`),
-      id: `item-${index}`,
-      turnId: "long-run",
-    }));
-    writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items });
+    const newest = turnItems("second", 120, 55);
+    writer.commitTimeline(SERVER_ID, "agent-1", {
+      ...timeline(),
+      items: [...turnItems("first", 100, 20), ...newest],
+      range: { epoch: "epoch-1", startSeq: 100, endSeq: 174 },
+      hasOlder: false,
+    });
     await writer.flush();
     const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
-    expect(restored?.items.map((item) => item.id)).toEqual(items.map((item) => item.id));
+    expect(restored?.items.map((item) => item.id)).toEqual(newest.map((item) => item.id));
     expect(restored?.range).toBeNull();
   });
 

@@ -22,11 +22,8 @@ import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
 } from "./workspace-registry.js";
-import {
-  AgentStorage,
-  parseStoredAgentRecord,
-  type StoredAgentRecord,
-} from "./agent/agent-storage.js";
+import { parseStoredAgentRecord, type StoredAgentRecord } from "./agent/agent-storage.js";
+import { withHomeAgentStorage } from "./test-utils/agent-storage.js";
 import { ensureAgentLoaded, loadAgentHistory } from "./agent/agent-loading.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
@@ -1177,20 +1174,21 @@ describe("paseo daemon bootstrap", () => {
     onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true }));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const agentStoragePath = path.join(paseoHome, "agents");
-    const seeded = new AgentStorage(agentStoragePath, pino({ level: "silent" }));
     const createdAt = "2026-07-31T00:00:00.000Z";
-    for (let index = 0; index < 6; index++) {
-      await seeded.upsert(
-        parseStoredAgentRecord({
-          id: randomUUID(),
-          provider: "codex",
-          cwd: paseoHomeRoot,
-          lastStatus: "running",
-          createdAt,
-          updatedAt: createdAt,
-        }),
-      );
-    }
+    await withHomeAgentStorage(paseoHome, async (storage) => {
+      for (let index = 0; index < 6; index++) {
+        await storage.upsert(
+          parseStoredAgentRecord({
+            id: randomUUID(),
+            provider: "codex",
+            cwd: paseoHomeRoot,
+            lastStatus: "running",
+            createdAt,
+            updatedAt: createdAt,
+          }),
+        );
+      }
+    });
     let loading = 0;
     const loads = gate();
     const codex = createTestAgentClient("codex", {
@@ -1238,7 +1236,7 @@ describe("paseo daemon bootstrap", () => {
 
     await expect(daemon.start()).rejects.toThrow("speech failed to start");
 
-    const stored = await new AgentStorage(agentStoragePath, pino({ level: "silent" })).listAll();
+    const stored = await withHomeAgentStorage(paseoHome, (storage) => storage.listAll());
     expect(stored.filter((record) => record.resumeOnStartup)).toHaveLength(2);
   });
 
@@ -1697,8 +1695,7 @@ function probeWebSocketConnection(
 test("disabled recovery closes stale active records without resuming sessions", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-stale-status-"));
   const logger = pino({ level: "silent" });
-  const storagePath = path.join(root, ".paseo", "agents");
-  const storage = new AgentStorage(storagePath, logger);
+  const paseoHome = path.join(root, ".paseo");
   const timestamp = "2025-01-01T00:00:00.000Z";
   const registryDir = path.join(root, ".paseo", "projects");
   await new FileBackedProjectRegistry(path.join(registryDir, "projects.json"), logger).upsert(
@@ -1746,7 +1743,9 @@ test("disabled recovery closes stale active records without resuming sessions", 
       archivedAt: index === 1 ? "2025-01-03T00:00:00.000Z" : null,
     }),
   );
-  for (const record of records) await storage.upsert(record);
+  await withHomeAgentStorage(paseoHome, async (storage) => {
+    for (const record of records) await storage.upsert(record);
+  });
   let sessionsCreated = 0;
   let sessionsResumed = 0;
   const handle = await createTestPaseoDaemon({
@@ -1773,7 +1772,7 @@ test("disabled recovery closes stale active records without resuming sessions", 
     ).toEqual(expected.sort((a, b) => a.id.localeCompare(b.id)));
     // A fresh reader proves the repaired states were written, rather than projected only in memory.
     expect(
-      (await new AgentStorage(storagePath, logger).listAll()).sort((a, b) =>
+      (await withHomeAgentStorage(paseoHome, (storage) => storage.listAll())).sort((a, b) =>
         a.id.localeCompare(b.id),
       ),
     ).toEqual(expected);
@@ -2021,33 +2020,33 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
 
   const paseoHomeRoot = path.join(root, "home");
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
-  const logger = pino({ level: "silent" });
-  const storage = new AgentStorage(path.join(paseoHome, "agents"), logger);
   const agentId = randomUUID();
   const persistence = { version: 1, data: { sessionId: "persisted-acp-session" } };
-  await storage.upsert({
-    id: agentId,
-    workspaceId: "workspace-1",
-    provider: providerId,
-    cwd: workspace,
-    createdAt: "2025-01-01T00:00:00.000Z",
-    updatedAt: "2025-01-02T00:00:00.000Z",
-    lastActivityAt: "2025-01-02T00:00:00.000Z",
-    lastStatus: "closed",
-    title: "Streaming replay agent",
-    labels: {},
-    metadata: {},
-    persistence: {
+  await withHomeAgentStorage(paseoHome, (storage) =>
+    storage.upsert({
+      id: agentId,
+      workspaceId: "workspace-1",
       provider: providerId,
-      sessionId: `plugin:${JSON.stringify(persistence)}`,
-      metadata: { pluginProviderPersistence: persistence },
-    },
-    config: {},
-    requiresAttention: false,
-    attentionReason: null,
-    attentionTimestamp: null,
-    archivedAt: null,
-  });
+      cwd: workspace,
+      createdAt: "2025-01-01T00:00:00.000Z",
+      updatedAt: "2025-01-02T00:00:00.000Z",
+      lastActivityAt: "2025-01-02T00:00:00.000Z",
+      lastStatus: "closed",
+      title: "Streaming replay agent",
+      labels: {},
+      metadata: {},
+      persistence: {
+        provider: providerId,
+        sessionId: `plugin:${JSON.stringify(persistence)}`,
+        metadata: { pluginProviderPersistence: persistence },
+      },
+      config: {},
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+      archivedAt: null,
+    }),
+  );
 
   const handle = await createTestPaseoDaemon({
     paseoHomeRoot,
