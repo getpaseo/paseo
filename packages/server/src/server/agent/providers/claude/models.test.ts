@@ -450,7 +450,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       { id: "high", label: "High", isDefault: true },
       { id: "max", label: "Max" },
     ];
-    const fableThinkingOptions = [
+    const xhighThinkingOptions = [
       { id: "low", label: "Low" },
       { id: "medium", label: "Medium" },
       { id: "high", label: "High", isDefault: true },
@@ -488,9 +488,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         id: "us.anthropic.claude-opus-4-7[1m]",
         label: "us.anthropic.claude-opus-4-7[1m]",
         description: "From Claude settings.json model",
-        thinkingOptions: getClaudeModels()
-          .find((model) => model.id === "claude-opus-4-7[1m]")
-          ?.thinkingOptions?.filter((option) => option.id !== CLAUDE_DISABLED_THINKING_OPTION_ID),
+        thinkingOptions: xhighThinkingOptions,
       },
       {
         provider: "claude",
@@ -511,7 +509,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         id: "claude-fable-5-1[1M]",
         label: "claude-fable-5-1[1M]",
         description: "From Claude settings.json env.ANTHROPIC_DEFAULT_FABLE_MODEL",
-        thinkingOptions: fableThinkingOptions,
+        thinkingOptions: xhighThinkingOptions,
       },
       {
         provider: "claude",
@@ -693,14 +691,22 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
 });
 
 describe("resolveConfiguredClaudeModel", () => {
+  const resolveOptions = (id: string) =>
+    resolveConfiguredClaudeModel({ provider: "claude", id, label: id }).thinkingOptions?.map(
+      (option) => (option.isDefault ? `${option.id} (default)` : option.id),
+    );
+
   it.each(["gateway/claude-opus-5-5[1m]", "proxy/claude-opus-5-5"])(
-    "gives gateway-prefixed %s the manifest thinking options, including xhigh",
+    "adds xhigh to the generic options of gateway-prefixed %s and keeps their default",
     (id) => {
-      const resolved = resolveConfiguredClaudeModel({ provider: "claude", id, label: id });
-      expect(resolved.thinkingOptions?.map((option) => option.id)).toContain("xhigh");
-      expect(resolved.thinkingOptions?.map((option) => option.id)).not.toContain(
-        CLAUDE_DISABLED_THINKING_OPTION_ID,
-      );
+      expect(resolveOptions(id)).toEqual(["low", "medium", "high (default)", "xhigh", "max"]);
+    },
+  );
+
+  it.each(["gateway/claude-haiku-4-5", "ollama/qwen3-coder"])(
+    "keeps the generic options of %s, which has no xhigh level",
+    (id) => {
+      expect(resolveOptions(id)).toEqual(["low", "medium", "high (default)", "max"]);
     },
   );
 });
