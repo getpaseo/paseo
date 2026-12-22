@@ -19,20 +19,25 @@ const ApiOptionalStringSchema = z.preprocess(
   z.coerce.string().optional(),
 );
 
+const SnapshotSchema = z
+  .object({
+    has_quota: z.boolean().nullish(),
+    entitlement: z.number().nonnegative().nullish(),
+    remaining: z.number().nullish(),
+    percent_remaining: z.number().nullish(),
+    unlimited: z.boolean().optional(),
+  })
+  .nullish();
+
 const CopilotUsageResponseSchema = z.object({
   copilot_plan: ApiOptionalStringSchema,
   quota_reset_date: ApiOptionalStringSchema,
   quota_reset_date_utc: ApiOptionalStringSchema,
   quota_snapshots: z
     .object({
-      premium_interactions: z
-        .object({
-          entitlement: z.number().nonnegative().nullish(),
-          remaining: z.number().nullish(),
-          percent_remaining: z.number().nullish(),
-          unlimited: z.boolean().optional(),
-        })
-        .nullish(),
+      premium_interactions: SnapshotSchema,
+      chat: SnapshotSchema,
+      completions: SnapshotSchema,
     })
     .nullish(),
 });
@@ -116,23 +121,38 @@ export async function fetchUsage(
     : [];
 
   const windows: UsageWindow[] = [];
-  const premium = resp.quota_snapshots?.premium_interactions;
-  if (premium && !premium.unlimited) {
-    if (premium.percent_remaining != null) {
+  for (const [id, label] of [
+    ["premium_interactions", "Premium requests"],
+    ["chat", "Chat credits"],
+    ["completions", "Inline completions"],
+  ] as const) {
+    const snapshot = resp.quota_snapshots?.[id];
+    if (
+      !snapshot ||
+      snapshot.unlimited ||
+      snapshot.has_quota === false ||
+      snapshot.entitlement === 0
+    )
+      continue;
+    if (snapshot.percent_remaining != null) {
       windows.push(
         windowFromUsedPct({
-          id: "premium_interactions",
-          label: "Premium requests",
-          utilizationPct: Math.max(0, Math.min(100, 100 - premium.percent_remaining)),
+          id,
+          label,
+          utilizationPct: Math.max(0, Math.min(100, 100 - snapshot.percent_remaining)),
           resetsAt: resp.quota_reset_date_utc || resp.quota_reset_date,
         }),
       );
     }
-    if (premium.remaining != null && premium.entitlement != null) {
+    if (
+      id === "premium_interactions" &&
+      snapshot.remaining != null &&
+      snapshot.entitlement != null
+    ) {
       details.push({
         id: "premium_remaining",
         label: "Premium requests remaining",
-        value: `${Math.max(0, premium.remaining)} / ${premium.entitlement}`,
+        value: `${Math.max(0, snapshot.remaining)} / ${snapshot.entitlement}`,
       });
     }
   }

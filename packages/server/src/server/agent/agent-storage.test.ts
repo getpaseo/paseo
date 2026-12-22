@@ -7,6 +7,7 @@ import { Session as InspectorSession } from "node:inspector/promises";
 import type { HeapProfiler } from "node:inspector";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { writeJsonFileAtomic } from "../atomic-file.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
 import type { ManagedAgent } from "./agent-manager.js";
@@ -104,11 +105,14 @@ function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent
     workspaceId: overrides.workspaceId,
     session: core.session,
     capabilities: overrides.capabilities ?? buildDefaultCapabilities(),
+    capabilitiesLoaded: overrides.capabilitiesLoaded,
     config: core.config,
     lifecycle: core.lifecycle,
     createdAt: overrides.createdAt ?? core.now,
     updatedAt: overrides.updatedAt ?? core.now,
     availableModes: overrides.availableModes ?? [],
+    availableModesLoaded: overrides.availableModesLoaded,
+    commands: overrides.commands,
     currentModeId: overrides.currentModeId ?? core.config.modeId ?? null,
     pendingPermissions: overrides.pendingPermissions ?? new Map<string, AgentPermissionRequest>(),
     activeForegroundTurnId: core.activeForegroundTurnId,
@@ -672,6 +676,141 @@ describe("AgentStorage", () => {
     expect(record?.archivedAt).toBe("2025-01-03T00:00:00.000Z");
   });
 
+  // Regression seam for queue-poisoning: a writer whose next write can be
+  // gated. `gateNextWrite()` arms ONE write: its `started` promise resolves
+  // when that write begins (never on earlier seed writes), and the write
+  // stays pending until the test calls `fail()` (rejects it) or `release()`
+  // (lets it land through the real atomic writer). Tests therefore observe
+  // and control the exact interleaving instead of racing microtasks.
+  function createControlledWriter() {
+    interface GatedWrite {
+      started: Promise<void>;
+      fail: () => void;
+      release: () => void;
+    }
+    let armed: {
+      started: PromiseWithResolvers<void>;
+      pending: PromiseWithResolvers<void>;
+    } | null = null;
+    return {
+      gateNextWrite(): GatedWrite {
+        const started = Promise.withResolvers<void>();
+        const pending = Promise.withResolvers<void>();
+        armed = { started, pending };
+        return {
+          started: started.promise,
+          fail: () => pending.reject(new Error("Simulated write failure")),
+          release: () => pending.resolve(),
+        };
+      },
+      writeRecord: async (filePath: string, record: StoredAgentRecord) => {
+        if (armed) {
+          const current = armed;
+          armed = null;
+          current.started.resolve();
+          await current.pending.promise;
+        }
+        await writeJsonFileAtomic(filePath, record);
+      },
+    };
+  }
+
+  test("a failed write does not drop the snapshot queued behind it", async () => {
+    const writer = createControlledWriter();
+    const controlled = new AgentStorage(storagePath, logger, { writeRecord: writer.writeRecord });
+    const agentId = "agent-poisoned-queue";
+    const cwd = "/tmp/b2project";
+    await controlled.applySnapshot(createManagedAgent({ id: agentId, cwd }), { title: "Seed" });
+
+    // Gate the FIRST title write: it starts, stays pending, then fails. The
+    // second snapshot queues behind it and must still land.
+    const gated = writer.gateNextWrite();
+    const first = controlled.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        cwd,
+        lifecycle: "running",
+        updatedAt: new Date("2025-01-02T00:00:00.000Z"),
+      }),
+      { title: "First" },
+    );
+    await gated.started;
+    const second = controlled.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        cwd,
+        lifecycle: "running",
+        updatedAt: new Date("2025-01-03T00:00:00.000Z"),
+      }),
+      { title: "Second" },
+    );
+
+    gated.fail();
+    await expect(first).rejects.toThrow("Simulated write failure");
+    await expect(second).resolves.toBeUndefined();
+    await controlled.flush();
+
+    await expect(controlled.get(agentId)).resolves.toMatchObject({ title: "Second" });
+    const reloaded = await new AgentStorage(storagePath, logger).get(agentId);
+    expect(reloaded?.title).toBe("Second");
+    expect(reloaded?.lastStatus).toBe("running");
+  });
+
+  test("remove completes when the pending write fails and keeps the success-path fence", async () => {
+    const writer = createControlledWriter();
+    const controlled = new AgentStorage(storagePath, logger, { writeRecord: writer.writeRecord });
+    const agentId = "agent-poisoned-remove";
+    const cwd = "/tmp/b2removeproject";
+    await controlled.applySnapshot(createManagedAgent({ id: agentId, cwd }), { title: "Seed" });
+    const recordPath = findRecordFile(storagePath, agentId);
+
+    // The doomed write STARTS (already inside the writer) before remove()
+    // fences: the fence cannot skip it, so it runs to its rejection and
+    // remove()'s caught tail must absorb it. Restoring the old uncaught
+    // wait here makes remove() reject and this test fail.
+    const gated = writer.gateNextWrite();
+    const failing = controlled.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        cwd,
+        lifecycle: "running",
+        updatedAt: new Date("2025-01-02T00:00:00.000Z"),
+      }),
+      { title: "Doomed" },
+    );
+    await gated.started;
+
+    const failingRejects = expect(failing).rejects.toThrow("Simulated write failure");
+    const removal = controlled.remove(agentId);
+    gated.fail();
+
+    await failingRejects;
+    await expect(removal).resolves.toBeUndefined();
+
+    expect(existsSync(recordPath)).toBe(false);
+    await expect(controlled.get(agentId)).resolves.toBeNull();
+
+    // remove() never clears the deleting fence, on success either: a later
+    // write for the removed id is a no-op, while a new agent id works.
+    const record: StoredAgentRecord = {
+      id: agentId,
+      provider: "codex",
+      cwd,
+      createdAt: "2025-01-01T00:00:00.000Z",
+      updatedAt: "2025-01-01T00:00:00.000Z",
+      labels: {},
+    };
+    await expect(controlled.upsert(record)).resolves.toBeUndefined();
+    await expect(controlled.get(agentId)).resolves.toBeNull();
+    expect(existsSync(recordPath)).toBe(false);
+
+    await controlled.upsert({ ...record, id: "agent-after-remove" });
+    await expect(controlled.get("agent-after-remove")).resolves.toMatchObject({
+      id: "agent-after-remove",
+    });
+    expect(() => findRecordFile(storagePath, "agent-after-remove")).not.toThrow();
+  });
+
   test("list returns all agents including internal ones", async () => {
     // Create a normal agent
     await storage.applySnapshot(
@@ -851,5 +990,196 @@ describe("AgentStorage", () => {
     const afterReload = new AgentStorage(storagePath, createTestLogger());
     const after = await afterReload.listAll();
     expect(after.some((r) => r.id === agentId)).toBe(false);
+  });
+
+  test("round-trips lastCapabilities, lastAvailableModes, and lastCommands and parses legacy records", async () => {
+    const legacyDir = path.join(storagePath, "tmp-legacy");
+    await fs.mkdir(legacyDir, { recursive: true });
+    await fs.writeFile(
+      path.join(legacyDir, "legacy-agent.json"),
+      JSON.stringify({
+        id: "legacy-agent",
+        provider: "claude",
+        cwd: "/tmp/legacy",
+        createdAt: "2025-01-01T00:00:00.000Z",
+        updatedAt: "2025-01-01T00:00:00.000Z",
+        labels: {},
+        metadata: {},
+      }),
+      "utf8",
+    );
+
+    const caps = {
+      ...buildDefaultCapabilities(),
+      supportsRewindConversation: true,
+      supportsRewindFiles: true,
+      supportsRewindBoth: true,
+    };
+    const modes = [{ id: "architect", label: "Architect" }];
+    const commands = [
+      { name: "plan", description: "Plan carefully", argumentHint: "", kind: "command" as const },
+    ];
+
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "session-truth-agent",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: caps,
+        capabilitiesLoaded: true,
+        availableModes: modes,
+        availableModesLoaded: true,
+        commands,
+      }),
+    );
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "zero-modes-unsupported-agent",
+        provider: "codex",
+        cwd: "/tmp/project",
+        capabilities: buildDefaultCapabilities(),
+        capabilitiesLoaded: true,
+        availableModes: [],
+        availableModesLoaded: true,
+        commands: null,
+      }),
+    );
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    const legacy = await reloaded.get("legacy-agent");
+    expect(legacy).not.toBeNull();
+    expect(legacy?.lastCapabilities).toBeUndefined();
+    expect(legacy?.lastAvailableModes).toBeUndefined();
+    expect(legacy?.lastCommands).toBeUndefined();
+
+    const truth = await reloaded.get("session-truth-agent");
+    expect(truth?.lastCapabilities).toEqual(caps);
+    expect(truth?.lastAvailableModes).toEqual(modes);
+    expect(truth?.lastCommands).toEqual(commands);
+
+    const zero = await reloaded.get("zero-modes-unsupported-agent");
+    expect(zero?.lastAvailableModes).toEqual([]);
+    expect(zero?.lastCommands).toBeNull();
+  });
+
+  test("mergeStoredAgentSnapshot preserves session truth only for the same provider and never clobbers with unloaded state", async () => {
+    const caps = {
+      ...buildDefaultCapabilities(),
+      supportsRewindConversation: true,
+      supportsRewindBoth: true,
+    };
+    const modes = [{ id: "custom", label: "Custom" }];
+    const commands = [{ name: "review", description: "Review", argumentHint: "" }];
+
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: caps,
+        capabilitiesLoaded: true,
+        availableModes: modes,
+        availableModesLoaded: true,
+        commands,
+      }),
+    );
+
+    // Same provider with unloaded flags preserves existing last* fields.
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: { ...buildDefaultCapabilities(), supportsRewindConversation: false },
+        capabilitiesLoaded: false,
+        availableModes: [],
+        availableModesLoaded: false,
+        commands: undefined,
+      }),
+    );
+    const preserved = await storage.get("agent-merge-truth");
+    expect(preserved?.lastCapabilities).toEqual(caps);
+    expect(preserved?.lastAvailableModes).toEqual(modes);
+    expect(preserved?.lastCommands).toEqual(commands);
+
+    // Same provider with loaded [] / null overwrites existing last* fields.
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: caps,
+        capabilitiesLoaded: true,
+        availableModes: [],
+        availableModesLoaded: true,
+        commands: null,
+      }),
+    );
+    const overwritten = await storage.get("agent-merge-truth");
+    expect(overwritten?.lastAvailableModes).toEqual([]);
+    expect(overwritten?.lastCommands).toBeNull();
+
+    // Restore populated values, then switch provider with unloaded flags: must NOT carry over.
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "claude",
+        cwd: "/tmp/project",
+        capabilities: caps,
+        capabilitiesLoaded: true,
+        availableModes: modes,
+        availableModesLoaded: true,
+        commands,
+      }),
+    );
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "agent-merge-truth",
+        provider: "codex",
+        cwd: "/tmp/project",
+        capabilities: buildDefaultCapabilities(),
+        capabilitiesLoaded: false,
+        availableModes: [],
+        availableModesLoaded: false,
+        commands: undefined,
+      }),
+    );
+    const switched = await storage.get("agent-merge-truth");
+    expect(switched?.lastCapabilities).toBeUndefined();
+    expect(switched?.lastAvailableModes).toBeUndefined();
+    expect(switched?.lastCommands).toBeUndefined();
+  });
+
+  test("degrades malformed or future-version session truth caches without hiding the chat record", async () => {
+    const dir = path.join(storagePath, "tmp-future");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "future-agent.json"),
+      JSON.stringify({
+        id: "future-agent",
+        provider: "claude",
+        cwd: "/tmp/future",
+        createdAt: "2025-01-01T00:00:00.000Z",
+        updatedAt: "2025-01-01T00:00:00.000Z",
+        labels: {},
+        metadata: {},
+        lastCapabilities: { supportsStreaming: "yes" },
+        lastAvailableModes: [{ id: "auto", label: "Auto", permissionTier: "future-tier" }],
+        lastCommands: [
+          { name: "future", description: "Future cmd", argumentHint: "", kind: "workflow" },
+        ],
+      }),
+      "utf8",
+    );
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    const record = await reloaded.get("future-agent");
+    expect(record).not.toBeNull();
+    expect(record?.id).toBe("future-agent");
+    expect(record?.lastCapabilities).toBeUndefined();
+    expect(record?.lastAvailableModes).toBeUndefined();
+    expect(record?.lastCommands).toEqual([
+      { name: "future", description: "Future cmd", argumentHint: "", kind: "command" },
+    ]);
   });
 });

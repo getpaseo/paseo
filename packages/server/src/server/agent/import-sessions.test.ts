@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import {
   type ManagedImportableProviderSession,
 } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createStoredAgentTimeline } from "./timeline/index.js";
 import { openTestTimelineDatabase } from "./timeline/testing.js";
@@ -37,6 +39,7 @@ import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-servi
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   type ImportSessionAgentManager,
+  type ListImportableProviderSessionsInput,
   ImportSessionsRequestError,
   importProviderSession,
   isMetadataGenerationSession,
@@ -298,6 +301,72 @@ test("listImportableProviderSessions filters, sorts, limits, and projects import
       },
     ],
   });
+});
+
+test("listImportableProviderSessions applies allowsCwd before sorting and pagination when cwd is omitted", async () => {
+  const dirA = await createTempDir("paseo-import-scope-a-");
+  const dirB = await createTempDir("paseo-import-scope-b-");
+  const agentManager: ListImportableProviderSessionsInput["agentManager"] = {
+    listAgents: () => [],
+    listImportableSessions: async () => ({
+      sessions: [
+        makeImportableSession({
+          provider: "codex",
+          sessionId: "out-of-scope-newer",
+          cwd: dirB,
+          title: "Secret B",
+          lastActivityAt: "2026-05-01T12:05:00.000Z",
+        }),
+        makeImportableSession({
+          provider: "codex",
+          sessionId: "in-scope-a",
+          cwd: dirA,
+          title: "Allowed A",
+          lastActivityAt: "2026-05-01T12:00:00.000Z",
+        }),
+      ],
+      errors: [],
+    }),
+  };
+  const result = await listImportableProviderSessions({
+    request: makeRequest({ cwd: undefined, providers: ["codex"], limit: 1 }),
+    agentManager,
+    agentStorage: { listAll: async () => [] },
+    providerSnapshotManager: { getProviderLabel: () => "Codex" },
+    allowsCwd: (candidate) => candidate === dirA,
+  });
+
+  expect(result.entries.map((entry) => entry.providerHandleId)).toEqual(["in-scope-a"]);
+});
+
+test("listImportableProviderSessions requires both allowsCwd and the requested cwd to match", async () => {
+  const requested = await createTempDir("paseo-import-requested-");
+  const other = await createTempDir("paseo-import-other-");
+  const sessions = [other, requested, requested, requested].map((cwd, index) =>
+    makeImportableSession({
+      provider: "codex",
+      sessionId: `session-${index}`,
+      cwd,
+      lastActivityAt: `2026-05-01T12:0${9 - index}:00.000Z`,
+    }),
+  );
+  const list = (allowed: string) =>
+    listImportableProviderSessions({
+      request: makeRequest({ cwd: requested, providers: ["codex"], limit: 2 }),
+      agentManager: {
+        listAgents: () => [],
+        listImportableSessions: async () => ({ sessions, errors: [] }),
+      },
+      agentStorage: { listAll: async () => [] },
+      providerSnapshotManager: { getProviderLabel: () => "Codex" },
+      allowsCwd: (candidate) => candidate === allowed,
+    });
+
+  expect((await list(requested)).entries.map((entry) => entry.providerHandleId)).toEqual([
+    "session-1",
+    "session-2",
+  ]);
+  expect((await list(other)).entries).toEqual([]);
 });
 
 test("listImportableProviderSessions excludes sessions recorded in active previousSessions", async () => {
@@ -884,16 +953,9 @@ class ProviderImportHarness {
       },
       notifyAgentState: () => {},
       getAgent: () => this.activeAgent,
+      ensureAgentInitialized: createTestEnsureAgentInitialized(() => this.activeAgent),
       getRegisteredProviderIds: () => ["codex"],
-      createAgentFromRecord: async () => {
-        throw new Error("Stored provider imports must resume their persisted session");
-      },
-      resumeAgentFromPersistence: async (
-        _handle: unknown,
-        _overrides: unknown,
-        _agentId?: string,
-        _options?: unknown,
-      ) => {
+      loadAgentFromRecord: async () => {
         this.resumeAttempts += 1;
         if (this.resumeError) {
           this.activeAgent = this.snapshot;

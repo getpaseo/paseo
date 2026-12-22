@@ -79,6 +79,8 @@ export interface ListImportableProviderSessionsInput {
   agentManager: SessionStores & Pick<AgentManager, "listAgents" | "listImportableSessions">;
   agentStorage: Pick<AgentStorage, "listAll">;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "getProviderLabel">;
+  /** Optional session-scope predicate applied before sorting and pagination. */
+  allowsCwd?: (cwd: string) => boolean;
 }
 
 export interface ListImportableProviderSessionsResult {
@@ -553,12 +555,17 @@ export async function listImportableProviderSessions(
     cwd: request.cwd,
   });
   const matchesRequestCwd = request.cwd ? createRealpathAwarePathMatcher(request.cwd) : null;
+  const { allowsCwd } = input;
+  const includesCwd =
+    allowsCwd && matchesRequestCwd
+      ? (cwd: string) => allowsCwd(cwd) && matchesRequestCwd(cwd)
+      : (allowsCwd ?? matchesRequestCwd);
   const { sessions: selectedSessions, filteredAlreadyImportedCount } = selectTopImportableSessions(
     listing.sessions,
     {
       limit,
       sinceTimestamp,
-      matchesRequestCwd,
+      matchesRequestCwd: includesCwd,
       importedHandles,
       sessionStoreId: (provider) => sessionStoreId(agentManager, provider),
     },

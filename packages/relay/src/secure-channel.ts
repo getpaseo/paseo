@@ -38,6 +38,7 @@ import {
   type KeyPair,
 } from "./crypto.js";
 import { arrayBufferToBase64, base64ToArrayBuffer } from "./base64.js";
+import { enqueuePendingSend } from "./pending-sends.js";
 import {
   createNoiseInitiator,
   createNoiseResponder,
@@ -117,7 +118,6 @@ const PARAMS_VERSION = 0x01;
 const PARAM_FLAG_BINARY_CIPHERTEXT = 0x01;
 const PARAM_FLAGS_KNOWN = PARAM_FLAG_BINARY_CIPHERTEXT;
 const HANDSHAKE_RETRY_MS = 1000;
-const MAX_PENDING_SENDS = 200;
 
 interface ProtectedEnvelope {
   v: number;
@@ -148,7 +148,8 @@ interface NegotiatedParams {
 /**
  * Secures a transport as the initiator. Resolves once the hello has been sent;
  * `events.onopen` fires when the channel is usable. Sends queued before open
- * are flushed in order after the handshake, capped at {@link MAX_PENDING_SENDS}.
+ * are flushed in order after the handshake; a send beyond the pre-open cap
+ * rejects and is not queued (see pending-sends.ts).
  */
 export async function openClientSecureChannel(
   transport: Transport,
@@ -354,8 +355,7 @@ class ClientSecureChannel implements SecureChannel {
 
   async send(data: string | ArrayBuffer): Promise<void> {
     if (this.state === "handshaking") {
-      if (this.pendingSends.length >= MAX_PENDING_SENDS) this.pendingSends.shift();
-      this.pendingSends.push(data);
+      enqueuePendingSend(this.pendingSends, data);
       return;
     }
     if (this.state !== "open" || !this.inner) throw new Error("Channel not open");

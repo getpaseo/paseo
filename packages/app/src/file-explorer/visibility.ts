@@ -7,9 +7,9 @@ export function isHiddenExplorerPath(path: string): boolean {
 }
 
 export function filterVisibleExplorerEntries(
-  entries: ExplorerEntry[],
+  entries: readonly ExplorerEntry[],
   showHiddenFiles: boolean,
-): ExplorerEntry[] {
+): readonly ExplorerEntry[] {
   if (showHiddenFiles) {
     return entries;
   }

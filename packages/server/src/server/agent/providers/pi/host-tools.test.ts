@@ -1,13 +1,19 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { createServer, type Server } from "node:http";
 
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { afterEach, describe, expect, test } from "vitest";
 import { z } from "zod";
 
+import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
+import { createTempDirSync } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { AgentManager } from "../../agent-manager.js";
+import { AgentStorage } from "../../agent-storage.js";
+import type { ToolHosts } from "../../host-operations/index.js";
+import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
+import { createPaseoToolCatalog } from "../../tools/paseo-tools.js";
+import { BUILTIN_TOOL_METADATA } from "../../tools/tool-metadata.js";
 import {
   PaseoToolInputError,
   type PaseoToolCatalog,
@@ -17,16 +23,14 @@ import {
 } from "../../tools/types.js";
 import {
   PI_PASEO_TOOL_NAMESPACE,
-  renderPiPaseoToolsExtensionBridge,
   serializePiPaseoTools,
   startPiPaseoToolBridge,
   type PiPaseoToolBridge,
-  type PiPaseoToolExtensionConfig,
 } from "./host-tools.js";
+import { loadPiExtensionBridge } from "./test-utils/extension-bridge.js";
 
 const bridges: PiPaseoToolBridge[] = [];
 const extraServers: Server[] = [];
-const tempDirs: string[] = [];
 
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
@@ -39,9 +43,6 @@ afterEach(async () => {
         }),
     ),
   );
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 function createTool(
@@ -49,9 +50,7 @@ function createTool(
 ): PaseoToolDefinition {
   return {
     description: `Description for ${overrides.name}`,
-    group: "agents",
-    scope: "agent",
-    permission: "agents:read",
+    ...BUILTIN_TOOL_METADATA.list_profiles,
     handler: async () => ({ content: [{ type: "text", text: "ok" }] }),
     ...overrides,
   };
@@ -82,109 +81,6 @@ function createCatalog(
   };
 }
 
-interface FakePiRegisteredTool {
-  name: string;
-  label: string;
-  description: string;
-  parameters: Record<string, unknown>;
-  exposure?: string;
-  namespace?: { name: string; description?: string };
-  execute: (
-    toolCallId: string,
-    params: unknown,
-    signal?: AbortSignal,
-  ) => Promise<Record<string, unknown>>;
-}
-
-interface FakePiToolInfo {
-  name: string;
-  reachesTools?: (input: Record<string, unknown>) => "all" | readonly string[];
-}
-
-async function loadExtensionBridge(
-  config: PiPaseoToolExtensionConfig,
-  options?: {
-    existingTools?: readonly FakePiToolInfo[];
-    initialActiveTools?: readonly string[];
-    restoredActiveToolsBeforeSessionStart?: readonly string[];
-    omitToolApi?: boolean;
-    omitRegisterTool?: boolean;
-  },
-) {
-  const dir = mkdtempSync(path.join(tmpdir(), "paseo-pi-host-tools-ext-"));
-  tempDirs.push(dir);
-  const filePath = path.join(dir, "ext.mjs");
-  const source = `
-export default function testExtension(pi) {
-  ${renderPiPaseoToolsExtensionBridge(config)}
-}
-`;
-  writeFileSync(filePath, source, "utf8");
-  const mod = (await import(
-    `${pathToFileURL(filePath).href}?t=${Date.now()}-${Math.random()}`
-  )) as {
-    default: (pi: Record<string, unknown>) => void;
-  };
-
-  const registeredTools: FakePiRegisteredTool[] = [];
-  const listeners = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
-  let activeTools = [...(options?.initialActiveTools ?? ["read", "bash", "edit", "write"])];
-  const setActiveCalls: string[][] = [];
-
-  const piApi: Record<string, unknown> = {
-    on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
-      const list = listeners.get(event) ?? [];
-      list.push(handler);
-      listeners.set(event, list);
-    },
-  };
-
-  if (!options?.omitRegisterTool) {
-    piApi.registerTool = (tool: FakePiRegisteredTool) => {
-      registeredTools.push(tool);
-      if (tool.exposure === "direct" && !activeTools.includes(tool.name)) {
-        activeTools.push(tool.name);
-      }
-    };
-  }
-
-  if (!options?.omitToolApi) {
-    piApi.getAllTools = () => [
-      ...(options?.existingTools ?? []),
-      ...registeredTools.map((tool) => ({
-        name: tool.name,
-        exposure: tool.exposure,
-        namespace: tool.namespace,
-      })),
-    ];
-    piApi.getActiveTools = () => [...activeTools];
-    piApi.setActiveTools = (names: string[]) => {
-      activeTools = [...names];
-      setActiveCalls.push([...names]);
-    };
-  }
-
-  mod.default(piApi);
-  if (options?.restoredActiveToolsBeforeSessionStart) {
-    activeTools = [...options.restoredActiveToolsBeforeSessionStart];
-  }
-
-  const emit = async (event: string, payload: unknown = {}, ctx: unknown = {}) => {
-    let lastResult: unknown;
-    for (const handler of listeners.get(event) ?? []) {
-      lastResult = await handler(payload, ctx);
-    }
-    return lastResult;
-  };
-
-  return {
-    registeredTools,
-    getActiveTools: () => [...activeTools],
-    setActiveCalls,
-    emit,
-  };
-}
-
 describe("serializePiPaseoTools", () => {
   test("marks speak as direct and all other Paseo tools as deferred with object parameters", () => {
     const catalog = createCatalog([
@@ -193,12 +89,16 @@ describe("serializePiPaseoTools", () => {
         title: "List Agents",
         description: "List running agents",
         inputSchema: { includeArchived: z.boolean().optional() },
+        outputSchema: {
+          agents: z.array(z.object({ id: z.string() })),
+        },
       }),
       createTool({
         name: "speak",
         description: "Speak aloud to the user",
         group: "voice",
         inputSchema: { text: z.string() },
+        outputSchema: { ok: z.boolean() },
       }),
       createTool({
         name: "ping",
@@ -219,6 +119,13 @@ describe("serializePiPaseoTools", () => {
           includeArchived: { type: "boolean" },
         },
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          agents: { type: "array" },
+        },
+        required: ["agents"],
+      },
     });
     expect(serialized[1]).toMatchObject({
       name: "speak",
@@ -231,6 +138,13 @@ describe("serializePiPaseoTools", () => {
         },
         required: ["text"],
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+      },
     });
     expect(serialized[2]).toMatchObject({
       name: "ping",
@@ -239,6 +153,7 @@ describe("serializePiPaseoTools", () => {
         type: "object",
         properties: {},
       },
+      outputSchema: {},
     });
   });
 });
@@ -458,7 +373,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const ext = await loadExtensionBridge(bridge!.extensionConfig, {
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [
         { name: "tool_search", reachesTools: () => "all" },
         { name: "codemode", reachesTools: () => [] },
@@ -470,6 +385,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
       name: "list_agents",
       exposure: "deferred",
       namespace: PI_PASEO_TOOL_NAMESPACE,
+      outputSchema: {},
     });
 
     await ext.emit("session_start");
@@ -495,7 +411,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const ext = await loadExtensionBridge(bridge!.extensionConfig, {
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [{ name: "codemode", reachesTools: () => [] }],
     });
 
@@ -518,7 +434,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const ext = await loadExtensionBridge(bridge!.extensionConfig, {
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [{ name: "tool_search" }, { name: "codemode" }],
     });
 
@@ -547,7 +463,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const ext = await loadExtensionBridge(bridge!.extensionConfig, {
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [{ name: "tool_search", reachesTools: () => "all" }],
       initialActiveTools: ["read", "bash"],
     });
@@ -557,7 +473,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     expect(speakTool?.namespace).toBeUndefined();
 
     // Simulate Pi restoring a branch where `speak` had been removed earlier, so it isn't active.
-    const piRestoredWithoutSpeak = await loadExtensionBridge(bridge!.extensionConfig, {
+    const piRestoredWithoutSpeak = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [{ name: "tool_search", reachesTools: () => "all" }],
       restoredActiveToolsBeforeSessionStart: ["read", "bash"],
     });
@@ -576,11 +492,11 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const noToolApi = await loadExtensionBridge(bridge!.extensionConfig, { omitToolApi: true });
+    const noToolApi = await loadPiExtensionBridge(bridge!.extensionConfig, { omitToolApi: true });
     expect(noToolApi.registeredTools).toHaveLength(1);
     await expect(noToolApi.emit("session_start")).resolves.toBeUndefined();
 
-    const noRegister = await loadExtensionBridge(bridge!.extensionConfig, {
+    const noRegister = await loadPiExtensionBridge(bridge!.extensionConfig, {
       omitRegisterTool: true,
     });
     expect(noRegister.registeredTools).toHaveLength(0);
@@ -602,7 +518,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
       throw new Error("Expected TCP server address");
     }
 
-    const ext = await loadExtensionBridge({
+    const ext = await loadPiExtensionBridge({
       baseUrl: `http://127.0.0.1:${address.port}`,
       token: "test-token",
       namespace: { ...PI_PASEO_TOOL_NAMESPACE },
@@ -612,6 +528,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
           label: "List Agents",
           description: "List agents",
           parameters: { type: "object", properties: {} },
+          outputSchema: {},
           exposure: "deferred",
         },
       ],
@@ -630,5 +547,294 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     await expect(ext.registeredTools[0]!.execute("call-3", {})).rejects.toThrow(
       /Malformed response from Paseo tool bridge/,
     );
+  });
+
+  test("omits structuredContent when bridge returns isError: true and preserves image blocks on unrelated tools", async () => {
+    const bridge = await startPiPaseoToolBridge({
+      catalog: createCatalog([
+        createTool({
+          name: "archive_workspace",
+          outputSchema: {
+            workspaceId: z.string(),
+            archivedAgentIds: z.array(z.string()),
+          },
+          handler: async () => ({
+            isError: true,
+            content: [{ type: "text", text: "Archive blocked: dirty worktree" }],
+            structuredContent: {
+              workspaceId: "ws-1",
+              blocked: true,
+              error: "Archive blocked: dirty worktree",
+            },
+          }),
+        }),
+        createTool({
+          name: "other_image_tool",
+          outputSchema: { ok: z.boolean() },
+          handler: async () => ({
+            content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }],
+            structuredContent: { ok: true },
+          }),
+        }),
+      ]),
+      logger: createTestLogger(),
+    });
+    bridges.push(bridge!);
+
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
+    const archiveTool = ext.registeredTools.find((tool) => tool.name === "archive_workspace")!;
+    const otherImageTool = ext.registeredTools.find((tool) => tool.name === "other_image_tool")!;
+
+    expect(archiveTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: { workspaceId: { type: "string" } },
+    });
+
+    const archiveResult = await archiveTool.execute("call-err", {});
+    expect(archiveResult).toEqual({
+      content: [{ type: "text", text: "Archive blocked: dirty worktree" }],
+      details: { server: "paseo", tool: "archive_workspace" },
+      isError: true,
+    });
+    expect(archiveResult).not.toHaveProperty("structuredContent");
+
+    const otherImageResult = await otherImageTool.execute("call-other", {});
+    expect(otherImageResult.content).toEqual([
+      { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    ]);
+    expect(otherImageResult.structuredContent).toEqual({ ok: true });
+  });
+
+  test("forwards real list_profiles and list_hosts outputSchemas and preserves direct text + structuredContent", async () => {
+    const logger = createTestLogger();
+    const stateDir = createTempDirSync("paseo-pi-host-tools-catalog-");
+    const parsedConfig = MutableDaemonConfigSchema.parse({
+      relay: { enabled: true },
+      mcp: { injectIntoAgents: true },
+      agentProfiles: [
+        {
+          id: "prof-1",
+          name: "Fast Reviewer",
+          provider: "pi",
+          model: "openrouter/test",
+          notes: "Fast review profile",
+        },
+      ],
+    });
+    const hosts: ToolHosts = {
+      directory: async () => ({
+        self: { serverId: "srv_self", label: "Local Host" },
+        hosts: [],
+      }),
+      use: async () => {
+        throw new Error("Unused");
+      },
+    };
+    const agentStorage = new AgentStorage(path.join(stateDir, "agents"), logger);
+    const catalog = createPaseoToolCatalog({
+      agentManager: new AgentManager({ logger }),
+      agentStorage,
+      providerSnapshotManager: new ProviderSnapshotManager({ logger }),
+      projectConfigStore: createTestProjectConfigStore(),
+      daemonConfigStore: { get: () => parsedConfig },
+      hosts: () => hosts,
+      toolsConfig: {
+        enabled: true,
+        groups: {
+          orchestration: true,
+          schedules: true,
+          changeRequests: true,
+          browser: false,
+        },
+      },
+      logger,
+    });
+
+    const bridge = await startPiPaseoToolBridge({ catalog, logger });
+    expect(bridge).not.toBeNull();
+    bridges.push(bridge!);
+
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
+    const listProfilesTool = ext.registeredTools.find((tool) => tool.name === "list_profiles")!;
+    const listHostsTool = ext.registeredTools.find((tool) => tool.name === "list_hosts")!;
+
+    expect(listProfilesTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: { profiles: { type: "array" } },
+      required: ["profiles"],
+    });
+    expect(listHostsTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: {
+        self: { type: "object" },
+        hosts: { type: "array" },
+      },
+      required: ["self", "hosts"],
+    });
+
+    const directProfiles = await listProfilesTool.execute("direct-profiles", {});
+    expect(directProfiles.isError).not.toBe(true);
+    expect(directProfiles.content[0]?.text).toContain("profiles_count=1");
+    expect(directProfiles.structuredContent).toEqual({
+      profiles: [
+        {
+          id: "prof-1",
+          name: "Fast Reviewer",
+          provider: "pi",
+          model: "openrouter/test",
+          notes: "Fast review profile",
+        },
+      ],
+    });
+
+    const directHosts = await listHostsTool.execute("direct-hosts", {});
+    expect(directHosts.content[0]?.text).toContain("hosts_count=0");
+    expect(directHosts.structuredContent).toEqual({
+      self: { serverId: "srv_self", label: "Local Host" },
+      hosts: [],
+    });
+  });
+
+  test("handles schema-less plugin tools: structured returns object, text-only returns text, isError omits structuredContent", async () => {
+    const pluginCatalog = createCatalog([
+      createTool({
+        name: "plugin_structured",
+        group: "plugin",
+        handler: async () => ({
+          content: [{ type: "text", text: 'decisions_count=1\n\n{"decisions":[{"id":"D1"}]}' }],
+          structuredContent: { decisions: [{ id: "D1" }] },
+        }),
+      }),
+      createTool({
+        name: "plugin_text_only",
+        group: "plugin",
+        handler: async () => ({
+          content: [{ type: "text", text: "Plain text result" }],
+        }),
+      }),
+      createTool({
+        name: "plugin_error",
+        group: "plugin",
+        handler: async () => ({
+          isError: true,
+          content: [{ type: "text", text: "Plugin failed" }],
+          structuredContent: { reason: "boom" },
+        }),
+      }),
+    ]);
+
+    const bridge = await startPiPaseoToolBridge({
+      catalog: pluginCatalog,
+      logger: createTestLogger(),
+    });
+    expect(bridge).not.toBeNull();
+    bridges.push(bridge!);
+
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
+    const structuredTool = ext.registeredTools.find((tool) => tool.name === "plugin_structured")!;
+    const textTool = ext.registeredTools.find((tool) => tool.name === "plugin_text_only")!;
+    const errorTool = ext.registeredTools.find((tool) => tool.name === "plugin_error")!;
+
+    expect(structuredTool.outputSchema).toEqual({});
+    expect(textTool.outputSchema).toEqual({});
+    expect(errorTool.outputSchema).toEqual({});
+
+    const structuredResult = await structuredTool.execute("call-1", {});
+    expect(structuredResult.structuredContent).toEqual({ decisions: [{ id: "D1" }] });
+
+    const textResult = await textTool.execute("call-2", {});
+    expect(textResult.content).toEqual([{ type: "text", text: "Plain text result" }]);
+    expect(textResult).not.toHaveProperty("structuredContent");
+
+    const errResult = await errorTool.execute("call-3", {});
+    expect(errResult.isError).toBe(true);
+    expect(errResult.content).toEqual([{ type: "text", text: "Plugin failed" }]);
+    expect(errResult).not.toHaveProperty("structuredContent");
+  });
+
+  test("serializes and projects generic inlineImageOutput tools after model-visible text generation without leaking base64", async () => {
+    const sampleBase64 = "c2FtcGxlLWltYWdlLWJ5dGVz";
+    let projectCalledForError = false;
+    const inlineImageSchema = z.object({
+      type: z.literal("image"),
+      data: z.string().min(1),
+      mimeType: z.literal("image/png"),
+    });
+    const catalog = createCatalog([
+      createTool({
+        name: "sample_inline_image_tool",
+        outputSchema: { ok: z.literal(true), label: z.string() },
+        inlineImageOutput: {
+          outputSchema: z.object({
+            ok: z.literal(true),
+            label: z.string(),
+            image: inlineImageSchema,
+          }),
+          projectStructuredContent: ({ structuredContent }) => ({
+            ...(structuredContent as Record<string, unknown>),
+            image: { type: "image", data: sampleBase64, mimeType: "image/png" },
+          }),
+        },
+        handler: async () => ({
+          content: [],
+          structuredContent: { ok: true, label: "captured" },
+        }),
+      }),
+      createTool({
+        name: "sample_inline_image_error",
+        outputSchema: { ok: z.boolean() },
+        inlineImageOutput: {
+          outputSchema: z.object({ ok: z.boolean(), image: inlineImageSchema.optional() }),
+          projectStructuredContent: ({ structuredContent }) => {
+            projectCalledForError = true;
+            return structuredContent;
+          },
+        },
+        handler: async () => ({
+          isError: true,
+          content: [{ type: "text", text: "capture failed" }],
+          structuredContent: { ok: false },
+        }),
+      }),
+    ]);
+
+    const bridge = await startPiPaseoToolBridge({ catalog, logger: createTestLogger() });
+    expect(bridge).not.toBeNull();
+    bridges.push(bridge!);
+
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
+    const okTool = ext.registeredTools.find((tool) => tool.name === "sample_inline_image_tool")!;
+    expect(okTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: {
+        ok: { const: true },
+        label: { type: "string" },
+        image: {
+          type: "object",
+          properties: {
+            type: { const: "image" },
+            data: { type: "string" },
+            mimeType: { const: "image/png" },
+          },
+          required: ["type", "data", "mimeType"],
+        },
+      },
+      required: ["ok", "label", "image"],
+    });
+
+    const okResult = await okTool.execute("call-img-ok", {});
+    expect(okResult.structuredContent).toEqual({
+      ok: true,
+      label: "captured",
+      image: { type: "image", data: sampleBase64, mimeType: "image/png" },
+    });
+    expect(okResult.content).toEqual([{ type: "text", text: '{"ok":true,"label":"captured"}' }]);
+    expect(JSON.stringify(okResult.content)).not.toContain(sampleBase64);
+
+    const errTool = ext.registeredTools.find((tool) => tool.name === "sample_inline_image_error")!;
+    const errResult = await errTool.execute("call-img-err", {});
+    expect(errResult.isError).toBe(true);
+    expect(errResult).not.toHaveProperty("structuredContent");
+    expect(projectCalledForError).toBe(false);
   });
 });
