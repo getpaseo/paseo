@@ -47,6 +47,11 @@ export const CreationReceiptSchema = z.object({
 
 export type CreationReceipt = z.infer<typeof CreationReceiptSchema>;
 
+/** Only a finished receipt expires; one still in flight holds an outcome nothing else records. */
+export function isFinishedReceipt({ inFlight, snapshot }: CreationReceipt): boolean {
+  return inFlight === null && (snapshot.phase === "completed" || snapshot.phase === "failed");
+}
+
 export interface ImportedReceipt {
   identity: string;
   receipt: CreationReceipt;
@@ -104,6 +109,24 @@ export class CreationReceiptsTable {
     });
   }
 
+  getMeta(key: string): string | null {
+    const row = this.database.read((sql) =>
+      sql.get<{ value: string }>("SELECT value FROM creation_store_meta WHERE key = ?", key),
+    );
+    return row?.value ?? null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.database.write((sql) => {
+      sql.run(
+        "INSERT INTO creation_store_meta (key, value) VALUES (?, ?) " +
+          "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        key,
+        value,
+      );
+    });
+  }
+
   importReceipts(receipts: readonly ImportedReceipt[]): void {
     this.database.write((sql) => {
       for (const receipt of receipts) insertReceipt(sql, receipt, "ON CONFLICT DO NOTHING");
@@ -122,7 +145,7 @@ export class CreationReceiptsTable {
     });
   }
 
-  /** Deletes finished receipts, and with them their claims. One still in flight is never deleted. */
+  /** Deletes what `isFinishedReceipt` accepts, and with each receipt its claims. */
   pruneExpired(beforeMs: number, limit: number): number {
     return this.database.write(
       (sql) =>

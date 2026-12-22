@@ -6,9 +6,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import {
   createTestMessageReceipts,
   openTestReceiptDatabase,
-  queryPlan,
-  recordStatements,
+  planFor,
+  recordQueries,
 } from "../test-utils/receipt-stores.js";
+import type { RecordedQuery } from "../test-utils/workspace-registry.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { fingerprintRequest, MessageReceipts } from "./index.js";
 
@@ -188,18 +189,18 @@ test("imports the JSON receipts, keeping every pending one and recent completed 
 test("receipt lookups and pruning use their indexes", async () => {
   const { directory } = await fixture();
   const database = openTestReceiptDatabase();
-  const statements: string[] = [];
+  const queries: RecordedQuery[] = [];
   const requests = new MessageReceipts({
-    database: recordStatements(database, statements),
+    database: recordQueries(database, queries),
     legacyDirectory: path.join(directory, "agent-requests"),
     logger: createTestLogger(),
   });
   await requests.send(deliveringInput("done", []));
   requests.close();
-  expect(queryPlan(database, statements, "SELECT agent_id")).toContain(
+  expect(planFor(database, queries, "SELECT", "message_receipts")).toContain(
     "sqlite_autoindex_message_receipts_1 (receipt_key=?)",
   );
-  expect(queryPlan(database, statements, "DELETE FROM message_receipts")).toContain(
+  expect(planFor(database, queries, "DELETE", "message_receipts")).toContain(
     "idx_message_receipts_prune",
   );
 });

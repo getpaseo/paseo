@@ -8,6 +8,7 @@ import {
   type DaemonDatabase,
   type ReadSql,
   type SqlValue,
+  type WriteSql,
 } from "../database/index.js";
 import { SqliteWorkspaceRegistry, workspaceRegistrySchema } from "../sqlite-workspace-registry.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -39,7 +40,7 @@ export interface RecordedQuery {
   params: SqlValue[];
 }
 
-/** The same database with its reads observed and its writes open to faults. */
+/** The same database with its statements observed and its writes open to faults. */
 export function interceptDatabase(
   database: DaemonDatabase,
   hooks: {
@@ -48,32 +49,47 @@ export function interceptDatabase(
     /** Throwing leaves the write committed, as a crash right after it would. */
     afterWrite?: () => void;
     onQuery?: (query: RecordedQuery) => void;
+    /** Each statement inside a write. Throwing rolls that write back. */
+    onWriteStatement?: (query: RecordedQuery) => void;
   },
 ): DaemonDatabase {
-  function observe(sql: ReadSql): ReadSql {
+  function observe(sql: ReadSql, report: typeof hooks.onQuery): ReadSql {
     return {
       get: (query, ...params) => {
-        hooks.onQuery?.({ sql: query, params });
+        report?.({ sql: query, params });
         return sql.get(query, ...params);
       },
       all: (query, ...params) => {
-        hooks.onQuery?.({ sql: query, params });
+        report?.({ sql: query, params });
         return sql.all(query, ...params);
       },
       iterate: (query, ...params) => {
-        hooks.onQuery?.({ sql: query, params });
+        report?.({ sql: query, params });
         return sql.iterate(query, ...params);
+      },
+    };
+  }
+  function observeWrite(sql: WriteSql): WriteSql {
+    return {
+      ...observe(sql, hooks.onWriteStatement),
+      run: (query, ...params) => {
+        hooks.onWriteStatement?.({ sql: query, params });
+        return sql.run(query, ...params);
+      },
+      exec: (query) => {
+        hooks.onWriteStatement?.({ sql: query, params: [] });
+        sql.exec(query);
       },
     };
   }
   return {
     write: (fn) => {
       hooks.beforeWrite?.();
-      const result = database.write(fn);
+      const result = database.write((sql) => fn(observeWrite(sql)));
       hooks.afterWrite?.();
       return result;
     },
-    read: (fn) => database.read((sql) => fn(observe(sql))),
+    read: (fn) => database.read((sql) => fn(observe(sql, hooks.onQuery))),
     close: () => database.close(),
   };
 }

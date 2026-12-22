@@ -8,7 +8,7 @@ import { afterEach, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CreationService } from "../creation/index.js";
-import { openTestReceiptDatabase } from "./receipt-stores.js";
+import { closeAfterTest, openTestReceiptDatabase } from "./receipt-stores.js";
 import { FileObserver } from "../file-explorer/observer.js";
 import { ProjectConfigStore } from "../../utils/paseo-config-file.js";
 
@@ -396,13 +396,15 @@ export function createTestProjectConfigResources(): {
   return resource;
 }
 export function createTestCreationService(): SessionOptions["creationService"] {
-  return new CreationService({
-    database: openTestReceiptDatabase(),
-    // Never created: a fresh home has no JSON receipts to import.
-    legacyDirectory: join(tmpdir(), `session-creation-${randomUUID()}`),
-    logger: pino({ level: "silent" }),
-    readLegacyReceipt: async () => null,
-  });
+  return closeAfterTest(
+    new CreationService({
+      database: openTestReceiptDatabase(),
+      // Never created: a fresh home has no JSON receipts to import.
+      legacyDirectory: join(tmpdir(), `session-creation-${randomUUID()}`),
+      logger: pino({ level: "silent" }),
+      findLegacyAgentCreation: async () => null,
+    }),
+  );
 }
 
 /** The host resources `VoiceAssistantWebSocketServer` takes in its config. */

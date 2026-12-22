@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import type { DaemonDatabase } from "../database/index.js";
 import { ReceiptLifecycle } from "../receipt-lifecycle.js";
 import { importLegacyReceipts } from "./legacy-import.js";
-import { MessageReceiptsTable, type MessageReceipt } from "./receipts-table.js";
+import { MessageReceiptsTable } from "./receipts-table.js";
 
 export { messageReceiptsSchema } from "./receipts-table.js";
 
@@ -35,6 +35,13 @@ export function fingerprintRequest(request: unknown): string {
   return digest(request);
 }
 
+export interface LegacyAgentCreation {
+  fingerprint: string;
+  agentId: string;
+  /** `pending` when the daemon stopped before it knew whether the agent was created. */
+  state: "pending" | "completed";
+}
+
 export interface MessageReceiptsOptions {
   database: DaemonDatabase;
   /** The JSON receipts of daemons from before `paseo.db`, imported once. */
@@ -55,15 +62,14 @@ export class MessageReceipts {
     const logger = options.logger.child({ module: "message-receipts" });
     this.table = table;
     this.lifecycle = new ReceiptLifecycle({
-      database,
+      meta: table,
       legacyDirectory,
       retentionMs,
       logger,
-      metaTable: "message_receipts_meta",
       pruneBatchSize: PRUNE_BATCH_SIZE,
       prune: (beforeMs, limit) => table.pruneCompleted(beforeMs, limit),
-      importLegacy: (cutoffMs) =>
-        importLegacyReceipts({ directory: legacyDirectory, table, cutoffMs, logger }),
+      importLegacy: (cutoffMs, signal) =>
+        importLegacyReceipts({ directory: legacyDirectory, table, cutoffMs, signal, logger }),
     });
   }
 
@@ -77,10 +83,11 @@ export class MessageReceipts {
     this.lifecycle.close();
   }
 
-  /** The receipt stored under `key`, including ones written before creation had its own. */
-  async lookup(key: string): Promise<MessageReceipt | null> {
+  // COMPAT(agentRequestReceipts): added in v0.8.0, remove after 2027-03-11 once old creation receipts can expire.
+  /** The receipt of an agent created under `idempotencyKey` before creation had its own store. */
+  async findLegacyAgentCreation(idempotencyKey: string): Promise<LegacyAgentCreation | null> {
     await this.lifecycle.ready();
-    return this.table.get(key);
+    return this.table.get(digest(["create", idempotencyKey]));
   }
 
   send(input: SendMessageInput): Promise<void> {

@@ -14,10 +14,14 @@ import type { DaemonDatabase } from "../database/index.js";
 import {
   createTestMessageReceipts,
   openTestReceiptDatabase,
-  queryPlan,
-  recordStatements,
+  planFor,
+  recordQueries,
 } from "../test-utils/receipt-stores.js";
-import { interceptDatabase } from "../test-utils/workspace-registry.js";
+import {
+  explainQuery,
+  interceptDatabase,
+  type RecordedQuery,
+} from "../test-utils/workspace-registry.js";
 import { CreationService, type CreationInput, type CreationServiceOptions } from "./index.js";
 
 const silentLogger = pino({ level: "silent" });
@@ -107,7 +111,7 @@ function createService(
     database,
     legacyDirectory: join(options.home, "creations"),
     logger: silentLogger,
-    readLegacyReceipt: async () => null,
+    findLegacyAgentCreation: async () => null,
     ...options,
   });
   services.push(service);
@@ -240,6 +244,11 @@ test("conflicting intents and resource IDs cannot start more work", async () => 
   f.provider.resolve();
   expect(await first).toMatchObject({ phase: "completed", error: null });
   expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
+  // A rejection claims nothing: the free workspace ID it named stays available.
+  const takenAgent = { ...f.input, key: "taken-agent", workspaceId: "wks_free" };
+  await expect(f.service.create(takenAgent)).rejects.toThrow("agent_id_conflict");
+  const freeAgent = { ...takenAgent, key: "free", agentId: "00000000-0000-4000-8000-000000000003" };
+  expect(await f.service.create(freeAgent)).toMatchObject({ phase: "completed" });
 });
 
 test("late subscribers recover readiness and removing an observer cannot stop creation", async () => {
@@ -379,7 +388,9 @@ test.each(["pending", "completed"])(
       },
     };
     const receipts = createTestMessageReceipts(f.directory);
-    const service = f.restart({ readLegacyReceipt: (key) => receipts.lookup(key) });
+    const service = f.restart({
+      findLegacyAgentCreation: (key) => receipts.findLegacyAgentCreation(key),
+    });
     await expect(
       service.create({ ...input, request: { config: { ...request.config, cwd: "/changed" } } }),
     ).rejects.toThrow("agent_request_key_conflict");
@@ -509,21 +520,23 @@ test("pruning drains more than one batch and stops at close", async () => {
 
 test("receipt, claim and prune statements use their indexes", async () => {
   const f = await fixture();
-  const statements: string[] = [];
+  const queries: RecordedQuery[] = [];
   f.provider.resolve();
-  await createService(recordStatements(f.database, statements), { home: f.directory }).create(
-    f.input,
+  await createService(recordQueries(f.database, queries), { home: f.directory }).create(f.input);
+  expect(planFor(f.database, queries, "SELECT", "creation_receipts")).toContain(
+    "sqlite_autoindex_creation_receipts_1 (identity=?)",
   );
-  const plan = (start: string) => queryPlan(f.database, statements, start);
-  expect(plan("SELECT fingerprint")).toContain("sqlite_autoindex_creation_receipts_1 (identity=?)");
-  expect(plan("SELECT identity FROM creation_claims")).toContain(
+  expect(planFor(f.database, queries, "SELECT", "creation_claims")).toContain(
     "sqlite_autoindex_creation_claims_1 (claim_hash=?)",
   );
-  expect(plan("DELETE FROM creation_receipts")).toContain("idx_creation_receipts_prune");
+  expect(planFor(f.database, queries, "DELETE", "creation_receipts")).toContain(
+    "idx_creation_receipts_prune",
+  );
   // The lookup a cascading delete makes for each receipt.
-  expect(
-    queryPlan(f.database, ["SELECT claim_hash FROM creation_claims WHERE identity = ?"], "SELECT"),
-  ).toContain("idx_creation_claims_identity");
+  const cascade = { sql: "SELECT * FROM creation_claims WHERE identity = ?", params: ["any"] };
+  expect(explainQuery(f.database, cascade).steps.join("\n")).toContain(
+    "idx_creation_claims_identity",
+  );
 });
 
 function sha(value: string): string {
@@ -533,7 +546,7 @@ function sha(value: string): string {
 async function writeLegacyReceipt(
   home: string,
   name: string,
-  receipt: { phase: CreationSnapshot["phase"]; inFlight?: "agent"; ageDays: number },
+  receipt: { phase: CreationSnapshot["phase"]; inFlight?: "agent" | "prompt"; ageDays: number },
 ): Promise<string> {
   const identity = sha(JSON.stringify(["agent", name]));
   const directory = join(home, "creations");
@@ -551,13 +564,14 @@ async function writeLegacyReceipt(
         phase: receipt.phase,
         error: null,
         workspaceId: null,
-        agentId: name,
+        agentId: `agent-of-${name}`,
       },
     }),
   );
   const modified = new Date(Date.now() - receipt.ageDays * DAY_MS);
   await utimes(file, modified, modified);
-  await writeFile(join(directory, `${sha(name)}.claim`), identity);
+  const claim = sha(JSON.stringify(["agent", `agent-of-${name}`]));
+  await writeFile(join(directory, `${claim}.claim`), identity);
   return identity;
 }
 
@@ -582,6 +596,8 @@ test("imports the JSON receipts once, leaving out expired and unreadable ones", 
   });
   await writeLegacyReceipt(f.directory, "expired", { phase: "failed", ageDays: 15 });
   await writeFile(join(f.directory, "creations", `${sha("corrupt")}.json`), "{");
+  // Reading this one fails, not parsing it.
+  await mkdir(join(f.directory, "creations", `${sha("unreadable")}.json`));
 
   await f.service.initialize();
 
@@ -589,19 +605,76 @@ test("imports the JSON receipts once, leaving out expired and unreadable ones", 
   expect(storedRows(f.database)).toEqual({ receipts: kept, claims: kept });
   expect(await readdir(f.directory)).toContain("creations.migrated");
   expect(await readdir(f.directory)).not.toContain("creations");
+  // An imported claim holds its ID even when the agent itself is gone.
+  await expect(
+    f.service.create({
+      kind: "agent",
+      key: "another",
+      request: {},
+      agentId: "agent-of-fresh",
+      hasAgent: true,
+      hasPrompt: false,
+      exists: async () => false,
+      readAgent: async () => null,
+    }),
+  ).rejects.toThrow("agent_id_conflict");
   // An older daemon run on this home writes JSON again. It is never imported.
   await writeLegacyReceipt(f.directory, "downgraded", { phase: "completed", ageDays: 0 });
   await f.restart().initialize();
   expect(storedRows(f.database).receipts).toEqual(kept);
 });
 
+test("import and pruning expire the same receipts", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  const states = [
+    { phase: "completed", expires: true },
+    { phase: "failed", expires: true },
+    { phase: "failed", inFlight: "agent", expires: false },
+    { phase: "accepted", expires: false },
+    { phase: "agent_ready", inFlight: "prompt", expires: false },
+    { phase: "prompt_started", expires: false },
+  ] as const;
+  const writeStates = (home: string, ageDays: number) =>
+    Promise.all(
+      states.map((state, index) =>
+        writeLegacyReceipt(home, `state-${index}`, { ...state, ageDays }),
+      ),
+    );
+
+  const old = await fixture();
+  const identities = await writeStates(old.directory, 15);
+  const kept = identities.filter((_, index) => !states[index].expires).sort();
+  await old.service.initialize();
+  expect(storedRows(old.database).receipts).toEqual(kept);
+
+  const aging = await fixture();
+  await writeStates(aging.directory, 0);
+  await aging.service.initialize();
+  await vi.advanceTimersByTimeAsync(15 * DAY_MS);
+  expect(storedRows(aging.database).receipts).toEqual(kept);
+});
+
+test("closing during the import leaves the database alone and the next start finishes", async () => {
+  const f = await fixture();
+  const identity = await writeLegacyReceipt(f.directory, "one", { phase: "completed", ageDays: 1 });
+  const database = openDatabase(f.directory);
+  const service = createService(database, { home: f.directory });
+
+  const importing = service.initialize();
+  service.close();
+  database.close();
+  await expect(importing).rejects.toThrow("aborted");
+
+  await f.service.initialize();
+  expect(storedRows(f.database)).toEqual({ receipts: [identity], claims: [identity] });
+});
+
 test("an import interrupted before its claims finishes on the next start", async () => {
   const f = await fixture();
   const identity = await writeLegacyReceipt(f.directory, "one", { phase: "completed", ageDays: 1 });
-  let writes = 0;
   const interrupted = interceptDatabase(f.database, {
-    beforeWrite: () => {
-      if (++writes === 2) throw new Error("killed");
+    onWriteStatement: ({ sql }) => {
+      if (sql.includes("INTO creation_claims")) throw new Error("killed");
     },
   });
   await expect(createService(interrupted, { home: f.directory }).initialize()).rejects.toThrow(

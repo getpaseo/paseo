@@ -1271,7 +1271,7 @@ export class VoiceAssistantWebSocketServer {
       database: wsConfig.database,
       legacyDirectory: join(paseoHome, "creations"),
       logger: this.logger.child({ module: "creation" }),
-      readLegacyReceipt: (receiptKey) => this.messageReceipts.lookup(receiptKey),
+      findLegacyAgentCreation: (key) => this.messageReceipts.findLegacyAgentCreation(key),
       validateCompleted: (snapshot) => this.validateCompletedCreation(snapshot),
     });
     this.projectRegistry = projectRegistry ?? createNoopProjectRegistry();

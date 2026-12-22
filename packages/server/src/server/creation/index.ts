@@ -6,7 +6,7 @@ import type {
   WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
 import type { DaemonDatabase } from "../database/index.js";
-import type { MessageReceipt } from "../message-receipts/receipts-table.js";
+import type { LegacyAgentCreation } from "../message-receipts/index.js";
 import { ReceiptLifecycle } from "../receipt-lifecycle.js";
 import { toWireError } from "../wire-error.js";
 import { generateWorkspaceId } from "../workspace-registry-model.js";
@@ -49,8 +49,8 @@ export interface CreationServiceOptions {
   /** The JSON receipts of daemons from before `paseo.db`, imported once. */
   legacyDirectory: string;
   logger: Logger;
-  /** Looks up a receipt from before creation had its own store. */
-  readLegacyReceipt: (receiptKey: string) => Promise<MessageReceipt | null>;
+  /** Looks up an agent created before creation had its own store. */
+  findLegacyAgentCreation: (idempotencyKey: string) => Promise<LegacyAgentCreation | null>;
   validateCompleted?: (snapshot: CreationSnapshot) => Promise<void>;
   retentionMs?: number;
 }
@@ -69,25 +69,24 @@ export class CreationService {
   private readonly lifecycle: ReceiptLifecycle;
   private readonly logger: Logger;
   private readonly validateCompleted: (snapshot: CreationSnapshot) => Promise<void>;
-  private readonly readLegacyReceipt: CreationServiceOptions["readLegacyReceipt"];
+  private readonly findLegacyAgentCreation: CreationServiceOptions["findLegacyAgentCreation"];
 
   constructor(options: CreationServiceOptions) {
     const { database, legacyDirectory, logger, retentionMs } = options;
     const table = new CreationReceiptsTable(database);
     this.table = table;
     this.logger = logger;
-    this.readLegacyReceipt = options.readLegacyReceipt;
+    this.findLegacyAgentCreation = options.findLegacyAgentCreation;
     this.validateCompleted = options.validateCompleted ?? (async () => {});
     this.lifecycle = new ReceiptLifecycle({
-      database,
+      meta: table,
       legacyDirectory,
       retentionMs,
       logger,
-      metaTable: "creation_store_meta",
       pruneBatchSize: PRUNE_BATCH_SIZE,
       prune: (beforeMs, limit) => table.pruneExpired(beforeMs, limit),
-      importLegacy: (cutoffMs) =>
-        importLegacyCreations({ directory: legacyDirectory, table, cutoffMs, logger }),
+      importLegacy: (cutoffMs, signal) =>
+        importLegacyCreations({ directory: legacyDirectory, table, cutoffMs, signal, logger }),
     });
   }
 
@@ -300,7 +299,7 @@ export class CreationService {
     fingerprint: string,
   ): Promise<CreationReceipt | null> {
     if (input.kind !== "agent") return null;
-    const receipt = await this.readLegacyReceipt(digest(["create", input.key]));
+    const receipt = await this.findLegacyAgentCreation(input.key);
     if (!receipt) return null;
     if (receipt.fingerprint !== digest({ type: "create_agent_request", ...input.request }))
       throw new Error("agent_request_key_conflict");

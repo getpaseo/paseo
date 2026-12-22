@@ -35,6 +35,11 @@ export const MessageReceiptSchema = z.object({
 
 export type MessageReceipt = z.infer<typeof MessageReceiptSchema>;
 
+/** A pending receipt never expires: its delivery is still unknown. */
+export function isFinishedReceipt({ state }: MessageReceipt): boolean {
+  return state === "completed";
+}
+
 export interface ImportedReceipt {
   key: string;
   receipt: MessageReceipt;
@@ -68,13 +73,31 @@ export class MessageReceiptsTable {
     });
   }
 
+  getMeta(key: string): string | null {
+    const row = this.database.read((sql) =>
+      sql.get<{ value: string }>("SELECT value FROM message_receipts_meta WHERE key = ?", key),
+    );
+    return row?.value ?? null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.database.write((sql) => {
+      sql.run(
+        "INSERT INTO message_receipts_meta (key, value) VALUES (?, ?) " +
+          "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        key,
+        value,
+      );
+    });
+  }
+
   importReceipts(receipts: readonly ImportedReceipt[]): void {
     this.database.write((sql) => {
       for (const receipt of receipts) insertReceipt(sql, receipt, "ON CONFLICT DO NOTHING");
     });
   }
 
-  /** A pending receipt is never deleted: its delivery is still unknown. */
+  /** Deletes what `isFinishedReceipt` accepts. */
   pruneCompleted(beforeMs: number, limit: number): number {
     return this.database.write(
       (sql) =>
