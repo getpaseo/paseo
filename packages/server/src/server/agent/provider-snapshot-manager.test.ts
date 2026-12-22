@@ -12,6 +12,7 @@ import type {
 
 import { isPlatform } from "../../test-utils/platform.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
+import { onlyEnabledProviders } from "../../test-utils/provider-overrides.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type {
   AgentClient,
@@ -3779,10 +3780,8 @@ test("result identity covers content, metadata and status while unchanged refres
     manager.destroy();
   }
 });
-const NO_BUILTINS = Object.fromEntries(
-  ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((id) => [id, { enabled: false }]),
-);
-const PUBLICATION_PROVIDERS = { ...NO_BUILTINS, codex: { enabled: true } };
+const NO_BUILTINS = onlyEnabledProviders([]);
+const PUBLICATION_PROVIDERS = onlyEnabledProviders(["codex"]);
 
 test("reads retain the target snapshot and cold binding publishes only the resolved transition", async () => {
   const manager = new ProviderSnapshotManager({
@@ -5627,12 +5626,7 @@ describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
 });
 
 describe("change notification coalescing", () => {
-  const providerOverrides = Object.fromEntries(
-    ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((provider) => [
-      provider,
-      { enabled: ["claude", "codex", "copilot", "pi"].includes(provider) },
-    ]),
-  );
+  const providerOverrides = onlyEnabledProviders(["claude", "codex", "copilot", "pi"]);
 
   /** A provider whose catalogue arrives after `delayMs`, or never. */
   function catalogAfter(provider: AgentProvider, delayMs: number | "never"): AgentClient {

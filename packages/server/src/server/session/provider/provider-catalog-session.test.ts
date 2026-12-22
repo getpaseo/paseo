@@ -5,6 +5,7 @@ import {
   type ProviderCatalogSessionHost,
 } from "./provider-catalog-session.js";
 import { createStub } from "../../test-utils/class-mocks.js";
+import { onlyEnabledProviders } from "../../../test-utils/provider-overrides.js";
 import { createProviderSnapshot, findByType } from "../../test-utils/session-stubs.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 import {
@@ -43,24 +44,36 @@ function makeEntries(): ProviderSnapshotEntry[] {
   ];
 }
 
-function makeSubsystem(options: MakeOptions = {}) {
+/** A session and what it sends, for a client that supports and sees everything unless overridden. */
+function observeManager(
+  manager: ProviderSnapshotManager,
+  host: Partial<ProviderCatalogSessionHost> = {},
+) {
   const emitted: SessionOutboundMessage[] = [];
+  const session = new ProviderCatalogSession({
+    providerSnapshotManager: manager,
+    logger: pino({ level: "silent" }),
+    host: {
+      emit: (message) => emitted.push(message),
+      isProviderVisibleToClient: () => true,
+      supportsCustomModeIcons: () => true,
+      supportsCompactProviderSnapshots: () => true,
+      supportsProviderSnapshotReferences: () => true,
+      publishSnapshot: (project) => {
+        const message = project();
+        if (message) emitted.push(message);
+      },
+      listProviderAvailability: async () => [],
+      listDraftControls: async () => ({ controls: [], options: {} }),
+      ...host,
+    },
+  });
+  return { session, emitted };
+}
+
+function makeSubsystem(options: MakeOptions = {}) {
   const visible = options.visibleProviders ?? new Set(["codex"]);
   let changeHandler: SnapshotChangeHandler | null = null;
-  const host: ProviderCatalogSessionHost = {
-    emit: (msg) => emitted.push(msg),
-    isProviderVisibleToClient: (provider) => visible.has(provider),
-    supportsCustomModeIcons: () => options.supportsCustomModeIcons ?? false,
-    supportsProviderSnapshotReferences: () => false,
-    publishSnapshot: (project) => {
-      const message = project();
-      if (message) emitted.push(message);
-    },
-    supportsCompactProviderSnapshots: () => options.supportsCompactProviderSnapshots ?? false,
-    listProviderAvailability: async () => [],
-    listDraftControls: async () => ({ controls: [], options: {} }),
-    ...options.host,
-  };
   const providerSnapshotManager = createStub<ProviderSnapshotManager>({
     on: (_event: string, handler: SnapshotChangeHandler) => {
       changeHandler = handler;
@@ -68,10 +81,12 @@ function makeSubsystem(options: MakeOptions = {}) {
     off: () => {},
     ...options.snapshot,
   });
-  const subsystem = new ProviderCatalogSession({
-    host,
-    providerSnapshotManager,
-    logger: pino({ level: "silent" }),
+  const { session: subsystem, emitted } = observeManager(providerSnapshotManager, {
+    isProviderVisibleToClient: (provider) => visible.has(provider),
+    supportsCustomModeIcons: () => options.supportsCustomModeIcons ?? false,
+    supportsCompactProviderSnapshots: () => options.supportsCompactProviderSnapshots ?? false,
+    supportsProviderSnapshotReferences: () => false,
+    ...options.host,
   });
   function pushSnapshotChange(
     current: ProviderSnapshot,
@@ -432,42 +447,6 @@ const idleClient = {
   },
 };
 
-function onlyEnabled(providers: string[]) {
-  return Object.fromEntries(
-    ["codex", "claude", "pi", "opencode", "copilot", "omp"].map((provider) => [
-      provider,
-      { enabled: providers.includes(provider) },
-    ]),
-  );
-}
-
-/** A session over a real manager, for a client that supports and sees everything. */
-function observeManager(
-  manager: ProviderSnapshotManager,
-  host: Partial<ProviderCatalogSessionHost> = {},
-) {
-  const emitted: SessionOutboundMessage[] = [];
-  const session = new ProviderCatalogSession({
-    providerSnapshotManager: manager,
-    logger: pino({ level: "silent" }),
-    host: {
-      emit: (message) => emitted.push(message),
-      isProviderVisibleToClient: () => true,
-      supportsCustomModeIcons: () => true,
-      supportsCompactProviderSnapshots: () => true,
-      supportsProviderSnapshotReferences: () => true,
-      publishSnapshot: (project) => {
-        const message = project();
-        if (message) emitted.push(message);
-      },
-      listProviderAvailability: async () => [],
-      listDraftControls: async () => ({ controls: [], options: {} }),
-      ...host,
-    },
-  });
-  return { session, emitted };
-}
-
 it("announces shared content without retransmitting models or hashing discovery freshness", async () => {
   const { ProviderSnapshotManager: Manager } =
     await import("../../agent/provider-snapshot-manager.js");
@@ -475,7 +454,7 @@ it("announces shared content without retransmitting models or hashing discovery 
   let fetches = 0;
   const manager = new Manager({
     logger: pino({ level: "silent" }),
-    providerOverrides: onlyEnabled(["codex"]),
+    providerOverrides: onlyEnabledProviders(["codex"]),
     extraClients: {
       codex: {
         ...idleClient,
@@ -766,7 +745,7 @@ it("answers a new directory with a hash the client holds and transfers a body on
   const providers = ["codex", "opencode"];
   const manager = new Manager({
     logger: pino({ level: "silent" }),
-    providerOverrides: onlyEnabled(providers),
+    providerOverrides: onlyEnabledProviders(providers),
     extraClients: {
       codex: {
         ...idleClient,
@@ -849,7 +828,7 @@ it("sends a reader the recovery when a hidden provider changed in the same windo
   let codexKeyFails = false;
   const manager = new Manager({
     logger: pino({ level: "silent" }),
-    providerOverrides: onlyEnabled(["codex", "claude", "copilot"]),
+    providerOverrides: onlyEnabledProviders(["codex", "claude", "copilot"]),
     extraClients: {
       codex: {
         ...idleClient,
@@ -869,19 +848,30 @@ it("sends a reader the recovery when a hidden provider changed in the same windo
       copilot: { ...idleClient, provider: "copilot", fetchCatalog: () => new Promise(() => {}) },
     },
   });
-  const { session, emitted } = observeManager(manager, {
-    isProviderVisibleToClient: (provider) => provider === "codex",
+  const inline = {
     supportsCompactProviderSnapshots: () => false,
     supportsProviderSnapshotReferences: () => false,
+  };
+  const { session, emitted } = observeManager(manager, {
+    ...inline,
+    isProviderVisibleToClient: (provider) => provider === "codex",
   });
+  // Sees every provider, to show what one publication carried.
+  const unfiltered = observeManager(manager, inline);
   const cwd = "/tmp/hidden-provider-window";
-  const codexStatus = (type: "providers_snapshot_update" | "get_providers_snapshot_response") =>
-    findByType(emitted, type)?.payload.entries.find((entry) => entry.provider === "codex")?.status;
+  const statusIn = (
+    messages: SessionOutboundMessage[],
+    provider: string,
+    type: "providers_snapshot_update" | "get_providers_snapshot_response",
+  ) => findByType(messages, type)?.payload.entries.find((e) => e.provider === provider)?.status;
   try {
     session.start();
+    unfiltered.session.start();
     void manager.warmUpSnapshotForCwd({ cwd });
     await vi.advanceTimersByTimeAsync(25);
-    expect(codexStatus("providers_snapshot_update")).toBe("ready");
+    expect(statusIn(emitted, "codex", "providers_snapshot_update")).toBe("ready");
+    expect(statusIn(unfiltered.emitted, "claude", "providers_snapshot_update")).toBe("loading");
+    unfiltered.emitted.length = 0;
 
     // The hidden claude settles and opens a window, then codex fails inside it.
     await vi.advanceTimersByTimeAsync(80);
@@ -889,16 +879,20 @@ it("sends a reader the recovery when a hidden provider changed in the same windo
     void manager.warmUpSnapshotForCwd({ cwd });
     await vi.advanceTimersByTimeAsync(0);
     codexKeyFails = false;
+    expect(unfiltered.emitted).toEqual([]);
     await session.handleGetProvidersSnapshotRequest({
       type: "get_providers_snapshot_request",
       requestId: "during-failure",
       cwd,
     });
-    expect(codexStatus("get_providers_snapshot_response")).toBe("error");
+    expect(statusIn(emitted, "codex", "get_providers_snapshot_response")).toBe("error");
+    // Both changes were still pending, and the read published them together.
+    expect(statusIn(unfiltered.emitted, "claude", "providers_snapshot_update")).toBe("ready");
+    expect(statusIn(unfiltered.emitted, "codex", "providers_snapshot_update")).toBe("error");
 
     emitted.length = 0;
     await vi.advanceTimersByTimeAsync(25);
-    expect(codexStatus("providers_snapshot_update")).toBe("ready");
+    expect(statusIn(emitted, "codex", "providers_snapshot_update")).toBe("ready");
   } finally {
     manager.destroy();
     vi.useRealTimers();
