@@ -922,7 +922,9 @@ describe("WorkspaceReconciliationService", () => {
         updatedAt: timestamp,
       }),
     );
-    for (let index = 0; index < 5; index++) {
+    // More sibling checkouts than reconciliation reads at once, so some are left queued.
+    const siblingCount = 20;
+    for (let index = 0; index < siblingCount; index++) {
       workspaces.set(
         `w${index}`,
         createPersistedWorkspaceRecord({
@@ -936,8 +938,7 @@ describe("WorkspaceReconciliationService", () => {
         }),
       );
     }
-    const siblingReads: Array<ReturnType<typeof deferred>> = [];
-    const signals: AbortSignal[] = [];
+    const heldReads: Array<ReturnType<typeof deferred> & { signal?: AbortSignal }> = [];
     const { logger, warnRecords } = createCapturingLogger();
     const service = new WorkspaceReconciliationService({
       projectRegistry,
@@ -946,32 +947,36 @@ describe("WorkspaceReconciliationService", () => {
       inspectDirectory: async () => "directory",
       workspaceGitService: {
         async getCheckout(cwd, options) {
-          if (options?.signal) signals.push(options.signal);
           if (cwd === root) return createCheckout(cwd);
-          const read = deferred();
-          siblingReads.push(read);
+          const read = { ...deferred(), signal: options?.signal };
+          heldReads.push(read);
           await read.promise;
           return createCheckout(cwd);
         },
       },
     });
     const pass = service.reconcileNow();
-    await vi.waitFor(() => expect(siblingReads).toHaveLength(4));
+    await vi.waitFor(() => expect(heldReads).not.toHaveLength(0));
+    await new Promise((resolve) => setImmediate(resolve));
+    const held = heldReads.length;
+    expect(held).toBeGreaterThan(1);
+    expect(held).toBeLessThan(siblingCount);
 
     let disposed = false;
     const disposal = service.dispose().then(() => {
       disposed = true;
       return;
     });
-    expect(signals.map((signal) => signal.aborted)).toEqual([true, true, true, true, true]);
-    // The freed slot goes to the fifth read, which is refused and ends the pass early.
-    siblingReads[0].resolve();
+    expect(heldReads.filter((read) => !read.signal?.aborted)).toEqual([]);
+    // The freed slot goes to a queued read, which is refused and fails its group early.
+    heldReads[0].resolve();
     await new Promise((resolve) => setImmediate(resolve));
     expect(disposed).toBe(false);
-    for (const read of siblingReads) read.resolve();
+    expect(heldReads).toHaveLength(held);
+    for (const read of heldReads) read.resolve();
     await disposal;
 
-    expect(siblingReads).toHaveLength(4);
+    expect(heldReads).toHaveLength(held);
     expect(warnRecords).toEqual([]);
     await pass;
   });

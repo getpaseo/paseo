@@ -189,7 +189,6 @@ export class WorkspaceReconciliationService {
   private rootWatchSyncRequested = false;
   private rescanTimer: ReconciliationTimer | null = null;
   private debounceTimer: ReconciliationTimer | null = null;
-  private disposed = false;
   private started = false;
   private activePass: Promise<void> | null = null;
   private readonly disposeController = new AbortController();
@@ -258,12 +257,15 @@ export class WorkspaceReconciliationService {
     this.rescanTimer.unref?.();
   }
 
+  private get disposed(): boolean {
+    return this.disposeController.signal.aborted;
+  }
+
   /**
    * Stops reconciliation and cancels its queued Git commands. Resolves once the pass under way has
    * ended, so none of its Git processes holds a directory open.
    */
   async dispose(): Promise<void> {
-    this.disposed = true;
     this.disposeController.abort(new WorkspaceReconciliationDisposedError());
     this.wakeInspectionWaiters();
     this.unsubscribeRegistry?.();
