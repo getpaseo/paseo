@@ -29,15 +29,11 @@ export const INJECTED_GIT_CONFIG_ENTRIES: readonly (readonly [string, string])[]
   EXPLICIT_BARE_REPOSITORY_CONFIG,
 ];
 
-/** `INJECTED_GIT_CONFIG_ENTRIES` as arguments, for launchers that run git themselves. */
-export const INJECTED_GIT_CONFIG_ARGS: readonly string[] = INJECTED_GIT_CONFIG_ENTRIES.flatMap(
-  ([key, value]) => ["-c", `${key}=${value}`],
-);
+export function toGitConfigArgs(entries: readonly (readonly [string, string])[]): string[] {
+  return entries.flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+}
 
-const EXPLICIT_BARE_REPOSITORY = [
-  "-c",
-  `${EXPLICIT_BARE_REPOSITORY_CONFIG[0]}=${EXPLICIT_BARE_REPOSITORY_CONFIG[1]}`,
-];
+const EXPLICIT_BARE_REPOSITORY = toGitConfigArgs([EXPLICIT_BARE_REPOSITORY_CONFIG]);
 
 /** How a git command finds its repository. */
 export interface GitDiscovery {

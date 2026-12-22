@@ -18,11 +18,18 @@ export type ClaudeOptions = Options;
 export type ClaudeQueryInput = Parameters<typeof query>[0] & { options: ClaudeOptions };
 export type ClaudeQueryFactory = (input: ClaudeQueryInput) => Query;
 
-export interface ClaudeQueryContext {
-  runtimeSettings?: ProviderRuntimeSettings;
-  launchEnv?: Record<string, string>;
+/**
+ * What one session starts every Claude process with. The keys are required so that a launch
+ * cannot drop one by omission.
+ */
+export interface ClaudeSessionLaunch {
+  runtimeSettings: ProviderRuntimeSettings | undefined;
+  launchEnv: Record<string, string> | undefined;
   /** Start Claude Code as `[...wrap, command, ...args]`. */
-  wrap?: AgentLaunchContext["wrap"];
+  wrap: AgentLaunchContext["wrap"];
+}
+
+export interface ClaudeQueryContext extends ClaudeSessionLaunch {
   queryFactory?: ClaudeQueryFactory;
   /** Called with the spawned child process so the caller can tree-kill it on close. */
   onChildProcess?: (child: ChildProcess) => void;
@@ -57,7 +64,7 @@ function resolveClaudeSpawnCommand(
   };
 }
 
-type ClaudeLaunchEnvironment = Pick<ClaudeQueryContext, "runtimeSettings" | "launchEnv">;
+type ClaudeLaunchEnvironment = Pick<ClaudeSessionLaunch, "runtimeSettings" | "launchEnv">;
 
 function createClaudeSpawnEnvSpec(
   baseEnv: SpawnOptions["env"],
@@ -67,16 +74,6 @@ function createClaudeSpawnEnvSpec(
   // Session-open hooks may supply a client identity. Clear inherited SDK/parent identities.
   spec.envOverlay.CLAUDE_CODE_ENTRYPOINT = launchEnv?.CLAUDE_CODE_ENTRYPOINT;
   return spec;
-}
-
-/**
- * What one session starts every Claude process with. The keys are required so that a launch
- * cannot drop one by omission.
- */
-export interface ClaudeSessionLaunch {
-  runtimeSettings: ProviderRuntimeSettings | undefined;
-  launchEnv: Record<string, string> | undefined;
-  wrap: AgentLaunchContext["wrap"];
 }
 
 export interface ClaudeLaunchVersionProbe extends ClaudeSessionLaunch {
@@ -159,7 +156,7 @@ function applyRuntimeSettingsToClaudeOptions(
   };
 }
 
-export function claudeQuery(input: ClaudeQueryInput, context: ClaudeQueryContext = {}): Query {
+export function claudeQuery(input: ClaudeQueryInput, context: ClaudeQueryContext): Query {
   const launchQuery = context.queryFactory ?? query;
   return launchQuery({
     ...input,

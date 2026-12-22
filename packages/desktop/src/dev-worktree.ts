@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { INJECTED_GIT_CONFIG_ARGS } from "@getpaseo/server/git-discovery";
+import { INJECTED_GIT_CONFIG_ARGS } from "@getpaseo/server/git-launch-args";
 
 type RunGit = (args: string[], cwd?: string) => string;
 
