@@ -17,17 +17,12 @@ export type HarnessSessionInfo = SessionInfo & {
 };
 
 export class V2Harness {
+  private heldRead?: { started: PromiseWithResolvers<void>; release: Promise<void> };
+
   holdNextSessionRead() {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const read = this.api.session.get;
-    this.api.session.get = async (...args) => {
-      this.api.session.get = read;
-      const snapshot = await read(...args);
-      started.resolve();
-      await release.promise;
-      return snapshot;
-    };
+    this.heldRead = { started, release: release.promise };
     return { started: started.promise, release: release.resolve };
   }
 
@@ -52,6 +47,8 @@ export class V2Harness {
   active = false;
   activeReads = 0;
   autoComplete = true;
+  readonly modelSwitches: Parameters<V2Api["session"]["switchModel"]>[0][] = [];
+  switchModelError: Error | null = null;
   sessionGetError: Error | null = null;
   private clock = 1;
   private readonly activityListeners = new Set<() => void>();
@@ -221,8 +218,18 @@ export class V2Harness {
         return structuredClone(this.info);
       },
       get: async () => {
-        if (this.sessionGetError) throw this.sessionGetError;
-        return structuredClone(this.info);
+        const held = this.heldRead;
+        this.heldRead = undefined;
+        if (this.sessionGetError) {
+          held?.started.reject(this.sessionGetError);
+          throw this.sessionGetError;
+        }
+        const snapshot = structuredClone(this.info);
+        if (held) {
+          held.started.resolve();
+          await held.release;
+        }
+        return snapshot;
       },
       update: async (input) => {
         this.updates.push(input);
@@ -236,8 +243,10 @@ export class V2Harness {
       switchAgent: async ({ agent }) => {
         this.info.agent = agent;
       },
-      switchModel: async ({ model }) => {
-        this.info.model = model;
+      switchModel: async (input) => {
+        this.modelSwitches.push(input);
+        if (this.switchModelError) throw this.switchModelError;
+        this.info.model = input.model;
       },
       environment: async (input) => {
         this.environments.push(input);

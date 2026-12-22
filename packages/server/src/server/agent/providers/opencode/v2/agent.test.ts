@@ -607,11 +607,6 @@ describe("OpenCode v2 session lifecycle", () => {
   test("Default clears a selected variant from the wire, runtime, and persistence", async () => {
     const harness = new V2Harness();
     harness.info.model = { providerID: "test", id: "model", variant: "medium" };
-    const switches: Parameters<V2Api["session"]["switchModel"]>[0][] = [];
-    harness.api.session.switchModel = async (input) => {
-      switches.push(input);
-      harness.info.model = input.model;
-    };
     const client = new OpenCodeV2AgentClient({
       logger: createTestLogger(),
       runtime: harness.runtime,
@@ -626,7 +621,7 @@ describe("OpenCode v2 session lifecycle", () => {
     session.subscribe((event) => events.push(event));
     try {
       await session.setThinkingOption!("default");
-      expect(switches).toEqual([
+      expect(harness.modelSwitches).toEqual([
         { sessionID: "session", model: { providerID: "test", id: "model" } },
       ]);
       expect((await session.getRuntimeInfo()).thinkingOptionId).toBeNull();
@@ -696,10 +691,7 @@ describe("OpenCode v2 session lifecycle", () => {
         await expect(session.setModel!("test/missing")).rejects.toThrow(
           "OpenCode model unavailable",
         );
-        const switchModel = harness.api.session.switchModel;
-        harness.api.session.switchModel = async () => {
-          throw new Error("Switch failed");
-        };
+        harness.switchModelError = new Error("Switch failed");
         await expect(session.setModel!("test/target")).rejects.toThrow("Switch failed");
         expect(session.describePersistence().metadata?.thinkingOptionId).toBe(expected);
         expect(harness.info.model).toEqual({
@@ -707,7 +699,7 @@ describe("OpenCode v2 session lifecycle", () => {
           id: "target",
           ...(expected ? { variant: expected } : {}),
         });
-        harness.api.session.switchModel = switchModel;
+        harness.switchModelError = null;
         harness.api.model.default = async () => ({ location: harness.info.location, data: target });
         await session.setThinkingOption!("unsupported");
         await session.setModel!(null);
@@ -3862,6 +3854,15 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
       await session.close();
     }
   }
+
+  test("a held session read reports the original lookup failure", async () => {
+    const harness = new V2Harness();
+    const error = new Error("session lookup failed");
+    harness.sessionGetError = error;
+    const held = harness.holdNextSessionRead();
+    const read = harness.api.session.get({ sessionID: harness.info.id });
+    await Promise.all([expect(read).rejects.toBe(error), expect(held.started).rejects.toBe(error)]);
+  });
 
   test("a delayed session read cannot undo a newer mode selection", async () => {
     const harness = new V2Harness();
