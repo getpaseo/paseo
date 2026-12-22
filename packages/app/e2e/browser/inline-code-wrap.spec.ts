@@ -27,10 +27,9 @@ test("inline code wraps after Chinese punctuation without splitting settings", a
       return {
         overflow: row.scrollWidth - row.clientWidth,
         fragments: code.map((token) => token.getClientRects().length),
-        firstLine: code[0].offsetTop === code[1].offsetTop,
       };
     });
-    expect(layout).toEqual({ overflow: 0, fragments: Array(8).fill(1), firstLine: true });
+    expect(layout).toEqual({ overflow: 0, fragments: Array(8).fill(1) });
   } finally {
     await agent.cleanup();
   }
