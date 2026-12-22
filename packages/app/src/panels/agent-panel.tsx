@@ -1177,6 +1177,7 @@ function ChatAgentContent({
       handleComposerHeightChange={handleComposerHeightChange}
       handleMessageSent={handleMessageSent}
       sync={viewState.tag === "ready" ? viewState.sync : null}
+      hasHistory={viewState.tag === "ready" && viewState.hasHistory}
       isPaneVisible={isPaneVisible}
       showHistorySyncOverlay={showHistorySyncOverlay}
       cwd={agentState.cwd ?? ""}
@@ -1209,6 +1210,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   handleComposerHeightChange,
   handleMessageSent,
   sync,
+  hasHistory,
   isPaneVisible,
   showHistorySyncOverlay,
   retryTimelineSync,
@@ -1238,6 +1240,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   handleComposerHeightChange: (height: number) => void;
   handleMessageSent: () => void;
   sync: AgentScreenReadySyncState | null;
+  hasHistory: boolean;
   isPaneVisible: boolean;
   showHistorySyncOverlay: boolean;
   retryTimelineSync: () => void;
@@ -1370,6 +1373,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     agentId,
     draft,
     sync,
+    hasHistory,
     isPaneVisible,
     isInitialEntry: routeBottomAnchorRequest?.reason === "initial-entry",
     hasCachedHistory,
@@ -1379,6 +1383,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     onAttentionInputFocus();
     return false;
   }, [onAttentionInputFocus]);
+  // The list places itself at the newest message once, when it mounts, so it mounts with its
+  // messages. Mounted empty, it counts as placed before there is anything to place.
   const streamContent = (
     <View
       testID={`agent-chat-${agentId}`}
@@ -1388,26 +1394,28 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       onStartShouldSetResponderCapture={handleAttentionInteraction}
     >
       {showsComposer ? null : <SheetAgentFacts serverId={serverId} agentId={agentId} />}
-      <RenderProfile id={`AgentStreamSection:${agentId}`}>
-        <AgentStreamSection
-          streamViewRef={streamViewRef}
-          serverId={serverId}
-          workspace={workspace}
-          agentId={agentId}
-          agent={effectiveAgent}
-          draft={draft}
-          routeBottomAnchorRequest={routeBottomAnchorRequest}
-          hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
-          isInitialHistoryLoading={historyPresentation.isInitialHistoryLoading}
-          revealInitialHistory={historyPresentation.revealInitialHistory}
-          suppressInitialHide={historyPresentation.suppressInitialHide}
-          reservesTrack={showsTrack}
-          onInitialHistoryVisibilityChange={historyPresentation.onInitialHistoryVisibilityChange}
-          toast={toastApi}
-          onOpenWorkspaceFile={onOpenWorkspaceFile}
-          onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
-        />
-      </RenderProfile>
+      {draft || hasHistory ? (
+        <RenderProfile id={`AgentStreamSection:${agentId}`}>
+          <AgentStreamSection
+            streamViewRef={streamViewRef}
+            serverId={serverId}
+            workspace={workspace}
+            agentId={agentId}
+            agent={effectiveAgent}
+            draft={draft}
+            routeBottomAnchorRequest={routeBottomAnchorRequest}
+            hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
+            isInitialHistoryLoading={historyPresentation.isInitialHistoryLoading}
+            revealInitialHistory={historyPresentation.revealInitialHistory}
+            suppressInitialHide={historyPresentation.suppressInitialHide}
+            reservesTrack={showsTrack}
+            onInitialHistoryVisibilityChange={historyPresentation.onInitialHistoryVisibilityChange}
+            toast={toastApi}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
+            onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
+          />
+        </RenderProfile>
+      ) : null}
       {showsTrack && !draft ? (
         <AgentTracks agentId={agentId} parentAgentId={parentPillAgentId} />
       ) : null}
@@ -1426,6 +1434,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         serverId={serverId}
         agentId={agentId}
         sync={sync}
+        hasHistory={hasHistory}
         showHistorySyncOverlay={showHistorySyncOverlay}
         showInitialHistoryOverlay={historyPresentation.showInitialHistoryOverlay}
         onRetry={retryTimelineSync}
@@ -1498,6 +1507,7 @@ function useHistoryPresentation({
   agentId,
   draft,
   sync,
+  hasHistory,
   isPaneVisible,
   isInitialEntry,
   hasCachedHistory,
@@ -1507,6 +1517,7 @@ function useHistoryPresentation({
   agentId: string;
   draft: DraftConversation | null;
   sync: AgentScreenReadySyncState | null;
+  hasHistory: boolean;
   isPaneVisible: boolean;
   isInitialEntry: boolean;
   hasCachedHistory: boolean;
@@ -1514,7 +1525,7 @@ function useHistoryPresentation({
 }) {
   const showHistorySyncError = sync?.status === "sync_error";
   const isHistoryUnavailable =
-    (sync?.status === "reconnecting" || sync?.status === "sync_error") && sync.replacesHistory;
+    !hasHistory && (sync?.status === "reconnecting" || sync?.status === "sync_error");
   const isInitialHistoryLoading =
     isInitialEntry && !hasCachedHistory && !showHistorySyncError && !isHistoryUnavailable;
   // A hidden pane reports no sync progress, but keeps what it shows in place of history.
@@ -1641,6 +1652,7 @@ function ChatHistoryStatus({
   serverId,
   agentId,
   sync,
+  hasHistory,
   showHistorySyncOverlay,
   showInitialHistoryOverlay,
   onRetry,
@@ -1648,12 +1660,13 @@ function ChatHistoryStatus({
   serverId: string;
   agentId: string;
   sync: AgentScreenReadySyncState | null;
+  hasHistory: boolean;
   showHistorySyncOverlay: boolean;
   showInitialHistoryOverlay: boolean;
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
-  if (sync?.status === "reconnecting" && sync.replacesHistory) {
+  if (sync?.status === "reconnecting" && !hasHistory) {
     return (
       <View style={styles.historySyncOverlay} testID="agent-history-offline">
         <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
@@ -1661,7 +1674,7 @@ function ChatHistoryStatus({
       </View>
     );
   }
-  if (sync?.status === "sync_error" && sync.replacesHistory) {
+  if (sync?.status === "sync_error" && !hasHistory) {
     return (
       <View style={styles.historySyncOverlay}>
         <TimelineSyncErrorCallout

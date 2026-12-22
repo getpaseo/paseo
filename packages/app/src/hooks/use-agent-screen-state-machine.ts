@@ -65,18 +65,17 @@ export interface AgentScreenMachineMemory {
   hasRenderedReady: boolean;
   lastReadyAgent: AgentScreenAgent | null;
   hadInitialSyncFailure: boolean;
+  hasHistory: boolean;
 }
 
 export type AgentScreenReadySyncState =
   | { status: "idle" }
-  // `replacesHistory`: none of the chat's history has arrived, so the pane reports this state
-  // where the history would be.
-  | { status: "reconnecting"; replacesHistory: boolean }
+  | { status: "reconnecting" }
   | {
       status: "catching_up";
       ui: "overlay" | "status" | "silent";
     }
-  | { status: "sync_error"; isRetrying: boolean; replacesHistory: boolean; message: string | null };
+  | { status: "sync_error"; isRetrying: boolean; message: string | null };
 
 export type AgentScreenViewState =
   | {
@@ -97,6 +96,11 @@ export type AgentScreenViewState =
       agent: AgentScreenAgent;
       source: "authoritative" | "optimistic" | "stale";
       sync: AgentScreenReadySyncState;
+      /**
+       * There is history to show, or the host said there is none. Until then the pane has nothing
+       * to put in the chat list. Stays true for the visit, so a chat on screen never goes away.
+       */
+      hasHistory: boolean;
       isArchiving: boolean;
     };
 
@@ -178,14 +182,12 @@ function resolveAgentScreenSync(args: {
   if (input.isConnectionRefused) {
     return { status: "idle" };
   }
-  // A chat being created shows the prompt that created it.
-  const replacesHistory = !input.hasHydratedHistoryBefore && !hasOptimisticCreateContinuity(input);
   // A reconnected chat is not back until the daemon answers whether it is current.
   if (
     (!input.isConnected || input.visibilityCatchUpStatus === "reattaching") &&
     !input.isArchived
   ) {
-    return { status: "reconnecting", replacesHistory };
+    return { status: "reconnecting" };
   }
   const lookupError =
     input.missingAgentState.kind === "error" ? input.missingAgentState.message : null;
@@ -197,7 +199,6 @@ function resolveAgentScreenSync(args: {
     return {
       status: "sync_error",
       isRetrying: input.visibilityCatchUpStatus === "retrying",
-      replacesHistory,
       message: lookupError ?? input.visibilityCatchUpError,
     };
   }
@@ -230,6 +231,9 @@ export function deriveAgentScreenViewState({
     hasRenderedReady: memory.hasRenderedReady,
     lastReadyAgent: memory.lastReadyAgent,
     hadInitialSyncFailure: memory.hadInitialSyncFailure,
+    // A chat being created shows the prompt that created it.
+    hasHistory:
+      memory.hasHistory || input.hasHydratedHistoryBefore || hasOptimisticCreateContinuity(input),
   };
 
   updateInitialSyncFailureMemory({ input, nextMemory });
@@ -309,6 +313,7 @@ export function deriveAgentScreenViewState({
       agent: displayAgent,
       source,
       sync,
+      hasHistory: nextMemory.hasHistory,
       isArchiving: input.isArchivingCurrentAgent,
     },
     memory: nextMemory,
@@ -327,6 +332,7 @@ export function useAgentScreenStateMachine({
     hasRenderedReady: false,
     lastReadyAgent: null,
     hadInitialSyncFailure: false,
+    hasHistory: false,
   });
 
   if (routeKeyRef.current !== routeKey) {
@@ -335,6 +341,7 @@ export function useAgentScreenStateMachine({
       hasRenderedReady: false,
       lastReadyAgent: null,
       hadInitialSyncFailure: false,
+      hasHistory: false,
     };
   }
 

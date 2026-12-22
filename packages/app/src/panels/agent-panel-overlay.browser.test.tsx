@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
+import { Platform } from "react-native";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
@@ -20,6 +21,7 @@ import { createTestIdleAgent } from "@/test/agent";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 import { testPane } from "@/test/pane";
 import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
+import type { StreamItem } from "@/types/stream";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
@@ -103,6 +105,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  (Platform as { OS: string }).OS = ORIGINAL_PLATFORM;
   if (root) {
     await act(async () => {
       root?.unmount();
@@ -194,6 +197,93 @@ async function renderAgentPanel() {
   });
 }
 
+const HISTORY_LENGTH = 30;
+const EMPTY_CHAT_LINE = i18n.t("agentStream.empty");
+
+function makeHistory(): StreamItem[] {
+  return Array.from({ length: HISTORY_LENGTH }, (_, index) => ({
+    kind: "user_message" as const,
+    id: `msg-${index}`,
+    // Heights vary, so where the list ends is only known once its rows are measured.
+    text: `Message ${index + 1}\n${"One more line of the prompt.\n".repeat(index % 7)}`,
+    timestamp: new Date(Date.UTC(2026, 3, 20, 0, index)),
+  }));
+}
+
+async function deliverHistory(items: StreamItem[]) {
+  await act(async () => {
+    useSessionStore.getState().applyAgentTimelineResponseState(SERVER_ID, AGENT_ID, {
+      items,
+      head: [],
+      range: null,
+      older: "none",
+      newer: false,
+      synchronized: true,
+      acknowledgedClientMessageIds: [],
+    });
+  });
+}
+
+function findChatList(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
+}
+
+function distanceFromNewestMessage(): number {
+  const list = findChatList();
+  if (!list) return Number.POSITIVE_INFINITY;
+  return list.scrollHeight - list.clientHeight - list.scrollTop;
+}
+
+const ORIGINAL_PLATFORM = Platform.OS;
+
+/** Draws the chat with that platform's list. The rest of the panel stays the web one. */
+function setChatListPlatform(platform: string) {
+  (Platform as { OS: string }).OS = platform;
+}
+
+async function settleFrames(count: number) {
+  await act(async () => {
+    for (let frame = 0; frame < count; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  });
+}
+
+describe("AgentPanel first visit to a chat with no local history", () => {
+  // A list mounted before its messages has spent its initial placement by the time they arrive.
+  it.each(["android", "ios", "web"])(
+    "opens at the newest message once the history arrives (%s list)",
+    async (platform) => {
+      setChatListPlatform(platform);
+      await renderAgentPanel();
+      await settleFrames(30);
+      await expect.element(page.getByTestId("message-input-root")).toBeVisible();
+      await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
+
+      await deliverHistory(makeHistory());
+
+      await expect
+        .element(page.getByTestId(`agent-chat-${AGENT_ID}`))
+        .toHaveAttribute("aria-busy", "false");
+      await settleFrames(30);
+      expect(findChatList()!.scrollHeight).toBeGreaterThan(findChatList()!.clientHeight);
+      expect(distanceFromNewestMessage()).toBeLessThanOrEqual(1);
+      await expect.element(page.getByText(`Message ${HISTORY_LENGTH}`)).toBeInViewport();
+    },
+  );
+
+  it("invites a first message only once the chat's empty history arrives", async () => {
+    setChatListPlatform("android");
+    await renderAgentPanel();
+    await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
+    expect(page.getByText(EMPTY_CHAT_LINE).query()).toBeNull();
+
+    await deliverHistory([]);
+
+    await expect.element(page.getByText(EMPTY_CHAT_LINE)).toBeVisible();
+  });
+});
+
 describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
   it("keeps the composer uncovered, interactive, and showing the known model while history and provider snapshots are pending", async () => {
     await renderAgentPanel();
@@ -230,6 +320,8 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
       disconnectHost();
     });
 
+    // Unlike the web list, the native one invites a first message even above a composer.
+    setChatListPlatform("android");
     await renderAgentPanel();
 
     const placeholder = page.getByTestId("agent-history-offline");
@@ -240,13 +332,8 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
     await expect.element(page.getByTestId("message-input-root")).toBeVisible();
     expect(page.getByTestId("agent-history-overlay").query()).toBeNull();
     expect(page.getByTestId("agent-reconnecting-toast").query()).toBeNull();
-    // Nothing has loaded, so the empty-chat line must be covered.
-    const emptyLine = page.getByText("No messages yet").query();
-    if (emptyLine) {
-      const rect = emptyLine.getBoundingClientRect();
-      const topmost = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-      expect(placeholder.element().contains(topmost)).toBe(true);
-    }
+    // Nothing has loaded, so the chat must not claim to be empty.
+    expect(page.getByText(EMPTY_CHAT_LINE).query()).toBeNull();
   });
 
   it("reports a failed first load over the history with the host's reason and a retry", async () => {

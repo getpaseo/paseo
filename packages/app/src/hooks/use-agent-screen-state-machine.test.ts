@@ -78,6 +78,7 @@ function createBaseMemory(
     hasRenderedReady: false,
     lastReadyAgent: null,
     hadInitialSyncFailure: false,
+    hasHistory: false,
     ...overrides,
   };
 }
@@ -264,9 +265,9 @@ describe("deriveAgentScreenViewState", () => {
     expect(ready.sync).toEqual({
       status: "sync_error",
       isRetrying: false,
-      replacesHistory: true,
       message: "already has an active writer",
     });
+    expect(ready.hasHistory).toBe(false);
     expect(result.memory.hadInitialSyncFailure).toBe(true);
   });
 
@@ -295,7 +296,8 @@ describe("deriveAgentScreenViewState", () => {
     });
 
     const ready = expectReadyState(result.state);
-    expect(ready.sync).toEqual({ status: "reconnecting", replacesHistory: true });
+    expect(ready.sync).toEqual({ status: "reconnecting" });
+    expect(ready.hasHistory).toBe(false);
   });
 
   it.each([
@@ -315,10 +317,9 @@ describe("deriveAgentScreenViewState", () => {
       memory: createBaseMemory(),
     });
 
-    expect(expectReadyState(result.state).sync).toEqual({
-      status: "reconnecting",
-      replacesHistory: false,
-    });
+    const ready = expectReadyState(result.state);
+    expect(ready.sync).toEqual({ status: "reconnecting" });
+    expect(ready.hasHistory).toBe(true);
   });
 
   it("keeps sync errors non-blocking once the screen was ready", () => {
@@ -455,6 +456,21 @@ describe("deriveAgentScreenViewState", () => {
     expect(ready.sync.status).toBe("idle");
   });
 
+  it("keeps a chat's history up when the creation that seeded it ends first", () => {
+    const agent = createAgent("agent-1");
+    const creating = deriveAgentScreenViewState({
+      input: { ...createBaseInput(), agent, continuity: { kind: "optimistic-create", agent } },
+      memory: createBaseMemory(),
+    });
+    const created = deriveAgentScreenViewState({
+      input: { ...createBaseInput(), agent, needsAuthoritativeSync: true },
+      memory: creating.memory,
+    });
+
+    expect(expectReadyState(creating.state).hasHistory).toBe(true);
+    expect(expectReadyState(created.state).hasHistory).toBe(true);
+  });
+
   it("renders a known agent on first entry while its history loads", () => {
     const memory = createBaseMemory();
     const input: AgentScreenMachineInput = {
@@ -470,6 +486,7 @@ describe("deriveAgentScreenViewState", () => {
 
     expect(ready.source).toBe("authoritative");
     expect(ready.sync).toEqual({ status: "catching_up", ui: "overlay" });
+    expect(ready.hasHistory).toBe(false);
   });
 
   it.each(["error", "retrying"] as const)("shows archived history sync %s", (status) => {
@@ -486,7 +503,6 @@ describe("deriveAgentScreenViewState", () => {
     expect(expectReadyState(result.state).sync).toEqual({
       status: "sync_error",
       isRetrying: status === "retrying",
-      replacesHistory: false,
       message: null,
     });
   });
@@ -543,7 +559,7 @@ describe("deriveAgentScreenViewState", () => {
       }).state,
     );
 
-    expect(ready.sync).toEqual({ status: "reconnecting", replacesHistory: false });
+    expect(ready.sync).toEqual({ status: "reconnecting" });
   });
 
   it("keeps the blocking overlay while a chat with nothing cached is checked", () => {
