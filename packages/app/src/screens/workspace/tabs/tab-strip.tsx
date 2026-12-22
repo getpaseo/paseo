@@ -715,9 +715,11 @@ export function TabStrip({
 
   const sortableItemStyle = useMemo(
     () => ({
-      minWidth: TAB_MIN_WIDTH + TAB_CHIP_GAP,
-      maxWidth: TAB_MAX_WIDTH + TAB_CHIP_GAP,
+      minWidth: TAB_MIN_WIDTH,
+      maxWidth: TAB_MAX_WIDTH,
       flexShrink: allowShrink ? 1 : 0,
+      marginLeft: TAB_CHIP_GAP / 2,
+      marginRight: TAB_CHIP_GAP / 2,
     }),
     [allowShrink],
   );
@@ -739,7 +741,6 @@ export function TabStrip({
           resolvePresentation={resolvePresentation}
           isFocused={isFocused}
           isDragging={isActive}
-          allowShrink={allowShrink}
           index={index}
           tabCount={tabs.length}
           allowCloseButton={layout.closeButtonPolicy === "all"}
@@ -756,7 +757,6 @@ export function TabStrip({
     },
     [
       activeDragTabId,
-      allowShrink,
       isFocused,
       layout.closeButtonPolicy,
       onClose,
@@ -879,7 +879,6 @@ function TabSlot({
   resolvePresentation,
   isFocused,
   isDragging,
-  allowShrink,
   index,
   tabCount,
   allowCloseButton,
@@ -896,7 +895,6 @@ function TabSlot({
   resolvePresentation: TabPresentationResolver;
   isFocused: boolean;
   isDragging: boolean;
-  allowShrink: boolean;
   index: number;
   tabCount: number;
   allowCloseButton: boolean;
@@ -910,7 +908,7 @@ function TabSlot({
   showDropIndicatorAfter: boolean;
 }) {
   return (
-    <View style={[styles.tabSlot, allowShrink ? styles.tabSlotShrink : styles.tabSlotFixed]}>
+    <View style={styles.tabSlot}>
       {showDropIndicatorBefore ? (
         <View style={[styles.tabDropIndicator, styles.tabDropIndicatorBefore]} />
       ) : null}
@@ -1025,17 +1023,10 @@ const styles = StyleSheet.create((theme) => ({
   tabSlot: {
     position: "relative",
     overflow: "visible",
-    marginHorizontal: TAB_CHIP_GAP / 2,
     flexDirection: "row",
-    flexGrow: 0,
-    minWidth: TAB_MIN_WIDTH,
-    maxWidth: TAB_MAX_WIDTH,
-  },
-  tabSlotShrink: {
+    flexGrow: 1,
     flexShrink: 1,
-  },
-  tabSlotFixed: {
-    flexShrink: 0,
+    minWidth: 0,
   },
   tabHandle: {
     flexDirection: "row",

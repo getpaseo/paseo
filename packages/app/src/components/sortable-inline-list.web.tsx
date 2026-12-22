@@ -22,6 +22,8 @@ export interface SortableInlineItemStyle {
   minWidth?: number;
   maxWidth?: number;
   flexShrink?: number;
+  marginLeft?: number;
+  marginRight?: number;
 }
 
 const restrictToHorizontalAxis: Modifier = ({ transform }) => ({
@@ -87,10 +89,13 @@ function SortableItem<T>({
   const style = useMemo(
     () => ({
       display: "flex" as const,
+      flexDirection: "row" as const,
       flexGrow: 0,
       flexShrink: itemStyle?.flexShrink,
       minWidth: itemStyle?.minWidth,
       maxWidth: itemStyle?.maxWidth,
+      marginLeft: itemStyle?.marginLeft,
+      marginRight: itemStyle?.marginRight,
       transform: combinedTransform || undefined,
       transition,
       opacity: computeDragOpacity(Boolean(externalDndContext), isDragging),
@@ -104,6 +109,8 @@ function SortableItem<T>({
       itemStyle?.flexShrink,
       itemStyle?.minWidth,
       itemStyle?.maxWidth,
+      itemStyle?.marginLeft,
+      itemStyle?.marginRight,
     ],
   );
 

@@ -161,6 +161,7 @@ function makeLabelResolver(labels: Record<string, string>): TabPresentationResol
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
+let activeModel: ReturnType<typeof createTestWorkspaceScreenModel> | null = null;
 
 beforeEach(() => {
   ensurePanelsRegistered();
@@ -179,14 +180,12 @@ afterEach(async () => {
       root?.unmount();
     });
   }
+  activeModel?.dispose();
+  activeModel = null;
   container?.remove();
   root = null;
   container = null;
-  useSessionStore.setState((state) => {
-    const next = { ...state.sessions };
-    delete next[SERVER_ID];
-    return { sessions: next };
-  });
+  useSessionStore.getState().clearSession(SERVER_ID);
 });
 
 function StripTestProviders({
@@ -233,6 +232,7 @@ describe("Workspace tab bar Commit 1 rendering (zero blank frames)", () => {
   it("renders all known WorkspaceTabs chips with real titles on Commit 1 before any layout effect or onLayout", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const model = createTestWorkspaceScreenModel(WORKSPACE);
+    activeModel = model;
     const tabs: WorkspaceTabsProps["tabs"] = [
       {
         key: "agent_agent-perf",
@@ -288,7 +288,6 @@ describe("Workspace tab bar Commit 1 rendering (zero blank frames)", () => {
     expect(perfChip?.textContent).toContain("Performance Lead");
     expect(fileChip?.textContent).toContain("notes.md");
     expect(newTabChip?.textContent).toContain("New tab");
-    model.dispose();
   });
 
   it("renders all TabStrip chips on Commit 1 in both fitting and overflowing widths without onLayout measurements", async () => {

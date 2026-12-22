@@ -1,13 +1,10 @@
-/**
- * @vitest-environment jsdom
- */
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
@@ -15,85 +12,53 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
-import { testPane } from "@/test/pane";
-import {
-  HostRuntimeStoreProvider,
-  type HostRuntimeSnapshot,
-  type HostRuntimeStore,
-} from "@/runtime/host-runtime";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { useSessionStore, type Agent, type SessionState } from "@/stores/session-store";
+import { useSessionStore, type Agent } from "@/stores/session-store";
+import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
+import { testPane } from "@/test/pane";
 import { TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
+import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-if (typeof globalThis.ResizeObserver === "undefined") {
-  class StubResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  Object.assign(globalThis, { ResizeObserver: StubResizeObserver });
-}
-if (typeof globalThis.CSS === "undefined") {
-  Object.assign(globalThis, { CSS: { highlights: new Map() } });
-}
-
 const SERVER_ID = "srv-overlay-scope";
 const AGENT_ID = "agent-overlay-scope";
 const WORKSPACE = workspaceRef(SERVER_ID, "ws-overlay-scope");
-const NOOP_UNSUBSCRIBE = () => {};
+const NOOP = () => {};
+const SHEET_PANE_HOST = { isWorkspaceFocused: true };
+const AGENT_TARGET = { kind: "agent" as const, agentId: AGENT_ID };
 const SURFACE: ConversationSurface = {
-  kind: "embed",
-  id: "embed-agent-1",
-  composer: { inputMode: "chat", placeholder: undefined },
-  isActive: true,
-  claimFocus: NOOP_UNSUBSCRIBE,
+  kind: "pane",
+  id: "tab-agent-1",
+  host: "main",
 };
 const PANE_FOCUS_VALUE = {
   isWorkspaceFocused: true,
   isPaneFocused: true,
   isInteractive: true,
-  focusPane: NOOP_UNSUBSCRIBE,
+  focusPane: NOOP,
 };
 
-function createFakeHostRuntimeStore(client: DaemonClient): HostRuntimeStore {
-  const snapshot: HostRuntimeSnapshot = {
-    serverId: SERVER_ID,
-    connectionStatus: "online",
-    isConnected: true,
-    client,
-    lastError: null,
-    helloRejection: null,
-    activeConnectionId: "conn-1",
-    connectionEpoch: 1,
-    hasConnectedOnce: true,
-  } as unknown as HostRuntimeSnapshot;
-  const hosts = [
-    {
-      serverId: SERVER_ID,
-      hostname: "devbox",
-      label: "devbox",
-      connections: [],
-    },
-  ];
-  return {
-    subscribe: () => NOOP_UNSUBSCRIBE,
-    subscribeHosts: () => NOOP_UNSUBSCRIBE,
-    subscribeConnectionStatus: () => NOOP_UNSUBSCRIBE,
-    on: () => NOOP_UNSUBSCRIBE,
-    getSnapshot: (id: string) => (id === SERVER_ID ? snapshot : null),
-    getHosts: () => hosts,
-    getConnectionStatus: (id: string) => (id === SERVER_ID ? "online" : "offline"),
-    getConnectionStatusSince: () => 0,
-    getLastError: () => null,
-    getHelloRejection: () => null,
-  } as unknown as HostRuntimeStore;
-}
+const PENDING_TIMELINE: ViewedTimelineOwner = {
+  getAgentTimelineStatus: () => "pending",
+  getAgentTimelineError: () => null,
+  subscribe: () => NOOP,
+  replaceVisibleAgentIds: NOOP,
+  replaceOpenTabAgentIds: NOOP,
+  retryVisibleAgentTimeline: NOOP,
+  setActive: NOOP,
+  setConnected: NOOP,
+  recoverGap: NOOP,
+  dispose: NOOP,
+  applyTimelineResponse: () => "discarded",
+  applyStreamEvent: NOOP,
+  flushStreamAgent: NOOP,
+};
 
 function makeAgent(): Agent {
   const now = new Date();
@@ -107,6 +72,11 @@ function makeAgent(): Agent {
     title: "Cold History Agent",
     turn: TURN_LIVENESS_IDLE,
     model: "claude-opus-4-6",
+    runtimeInfo: {
+      provider: "claude",
+      sessionId: null,
+      model: "claude-opus-4-6",
+    },
     createdAt: now,
     updatedAt: now,
     lastUserMessageAt: null,
@@ -130,52 +100,46 @@ function makeAgent(): Agent {
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
-let fakeRuntimeStore: HostRuntimeStore | null = null;
+let runtimeStore: HostRuntimeStore | null = null;
+let workspaceModel: ReturnType<typeof createTestWorkspaceScreenModel> | null = null;
 
-beforeEach(() => {
-  const fakeClient = {
-    getProvidersSnapshot: () => new Promise(() => {}),
-    fetchAgentTimeline: () => new Promise(() => {}),
-    subscribeAgent: () => NOOP_UNSUBSCRIBE,
-    subscribeRawMessages: () => NOOP_UNSUBSCRIBE,
-    subscribeConnectionStatus: () => NOOP_UNSUBSCRIBE,
-    on: () => NOOP_UNSUBSCRIBE,
-  } as unknown as DaemonClient;
-  fakeRuntimeStore = createFakeHostRuntimeStore(fakeClient);
+beforeEach(async () => {
+  await page.viewport(1280, 800);
+  const client = createConnectedHostClient({
+    serverId: SERVER_ID,
+    features: { providersSnapshot: true },
+    answers: {
+      getProvidersSnapshot: () => new Promise(() => {}),
+    },
+  });
+  runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client });
+  workspaceModel = createTestWorkspaceScreenModel(WORKSPACE);
 
   const store = useSessionStore.getState();
-  store.initializeSession(SERVER_ID, fakeClient, 1);
+  store.initializeSession(SERVER_ID, client, 1);
   const agent = makeAgent();
   store.setAgents(SERVER_ID, new Map([[agent.id, agent]]));
+  store.updateSessionServerInfo(SERVER_ID, {
+    serverId: SERVER_ID,
+    hostname: "devbox",
+    version: "0.22.3",
+    features: { providersSnapshot: true },
+  });
+  store.setViewedTimelineSync(SERVER_ID, PENDING_TIMELINE);
   useSessionStore.setState((state) => ({
     sessions: {
       ...state.sessions,
       [SERVER_ID]: {
         ...state.sessions[SERVER_ID],
         agentHistorySyncGeneration: new Map([[AGENT_ID, 0]]),
-        viewedTimelineSync: {
-          replaceVisibleAgentIds: () => {},
-          subscribe: () => NOOP_UNSUBSCRIBE,
-          getAgentTimelineStatus: () => "pending",
-          getAgentTimelineError: () => null,
-          retryVisibleAgentTimeline: () => {},
-        } as unknown as SessionState["viewedTimelineSync"],
-        serverInfo: {
-          serverId: SERVER_ID,
-          hostname: "devbox",
-          version: "0.22.3",
-          capabilities: {
-            supportedProviders: ["claude"],
-          },
-          features: {
-            providersSnapshot: true,
-          },
-        },
       },
     },
   }));
 
   container = document.createElement("div");
+  container.style.width = "800px";
+  container.style.height = "600px";
+  container.style.display = "flex";
   document.body.appendChild(container);
   root = createRoot(container);
 });
@@ -186,32 +150,28 @@ afterEach(async () => {
       root?.unmount();
     });
   }
+  workspaceModel?.dispose();
+  workspaceModel = null;
   container?.remove();
   root = null;
   container = null;
-  fakeRuntimeStore = null;
-  useSessionStore.setState((state) => {
-    const next = { ...state.sessions };
-    delete next[SERVER_ID];
-    return { sessions: next };
-  });
+  runtimeStore?.syncHosts([]);
+  runtimeStore = null;
+  useSessionStore.getState().clearSession(SERVER_ID);
 });
-
-const SHEET_PANE_HOST = { isWorkspaceFocused: true };
-const AGENT_TARGET = { kind: "agent" as const, agentId: AGENT_ID };
 
 function AppTestProviders({
   queryClient,
-  runtimeStore,
+  hostRuntime,
   children,
 }: {
   queryClient: QueryClient;
-  runtimeStore: HostRuntimeStore;
+  hostRuntime: HostRuntimeStore;
   children: React.ReactNode;
 }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <HostRuntimeStoreProvider store={runtimeStore}>
+      <HostRuntimeStoreProvider store={hostRuntime}>
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <ToastProvider>
@@ -247,14 +207,13 @@ function WorkspacePaneTestProviders({
 }
 
 describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
-  it("scopes the history loading overlay to the chat stream container and does not cover composerSection", async () => {
+  it("keeps the composer uncovered, interactive, and showing the known model while history and provider snapshots are pending", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const model = createTestWorkspaceScreenModel(WORKSPACE);
 
     await act(async () => {
       root?.render(
-        <AppTestProviders queryClient={queryClient} runtimeStore={fakeRuntimeStore!}>
-          <WorkspacePaneTestProviders model={model}>
+        <AppTestProviders queryClient={queryClient} hostRuntime={runtimeStore!}>
+          <WorkspacePaneTestProviders model={workspaceModel!}>
             <PaneFocusProvider value={PANE_FOCUS_VALUE}>
               <PaneProvider
                 {...testPane({
@@ -277,23 +236,26 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
       );
     });
 
-    const overlayInner = container?.querySelector(
-      '[data-testid="agent-history-overlay"], [data-testid="agent-initial-fill"]',
-    );
-    expect(overlayInner).not.toBeNull();
+    const overlay = page.getByTestId("agent-history-overlay");
+    const composerRoot = page.getByTestId("message-input-root");
+    const modelTrigger = page.getByTestId("combined-model-selector");
 
-    // ChatHistoryLoadingOverlay renders <View style={styles.historySyncOverlay}><LoadingState testID="..." /></View>.
-    // Its positioning container is the parent of the absolute overlay wrapper.
-    const overlayWrapper = overlayInner?.parentElement;
-    const overlayPositioningContainer = overlayWrapper?.parentElement;
-    expect(overlayPositioningContainer).not.toBeNull();
+    await expect.element(overlay).toBeVisible();
+    await expect.element(composerRoot).toBeVisible();
+    await expect.element(modelTrigger).toHaveTextContent("claude-opus-4-6");
 
-    const composerToolbar = container?.querySelector('[data-testid="agent-controls-toolbar"]');
-    expect(composerToolbar).not.toBeNull();
+    // The overlay must sit strictly above the composer rather than covering it.
+    const overlayRect = overlay.element().getBoundingClientRect();
+    const composerRect = composerRoot.element().getBoundingClientRect();
+    expect(overlayRect.height).toBeGreaterThan(0);
+    expect(composerRect.height).toBeGreaterThan(0);
+    expect(overlayRect.bottom).toBeLessThanOrEqual(composerRect.top + 1);
 
-    // The overlay's positioning container must cover only the chat stream container (dockContent),
-    // NOT an ancestor that also contains composerSection.
-    expect(overlayPositioningContainer?.contains(composerToolbar ?? null)).toBe(false);
-    model.dispose();
+    // Clicking and typing into the composer succeeds while the history overlay is still mounted.
+    const textbox = composerRoot.getByRole("textbox");
+    await userEvent.click(textbox);
+    await userEvent.type(textbox, "Follow-up prompt");
+    await expect.element(textbox).toHaveValue("Follow-up prompt");
+    await expect.element(overlay).toBeVisible();
   });
 });

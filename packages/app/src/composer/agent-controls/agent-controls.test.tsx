@@ -3,7 +3,6 @@
  */
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
@@ -13,53 +12,16 @@ import { AgentControls } from "@/composer/agent-controls";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
-import {
-  HostRuntimeStoreProvider,
-  type HostRuntimeSnapshot,
-  type HostRuntimeStore,
-} from "@/runtime/host-runtime";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 import { TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const SERVER_ID = "srv-model-pill-loading";
 const AGENT_ID = "agent-known-model";
-const NOOP_UNSUBSCRIBE = () => {};
-
-function createFakeHostRuntimeStore(client: DaemonClient): HostRuntimeStore {
-  const snapshot: HostRuntimeSnapshot = {
-    serverId: SERVER_ID,
-    connectionStatus: "online",
-    isConnected: true,
-    client,
-    lastError: null,
-    helloRejection: null,
-    activeConnectionId: "conn-1",
-    connectionEpoch: 1,
-    hasConnectedOnce: true,
-  } as unknown as HostRuntimeSnapshot;
-  const hosts = [
-    {
-      serverId: SERVER_ID,
-      hostname: "devbox",
-      label: "devbox",
-      connections: [],
-    },
-  ];
-  return {
-    subscribe: () => NOOP_UNSUBSCRIBE,
-    subscribeHosts: () => NOOP_UNSUBSCRIBE,
-    subscribeConnectionStatus: () => NOOP_UNSUBSCRIBE,
-    getSnapshot: (id: string) => (id === SERVER_ID ? snapshot : null),
-    getHosts: () => hosts,
-    getConnectionStatus: (id: string) => (id === SERVER_ID ? "online" : "offline"),
-    getConnectionStatusSince: () => 0,
-    getLastError: () => null,
-    getHelloRejection: () => null,
-  } as unknown as HostRuntimeStore;
-}
 
 function makeAgent(overrides: Partial<Agent> = {}): Agent {
   const now = new Date();
@@ -102,37 +64,31 @@ function makeAgent(overrides: Partial<Agent> = {}): Agent {
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
-let fakeRuntimeStore: HostRuntimeStore | null = null;
+let runtimeStore: HostRuntimeStore | null = null;
 
-beforeEach(() => {
-  const pendingSnapshotClient = {
-    getProvidersSnapshot: () => new Promise(() => {}),
-  } as unknown as DaemonClient;
-  fakeRuntimeStore = createFakeHostRuntimeStore(pendingSnapshotClient);
+beforeEach(async () => {
+  const pendingSnapshotClient = createConnectedHostClient({
+    serverId: SERVER_ID,
+    features: { providersSnapshot: true },
+    answers: {
+      getProvidersSnapshot: () => new Promise(() => {}),
+    },
+  });
+  runtimeStore = await connectHostRuntime({
+    serverId: SERVER_ID,
+    client: pendingSnapshotClient,
+  });
 
   const store = useSessionStore.getState();
   store.initializeSession(SERVER_ID, pendingSnapshotClient, 1);
   const agent = makeAgent();
   store.setAgents(SERVER_ID, new Map([[agent.id, agent]]));
-  useSessionStore.setState((state) => ({
-    sessions: {
-      ...state.sessions,
-      [SERVER_ID]: {
-        ...state.sessions[SERVER_ID],
-        serverInfo: {
-          serverId: SERVER_ID,
-          hostname: "devbox",
-          version: "0.22.3",
-          capabilities: {
-            supportedProviders: ["claude"],
-          },
-          features: {
-            providersSnapshot: true,
-          },
-        },
-      },
-    },
-  }));
+  store.updateSessionServerInfo(SERVER_ID, {
+    serverId: SERVER_ID,
+    hostname: "devbox",
+    version: "0.22.3",
+    features: { providersSnapshot: true },
+  });
 
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -148,26 +104,23 @@ afterEach(async () => {
   container?.remove();
   root = null;
   container = null;
-  fakeRuntimeStore = null;
-  useSessionStore.setState((state) => {
-    const next = { ...state.sessions };
-    delete next[SERVER_ID];
-    return { sessions: next };
-  });
+  runtimeStore?.syncHosts([]);
+  runtimeStore = null;
+  useSessionStore.getState().clearSession(SERVER_ID);
 });
 
 function AgentControlsTestProviders({
   queryClient,
-  runtimeStore,
+  hostRuntime,
   children,
 }: {
   queryClient: QueryClient;
-  runtimeStore: HostRuntimeStore;
+  hostRuntime: HostRuntimeStore;
   children: React.ReactNode;
 }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <HostRuntimeStoreProvider store={runtimeStore}>
+      <HostRuntimeStoreProvider store={hostRuntime}>
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <ToastProvider>
@@ -186,7 +139,7 @@ describe("AgentControls model pill", () => {
 
     await act(async () => {
       root?.render(
-        <AgentControlsTestProviders queryClient={queryClient} runtimeStore={fakeRuntimeStore!}>
+        <AgentControlsTestProviders queryClient={queryClient} hostRuntime={runtimeStore!}>
           <ViewportProvider>
             <CommandCenterProvider>
               <AgentControls showToolbar serverId={SERVER_ID} agentId={AGENT_ID} />
