@@ -9,7 +9,7 @@ import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { mouse, resizeTo } from "@/test/resize";
+import { mouse, nextFrames, resizeTo } from "@/test/resize";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { SplitNode } from "@/stores/workspace-layout-store";
 import { SplitLayout } from "./split-layout";
@@ -301,6 +301,34 @@ describe("split divider", () => {
     const divider = find("workspace-split-resize-handle");
     expect(divider.getBoundingClientRect().width).toBe(1);
     expect(getComputedStyle(divider).backgroundColor).toBe(BORDER);
+  });
+
+  it("undoes a horizontal document scroll during a drag without a pointer move", async () => {
+    await mount(SPLIT);
+    const grip = find("workspace-split-resize-handle").getBoundingClientRect();
+    const x = grip.x + grip.width / 2;
+    const y = grip.y + grip.height / 2;
+    // Programmatic overflow simulates Chrome scrolling the document during a drag.
+    const overflow = document.createElement("div");
+    overflow.style.cssText = "position: absolute; left: 0; width: 200vw; height: 1px";
+    document.body.appendChild(overflow);
+    try {
+      await mouse("mouseMoved", x, y, 0);
+      await mouse("mousePressed", x, y);
+      try {
+        window.scrollTo(80, 0);
+        expect(window.scrollX).toBe(80);
+        await expect.poll(() => window.scrollX).toBe(0);
+      } finally {
+        await mouse("mouseReleased", x, y);
+      }
+      window.scrollTo(80, 0);
+      await nextFrames();
+      expect(window.scrollX).toBe(80);
+    } finally {
+      window.scrollTo(0, 0);
+      overflow.remove();
+    }
   });
 });
 

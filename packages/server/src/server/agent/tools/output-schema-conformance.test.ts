@@ -468,6 +468,7 @@ function createConformanceDeps(options?: {
     },
   ];
   const providerSnapshotManager = {
+    listRegisteredProviderIds: () => providerEntries.map((entry) => entry.provider),
     listProviders: async () => providerEntries,
     getProvider: async ({ provider }) =>
       providerEntries.find((entry) => entry.provider === provider) ?? providerEntries[0],
@@ -478,7 +479,11 @@ function createConformanceDeps(options?: {
     }),
   } satisfies Pick<
     ProviderSnapshotManager,
-    "listProviders" | "getProvider" | "listModels" | "resolveCreateConfig"
+    | "listRegisteredProviderIds"
+    | "listProviders"
+    | "getProvider"
+    | "listModels"
+    | "resolveCreateConfig"
   > as unknown as ProviderSnapshotManager;
 
   const workspaceRegistry = {

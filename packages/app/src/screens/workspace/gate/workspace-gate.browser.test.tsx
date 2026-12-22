@@ -5,10 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { FirstContent, SwitchDestination } from "@/mobile-panels/switch-cover";
-import {
-  createPostUnarchiveRevealHolds,
-  usePostUnarchiveRevealHold,
-} from "@/screens/workspace/post-unarchive-reveal-holds";
 import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { WorkspaceProvider } from "@/workspace/context";
@@ -28,7 +24,6 @@ let container: HTMLDivElement | null = null;
 function gateState(routeState: WorkspaceRouteState, isHoldingHandoff = false): WorkspaceGateState {
   return {
     ...coverWorkspace({ routeState, isHoldingHandoff }),
-    revealHolds: createPostUnarchiveRevealHolds(),
     isPaneRouteFocused: !isHoldingHandoff,
     paneFocusSuspended: isHoldingHandoff,
     visibleAgentIds: [],
@@ -42,9 +37,7 @@ function gateState(routeState: WorkspaceRouteState, isHoldingHandoff = false): W
   };
 }
 
-/** Workspace content with something that must be laid out before it can be revealed. */
 function Content() {
-  usePostUnarchiveRevealHold(true);
   return <div data-testid="workspace-content" />;
 }
 
@@ -122,12 +115,11 @@ function switchDestinationProbe(id: number) {
 }
 
 describe("WorkspaceGate", () => {
-  it("shows the workspace once the route is ready, holding nothing back", () => {
+  it("shows the workspace once the route is ready", () => {
     const gate = gateState(READY);
     render(gate);
     expect(query("workspace-content")).not.toBeNull();
     expect(query("workspace-loading")).toBeNull();
-    expect(gate.revealHolds.isHeld()).toBe(false);
   });
 
   it("shows the gate instead of the workspace while the route cannot be used", () => {
@@ -183,20 +175,17 @@ describe("WorkspaceGate", () => {
     await expect.poll(() => destination.laidOutCount).toBeGreaterThan(0);
   });
 
-  it("mounts the workspace hidden under the gate through a handoff, and lets it hold the reveal", () => {
-    const held = gateState(UNARCHIVING, true);
-    render(held);
+  it("mounts the workspace hidden under the gate through a handoff, then reveals the same node", () => {
+    render(gateState(UNARCHIVING, true));
     const content = query("workspace-content");
     if (!content) throw new Error("content is not mounted behind the gate");
     expect(getComputedStyle(content).visibility).toBe("hidden");
     expect(query("workspace-recovery-action")).not.toBeNull();
-    expect(held.revealHolds.isHeld()).toBe(true);
 
-    render({ ...gateState(READY), revealHolds: held.revealHolds });
+    render(gateState(READY));
     // The same node is revealed, not mounted again.
     expect(query("workspace-content")).toBe(content);
     expect(getComputedStyle(content).visibility).toBe("visible");
     expect(query("workspace-recovery-action")).toBeNull();
-    expect(held.revealHolds.isHeld()).toBe(false);
   });
 });

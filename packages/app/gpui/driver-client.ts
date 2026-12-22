@@ -4,6 +4,14 @@ import { expect } from "vitest";
 
 export type DriverNode = TreeNode;
 
+export type ClipboardImageResult =
+  | { hasImage: true; mimeType: string; width: number; height: number; data: string }
+  | { hasImage: false; error?: string };
+
+export type SetClipboardImageInput =
+  | { base64: string; path?: never }
+  | { path: string; base64?: never };
+
 export interface ElementCapture {
   /** The PNG as the renderer returned it. */
   bytes: Buffer;
@@ -24,6 +32,29 @@ export interface PixelBounds {
 }
 
 export type PixelPredicate = (r: number, g: number, b: number, x: number, y: number) => boolean;
+
+/** Reads the RGB triple at normalized `(x, y)` coordinates in `[0, 1]` of an element capture. */
+export function pixelAtNormalized(
+  img: ElementCapture,
+  x: number,
+  y: number,
+): [number, number, number] {
+  const column = Math.floor(x * (img.width - 1));
+  const row = Math.floor(y * (img.height - 1));
+  const offset = (row * img.width + column) * img.channels;
+  return [img.data[offset]!, img.data[offset + 1]!, img.data[offset + 2]!];
+}
+
+/** Captures an element by `testID` (waiting for layout) and exposes normalized pixel sampling. */
+export async function captureNode(driver: GpuiDriver, testID: string) {
+  const node = await driver.nodeWithId(testID, true);
+  const capture = await driver.captureElement(node.tag);
+  return {
+    node,
+    ...capture,
+    pixelAt: (x: number, y: number) => pixelAtNormalized(capture, x, y),
+  };
+}
 
 /** Walks an RGB capture once and reports how many pixels match and their inclusive bounding box. */
 export function scanPixels(
@@ -71,7 +102,12 @@ export interface GpuiDriver {
   typeText(tag: number, text: string): Promise<void>;
   getText(tag: number): Promise<string>;
   replaceText(tag: number, text: string): Promise<void>;
+  clipboardImage(): Promise<ClipboardImageResult>;
+  setClipboardImage(input: SetClipboardImageInput): Promise<void>;
+  openWorkspace(workspaceRow: DriverNode): Promise<void>;
   openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode>;
+  /** The visible composer's input, once draft hydration has stopped replacing it. */
+  waitForComposer(): Promise<DriverNode>;
   openCommandCenter(): Promise<void>;
   closeCommandCenter(): Promise<void>;
   close(): void;
@@ -146,32 +182,53 @@ export async function connectGpuiDriver(options: {
     await expect.poll(() => getText(tag)).toBe(text);
   }
 
-  async function openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode> {
+  function clipboardImage(): Promise<ClipboardImageResult> {
+    return request<ClipboardImageResult>("clipboardImage");
+  }
+
+  async function setClipboardImage(input: SetClipboardImageInput): Promise<void> {
+    const params = input.base64 !== undefined ? { base64: input.base64 } : { path: input.path };
+    const result = await request<{ set: boolean; error?: string }>("setClipboardImage", params);
+    if (!result.set) {
+      throw new Error(result.error ?? "setClipboardImage failed");
+    }
+  }
+
+  async function openWorkspace(workspaceRow: DriverNode): Promise<void> {
     await click(workspaceRow.tag);
     await expect
       .poll(async () => (await nodes()).some((node) => node.testID === "workspace-header-title"), {
         timeout: 15_000,
       })
       .toBe(true);
-    await expect
-      .poll(async () => (await nodes()).some((node) => node.component === "TextInput"), {
-        timeout: 15_000,
-      })
-      .toBe(true);
+  }
+
+  async function openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode> {
+    await openWorkspace(workspaceRow);
+    return waitForComposer();
+  }
+
+  async function visibleComposerInput(): Promise<DriverNode | undefined> {
+    const [composer] = await query("testID", "message-input-root");
+    const root = composer && (await nodes()).find((node) => node.tag === composer.tag);
+    return root && flatten(root).find((node) => node.component === "TextInput");
+  }
+
+  async function waitForComposer(): Promise<DriverNode> {
     // Wait for async draft hydration (which resets an empty native TextInput once after mount).
-    let settledTag: number | undefined;
+    let settled: DriverNode | undefined;
     await expect
       .poll(
         async () => {
-          const current = (await nodes()).find((node) => node.component === "TextInput")?.tag;
-          const stable = current !== undefined && current === settledTag;
-          settledTag = current;
+          const current = await visibleComposerInput();
+          const stable = current !== undefined && current.tag === settled?.tag;
+          settled = current;
           return stable;
         },
         { timeout: 15_000, interval: 500 },
       )
       .toBe(true);
-    return (await nodes()).find((node) => node.component === "TextInput")!;
+    return settled!;
   }
 
   async function capture(
@@ -241,7 +298,11 @@ export async function connectGpuiDriver(options: {
     typeText,
     getText,
     replaceText,
+    clipboardImage,
+    setClipboardImage,
+    openWorkspace,
     openWorkspaceAndWaitForComposer,
+    waitForComposer,
     openCommandCenter,
     closeCommandCenter,
     close: () => client.disconnect(),

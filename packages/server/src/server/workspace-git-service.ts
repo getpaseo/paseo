@@ -178,6 +178,9 @@ const WATCH_RECOVERY_BASE_DELAY_MS = 30_000;
 // restart, which kills running agents. Back off, but keep trying.
 const WATCH_RECOVERY_MAX_DELAY_MS = 300_000;
 const WATCH_RECOVERY_MAX_BACKOFF_STEPS = 4;
+// Watchers that fail together would otherwise retry together and contend for the same setup
+// slots. Jitter only lengthens a delay, so no retry comes sooner than the ladder asks.
+const WATCH_RECOVERY_JITTER_RATIO = 0.2;
 // A startup scan that missed the subscribe deadline on a CPU-starved host misses it again on the
 // next attempt, and every attempt repeats the full scan. Consecutive setup timeouts therefore
 // keep doubling the recovery delay past the ladder cap, up to an hour.
@@ -1025,6 +1028,22 @@ type WorkspaceGitRefreshState =
       invalidated?: boolean;
     };
 
+/** Starts a watcher subscribe once it may run. */
+type SubscribeAdmission = <T>(subscribe: () => Promise<T>) => Promise<T>;
+
+const SUBSCRIBE_NOW: SubscribeAdmission = (subscribe) => subscribe();
+
+interface WatcherStartOptions {
+  replaceFallback?: boolean;
+  admit?: SubscribeAdmission;
+}
+
+/** The watch a subscribe is for, and when the subscribe may start. */
+interface WatcherAdmission {
+  target: { closed: boolean; subscription: FileObserverSubscription | null };
+  admit: SubscribeAdmission | undefined;
+}
+
 interface WorkspaceGitServiceDependencies {
   subscribe: SubscribeToFileChanges;
   getCheckoutSnapshotFacts: typeof getCheckoutSnapshotFacts;
@@ -1065,6 +1084,8 @@ interface WorkspaceGitServiceDependencies {
   workspaceFolderExists: (cwd: string) => Promise<boolean>;
   now: () => Date;
   monotonicNow: () => number;
+  /** Uniform in [0, 1); spreads watcher recovery retries. */
+  random: () => number;
   scheduleRepoFetch: (callback: () => void, delayMs: number) => NodeJS.Timeout;
 }
 
@@ -1357,6 +1378,7 @@ function buildDefaultWorkspaceGitServiceDeps(
     workspaceFolderExists,
     now: () => new Date(),
     monotonicNow: () => performance.now(),
+    random: Math.random,
     scheduleRepoFetch: (callback, delayMs) => setTimeout(callback, delayMs),
   };
 }
@@ -1393,6 +1415,17 @@ function resolveWorkspaceGitServiceDeps(input: {
     ...input.deps,
     createRunGitCommand: resolvedCreateRunGitCommand,
   };
+}
+
+function stopFallbackPolling(target: {
+  fallbackPolling: boolean;
+  fallbackPollTimer: NodeJS.Timeout | null;
+}): void {
+  target.fallbackPolling = false;
+  if (target.fallbackPollTimer) {
+    clearTimeout(target.fallbackPollTimer);
+    target.fallbackPollTimer = null;
+  }
 }
 
 export class WorkspaceGitServiceImpl implements WorkspaceGitService {
@@ -2923,6 +2956,33 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return target;
   }
 
+  /**
+   * Admission covers the subscribe and nothing around it, so a stall elsewhere holds no setup
+   * slot. Options are read on admission, so a wait does not leave them stale. Null when the target
+   * closed or got a watcher while waiting.
+   */
+  private subscribeWhenAdmitted<Options extends FileObserverOptions>(
+    { target, admit = SUBSCRIBE_NOW }: WatcherAdmission,
+    watchPath: string,
+    callback: FileObserverCallback,
+    readOptions: () => Options,
+    onSubscribeSettled: () => void,
+  ): Promise<{ subscription: FileObserverSubscription; options: Options } | null> {
+    return admit(async () => {
+      if (target.closed || target.subscription) {
+        return null;
+      }
+      const options = readOptions();
+      const subscription = await this.subscribeWithDeadline(
+        watchPath,
+        callback,
+        options,
+        onSubscribeSettled,
+      );
+      return { subscription, options };
+    });
+  }
+
   private async subscribeWithDeadline(
     watchPath: string,
     callback: FileObserverCallback,
@@ -3036,9 +3096,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private async startWorkingTreeSubscription(
     target: WorkingTreeWatchTarget,
-    options?: { replaceFallback?: boolean },
+    options?: WatcherStartOptions,
   ): Promise<boolean> {
-    const ignore = this.workingTreeIgnoreList(target);
     let abandoned = false;
     let activeSubscription: FileObserverSubscription | null = null;
     let watcherError: Error | null = null;
@@ -3051,7 +3110,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
     };
     try {
-      const subscription = await this.subscribeWithDeadline(
+      const admitted = await this.subscribeWhenAdmitted(
+        { target, admit: options?.admit },
         target.watchPath,
         (error, events) => {
           if (
@@ -3104,9 +3164,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           }
           this.notifyWorkingTreeChanged(target, "working-tree-watch");
         },
-        { ignore, precision: target.precision },
+        () => ({ ignore: this.workingTreeIgnoreList(target), precision: target.precision }),
         markSubscribeSettled,
       );
+      if (!admitted) return false;
+      const { subscription } = admitted;
       if (watcherError) {
         abandoned = true;
         await this.unsubscribeWatcherSubscription(subscription, target.watchPath);
@@ -3123,7 +3185,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
       activeSubscription = subscription;
       target.subscription = subscription;
-      target.appliedIgnoreList = ignore;
+      target.appliedIgnoreList = admitted.options.ignore;
       // Do not reset `attemptCount` here — `subscribe()` resolving proves
       // nothing about the watcher's health on a filesystem where it errors on
       // first use. Record when this subscription was established instead;
@@ -3132,11 +3194,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.recovery.establishedAt = this.deps.now().getTime();
       this.watchSetupTimeouts.delete(target.recovery.setupKey);
       if (options?.replaceFallback && target.repoRoot !== null) {
-        target.fallbackPolling = false;
-        if (target.fallbackPollTimer) {
-          clearTimeout(target.fallbackPollTimer);
-          target.fallbackPollTimer = null;
-        }
+        stopFallbackPolling(target);
       }
       return true;
     } catch (error) {
@@ -3413,10 +3471,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       WATCH_RECOVERY_MAX_DELAY_MS,
     );
     const timeout = this.getWatchSetupTimeout(recovery);
+    const baseDelayMs = timeout ? Math.max(ladderDelayMs, timeout.delayMs) : ladderDelayMs;
+    const jitterMs = Math.floor(this.deps.random() * baseDelayMs * WATCH_RECOVERY_JITTER_RATIO);
+    const delayMs = baseDelayMs + jitterMs;
     if (!timeout) {
-      return ladderDelayMs;
+      return delayMs;
     }
-    const delayMs = Math.max(ladderDelayMs, timeout.delayMs);
     // Resume the retry that is actually scheduled, even if the ordinary
     // recovery ladder asks for a longer wait than the setup-timeout ladder.
     timeout.retryAtMs = this.deps.now().getTime() + delayMs;
@@ -3487,11 +3547,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     await this.refreshWorkingTreeIgnoredDirectories(target);
-    if (target.closed || target.subscription) {
-      return;
-    }
     const recovered = await this.startWorkingTreeSubscription(target, {
       replaceFallback: target.fallbackPolling,
+      admit: this.workspaceObservationSetupLimit,
     });
     if (!recovered) {
       this.scheduleWorkingTreeWatchRecovery(target);
@@ -3510,11 +3568,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     target.repoRoot = repoRoot;
     if (target.subscription && target.fallbackPolling) {
-      target.fallbackPolling = false;
-      if (target.fallbackPollTimer) {
-        clearTimeout(target.fallbackPollTimer);
-        target.fallbackPollTimer = null;
-      }
+      stopFallbackPolling(target);
     }
     await this.refreshWorkingTreeIgnoredDirectories(target);
   }
@@ -4031,7 +4085,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private async startRepoMetadataObservation(
     target: RepoGitTarget,
-    options?: { replaceFallback?: boolean },
+    options?: WatcherStartOptions,
   ): Promise<boolean> {
     const paths = target.paths;
     const ignore = getPrunedGitMetadataPaths("common").map((path) =>
@@ -4051,7 +4105,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
     };
     try {
-      const subscription = await this.subscribeWithDeadline(
+      const admitted = await this.subscribeWhenAdmitted(
+        { target, admit: options?.admit },
         target.repoGitRoot,
         (error, events) => {
           if (
@@ -4112,9 +4167,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             }
           }
         },
-        { ignore },
+        () => ({ ignore }),
         markSubscribeSettled,
       );
+      if (!admitted) return false;
+      const { subscription } = admitted;
       openedSubscription = subscription;
       await canary.verify(this.disposeController.signal);
       if (watcherErrored) {
@@ -4139,11 +4196,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.recovery.establishedAt = this.deps.now().getTime();
       this.watchSetupTimeouts.delete(target.recovery.setupKey);
       if (options?.replaceFallback) {
-        target.fallbackPolling = false;
-        if (target.fallbackPollTimer) {
-          clearTimeout(target.fallbackPollTimer);
-          target.fallbackPollTimer = null;
-        }
+        stopFallbackPolling(target);
       }
       // Activate immediately in fail-closed mode (`isReftable: true`) so watch recovery never
       // blocks on a libuv `stat` call, then upgrade to the 0-stat watch fast path once
@@ -4248,7 +4301,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.closed || target.subscription) {
       return;
     }
-    const recovered = await this.startRepoMetadataObservation(target, { replaceFallback: true });
+    const recovered = await this.startRepoMetadataObservation(target, {
+      replaceFallback: true,
+      admit: this.workspaceObservationSetupLimit,
+    });
     if (!recovered) {
       this.scheduleRepoMetadataWatchRecovery(target);
       return;
@@ -7134,11 +7190,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
     }
     target.aliases.clear();
-    if (target.fallbackPollTimer) {
-      clearTimeout(target.fallbackPollTimer);
-      target.fallbackPollTimer = null;
-    }
-    target.fallbackPolling = false;
+    stopFallbackPolling(target);
     if (target.recovery.timer) {
       clearTimeout(target.recovery.timer);
       target.recovery.timer = null;
@@ -7165,11 +7217,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.metadataReader.setRepoWatchActive(target.repoGitRoot, false);
     this.metadataReader.invalidateRepo(target.repoGitRoot, "all");
     this.stopRepoFetchSchedule(target);
-    if (target.fallbackPollTimer) {
-      clearTimeout(target.fallbackPollTimer);
-      target.fallbackPollTimer = null;
-    }
-    target.fallbackPolling = false;
+    stopFallbackPolling(target);
     if (target.recovery.timer) {
       clearTimeout(target.recovery.timer);
       target.recovery.timer = null;

@@ -37,7 +37,6 @@ const resolvedInstanceShape = {
   env: z.record(z.string(), z.string()).readonly().optional(),
   unsetEnv: z.array(z.string()).readonly().optional(),
   args: z.array(z.string()).readonly().optional(),
-  credentialBindingKey: z.string().optional(),
 } satisfies {
   [K in keyof Required<ResolvedProviderInstance>]: z.ZodType<ResolvedProviderInstance[K]>;
 };
