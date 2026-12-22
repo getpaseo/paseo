@@ -18,9 +18,9 @@ export function useEnableBuiltInDaemonOption(): EnableBuiltInDaemonOption {
   const localDaemon = useLocalDaemonServerIdState();
   const hosts = useHosts();
   const { settings, updateSettings } = useDesktopSettings();
-  const { data, setStatus, refetch } = useDaemonStatus();
+  const { status, setStatus, refetch } = useDaemonStatus();
   const { enable } = useBuiltInDaemonManagement({
-    daemonStatus: data?.status ?? null,
+    daemonStatus: status,
     settings: settings.daemon,
     updateSettings: (updates) => updateSettings({ daemon: updates }),
     setStatus,
