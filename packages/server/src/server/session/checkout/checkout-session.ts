@@ -33,7 +33,7 @@ import type {
   WorkspaceGitService,
   WorkspaceGitSnapshotOptions,
 } from "../../workspace-git-service.js";
-import { assertSafeGitRef } from "../../worktree-session.js";
+import { assertSafeGitBranchName, assertSafeGitRef } from "../../worktree-session.js";
 import type { GitMutationService } from "../git-mutation/git-mutation-service.js";
 import type {
   ForgeAuthState,
@@ -388,7 +388,7 @@ export class CheckoutSession {
 
     try {
       const resolvedCwd = expandTilde(cwd);
-      assertSafeGitRef(branchName, "branch");
+      assertSafeGitBranchName(branchName, "branch");
 
       const resolution = await this.workspaceGitService.validateBranchRef(resolvedCwd, branchName);
       switch (resolution.kind) {

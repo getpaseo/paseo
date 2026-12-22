@@ -399,6 +399,32 @@ describe("CheckoutSession", () => {
       ]);
     });
 
+    it("validates a Git-valid branch name outside the ASCII ref characters", async () => {
+      const { checkout, emitted } = makeCheckoutSession({
+        git: { validateBranchRef: async (_cwd, name) => ({ kind: "local", name }) },
+      });
+
+      await checkout.handleValidateBranchRequest({
+        type: "validate_branch_request",
+        cwd: "/repo",
+        branchName: "fix/#123-login",
+        requestId: "r6",
+      });
+
+      expect(emitted).toEqual([
+        {
+          type: "validate_branch_response",
+          payload: {
+            exists: true,
+            resolvedRef: "fix/#123-login",
+            isRemote: false,
+            error: null,
+            requestId: "r6",
+          },
+        },
+      ]);
+    });
+
     it("rejects an unsafe branch ref before touching git", async () => {
       let validateCalls = 0;
       const { checkout, emitted } = makeCheckoutSession({

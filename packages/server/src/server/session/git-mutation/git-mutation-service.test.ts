@@ -165,6 +165,45 @@ describe("checkoutExistingBranch", () => {
     );
   });
 
+  test.each(["fix/#123-login", "feat/c++", "user@host", "исправление"])(
+    "switches to the Git-valid branch %s",
+    async (branch) => {
+      const dir = initRepo(branch);
+      const { service } = buildService({ resolution: { kind: "local", name: branch } });
+      await service.checkoutExistingBranch(dir, branch);
+      expect(
+        execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: dir }).toString().trim(),
+      ).toBe(branch);
+    },
+  );
+
+  test.each(["-f", "--orphan", "a..b", "a@{1}", "a~1", "a^", "a:b", "a?", "a*", "a[b", "a\\b"])(
+    "refuses %s, which Git does not accept as a branch name",
+    async (branch) => {
+      const { service } = buildService();
+      await expect(service.checkoutExistingBranch("/tmp/nope", branch)).rejects.toThrow(
+        /Invalid branch/,
+      );
+    },
+  );
+
+  test.each(["a\nb", "a/", "/a", "a//b", ".a", "a/.b", "a.lock", "a.lock/b", "a.", "@", ""])(
+    "refuses the malformed branch name %j",
+    async (branch) => {
+      const { service } = buildService();
+      await expect(service.checkoutExistingBranch("/tmp/nope", branch)).rejects.toThrow(
+        /Invalid branch/,
+      );
+    },
+  );
+
+  test("refuses a branch that resolves to an option-like name", async () => {
+    const { service } = buildService({ resolution: { kind: "local", name: "-f" } });
+    await expect(service.checkoutExistingBranch("/tmp/nope", "origin/-f")).rejects.toThrow(
+      "Invalid branch: -f",
+    );
+  });
+
   test("rejects when the branch does not resolve", async () => {
     const { service } = buildService({ resolution: { kind: "not-found" } });
     await expect(service.checkoutExistingBranch("/tmp/nope", "missing")).rejects.toThrow(
