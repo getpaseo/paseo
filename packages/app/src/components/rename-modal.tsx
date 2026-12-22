@@ -52,6 +52,14 @@ export function AdaptiveRenameModal({
     if (isWeb) input?.setSelection({ start: 0, end: input.getText().length });
   }, []);
 
+  // A dialog reopened before it has faded out kept its field, so `autoFocus` does not run again.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!isWeb || !visible || !input || input.isFocused()) return;
+    input.focus();
+    input.setSelection({ start: 0, end: input.getText().length });
+  }, [visible]);
+
   // Native focuses shortly after the sheet mounts.
   useEffect(() => {
     if (isWeb || !visible) return;

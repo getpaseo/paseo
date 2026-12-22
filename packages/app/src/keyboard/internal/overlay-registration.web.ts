@@ -180,13 +180,17 @@ function recordFocusTrapAttempt(entry: WebOverlayEntry): void {
   }, 0);
 }
 
-/** Puts focus back where it was in the scope, or else where the overlay opens it. */
+/**
+ * Puts focus back on the tab stop that lost it, or else where the overlay opens it. Only a tab
+ * stop goes back: the dialog card takes focus from a click on its text, and returning focus to it
+ * would undo every Shift+Tab out of it.
+ */
 function focusWithinScope(
   entry: WebOverlayEntry,
   scope: HTMLElement,
   lostFrom: EventTarget | null,
 ): void {
-  if (lostFrom instanceof HTMLElement && scope.contains(lostFrom)) {
+  if (lostFrom instanceof HTMLElement && getTabStops(scope).includes(lostFrom)) {
     lostFrom.focus();
     if (document.activeElement === lostFrom) return;
   }

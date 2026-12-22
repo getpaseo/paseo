@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
@@ -379,6 +379,7 @@ describe("AdaptiveModalSheet focus in a dialog with a field", () => {
     const focused: EventTarget[] = [];
     const record = (event: FocusEvent) => focused.push(event.target!);
     document.addEventListener("focusin", record, true);
+    onTestFinished(() => document.removeEventListener("focusin", record, true));
 
     mountSheet(renameDialog(true));
 
@@ -386,7 +387,6 @@ describe("AdaptiveModalSheet focus in a dialog with a field", () => {
     await userEvent.keyboard("trunk");
     expect(renameField()!.value).toBe("trunk");
     expect(focused).toEqual([renameField()]);
-    document.removeEventListener("focusin", record, true);
   });
 
   it("gives focus and the caret back to the field when the screen beneath takes them", async () => {
@@ -401,6 +401,40 @@ describe("AdaptiveModalSheet focus in a dialog with a field", () => {
     await vi.waitFor(() => expect(document.activeElement).toBe(renameField()));
     await userEvent.keyboard("nk");
     expect(renameField()!.value).toBe("trunk");
+  });
+
+  it("moves on to a control with Shift+Tab after a click on the dialog's own text", async () => {
+    await page.viewport(1024, 768);
+    mountSheet(renameDialog(true));
+    await vi.waitFor(() => expect(document.activeElement).toBe(renameField()));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await userEvent.click(page.getByText("Rename workspace"));
+    expect(document.activeElement).toBe(dialog);
+
+    await userEvent.tab({ shift: true });
+
+    await vi.waitFor(() => {
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).not.toBe(dialog);
+    });
+  });
+
+  it("opens in the field again when reopened before it has faded out", async () => {
+    await page.viewport(1024, 768);
+    mountSheet(renameDialog(false));
+    act(() => behindTheDialog().focus());
+    mountSheet(renameDialog(true));
+    await vi.waitFor(() => expect(document.activeElement).toBe(renameField()));
+    const field = renameField();
+
+    mountSheet(renameDialog(false));
+    expect(document.activeElement).toBe(behindTheDialog());
+    mountSheet(renameDialog(true));
+
+    expect(renameField()).toBe(field);
+    await vi.waitFor(() => expect(document.activeElement).toBe(field));
+    await userEvent.keyboard("trunk");
+    expect(field!.value).toBe("trunk");
   });
 
   it("closes on Escape and returns focus to where it was opened from", async () => {
