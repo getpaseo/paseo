@@ -47,6 +47,7 @@ import type {
   AgentClientUpdateCheckContext,
   AgentClientUpdateContext,
   AgentCreateSessionOptions,
+  AgentDraftControls,
   AgentLaunchContext,
   AgentMode,
   AgentModelDefinition,
@@ -1315,6 +1316,33 @@ function instancePortFactory(
   return {};
 }
 
+/** How long a draft-control probe session stays open unused before it is closed. */
+const DRAFT_PROBE_IDLE_MS = 60_000;
+
+/** What a draft probe cannot change about itself, so a lookup outside it needs a new probe. */
+function draftProbeKey(config: AgentSessionConfig): string {
+  return JSON.stringify([
+    config.cwd,
+    config.systemPrompt ?? null,
+    config.daemonAppendSystemPrompt ?? null,
+    config.pluginAppendSystemPrompt ?? null,
+    config.mcpServers ?? null,
+    config.toolPolicy ?? null,
+  ]);
+}
+
+/** The option changes that move current to next; a dropped key resets to its default. */
+function draftOptionsPatch(current: ProviderOptions, next: ProviderOptions): ProviderOptions {
+  const patch: ProviderOptions = {};
+  for (const [key, value] of Object.entries(next)) {
+    if (!isDeepStrictEqual(current[key], value)) patch[key] = value;
+  }
+  for (const key of Object.keys(current)) {
+    if (!(key in next)) patch[key] = null;
+  }
+  return patch;
+}
+
 class PluginAgentClient implements AgentClient {
   readonly provider: string;
   private readonly label: string;
@@ -1325,6 +1353,18 @@ class PluginAgentClient implements AgentClient {
   private readonly pendingChildren: PendingChild[] = [];
   private openingSessions = 0;
   private whenIdleCallback: (() => void) | undefined;
+  // One session kept only to answer draft control lookups, reconfigured per request and
+  // closed after an idle minute, so browsing models does not open a session per switch.
+  private draftProbe: {
+    key: string;
+    session: PluginAgentSession;
+    model: string | null;
+    modeId: string | null;
+    thinkingOptionId: string | null;
+    providerOptions: ProviderOptions;
+  } | null = null;
+  private draftProbeTimer: ReturnType<typeof setTimeout> | null = null;
+  private draftProbeQueue: Promise<void> = Promise.resolve();
 
   readonly catalogRefresh?: ProviderCatalogRefreshMode;
   readonly getCatalogCacheKey?: AgentClient["getCatalogCacheKey"];
@@ -1372,6 +1412,94 @@ class PluginAgentClient implements AgentClient {
         `Provider '${this.provider}' declares launch wrap support, but its connection does not offer session.launch_wrap`,
       );
     }
+  }
+
+  /**
+   * Draft controls from a single probe session this client keeps for the purpose: the first
+   * lookup opens it, later lookups reconfigure it (model, mode, thinking option, options)
+   * and read the controls it then reports, so switching models in a draft does not cold-open
+   * a session — and, for ACP-backed plugins, a subprocess — on every switch. The probe is
+   * keyed by everything a reconfigure cannot change (workspace, prompts, MCP servers, tool
+   * policy); a lookup from a different such context replaces it. It closes after an idle
+   * minute or on shutdown, and it is never persisted.
+   */
+  async listControls(config: AgentSessionConfig): Promise<AgentDraftControls> {
+    const run = this.draftProbeQueue.then(() => this.probeDraftControls(config));
+    this.draftProbeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return await run;
+  }
+
+  private async probeDraftControls(config: AgentSessionConfig): Promise<AgentDraftControls> {
+    const key = draftProbeKey(config);
+    const given: ProviderOptions = { ...config.providerOptions };
+    let probe = this.draftProbe;
+    if (probe && probe.key !== key) {
+      await this.discardDraftProbe();
+      probe = null;
+    }
+    try {
+      if (!probe) {
+        const session = await this.openSession({ config, history: "skip", persist: false });
+        probe = {
+          key,
+          session,
+          model: config.model ?? null,
+          modeId: config.modeId ?? null,
+          thinkingOptionId: config.thinkingOptionId ?? null,
+          providerOptions: given,
+        };
+        this.draftProbe = probe;
+      } else {
+        if (probe.model !== (config.model ?? null)) {
+          await probe.session.setModel(config.model ?? null);
+          probe.model = config.model ?? null;
+        }
+        if (config.modeId != null && probe.modeId !== config.modeId) {
+          await probe.session.setMode(config.modeId);
+          probe.modeId = config.modeId;
+        }
+        if (probe.thinkingOptionId !== (config.thinkingOptionId ?? null)) {
+          await probe.session.setThinkingOption(config.thinkingOptionId ?? null);
+          probe.thinkingOptionId = config.thinkingOptionId ?? null;
+        }
+        const patch = draftOptionsPatch(probe.providerOptions, given);
+        if (Object.keys(patch).length > 0) await probe.session.applyOptions(patch);
+        probe.providerOptions = given;
+      }
+    } catch (error) {
+      // A probe that failed to open or reconfigure is not trusted for the next lookup.
+      await this.discardDraftProbe().catch(() => undefined);
+      throw error;
+    }
+    this.armDraftProbeTimer();
+    return {
+      controls: probe.session.controls,
+      // What a session opened from this config would run with: the given options, moved by
+      // what the provider reports it actually runs with.
+      options: { ...given, ...probe.session.reportedOptions() },
+    };
+  }
+
+  private armDraftProbeTimer(): void {
+    if (this.draftProbeTimer) clearTimeout(this.draftProbeTimer);
+    this.draftProbeTimer = setTimeout(() => {
+      this.draftProbeTimer = null;
+      void this.discardDraftProbe().catch(() => undefined);
+    }, DRAFT_PROBE_IDLE_MS);
+    this.draftProbeTimer.unref?.();
+  }
+
+  private async discardDraftProbe(): Promise<void> {
+    if (this.draftProbeTimer) {
+      clearTimeout(this.draftProbeTimer);
+      this.draftProbeTimer = null;
+    }
+    const probe = this.draftProbe;
+    this.draftProbe = null;
+    if (probe) await probe.session.close();
   }
 
   async createSession(
@@ -1519,6 +1647,7 @@ class PluginAgentClient implements AgentClient {
   }
 
   async shutdown(): Promise<void> {
+    await this.discardDraftProbe().catch(() => undefined);
     await this.runtime.close();
   }
 
@@ -1737,6 +1866,11 @@ class PluginAgentSession implements AgentSession {
 
   get controls(): AgentOptionControl[] {
     return readPluginOptionState(this.bridge.config).controls;
+  }
+
+  /** The option values the session currently runs with, for the keys it reports. */
+  reportedOptions(): Record<string, JsonValue> {
+    return this.currentOptions();
   }
 
   async run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult> {
