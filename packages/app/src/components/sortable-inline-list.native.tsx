@@ -1,7 +1,11 @@
-import { useMemo, type ReactElement } from "react";
-import { StyleSheet, View } from "react-native";
+import { useCallback, useMemo, type ReactElement } from "react";
+import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
-import type { SortableInlineItemStyle } from "./sortable-inline-list.types";
+import type {
+  SortableInlineItemBounds,
+  SortableInlineItemStyle,
+  SortableInlineListProps,
+} from "./sortable-inline-list.types";
 
 export type { SortableInlineItemStyle } from "./sortable-inline-list.types";
 
@@ -10,18 +14,8 @@ export function SortableInlineList<T>({
   keyExtractor,
   renderItem,
   itemStyle,
-}: {
-  data: T[];
-  keyExtractor: (item: T, index: number) => string;
-  renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
-  onDragEnd?: (data: T[]) => void;
-  useDragHandle?: boolean;
-  disabled?: boolean;
-  externalDndContext?: boolean;
-  activeId?: string | null;
-  getItemData?: (item: T, index: number) => Record<string, unknown>;
-  itemStyle?: SortableInlineItemStyle;
-}): ReactElement {
+  onItemLayout,
+}: SortableInlineListProps<T>): ReactElement {
   return (
     <>
       {data.map((item, index) => {
@@ -29,10 +23,12 @@ export function SortableInlineList<T>({
         return (
           <SortableInlineListItem
             key={id}
+            id={id}
             item={item}
             index={index}
             renderItem={renderItem}
             itemStyle={itemStyle}
+            onItemLayout={onItemLayout}
           />
         );
       })}
@@ -41,16 +37,27 @@ export function SortableInlineList<T>({
 }
 
 function SortableInlineListItem<T>({
+  id,
   item,
   index,
   renderItem,
   itemStyle,
+  onItemLayout,
 }: {
+  id: string;
   item: T;
   index: number;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   itemStyle?: SortableInlineItemStyle;
+  onItemLayout?: (id: string, bounds: SortableInlineItemBounds) => void;
 }): ReactElement {
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { x, width } = event.nativeEvent.layout;
+      onItemLayout?.(id, { x, width });
+    },
+    [id, onItemLayout],
+  );
   const info: DraggableRenderItemInfo<T> = {
     item,
     index,
@@ -61,7 +68,11 @@ function SortableInlineListItem<T>({
     () => (itemStyle ? [styles.item, itemStyle] : styles.item),
     [itemStyle],
   );
-  return <View style={wrapperStyle}>{renderItem(info)}</View>;
+  return (
+    <View onLayout={onItemLayout ? handleLayout : undefined} style={wrapperStyle}>
+      {renderItem(info)}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({

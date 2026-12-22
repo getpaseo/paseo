@@ -27,11 +27,7 @@ import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager
 import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { resolveWorkspaceIdForPath } from "../resolve-workspace-id-for-path.js";
 import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-service-stub.js";
-import {
-  type PersistedWorkspaceRecord,
-  FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
-} from "../workspace-registry.js";
+import { type PersistedWorkspaceRecord, FileBackedProjectRegistry } from "../workspace-registry.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "../workspace-archive-service.js";
 import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import {
@@ -46,6 +42,8 @@ import type {
   ScheduleExecutionResult,
   StoredSchedule,
 } from "@getpaseo/protocol/schedule/types";
+import type { SqliteWorkspaceRegistry } from "../sqlite-workspace-registry.js";
+import { createTestWorkspaceRegistry } from "../test-utils/workspace-registry.js";
 
 interface ScheduleServiceInternals {
   executeSchedule(schedule: StoredSchedule, runId: string): Promise<ScheduleExecutionResult>;
@@ -230,7 +228,7 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
 }
 
 async function createRegistryBackedScheduleWorkspaceDeps(rootDir: string): Promise<{
-  workspaceRegistry: FileBackedWorkspaceRegistry;
+  workspaceRegistry: SqliteWorkspaceRegistry;
   createDirectoryWorkspace: ScheduleServiceOptions["createDirectoryWorkspace"];
   createArchiveWorkspace: (input: {
     agentManager: AgentManager;
@@ -238,10 +236,10 @@ async function createRegistryBackedScheduleWorkspaceDeps(rootDir: string): Promi
     logger?: ScheduleServiceOptions["logger"];
   }) => ScheduleServiceOptions["archiveWorkspace"];
 }> {
-  const workspaceRegistry = new FileBackedWorkspaceRegistry(
-    join(rootDir, "projects", "workspaces.json"),
-    createTestLogger(),
-  );
+  const workspaceRegistry = createTestWorkspaceRegistry({
+    paseoHome: rootDir,
+    logger: createTestLogger(),
+  });
   const projectRegistry = new FileBackedProjectRegistry(
     join(rootDir, "projects", "projects.json"),
     createTestLogger(),

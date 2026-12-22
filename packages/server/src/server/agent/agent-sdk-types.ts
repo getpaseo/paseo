@@ -178,6 +178,8 @@ export interface ProviderSnapshotEntry {
   shownModels?: string[];
   /** Settings schema, non-secret values and secret presence for provider instances. */
   instanceSettings?: ProviderInstanceSettingsSnapshot;
+  /** A line to paste into a terminal on the host to sign this instance in. Holds no secret. */
+  signInCommand?: string;
 }
 
 export interface AgentCreateConfigParent {
@@ -1054,6 +1056,12 @@ export interface ProviderCatalog {
   defaultModeId?: string | null;
   /** Part of discovery failed, so the catalogue omits models the provider could not confirm. */
   incomplete?: boolean;
+  /**
+   * For a provider whose sessions read the catalogue back. A probe supplied with a
+   * ProviderRefreshContext changes nothing itself; the snapshot manager calls this once it
+   * accepts the result, so a superseded or rejected probe never reaches sessions or controls.
+   */
+  onPublished?: () => void;
 }
 
 export interface ResolveAgentDefaultModeInput {
@@ -1118,9 +1126,19 @@ export async function checkClientAvailability(
   return { status: (await client.isAvailable(signal, options)) ? "available" : "unavailable" };
 }
 
+/** A provider instance that has a directory of its own. */
+export interface NativeSessionStoreInstance {
+  directory: string;
+  /** What the user set in the instance's own `env`. */
+  env: Readonly<Record<string, string>>;
+}
+
 export interface AgentClient {
-  /** Internal identity of a native session store shared across provider profiles. */
-  nativeSessionStoreKey?(): string;
+  /**
+   * Internal identity of a native session store shared across provider profiles. Pass `instance`
+   * for one with its own directory: its launch is not resolved yet, so the settings do not show it.
+   */
+  nativeSessionStoreKey?(instance?: NativeSessionStoreInstance): string;
 
   resolveUsageLaunch?(): Promise<
     import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined
@@ -1155,8 +1173,9 @@ export interface AgentClient {
    * force must not affect identity. Resolve before every cache lookup. */
   getCatalogCacheKey?(options: FetchCatalogOptions): Promise<string | undefined>;
   /**
-   * Optional fingerprint (`mtimeMs:size`) of the resolved provider binary, used to invalidate
-   * on-disk cached catalogs for `"on_demand"` providers when the CLI changes on disk.
+   * Opaque token for the local files the catalogue was discovered from, such as the CLI binary.
+   * A change refreshes a cached catalogue on the next read. Runs on every such read, so it may
+   * stat files but must not start a process.
    */
   getCatalogBinaryFingerprint?(options: FetchCatalogOptions): Promise<string | undefined>;
   /**
@@ -1233,4 +1252,9 @@ export interface AgentClient {
    * shuts down. Must be idempotent.
    */
   shutdown?(): Promise<void>;
+  /**
+   * This client was replaced by one built from newer configuration. Release what it holds once no
+   * session runs on it. Unlike `shutdown`, it never ends a session or anything other clients share.
+   */
+  retire?(): void;
 }

@@ -58,7 +58,7 @@ export async function bootstrapWorkspaceRegistries(options: {
 }): Promise<void> {
   const [projectsExists, workspacesExists] = await Promise.all([
     options.projectRegistry.existsOnDisk(),
-    options.workspaceRegistry.existsOnDisk(),
+    options.workspaceRegistry.hasPersistedState(),
   ]);
 
   await Promise.all([options.projectRegistry.initialize(), options.workspaceRegistry.initialize()]);

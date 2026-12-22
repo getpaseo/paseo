@@ -10,10 +10,12 @@ function contextQuery({
   runtimeModel,
   reportedLimit,
   modelWindowsByTurn,
+  onFlagSettings,
 }: {
   runtimeModel: string;
   reportedLimit: number;
   modelWindowsByTurn?: Array<Record<string, number>>;
+  onFlagSettings?: (settings: Record<string, unknown>) => void;
 }): ClaudeQueryFactory {
   return ({ prompt }) => {
     let model = runtimeModel;
@@ -72,6 +74,9 @@ function contextQuery({
         model = value;
       },
       setPermissionMode: async () => undefined,
+      applyFlagSettings: async (settings: Record<string, unknown>) => {
+        onFlagSettings?.(settings);
+      },
       supportedModels: async () => [],
       supportedCommands: async () => [],
     }) as ReturnType<ClaudeQueryFactory>;
@@ -229,6 +234,71 @@ test("keeps the custom Opus minor version after SDK init", async () => {
     expect((await session.getRuntimeInfo()).model).toBe(model);
     await collectSessionTurnEvents(session, "first turn");
     expect(await session.getRuntimeInfo()).toMatchObject({ model, extra: { runtimeModel: model } });
+  } finally {
+    await session.close();
+  }
+});
+
+test("enforces discovered capabilities and preserves day-0 runtime identity with undefined pre-turn-1 context window", async () => {
+  const model = "claude-opus-6-0";
+  const appliedFlagSettings: Array<Record<string, unknown>> = [];
+  const client = new ClaudeAgentClient({
+    logger: createTestLogger(),
+    queryFactory: contextQuery({
+      runtimeModel: model,
+      reportedLimit: 1_000_000,
+      onFlagSettings: (settings) => appliedFlagSettings.push(settings),
+    }),
+    resolveBinary: async () => process.execPath,
+    discoverModels: async () => ({
+      claudeCodeVersion: "2.1.354",
+      apiProvider: "firstParty",
+      models: [
+        {
+          value: "default",
+          resolvedModel: model,
+          displayName: "Opus 6.0",
+          description: "Day-0 release",
+          overflow: false,
+          supportsEffort: true,
+          supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+          supportsFastMode: true,
+          supportsThinkingOff: false,
+        },
+      ],
+    }),
+  });
+  await client.fetchCatalog({ scope: "global", force: false });
+
+  const session = await client.createSession({
+    provider: "claude",
+    cwd: process.cwd(),
+    model,
+    providerOptions: { fast_mode: true, ultracode: true },
+  });
+  try {
+    expect(session.controls.map((c) => c.key)).toEqual(["fast_mode", "ultracode"]);
+    await expect(session.setThinkingOption?.("off")).rejects.toThrow(
+      `Thinking option 'off' is not available for model '${model}'`,
+    );
+
+    const events = await collectSessionTurnEvents(session, "first turn");
+    expect(appliedFlagSettings).toContainEqual({ fastMode: true, ultracode: true });
+    expect(
+      events
+        .filter((event) => event.type === "usage_updated")
+        .map((event) => event.usage.contextWindowMaxTokens),
+    ).toEqual([undefined, undefined]);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "turn_completed",
+        usage: expect.objectContaining({ contextWindowMaxTokens: 1_000_000 }),
+      }),
+    );
+    expect(await session.getRuntimeInfo()).toMatchObject({
+      model,
+      extra: { runtimeModel: model },
+    });
   } finally {
     await session.close();
   }

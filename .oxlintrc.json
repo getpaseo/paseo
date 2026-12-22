@@ -232,7 +232,8 @@
                 "statSync"
               ],
               // TODO: legacy realpath helpers still serve install-origin validation and other synchronous consumers; migrate remaining callers before removing them.
-              "utils/path.ts": ["realpathSync"]
+              // existsSync: synchronous ownership checks identify every saved workspace path once, and a probe is far cheaper than a thrown realpath error per missing one.
+              "utils/path.ts": ["existsSync", "realpathSync"]
             }
           }
         ]
@@ -925,7 +926,6 @@
               "server/connected-hosts/link.test.ts",
               "server/daemon-e2e/acp-child-exit-recovery.e2e.test.ts",
               "server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts",
-              "server/daemon-e2e/agent-message-behaviors.test.ts",
               "server/daemon-e2e/agent-rpc-durability.e2e.test.ts",
               "server/daemon-e2e/agent-unarchive.e2e.test.ts",
               "server/daemon-e2e/checkout-diff-content.e2e.test.ts",
