@@ -17,7 +17,13 @@ export interface ForegroundTurnWaiter {
 type ForegroundRunStart =
   | { status: "pending" }
   | { status: "started"; turnId: string }
-  | { status: "failed"; error: string; stale?: true };
+  | {
+      status: "failed";
+      error: string;
+      stale?: true;
+      /** What `started` rejects with, when the caller must see the error's class. */
+      rejection?: Error;
+    };
 
 export interface SessionEvent {
   event: AgentStreamEvent;
@@ -33,6 +39,7 @@ export interface PendingForegroundRun {
   /** A rewind holds the run as a lock and never starts a turn, so it stages events it never replays. */
   holdsRewind: boolean;
   stagedEvents: SessionEvent[];
+  modeStart?: "preparing" | "canceled" | "submitting";
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
@@ -497,6 +504,11 @@ function settleTrackedRun(run: TrackedAgentRun): void {
   run.resolveSettled();
 }
 
+export interface ForegroundPromptMode {
+  id: string;
+  beforeDispatch?: () => Promise<void>;
+}
+
 /**
  * Follows one sender's prompt to the foreground run that starts it. Each run created for the
  * prompt, including a stale-session retry, is bound here, so `started` settles for this
@@ -515,6 +527,7 @@ export class ForegroundPromptStart {
     private readonly agentId: string,
     readonly admit?: () => boolean,
     readonly switchReservationToken?: string,
+    readonly mode?: ForegroundPromptMode,
   ) {
     this.started = new Promise<void>((resolve, reject) => {
       this.resolveStarted = resolve;
@@ -569,7 +582,8 @@ export class ForegroundPromptStart {
     // A stale-session failure is retried with a new run; wait for it unless dispatch ended.
     if (run?.start.status === "failed" && run.start.stale && !ended) return;
     this.done = true;
-    this.rejectStarted(new Error(this.describeUnstarted(run)));
+    const rejection = run?.start.status === "failed" ? run.start.rejection : undefined;
+    this.rejectStarted(rejection ?? new Error(this.describeUnstarted(run)));
   }
 
   private describeUnstarted(run: PendingForegroundRun | null): string {

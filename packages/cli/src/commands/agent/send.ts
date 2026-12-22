@@ -33,6 +33,7 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 
 export interface AgentSendOptions extends CommandOptions {
   behavior?: AgentActiveTurnBehavior;
+  mode?: string;
   wait?: boolean;
   image?: string[];
   prompt?: string;
@@ -45,6 +46,7 @@ export function addSendOptions(cmd: Command): Command {
     .argument("<id>", "Agent ID (or prefix)")
     .argument("[prompt]", "The message to send")
     .option("--prompt <text>", "Provide the message inline as a flag")
+    .option("--mode <mode>", "Request a provider-specific session mode for this prompt")
     .option("--prompt-file <path>", "Read the message from a UTF-8 text file")
     .option("--image <path>", "Attach image(s) to the message", collectMultiple, [])
     .addOption(
@@ -224,6 +226,7 @@ export async function runSendCommand(
       images,
       sourceAgentId,
       activeTurnBehavior: options.behavior,
+      ...(options.mode !== undefined ? { sessionMode: options.mode } : {}),
     });
 
     // If --no-wait, return immediately

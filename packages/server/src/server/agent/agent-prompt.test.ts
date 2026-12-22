@@ -10,6 +10,7 @@ import {
   AgentModeUnavailableError,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
+  waitForQueuedRunStart,
 } from "./agent-prompt.js";
 import { AgentStorage } from "./agent-storage.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
@@ -262,6 +263,10 @@ class StrictModeSession extends SlowStartAgentSession {
     return [{ id: "auto", label: "Auto" }];
   }
 
+  async getCurrentMode(): Promise<string | null> {
+    return "auto";
+  }
+
   async setMode(modeId: string): Promise<void> {
     if (modeId !== "auto") throw new Error(`Invalid Codex mode "${modeId}". Valid modes are: auto`);
   }
@@ -291,15 +296,22 @@ test("a provider's refusal of an unlisted session mode reaches delivery as Agent
     workspaceId: undefined,
   });
   try {
+    const result = await sendPreparedPromptToAgent({
+      agentManager,
+      agentStorage,
+      agentId: snapshot.id,
+      prompt: "hello",
+      sessionMode: "code",
+      logger,
+    });
+    // The mode is applied as the turn starts, so the refusal settles the start.
+    expect(result.disposition).toBe("turn_started");
     await expect(
-      sendPreparedPromptToAgent({
+      waitForQueuedRunStart(
         agentManager,
-        agentStorage,
-        agentId: snapshot.id,
-        prompt: "hello",
-        sessionMode: "code",
-        logger,
-      }),
+        snapshot.id,
+        (result as { started: Promise<void> }).started,
+      ),
     ).rejects.toBeInstanceOf(AgentModeUnavailableError);
   } finally {
     await agentManager.closeAgent(snapshot.id);

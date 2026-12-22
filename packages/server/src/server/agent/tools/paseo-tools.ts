@@ -109,6 +109,7 @@ import {
   toScheduleSummary,
 } from "../mcp-shared.js";
 import {
+  AgentSteerModeError,
   resolveLocalSenderTitle,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -2568,21 +2569,26 @@ function createToolCatalog(
 
       const toolCaller = resolveToolCaller();
       if (useQueue) {
-        const receipt = await agentMessages().enqueue({
-          recipientId: agentId,
-          messageId,
-          text: prompt,
-          author: toQueuedToolSender(toolCaller),
-          source: callerAgentId
-            ? {
-                kind: "agent-message",
-                agentId: callerAgentId,
-                title: await resolveLocalSenderTitle(callerAgentId, agentManager, agentStorage),
-              }
-            : undefined,
-          sessionMode,
-          activeTurnBehavior: activeTurnBehavior ?? "steer",
-        });
+        const receipt = await agentMessages()
+          .enqueue({
+            recipientId: agentId,
+            messageId,
+            text: prompt,
+            author: toQueuedToolSender(toolCaller),
+            source: callerAgentId
+              ? {
+                  kind: "agent-message",
+                  agentId: callerAgentId,
+                  title: await resolveLocalSenderTitle(callerAgentId, agentManager, agentStorage),
+                }
+              : undefined,
+            sessionMode,
+            activeTurnBehavior: activeTurnBehavior ?? "steer",
+          })
+          .catch((error) => {
+            if (error instanceof AgentSteerModeError) throw new PaseoToolInputError(error.message);
+            throw error;
+          });
         return formatQueuedResponse(receipt);
       }
 
@@ -2598,7 +2604,7 @@ function createToolCatalog(
         activeTurnBehavior,
         logger: childLogger,
       }).catch((error) => {
-        if (error instanceof AgentNotFoundError) {
+        if (error instanceof AgentNotFoundError || error instanceof AgentSteerModeError) {
           throw new PaseoToolInputError(error.message);
         }
         throw error;
