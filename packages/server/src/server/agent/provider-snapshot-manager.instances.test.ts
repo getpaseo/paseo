@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
@@ -10,6 +11,8 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { selectProviderUsageEnv } from "../plugins/usage-sources/provider-env.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
+import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
+import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
 import { catalogConnection } from "./test-utils/catalog-connection.js";
 
 describe("provider snapshot manager instances", () => {
@@ -604,5 +607,147 @@ describe("provider snapshot manager instances", () => {
     configure({ EDIT: "2" });
 
     await expect.poll(() => closed, { timeout: 10_000 }).toContain("1");
+  });
+});
+
+describe("built-in Claude and Codex instances", () => {
+  const SECRET = "sk-zai-only-in-the-secrets-file";
+  let home: string;
+  let manager: ProviderSnapshotManager;
+
+  // No CLI is installed for these providers, so listing them starts no process.
+  const missing = () => ({ command: [path.join(home, "no-such-cli")] });
+  const configured = () => ({
+    claude: missing(),
+    codex: missing(),
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+    omp: { enabled: false },
+  });
+  const instances = () => ({
+    ...configured(),
+    "claude-work": { extends: "claude", label: "Claude (Work)", instanceDir: true as const },
+    "claude-zai": {
+      extends: "claude",
+      label: "Claude (Z.AI)",
+      instanceSettings: { authMode: "api_key", baseUrl: "https://api.z.ai/api/anthropic" },
+    },
+    "codex-work": { extends: "codex", label: "Codex (Work)", instanceDir: true as const },
+  });
+
+  const settles = { timeout: 10_000 };
+
+  async function entries() {
+    const listed = await manager.listProviders({ wait: true });
+    return Object.fromEntries(listed.map((entry) => [entry.provider, entry]));
+  }
+
+  /** Every file under the daemon home that mentions the secret. */
+  async function filesHoldingSecret(): Promise<string[]> {
+    const found = await readdir(home, { recursive: true, withFileTypes: true });
+    const files = found.filter((entry) => entry.isFile());
+    const holding = await Promise.all(
+      files.map(async (entry) => {
+        const file = path.join(entry.parentPath, entry.name);
+        const content = await readFile(file, "utf8");
+        return content.includes(SECRET) ? path.relative(home, file) : null;
+      }),
+    );
+    return holding.filter((file): file is string => file !== null);
+  }
+
+  beforeEach(async () => {
+    home = await createTempDir("snapshot-builtin-instances-");
+    manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+      builtinInstanceHooks: {
+        // Removing an instance on macOS would otherwise reach the developer's Keychain.
+        claude: createClaudeInstanceHooks({ runSecurity: async () => {} }),
+        codex: codexInstanceHooks,
+      },
+    });
+    manager.applyMutableProviderConfig(instances());
+  });
+
+  afterEach(async () => {
+    await manager.shutdown();
+  });
+
+  test("the default providers offer their settings and nothing to sign in", async () => {
+    const { claude, codex } = await entries();
+
+    expect(claude.instanceSettings).toMatchObject({
+      values: {},
+      secretStatus: { apiKey: false, oauthToken: false },
+    });
+    expect(claude.instanceSettings?.fields.map((field) => field.key)).toEqual([
+      "authMode",
+      "baseUrl",
+      "apiKey",
+      "oauthToken",
+      "shareStaticConfig",
+    ]);
+    expect(codex.instanceSettings).toMatchObject({ values: {}, secretStatus: { apiKey: false } });
+    expect(codex.instanceSettings?.fields.map((field) => field.key)).toEqual([
+      "authMode",
+      "baseUrl",
+      "apiKey",
+      "shareStaticConfig",
+    ]);
+    expect(claude.signInCommand).toBeUndefined();
+    expect(codex.signInCommand).toBeUndefined();
+  });
+
+  test("accounts with their own directories run side by side, each with its own sign-in", async () => {
+    await entries();
+    await expect
+      .poll(async () => (await entries())["claude-work"].signInCommand, settles)
+      .toContain(createProviderInstanceStorage({ paseoHome: home }).directoryPath("claude-work"));
+    await expect
+      .poll(async () => (await entries())["codex-work"].signInCommand, settles)
+      .toContain(createProviderInstanceStorage({ paseoHome: home }).directoryPath("codex-work"));
+
+    const { clients } = manager.getAgentManagerProviderState();
+    const workStore = clients["codex-work"].nativeSessionStoreKey?.();
+    const defaultStore = clients.codex.nativeSessionStoreKey?.();
+    expect(workStore).toEqual(expect.any(String));
+    expect(defaultStore).toEqual(expect.any(String));
+    expect(workStore).not.toBe(defaultStore);
+  });
+
+  test("a gateway key lives in the secrets file and nowhere a client can read", async () => {
+    await manager.setInstanceSecrets("claude-zai", { apiKey: SECRET });
+    const listed = await entries();
+
+    expect(listed["claude-zai"].instanceSettings).toMatchObject({
+      values: { authMode: "api_key", baseUrl: "https://api.z.ai/api/anthropic" },
+      secretStatus: { apiKey: true },
+    });
+    const { clients } = manager.getAgentManagerProviderState();
+    await expect(clients["claude-zai"].resolveUsageLaunch?.()).resolves.toMatchObject({
+      env: { ANTHROPIC_API_KEY: SECRET, ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic" },
+    });
+    expect(JSON.stringify([listed, manager.getSnapshot()])).not.toContain(SECRET);
+    await expect(filesHoldingSecret()).resolves.toEqual(["provider-secrets.json"]);
+  });
+
+  test("deleting instances removes their directories and keys", async () => {
+    await manager.setInstanceSecrets("claude-zai", { apiKey: SECRET });
+    const { clients } = manager.getAgentManagerProviderState();
+    await clients["codex-work"].resolveUsageLaunch?.();
+    await clients["claude-work"].resolveUsageLaunch?.();
+    const storage = createProviderInstanceStorage({ paseoHome: home });
+    const directories = ["claude-work", "codex-work"].map((id) => storage.directoryPath(id));
+    const existing = () => directories.filter((directory) => existsSync(directory));
+    expect(existing()).toEqual(directories);
+
+    manager.applyMutableProviderConfig(configured(), {
+      removeProviders: ["claude-work", "claude-zai", "codex-work"],
+    });
+
+    await expect.poll(existing, settles).toEqual([]);
+    await expect.poll(filesHoldingSecret, settles).toEqual([]);
   });
 });

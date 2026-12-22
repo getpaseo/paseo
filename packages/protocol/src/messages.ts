@@ -4723,6 +4723,9 @@ export const ServerInfoStatusPayloadSchema = z
         avatarRevision: z.string().nullable(),
       })
       .optional(),
+    // The device credential this connection was admitted with; null when it was admitted without one.
+    // COMPAT(currentCredentialId): added in v0.22.4, remove optional parsing after 2027-06-22.
+    currentCredentialId: z.string().nullable().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
@@ -9803,8 +9806,10 @@ export const KNOWN_HELLO_REJECTED_REASONS = [
   "incompatible_protocol",
   "auth_required",
   "invalid_credential",
+  "credential_revoked",
   "invalid_invite",
   "invite_expired",
+  "invite_used",
   "account_revoked",
 ] as const;
 export type KnownHelloRejectedReason = (typeof KNOWN_HELLO_REJECTED_REASONS)[number];

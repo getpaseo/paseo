@@ -2437,10 +2437,19 @@ export const ko: TranslationResources = {
       title: "액세스 취소됨",
       description: "소유자가 이 호스트에 대한 액세스를 제거했습니다. 새 초대를 요청하세요.",
     },
-    deviceNotRecognized: {
-      title: "인식되지 않는 기기",
+    deviceRevoked: {
+      title: "기기 액세스 취소됨",
       description:
-        "{{hostName}}이(가) 이 기기를 인식하지 못합니다. 소유자에게 새 초대를 요청하세요.",
+        "{{hostName}}이(가) 더 이상 이 기기를 허용하지 않습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    deviceNotVerified: {
+      title: "기기 확인 실패",
+      description:
+        "{{hostName}}이(가) 이 기기를 확인하지 못했습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    inviteUsed: {
+      title: "이미 사용된 초대",
+      description: "이 초대는 이미 사용되었거나 취소되었습니다. 소유자에게 새 초대를 요청하세요.",
     },
     inviteExpired: {
       title: "초대 만료됨",
@@ -2480,6 +2489,7 @@ export const ko: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "이 호스트",
     hostPassword: {
       title: "{{host}}의 비밀번호",
       label: "호스트 비밀번호",

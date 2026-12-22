@@ -584,7 +584,7 @@ class RoutePeer {
   }
 }
 
-import { mkdir, writeFile, readFile, chmod, stat, readdir } from "node:fs/promises";
+import { mkdir, writeFile, readFile, chmod, stat } from "node:fs/promises";
 import { join, dirname, basename } from "node:path";
 import { userInfo } from "node:os";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -2099,6 +2099,8 @@ test(
     // Exercise each delivery across windows; delivery.test.ts owns batching with a clock.
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
     expect(parentPrompts[0]).toMatch(/^REMOTE_REPORT <ready>\n\n<paseo-message /);
+    // A send to a running recipient is queued; this one is expected to start a turn.
+    expect((await origin.client.waitForFinish(parent.id, 10000)).status).toBe("idle");
 
     const cli = await runCli(
       [
@@ -2121,20 +2123,6 @@ test(
     });
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(2);
     expect(parentPrompts[1]).toContain("LOCAL_CLI_REPORT");
-    const receiptStates = async () => {
-      const directory = join(a.paseoHome, "agent-requests");
-      const receipts = await Promise.all(
-        (await readdir(directory))
-          .filter((file) => file.endsWith(".json"))
-          .map(async (file) => JSON.parse(await readFile(join(directory, file), "utf8"))),
-      );
-      return receipts
-        .filter(
-          (receipt) => receipt.agentId === parent.id && typeof receipt.fingerprint === "string",
-        )
-        .map((receipt) => receipt.state)
-        .sort();
-    };
     finishChild.resolve();
     // The child already reported to the parent during turn 1, so finishing that turn does not
     // queue a duplicate `finished` notice.
@@ -2143,12 +2131,15 @@ test(
         timeout: 10000,
       })
       .toBe("idle");
+    const agentMessages = async () =>
+      (await origin.client.fetchAgentTimeline(parent.id)).entries.flatMap((row) =>
+        row.item.type === "tool_call" && row.item.callId.startsWith("paseo-agent-message:")
+          ? [row.item]
+          : [],
+      );
     await expect
-      .poll(receiptStates, {
-        timeout: 10000,
-        message: "Parent accepted the batch; waiting for durable receipt commits",
-      })
-      .toEqual(["completed", "completed"]);
+      .poll(agentMessages, { timeout: 10000, message: "Parent accepted both reports" })
+      .toHaveLength(2);
     expect(parentPrompts).toHaveLength(2);
 
     // A follow-up turn that finishes without calling send_agent_prompt still sends automatic completion.
@@ -2160,12 +2151,7 @@ test(
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(3);
     expect(parentPrompts[2]).toContain('event="finished"');
     expect(parentPrompts[2]).toContain(`source-agent-id="${child.id}"`);
-    const timeline = await origin.client.fetchAgentTimeline(parent.id);
-    const delivered = timeline.entries.flatMap((row) =>
-      row.item.type === "tool_call" && row.item.callId.startsWith("paseo-agent-message:")
-        ? [row.item]
-        : [],
-    );
+    const delivered = await agentMessages();
     expect(
       delivered.map(({ name, agentMessage, detail }) => [
         name,
@@ -2179,6 +2165,7 @@ test(
       ["agent_finished", undefined, undefined, "Batch child"],
     ]);
     expect(delivered[0]!.agentMessage!.text).toBe("REMOTE_REPORT <ready>");
+    const timeline = await origin.client.fetchAgentTimeline(parent.id);
     expect(timeline.entries.filter((row) => row.item.type === "user_message")).toEqual([]);
 
     const human = await aWorkspace.agents.create({

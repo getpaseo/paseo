@@ -14,7 +14,7 @@ import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createTempDir } from "../test-utils/temp-dir.js";
 import {
   createProviderSnapshotManagerStub,
-  createTestProjectConfigResources,
+  createTestServerResources,
 } from "./test-utils/session-stubs.js";
 import {
   asUint8Array,
@@ -301,7 +301,7 @@ function createServer(options?: {
     {
       allowedOrigins: new Set(),
       startPaused: options?.startPaused,
-      ...createTestProjectConfigResources(),
+      ...createTestServerResources(),
     },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),

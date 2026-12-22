@@ -8,7 +8,7 @@ import type { HeapProfiler } from "node:inspector";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
-import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { AgentStorage, parseStoredAgentRecord, type StoredAgentRecord } from "./agent-storage.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type {
@@ -1220,5 +1220,31 @@ describe("AgentStorage", () => {
       color: "blue",
     });
     expect(withoutProfile?.profile).toBeUndefined();
+  });
+
+  test("clearing a resume keeps the write queued before it and skips records without one", async () => {
+    const createdAt = new Date().toISOString();
+    const record = parseStoredAgentRecord({
+      id: "resuming",
+      provider: "codex",
+      cwd: storagePath,
+      createdAt,
+      updatedAt: createdAt,
+      resumeOnStartup: true,
+    });
+    await storage.upsert(record);
+
+    const renamed = storage.upsert({ ...record, title: "Renamed" });
+    await Promise.all([renamed, storage.clearResumeOnStartup(record.id)]);
+
+    expect(await storage.get(record.id)).toMatchObject({
+      title: "Renamed",
+      resumeOnStartup: false,
+    });
+    const written: string[] = [];
+    storage.onRecordChange((change) => written.push(change.next?.id ?? "removed"));
+    await storage.clearResumeOnStartup(record.id);
+    await storage.clearResumeOnStartup("missing");
+    expect(written).toEqual([]);
   });
 });

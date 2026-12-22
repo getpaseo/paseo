@@ -444,6 +444,8 @@ export interface DaemonServerInfo {
   permissions?: ServerInfoStatusPayload["permissions"];
   /** The account this connection signed in as. A reconnect can sign in as another one. */
   currentAccount?: ServerInfoStatusPayload["currentAccount"];
+  /** The device credential this connection was admitted with: null for none, absent on older hosts. */
+  currentCredentialId?: ServerInfoStatusPayload["currentCredentialId"];
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
 }
@@ -468,6 +470,9 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
       : {}),
     ...(serverInfo.permissions ? { permissions: serverInfo.permissions } : {}),
     ...(serverInfo.currentAccount ? { currentAccount: serverInfo.currentAccount } : {}),
+    ...(serverInfo.currentCredentialId !== undefined
+      ? { currentCredentialId: serverInfo.currentCredentialId }
+      : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
     ...(serverInfo.features ? { features: serverInfo.features } : {}),
   };
@@ -1084,6 +1089,7 @@ function areServerInfoAuthFieldsEqual(
     nextLocalCredentialAuth: boolean | undefined;
     nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
     nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
+    nextCurrentCredentialId: ServerInfoStatusPayload["currentCredentialId"];
   },
 ): boolean {
   const account = currentServerInfo.currentAccount;
@@ -1093,6 +1099,7 @@ function areServerInfoAuthFieldsEqual(
     currentServerInfo.passwordManagedByEnv === input.nextPasswordManagedByEnv &&
     currentServerInfo.localCredentialAuth === input.nextLocalCredentialAuth &&
     areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions) &&
+    currentServerInfo.currentCredentialId === input.nextCurrentCredentialId &&
     account?.id === nextAccount?.id &&
     account?.label === nextAccount?.label &&
     account?.avatarRevision === nextAccount?.avatarRevision
@@ -1110,6 +1117,7 @@ function isSessionServerInfoUnchanged(input: {
   nextLocalCredentialAuth: boolean | undefined;
   nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
   nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
+  nextCurrentCredentialId: ServerInfoStatusPayload["currentCredentialId"];
   nextCapabilities: ServerCapabilities | undefined;
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
   nextServerId: string;
@@ -1271,6 +1279,7 @@ export const useSessionStore = create<SessionStore>()(
           const nextLocalCredentialAuth = info.localCredentialAuth;
           const nextPermissions = info.permissions;
           const nextCurrentAccount = info.currentAccount;
+          const nextCurrentCredentialId = info.currentCredentialId;
           const nextCapabilities = info.capabilities;
           const nextFeatures = info.features;
 
@@ -1286,6 +1295,7 @@ export const useSessionStore = create<SessionStore>()(
               nextLocalCredentialAuth,
               nextPermissions,
               nextCurrentAccount,
+              nextCurrentCredentialId,
               nextCapabilities,
               nextFeatures,
               nextServerId: info.serverId,
@@ -1294,6 +1304,7 @@ export const useSessionStore = create<SessionStore>()(
             return prev;
           }
 
+          const { machineKind: _untrimmed, ...converted } = info;
           return {
             ...prev,
             sessions: {
@@ -1301,26 +1312,10 @@ export const useSessionStore = create<SessionStore>()(
               [serverId]: {
                 ...session,
                 serverInfo: {
-                  serverId: info.serverId,
+                  ...converted,
                   hostname: nextHostname,
                   version: nextVersion,
                   ...(nextMachineKind !== null ? { machineKind: nextMachineKind } : {}),
-                  ...(nextDesktopManaged !== undefined
-                    ? { desktopManaged: nextDesktopManaged }
-                    : {}),
-                  ...(nextPasswordConfigured !== undefined
-                    ? { passwordConfigured: nextPasswordConfigured }
-                    : {}),
-                  ...(nextPasswordManagedByEnv !== undefined
-                    ? { passwordManagedByEnv: nextPasswordManagedByEnv }
-                    : {}),
-                  ...(nextLocalCredentialAuth !== undefined
-                    ? { localCredentialAuth: nextLocalCredentialAuth }
-                    : {}),
-                  ...(nextPermissions ? { permissions: nextPermissions } : {}),
-                  ...(nextCurrentAccount ? { currentAccount: nextCurrentAccount } : {}),
-                  ...(nextCapabilities ? { capabilities: nextCapabilities } : {}),
-                  ...(nextFeatures ? { features: nextFeatures } : {}),
                 },
               },
             },

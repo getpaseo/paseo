@@ -980,6 +980,25 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     }
   });
 
+  test("an agent still waiting for its restart resume has local root work", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-pending-resume-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, {});
+
+    try {
+      const child = await daemon.createAgent("Child");
+      daemon.manager.setPendingResumes({
+        hasPending: (agentId) => agentId === child.id,
+        supersedePending: () => false,
+        cancelPending: () => null,
+      });
+
+      expect(daemon.observation.hasLocalRootWork(child.id)).toBe(true);
+    } finally {
+      await daemon.close();
+    }
+  });
+
   test("queued finish notice does not count as local root work for its sender across SQLite daemon restart", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-sqlite-restart-"));
     homes.push(home);
