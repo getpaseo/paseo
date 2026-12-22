@@ -316,6 +316,23 @@ const CASES = [
     native: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
     web: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
   },
+  // No .gpui.* file yet, so GPUI takes the native default.
+  {
+    label: "terminal autofocus",
+    origin: path.join(APP_DIR, "src/components/terminal-pane.tsx"),
+    specifier: "./terminal-autofocus",
+    gpui: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
+    native: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
+    web: path.join(APP_DIR, "src/components/terminal-autofocus.web.ts"),
+  },
+  {
+    label: "terminal find shortcut",
+    origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
+    specifier: "./terminal-find-shortcut",
+    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
+  },
   {
     label: "startup splash logo",
     origin: path.join(APP_DIR, "src/screens/startup-splash-screen.tsx"),

@@ -1,6 +1,5 @@
 import { requestTerminalAutofocus } from "./terminal-autofocus";
 import { TerminalFind, type TerminalPaneFindHandle } from "@/terminal/find";
-import type { TerminalFindResult } from "@/terminal/runtime/terminal-emulator-runtime";
 import type { TerminalCharacterWidths } from "@/terminal/character-widths";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -84,8 +83,13 @@ import { resolveTerminalRestoreOptions } from "@/terminal/runtime/terminal-resto
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";
 import { useSessionStore } from "@/stores/session-store";
-import { toXtermTheme } from "@/utils/to-xterm-theme";
-import TerminalEmulator, { type TerminalEmulatorHandle } from "./terminal-emulator";
+import TerminalEmulator from "./terminal-emulator";
+import type {
+  TerminalEmulatorHandle,
+  TerminalFindResult,
+  TerminalLocalFileLinkSource,
+  TerminalLocalFileLinkTarget,
+} from "./terminal-emulator-contract";
 import { TerminalFloatingCopyAction, TerminalPasteAction } from "./terminal-copy-paste-actions";
 import {
   createTerminalResizeDebouncer,
@@ -93,7 +97,6 @@ import {
 } from "./terminal-resize-debouncer";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useKeyboardFocusSurface } from "@/keyboard";
-import { isWeb } from "@/constants/platform";
 import {
   applyTerminalRendererReadyChange,
   resolveTerminalStreamTarget,
@@ -102,10 +105,6 @@ import {
 } from "@/utils/terminal-renderer-readiness";
 import { useAppSettings } from "@/hooks/use-settings";
 import { classifyForResolution, fetchDaemonResolution } from "@/assistant-file-links/resolver";
-import type {
-  TerminalLocalFileLinkSource,
-  TerminalLocalFileLinkTarget,
-} from "@/terminal/local-links/terminal-local-link-provider";
 import type { OpenFileDisposition } from "@/workspace/file-open";
 import { shouldRouteWorkspaceUrlToProxiedBrowser } from "@/desktop/browser/proxy";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -280,7 +279,6 @@ export function TerminalPane({
   const isAppActivelyVisible = useAppActivelyVisible();
   const { theme } = useUnistyles();
   const { settings } = useAppSettings();
-  const xtermTheme = useMemo(() => toXtermTheme(theme.colors.terminal), [theme]);
   const {
     foreground: terminalForeground,
     background: terminalBackground,
@@ -490,8 +488,7 @@ export function TerminalPane({
       requestTerminalFocus();
       lastAutoFocusKeyRef.current = focusKey;
     }
-    if (isWeb) return requestTerminalAutofocus(focus);
-    focus();
+    return requestTerminalAutofocus(focus);
   }, [
     isMobile,
     isPaneFocused,
@@ -1263,12 +1260,11 @@ export function TerminalPane({
         <View style={styles.terminalGestureContainer}>
           <TerminalEmulator
             ref={emulatorRef}
-            dom={TERMINAL_EMULATOR_DOM_PROPS}
             streamKey={terminalStreamKey}
             supportsTerminalInputModeReplay={supportsTerminalInputModeReplay}
             characterWidths={characterWidths}
             testId="terminal-surface"
-            xtermTheme={xtermTheme}
+            terminalTheme={theme.colors.terminal}
             scrollbackLines={settings.terminalScrollbackLines}
             fontFamily={terminalFontFamily}
             fontSize={settings.codeFontSize}
@@ -1449,14 +1445,3 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: "center",
   },
 }));
-
-const TERMINAL_EMULATOR_DOM_PROPS = {
-  style: { flex: 1 },
-  matchContents: false,
-  scrollEnabled: true,
-  nestedScrollEnabled: true,
-  overScrollMode: "never" as const,
-  bounces: false,
-  automaticallyAdjustContentInsets: false,
-  contentInsetAdjustmentBehavior: "never" as const,
-};

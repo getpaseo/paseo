@@ -1,5 +1,6 @@
 import type { NativeHeadlessTerminal, NativeTerminalCell } from "./headless-terminal-state";
 import type { TerminalGridCellMetrics } from "./terminal-grid-metrics";
+import type { TerminalClipboardWriter } from "../../components/terminal-emulator-contract";
 
 export interface TerminalBufferCoordinate {
   row: number;
@@ -85,10 +86,6 @@ export interface TerminalSelectedTextInput {
 export interface TerminalWordSelectionInput {
   terminal: NativeHeadlessTerminal;
   coordinate: TerminalBufferCoordinate;
-}
-
-export interface TerminalClipboardWriter {
-  writeText: (text: string) => Promise<void>;
 }
 
 export interface CopyTerminalSelectionInput extends TerminalSelectedTextInput {
