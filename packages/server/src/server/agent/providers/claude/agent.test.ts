@@ -1617,12 +1617,15 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
-  test.each([{ reportedVersion: "2.1.300" }, { reportedVersion: undefined }])(
+  test.each([
+    { reportedVersion: "2.1.300", deliveryPhrase: "over stdin" },
+    { reportedVersion: undefined, deliveryPhrase: "from the initialize request" },
+  ])(
     "retries without external MCP servers when an unreadable wrapper hits the SDK old-version initialize error (version=$reportedVersion)",
-    async ({ reportedVersion }) => {
+    async ({ reportedVersion, deliveryPhrase }) => {
       const versionPart = reportedVersion ? ` (version ${reportedVersion})` : "";
       const sdkError = new Error(
-        `This Claude Code${versionPart} is too old to read MCP servers from the initialize request, so it started without them. The session was ended and no further prompt was sent. Use the Claude Code bundled with this SDK, update the one you start (pathToClaudeCodeExecutable or spawnClaudeCodeProcess) to at least the bundled version, or set mcpServersDelivery: 'argv', which puts the servers' env and headers on Claude Code's command line, where other users of the machine can read them.`,
+        `This Claude Code${versionPart} is too old to read MCP servers ${deliveryPhrase}, so the session was ended and no further prompt was sent. Update the Claude Code you start through pathToClaudeCodeExecutable or spawnClaudeCodeProcess to 2.1.326 or newer, stop setting those options to use the bundled one, or set mcpServersDelivery: 'argv', which puts the servers' env and headers on Claude Code's command line, where other users of the machine can read them.`,
       );
       const launches: Array<{ options: Record<string, unknown> }> = [];
       const fallbackMock = createQueryMock();
