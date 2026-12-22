@@ -466,22 +466,22 @@ describe("NativeStreamViewport", () => {
       find("native-row-msg-10").getBoundingClientRect().top -
       find("agent-chat-scroll").getBoundingClientRect().top;
 
-    // Past the scroll end that React Native Web reports after 100ms, and past the jump's timeout.
-    const waitForScrollEnd = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+    // By default, past the scroll end that React Native Web reports after 100ms.
+    const settle = async (ms = 200) => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
       await waitForCommitsToStop();
     };
 
     act(() => viewportRef.current?.scrollToMessage?.("msg-10"));
-    await waitForScrollEnd();
+    await settle();
     expect(offset()).toBe(32);
-    // The second jump has nothing to scroll.
+    // The second jump has nothing to scroll, so only its 3s timeout ends it.
     act(() => viewportRef.current?.scrollToMessage?.("msg-10"));
-    await waitForScrollEnd();
+    await settle(3200);
     expect(offset()).toBe(32);
 
     find("agent-chat-scroll").scrollTop += 200;
-    await waitForScrollEnd();
+    await settle();
     expect(offset()).toBe(-168);
   });
 

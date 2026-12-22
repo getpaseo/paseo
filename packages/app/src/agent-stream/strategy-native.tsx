@@ -73,6 +73,8 @@ import {
 
 // Keeps a jumped-to message's text below the floating header's fade.
 const JUMP_TOP_GAP = 32;
+// Rows took up to 0.9s to mount after a jump on a cold start (Android emulator, debug build).
+const JUMP_TIMEOUT_MS = 3000;
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -580,7 +582,7 @@ function NativeStreamViewport(
   // A jump to where the list already is fires no scroll event, so nothing else would end it.
   useEffect(() => {
     if (jumpMessageId === null || !isListPlaced) return;
-    const timeout = setTimeout(() => setJumpMessageId(null), 1000);
+    const timeout = setTimeout(() => setJumpMessageId(null), JUMP_TIMEOUT_MS);
     return () => clearTimeout(timeout);
   }, [isListPlaced, jumpMessageId]);
   // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
