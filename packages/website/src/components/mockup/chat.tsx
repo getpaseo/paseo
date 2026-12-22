@@ -21,12 +21,18 @@ import { useTranslation } from "react-i18next";
 import { Caret, DiffStat } from "./atoms";
 import { HostBadge } from "./hosts";
 import { PaseoMark } from "./icons";
-import { FADE_IN, FADE_OUT } from "./motion";
+import { FADE_IN, FADE_OUT, ITEM_BELOW, ITEM_IN_PLACE } from "./motion";
 import { DELEGATED_TASKS, SUBAGENTS_CLICK, tasksDelegated } from "./orchestration";
 import { useSceneClock } from "./player";
 import { Pointer } from "./pointer";
 import { PROVIDERS, type ProviderId } from "./providers";
-import { COMPOSER, type SceneScript, type ToolCall, type TranscriptEntry } from "./script";
+import {
+  COMPOSER,
+  type SceneScript,
+  type ToolCall,
+  type TranscriptEntry,
+  type UserMessage,
+} from "./script";
 import type { MockupStateId } from "./states";
 
 // --- transcript -------------------------------------------------------------
@@ -44,12 +50,22 @@ function Para({ children }: { children: React.ReactNode }) {
   return <p className="text-[13.5px] leading-[20px] text-mock-fg">{children}</p>;
 }
 
+/** The skill a message invokes, as the pill that opens it. */
+function SkillPill({ skill }: { skill: string }) {
+  return (
+    <span className="mr-[7px] -ml-[4px] inline-block rounded-full bg-mock-surface3 px-[8px] text-[12px] leading-[19px] whitespace-nowrap">
+      /{skill}
+    </span>
+  );
+}
+
 /** The user's message — a right-aligned bubble that opens the turn. */
-function UserBubble({ children }: { children: React.ReactNode }) {
+function UserBubble({ skill, text }: UserMessage) {
   return (
     <div className="flex justify-end pb-[12px]">
       <span className="max-w-[80%] rounded-[11px] bg-mock-surface2 px-[13px] py-[8px] text-[13px] leading-[19px] text-mock-fg">
-        {children}
+        {skill ? <SkillPill skill={skill} /> : null}
+        {text}
       </span>
     </div>
   );
@@ -114,7 +130,7 @@ export function AgentTranscript() {
         </Bullet>
       </div>
       <TurnFooter duration="31m 46s" />
-      <UserBubble>Create a PR</UserBubble>
+      <UserBubble text="Create a PR" />
       <Para>PR opened: Rebuild the homepage around live Paseo workflows.</Para>
       <span className="block text-[13.5px] text-mock-accent-bright">
         https://github.com/getpaseo/paseo/pull/3981
@@ -129,10 +145,10 @@ export function AgentTranscript() {
   );
 }
 
-/** Something that fades in when the script reaches it. */
-function Entering({ children }: { children: React.ReactNode }) {
+/** One item of a scripted timeline: a message, a tool call or a footer, as the script reaches it. */
+function TimelineItem({ children }: { children: React.ReactNode }) {
   return (
-    <motion.div initial={FADE_OUT} animate={FADE_IN}>
+    <motion.div initial={ITEM_BELOW} animate={ITEM_IN_PLACE}>
       {children}
     </motion.div>
   );
@@ -158,9 +174,9 @@ function LandedTools({
   return (
     <div>
       {calls.slice(0, landed).map((call) => (
-        <Entering key={`${call.kind}:${call.detail}`}>
+        <TimelineItem key={`${call.kind}:${call.detail}`}>
           <ToolCallRow call={call} />
-        </Entering>
+        </TimelineItem>
       ))}
     </div>
   );
@@ -168,21 +184,27 @@ function LandedTools({
 
 function TranscriptEntryView({ scene, script, entry }: ScriptedProps & { entry: TranscriptEntry }) {
   const { beat } = entry;
-  if (beat.kind === "agent") return <StreamedText scene={scene} script={script} entry={entry} />;
+  if (beat.kind === "agent") {
+    return (
+      <TimelineItem>
+        <StreamedText scene={scene} script={script} entry={entry} />
+      </TimelineItem>
+    );
+  }
   if (beat.kind === "tools") {
     return <LandedTools scene={scene} script={script} entry={entry} calls={beat.calls} />;
   }
   if (beat.kind === "user") {
     return (
-      <Entering>
-        <UserBubble>{beat.text}</UserBubble>
-      </Entering>
+      <TimelineItem>
+        <UserBubble skill={beat.skill} text={beat.text} />
+      </TimelineItem>
     );
   }
   return (
-    <Entering>
+    <TimelineItem>
       <TurnFooter duration={beat.worked} />
-    </Entering>
+    </TimelineItem>
   );
 }
 
@@ -318,7 +340,7 @@ export function SubagentsTrack() {
           ))}
         </motion.div>
       ) : null}
-      <Entering>
+      <motion.div initial={FADE_OUT} animate={FADE_IN}>
         <span className="relative flex w-fit">
           <SubagentsPill count={launched} open={pressed || open} />
           <Pointer
@@ -328,7 +350,7 @@ export function SubagentsTrack() {
             className="top-[58%] left-[91%]"
           />
         </span>
-      </Entering>
+      </motion.div>
     </ComposerTrack>
   );
 }

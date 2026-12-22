@@ -61,7 +61,11 @@ for (const { scene, placeholder, shows } of [
     placeholder: composerPlaceholder,
     shows: "gh issue list --label ready",
   },
-  { scene: "Plugins", placeholder: composerPlaceholder, shows: "paseo-plugin/SKILL.md" },
+  {
+    scene: "Plugins",
+    placeholder: composerPlaceholder,
+    shows: "paseo plugin init ~/dev/release-radar",
+  },
   { scene: "Code review", placeholder: "Leave a comment", shows: "Feedback sent to Codex" },
 ]) {
   test(`keeps the ${scene} demo playing after browser translation`, async ({ page }) => {

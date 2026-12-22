@@ -1,10 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Trans } from "react-i18next";
-import { LandingPage } from "~/components/landing-page";
+import { LandingPage } from "~/components/landing";
 import { getContributors } from "~/get-contributors";
 import { getTranslator, routeLocale } from "~/i18n";
 import { pageMeta } from "~/meta";
-import { getPluginCount } from "~/plugins";
+import { getPluginShowcase } from "~/plugins";
 
 export const Route = createFileRoute("/{-$locale}/")({
   head: ({ params }) => {
@@ -18,7 +18,7 @@ export const Route = createFileRoute("/{-$locale}/")({
     });
   },
   loader: () => ({
-    pluginCount: getPluginCount().catch(() => null),
+    plugins: getPluginShowcase().catch(() => null),
     contributors: getContributors().catch(() => null),
   }),
   component: Home,
@@ -38,14 +38,8 @@ const SUBTITLE = (
 );
 
 function Home() {
-  const { pluginCount, contributors } = Route.useLoaderData();
+  const { plugins, contributors } = Route.useLoaderData();
   return (
-    <LandingPage
-      title={TITLE}
-      subtitle={SUBTITLE}
-      pluginCount={pluginCount}
-      contributors={contributors}
-      showHubEyebrow
-    />
+    <LandingPage title={TITLE} subtitle={SUBTITLE} plugins={plugins} contributors={contributors} />
   );
 }

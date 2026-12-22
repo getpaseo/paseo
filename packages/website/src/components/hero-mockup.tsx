@@ -1,5 +1,5 @@
-import { motion, useInView, useReducedMotion } from "framer-motion";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { motion, useReducedMotion } from "framer-motion";
+import { type RefObject, useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   createMockupPlayer,
@@ -10,35 +10,32 @@ import {
   MockupWindow,
   ScaledMockup,
   useMockupScene,
+  usePlayOnScreen,
 } from "~/components/mockup";
+import { PAGE_CONTAINER_CLASS, PAGE_INSET_CLASS } from "~/components/page-frame";
 import { layoutRect } from "~/layout-rect";
 
-const IN_VIEW = { once: true };
-/** How far down the mockup its start line sits. */
-const START_LINE = "60%";
 /** The space left between the top or bottom of the window and the pills or the mockup. */
 const PAGE_MARGIN = 16;
-const START_LINE_STYLE = { top: START_LINE };
+/**
+ * How far down the mockup its start line sits. A laptop shows only the top of the mockup on load,
+ * and every scene begins there, so the line is close enough to the top to be on screen with it.
+ */
+const START_LINE_STYLE = { top: "20%" };
+/** At most 1336px, against the 1048px of the text above it. */
+const WINDOW_WIDTH_CLASS = "mx-auto w-full max-w-[1400px] px-5 sm:px-8";
 const PILL_TRANSITION = { duration: 0.34, ease: [0.22, 0.61, 0.36, 1] as const };
 
-export function HeroMockup() {
+/** The scene pills on the text's left rail, and the app window, which runs wider than the text. */
+export function HeroMockup({ windowRef }: { windowRef: RefObject<HTMLDivElement | null> }) {
   const { t } = useTranslation();
-  const [player] = useState(createMockupPlayer);
+  const [player] = useState(() => createMockupPlayer());
   const state = useMockupScene(player);
+  const reduceMotion = useReducedMotion();
 
-  // The opening scene plays once most of the mockup is on screen, so a visitor who scrolls to it
-  // sees it from the start. "Most" is a line 60% of the way down the mockup. A window shorter than
-  // 60% of the mockup still reaches the line, which a share of the mockup on screen would not.
-  // With reduced motion there is nothing to miss, so the finished scene shows at once.
   const frame = useRef<HTMLDivElement>(null);
   const startLine = useRef<HTMLDivElement>(null);
-  const reduceMotion = useReducedMotion();
-  const onScreen = useInView(startLine, IN_VIEW);
-  const ready = onScreen || reduceMotion === true;
-  useEffect(() => {
-    if (ready) player.start();
-  }, [ready, player]);
-  useEffect(() => player.stop, [player]);
+  usePlayOnScreen(player, startLine);
 
   // The pills can sit above a mockup that is partly below the fold, most of all on a phone.
   // Picking a scene brings the pills and the mockup on screen together. A window too short for
@@ -53,34 +50,38 @@ export function HeroMockup() {
 
   return (
     <div ref={frame}>
-      <div className="mb-4 flex flex-wrap items-center justify-center gap-1 sm:gap-2">
-        {MOCKUP_STATES.map((option) => (
-          <StatePill
-            key={option}
-            id={option}
-            label={t(`landing.mockup.${option}`)}
-            selected={option === state}
-            onSelect={select}
-          />
-        ))}
+      <div className={`${PAGE_CONTAINER_CLASS} ${PAGE_INSET_CLASS}`}>
+        <div className="flex flex-wrap items-center gap-1 pb-5 sm:gap-2 sm:pb-7">
+          {MOCKUP_STATES.map((option) => (
+            <StatePill
+              key={option}
+              id={option}
+              label={t(`landing.mockup.${option}`)}
+              selected={option === state}
+              onSelect={select}
+            />
+          ))}
+        </div>
       </div>
 
-      <div className="relative">
-        <div
-          ref={startLine}
-          aria-hidden="true"
-          style={START_LINE_STYLE}
-          className="pointer-events-none absolute inset-x-0 h-px"
-        />
-        <ScaledMockup
-          width={DESIGN_WIDTH}
-          height={DESIGN_HEIGHT}
-          borderRadius={18}
-          label={t("landing.mockup.alt")}
-          className="ring-1 ring-mockup-ring shadow-[0_24px_64px_-24px_var(--color-mockup-shadow)]"
-        >
-          <MockupWindow player={player} />
-        </ScaledMockup>
+      <div className={WINDOW_WIDTH_CLASS}>
+        <div ref={windowRef} className="relative">
+          <div
+            ref={startLine}
+            aria-hidden="true"
+            style={START_LINE_STYLE}
+            className="pointer-events-none absolute inset-x-0 h-px"
+          />
+          <ScaledMockup
+            width={DESIGN_WIDTH}
+            height={DESIGN_HEIGHT}
+            borderRadius={18}
+            label={t("landing.mockup.alt")}
+            className="ring-1 ring-mockup-ring shadow-[0_24px_64px_-24px_var(--color-mockup-shadow)]"
+          >
+            <MockupWindow player={player} />
+          </ScaledMockup>
+        </div>
       </div>
     </div>
   );
@@ -116,7 +117,7 @@ function StatePill({
       type="button"
       onClick={select}
       aria-pressed={selected}
-      className={`relative cursor-pointer rounded-full px-2.5 py-1.5 text-xs transition-colors sm:px-3.5 sm:text-sm ${
+      className={`relative cursor-pointer rounded-full px-3 py-1.5 text-[13px] leading-5 transition-colors sm:px-3.5 sm:text-sm sm:leading-5 ${
         selected ? "text-foreground" : "text-muted-foreground hover:text-foreground"
       }`}
     >

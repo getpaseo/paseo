@@ -120,8 +120,8 @@ function ScopeRow() {
         <ChevronDown size={16} className="text-mock-fg-muted" />
       </span>
       <span className="flex items-center gap-[6px] text-[15px] tabular-nums">
-        <span className="text-mock-success">+2,173</span>
-        <span className="text-mock-danger">-54</span>
+        <span className="text-mock-success">+1.9k</span>
+        <span className="text-mock-danger">-684</span>
       </span>
       <span className="flex-1" />
       <span className="flex items-center gap-[15px] text-mock-fg-muted">
