@@ -57,7 +57,6 @@ import {
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
 import { createWorkspaceScriptsService } from "./session/workspace-scripts/workspace-scripts-service.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
-import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 import { withUntrustedPullRefHead } from "./test-utils/untrusted-pull-ref-forge.js";
 
 interface LegacyCreateWorktreeTestOptions {
