@@ -2176,8 +2176,16 @@ describe("git-metadata parity matrix", () => {
       return Math.max(info.mtimeMs, info.ctimeMs);
     }
 
-    function waitMs(ms: number): Promise<void> {
-      return new Promise((resolve) => setTimeout(resolve, ms));
+    /**
+     * Deterministically moves newer fixture files past `olderMs` and past any observed ctime
+     * without sleeping on the real filesystem clock.
+     */
+    function bumpNewerFilesPast(olderMs: number, newerPaths: readonly string[]): void {
+      const targetMs = Math.max(olderMs, ...newerPaths.map(fileNewestMs)) + 100;
+      const targetDate = new Date(targetMs);
+      for (const filePath of newerPaths) {
+        utimesSync(filePath, targetDate, targetDate);
+      }
     }
 
     /**
@@ -2207,16 +2215,45 @@ describe("git-metadata parity matrix", () => {
       };
     }
 
+    function createGlobalConfigFixture(input: {
+      readonly fileName: string;
+      readonly content: string;
+      readonly repoDir: string;
+    }) {
+      const configPath = join(tempDir, input.fileName);
+      writeFileSync(configPath, input.content);
+      const olderMs = fileNewestMs(configPath);
+      bumpNewerFilesPast(olderMs, [join(input.repoDir, ".git", "config")]);
+
+      const envOverlay: NodeJS.ProcessEnv = {
+        GIT_CONFIG_GLOBAL: configPath,
+        GIT_CONFIG_NOSYSTEM: "1",
+      };
+      const env: NodeJS.ProcessEnv = { ...process.env, ...envOverlay };
+      const envRunGit: RunGitCommand = (args, runOptions) =>
+        runGitCommand(args, {
+          ...runOptions,
+          envOverlay: {
+            ...runOptions?.envOverlay,
+            ...envOverlay,
+          },
+        });
+      const clock = createBoundaryStepClock(
+        olderMs + RACY_MARGIN_MS - 5,
+        olderMs + RACY_MARGIN_MS + 5,
+      );
+      const reader = createGitMetadataReader({ env, now: clock.now });
+      return { configPath, olderMs, envRunGit, clock, reader };
+    }
+
     it("caches linked-worktree readTopology across a ticking clock crossing the 2 s racy boundary", async () => {
       const repoDir = join(tempDir, "racy-skew-topology");
       await initCommitRepo(repoDir, "main");
-      const olderMs = fileNewestMs(join(repoDir, ".git", "config"));
-
-      await waitMs(50);
       const wtDir = join(tempDir, "racy-skew-topology-wt");
       git(repoDir, "worktree", "add", "-b", "wt-skew", wtDir, "main");
-      const newerMs = fileNewestMs(join(wtDir, ".git"));
-      expect(newerMs - olderMs).toBeGreaterThanOrEqual(20);
+
+      const olderMs = fileNewestMs(join(repoDir, ".git", "config"));
+      bumpNewerFilesPast(olderMs, [join(wtDir, ".git")]);
 
       const clock = createBoundaryStepClock(
         olderMs + RACY_MARGIN_MS - 5,
@@ -2244,15 +2281,13 @@ describe("git-metadata parity matrix", () => {
     it("caches readRefsSnapshot across a ticking clock crossing the 2 s racy boundary", async () => {
       const repoDir = join(tempDir, "racy-skew-refs");
       await initCommitRepo(repoDir, "main");
+      git(repoDir, "branch", "feature-newer");
+
       const olderMs = Math.max(
         fileNewestMs(join(repoDir, ".git", "config")),
         fileNewestMs(join(repoDir, ".git", "refs", "heads", "main")),
       );
-
-      await waitMs(50);
-      git(repoDir, "branch", "feature-newer");
-      const newerMs = fileNewestMs(join(repoDir, ".git", "refs", "heads", "feature-newer"));
-      expect(newerMs - olderMs).toBeGreaterThanOrEqual(20);
+      bumpNewerFilesPast(olderMs, [join(repoDir, ".git", "refs", "heads", "feature-newer")]);
 
       const clock = createBoundaryStepClock(
         olderMs + RACY_MARGIN_MS - 5,
@@ -2283,45 +2318,25 @@ describe("git-metadata parity matrix", () => {
     });
 
     it("caches readConfig across a ticking clock crossing the 2 s racy boundary with an older global config", async () => {
-      const globalConfigPath = join(tempDir, "racy-skew-global.gitconfig");
-      writeFileSync(globalConfigPath, "[paseo]\n\tglobalKey = initial\n");
-      const olderMs = fileNewestMs(globalConfigPath);
-
-      await waitMs(50);
       const repoDir = join(tempDir, "racy-skew-config");
       await initCommitRepo(repoDir, "main");
-      const newerMs = fileNewestMs(join(repoDir, ".git", "config"));
-      expect(newerMs - olderMs).toBeGreaterThanOrEqual(20);
-
-      const customEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: globalConfigPath,
-        GIT_CONFIG_NOSYSTEM: "1",
-      };
-      const envRunGit: RunGitCommand = (args, runOptions) =>
-        runGitCommand(args, {
-          ...runOptions,
-          envOverlay: {
-            ...runOptions?.envOverlay,
-            GIT_CONFIG_GLOBAL: globalConfigPath,
-            GIT_CONFIG_NOSYSTEM: "1",
-          },
-        });
-
-      const clock = createBoundaryStepClock(
-        olderMs + RACY_MARGIN_MS - 5,
-        olderMs + RACY_MARGIN_MS + 5,
-      );
-      const reader = createGitMetadataReader({ env: customEnv, now: clock.now });
+      const fixture = createGlobalConfigFixture({
+        fileName: "racy-skew-global.gitconfig",
+        content: "[paseo]\n\tglobalKey = initial\n",
+        repoDir,
+      });
       const dirs = requireDefined(
-        await reader.readTopology(repoDir, { runGit: envRunGit }),
+        await fixture.reader.readTopology(repoDir, { runGit: fixture.envRunGit }),
         "dirs",
       );
 
-      clock.reset(olderMs + RACY_MARGIN_MS - 5, olderMs + RACY_MARGIN_MS + 5);
+      fixture.clock.reset(
+        fixture.olderMs + RACY_MARGIN_MS - 5,
+        fixture.olderMs + RACY_MARGIN_MS + 5,
+      );
       startGitCommandMetrics();
-      const cfg1 = await reader.readConfig(repoDir, dirs, { runGit: envRunGit });
-      const cfg2 = await reader.readConfig(repoDir, dirs, { runGit: envRunGit });
+      const cfg1 = await fixture.reader.readConfig(repoDir, dirs, { runGit: fixture.envRunGit });
+      const cfg2 = await fixture.reader.readConfig(repoDir, dirs, { runGit: fixture.envRunGit });
       const metrics = stopGitCommandMetrics();
 
       expect(cfg1?.get("paseo.globalKey")).toBe("initial");
@@ -2332,15 +2347,13 @@ describe("git-metadata parity matrix", () => {
     it("keeps a warm upgraded refs entry valid after matchOrUpgradeAnchoredStamp crosses the 2 s boundary", async () => {
       const repoDir = join(tempDir, "racy-skew-upgrade");
       await initCommitRepo(repoDir, "main");
+      git(repoDir, "branch", "feature-newer");
+
       const olderMs = Math.max(
         fileNewestMs(join(repoDir, ".git", "config")),
         fileNewestMs(join(repoDir, ".git", "refs", "heads", "main")),
       );
-
-      await waitMs(50);
-      git(repoDir, "branch", "feature-newer");
-      const newerMs = fileNewestMs(join(repoDir, ".git", "refs", "heads", "feature-newer"));
-      expect(newerMs - olderMs).toBeGreaterThanOrEqual(20);
+      bumpNewerFilesPast(olderMs, [join(repoDir, ".git", "refs", "heads", "feature-newer")]);
 
       const clock = createBoundaryStepClock(olderMs + 100, olderMs + 100);
       clock.set(olderMs + 100);
@@ -2353,106 +2366,95 @@ describe("git-metadata parity matrix", () => {
       // Step 1: Populate warm racy cache (both older and newer files are < 2 s old).
       await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand, config: null });
 
-      // Step 2: Revalidate with a ticking clock straddling olderMs + 2 s so the entry upgrades.
+      // Step 2: Revalidate with a ticking clock straddling olderMs + 2 s.
       clock.reset(olderMs + RACY_MARGIN_MS - 5, olderMs + RACY_MARGIN_MS + 5);
       startGitCommandMetrics();
-      await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand, config: null });
+      const steppedRefs = await reader.readRefsSnapshot(repoDir, dirs, {
+        runGit: runGitCommand,
+        config: null,
+      });
+      expect(steppedRefs?.refs.has("refs/heads/feature-newer")).toBe(true);
       expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(0);
 
-      // Step 3: Second warm read after all files have aged out must still hit (0 spawns).
+      // Step 3: Aged read triggers matchOrUpgradeAnchoredStamp upgrade to non-racy stamp.
       clock.set(olderMs + RACY_MARGIN_MS + 5_000);
       startGitCommandMetrics();
-      await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand, config: null });
+      const upgradedRefs = await reader.readRefsSnapshot(repoDir, dirs, {
+        runGit: runGitCommand,
+        config: null,
+      });
+      expect(upgradedRefs?.refs.has("refs/heads/feature-newer")).toBe(true);
+      expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(0);
+
+      // Step 4: Follow-up aged read confirms the upgraded entry stayed cached (0 spawns).
+      startGitCommandMetrics();
+      const afterUpgradeRefs = await reader.readRefsSnapshot(repoDir, dirs, {
+        runGit: runGitCommand,
+        config: null,
+      });
+      expect(afterUpgradeRefs?.refs.has("refs/heads/feature-newer")).toBe(true);
       expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(0);
     });
 
     it("never masks concurrent writes or >64 KiB racy files across a ticking boundary", async () => {
-      const globalConfigPath = join(tempDir, "racy-freshness-global.gitconfig");
-      writeFileSync(globalConfigPath, "[paseo]\n\tfresh = valA\n");
-      const olderMs = fileNewestMs(globalConfigPath);
-
-      await waitMs(50);
       const repoDir = join(tempDir, "racy-freshness-repo");
       await initCommitRepo(repoDir, "main");
-      const newerMs = fileNewestMs(join(repoDir, ".git", "config"));
-      expect(newerMs - olderMs).toBeGreaterThanOrEqual(20);
-
-      const customEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: globalConfigPath,
-        GIT_CONFIG_NOSYSTEM: "1",
-      };
-      const envRunGit: RunGitCommand = (args, runOptions) =>
-        runGitCommand(args, {
-          ...runOptions,
-          envOverlay: {
-            ...runOptions?.envOverlay,
-            GIT_CONFIG_GLOBAL: globalConfigPath,
-            GIT_CONFIG_NOSYSTEM: "1",
-          },
-        });
-
-      const clock = createBoundaryStepClock(
-        olderMs + RACY_MARGIN_MS - 5,
-        olderMs + RACY_MARGIN_MS + 5,
-      );
-      const reader = createGitMetadataReader({ env: customEnv, now: clock.now });
+      const fixture = createGlobalConfigFixture({
+        fileName: "racy-freshness-global.gitconfig",
+        content: "[paseo]\n\tfresh = valA\n",
+        repoDir,
+      });
       const dirs = requireDefined(
-        await reader.readTopology(repoDir, { runGit: envRunGit }),
+        await fixture.reader.readTopology(repoDir, { runGit: fixture.envRunGit }),
         "dirs",
       );
 
       // 1. Mid-flight write to the older file during cold `git config` while the clock ticks
       // across 2 s must be rejected by the bracketed stamp and never served stale.
-      clock.reset(olderMs + RACY_MARGIN_MS - 5, olderMs + RACY_MARGIN_MS + 5);
+      fixture.clock.reset(
+        fixture.olderMs + RACY_MARGIN_MS - 5,
+        fixture.olderMs + RACY_MARGIN_MS + 5,
+      );
       let mutated = false;
       const midFlightGit: RunGitCommand = async (args, opts) => {
-        const res = await envRunGit(args, opts);
+        const res = await fixture.envRunGit(args, opts);
         if (!mutated && args[0] === "config") {
           mutated = true;
-          writeFileSync(globalConfigPath, "[paseo]\n\tfresh = valB\n");
+          writeFileSync(fixture.configPath, "[paseo]\n\tfresh = valB\n");
         }
         return res;
       };
-      const midCfg = await reader.readConfig(repoDir, dirs, { runGit: midFlightGit });
+      const midCfg = await fixture.reader.readConfig(repoDir, dirs, { runGit: midFlightGit });
       expect(midCfg?.get("paseo.fresh")).toBe("valA");
-      const freshCfg = await reader.readConfig(repoDir, dirs, { runGit: envRunGit });
+      const freshCfg = await fixture.reader.readConfig(repoDir, dirs, {
+        runGit: fixture.envRunGit,
+      });
       expect(freshCfg?.get("paseo.fresh")).toBe("valB");
 
       // 2. A >64 KiB older file that is still racy at stampedAtMs (+1995 ms) must remain
       // unsignable (fail closed, not cached) even if the clock ticks past 2 s (+2005 ms)
       // before `stampFile` stats it.
-      const bigGlobalPath = join(tempDir, "racy-freshness-big.gitconfig");
-      writeFileSync(bigGlobalPath, `# ${"x".repeat(70 * 1024)}\n[paseo]\n\tbig = yes\n`);
-      const bigOlderMs = fileNewestMs(bigGlobalPath);
-      const bigEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: bigGlobalPath,
-        GIT_CONFIG_NOSYSTEM: "1",
-      };
-      const bigEnvRunGit: RunGitCommand = (args, runOptions) =>
-        runGitCommand(args, {
-          ...runOptions,
-          envOverlay: {
-            ...runOptions?.envOverlay,
-            GIT_CONFIG_GLOBAL: bigGlobalPath,
-            GIT_CONFIG_NOSYSTEM: "1",
-          },
-        });
-      const bigClock = createBoundaryStepClock(
-        bigOlderMs + RACY_MARGIN_MS - 5,
-        bigOlderMs + RACY_MARGIN_MS + 5,
-      );
-      const bigReader = createGitMetadataReader({ env: bigEnv, now: bigClock.now });
+      const bigFixture = createGlobalConfigFixture({
+        fileName: "racy-freshness-big.gitconfig",
+        content: `# ${"x".repeat(70 * 1024)}\n[paseo]\n\tbig = yes\n`,
+        repoDir,
+      });
       const bigDirs = requireDefined(
-        await bigReader.readTopology(repoDir, { runGit: bigEnvRunGit }),
+        await bigFixture.reader.readTopology(repoDir, { runGit: bigFixture.envRunGit }),
         "bigDirs",
       );
 
-      bigClock.reset(bigOlderMs + RACY_MARGIN_MS - 5, bigOlderMs + RACY_MARGIN_MS + 5);
+      bigFixture.clock.reset(
+        bigFixture.olderMs + RACY_MARGIN_MS - 5,
+        bigFixture.olderMs + RACY_MARGIN_MS + 5,
+      );
       startGitCommandMetrics();
-      const bigCfg1 = await bigReader.readConfig(repoDir, bigDirs, { runGit: bigEnvRunGit });
-      const bigCfg2 = await bigReader.readConfig(repoDir, bigDirs, { runGit: bigEnvRunGit });
+      const bigCfg1 = await bigFixture.reader.readConfig(repoDir, bigDirs, {
+        runGit: bigFixture.envRunGit,
+      });
+      const bigCfg2 = await bigFixture.reader.readConfig(repoDir, bigDirs, {
+        runGit: bigFixture.envRunGit,
+      });
       const bigMetrics = stopGitCommandMetrics();
 
       expect(bigCfg1?.get("paseo.big")).toBe("yes");

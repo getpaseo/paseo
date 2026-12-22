@@ -76,10 +76,10 @@ function formatOwnerStamp(stats: { uid?: number; gid?: number }): string {
 async function readDotGitTopologyStamp(input: {
   readonly worktreeRoot: string;
   readonly dotGitPath: string;
-  readonly now: () => number;
+  readonly stampedAtMs: number;
   readonly racyAnchorMs?: number;
 }): Promise<{ readonly stamp: string; readonly racyHashed: boolean } | null> {
-  const { worktreeRoot, dotGitPath, now, racyAnchorMs } = input;
+  const { worktreeRoot, dotGitPath, stampedAtMs, racyAnchorMs } = input;
   const [linkSig, targetStat, rootStat] = await Promise.all([
     readDotGitLinkSignature(dotGitPath),
     stat(dotGitPath).catch(() => null),
@@ -105,7 +105,7 @@ async function readDotGitTopologyStamp(input: {
         : `dir:${dev}:${ino}`;
     return { stamp: `${linkSig}\0${ownerStamp}\0${identity}`, racyHashed: false };
   }
-  const fileStamp = await stampFile(dotGitPath, { now, racyAnchorMs });
+  const fileStamp = await stampFile(dotGitPath, { now: () => stampedAtMs, racyAnchorMs });
   if (fileStamp.kind !== "file") {
     return null;
   }
@@ -354,11 +354,10 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
   }): Promise<TopologyStamp | null> => {
     const { normalizedCwd, dirs, racyAnchorMs } = input;
     const stampedAtMs = options.now();
-    // Freeze the clock for every nested stamp so all files share `stampedAtMs` as their cutoff.
     const frozenNow = () => stampedAtMs;
     const globalResult = await options.globalConfigSigner.readGlobalAndSystemStamp({
+      stampedAtMs,
       racyAnchorMs,
-      now: frozenNow,
     });
     if (globalResult === null) {
       return null;
@@ -376,7 +375,7 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       readDotGitTopologyStamp({
         worktreeRoot: dirs.worktreeRoot,
         dotGitPath,
-        now: frozenNow,
+        stampedAtMs,
         racyAnchorMs,
       }),
       readGitDirPresenceStamp(dirs.gitDir),
