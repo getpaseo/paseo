@@ -1,9 +1,10 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { startAgentRun, type StartAgentRunOptions } from "../agent-prompt.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
 import {
@@ -71,7 +72,7 @@ async function createFlakyStorage(): Promise<FlakyAgentStorage> {
 
 async function createRewindHarness(
   session = new FakeRewindSession(),
-  options: { registry?: AgentStorage } = {},
+  options: { registry?: AgentStorage; interruptSessionMs?: number } = {},
 ) {
   const backend = new DeferredTimelineBackend();
   const client = new FakeRewindClient(session);
@@ -81,6 +82,7 @@ async function createRewindHarness(
     idFactory: () => "00000000-0000-4000-8000-000000000901",
     timeline: new AgentTimeline(backend),
     registry: options.registry,
+    rescueTimeouts: { interruptSessionMs: options.interruptSessionMs },
   });
   const agent = await manager.createAgent({ provider: "claude", cwd: process.cwd() }, undefined, {
     workspaceId: undefined,
@@ -781,5 +783,211 @@ describe("AgentManager rewind run ownership", () => {
 
     release();
     await rewind;
+  });
+});
+
+const RESCUE_MS = 10;
+
+const SENDS = {
+  steer: { replaceRunning: true, activeTurnBehavior: "steer" },
+  interrupt: { replaceRunning: true, activeTurnBehavior: "interrupt" },
+  queued: { idleOnly: true },
+} satisfies Record<string, StartAgentRunOptions>;
+type Send = keyof typeof SENDS;
+const EVERY_SEND: Send[] = ["steer", "interrupt", "queued"];
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/** A chat holding A and B whose provider takes a while to rewind. */
+async function createSlowRewind() {
+  const order: string[] = [];
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const steered: unknown[] = [];
+  class SlowRewindSession extends FakeRewindSession {
+    steerActiveTurn: NonNullable<AgentSession["steerActiveTurn"]> = async (prompt) => {
+      steered.push(prompt);
+      return { status: "accepted", providerMessageId: "steer-id" };
+    };
+    override async interrupt() {
+      order.push("interrupt");
+      await super.interrupt();
+    }
+    override async revertConversation(input: { messageId: string }) {
+      order.push("rewind begins");
+      enter();
+      await released;
+      const cut = await super.revertConversation(input);
+      order.push("rewind ends");
+      return cut;
+    }
+    override async startTurn(...args: Parameters<FakeRewindSession["startTurn"]>) {
+      order.push(`turn ${String(args[0])}`);
+      return super.startTurn(...args);
+    }
+  }
+  const session = new SlowRewindSession();
+  session.holdTurns = false;
+  session.history = [];
+  const { manager, agentId } = await createRewindHarness(session, {
+    interruptSessionMs: RESCUE_MS,
+  });
+  async function send(text: string, how: Send) {
+    const sent = await startAgentRun(manager, agentId, text, createTestLogger(), {
+      ...SENDS[how],
+      runOptions: { clientMessageId: text },
+    });
+    if (sent.disposition === "turn_started") await sent.started;
+    return sent.disposition;
+  }
+  async function settle() {
+    while (manager.hasInFlightRun(agentId)) await pause(1);
+    await manager.flush();
+  }
+  async function shown() {
+    await settle();
+    const page = await manager.fetchTimeline(agentId, { limit: 0 });
+    return page.rows.flatMap(({ item }) => (item.type === "user_message" ? [item.text] : []));
+  }
+  /** What the provider still has, which is what the agent remembers. */
+  const remembered = () =>
+    session.history.flatMap((item) => (item.type === "user_message" ? [item.text] : []));
+  /** Starts a turn that keeps running until something stops it. */
+  async function startLongTurn(text: string) {
+    session.holdTurns = true;
+    await manager.streamAgent(agentId, text, { clientMessageId: text }).next();
+    session.holdTurns = false;
+  }
+
+  for (const text of ["A", "B"]) {
+    await send(text, "interrupt");
+    await settle();
+  }
+  order.length = 0;
+  async function releaseAfterRescueDeadline() {
+    await entered;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await vi.advanceTimersByTimeAsync(RESCUE_MS * 3);
+    } finally {
+      vi.useRealTimers();
+      release();
+    }
+  }
+  return {
+    releaseAfterRescueDeadline,
+    entered,
+    release,
+    steered,
+    manager,
+    agentId,
+    session,
+    order,
+    send,
+    shown,
+    remembered,
+    startLongTurn,
+  };
+}
+
+describe("a prompt sent while a rewind is underway", () => {
+  test.each(EVERY_SEND)("on an idle agent, a %s waits and joins the rewound chat", async (how) => {
+    const chat = await createSlowRewind();
+
+    const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
+    const sent = chat.send("C", how);
+    await chat.releaseAfterRescueDeadline();
+    await Promise.all([rewind, sent]);
+
+    expect(chat.order).toEqual(["rewind begins", "rewind ends", "turn C"]);
+    expect(await chat.shown()).toEqual(["A", "C"]);
+    expect(chat.remembered()).toEqual(["A", "C"]);
+  });
+
+  test.each(EVERY_SEND)(
+    "when the rewind stops a turn, a %s waits instead of joining that turn",
+    async (how) => {
+      const chat = await createSlowRewind();
+      await chat.startLongTurn("long");
+      chat.order.length = 0;
+
+      const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
+      const sent = chat.send("C", how);
+      await chat.releaseAfterRescueDeadline();
+      await Promise.all([rewind, sent]);
+
+      expect(chat.steered).toEqual([]);
+      expect(chat.order).toEqual(["interrupt", "rewind begins", "rewind ends", "turn C"]);
+      expect(await chat.shown()).toEqual(["A", "C"]);
+      expect(chat.remembered()).toEqual(["A", "C"]);
+    },
+  );
+
+  test.each(["immediate", "provider entered"])("Stop waits for rewind (%s)", async (timing) => {
+    const chat = await createSlowRewind();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
+      if (timing === "provider entered") await chat.entered;
+      const stop = chat.manager.cancelAgentRun(chat.agentId).then(() => chat.order.push("stop"));
+      await chat.entered;
+      await vi.advanceTimersByTimeAsync(RESCUE_MS * 3);
+      expect(chat.order).toEqual(["rewind begins"]);
+      chat.release();
+      await Promise.all([rewind, stop]);
+      expect(chat.order).toEqual(["rewind begins", "rewind ends", "stop"]);
+    } finally {
+      chat.release();
+      vi.useRealTimers();
+    }
+    await chat.send("C", "interrupt");
+    expect(await chat.shown()).toEqual(["A", "C"]);
+  });
+
+  test("a second rewind waits for the first", async () => {
+    const chat = await createSlowRewind();
+
+    const first = chat.manager.rewind(chat.agentId, "B", "conversation");
+    const second = chat.manager.rewind(chat.agentId, "A", "conversation");
+    chat.release();
+    await Promise.all([first, second]);
+
+    expect(chat.order).toEqual(["rewind begins", "rewind ends", "rewind begins", "rewind ends"]);
+    expect(await chat.shown()).toEqual([]);
+  });
+
+  test("a rewind that fails still lets the prompt through", async () => {
+    const chat = await createSlowRewind();
+    chat.session.nextRewind = { kind: "not_applied", message: "thread is archived" };
+
+    const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
+    const sent = chat.send("C", "interrupt");
+
+    chat.release();
+    await expect(rewind).rejects.toThrow("thread is archived");
+    await sent;
+    expect(await chat.shown()).toEqual(["A", "B", "C"]);
+  });
+
+  test("a rewind refused before it stops the turn lets a steer reach that turn", async () => {
+    const chat = await createSlowRewind();
+    await chat.startLongTurn("long");
+    const rewind = chat.manager.rewind(chat.agentId, "missing", "conversation");
+    const sent = chat.send("C", "steer");
+
+    await expect(rewind).rejects.toThrow();
+    expect(await sent).toBe("steered");
+    expect(chat.session.aborted).toBe(false);
+    await chat.session.interrupt();
   });
 });
