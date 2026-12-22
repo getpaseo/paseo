@@ -6,8 +6,9 @@ import { I18nextProvider } from "react-i18next";
 import { Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -346,5 +347,73 @@ describe("AdaptiveModalSheet in a retained panel that goes inactive", () => {
     await settle("outside");
 
     expect(getComputedStyle(dim("outside")!).opacity).toBe("1");
+  });
+});
+
+function renameDialog(visible: boolean, onClose: () => void = noop) {
+  return (
+    <>
+      {/* Stands in for the screen beneath: the control that opened the dialog, and a composer. */}
+      <button type="button">Behind the dialog</button>
+      <AdaptiveRenameModal
+        visible={visible}
+        title="Rename workspace"
+        initialValue="main"
+        onClose={onClose}
+        onSubmit={noop}
+        testID="rename"
+      />
+    </>
+  );
+}
+
+const renameField = () => document.querySelector<HTMLInputElement>('[data-testid="rename-input"]');
+const behindTheDialog = () =>
+  [...document.querySelectorAll("button")].find(
+    (button) => button.textContent === "Behind the dialog",
+  )!;
+
+describe("AdaptiveModalSheet focus in a dialog with a field", () => {
+  it("opens in the field with its name selected, without focusing anything else first", async () => {
+    await page.viewport(1024, 768);
+    const focused: EventTarget[] = [];
+    const record = (event: FocusEvent) => focused.push(event.target!);
+    document.addEventListener("focusin", record, true);
+
+    mountSheet(renameDialog(true));
+
+    await vi.waitFor(() => expect(document.activeElement).toBe(renameField()));
+    await userEvent.keyboard("trunk");
+    expect(renameField()!.value).toBe("trunk");
+    expect(focused).toEqual([renameField()]);
+    document.removeEventListener("focusin", record, true);
+  });
+
+  it("gives focus and the caret back to the field when the screen beneath takes them", async () => {
+    await page.viewport(1024, 768);
+    mountSheet(renameDialog(true));
+    await vi.waitFor(() => expect(document.activeElement).toBe(renameField()));
+    await userEvent.keyboard("tru");
+
+    // What a composer does when its autofocus runs late, behind an open dialog.
+    act(() => behindTheDialog().focus());
+
+    await vi.waitFor(() => expect(document.activeElement).toBe(renameField()));
+    await userEvent.keyboard("nk");
+    expect(renameField()!.value).toBe("trunk");
+  });
+
+  it("closes on Escape and returns focus to where it was opened from", async () => {
+    await page.viewport(1024, 768);
+    const onClose = vi.fn(() => mountSheet(renameDialog(false, onClose)));
+    mountSheet(renameDialog(false, onClose));
+    act(() => behindTheDialog().focus());
+    mountSheet(renameDialog(true, onClose));
+    await vi.waitFor(() => expect(document.activeElement).toBe(renameField()));
+
+    await userEvent.keyboard("{Escape}");
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(document.activeElement).toBe(behindTheDialog()));
   });
 });

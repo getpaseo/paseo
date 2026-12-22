@@ -180,11 +180,28 @@ function recordFocusTrapAttempt(entry: WebOverlayEntry): void {
   }, 0);
 }
 
-function enforceFocusWithinOverlay(entry: WebOverlayEntry, scope: HTMLElement): void {
+/** Puts focus back where it was in the scope, or else where the overlay opens it. */
+function focusWithinScope(
+  entry: WebOverlayEntry,
+  scope: HTMLElement,
+  lostFrom: EventTarget | null,
+): void {
+  if (lostFrom instanceof HTMLElement && scope.contains(lostFrom)) {
+    lostFrom.focus();
+    if (document.activeElement === lostFrom) return;
+  }
+  if (entry.initialFocus === "container") scope.focus();
+  else focusFirstElement(scope);
+}
+
+function enforceFocusWithinOverlay(
+  entry: WebOverlayEntry,
+  scope: HTMLElement,
+  lostFrom: EventTarget | null = null,
+): void {
   isEnforcingWebOverlayFocus = true;
   try {
-    if (entry.initialFocus === "container") scope.focus();
-    else focusFirstElement(scope);
+    focusWithinScope(entry, scope, lostFrom);
   } finally {
     isEnforcingWebOverlayFocus = false;
   }
@@ -213,6 +230,7 @@ function handleWebOverlayFocus(event: FocusEvent): void {
   }
   if (shouldYieldWebOverlayFocus(top, event.target) || webOverlayFocusCheckQueued) return;
 
+  const lostFrom = event.relatedTarget;
   // React can autofocus a child before its parent scope ref attaches. Defer
   // enforcement until the commit finishes so a newly mounted higher overlay
   // can register without the previous scope stealing the requested focus.
@@ -230,7 +248,7 @@ function handleWebOverlayFocus(event: FocusEvent): void {
       }
       if (shouldYieldWebOverlayFocus(currentTop, document.activeElement)) return;
       recordFocusTrapAttempt(currentTop);
-      enforceFocusWithinOverlay(currentTop, currentScope);
+      enforceFocusWithinOverlay(currentTop, currentScope, lostFrom);
     } finally {
       webOverlayFocusCheckQueued = false;
     }
