@@ -582,9 +582,11 @@ export interface ViewedTimelineSync extends ViewedTimelineUiBridge {
 
 /** What the timeline owner needs from membership beyond the UI-facing surface. */
 export interface ViewedTimelineMembership extends ViewedTimelineSync {
-  isVisible(agentId: string): boolean;
-  /** Whether the chat left the opened chats for being over the hidden limit. */
-  isEvicted(agentId: string): boolean;
+  /**
+   * Whether the chat keeps its transcript and its place in the opened chats. A shown chat does;
+   * a hidden one does until it is archived or falls past the hidden limit.
+   */
+  isResident(agentId: string): boolean;
   /** Re-reads `isArchived` for the opened chats, after the active list changed. */
   archiveChanged(): void;
 }
@@ -667,10 +669,6 @@ export function createViewedTimelineOwner(input: {
   const forcedTailReplacements = new Set<string>();
   const isArchived = (agentId: string) =>
     isAgentArchived(useSessionStore.getState().sessions[input.serverId], agentId);
-  // Recently shown active chats stay resident while hidden so switching back needs no fetch.
-  // An archived chat is resident only while it is shown, as when it is open from History.
-  const isResident = (agentId: string) =>
-    sync.isVisible(agentId) || (!isArchived(agentId) && !sync.isEvicted(agentId));
   const retirements = createRetirementHighWater();
   const initialSession = useSessionStore.getState().sessions[input.serverId];
   const sync = createViewedTimelineSync({
@@ -730,7 +728,7 @@ export function createViewedTimelineOwner(input: {
     const session = useSessionStore.getState().sessions[input.serverId];
     if (!session) return;
     for (const agentId of selectResidentTimelineAgentIds(session)) {
-      if (isResident(agentId)) continue;
+      if (sync.isResident(agentId)) continue;
       streamQueue.flushAgent(agentId);
       input.replica.release(agentId);
       useSessionStore.getState().releaseAgentTimeline(input.serverId, agentId);
@@ -759,7 +757,7 @@ export function createViewedTimelineOwner(input: {
     },
     applyTimelineResponse(receivedPayload, options) {
       // A read that answers after its chat was released must not bring it back.
-      if (!isResident(receivedPayload.agentId)) return "discarded";
+      if (!sync.isResident(receivedPayload.agentId)) return "discarded";
       if (retirements.servedBefore(receivedPayload)) return "stale";
       retirements.notePage(receivedPayload);
       // An overflowing resume after-page is immediately superseded by fetchLatestTail.
@@ -784,7 +782,7 @@ export function createViewedTimelineOwner(input: {
       return "applied";
     },
     applyStreamEvent(agentId, event) {
-      if (!isResident(agentId)) return;
+      if (!sync.isResident(agentId)) return;
       if (event.event.type === "rewind" && event.epoch !== undefined && event.seq !== undefined) {
         retirements.note(agentId, { epoch: event.epoch, seq: event.seq });
       }
@@ -975,20 +973,23 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   };
 
   // Showing a released chat again reads the cache and catches up as if it were new.
-  const forgetCacheLoad = (agentId: string) => {
+  const endResidency = (agentId: string) => {
+    shownOrder.delete(agentId);
     loadedCache.delete(agentId);
     cacheLoads.delete(agentId);
   };
 
-  const evictBeyondHiddenLimit = (visible: string[]) => {
+  const endHiddenResidencies = (visible: string[]) => {
+    for (const agentId of shownOrder) {
+      if (!visible.includes(agentId) && ports.isArchived(agentId)) endResidency(agentId);
+    }
     const hidden = [...shownOrder].filter(
       (agentId) => !visible.includes(agentId) && !ports.isInUse(agentId),
     );
     const excess = Math.max(0, hidden.length - ports.hiddenTimelineLimit);
     for (const agentId of hidden.slice(0, excess)) {
-      shownOrder.delete(agentId);
+      endResidency(agentId);
       evicted.add(agentId);
-      forgetCacheLoad(agentId);
     }
   };
 
@@ -1437,33 +1438,22 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     return isDesired(agentId) ? "pending" : "checking";
   };
 
+  const isVisible = (agentId: string) => {
+    for (const agentIds of sources.values()) if (agentIds.includes(agentId)) return true;
+    return false;
+  };
+  const isResident = (agentId: string) =>
+    isVisible(agentId) || (!evicted.has(agentId) && !ports.isArchived(agentId));
+
   const publishVisibleMembership = () => {
     const visible = visibleAgentIds();
-    for (const agentId of shownOrder) {
-      if (!visible.includes(agentId) && ports.isArchived(agentId)) shownOrder.delete(agentId);
-    }
-    evictBeyondHiddenLimit(visible);
-    const kept = openedAgentIds.filter(
-      (agentId) =>
-        visible.includes(agentId) || (!evicted.has(agentId) && !ports.isArchived(agentId)),
-    );
-    if (kept.length !== openedAgentIds.length) {
-      for (const agentId of openedAgentIds) {
-        if (!kept.includes(agentId)) forgetCacheLoad(agentId);
-      }
-      openedAgentIds = kept;
-    }
+    endHiddenResidencies(visible);
+    openedAgentIds = openedAgentIds.filter(isResident);
     commitDesiredMembership(normalizeAgentIds([...openedAgentIds, ...visible]));
   };
 
   return {
-    isVisible(agentId) {
-      for (const agentIds of sources.values()) if (agentIds.includes(agentId)) return true;
-      return false;
-    },
-    isEvicted(agentId) {
-      return evicted.has(agentId);
-    },
+    isResident,
     archiveChanged() {
       publishVisibleMembership();
     },

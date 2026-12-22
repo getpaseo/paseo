@@ -284,8 +284,9 @@ transcript when the chat stops being shown.
 
 A chat released for either reason leaves the opened chats. When it is shown again, it reads the
 replica cache and catches up again. A history page, live event, or cache read that arrives after the
-release is dropped. A new surface that renders a session transcript while hidden must register with
-`useMountedAgentTimeline`, or the limit can empty it.
+release is dropped. A mounted `useAgentStreamTail` reader keeps its chat's transcript, so render a
+session transcript through that hook. A surface that reads the store another way while hidden can be
+emptied by the limit.
 
 The active-list reconciliation does not release transcripts itself. An archived agent's fresh
 history response can arrive before the active-list response that omits it, while the chat is

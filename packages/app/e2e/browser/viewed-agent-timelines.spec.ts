@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { resolveResourceBudgets } from "@/constants/resource-budget-tables";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { test } from "../support/fixtures";
 import { seedWorkspace, type SeedDaemonClient } from "../support/helpers/seed-client";
@@ -20,6 +21,10 @@ import {
 } from "../support/helpers/workspace-ui";
 import { expectComposerText } from "../support/helpers/composer";
 
+/** `cap` in `pane-host/mounted-panels.tsx`. */
+const MOUNTED_TABS_PER_PANE = 3;
+const { hiddenTimelineRetentionLimit } = resolveResourceBudgets({ isNative: false });
+
 interface ViewedTimelineScenario {
   client: SeedDaemonClient;
   workspaceId: string;
@@ -29,22 +34,28 @@ interface ViewedTimelineScenario {
   cleanup(): Promise<void>;
 }
 
+function createMockChat(
+  workspace: Pick<ViewedTimelineScenario, "client" | "repoPath" | "workspaceId">,
+  title: string,
+  model = "e2e-fast-stream",
+) {
+  return workspace.client.createAgent({
+    provider: "mock",
+    cwd: workspace.repoPath,
+    workspaceId: workspace.workspaceId,
+    title,
+    modeId: "load-test",
+    model,
+  });
+}
+
 async function seedViewedTimelineScenario(
   options: { firstAgentModel?: string } = {},
 ): Promise<ViewedTimelineScenario> {
   const workspace = await seedWorkspace({ repoPrefix: "viewed-timelines-" });
-  const createAgent = (title: string, model = "e2e-fast-stream") =>
-    workspace.client.createAgent({
-      provider: "mock",
-      cwd: workspace.repoPath,
-      workspaceId: workspace.workspaceId,
-      title,
-      modeId: "load-test",
-      model,
-    });
   const [firstAgent, secondAgent] = await Promise.all([
-    createAgent("First viewed chat", options.firstAgentModel),
-    createAgent("Second viewed chat"),
+    createMockChat(workspace, "First viewed chat", options.firstAgentModel),
+    createMockChat(workspace, "Second viewed chat"),
   ]);
   return {
     client: workspace.client,
@@ -81,14 +92,7 @@ async function seedRestoredLayoutScenario(): Promise<RestoredLayoutScenario> {
       workspaces.flatMap((workspace, workspaceIndex) =>
         [1, 2].map(async (chatIndex): Promise<RestoredLayoutChat> => {
           const title = `Restored chat ${workspaceIndex + 1}-${chatIndex}`;
-          const agent = await workspace.client.createAgent({
-            provider: "mock",
-            cwd: workspace.repoPath,
-            workspaceId: workspace.workspaceId,
-            title,
-            modeId: "load-test",
-            model: "e2e-fast-stream",
-          });
+          const agent = await createMockChat(workspace, title);
           return { workspaceId: workspace.workspaceId, agentId: agent.id, title };
         }),
       ),
@@ -220,16 +224,7 @@ async function openFiveMoreChats(
 ) {
   const additional = [];
   for (let index = 0; index < 5; index += 1) {
-    additional.push(
-      await scenario.client.createAgent({
-        provider: "mock",
-        cwd: scenario.repoPath,
-        workspaceId: scenario.workspaceId,
-        title: `Additional chat ${index + 1}`,
-        modeId: "load-test",
-        model: "e2e-fast-stream",
-      }),
-    );
+    additional.push(await createMockChat(scenario, `Additional chat ${index + 1}`));
   }
   for (let index = 0; index < additional.length; index += 1) {
     await selectAgent(page, `Additional chat ${index + 1}`);
@@ -579,20 +574,14 @@ test.describe("Viewed agent timelines", () => {
     const crowded = await seedWorkspace({ repoPrefix: "released-timelines-" });
     try {
       const chats: Array<{ id: string; title: string }> = [];
-      // Three mounted tabs and eight more hidden chats fit, so two of thirteen do not.
-      for (let index = 1; index <= 13; index += 1) {
+      // One more than the pane's mounted tabs and the hidden limit hold together.
+      const chatCount = MOUNTED_TABS_PER_PANE + hiddenTimelineRetentionLimit + 1;
+      for (let index = 1; index <= chatCount; index += 1) {
         const title = `Crowded chat ${index}`;
-        const agent = await crowded.client.createAgent({
-          provider: "mock",
-          cwd: crowded.repoPath,
-          workspaceId: crowded.workspaceId,
-          title,
-          modeId: "load-test",
-          model: "e2e-fast-stream",
-        });
+        const agent = await createMockChat(crowded, title);
         chats.push({ id: agent.id, title });
       }
-      const [oldest, , ...kept] = chats;
+      const [oldest, ...kept] = chats;
       const keptIds = kept.map((chat) => chat.id);
       await crowded.client.sendAgentMessage(oldest.id, "Said before the release.");
       await crowded.client.waitForFinish(oldest.id, 30_000);
@@ -601,10 +590,10 @@ test.describe("Viewed agent timelines", () => {
       await subscriptions.waitForSubscribedAgents([scenario.firstAgentId]);
       await selectWorkspaceInSidebar(page, crowded.workspaceId);
       for (const chat of chats) await selectAgent(page, chat.title);
-      // Switching between mounted tabs applies the limit to what is mounted now.
-      await selectAgent(page, chats[11].title);
+      // Switching back to a mounted tab applies the limit to what is mounted now.
+      await selectAgent(page, chats[chatCount - 2].title);
 
-      await test.step("Release the oldest chats and keep the retained workspace's chat", async () => {
+      await test.step("Release the oldest chat and keep the retained workspace's chat", async () => {
         await subscriptions.waitForSubscribedAgents([scenario.firstAgentId, ...keptIds]);
       });
 

@@ -3128,24 +3128,27 @@ describe("timeline memory lifetime", () => {
     it("reads a released chat from the replica and catches it up when shown again", async () => {
       const { cache, database } = createSqliteCache();
       cache.setHosts([SERVER_ID]);
-      const host = openHost(CHATS, cache);
-      await visitAll(host);
-      await cache.flush();
-      const fetchesBefore = host.fetches.length;
+      try {
+        const host = openHost(CHATS, cache);
+        await visitAll(host);
+        await cache.flush();
+        const fetchesBefore = host.fetches.length;
 
-      await visit(host, OLDEST);
+        await visit(host, OLDEST);
 
-      expect(host.fetches.slice(fetchesBefore)).toEqual([OLDEST]);
-      // Only what the replica does not already hold is asked for.
-      expect(host.requests.at(-1)).toMatchObject({
-        direction: "after",
-        cursor: { epoch: "epoch-1", seq: 1 },
-      });
-      const session = useSessionStore.getState().sessions[SERVER_ID];
-      expect(session?.agentStreamTail.get(OLDEST)).toEqual([
-        expect.objectContaining({ kind: "assistant_message", text: `history of ${OLDEST}` }),
-      ]);
-      database.close();
+        expect(host.fetches.slice(fetchesBefore)).toEqual([OLDEST]);
+        // Only what the replica does not already hold is asked for.
+        expect(host.requests.at(-1)).toMatchObject({
+          direction: "after",
+          cursor: { epoch: "epoch-1", seq: 1 },
+        });
+        const session = useSessionStore.getState().sessions[SERVER_ID];
+        expect(session?.agentStreamTail.get(OLDEST)).toEqual([
+          expect.objectContaining({ kind: "assistant_message", text: `history of ${OLDEST}` }),
+        ]);
+      } finally {
+        database.close();
+      }
     });
 
     it("keeps a chat that a hidden panel still mounts until its last panel unmounts", async () => {
