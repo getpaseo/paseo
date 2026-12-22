@@ -1609,47 +1609,67 @@ process.on("message", () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-compiler-pool-timeout-"));
     temporaryDirectories.push(directory);
     const stalledScript = path.join(directory, "stalled.cjs");
+    const fastScript = path.join(directory, "fast.cjs");
     const pluginA = path.join(directory, "a.ts");
     const pluginB = path.join(directory, "b.ts");
     await writeFile(
       stalledScript,
       'setInterval(() => {}, 60_000); process.on("message", () => {});',
     );
-    await writeFile(pluginA, 'export default () => "plugin-a";');
-    await writeFile(pluginB, 'export default () => "plugin-b";');
+    await writeFile(
+      fastScript,
+      `setInterval(() => {}, 60_000);
+process.on("message", (task) => {
+  if (process.connected) {
+    process.send({
+      kind: "result",
+      value: {
+        serverBundle: "compiled " + task.entries.server,
+        clientBundle: null,
+      },
+    });
+  }
+});
+`,
+    );
 
     const workers: ChildProcess[] = [];
     let launches = 0;
     const compiler = new PluginCompiler({
       poolSize: 2,
-      compileTimeoutMs: 400,
-      forkWorker: (modulePath, args, options) => {
+      compileTimeoutMs: 600,
+      forkWorker: (_modulePath, _args, options) => {
         launches += 1;
-        const worker =
-          launches === 1
-            ? fork(stalledScript, [], { ...options, execArgv: [] })
-            : fork(modulePath, args, options);
+        const script = launches === 1 ? stalledScript : fastScript;
+        const worker = fork(script, [], { ...options, execArgv: [] });
         workers.push(worker);
         return worker;
       },
     });
 
     try {
+      let firstSettled = false;
       const first = compiler
         .run({ kind: "entries", entries: { client: null, server: pluginA } })
-        .catch((error: unknown) => error);
+        .catch((error: unknown) => error)
+        .finally(() => {
+          firstSettled = true;
+        });
       const second = compiler.run({ kind: "entries", entries: { client: null, server: pluginB } });
 
-      // Healthy sibling slot finishes without waiting for the stalled slot to time out.
-      expect((await second).serverBundle).toContain("plugin-b");
+      // Healthy sibling slot finishes while the stalled slot is still waiting for its timeout.
+      expect((await second).serverBundle).toBe(`compiled ${pluginB}`);
+      expect(firstSettled).toBe(false);
       expect(await first).toBeInstanceOf(PluginCompileTimeoutError);
 
-      // The timed-out slot recovers on a fresh worker.
-      const retried = await compiler.run({
-        kind: "entries",
-        entries: { client: null, server: pluginA },
-      });
-      expect(retried.serverBundle).toContain("plugin-a");
+      // Both slots (including the timed-out slot on a fresh worker) serve subsequent compiles.
+      const [retriedA, retriedB] = await Promise.all([
+        compiler.run({ kind: "entries", entries: { client: null, server: pluginA } }),
+        compiler.run({ kind: "entries", entries: { client: null, server: pluginB } }),
+      ]);
+      expect(retriedA.serverBundle).toBe(`compiled ${pluginA}`);
+      expect(retriedB.serverBundle).toBe(`compiled ${pluginB}`);
+      expect(launches).toBe(3);
     } finally {
       await compiler.close();
       for (const worker of workers) {

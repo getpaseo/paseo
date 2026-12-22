@@ -626,6 +626,7 @@ export class PluginRuntime {
     input: BuiltinPlugin,
     publishTurn: Promise<unknown> = Promise.resolve(),
     breaker?: CompileStallBreaker,
+    canPublish: () => boolean = () => true,
   ): Promise<void> {
     if (this.plugins.has(input.id)) throw new Error(`Plugin is already running: ${input.id}`);
     this.appendLog(input.id, "stdout", "[paseo] Loading plugin");
@@ -638,6 +639,7 @@ export class PluginRuntime {
         compileSource: (sourceDirectory, version, builtinId) =>
           this.compileDirectory(sourceDirectory, version, builtinId, breaker),
       });
+      if (!canPublish()) throw new Error(`Plugin start cancelled: ${input.id}`);
       const { manifest } = bundles;
       loaded = await this.launchPlugin({
         pluginId: input.id,
@@ -652,7 +654,7 @@ export class PluginRuntime {
       this.appendLog(input.id, "stderr", describeLoadFailure(error));
       throw error;
     }
-    await this.publishPlugin({ loaded, publishTurn, canPublish: () => true });
+    await this.publishPlugin({ loaded, publishTurn, canPublish });
   }
 
   private async publishPlugin(input: {

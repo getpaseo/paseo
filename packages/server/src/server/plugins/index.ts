@@ -107,6 +107,7 @@ interface PluginRuntimePort {
     plugin: BuiltinPlugin,
     publishTurn: Promise<unknown>,
     breaker?: CompileStallBreaker,
+    canPublish?: () => boolean,
   ): Promise<void>;
   stopPluginById(pluginId: string): Promise<boolean>;
   stopAll(): Promise<void>;
@@ -965,11 +966,22 @@ export class PluginService {
     announceProviders: () => void,
     breaker: CompileStallBreaker,
   ): Promise<void> {
+    const canPublish = () => !this.stopping;
     await this.builtinPlugins.load(async (plugin, publishTurn) => {
+      if (!canPublish()) return;
       try {
-        await this.retryAfterCompileTimeout(plugin.id, breaker, async () => {
-          await this.runtime.startBuiltinPlugin?.(plugin, publishTurn, breaker);
-        });
+        await this.retryAfterCompileTimeout(
+          plugin.id,
+          breaker,
+          async () => {
+            await this.runtime.startBuiltinPlugin?.(plugin, publishTurn, breaker, canPublish);
+          },
+          canPublish,
+        );
+        if (!canPublish()) {
+          await this.runtime.stopPluginById(plugin.id);
+          return;
+        }
         await this.publishContributions(plugin.id, plugin.directory, announceProviders);
       } catch (error) {
         this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");
@@ -981,7 +993,7 @@ export class PluginService {
     pluginId: string,
     breaker: CompileStallBreaker,
     start: () => Promise<void>,
-    canRetry: () => boolean = () => true,
+    canRetry: () => boolean,
   ): Promise<void> {
     try {
       await start();
