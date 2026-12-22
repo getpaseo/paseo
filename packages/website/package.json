@@ -37,10 +37,12 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.2.1",
+    "@testing-library/react": "16.3.2",
     "@types/node": "22.19.6",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "4.7.0",
+    "jsdom": "20.0.3",
     "parse5": "7.3.0",
     "typescript": "5.9.3",
     "vite": "7.3.3",

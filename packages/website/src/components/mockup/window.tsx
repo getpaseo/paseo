@@ -22,6 +22,7 @@ import { ORCHESTRATION } from "./orchestration";
 import { DiffReviewPane, RemoteTerminalPane } from "./panes";
 import {
   createScenePlayer,
+  type Frames,
   type ScenePlayer,
   ScenePlayerContext,
   usePlayerScene,
@@ -69,7 +70,7 @@ const SCRIPTED_SCENES: Partial<
  */
 export function createMockupPlayer(
   opening: MockupStateId = DEFAULT_MOCKUP_STATE,
-  { opensOnMessage = false }: { opensOnMessage?: boolean } = {},
+  { opensOnMessage = false, frames }: { opensOnMessage?: boolean; frames?: Frames } = {},
 ): ScenePlayer {
   const durations = {
     orchestrate: ORCHESTRATION.duration,
@@ -77,7 +78,7 @@ export function createMockupPlayer(
     review: REVIEW.duration,
   };
   const openAt = opensOnMessage ? SCRIPTED_SCENES[opening]?.script.firstMessageAt : 0;
-  return createScenePlayer(opening, durations, { openAt });
+  return createScenePlayer(opening, durations, { openAt, frames });
 }
 
 export { usePlayerScene as useMockupScene };
