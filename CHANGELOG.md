@@ -2,8 +2,6 @@
 
 ## 0.22.3 - 2026-12-22
 
-- **Opus and Sonnet 5.6:** Claude Opus 5.6 (default) and Sonnet 5.6 are now built in on Claude Code 2.1.354 or later, with Claude Agent SDK updated to 0.3.354. ([#14389](https://github.com/getpaseo/paseo/pull/14389))
-
 ### Added
 
 - Added Claude Opus 5.6 (default, with fast mode) and Claude Sonnet 5.6 to the built-in Claude catalog on Claude Code 2.1.354 or later, marking Opus 5.5 and Sonnet 5.5 as previous releases ([#14389](https://github.com/getpaseo/paseo/pull/14389))

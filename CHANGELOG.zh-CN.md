@@ -2,8 +2,6 @@
 
 ## 0.22.3 - 2026-12-22
 
-- **Opus 与 Sonnet 5.6**：Claude Code 2.1.354 及以上版本现已内置 Claude Opus 5.6（默认）与 Sonnet 5.6，并将 Claude Agent SDK 更新至 0.3.354。([#14389](https://github.com/getpaseo/paseo/pull/14389))
-
 ### 新增
 
 - 在 Claude Code 2.1.354 及以上版本的内置 Claude 目录中新增 Claude Opus 5.6（默认，支持快速模式）与 Claude Sonnet 5.6，并将 Opus 5.5 与 Sonnet 5.5 标记为上一代发布 ([#14389](https://github.com/getpaseo/paseo/pull/14389))
