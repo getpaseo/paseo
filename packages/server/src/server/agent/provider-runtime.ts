@@ -5,6 +5,9 @@ import {
   ProviderSnapshotManager,
   type ProviderSnapshotManagerOptions,
 } from "./provider-snapshot-manager.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { claudeInstanceHooks } from "./providers/claude/instance-hooks.js";
+import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
 import { OpenCodeBridge } from "./providers/opencode/bridge.js";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
@@ -33,6 +36,8 @@ export async function createAgentProviderRuntime(
     await bridge.start();
     const snapshotManager = new ProviderSnapshotManager({
       catalogCachePath: join(options.paseoHome, "cache", "provider-catalogs.json"),
+      instanceStorage: createProviderInstanceStorage({ paseoHome: options.paseoHome }),
+      builtinInstanceHooks: { claude: claudeInstanceHooks, codex: codexInstanceHooks },
       ...options.snapshotManager,
       logger: options.logger.child({ module: "provider-snapshot-manager" }),
       openCodeBridge: bridge,

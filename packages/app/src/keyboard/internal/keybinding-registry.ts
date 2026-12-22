@@ -5,6 +5,7 @@ import {
   isModifierKeyCode,
   isPrintableKeyCombo,
   type KeyCombo,
+  resolveModifiers,
 } from "../shortcut-string";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
@@ -340,8 +341,7 @@ const SCOPE_PARTITION_THRESHOLD = 16;
 const UNICODE_LETTER_RE = /^\p{Letter}$/u;
 
 function comboModMask(combo: KeyCombo, mac: boolean): number {
-  const meta = Boolean(combo.meta || (mac && combo.mod));
-  const ctrl = Boolean(combo.ctrl || (!mac && combo.mod));
+  const { meta, ctrl } = resolveModifiers(combo, mac);
   return (meta ? 8 : 0) | (ctrl ? 4 : 0) | (combo.alt ? 2 : 0) | (combo.shift ? 1 : 0);
 }
 

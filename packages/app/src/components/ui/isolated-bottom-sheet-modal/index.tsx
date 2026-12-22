@@ -27,7 +27,13 @@ import {
   type SheetContentDragGesture,
 } from "@/components/ui/bottom-sheet-scope";
 import { runOnJS, useAnimatedReaction, useSharedValue } from "react-native-reanimated";
-import { SheetBackdrop } from "./sheet-backdrop";
+import { SheetBackdrop, type SheetBackdropPress } from "./sheet-backdrop";
+
+// Gorhom animates every open, close and snap with `animationConfigs`, so zero duration removes the
+// travel. `animateOnMount` stays on: a sheet that skips its open animation starts already at the
+// open index and never reports it, and the visibility tracker only holds Android Back once it has
+// heard that index. The preset sets both, so a caller's own value for either cannot undo it.
+const NO_MOTION = { animateOnMount: true, animationConfigs: { duration: 0 } } as const;
 
 type GorhomBottomSheetModalMethods = ElementRef<typeof GorhomBottomSheetModal>;
 
@@ -67,7 +73,18 @@ type IsolatedBottomSheetModalProps = Omit<
    * would have to reach around it.
    */
   children?: ReactNode;
+  /**
+   * False makes the backdrop inert and nothing else: the owner also turns off
+   * `enablePanDownToClose` and consumes Back. Default true.
+   */
+  backdropDismissible?: boolean;
   presentation?: "push" | "replace";
+  /**
+   * `none` keeps the sheet in the app-wide stack but never moves it: it appears in place and
+   * closes in place. For a host whose content fades itself, such as a wide dialog, whose dim and
+   * card would otherwise ride the slide together. Default `slide`.
+   */
+  motion?: "slide" | "none";
   /** Show a dismissible backdrop. Its interaction belongs to the modal stack. */
   backdropOpacity?: number;
   /**
@@ -86,6 +103,14 @@ type IsolatedBottomSheetModalProps = Omit<
    */
   onClosed?: () => void;
 };
+
+function backdropPressBehavior(
+  backdropDismissible: boolean,
+  enableDismissOnClose: boolean,
+): SheetBackdropPress {
+  if (!backdropDismissible) return "none";
+  return enableDismissOnClose ? "dismiss" : "close";
+}
 
 export type IsolatedBottomSheetModalRef = GorhomBottomSheetModalMethods;
 
@@ -113,8 +138,10 @@ export const IsolatedBottomSheetModal = forwardRef<
   const {
     children,
     presentation = "push",
+    motion = "slide",
     contextBridge,
     backdropOpacity,
+    backdropDismissible = true,
     enableDismissOnClose = true,
     onClosed,
     waitFor,
@@ -147,14 +174,15 @@ export const IsolatedBottomSheetModal = forwardRef<
       <SheetBackdrop
         {...backdropProps}
         opacity={backdropOpacity}
-        pressBehavior={enableDismissOnClose ? "dismiss" : "close"}
+        pressBehavior={backdropPressBehavior(backdropDismissible, enableDismissOnClose)}
       />
     ),
-    [backdropOpacity, enableDismissOnClose],
+    [backdropOpacity, backdropDismissible, enableDismissOnClose],
   );
   const modal = (
     <GorhomBottomSheetModal
       {...bottomSheetProps}
+      {...(motion === "none" ? NO_MOTION : null)}
       ref={modalRef}
       enableDismissOnClose={enableDismissOnClose}
       stackBehavior={presentation}
@@ -214,9 +242,12 @@ export function useIsolatedBottomSheetVisibility({
   isEnabled,
   onClose,
   onBack,
+  handlesBack = true,
 }: {
   visible: boolean;
   isEnabled?: boolean;
+  /** False while the sheet stays up without answering Back or dismissal, as a held dialog does. */
+  handlesBack?: boolean;
   onClose: () => void;
   /** Offered Android Back before it closes the sheet; returns true when it handled the press. */
   onBack?: () => boolean;
@@ -251,9 +282,9 @@ export function useIsolatedBottomSheetVisibility({
   const handleSheetDismiss = useCallback(() => tracker.handleSheetDismiss(), [tracker]);
 
   useEffect(() => {
-    tracker.syncDesired({ visible, isEnabled });
-  }, [isEnabled, tracker, visible]);
-  useDismissibleOverlay(visible && isEnabled !== false, onClose);
+    tracker.syncDesired({ visible, isEnabled, handlesBack });
+  }, [handlesBack, isEnabled, tracker, visible]);
+  useDismissibleOverlay(visible && isEnabled !== false && handlesBack, onClose);
 
   return {
     sheetRef: setSheetRef,
@@ -265,4 +296,5 @@ export function useIsolatedBottomSheetVisibility({
 export { SheetVisibleFrame, useBottomSheetSafeAreaPaddingStyle } from "./visible-frame";
 export { getBottomSheetVisibleContentHeight } from "./visible-frame-layout";
 export { systemBackPress } from "./back-press";
+export type { BackPressSource } from "./visibility-tracker";
 export { SheetHostScope } from "./host-scope";

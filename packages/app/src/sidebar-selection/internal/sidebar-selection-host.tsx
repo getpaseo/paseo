@@ -8,7 +8,7 @@ import { useToast } from "@/contexts/toast-context";
 import { useActionHandler, useActionScope } from "@/actions";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useOverlayRegistration } from "@/keyboard";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { archiveSelectedWorkspaces, createDefaultBulkArchiveDeps } from "./archive-selected";
 import {
   useIsSidebarSelectionMode,
@@ -34,15 +34,13 @@ export function SidebarSelectionHost({
 }): null {
   const toast = useToast();
   const appToast = useSidebarAppToast();
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const getRouteLocation = useGetCurrentRouteLocation();
   const selectionMode = useIsSidebarSelectionMode();
   const selectedCount = useSidebarSelectionCount();
   const isArchiving = useSidebarSelectionArchiving();
 
   const entriesRef = useRef(workspaceEntriesByKey);
   entriesRef.current = workspaceEntriesByKey;
-  const activeSelectionRef = useRef(activeWorkspaceSelection);
-  activeSelectionRef.current = activeWorkspaceSelection;
   const archiveAttemptRef = useRef(0);
 
   useEffect(() => {
@@ -90,7 +88,7 @@ export function SidebarSelectionHost({
       onArchiveStarted: () => {
         useSidebarSelectionStore.getState().exit();
       },
-      deps: createDefaultBulkArchiveDeps(() => activeSelectionRef.current),
+      deps: createDefaultBulkArchiveDeps(() => getRouteLocation().activeWorkspace),
     }).finally(() => {
       if (archiveAttemptRef.current !== attemptId) return;
       const current = useSidebarSelectionStore.getState();
@@ -98,7 +96,7 @@ export function SidebarSelectionHost({
         current.setArchiving(false);
       }
     });
-  }, [appToast, toast]);
+  }, [appToast, getRouteLocation, toast]);
 
   useOverlayRegistration({
     keys: ESCAPE_OVERLAY_KEYS,

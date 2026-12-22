@@ -68,4 +68,23 @@ const agents = [
   console.log("✓ missing agent returns null\n");
 }
 
+{
+  console.log(
+    "Test 8: ambiguous ID prefix returns null without falling back to title or first match",
+  );
+  const ambiguousAgents = [
+    { id: "aaaa1111-1111-4111-8111-111111111111", title: "First worker" },
+    { id: "aaaa2222-2222-4222-8222-222222222222", title: "Second worker" },
+  ];
+  assert.strictEqual(resolveAgentId("aaaa", ambiguousAgents), null);
+  assert.strictEqual(resolveAgentId("AAAA", ambiguousAgents), null);
+
+  const ambiguousWithTitleCollision = [
+    ...ambiguousAgents,
+    { id: "bbbb3333-3333-4333-8333-333333333333", title: "Investigate aaaa crash" },
+  ];
+  assert.strictEqual(resolveAgentId("aaaa", ambiguousWithTitleCollision), null);
+  console.log("✓ ambiguous ID prefix returns null without falling back to title or first match\n");
+}
+
 console.log("=== All agent ID resolution tests passed ===");
