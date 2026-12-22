@@ -667,9 +667,24 @@ describe("the daemon password as an Owner login", () => {
     TIMEOUT_MS,
   );
 
-  it(
-    "turns an invited device into the Owner with a new key when it signs in with the password",
-    async () => {
+  it.each([
+    [
+      "signs in with the password",
+      async (app: HostRuntimeStore, daemon: { serverId: string }, password: string) => {
+        expect(await app.submitHostPassword(daemon.serverId, password)).toEqual({
+          status: "online",
+        });
+      },
+    ],
+    [
+      "adds the host again with the password",
+      async (app: HostRuntimeStore, daemon: { endpoint: string }, password: string) => {
+        await app.probeAndUpsertDirectConnection({ endpoint: daemon.endpoint, password });
+      },
+    ],
+  ])(
+    "turns an invited device into the Owner with a new key when it %s",
+    async (_door, enterPassword) => {
       const { daemon, admin, app, demoInvitation } = await enrollOwnerBeforeDemoInvite();
       await admin.setDaemonPassword({ password: "first" });
       await app.probeAndUpsertDirectConnection({
@@ -685,7 +700,7 @@ describe("the daemon password as an Owner login", () => {
       );
       const demoKey = await persistedPublicKey(daemon.serverId);
 
-      expect(await app.submitHostPassword(daemon.serverId, "first")).toEqual({ status: "online" });
+      await enterPassword(app, daemon, "first");
 
       await vi.waitFor(
         () => expect(currentAccountId(app.getClient(daemon.serverId)!)).toBe("owner"),

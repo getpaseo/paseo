@@ -3075,11 +3075,17 @@ export class HostRuntimeStore {
     }
 
     const kept = passwordToKeep(client, password);
-    await this.updateHost(serverId, (host) => withPassword(host, kept), {
+    const saved = this.updateHost(serverId, (host) => withPassword(host, kept), {
       connectionId,
       existingClient: client,
     });
-    await waitWithTimeout(controller.waitForHostUpdate(), timeoutMs);
+    // Taken before anything else can change the host, so it is this login's adoption.
+    const adoption = controller.waitForHostUpdate();
+    try {
+      await Promise.all([saved, waitWithTimeout(adoption, timeoutMs)]);
+    } catch (error) {
+      return { status: "failed", message: error instanceof Error ? error.message : String(error) };
+    }
     const snapshot = controller.getSnapshot();
     return snapshot.connectionStatus === "online"
       ? { status: "online" }
