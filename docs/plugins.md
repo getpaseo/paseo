@@ -301,9 +301,10 @@ owns source registration, general server consumption, lifecycle observation, and
 examples. The daemon module is `server/authentication/` and the app module is
 `packages/app/src/authentication/`.
 
-Three rules the code does not make obvious:
+Lifecycle constraints for source authors:
 
 - A public save timeout never releases mutation exclusion while the source's save call is still running.
+- A CLI may save credentials before it exits. For a CLI-owned login, commit the verified result. Cancellation can stop the process but cannot undo a write the CLI already made.
 - Dismissing the sign-in UI releases view subscriptions, not the daemon attempt.
 - Provider linkage invalidates cached status and catalogs through the snapshot manager without replacing provider sessions.
 

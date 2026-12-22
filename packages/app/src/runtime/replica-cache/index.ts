@@ -295,6 +295,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   persistence: z.null(),
   runtimeInfo: AgentRuntimeInfoSchema.optional(),
   lastError: z.string().optional(),
+  lastErrorAuthRequired: z.boolean().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()),
   // Require metadata so older rows invalidate the agent cursor and refetch from the daemon.
@@ -829,6 +830,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     persistence: null,
     ...(agent.runtimeInfo !== undefined ? { runtimeInfo: agent.runtimeInfo } : {}),
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
+    ...(agent.lastError && agent.lastErrorAuthRequired ? { lastErrorAuthRequired: true } : {}),
     title: agent.title,
     labels: agent.labels,
     metadata: agent.metadata ?? {},

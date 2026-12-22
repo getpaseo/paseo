@@ -1184,6 +1184,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   lastUsage: AgentUsageSchema.optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().optional(),
+  lastErrorAuthRequired: z.boolean().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: EntityMetadataSchema.optional(),

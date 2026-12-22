@@ -1,3 +1,5 @@
+import { createTempDir } from "../../test-utils/temp-dir.js";
+import { BuiltinPluginLoader } from "./builtin/index.js";
 import { expect, test } from "vitest";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
@@ -86,26 +88,27 @@ test("separate workers share credentials; remote clients own challenges and reco
       })
       .toBe("sign_in_required");
     await expect
-      .poll(async () => (await api.authentication.listSources()).sources[0]?.status.status, {
-        timeout: 10_000,
-      })
+      .poll(
+        async () =>
+          (await api.authentication.listSources()).sources.find(
+            (source) => source.id === "synthetic-auth",
+          )?.status.status,
+        {
+          timeout: 10_000,
+        },
+      )
       .toBe("sign_in_required");
     expect(await consume()).toMatchObject({ status: "sign_in_required" });
     const sourceObservation = api.authentication.observeSources();
     observations.push(sourceObservation);
     const sourceSnapshot = await sourceObservation.ready;
-    expect(sourceSnapshot.sources[0]).toMatchObject({
+    expect(sourceSnapshot.sources.find((source) => source.id === "synthetic-auth")).toMatchObject({
       id: "synthetic-auth",
       status: { status: "sign_in_required", reason: "missing" },
     });
-    expect(Object.keys(sourceSnapshot.sources[0]!).sort()).toEqual([
-      "credentialType",
-      "id",
-      "label",
-      "methods",
-      "status",
-      "supportsRevoke",
-    ]);
+    expect(
+      Object.keys(sourceSnapshot.sources.find((source) => source.id === "synthetic-auth")!).sort(),
+    ).toEqual(["credentialType", "id", "label", "methods", "status", "supportsRevoke"]);
     const { attempt } = await api.authentication.start("synthetic-auth", "sequential");
     const flow = await observe(client, attempt.id);
     const namePrompt = await flow.prompt("Name");
@@ -184,9 +187,15 @@ test("separate workers share credentials; remote clients own challenges and reco
     expect(await second({ forceRefresh: true })).toMatchObject({ status: "sign_in_required" });
     await control("expire");
     await expect
-      .poll(async () => (await api.authentication.listSources()).sources[0]?.status, {
-        timeout: 10_000,
-      })
+      .poll(
+        async () =>
+          (await api.authentication.listSources()).sources.find(
+            (source) => source.id === "synthetic-auth",
+          )?.status,
+        {
+          timeout: 10_000,
+        },
+      )
       .toEqual({ status: "sign_in_required", reason: "expired" });
     expect(await second()).toMatchObject({ status: "sign_in_required" });
     await control("renewable");
@@ -812,3 +821,55 @@ test("login-only sources, isLocalClient, env_override, copy_command, and credent
     await daemon.close();
   }
 }, 45_000);
+
+test("the bundled ACP provider signs in through its configured launch", async () => {
+  const home = await createTempDir("acp-login-");
+  const fake = fileURLToPath(new URL("../../test-utils/fake-provider-login.cjs", import.meta.url));
+  const daemon = await createTestPaseoDaemon({
+    pluginsEnabled: true,
+    builtinPlugins: new BuiltinPluginLoader(undefined, ["antigravity-provider"]),
+    providerOverrides: {
+      antigravity: {
+        command: [process.execPath, fake, "acp"],
+        env: { LOGIN_TEST_DIR: home, HOME: home },
+      },
+    },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.11.1",
+    clientId: "acp-login",
+  });
+  try {
+    await client.connect();
+    const sourceId = "provider:antigravity";
+    const providers = await client.getProvidersSnapshot({ cwd: daemon.workDir });
+    expect(
+      providers.entries.find((entry) => entry.provider === "antigravity")?.authentication,
+    ).toEqual({ sourceId });
+    const { attempt } = await client.authentication.start(sourceId, "login");
+    const subscription = client.authentication.observeAttempt(attempt.id);
+    try {
+      let current = (await subscription.ready).attempt;
+      subscription.subscribe({
+        snapshot: (value) => {
+          current = value.attempt;
+        },
+        update: (msg) => {
+          if (msg.type === "authentication.attempt.update") current = msg.payload.attempt;
+        },
+      });
+      await expect.poll(() => current.prompt?.secret, { timeout: 10_000 }).toBe(true);
+      await client.authentication.input(attempt.id, current.prompt!.id, "example-code");
+      await expect.poll(() => current.state, { timeout: 10_000 }).toBe("succeeded");
+      await expect(client.authentication.disconnect(sourceId)).rejects.toThrow(
+        "Sign out in Antigravity",
+      );
+    } finally {
+      await subscription.release();
+    }
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 30000);

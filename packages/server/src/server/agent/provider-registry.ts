@@ -1,3 +1,6 @@
+import type { CliLogin } from "./providers/cli-login.js";
+import { claudeLogin } from "./providers/claude/login.js";
+import { codexLogin } from "./providers/codex-login.js";
 import type { Logger } from "pino";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
@@ -103,6 +106,7 @@ export interface ProviderRuntimeConfig {
 }
 
 export interface ProviderDefinition extends AgentProviderDefinition {
+  cliLogin?: CliLogin;
   /** Allows ownership checks even when the profile has no active client. */
   nativeSessionStoreKey?: AgentClient["nativeSessionStoreKey"];
   /** Presentation fields whose edits update snapshots without reloading runtime or catalogs. */
@@ -156,6 +160,7 @@ export interface ProviderDefinition extends AgentProviderDefinition {
 
 /** Provider metadata and an unconfigured factory; the registry owns override application. */
 export interface RegisteredProviderDefinition extends AgentProviderDefinition {
+  cliLogin?: CliLogin;
   requiresConfiguration?: boolean;
   iconSvg?: string;
   supportsLaunchWrap: boolean;
@@ -197,7 +202,10 @@ type ProviderClientFactory = (
   options?: ProviderClientFactoryOptions,
 ) => AgentClient;
 
-type ResolvedProviderDefinition = AgentProviderDefinition & { iconSvg?: string };
+type ResolvedProviderDefinition = AgentProviderDefinition & {
+  iconSvg?: string;
+  cliLogin?: CliLogin;
+};
 
 interface ResolvedProvider {
   definition: ResolvedProviderDefinition;
@@ -835,6 +843,9 @@ function createRegistryEntry(
   };
   return {
     ...resolved.definition,
+    ...(resolved.definition.cliLogin && resolved.enabled && !resolved.configurationError
+      ? { authentication: { sourceId: `provider:${provider}` } }
+      : {}),
     ...(resolved.instancePort ? { instancePort: resolved.instancePort } : {}),
     nativeSessionStoreKey: modelClient.nativeSessionStoreKey,
     catalogRefresh:
@@ -928,6 +939,8 @@ function createConfigurationErrorClient(
   };
 }
 
+const builtinLogins: Partial<Record<string, CliLogin>> = { claude: claudeLogin, codex: codexLogin };
+
 function registerBuiltinProviders(
   options: Pick<
     BuildProviderRegistryOptions,
@@ -952,6 +965,7 @@ function registerBuiltinProviders(
     const hooks = options.builtinInstanceHooks?.[definition.id];
     registered.set(definition.id, {
       ...definition,
+      cliLogin: builtinLogins[definition.id],
       supportsLaunchWrap: PROVIDER_CONTRACTS[definition.id]?.supportsLaunchWrap === true,
       ...(hooks
         ? { createInstancePort: (input) => createInProcessInstancePort({ ...input, hooks }) }

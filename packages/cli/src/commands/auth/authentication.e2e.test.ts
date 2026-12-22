@@ -30,6 +30,9 @@ vi.setConfig({ expect: { poll: { timeout: 10_000 } } });
 
 async function startAuthTestDaemon(finalizationMs: number, logger: pino.Logger) {
   const paseoHome = await mkdtemp(join(tmpdir(), "paseo-auth-cli-daemon-"));
+  const fake = fileURLToPath(
+    new URL("../../../../server/src/test-utils/fake-provider-login.cjs", import.meta.url),
+  );
   const instance = await createPaseoDaemon(
     {
       listen: "127.0.0.1:0",
@@ -38,6 +41,16 @@ async function startAuthTestDaemon(finalizationMs: number, logger: pino.Logger) 
       mcpEnabled: false,
       mcpDebug: false,
       agentClients: {},
+      providerOverrides: {
+        claude: { enabled: false },
+        codex: { enabled: false },
+        "test-profile": {
+          extends: "claude",
+          label: "Test profile",
+          command: [process.execPath, fake],
+          env: { CLAUDE_CONFIG_DIR: paseoHome, LOGIN_TEST_DIR: paseoHome },
+        },
+      },
       agentStoragePath: join(paseoHome, "agents"),
       relayEnabled: false,
       pluginsEnabled: true,
@@ -175,12 +188,32 @@ async function context(finalizationMs = 30000) {
   };
 }
 
+test("auth login runs a derived provider's configured command and environment", async () => {
+  const c = await context();
+  try {
+    const result = await c.run(["auth", "login", "provider:test-profile", "--no-open", "--json"]);
+    expect(result.code, result.stderr).toBe(2);
+    const attempt: AuthAttempt = JSON.parse(result.stdout).attempt;
+    expect(attempt.step?.actions[0]).toMatchObject({
+      type: "open_url",
+      url: "https://example.com/login?private=1",
+    });
+    await c.input(attempt.id, "Authorization code", "example-code");
+    expect((await c.run(["auth", "observe", attempt.id, "--wait", "--json"])).code).toBe(0);
+    expect(await readFile(join(c.daemon.paseoHome, "signed-in"), "utf8")).toBe("yes");
+  } finally {
+    await c.close();
+  }
+}, 30000);
+
 test("CLI starts, resumes and submits across invocations without exposing credentials", async () => {
   const c = await context();
   try {
     await c.client.installDirectoryPlugin(fixture);
     const sources = await c.run(["auth", "ls", "--json"]);
-    expect(JSON.parse(sources.stdout)[0]).toMatchObject({
+    expect(
+      JSON.parse(sources.stdout).find((source: { id: string }) => source.id === "synthetic-auth"),
+    ).toMatchObject({
       id: "synthetic-auth",
       supportsRevoke: true,
       status: { status: "sign_in_required" },
@@ -249,7 +282,10 @@ test("CLI starts, resumes and submits across invocations without exposing creden
     expect(complete.code).toBe(0);
     expect(JSON.parse(complete.stdout).attempt.state).toBe("succeeded");
     const status = await c.run(["auth", "ls", "--json"]);
-    expect(JSON.parse(status.stdout)[0].status).toEqual({
+    expect(
+      JSON.parse(status.stdout).find((source: { id: string }) => source.id === "synthetic-auth")
+        .status,
+    ).toEqual({
       status: "connected",
       accountLabel: "Ada",
     });
@@ -264,13 +300,20 @@ test("CLI starts, resumes and submits across invocations without exposing creden
     expect(rejectedRevoke.code).toBe(1);
     expect(rejectedRevoke.stderr).toContain("local login retained");
     expect(rejectedRevoke.stderr).not.toContain("SECRET_REVOKE_ERROR");
-    expect(JSON.parse((await c.run(["auth", "ls", "--json"])).stdout)[0].status.status).toBe(
-      "connected",
-    );
+    expect(
+      JSON.parse((await c.run(["auth", "ls", "--json"])).stdout).find(
+        (source: { id: string }) => source.id === "synthetic-auth",
+      ).status.status,
+    ).toBe("connected");
     await c.client.invokePluginRpc("authentication-fixture", "control", { operation: "revoke-ok" });
     await c.client.invokePluginRpc("authentication-fixture", "control", { operation: "expire" });
     await expect
-      .poll(async () => JSON.parse((await c.run(["auth", "ls", "--json"])).stdout)[0].status)
+      .poll(
+        async () =>
+          JSON.parse((await c.run(["auth", "ls", "--json"])).stdout).find(
+            (source: { id: string }) => source.id === "synthetic-auth",
+          ).status,
+      )
       .toEqual({ status: "sign_in_required", reason: "expired" });
     expect((await c.run(["auth", "revoke", "synthetic-auth", "--json"])).code).toBe(0);
     expect((await c.run(["auth", "disconnect", "synthetic-auth", "--quiet"])).stdout.trim()).toBe(
@@ -515,7 +558,10 @@ test("runnable example supports headless login and explicit local home selection
     );
     const local = await c.run(["--home", localHome, "auth", "ls", "--json"], "", "");
     expect(local.code, local.stderr).toBe(0);
-    expect(JSON.parse(local.stdout)[0].status).toEqual({
+    expect(
+      JSON.parse(local.stdout).find((source: { id: string }) => source.id === "synthetic-auth")
+        .status,
+    ).toEqual({
       status: "connected",
       accountLabel: "Example account",
     });

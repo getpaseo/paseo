@@ -1346,6 +1346,12 @@ async function assemblePaseoDaemon({
     }) ?? (() => {});
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);
+  if (pluginRuntime.authentication)
+    providerSnapshotManager.registerLoginSources(pluginRuntime.authentication, (provider) => {
+      void agentManager
+        .clearProviderAuthErrors(provider)
+        .catch((err) => logger.warn({ err, provider }, "Could not clear provider sign-in errors"));
+    });
   const unsubscribeObservedUsage = agentManager.onUsageObserved((agentId, observation) =>
     pluginRuntime.observeUsage(agentId, observation),
   );

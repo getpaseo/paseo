@@ -217,6 +217,16 @@ describe("toStoredAgentRecord", () => {
 });
 
 describe("toAgentPayload", () => {
+  it.each([
+    "Failed to authenticate. Run claude auth login",
+    "refresh_token_reused",
+    "Your access token could not be refreshed. Please log out and sign in again.",
+    "Authentication required. Run 'agy acp --login' to log in, then retry.",
+    "Authentication required",
+  ])("recognizes %s on a custom provider", (lastError) => {
+    const agent = createManagedAgent({ provider: "work", lifecycle: "error", lastError });
+    expect(toAgentPayload(agent).lastErrorAuthRequired).toBe(true);
+  });
   it("serializes dates, clones arrays, and hides session", () => {
     const permissionA = createPermission({ id: "perm-a" });
     const permissionB = createPermission({
@@ -258,6 +268,7 @@ describe("toAgentPayload", () => {
     expect(payload.lastUsage).toEqual(agent.lastUsage);
     expect(payload.lastUsage).not.toBe(agent.lastUsage);
     expect(payload.lastError).toBe("boom");
+    expect(payload.lastErrorAuthRequired).toBeUndefined();
     expect((payload as unknown as { session?: unknown }).session).toBeUndefined();
 
     payload.availableModes[0].label = "Changed";
@@ -797,6 +808,10 @@ describe("AgentProjector", () => {
     });
 
     const available = projector.projectStored(record);
+    expect(
+      projector.projectStored({ ...record, lastError: "authentication_error" })
+        .lastErrorAuthRequired,
+    ).toBe(true);
     expect(available.capabilities.supportsRewindConversation).toBe(true);
     expect(available.capabilities.supportsRewindBoth).toBe(true);
     expect(available.availableModes).toEqual([{ id: "plan", label: "Plan" }]);
