@@ -50,6 +50,31 @@ describe("useRememberedWidths", () => {
     expect(view.result.current.content).toBeUndefined();
   });
 
+  it("does not render again when layout reports the widths it remembers", () => {
+    const memory = createWidthMemory<number>();
+    let renders = 0;
+    const mountCounted = () =>
+      renderHook(() => {
+        renders += 1;
+        return useRememberedWidths(memory, "seen before");
+      });
+    const reportLayout = (view: ReturnType<typeof mountCounted>) =>
+      act(() => {
+        view.result.current.setBox(200);
+        view.result.current.setContent(measuredNinety);
+      });
+    const first = mountCounted();
+    reportLayout(first);
+    first.unmount();
+
+    renders = 0;
+    const second = mountCounted();
+    reportLayout(second);
+
+    expect(second.result.current).toMatchObject({ box: 200, content: 90 });
+    expect(renders).toBe(1);
+  });
+
   it("forgets the least recently drawn key, not the first one written", () => {
     const memory = filledMemory();
 

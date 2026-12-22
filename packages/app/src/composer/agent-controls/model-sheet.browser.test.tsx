@@ -1,10 +1,4 @@
-import React, {
-  act,
-  Profiler,
-  useMemo,
-  type ProfilerOnRenderCallback,
-  type ReactNode,
-} from "react";
+import React, { act, useMemo, type ReactNode } from "react";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -23,7 +17,7 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { layoutDelivery, mouse } from "@/test/resize";
+import { layoutDelivery } from "@/test/resize";
 import { useAgentControlItems } from "./control-items";
 import { composerToolbarGeometry, resolveComposerControlPresentation } from "./layout";
 import { CompactModelSheet } from "./model-sheet";
@@ -461,21 +455,11 @@ function isDrawn(testID: string): boolean {
   return true;
 }
 
-const triggerUpdates: string[] = [];
-const recordTriggerUpdates: ProfilerOnRenderCallback = (_id, phase) => {
-  if (phase !== "mount") triggerUpdates.push(phase);
-};
-
 function mountTrigger(modelLabel: string) {
   act(() => root?.unmount());
   container?.remove();
   queryClient?.clear();
-  triggerUpdates.length = 0;
-  mount(
-    <Profiler id="trigger" onRender={recordTriggerUpdates}>
-      <FoldedHarness providers={labelledProviders(modelLabel)} />
-    </Profiler>,
-  );
+  mount(<FoldedHarness providers={labelledProviders(modelLabel)} />);
 }
 
 async function waitForLabels() {
@@ -485,11 +469,7 @@ async function waitForLabels() {
 const settleLayout = () => act(() => layoutDelivery(container!));
 
 describe("folded model trigger widths", () => {
-  // Test files share one pointer. Left over the trigger by an earlier file, it would hover each new
-  // mount and add updates that have nothing to do with measuring.
-  beforeEach(() => mouse("mouseMoved", window.innerWidth - 1, window.innerHeight - 1, 0));
-
-  it("draws a label it has measured before on the first frame, without measuring again", async () => {
+  it("draws a label it has measured before on the first frame", async () => {
     mountTrigger("Seen Before");
     expect(isDrawn("combined-model-selector-model-label")).toBe(false);
     await waitForLabels();
@@ -500,7 +480,6 @@ describe("folded model trigger widths", () => {
     expect(isDrawn("combined-model-selector-model-label")).toBe(true);
     expect(queryTestId("combined-model-selector-thinking-label")).not.toBeNull();
     await settleLayout();
-
-    expect(triggerUpdates).toEqual([]);
+    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
   });
 });

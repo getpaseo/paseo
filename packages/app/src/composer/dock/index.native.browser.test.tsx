@@ -64,9 +64,17 @@ describe("ComposerDock on native", () => {
   const conversationHeight = () =>
     host.querySelector('[data-testid="composer-dock-content"]')!.getBoundingClientRect().height;
 
-  it("does not re-render after the inline composer is measured", async () => {
+  it("does not re-render when the inline composer is measured", async () => {
     renderDock({ fullscreen: false, composer: "short" });
     await settleLayout();
+    const mountedHeight = conversationHeight();
+    updates.length = 0;
+
+    // Resized outside React, so only the measurement could render the dock.
+    host.querySelector<HTMLElement>('[data-testid="composer"]')!.style.height = "140px";
+    await settleLayout();
+
+    expect(conversationHeight()).toBeLessThan(mountedHeight);
 
     expect(updates).toEqual([]);
   });

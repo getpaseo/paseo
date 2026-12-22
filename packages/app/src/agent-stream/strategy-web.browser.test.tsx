@@ -228,6 +228,11 @@ function mountTimeline(
       rowElement(id).getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top,
     rowBottom: (id: string) =>
       rowElement(id).getBoundingClientRect().bottom - scrollContainer.getBoundingClientRect().top,
+    liveFooterClearance: () => {
+      const footer = host.querySelector('[data-testid="live-footer"]');
+      if (!footer) return null;
+      return scrollContainer.getBoundingClientRect().bottom - footer.getBoundingClientRect().bottom;
+    },
     scrollTo: (top: number) => {
       scrollContainer.scrollTop = top;
     },
@@ -418,21 +423,10 @@ describe("web bottom overlay clearance", () => {
     "keeps the overlay clearance under the last content of an $turn chat",
     async ({ liveAuxiliary, belowLastRow, belowFooter }) => {
       const rows = [row(0), row(1), row(2), row(3)];
-      mountTimeline(rows, { bottomOverlayInset: OVERLAY_INSET, liveAuxiliary });
+      const timeline = mountTimeline(rows, { bottomOverlayInset: OVERLAY_INSET, liveAuxiliary });
 
-      const gapBelow = (element: Element | null | undefined) => {
-        const scroller = host.querySelector('[data-testid="agent-chat-scroll"]');
-        if (!scroller || !element) return null;
-        return Math.round(
-          scroller.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom,
-        );
-      };
-      const lastRow = () =>
-        Array.from(host.querySelectorAll("div")).find(
-          (element) => element.textContent === "message-3" && element.childElementCount === 0,
-        );
-      await expect.poll(() => gapBelow(lastRow())).toBe(belowLastRow);
-      expect(gapBelow(host.querySelector('[data-testid="live-footer"]'))).toBe(belowFooter);
+      await expect.poll(() => VIEWPORT_HEIGHT - timeline.rowBottom("message-3")).toBe(belowLastRow);
+      expect(timeline.liveFooterClearance()).toBe(belowFooter);
     },
   );
 });
