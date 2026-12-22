@@ -23,7 +23,7 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { layoutDelivery } from "@/test/resize";
+import { layoutDelivery, mouse } from "@/test/resize";
 import { useAgentControlItems } from "./control-items";
 import { composerToolbarGeometry, resolveComposerControlPresentation } from "./layout";
 import { CompactModelSheet } from "./model-sheet";
@@ -485,6 +485,10 @@ async function waitForLabels() {
 const settleLayout = () => act(() => layoutDelivery(container!));
 
 describe("folded model trigger widths", () => {
+  // Test files share one pointer. Left over the trigger by an earlier file, it would hover each new
+  // mount and add updates that have nothing to do with measuring.
+  beforeEach(() => mouse("mouseMoved", window.innerWidth - 1, window.innerHeight - 1, 0));
+
   it("draws a label it has measured before on the first frame, without measuring again", async () => {
     mountTrigger("Seen Before");
     expect(isDrawn("combined-model-selector-model-label")).toBe(false);
