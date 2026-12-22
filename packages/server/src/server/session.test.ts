@@ -6786,6 +6786,8 @@ function createStoredAgentSessionFixture(options: {
     agentStorage: {
       get: async (agentId: string) => storedById.get(agentId) ?? null,
       listAll: async () => [...storedById.values()],
+      // Tests here ask for agents by their full ID.
+      listIdsByPrefix: async (agentId: string) => (storedById.has(agentId) ? [agentId] : []),
     },
     workspaceRegistry: { get: async () => workspace },
     projectRegistry: { get: async () => project },
@@ -7130,7 +7132,7 @@ async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () =
     { randomUUID },
     { createTestLogger },
     { AgentManager },
-    { AgentStorage },
+    { TestAgentStorage },
     { AgentTimeline },
     { createTestAgentClient },
     { seedCommittedProviderSwitch },
@@ -7138,14 +7140,14 @@ async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () =
     import("node:crypto"),
     import("../test-utils/test-logger.js"),
     import("./agent/agent-manager.js"),
-    import("./agent/agent-storage.js"),
+    import("./test-utils/agent-storage.js"),
     import("./agent/timeline/index.js"),
     import("./test-utils/fake-agent-client.js"),
     import("./agent/test-utils/agent-loading.js"),
   ]);
   const workdir = mkdtempSync(join(tmpdir(), "session-commands-e2e-"));
   const logger = createTestLogger();
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const storage = new TestAgentStorage(join(workdir, "agents"), logger);
   const timeline = new AgentTimeline();
   const claudeCommands = [
     { name: "plan", description: "Plan", argumentHint: "", kind: "command" as const },

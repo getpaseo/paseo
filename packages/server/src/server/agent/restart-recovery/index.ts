@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import type { AgentManager, PendingResumeCancellation } from "../agent-manager.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import { AgentTurnBusyError, sendPromptToAgent } from "../agent-prompt.js";
-import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
+import { isMidTurn, type AgentStorage, type StoredAgentRecord } from "../agent-storage.js";
 
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_SLOT_LEASE_MS = 30_000;
@@ -82,8 +82,7 @@ export function createRestartRecovery(deps: Dependencies) {
   }
   const slots = pLimit(deps.concurrency ?? DEFAULT_CONCURRENCY);
   const leases = new Set<NodeJS.Timeout>();
-  // Candidates are chosen at startup. The intent is kept here because loading an agent that is
-  // still waiting clears its flag on disk.
+  // Candidates are chosen at startup and held here until each resume is sent or abandoned.
   const pending = new Map<string, PendingResume>();
   // Dropped resumes still being cleared, so a second Stop or archive waits for the same write.
   const clearing = new Map<string, Promise<void>>();
@@ -157,17 +156,17 @@ export function createRestartRecovery(deps: Dependencies) {
     /** Choose candidates before anything else reads or repairs persisted running status. */
     async prepareStartup() {
       // Startup recovery repairs persisted running status once before agents are restored.
-      for (const record of await deps.storage.listAll()) {
+      const records = [
+        ...(await deps.storage.listActive()),
+        ...(await deps.storage.listArchivedMidTurn()),
+      ];
+      for (const record of records) {
         const resumes =
           deps.settings().enabled &&
           (record.resumeOnStartup === true || record.lastStatus === "running") &&
           (await eligible(record));
-        const lastStatus =
-          record.lastStatus === "running" || record.lastStatus === "initializing"
-            ? "closed"
-            : record.lastStatus;
-        // Each upsert is an fsync'd atomic write and the daemon does not listen until this loop
-        // ends, so skip records that would not change. Large histories are mostly archived agents.
+        const lastStatus = isMidTurn(record.lastStatus) ? "closed" : record.lastStatus;
+        // The daemon does not listen until this loop ends, so skip records that would not change.
         if (Boolean(record.resumeOnStartup) !== resumes || record.lastStatus !== lastStatus) {
           await deps.storage.upsert({ ...record, resumeOnStartup: resumes, lastStatus });
         }
@@ -178,7 +177,7 @@ export function createRestartRecovery(deps: Dependencies) {
       await deps.storage.flush();
       const resumeOnStartup = deps.settings().enabled;
       // Shutdown recovery captures running state once before the daemon exits.
-      for (const record of await deps.storage.listAll()) {
+      for (const record of await deps.storage.listActive()) {
         const interrupted =
           record.lastStatus === "running" || pending.get(record.id)?.sent === false;
         const changes = Boolean(record.resumeOnStartup) !== resumeOnStartup;
