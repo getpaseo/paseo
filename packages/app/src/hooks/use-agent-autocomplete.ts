@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { AutocompleteOption, AutocompleteStatus } from "@/components/ui/autocomplete";
@@ -15,6 +15,7 @@ import { useAutocomplete } from "./use-autocomplete";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import { pluginDisplayName, usePluginList } from "@/plugins/plugin-list";
 import { resolveProviderLabel } from "@/utils/provider-definitions";
 import type { ClientSlashCommand } from "@/client-slash-commands";
@@ -546,12 +547,18 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   );
   const showFileAutocomplete = activeFileMention !== null;
   const fileFilterQuery = activeFileMention?.query ?? "";
-  const [debouncedFileFilterQuery, setDebouncedFileFilterQuery] = useState(fileFilterQuery);
+  // A composer can move to another agent while mounted: the delayed query and the highlighted
+  // choice belong to the agent they were made for.
+  const targetKey = `${serverId}:${agentId}`;
+  const [debouncedFileFilterQuery, setDebouncedFileFilterQuery] = useKeyedState(
+    targetKey,
+    fileFilterQuery,
+  );
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedFileFilterQuery(fileFilterQuery), 180);
     return () => clearTimeout(timer);
-  }, [fileFilterQuery]);
+  }, [fileFilterQuery, setDebouncedFileFilterQuery]);
 
   const mode = resolveAutocompleteMode({ showFileAutocomplete, showCommandAutocomplete });
   const { isDraftContext, queryDraftConfig, canListCommands, canLoadCommands, commandsQuery } =
@@ -630,7 +637,11 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       isConnected,
     retry: false,
     staleTime: 15_000,
-    placeholderData: keepPreviousData,
+    // The last results stand in while the next ones load, only for the same directory.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === serverId && previousQuery.queryKey[2] === autocompleteCwd
+        ? previous
+        : undefined,
   });
 
   const commandsEmptyText = resolveCommandsEmptyText({ draft, t });
@@ -785,7 +796,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   const { selectedIndex, onKeyPress } = useAutocomplete({
     isVisible,
     options,
-    query: mode === "command" ? commandFilterQuery : fileFilterQuery,
+    query: `${targetKey}\n${mode === "command" ? commandFilterQuery : fileFilterQuery}`,
     onSelectOption: selectOptionFromKeyPress,
     onEscape:
       mode === "command" && activeSlashCommand?.position === "start"

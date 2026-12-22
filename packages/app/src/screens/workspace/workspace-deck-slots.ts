@@ -29,6 +29,10 @@ type DeckSlotsE2ETestGlobals = typeof globalThis & {
 };
 
 export function resolveWorkspaceDeckSlots(): WorkspaceDeckSlots {
-  const singleSlot = (globalThis as DeckSlotsE2ETestGlobals).__PASEO_E2E_SINGLE_WORKSPACE_DECK_SLOT;
-  return singleSlot === true ? SINGLE_REBOUND_SLOT : PER_WORKSPACE_SLOTS;
+  // Web retains several screens; this lets its browser tests drive the single-screen deck.
+  const forcesSingleSlot =
+    (globalThis as DeckSlotsE2ETestGlobals).__PASEO_E2E_SINGLE_WORKSPACE_DECK_SLOT === true;
+  return forcesSingleSlot || workspaceDeckRetentionLimit === 1
+    ? SINGLE_REBOUND_SLOT
+    : PER_WORKSPACE_SLOTS;
 }

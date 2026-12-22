@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -6,6 +6,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-context";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { AgentProfileEditModal } from "./settings/agent-profile-edit-modal";
@@ -92,7 +93,8 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
   const toast = useToast();
   const { profiles, mutateProfiles } = useAgentProfiles(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
-  const [request, setRequest] = useState<EditorRequest | null>(null);
+  // Profiles belong to a host: an editor opened for one must not save into another.
+  const [request, setRequest] = useKeyedState<EditorRequest | null>(serverId ?? "", null);
   const mountedRef = useRef(true);
   const dismissSavedToastRef = useRef<(() => void) | null>(null);
 
@@ -158,12 +160,15 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
         return null;
       }
     },
-    [entries, mutateProfiles, toast, undoCreate],
+    [entries, mutateProfiles, setRequest, toast, undoCreate],
   );
 
-  const openCreateFromModel = useCallback((seed: AgentProfileSeed) => {
-    setRequest({ mode: "create", seed });
-  }, []);
+  const openCreateFromModel = useCallback(
+    (seed: AgentProfileSeed) => {
+      setRequest({ mode: "create", seed });
+    },
+    [setRequest],
+  );
 
   const openEdit = useCallback(
     (profileId: string) => {
@@ -173,10 +178,10 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
       }
       setRequest({ mode: "edit", profile });
     },
-    [profiles],
+    [profiles, setRequest],
   );
 
-  const close = useCallback(() => setRequest(null), []);
+  const close = useCallback(() => setRequest(null), [setRequest]);
 
   const handleSave = useCallback(
     async (value: AgentProfileValue) => {
@@ -192,7 +197,7 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
       }
       setRequest((current) => (current === savedRequest ? null : current));
     },
-    [mutateProfiles, request],
+    [mutateProfiles, request, setRequest],
   );
 
   const handleRemove = useCallback(
@@ -232,7 +237,7 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
       };
       void confirmAndRemove();
     },
-    [mutateProfiles, profiles, t, toast],
+    [mutateProfiles, profiles, setRequest, t, toast],
   );
 
   const element = useMemo(

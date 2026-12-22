@@ -206,6 +206,7 @@ import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { usePluginAttachmentPicker } from "@/plugins";
+import { useKeyedObject, useKeyedState } from "@/hooks/use-keyed-state";
 import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
 import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
@@ -386,9 +387,20 @@ function renderLeftContent(args: RenderLeftContentArgs): ReactElement | null {
   );
 }
 
+const createCursorStore = () => createStore<number>(() => 0);
+const createRecall = () => new ComposerRecall();
+
+/** `items` without the first occurrence of `item`. */
+function withoutOne(items: readonly string[], item: string): string[] {
+  const index = items.indexOf(item);
+  return items.filter((_, position) => position !== index);
+}
+
 interface PendingFileAttachment {
   id: number;
   file: SelectedFile;
+  /** The composer target that started the upload; only its tray shows it. */
+  targetKey: string;
 }
 
 interface RenderAttachmentTrayArgs {
@@ -949,6 +961,14 @@ function ComposerContentImpl({
 }: ComposerContentProps) {
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
+  // The composer stays mounted while its agent changes, so whatever it holds for one agent is
+  // keyed by this, and async work started for an earlier one must not reach the current one.
+  const targetKey = `${serverId}:${agentId}`;
+  const targetKeyRef = useRef(targetKey);
+  useLayoutEffect(() => {
+    targetKeyRef.current = targetKey;
+  }, [targetKey]);
+  const [sendError, setSendError] = useKeyedState<string | null>(targetKey, null);
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
@@ -1004,17 +1024,17 @@ function ComposerContentImpl({
   const handleCancelStagedSwitch = useCallback(() => {
     clearStagedProviderSwitch(serverId, agentId);
     setSendError(null);
-  }, [agentId, serverId]);
+  }, [agentId, serverId, setSendError]);
 
   const handleRetryFailedStartupSettings = useCallback(() => {
     setSendError(null);
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "retry");
-  }, [agentId, serverId]);
+  }, [agentId, serverId, setSendError]);
 
   const handleDismissFailedStartupSettings = useCallback(() => {
     setSendError(null);
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "discard");
-  }, [agentId, serverId]);
+  }, [agentId, serverId, setSendError]);
 
   const isCompactFormFactor = useIsCompactFormFactor();
   const { width: viewportWidth } = useViewportSnapshot();
@@ -1041,6 +1061,8 @@ function ComposerContentImpl({
     completeSubmit,
     resetSuppression,
   } = composerWorkspaceAttachment.useBinding({
+    // What is left out of the next message is a choice about this workspace's attachments.
+    scopeKey: `${serverId}:${workspaceId ?? ""}`,
     normalAttachments: attachments,
     workspaceAttachments,
     onOpenWorkspaceAttachment,
@@ -1081,19 +1103,39 @@ function ComposerContentImpl({
       onForgeChangeRequestAutoAttach,
     ],
   );
-  const cursor = useMemo(() => createStore<number>(() => 0), []);
+  const cursor = useKeyedObject(targetKey, createCursorStore);
   const cursorPublication = useMemo(
     () => new AfterPaintPublication<number>((position) => cursor.setState(position)),
     [cursor],
   );
   useEffect(() => () => cursorPublication.cancel(), [cursorPublication]);
   const autocompleteRef = useRef<ComposerAutocompleteHandle>(null);
-  const recall = useMemo(() => new ComposerRecall(), []);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [pendingFiles, setPendingFiles] = useState<PendingFileAttachment[]>([]);
+  const recall = useKeyedObject(targetKey, createRecall);
+  // Sends, uploads and pastes outlive a switch, so each is tracked under the target that began it.
+  const [processingTargets, setProcessingTargets] = useState<ReadonlySet<string>>(() => new Set());
+  const isProcessing = processingTargets.has(targetKey);
+  const setIsProcessing = useCallback(
+    (processing: boolean) => {
+      setProcessingTargets((current) => {
+        const next = new Set(current);
+        if (processing) next.add(targetKey);
+        else next.delete(targetKey);
+        return next;
+      });
+    },
+    [targetKey],
+  );
+  const [uploads, setUploads] = useState<PendingFileAttachment[]>([]);
+  const pendingFiles = useMemo(
+    () => uploads.filter((upload) => upload.targetKey === targetKey),
+    [targetKey, uploads],
+  );
   const nextPendingFileId = useRef(0);
   const isUploadingFile = pendingFiles.length > 0;
-  const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
+  const [imagePasteTargets, setImagePasteTargets] = useState<readonly string[]>([]);
+  const pendingNativeImagePastes = imagePasteTargets.filter(
+    (target) => target === targetKey,
+  ).length;
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
   const trayOccupied =
@@ -1102,14 +1144,17 @@ function ComposerContentImpl({
     editingSession.setAttachmentTrayOccupied(trayOccupied);
     return () => editingSession.setAttachmentTrayOccupied(false);
   }, [editingSession, trayOccupied]);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
-  const [githubSearchQuery, setGithubSearchQuery] = useState("");
-  const [lightboxMetadata, setLightboxMetadata] = useState<AttachmentMetadata | null>(null);
+  const [isGithubPickerOpen, setIsGithubPickerOpen] = useKeyedState(targetKey, false);
+  const [githubSearchQuery, setGithubSearchQuery] = useKeyedState(targetKey, "");
+  const [lightboxMetadata, setLightboxMetadata] = useKeyedState<AttachmentMetadata | null>(
+    targetKey,
+    null,
+  );
   const attachButtonRef = useRef<View | null>(null);
   const messageInputRef = useRef<MessageInputRef>(null);
   const pluginAttachments = usePluginAttachmentPicker({
     serverId,
+    targetKey,
     attachments,
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,
@@ -1142,28 +1187,30 @@ function ComposerContentImpl({
   // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
   const tokenize = mode.showAutocomplete ? promptTokenizer : undefined;
 
+  // The input shows whichever target is current. A write made for an earlier one, such as a
+  // failed send putting its text back, goes to that target's draft alone.
   const replaceUserInput = useCallback(
     (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
-      if (messageInputRef.current) {
+      if (messageInputRef.current && targetKeyRef.current === targetKey) {
         messageInputRef.current.replaceText(text, selection, options);
         return;
       }
       onChangeText(text);
     },
-    [onChangeText],
+    [onChangeText, targetKey],
   );
 
   const insertUserInput = useCallback(
     (text: string) => {
       const input = messageInputRef.current;
-      if (!input) {
+      if (!input || targetKeyRef.current !== targetKey) {
         onChangeText(textSource.getSnapshot() + text);
         return;
       }
       const inserted = insertAtSelection(input.getInputSnapshot(), text);
       input.replaceText(inserted.text, inserted.selection);
     },
-    [onChangeText, textSource],
+    [onChangeText, targetKey, textSource],
   );
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
@@ -1277,6 +1324,8 @@ function ComposerContentImpl({
       resetSuppression,
       setSelectedAttachments,
       replaceUserInput,
+      setIsProcessing,
+      setSendError,
     ],
   );
 
@@ -1306,7 +1355,15 @@ function ComposerContentImpl({
         },
       });
     },
-    [blurOnSubmit, clearDraft, replaceUserInput, resetSuppression, setSelectedAttachments, t],
+    [
+      blurOnSubmit,
+      clearDraft,
+      replaceUserInput,
+      resetSuppression,
+      setSelectedAttachments,
+      setSendError,
+      t,
+    ],
   );
 
   /** Runs `text` as a client command when it is one; false sends it to the agent. */
@@ -1482,7 +1539,15 @@ function ComposerContentImpl({
       }
       onAttentionPromptSend?.();
     };
-  }, [appSettings.sendBehavior, client, onAttentionPromptSend, serverId, supportsForgeSearch, t]);
+  }, [
+    appSettings.sendBehavior,
+    client,
+    onAttentionPromptSend,
+    serverId,
+    setSendError,
+    supportsForgeSearch,
+    t,
+  ]);
 
   useEffect(() => {
     onSubmitMessageRef.current = onSubmitMessage;
@@ -1600,6 +1665,8 @@ function ComposerContentImpl({
       supportsQueue,
       setSelectedAttachments,
       replaceUserInput,
+      setIsProcessing,
+      setSendError,
       stagedSwitch,
       submitBehavior,
       submitMessage,
@@ -1657,7 +1724,7 @@ function ComposerContentImpl({
 
   const handleNativePasteImages = useCallback(
     (files: readonly NativePastedFile[]) => {
-      setPendingNativeImagePastes((pending) => pending + 1);
+      setImagePasteTargets((targets) => [...targets, targetKey]);
       void pickAndPersistImages({
         pickImages: async () => {
           const pasted = normalizeNativePastedImages(files);
@@ -1690,10 +1757,10 @@ function ComposerContentImpl({
           toastErrorRef.current(t("composer.errors.pasteImageFailed"));
         })
         .finally(() => {
-          setPendingNativeImagePastes((pending) => Math.max(0, pending - 1));
+          setImagePasteTargets((targets) => withoutOne(targets, targetKey));
         });
     },
-    [addImages, t],
+    [addImages, t, targetKey],
   );
 
   const uploadSelectedFiles = useCallback(
@@ -1704,8 +1771,12 @@ function ComposerContentImpl({
         return;
       }
 
-      const placeholders = files.map((file) => ({ id: nextPendingFileId.current++, file }));
-      setPendingFiles((pending) => [...pending, ...placeholders]);
+      const placeholders = files.map((file) => ({
+        id: nextPendingFileId.current++,
+        file,
+        targetKey,
+      }));
+      setUploads((pending) => [...pending, ...placeholders]);
       try {
         const uploaded = await uploadFileAttachments({ client, files });
         addFiles(uploaded);
@@ -1715,10 +1786,10 @@ function ComposerContentImpl({
           error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
         );
       } finally {
-        setPendingFiles((pending) => pending.filter((entry) => !placeholders.includes(entry)));
+        setUploads((pending) => pending.filter((entry) => !placeholders.includes(entry)));
       }
     },
-    [addFiles, client, t],
+    [addFiles, client, t, targetKey],
   );
 
   const handlePasteFiles = useCallback(
@@ -1794,7 +1865,7 @@ function ComposerContentImpl({
         },
       });
     },
-    [openAttachment],
+    [openAttachment, setLightboxMetadata],
   );
 
   const handleCancelAgent = useCallback(() => {
@@ -1855,7 +1926,7 @@ function ComposerContentImpl({
     (error: unknown) => {
       setSendError(resolveErrorMessage(error) ?? t("composer.errors.failedToSend"));
     },
-    [t],
+    [setSendError, t],
   );
 
   const handleQueue = useCallback(
@@ -2060,6 +2131,7 @@ function ComposerContentImpl({
     handlePickFile,
     handlePickImage,
     pluginAttachments.menuItems,
+    setIsGithubPickerOpen,
     t,
   ]);
 
@@ -2129,7 +2201,7 @@ function ComposerContentImpl({
 
   const handleLightboxClose = useCallback(() => {
     setLightboxMetadata(null);
-  }, []);
+  }, [setLightboxMetadata]);
   const lightboxSource = useMemo<ImageLightboxSource | null>(
     () => (lightboxMetadata ? { type: "attachment", metadata: lightboxMetadata } : null),
     [lightboxMetadata],
@@ -2142,7 +2214,7 @@ function ComposerContentImpl({
         setGithubSearchQuery("");
       }
     },
-    [setGithubSearchQuery],
+    [setGithubSearchQuery, setIsGithubPickerOpen],
   );
 
   // Fullscreen fills the dock slot: the chain down to the input stretches and drops
@@ -2429,6 +2501,7 @@ function ComposerContentImpl({
                 configuration={autocompleteConfiguration}
               >
                 <ComposerForgeBinding
+                  key={targetKey}
                   text={textSource}
                   configuration={forgeConfiguration}
                   ref={forgeAutoAttachRef}

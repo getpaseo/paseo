@@ -5,6 +5,7 @@ import {
   useShortcutKeys,
 } from "@/keyboard";
 import type { SendShortcut } from "@/hooks/use-settings";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -1332,7 +1333,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const { height: windowHeight } = useWindowDimensions();
     const editingSession = useComposerEditingSession(inputMode, props.editingSession);
     const isFullscreen = useComposerFullscreen(editingSession);
-    const [renderedLines, setRenderedLines] = useState(1);
     const maxInputHeight = resolveMaxInputHeight(windowHeight, isCompact);
     const controlSizing = controlSizingForLayout(isCompact);
     const toolbarGlyph = toolbarGlyphsFor(controlSizing).icon;
@@ -1362,6 +1362,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const [promptResetKey, setPromptResetKey] = useState(textReplacement.key);
     const nextPromptResetKey = resolvePromptResetKey(promptResetKey, textReplacement);
     if (nextPromptResetKey !== promptResetKey) setPromptResetKey(nextPromptResetKey);
+    // Counted per loaded text; the editor reports again for the next one.
+    const [renderedLines, setRenderedLines] = useKeyedState(promptResetKey, 1);
     const updateLiveTextPresence = useCallback((text: string) => {
       const nextHasLiveText = text.trim().length > 0;
       if (hasLiveTextRef.current === nextHasLiveText) return;
@@ -1384,7 +1386,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // caret is placed now against the text on screen and again when the owner's
     // hydrated text arrives.
     const retainedSelectionRef = useRef<{ start: number; end: number } | null>(null);
+    const boundSessionRef = useRef(editingSession);
     useLayoutEffect(() => {
+      // A mounted composer can move to another conversation. Focus and caret belong to the
+      // session it left, which recorded them just before this.
+      if (boundSessionRef.current !== editingSession) {
+        boundSessionRef.current = editingSession;
+        textInputRef.current?.blur();
+      }
+      focusIntentRef.current = false;
+      retainedSelectionRef.current = null;
       const retained = editingSession.takeEditor();
       if (retained) {
         const text = textInputRef.current?.getText() ?? valueRef.current;
@@ -1490,14 +1501,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ),
     );
 
-    useEffect(() => {
+    // Before paint: a composer that moved to another draft must not act on the last one's text.
+    useLayoutEffect(() => {
       if (appliedTextReplacementKeyRef.current === textReplacement.key) return;
       appliedTextReplacementKeyRef.current = textReplacement.key;
       valueRef.current = textReplacement.text;
       updateLiveTextPresence(textReplacement.text);
       const retainedSelection =
-        textReplacement.kind === "hydrated" ? retainedSelectionRef.current : null;
-      retainedSelectionRef.current = null;
+        textReplacement.kind === "replace" ? null : retainedSelectionRef.current;
+      // Another draft's initial text is followed by its hydrated text, which needs the caret too.
+      if (textReplacement.kind !== "initial") retainedSelectionRef.current = null;
       if (textReplacement.kind !== "replace") {
         // The editor already loaded this text, with a fresh history, when its reset key changed.
         const selection = retainedSelection
@@ -1583,6 +1596,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       disabled,
     );
 
+    const voiceTargetKey = `${voiceServerId}:${voiceAgentId}`;
+    useLayoutEffect(() => {
+      sendAfterTranscriptRef.current = false;
+    }, [voiceTargetKey]);
+
     const {
       isRecording: isDictating,
       isRecordingActive: isDictationActive,
@@ -1600,6 +1618,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       retryFailedDictation,
       discardFailedDictation,
     } = useDictation({
+      targetKey: voiceTargetKey,
       client,
       onTranscript: handleDictationTranscript,
       onError: handleDictationError,
@@ -2216,6 +2235,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         value,
         focusInputKeys,
         tokenize,
+        setRenderedLines,
       ],
     );
     const leadingEdge = resolveComposerLeadingEdge({

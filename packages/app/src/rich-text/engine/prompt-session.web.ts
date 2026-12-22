@@ -319,13 +319,14 @@ export class PromptSession {
       this.attributesKey = attributesKey;
       view.setProps({});
     }
-    if (props.onRenderedLinesChange !== previous.onRenderedLinesChange) {
-      this.renderedLines = null;
-      this.measureLines();
-    }
     if (props.resetKey !== this.appliedResetKey) {
       this.appliedResetKey = props.resetKey;
       this.loadWhenReady(this.props.initialText);
+    }
+    // After a reload, so a new listener hears the count of the text it was passed with.
+    if (props.onRenderedLinesChange !== previous.onRenderedLinesChange) {
+      this.renderedLines = null;
+      this.measureLines();
     }
     if (props.tokenize !== previous.tokenize) this.readTokens(view);
   }

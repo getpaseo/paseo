@@ -1,0 +1,671 @@
+import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
+import { PortalHost, PortalProvider } from "@gorhom/portal";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import React, { act, useLayoutEffect, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { I18nextProvider } from "react-i18next";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { CommandCenterProvider } from "@/command-center/provider";
+import { ToastProvider } from "@/contexts/toast-context";
+import { CoreActionsProvider } from "@/core-actions";
+import { i18n } from "@/i18n/i18next";
+import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { ensurePanelsRegistered } from "@/panels/register-panels";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import {
+  ComposerEditingSessionsProvider,
+  WorkspaceComposerEditingSessionsProvider,
+} from "@/composer/editing-session";
+import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
+import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { useSessionStore } from "@/stores/session-store";
+import { createTestIdleAgent } from "@/test/agent";
+import {
+  connectHostRuntime,
+  createConnectedHostClient,
+  createHostConnection,
+} from "@/test/connected-host";
+import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
+import type { StreamItem } from "@/types/stream";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { SinglePaneHost } from "./single-pane-host";
+
+// The phone shell: one pane host that takes the next workspace in place. Web always draws the split
+// layout, so the host is mounted here the way a phone's workspace body mounts it.
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+ensurePanelsRegistered();
+
+const SERVER_ID = "srv-rebind";
+const SHEET_PANE_HOST = { isWorkspaceFocused: true };
+const SAFE_AREA = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 0, right: 0, bottom: 0, left: 0 },
+};
+const GESTURE_ROOT_STYLE = { flex: 1, display: "flex" } as const;
+
+interface TestWorkspace {
+  workspace: WorkspaceRef;
+  agentId: string;
+}
+
+function testWorkspace(name: string): TestWorkspace {
+  return { workspace: workspaceRef(SERVER_ID, `ws-${name}`), agentId: `agent-${name}` };
+}
+
+let A = testWorkspace("a");
+let B = testWorkspace("b");
+
+function tab(tabId: string, target: WorkspaceTabTarget): WorkspaceTabDescriptor {
+  return { key: tabId, tabId, kind: target.kind, target, state: undefined };
+}
+
+function agentTab(from: TestWorkspace): WorkspaceTabDescriptor {
+  return tab(`tab-${from.agentId}`, { kind: "agent", agentId: from.agentId });
+}
+
+interface Shown {
+  in: TestWorkspace;
+  tabs: WorkspaceTabDescriptor[];
+  activeTabId: string;
+}
+
+let container: HTMLDivElement;
+let root: Root;
+let runtimeStore: HostRuntimeStore;
+let queryClient: QueryClient;
+let screenModels: Map<string, ReturnType<typeof createTestWorkspaceScreenModel>>;
+let workspaceCounter = 0;
+
+function screenModel(workspace: WorkspaceRef) {
+  let model = screenModels.get(workspace.key);
+  if (!model) {
+    model = createTestWorkspaceScreenModel(workspace);
+    screenModels.set(workspace.key, model);
+  }
+  return model;
+}
+
+// Reads the screen in the very commit a switch produces, before any effect can clean it up.
+let readCommit: (() => void) | null = null;
+
+function CommitProbe() {
+  useLayoutEffect(() => {
+    readCommit?.();
+  });
+  return null;
+}
+
+/** What the app root provides, once for every workspace the pane host shows. */
+function AppServices({ children }: { children: ReactNode }) {
+  return (
+    <GestureHandlerRootView style={GESTURE_ROOT_STYLE}>
+      <QueryClientProvider client={queryClient}>
+        <HostRuntimeStoreProvider store={runtimeStore}>
+          <I18nextProvider i18n={i18n}>
+            <SafeAreaProvider initialMetrics={SAFE_AREA}>{children}</SafeAreaProvider>
+          </I18nextProvider>
+        </HostRuntimeStoreProvider>
+      </QueryClientProvider>
+    </GestureHandlerRootView>
+  );
+}
+
+function OverlayHosts({ children }: { children: ReactNode }) {
+  return (
+    <CoreActionsProvider>
+      <ToastProvider>
+        <PortalProvider>
+          <BottomSheetModalProvider>
+            {children}
+            <PortalHost name="modal" />
+          </BottomSheetModalProvider>
+        </PortalProvider>
+      </ToastProvider>
+    </CoreActionsProvider>
+  );
+}
+
+function ShellEnvironment({ children }: { children: ReactNode }) {
+  return (
+    <KeyboardShiftProvider>
+      <ViewportProvider>
+        <CommandCenterProvider>{children}</CommandCenterProvider>
+      </ViewportProvider>
+    </KeyboardShiftProvider>
+  );
+}
+
+/** What the workspace screen provides: it follows the workspace on screen. */
+function ShownWorkspace({
+  workspace,
+  tabIds,
+  children,
+}: {
+  workspace: WorkspaceRef;
+  tabIds: string[];
+  children: ReactNode;
+}) {
+  return (
+    <WorkspaceProvider workspace={workspace}>
+      <WorkspaceScreenModelProvider model={screenModel(workspace)}>
+        <SheetPaneHostProvider value={SHEET_PANE_HOST}>
+          <ComposerEditingSessionsProvider>
+            <WorkspaceComposerEditingSessionsProvider workspaceKey={workspace.key} tabIds={tabIds}>
+              {children}
+            </WorkspaceComposerEditingSessionsProvider>
+          </ComposerEditingSessionsProvider>
+        </SheetPaneHostProvider>
+      </WorkspaceScreenModelProvider>
+    </WorkspaceProvider>
+  );
+}
+
+function paneStateFor(tabs: WorkspaceTabDescriptor[], activeTabId: string) {
+  const derived = tabs.map((descriptor) => ({ descriptor }));
+  return {
+    pane: null,
+    tabs: derived,
+    focusedTabId: activeTabId,
+    activeTabId,
+    activeTab: derived.find((entry) => entry.descriptor.tabId === activeTabId) ?? null,
+  };
+}
+
+async function show({ in: from, tabs, activeTabId }: Shown) {
+  const tabIds = tabs.map((descriptor) => descriptor.tabId);
+  await act(async () => {
+    root.render(
+      <AppServices>
+        <OverlayHosts>
+          <ShellEnvironment>
+            <ShownWorkspace workspace={from.workspace} tabIds={tabIds}>
+              <SinglePaneHost
+                paneState={paneStateFor(tabs, activeTabId)}
+                isWorkspaceFocused
+                paneFocusSuspended={false}
+                switchDestination={null}
+              />
+              <CommitProbe />
+            </ShownWorkspace>
+          </ShellEnvironment>
+        </OverlayHosts>
+      </AppServices>,
+    );
+  });
+}
+
+function showAgent(from: TestWorkspace) {
+  const only = agentTab(from);
+  return show({ in: from, tabs: [only], activeTabId: only.tabId });
+}
+
+function userMessage(agentId: string): StreamItem {
+  return {
+    kind: "user_message",
+    id: `message-${agentId}`,
+    text: `history of ${agentId}`,
+    timestamp: new Date("2026-12-01T00:00:00.000Z"),
+  };
+}
+
+function seedAgent(from: TestWorkspace, options: { archivedAt?: Date; model?: string } = {}) {
+  const agent = createTestIdleAgent({
+    serverId: SERVER_ID,
+    id: from.agentId,
+    workspaceId: from.workspace.workspaceId,
+    title: from.agentId,
+    model: "claude-opus-4-6",
+  });
+  const store = useSessionStore.getState();
+  const agents = store.sessions[SERVER_ID]?.agents ?? new Map();
+  store.setAgents(SERVER_ID, new Map([...agents, [agent.id, { ...agent, ...options }]]));
+  store.applyAgentTimelineResponseState(SERVER_ID, agent.id, {
+    items: [userMessage(agent.id)],
+    head: [],
+    range: null,
+    older: "none",
+    newer: false,
+    synchronized: true,
+    acknowledgedClientMessageIds: [],
+  });
+}
+
+function seedSubagent(parent: TestWorkspace) {
+  const agent = createTestIdleAgent({
+    serverId: SERVER_ID,
+    id: `child-${parent.agentId}`,
+    workspaceId: parent.workspace.workspaceId,
+    title: `child of ${parent.agentId}`,
+  });
+  const child = {
+    ...agent,
+    parentAgentId: parent.agentId,
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+  };
+  const store = useSessionStore.getState();
+  const agents = store.sessions[SERVER_ID]?.agents ?? new Map();
+  store.setAgents(SERVER_ID, new Map([...agents, [child.id, child]]));
+}
+
+/** Switches to another workspace's agent and waits until its history is on screen. */
+async function switchTo(to: TestWorkspace) {
+  await showAgent(to);
+  await expect.element(page.getByText(`history of ${to.agentId}`)).toBeVisible();
+}
+
+/** Switches, and returns what `read` saw in the first commit of the new agent. */
+async function firstFrameOfSwitch<T>(to: TestWorkspace, read: () => T): Promise<T> {
+  const frames: T[] = [];
+  readCommit = () => frames.push(read());
+  await showAgent(to);
+  readCommit = null;
+  return frames[0]!;
+}
+
+function onScreen(testId: string): boolean {
+  return [...document.querySelectorAll<HTMLElement>(`[data-testid="${testId}"]`)].some((node) =>
+    node.checkVisibility(),
+  );
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+function pasteFile(file: File) {
+  const clipboardData = new DataTransfer();
+  clipboardData.items.add(file);
+  composerTextbox().dispatchEvent(
+    new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+  );
+}
+
+/** Stands in for the microphone: a silent stream the recorder can read. */
+function fakeMicrophone(): () => Promise<void> {
+  const context = new AudioContext();
+  const { stream } = context.createMediaStreamDestination();
+  Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+    configurable: true,
+    value: async () => stream.clone(),
+  });
+  return async () => {
+    Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
+    await context.close();
+  };
+}
+
+async function connect(answers?: Partial<DaemonClient>) {
+  const client = createConnectedHostClient({
+    serverId: SERVER_ID,
+    features: { providersSnapshot: true },
+    connection: createHostConnection(),
+    answers: {
+      getProvidersSnapshot: async () => ({
+        requestId: "providers",
+        generatedAt: "2026-12-01T00:00:00.000Z",
+        entries: [
+          {
+            provider: "claude",
+            status: "ready",
+            enabled: true,
+            models: [
+              { provider: "claude", id: "claude-opus-4-6", label: "Opus" },
+              { provider: "claude", id: "claude-long", label: "Sonnet 4.6 1M" },
+            ],
+          },
+        ],
+      }),
+      clearAgentAttention: async () => {},
+      ...answers,
+    },
+  });
+  // The composer asks the client itself whether it can take a pasted file.
+  Object.defineProperty(client, "isConnected", { value: true });
+  runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client });
+  const store = useSessionStore.getState();
+  store.initializeSession(SERVER_ID, client, 1);
+  store.updateSessionServerInfo(SERVER_ID, {
+    serverId: SERVER_ID,
+    hostname: "devbox",
+    version: "0.23.0",
+    features: { providersSnapshot: true },
+    capabilities: {
+      voice: {
+        dictation: { enabled: true, reason: "" },
+        voice: { enabled: false, reason: "" },
+      },
+    },
+  });
+  store.setViewedTimelineSync(SERVER_ID, {
+    ...PENDING_VIEWED_TIMELINE,
+    getAgentTimelineStatus: () => "ready",
+  });
+  seedAgent(A);
+  seedAgent(B);
+}
+
+beforeEach(async () => {
+  await page.viewport(390, 844);
+  // Drafts and editing sessions outlive a test, so every test works in workspaces of its own.
+  workspaceCounter += 1;
+  A = testWorkspace(`a${workspaceCounter}`);
+  B = testWorkspace(`b${workspaceCounter}`);
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  screenModels = new Map();
+  container = document.createElement("div");
+  container.style.cssText = "position:relative;width:390px;height:800px;display:flex";
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  for (const model of screenModels.values()) model.dispose();
+  container.remove();
+  runtimeStore.syncHosts([]);
+  useSessionStore.getState().clearSession(SERVER_ID);
+});
+
+function visible(testId: string): HTMLElement {
+  const nodes = [...document.querySelectorAll<HTMLElement>(`[data-testid="${testId}"]`)];
+  const shown = nodes.filter((node) => node.checkVisibility());
+  if (shown.length !== 1) throw new Error(`Expected one visible ${testId}, found ${shown.length}`);
+  return shown[0]!;
+}
+
+function composer() {
+  return visible("message-input-root");
+}
+
+function composerTextbox(): HTMLElement {
+  const textbox = composer().querySelector<HTMLElement>('[role="textbox"]');
+  if (!textbox) throw new Error("The composer has no textbox");
+  return textbox;
+}
+
+function composerText(): string {
+  const copy = composerTextbox().cloneNode(true) as HTMLElement;
+  for (const placeholder of copy.querySelectorAll(".cm-placeholder")) placeholder.remove();
+  return copy.textContent ?? "";
+}
+
+async function typeInComposer(text: string) {
+  await userEvent.click(composerTextbox());
+  await userEvent.keyboard(text);
+  await expect.poll(composerText).toContain(text);
+}
+
+describe("a pane host that takes the next workspace in place", () => {
+  it("keeps the composer mounted and gives the next agent its own timeline", async () => {
+    await connect();
+    await showAgent(A);
+    await expect.element(page.getByText(`history of ${A.agentId}`)).toBeVisible();
+    const kept = {
+      composer: composer(),
+      textbox: composerTextbox(),
+      model: visible("combined-model-selector"),
+    };
+    const timeline = visible("agent-chat-scroll");
+
+    await showAgent(B);
+
+    await expect.element(page.getByText(`history of ${B.agentId}`)).toBeVisible();
+    expect(composer()).toBe(kept.composer);
+    expect(composerTextbox()).toBe(kept.textbox);
+    expect(visible("combined-model-selector")).toBe(kept.model);
+    expect(visible("agent-chat-scroll")).not.toBe(timeline);
+    expect(page.getByText(`history of ${A.agentId}`).query()).toBeNull();
+  });
+
+  it("gives each agent its own draft and caret from the first frame", async () => {
+    await connect();
+    await switchTo(A);
+    await typeInComposer("hello world");
+    await userEvent.keyboard("{ArrowLeft}".repeat(6));
+
+    await expect(firstFrameOfSwitch(B, composerText)).resolves.toBe("");
+    await typeInComposer("for b");
+
+    await expect(firstFrameOfSwitch(A, composerText)).resolves.toBe("hello world");
+    composerTextbox().focus();
+    await userEvent.keyboard("X");
+    await expect.poll(composerText).toBe("helloX world");
+
+    await expect(firstFrameOfSwitch(B, composerText)).resolves.toBe("for b");
+  });
+
+  it("does not hand the focused composer to the next agent", async () => {
+    await connect();
+    await switchTo(A);
+    await typeInComposer("typing");
+    expect(composer().contains(document.activeElement)).toBe(true);
+
+    await switchTo(B);
+
+    expect(composer().contains(document.activeElement)).toBe(false);
+  });
+
+  it("keeps a send error with the agent that failed", async () => {
+    await connect({
+      sendAgentMessage: async () => {
+        throw new Error("The host refused the message");
+      },
+    });
+    await switchTo(A);
+    await typeInComposer("first");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByText("The host refused the message")).toBeVisible();
+
+    await expect(firstFrameOfSwitch(B, () => onScreen("composer-error"))).resolves.toBe(false);
+    expect(onScreen("composer-error")).toBe(false);
+  });
+
+  it("finishes a send that is still on its way with the agent it was for", async () => {
+    const slow = deferred<Awaited<ReturnType<DaemonClient["sendAgentMessage"]>>>();
+    const sent: string[] = [];
+    await connect({
+      sendAgentMessage: async (agentId, text) => {
+        sent.push(`${agentId}: ${text}`);
+        return agentId === A.agentId ? slow.promise : {};
+      },
+    });
+    await switchTo(A);
+    await typeInComposer("first for a");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => sent).toEqual([`${A.agentId}: first for a`]);
+
+    await switchTo(B);
+    await typeInComposer("for b");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => sent).toContain(`${B.agentId}: for b`);
+    await act(async () => slow.reject(new Error("The host went away")));
+
+    expect(composerText()).toBe("");
+    expect(onScreen("composer-error")).toBe(false);
+    await switchTo(A);
+    await expect.poll(composerText).toBe("first for a");
+  });
+
+  it("finishes an upload in the draft it started in", async () => {
+    const upload = deferred<Awaited<ReturnType<DaemonClient["uploadFile"]>>>();
+    await connect({ uploadFile: () => upload.promise });
+    await switchTo(A);
+    pasteFile(new File(["notes"], "notes.txt", { type: "text/plain" }));
+    await expect.poll(() => onScreen("composer-pending-file-attachment")).toBe(true);
+
+    await expect(
+      firstFrameOfSwitch(B, () => onScreen("composer-pending-file-attachment")),
+    ).resolves.toBe(false);
+    await act(async () =>
+      upload.resolve({
+        requestId: "upload-1",
+        error: null,
+        file: {
+          type: "uploaded_file",
+          id: "file-1",
+          fileName: "notes.txt",
+          mimeType: "text/plain",
+          size: 5,
+          path: "/uploads/notes.txt",
+        },
+      }),
+    );
+
+    expect(onScreen("composer-file-attachment-pill")).toBe(false);
+    await switchTo(A);
+    await expect.poll(() => onScreen("composer-file-attachment-pill")).toBe(true);
+  });
+
+  it("closes the model sheet of the agent it leaves", async () => {
+    // Tests draw no bottom sheet. A tablet draws the same control as a dialog, in the same pane.
+    await page.viewport(820, 844);
+    await connect();
+    await switchTo(A);
+    const trigger = visible("combined-model-selector");
+    await userEvent.click(trigger);
+    await expect.poll(() => onScreen("agent-controls-model-sheet")).toBe(true);
+
+    await showAgent(B);
+
+    await expect.poll(() => onScreen("agent-controls-model-sheet")).toBe(false);
+  });
+
+  it("shows the whole model name of the next agent", async () => {
+    // The phone has room for either name, so a cut one means a width kept from the last agent.
+    await connect();
+    await switchTo(A);
+    const label = () => visible("combined-model-selector-model-label");
+    await expect.poll(() => label().textContent).toBe("Opus");
+    const longName = testWorkspace(`long${workspaceCounter}`);
+    seedAgent(longName, { model: "claude-long" });
+
+    await switchTo(longName);
+
+    await expect.poll(() => label().textContent).toBe("Sonnet 4.6 1M");
+    await expect.poll(() => label().scrollWidth - label().clientWidth).toBe(0);
+  });
+
+  it("never shows the last agent's missing screen on the next one", async () => {
+    await connect({ fetchAgent: async () => null });
+    const missing = testWorkspace(`missing${workspaceCounter}`);
+    await showAgent(missing);
+    await expect.poll(() => onScreen("agent-not-found")).toBe(true);
+
+    await expect(firstFrameOfSwitch(B, () => onScreen("agent-not-found"))).resolves.toBe(false);
+  });
+
+  it("cancels the dictation of the agent it leaves", async () => {
+    const releaseMicrophone = fakeMicrophone();
+    const cancelled: string[] = [];
+    await connect({
+      startDictationStream: async () => {},
+      sendDictationStreamChunk: () => {},
+      cancelDictationStream: (dictationId) => {
+        cancelled.push(dictationId);
+      },
+    });
+    await switchTo(A);
+    await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
+    await expect.element(page.getByRole("button", { name: "Cancel dictation" })).toBeVisible();
+
+    // The reset runs before the first paint, so look once the switch has flushed.
+    await showAgent(B);
+    expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
+
+    await expect.poll(() => cancelled).toHaveLength(1);
+    await releaseMicrophone();
+  });
+
+  it("keeps a recalled message to the agent it was recalled for", async () => {
+    await connect();
+    await switchTo(A);
+    await userEvent.click(composerTextbox());
+    await userEvent.keyboard("{ArrowUp}");
+    await expect.poll(composerText).toBe(`history of ${A.agentId}`);
+
+    // The same words typed for the next agent are a draft, so ArrowDown must not clear them.
+    await switchTo(B);
+    await typeInComposer(`history of ${A.agentId}`);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(composerText()).toBe(`history of ${A.agentId}`);
+  });
+
+  it("closes the subagent list of the agent it leaves", async () => {
+    await page.viewport(820, 844);
+    await connect();
+    seedSubagent(A);
+    seedSubagent(B);
+    await switchTo(A);
+    await userEvent.click(page.getByTestId("subagents-track-header"));
+    await expect.poll(() => onScreen(`subagents-track-row-child-${A.agentId}`)).toBe(true);
+
+    await showAgent(B);
+
+    await expect.poll(() => onScreen("subagents-track-header")).toBe(true);
+    expect(onScreen(`subagents-track-row-child-${A.agentId}`)).toBe(false);
+    expect(onScreen(`subagents-track-row-child-${B.agentId}`)).toBe(false);
+  });
+
+  it("moves between an archived agent and a live one", async () => {
+    await connect();
+    const archived = testWorkspace(`archived${workspaceCounter}`);
+    seedAgent(archived, { archivedAt: new Date("2026-12-02T00:00:00.000Z") });
+    await switchTo(A);
+    await typeInComposer("kept for a");
+
+    await switchTo(archived);
+    await expect.poll(() => onScreen("agent-archived-callout")).toBe(true);
+    expect(onScreen("message-input-root")).toBe(false);
+
+    await switchTo(A);
+    expect(onScreen("agent-archived-callout")).toBe(false);
+    await expect.poll(composerText).toBe("kept for a");
+  });
+
+  it("comes back to an agent through another workspace's terminal", async () => {
+    await connect();
+    await switchTo(A);
+    await typeInComposer("kept for a");
+
+    const terminal = tab("tab-terminal", { kind: "terminal", terminalId: "terminal-1" });
+    await show({ in: B, tabs: [terminal], activeTabId: terminal.tabId });
+    expect(onScreen("message-input-root")).toBe(false);
+
+    await switchTo(A);
+    await expect.poll(composerText).toBe("kept for a");
+    await typeInComposer(" still");
+    await expect.poll(composerText).toBe("kept for a still");
+  });
+
+  it("turns a draft tab into the agent it started, then leaves for another workspace", async () => {
+    await connect();
+    const draft = tab(`tab-${A.agentId}`, { kind: "draft", draftId: `draft-${A.agentId}` });
+    await show({ in: A, tabs: [draft], activeTabId: draft.tabId });
+    await expect.poll(() => onScreen("message-input-root")).toBe(true);
+    await typeInComposer("a new agent");
+
+    await switchTo(A);
+    await expect.poll(composerText).toBe("");
+
+    await switchTo(B);
+    await expect.poll(composerText).toBe("");
+    await show({ in: A, tabs: [draft], activeTabId: draft.tabId });
+    await expect.poll(composerText).toBe("a new agent");
+  });
+});

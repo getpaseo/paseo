@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
@@ -23,6 +23,7 @@ export function awaitsDictationDecision(status: DictationStatus) {
 export function useDictation(options: UseDictationOptions): UseDictationResult {
   const { t } = useTranslation();
   const {
+    targetKey,
     client,
     onTranscript,
     onPartialTranscript,
@@ -78,6 +79,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptGuardRef = useRef(new AttemptGuard());
+  // Advances when the dictation's target changes; work started before belongs to the old one.
+  const targetGenerationRef = useRef(0);
   const actionGateRef = useRef<{ starting: boolean; confirming: boolean; cancelling: boolean }>({
     starting: false,
     confirming: false,
@@ -279,6 +282,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     }
 
     actionGateRef.current.starting = true;
+    const generation = targetGenerationRef.current;
+    const isAbandoned = () => generation !== targetGenerationRef.current;
     setError(null);
     setStartError(null);
     setPartialTranscript("");
@@ -290,6 +295,10 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     let captureStarted = false;
     try {
       await audio.start();
+      if (isAbandoned()) {
+        await audio.stop();
+        return;
+      }
       captureStarted = true;
       isRecordingRef.current = true;
       setIsRecording(true);
@@ -301,6 +310,9 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       }
     } catch (err) {
       await audio.stop().catch(() => undefined);
+      if (isAbandoned()) {
+        return;
+      }
       stopDurationTracking();
       isRecordingRef.current = false;
       setIsRecording(false);
@@ -398,7 +410,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       attemptGuardRef.current.assertCurrent(attemptId);
       handleStreamingTranscriptionSuccess(transcriptText, generateMessageId());
     } catch (err) {
-      if (err instanceof Error && err.name === "AttemptCancelledError") {
+      if (!attemptGuardRef.current.isCurrent(attemptId)) {
         return;
       }
       handleDictationFailure(err);
@@ -423,6 +435,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setIsProcessing(true);
     isProcessingRef.current = true;
 
+    const attemptId = attemptGuardRef.current.next();
+
     try {
       if (!client?.isConnected) {
         throw new Error(t("common.errors.daemonClientDisconnected"));
@@ -430,9 +444,10 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       senderRef.current.resetStreamForReplay();
       const finalSeq = senderRef.current.getFinalSeq();
       const text = await ensureFinalTranscript(finalSeq);
+      attemptGuardRef.current.assertCurrent(attemptId);
       handleStreamingTranscriptionSuccess(text, generateMessageId());
     } catch (err) {
-      if (err instanceof Error && err.name === "AttemptCancelledError") {
+      if (!attemptGuardRef.current.isCurrent(attemptId)) {
         return;
       }
       handleDictationFailure(err);
@@ -466,6 +481,30 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setStatus({ kind: "idle" });
     clearStreamingState();
   }, [clearStreamingState, stopDurationTracking]);
+
+  // A transcript belongs to the conversation it was spoken to, so a target change drops the
+  // recording, any upload in flight and whatever it had to say.
+  const abandon = useCallback(() => {
+    targetGenerationRef.current += 1;
+    attemptGuardRef.current.cancel();
+    const holdsMicrophone = isRecordingRef.current;
+    isRecordingRef.current = false;
+    isProcessingRef.current = false;
+    senderRef.current?.cancel();
+    stopDurationTracking();
+    if (holdsMicrophone) {
+      void audioStopRef.current().catch(() => undefined);
+    }
+    setIsRecording(false);
+    setIsProcessing(false);
+    setDuration(0);
+    setError(null);
+    setStartError(null);
+    setStatus({ kind: "idle" });
+    clearStreamingState();
+  }, [clearStreamingState, stopDurationTracking]);
+
+  useLayoutEffect(() => abandon, [abandon, targetKey]);
 
   useEffect(() => {
     const attemptGuard = attemptGuardRef.current;

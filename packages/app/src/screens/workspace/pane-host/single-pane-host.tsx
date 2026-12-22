@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { RetainedPanel } from "@/components/retained-panel";
@@ -21,6 +21,12 @@ import {
 import { RenderProfile } from "@/utils/render-profiler";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import { useMountedPaneTabs } from "./mounted-panels";
+import {
+  allocateSinglePaneSlots,
+  isConversationTab,
+  type SinglePaneSlot,
+  type SinglePaneSlotAllocation,
+} from "./single-pane-slots";
 
 export interface SinglePaneHostProps {
   /** The focused pane and its tabs, as the screen resolved them for the header. */
@@ -55,11 +61,10 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
   switchDestination,
 }: MobileMountedTabSlotProps) {
   const panelRevision = useTabPanelRevision(useWorkspaceRef().key, tabDescriptor.tabId);
-  const isConversationTab =
-    tabDescriptor.target.kind === "agent" || tabDescriptor.target.kind === "draft";
+  const isConversation = isConversationTab(tabDescriptor);
   useSwitchDestinationReport(
-    isConversationTab ? null : switchDestination,
-    isConversationTab ? null : SWITCH_NON_CHAT_CONTENT,
+    isConversation ? null : switchDestination,
+    isConversation ? null : SWITCH_NON_CHAT_CONTENT,
   );
   const handleTouch = useCallback(() => {
     if (paneId) onFocusPane(paneId);
@@ -70,8 +75,11 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
     <RenderProfile id={`MobileMountedTabSlot:${tabDescriptor.kind}:${tabDescriptor.tabId}`}>
       <RetainedPanel active={isVisible} style={styles.mobileMountedTabSlot}>
         <View style={styles.mobileMountedTabSlot} onStartShouldSetResponderCapture={handleTouch}>
-          <SwitchDestinationProvider value={isConversationTab ? switchDestination : null}>
+          <SwitchDestinationProvider value={isConversation ? switchDestination : null}>
             <WorkspacePaneContent
+              // A conversation's slot can take another workspace's conversation, so its panel
+              // is not keyed by the tab.
+              panelKey={isConversation ? "conversation" : undefined}
               tab={tabDescriptor}
               panelRevision={panelRevision}
               paneId={paneId}
@@ -85,6 +93,17 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
     </RenderProfile>
   );
 });
+
+function useSinglePaneSlots(
+  input: Parameters<typeof allocateSinglePaneSlots>[1],
+): readonly SinglePaneSlot[] {
+  const committedRef = useRef<SinglePaneSlotAllocation | null>(null);
+  const allocation = allocateSinglePaneSlots(committedRef.current, input);
+  useLayoutEffect(() => {
+    committedRef.current = allocation;
+  });
+  return allocation.slots;
+}
 
 export function SinglePaneHost({
   paneState,
@@ -101,13 +120,18 @@ export function SinglePaneHost({
   const { activeTabId } = paneState;
   const paneId = paneState.pane?.id ?? null;
   const mountedTabs = useMountedPaneTabs({ workspace, tabs, activeTabId });
+  const slots = useSinglePaneSlots({
+    workspaceKey: workspace.key,
+    tabs: mountedTabs,
+    activeTabId,
+  });
 
-  return mountedTabs.map((tabDescriptor) => {
+  return slots.map(({ slotKey, tab: tabDescriptor }) => {
     const { tabId } = tabDescriptor;
     const isActiveTab = isWorkspaceFocused && tabId === activeTabId;
     return (
       <MobileMountedTabSlot
-        key={tabId}
+        key={slotKey}
         tabDescriptor={tabDescriptor}
         isVisible={isActiveTab}
         isWorkspaceFocused={isWorkspaceFocused}

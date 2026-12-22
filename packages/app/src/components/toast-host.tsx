@@ -229,7 +229,11 @@ function resolveToastDuration(options?: ToastShowOptions): number | null {
   return options?.durationMs === undefined ? DEFAULT_DURATION_MS : options.durationMs;
 }
 
-export function useToastHost(): {
+/**
+ * @param scopeKey What the toasts are about. When it changes, the visible toast is dropped and
+ * `api` is replaced, so work started for the old scope cannot report into the new one.
+ */
+export function useToastHost(scopeKey = ""): {
   api: ToastApi;
   toast: ToastState | null;
   dismiss: DismissToastById;
@@ -239,6 +243,7 @@ export function useToastHost(): {
   const toastRef = useRef<ToastState | null>(null);
   const idleCallbacksRef = useRef<Array<() => void>>([]);
   const idRef = useRef(0);
+  const scopeRef = useRef(scopeKey);
 
   const flushIdleCallbacks = useCallback(() => {
     if (toastRef.current !== null || idleCallbacksRef.current.length === 0) return;
@@ -278,8 +283,19 @@ export function useToastHost(): {
     [setToast],
   );
 
+  useLayoutEffect(() => {
+    scopeRef.current = scopeKey;
+    return () => {
+      idleCallbacksRef.current = [];
+      setToast(null, { notifyPreviousDismiss: false });
+    };
+  }, [scopeKey, setToast]);
+
   const show = useCallback(
     (content: ReactNode, options?: ToastShowOptions): DismissToast => {
+      if (scopeRef.current !== scopeKey) {
+        return noopDismiss;
+      }
       const nativeMessage = typeof content === "string" ? content.trim() : null;
       if (!content || nativeMessage === "") {
         return noopDismiss;
@@ -314,7 +330,7 @@ export function useToastHost(): {
       );
       return () => dismiss(id);
     },
-    [dismiss, setToast],
+    [dismiss, scopeKey, setToast],
   );
 
   const api = useMemo<ToastApi>(

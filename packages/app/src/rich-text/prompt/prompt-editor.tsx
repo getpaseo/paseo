@@ -178,6 +178,8 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     <>
       {fullscreen || !onRenderedLinesChange ? null : (
         <Text
+          // A retained node with the same layout emits no new event for the next draft.
+          key={resetKey}
           accessible={false}
           pointerEvents="none"
           style={[textStyle, LINE_MEASUREMENT_STYLE]}
