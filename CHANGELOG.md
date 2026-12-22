@@ -15,6 +15,7 @@
 ### Fixed
 
 - Fixed custom Claude models with unrecognized minor versions (such as `claude-opus-5-6`) reverting to the matching major model label in the composer selector after a turn ([#14380](https://github.com/getpaseo/paseo/pull/14380))
+- Fixed Mistral Vibe 3.2.7 accounts signed in with OIDC missing from Usage on macOS, Linux, and Windows when using `VIBE_TOKEN_STORE=file` ([#14349](https://github.com/getpaseo/paseo/pull/14349))
 
 ## 0.22.2 - 2026-12-21
 

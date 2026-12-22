@@ -15,6 +15,7 @@
 ### 修复
 
 - 修复自定义 Claude 模型使用未识别的小版本号（例如 `claude-opus-5-6`）时，在完成一轮对话后 Composer 选择器退回显示对应主版本标签的问题 ([#14380](https://github.com/getpaseo/paseo/pull/14380))
+- 修复使用 OIDC 登录的 Mistral Vibe 3.2.7 账号在 macOS、Linux 及启用 `VIBE_TOKEN_STORE=file` 的 Windows 上未出现在用量中的问题 ([#14349](https://github.com/getpaseo/paseo/pull/14349))
 
 ## 0.22.2 - 2026-12-21
 
