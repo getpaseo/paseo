@@ -399,8 +399,8 @@ describe("NativeStreamViewport", () => {
     function LayoutOpacityProbe({ active }: { active: boolean }) {
       useLayoutEffect(() => {
         if (!active) return;
-        const row = host.querySelector('[data-testid^="native-row-"]');
-        if (row) layoutOpacities.push(effectiveOpacity(row));
+        const el = host.querySelector('[data-testid="agent-chat-scroll"]');
+        if (el) layoutOpacities.push(effectiveOpacity(el));
       });
       return null;
     }
@@ -441,6 +441,10 @@ describe("NativeStreamViewport", () => {
 
     expect(layoutOpacities.length).toBeGreaterThan(0);
     expect(layoutOpacities[0]).toBe(1);
+    await expect.poll(countRenderedRows).toBeGreaterThan(0);
+    const firstRow = host.querySelector('[data-testid^="native-row-"]');
+    expect(firstRow).not.toBeNull();
+    expect(effectiveOpacity(firstRow!)).toBe(1);
   });
 
   it("commits nothing while a reader scrolls between the thresholds", async () => {
