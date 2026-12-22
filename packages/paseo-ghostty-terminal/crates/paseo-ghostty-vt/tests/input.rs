@@ -2,7 +2,7 @@ mod support;
 
 use paseo_ghostty_vt::{
     Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseButton, MouseEncoder, MouseEvent,
-    Pointer, SurfaceGeometry, Terminal,
+    Pointer, SurfaceGeometry, Terminal, WheelDirection,
 };
 use support::{pixels, terminal};
 
@@ -228,19 +228,19 @@ fn at(x: f32) -> Pointer {
     Pointer { x, y: 30.0 }
 }
 
-/// A mouse event over the third column of the second row.
-fn mouse(action: MouseAction, button: Option<MouseButton>) -> MouseEvent {
+const PRESS: MouseAction = MouseAction::Press(MouseButton::Left);
+const RELEASE: MouseAction = MouseAction::Release(MouseButton::Left);
+const DRAG: MouseAction = MouseAction::Motion(Some(MouseButton::Left));
+
+/// A mouse event over the third column of the second row, with no other button
+/// held.
+fn mouse(action: MouseAction) -> MouseEvent {
     MouseEvent {
         action,
-        button,
         mods: Mods::default(),
         pointer: at(25.0),
-        any_button_pressed: button.is_some(),
+        any_button_pressed: matches!(action, MouseAction::Press(_) | MouseAction::Motion(Some(_))),
     }
-}
-
-fn left(action: MouseAction) -> MouseEvent {
-    mouse(action, Some(MouseButton::Left))
 }
 
 /// Press, release, a drag to the next cell and each wheel direction.
@@ -250,16 +250,17 @@ fn mouse_session(modes: &str) -> Vec<String> {
     let mut encoder = MouseEncoder::new().unwrap();
     let drag = MouseEvent {
         pointer: at(35.0),
-        ..left(MouseAction::Motion)
+        ..mouse(DRAG)
     };
+    let wheel = |direction| mouse(MouseAction::Wheel(direction));
     let events = [
-        left(MouseAction::Press),
+        mouse(PRESS),
         drag,
-        left(MouseAction::Release),
-        mouse(MouseAction::Press, Some(MouseButton::WheelUp)),
-        mouse(MouseAction::Press, Some(MouseButton::WheelDown)),
-        mouse(MouseAction::Press, Some(MouseButton::WheelLeft)),
-        mouse(MouseAction::Press, Some(MouseButton::WheelRight)),
+        mouse(RELEASE),
+        wheel(WheelDirection::Up),
+        wheel(WheelDirection::Down),
+        wheel(WheelDirection::Left),
+        wheel(WheelDirection::Right),
     ];
     events
         .iter()
@@ -321,7 +322,7 @@ fn motion_within_one_cell_is_reported_once() {
     let mut send = |x| {
         let motion = MouseEvent {
             pointer: at(x),
-            ..mouse(MouseAction::Motion, None)
+            ..mouse(MouseAction::Motion(None))
         };
         encoder.encode(&terminal, &GEOMETRY, &motion).unwrap()
     };
@@ -332,12 +333,29 @@ fn motion_within_one_cell_is_reported_once() {
 }
 
 #[test]
+fn outside_the_grid_only_a_held_drag_and_the_release_are_reported() {
+    let mut terminal = terminal(20, 3);
+    terminal.write(b"\x1b[?1003h\x1b[?1006h");
+    let mut encoder = MouseEncoder::new().unwrap();
+    let mut send = |action| {
+        let outside = MouseEvent {
+            pointer: at(500.0),
+            ..mouse(action)
+        };
+        encoder.encode(&terminal, &GEOMETRY, &outside).unwrap()
+    };
+    assert_eq!(send(DRAG), b"\x1b[<32;20;2M");
+    assert_eq!(send(RELEASE), b"\x1b[<0;20;2m");
+    assert_eq!(send(MouseAction::Motion(None)), b"");
+}
+
+#[test]
 fn one_mouse_encoder_follows_the_program_changing_modes() {
     let mut terminal = terminal(20, 3);
     let mut encoder = MouseEncoder::new().unwrap();
     let mut press = |modes: &str| {
         terminal.write(modes.as_bytes());
-        let event = left(MouseAction::Press);
+        let event = mouse(PRESS);
         encoder.encode(&terminal, &GEOMETRY, &event).unwrap()
     };
     assert_eq!(press(""), b"");

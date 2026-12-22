@@ -236,32 +236,37 @@ impl Drop for KeyEncoder {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MouseAction {
-    Press,
-    Release,
-    Motion,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
     Middle,
     Right,
-    /// Each wheel step is one press; wheels are never released.
-    WheelUp,
-    WheelDown,
-    WheelLeft,
-    WheelRight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WheelDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseAction {
+    Press(MouseButton),
+    Release(MouseButton),
+    /// With the button held during the move, if any.
+    Motion(Option<MouseButton>),
+    /// One step of the wheel, which is never released.
+    Wheel(WheelDirection),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct MouseEvent {
     pub action: MouseAction,
-    /// `None` for motion with no button held.
-    pub button: Option<MouseButton>,
     pub mods: Mods,
     pub pointer: Pointer,
-    /// Whether any button is held, which lets a drag continue outside the grid.
+    /// Whether any button is still held after this event, which lets a drag
+    /// continue outside the grid.
     pub any_button_pressed: bool,
 }
 
@@ -318,21 +323,26 @@ impl MouseEncoder {
             MouseEncoderOption::ANY_BUTTON_PRESSED,
             &event.any_button_pressed,
         )?;
-        let action = match event.action {
-            MouseAction::Press => ffi::GHOSTTY_MOUSE_ACTION_PRESS,
-            MouseAction::Release => ffi::GHOSTTY_MOUSE_ACTION_RELEASE,
-            MouseAction::Motion => ffi::GHOSTTY_MOUSE_ACTION_MOTION,
-        };
-        // Wheels are buttons four to seven in the xterm protocol.
-        let button = event.button.map(|button| match button {
+        let button = |button| match button {
             MouseButton::Left => ffi::GHOSTTY_MOUSE_BUTTON_LEFT,
             MouseButton::Middle => ffi::GHOSTTY_MOUSE_BUTTON_MIDDLE,
             MouseButton::Right => ffi::GHOSTTY_MOUSE_BUTTON_RIGHT,
-            MouseButton::WheelUp => ffi::GHOSTTY_MOUSE_BUTTON_FOUR,
-            MouseButton::WheelDown => ffi::GHOSTTY_MOUSE_BUTTON_FIVE,
-            MouseButton::WheelLeft => ffi::GHOSTTY_MOUSE_BUTTON_SIX,
-            MouseButton::WheelRight => ffi::GHOSTTY_MOUSE_BUTTON_SEVEN,
-        });
+        };
+        let (action, button) = match event.action {
+            MouseAction::Press(held) => (ffi::GHOSTTY_MOUSE_ACTION_PRESS, Some(button(held))),
+            MouseAction::Release(held) => (ffi::GHOSTTY_MOUSE_ACTION_RELEASE, Some(button(held))),
+            MouseAction::Motion(held) => (ffi::GHOSTTY_MOUSE_ACTION_MOTION, held.map(button)),
+            // In the xterm protocol a wheel step presses button four to seven.
+            MouseAction::Wheel(direction) => {
+                let wheel = match direction {
+                    WheelDirection::Up => ffi::GHOSTTY_MOUSE_BUTTON_FOUR,
+                    WheelDirection::Down => ffi::GHOSTTY_MOUSE_BUTTON_FIVE,
+                    WheelDirection::Left => ffi::GHOSTTY_MOUSE_BUTTON_SIX,
+                    WheelDirection::Right => ffi::GHOSTTY_MOUSE_BUTTON_SEVEN,
+                };
+                (ffi::GHOSTTY_MOUSE_ACTION_PRESS, Some(wheel))
+            }
+        };
         let position = ffi::GhosttyMousePosition {
             x: event.pointer.x,
             y: event.pointer.y,

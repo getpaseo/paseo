@@ -26,6 +26,7 @@ mod abi_test;
 pub use error::Error;
 pub use input::{
     Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseButton, MouseEncoder, MouseEvent,
+    WheelDirection,
 };
 pub use render::{
     Cell, CellStyle, CellWidth, Cells, Colors, Cursor, CursorPosition, CursorStyle, Dirty, Frame,
