@@ -15,6 +15,7 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type {
   AgentClient,
+  AgentSessionConfig,
   AgentMode,
   AgentModelDefinition,
   AgentProvider,
@@ -4806,6 +4807,25 @@ function createOnDemandCatalogPlugin(input: {
   };
 }
 
+/** One daemon lifetime with a plugin. It shuts down once, which also flushes the saved catalog. */
+async function runPluginDaemon(
+  input: { cacheDir: string; registration: ProviderRegistration },
+  run: (manager: ProviderSnapshotManager) => Promise<void>,
+): Promise<void> {
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    catalogCachePath: join(input.cacheDir, "catalog.json"),
+    providerOverrides: PUBLICATION_PROVIDERS,
+  });
+  try {
+    manager.replacePluginProviders([input.registration]);
+    await run(manager);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+}
+
 test("a plugin registered after a restart hydrates its saved catalog instead of fetching again", async () => {
   const cacheDir = mkdtempSync(join(tmpdir(), "paseo-plugin-restart-catalog-"));
   let catalogRequests = 0;
@@ -4814,21 +4834,8 @@ test("a plugin registered after a restart hydrates its saved catalog instead of 
     modelId: "saved-model",
     onCatalogRequest: () => (catalogRequests += 1),
   });
-  // Each run is one daemon lifetime: it shuts down once, which also flushes the saved catalog.
-  const runDaemon = async (run: (manager: ProviderSnapshotManager) => Promise<void>) => {
-    const manager = new ProviderSnapshotManager({
-      logger: createTestLogger(),
-      catalogCachePath: join(cacheDir, "catalog.json"),
-      providerOverrides: PUBLICATION_PROVIDERS,
-    });
-    try {
-      manager.replacePluginProviders([registration]);
-      await run(manager);
-    } finally {
-      await manager.shutdown();
-      manager.destroy();
-    }
-  };
+  const runDaemon = (run: (manager: ProviderSnapshotManager) => Promise<void>) =>
+    runPluginDaemon({ cacheDir, registration }, run);
   const cwd = resolve("/tmp/plugin-restart-catalog");
 
   try {
@@ -4863,21 +4870,10 @@ test.skipIf(isPlatform("win32"))(
       }),
       command: [executable],
     };
-    // Each run is one daemon lifetime, as above.
-    const runDaemon = async (run: (read: () => Promise<unknown>) => Promise<void>) => {
-      const manager = new ProviderSnapshotManager({
-        logger: createTestLogger(),
-        catalogCachePath: join(dir, "catalog.json"),
-        providerOverrides: PUBLICATION_PROVIDERS,
-      });
-      try {
-        manager.replacePluginProviders([registration]);
-        await run(() => manager.getProvider({ provider: "upgrade-plugin", wait: true }));
-      } finally {
-        await manager.shutdown();
-        manager.destroy();
-      }
-    };
+    const runDaemon = (run: (read: () => Promise<unknown>) => Promise<void>) =>
+      runPluginDaemon({ cacheDir: dir, registration }, (manager) =>
+        run(() => manager.getProvider({ provider: "upgrade-plugin", wait: true })),
+      );
 
     await runDaemon(async (read) => {
       await read();
@@ -5397,6 +5393,28 @@ describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
     });
   }
 
+  /** What a Claude client offers a draft, and what a session opened from it changes. */
+  function claudeSessionReads(
+    client: () => AgentClient,
+    draft: (model: string) => AgentSessionConfig,
+  ) {
+    return {
+      async controlKeys(model: string) {
+        const { controls } = await client().listControls!(draft(model));
+        return controls.map((control) => control.key);
+      },
+      /** What a new session changes about a requested Fast Mode. */
+      async fastModeSessionPatch(model: string) {
+        const session = await client().createSession({
+          ...draft(model),
+          providerOptions: { fast_mode: true },
+        });
+        await session.close();
+        return session.openOptionsPatch;
+      },
+    };
+  }
+
   /** A registered Claude profile, read the way the app reads it. */
   async function claudeProfile() {
     const configDir = await createTempDir("claude-profile-");
@@ -5437,19 +5455,7 @@ describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
         const entry = await manager.getProvider({ provider: "claude-work", wait: true });
         return entry.models?.map((model) => model.id);
       },
-      async controlKeys(model: string) {
-        const { controls } = await client().listControls!(draft(model));
-        return controls.map((control) => control.key);
-      },
-      /** What a new session changes about a requested Fast Mode. */
-      async fastModeSessionPatch(model: string) {
-        const session = await client().createSession({
-          ...draft(model),
-          providerOptions: { fast_mode: true },
-        });
-        await session.close();
-        return session.openOptionsPatch;
-      },
+      ...claudeSessionReads(client, draft),
       editSettings: (settings: object) =>
         writeFileSync(join(configDir, "settings.json"), JSON.stringify(settings)),
     };
@@ -5494,7 +5500,6 @@ describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
       extraClients: { claude: client },
     });
     stopAfterTest(manager);
-    const draft = { provider: "claude", cwd: configDir, model: "claude-opus-5-9" };
     return {
       client,
       manager,
@@ -5505,18 +5510,10 @@ describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
         expect(row).toBeDefined();
         return row?.metadata?.supportsFastMode === true;
       },
-      async controlKeys() {
-        const { controls } = await client.listControls(draft);
-        return controls.map((control) => control.key);
-      },
-      async fastModeSessionPatch() {
-        const session = await client.createSession({
-          ...draft,
-          providerOptions: { fast_mode: true },
-        });
-        await session.close();
-        return session.openOptionsPatch;
-      },
+      ...claudeSessionReads(
+        () => client,
+        (model) => ({ provider: "claude", cwd: configDir, model }),
+      ),
     };
   }
 
@@ -5541,7 +5538,7 @@ describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
     await claude.client.fetchCatalog({ scope: "workspace", cwd: claude.configDir, force: false });
 
     expect(await claude.pickerSupportsFastMode()).toBe(true);
-    expect(await claude.controlKeys()).toContain("fast_mode");
+    expect(await claude.controlKeys("claude-opus-5-9")).toContain("fast_mode");
   });
 
   test("an upgraded claude reaches the picker, controls and new sessions on the next read", async () => {
@@ -5596,9 +5593,9 @@ describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
     await olderRead;
 
     expect(await claude.pickerSupportsFastMode()).toBe(false);
-    const controlKeys = await claude.controlKeys();
+    const controlKeys = await claude.controlKeys("claude-opus-5-9");
     expect(controlKeys).toContain("ultracode");
     expect(controlKeys).not.toContain("fast_mode");
-    expect(await claude.fastModeSessionPatch()).toEqual({ fast_mode: false });
+    expect(await claude.fastModeSessionPatch("claude-opus-5-9")).toEqual({ fast_mode: false });
   });
 });

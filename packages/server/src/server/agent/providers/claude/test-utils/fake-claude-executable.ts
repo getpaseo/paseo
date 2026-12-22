@@ -3,7 +3,10 @@ import path from "node:path";
 
 export interface FakeClaudeExecutable {
   path: string;
-  /** Rewrite the executable in place, as `claude update` does, advertising these models. */
+  /**
+   * Rewrite the executable in place, as `claude update` does, advertising these models. Each
+   * install grows the file, so it reads as a change even within one timestamp tick.
+   */
   install(models: string[]): Promise<void>;
   /** While broken, the initialize handshake fails. Leaves the executable untouched. */
   setBroken(broken: boolean): Promise<void>;
@@ -22,6 +25,7 @@ export async function createFakeClaudeExecutable(
   const executable = path.join(dir, "claude");
   const probeLog = path.join(dir, "probes");
   const brokenFlag = path.join(dir, "broken");
+  let release = 0;
 
   async function install(releaseModels: string[]): Promise<void> {
     const response = {
@@ -37,6 +41,7 @@ export async function createFakeClaudeExecutable(
         supportsFastMode: true,
       })),
     };
+    release += 1;
     await writeFile(
       executable,
       `#!${process.execPath}
@@ -59,6 +64,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     },
   }));
 });
+// release ${"+".repeat(release)}
 `,
       { mode: 0o755 },
     );

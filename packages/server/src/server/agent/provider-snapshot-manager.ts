@@ -1750,15 +1750,16 @@ export class ProviderSnapshotManager {
               const isGlobal =
                 catalogOptions.scope === "global" ||
                 boundTargets.includes(resolveProviderSnapshotTarget().snapshotCwd);
-              const failedRefresh = isFailedRefresh(current.result, entry, incomplete);
-              // The provider adopts every accepted result, whether or not the rows changed.
-              if (!(background && failedRefresh)) onPublished?.();
-              if (
-                background &&
-                current.result &&
-                (failedRefresh || current.result.contentHash === result.contentHash)
-              ) {
-                if (failedRefresh) {
+              const outcome = decidePublication({
+                background,
+                previous: current.result,
+                next: result,
+                incomplete,
+              });
+              // The provider adopts every accepted result, before observers hear of it.
+              if (outcome !== "discarded") onPublished?.();
+              if (outcome !== "published") {
+                if (outcome === "discarded") {
                   this.logger.warn(
                     {
                       provider,
@@ -1773,14 +1774,14 @@ export class ProviderSnapshotManager {
                 if (
                   isGlobal &&
                   (entry.status === "ready" ||
-                    (entry.status === "unavailable" && current.result.entry.status !== "ready"))
+                    (entry.status === "unavailable" && current.result?.entry.status !== "ready"))
                 ) {
                   this.usageActivityCache.set(provider, {
                     at: Date.now(),
                     active: entry.status === "ready",
                   });
                 }
-                return failedRefresh ? "discarded" : "unchanged";
+                return outcome;
               }
               current.result = result;
               if (isGlobal && (entry.status === "ready" || entry.status === "unavailable")) {
@@ -2224,13 +2225,21 @@ function canonicalizeForCacheKey(value: unknown): unknown {
   return value;
 }
 
-/** Whether a probe came back worse than the ready catalogue it would replace. */
-function isFailedRefresh(
-  previous: ProviderSnapshotRecord | undefined,
-  entry: ProviderSnapshotEntry,
-  incomplete: boolean,
-): boolean {
-  return previous?.entry.status === "ready" && (entry.status !== "ready" || incomplete);
+/**
+ * What a current probe does to the catalogue. A requested refresh always publishes; a background
+ * one discards a result worse than the ready catalogue and leaves equal rows alone.
+ */
+function decidePublication(input: {
+  background: boolean;
+  previous: ProviderSnapshotRecord | undefined;
+  next: ProviderSnapshotRecord;
+  incomplete: boolean;
+}): PublishOutcome {
+  const { background, previous, next, incomplete } = input;
+  if (!background || !previous) return "published";
+  const worse = previous.entry.status === "ready" && (next.entry.status !== "ready" || incomplete);
+  if (worse) return "discarded";
+  return previous.contentHash === next.contentHash ? "unchanged" : "published";
 }
 
 /** A provider that cannot read its fingerprint keeps the catalogue until the next refresh. */
