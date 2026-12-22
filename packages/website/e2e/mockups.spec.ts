@@ -55,5 +55,6 @@ test("switches to Pull requests after browser translation replaces the Commit la
 test("opens on the finished demo for visitors who ask for reduced motion", async ({ page }) => {
   await openHomepage(page);
   const mockup = page.getByRole("img", { name: desktopName, exact: true });
-  await expect(mockup.getByText("gh issue list --label ready", { exact: true })).toBeVisible();
+  const lastReply = "All three are launched. Paseo will notify me when each one finishes.";
+  await expect(mockup.getByText(lastReply, { exact: true })).toBeVisible();
 });
