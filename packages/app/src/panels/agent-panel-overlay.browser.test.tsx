@@ -241,33 +241,66 @@ function setChatListPlatform(platform: string) {
   (Platform as { OS: string }).OS = platform;
 }
 
-async function settleFrames(count: number) {
+/** Resolves once the next frame is on screen, after everything that could still move it. */
+async function nextPaintedFrame() {
+  await new Promise(requestAnimationFrame);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** A list still placing itself stays transparent, so the reader sees no jump until it is opaque. */
+function isChatShown(): boolean {
+  const chat = document.querySelector(`[data-testid="agent-chat-${AGENT_ID}"]`);
+  if (chat?.getAttribute("aria-busy") !== "false") return false;
+  return findChatList()?.checkVisibility({ opacityProperty: true }) === true;
+}
+
+/** How far each painted frame was from the newest message, from the first one showing the chat. */
+async function recordShownDistances(frameCount: number): Promise<number[]> {
+  const distances: number[] = [];
   await act(async () => {
-    for (let frame = 0; frame < count; frame += 1) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    }
+    await expect
+      .poll(
+        async () => {
+          await nextPaintedFrame();
+          if (isChatShown()) distances.push(distanceFromNewestMessage());
+          return distances.length;
+        },
+        { interval: 0 },
+      )
+      .toBeGreaterThanOrEqual(frameCount);
   });
+  return distances;
 }
 
 describe("AgentPanel first visit to a chat with no local history", () => {
+  async function openChatThenDeliverHistory() {
+    await renderAgentPanel();
+    await expect.element(page.getByTestId("message-input-root")).toBeVisible();
+    await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
+    await deliverHistory(makeHistory());
+    const distances = await recordShownDistances(30);
+    expect(findChatList()!.scrollHeight).toBeGreaterThan(findChatList()!.clientHeight);
+    return distances;
+  }
+
+  it("shows the newest message from the first frame with history", async () => {
+    const distances = await openChatThenDeliverHistory();
+
+    // Every frame, so a chat that opens short and then corrects itself fails too.
+    expect(distances.filter((distance) => distance > 1)).toEqual([]);
+    await expect.element(page.getByText(`Message ${HISTORY_LENGTH}`)).toBeInViewport();
+  });
+
   // A list mounted before its messages has spent its initial placement by the time they arrive.
-  it.each(["android", "ios", "web"])(
-    "opens at the newest message once the history arrives (%s list)",
+  // Only where it comes to rest counts here: a device's end pin is native code that a browser does
+  // not run, so the frames before that say nothing about a phone.
+  it.each(["android", "ios"])(
+    "comes to rest at the newest message with the %s list",
     async (platform) => {
       setChatListPlatform(platform);
-      await renderAgentPanel();
-      await settleFrames(30);
-      await expect.element(page.getByTestId("message-input-root")).toBeVisible();
-      await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
+      const distances = await openChatThenDeliverHistory();
 
-      await deliverHistory(makeHistory());
-
-      await expect
-        .element(page.getByTestId(`agent-chat-${AGENT_ID}`))
-        .toHaveAttribute("aria-busy", "false");
-      await settleFrames(30);
-      expect(findChatList()!.scrollHeight).toBeGreaterThan(findChatList()!.clientHeight);
-      expect(distanceFromNewestMessage()).toBeLessThanOrEqual(1);
+      expect(distances.at(-1)).toBeLessThanOrEqual(1);
       await expect.element(page.getByText(`Message ${HISTORY_LENGTH}`)).toBeInViewport();
     },
   );

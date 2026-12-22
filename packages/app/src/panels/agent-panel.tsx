@@ -1434,7 +1434,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         serverId={serverId}
         agentId={agentId}
         sync={sync}
-        hasHistory={hasHistory}
+        historyReplacement={historyPresentation.historyReplacement}
         showHistorySyncOverlay={showHistorySyncOverlay}
         showInitialHistoryOverlay={historyPresentation.showInitialHistoryOverlay}
         onRetry={retryTimelineSync}
@@ -1524,8 +1524,8 @@ function useHistoryPresentation({
   showHistorySyncOverlay: boolean;
 }) {
   const showHistorySyncError = sync?.status === "sync_error";
-  const isHistoryUnavailable =
-    !hasHistory && (sync?.status === "reconnecting" || sync?.status === "sync_error");
+  const historyReplacement = hasHistory ? null : resolveHistoryReplacement(sync);
+  const isHistoryUnavailable = historyReplacement !== null;
   const isInitialHistoryLoading =
     isInitialEntry && !hasCachedHistory && !showHistorySyncError && !isHistoryUnavailable;
   // A hidden pane reports no sync progress, but keeps what it shows in place of history.
@@ -1583,11 +1583,25 @@ function useHistoryPresentation({
     suppressInitialHide: presentation.suppressInitialHide,
     showInitialHistoryOverlay: presentation.showInitialHistoryOverlay,
     isHistoryShown: presentation.isHistoryShown,
+    historyReplacement,
     isInitialHistoryLoading,
     revealInitialHistory: hasCachedHistory || showHistorySyncError,
     timelineSync,
     syncStatus: presentation.showsSyncStatus ? timelineSync : null,
   };
+}
+
+/** The state the pane shows where a chat's history would be, while none of it has arrived. */
+type HistoryReplacement = Extract<
+  AgentScreenReadySyncState,
+  { status: "reconnecting" } | { status: "sync_error" }
+>;
+
+function resolveHistoryReplacement(
+  sync: AgentScreenReadySyncState | null,
+): HistoryReplacement | null {
+  if (sync?.status === "reconnecting" || sync?.status === "sync_error") return sync;
+  return null;
 }
 
 function useInitialHistoryReveal(agentId: string) {
@@ -1652,7 +1666,7 @@ function ChatHistoryStatus({
   serverId,
   agentId,
   sync,
-  hasHistory,
+  historyReplacement,
   showHistorySyncOverlay,
   showInitialHistoryOverlay,
   onRetry,
@@ -1660,13 +1674,13 @@ function ChatHistoryStatus({
   serverId: string;
   agentId: string;
   sync: AgentScreenReadySyncState | null;
-  hasHistory: boolean;
+  historyReplacement: HistoryReplacement | null;
   showHistorySyncOverlay: boolean;
   showInitialHistoryOverlay: boolean;
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
-  if (sync?.status === "reconnecting" && !hasHistory) {
+  if (historyReplacement?.status === "reconnecting") {
     return (
       <View style={styles.historySyncOverlay} testID="agent-history-offline">
         <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
@@ -1674,13 +1688,13 @@ function ChatHistoryStatus({
       </View>
     );
   }
-  if (sync?.status === "sync_error" && !hasHistory) {
+  if (historyReplacement?.status === "sync_error") {
     return (
       <View style={styles.historySyncOverlay}>
         <TimelineSyncErrorCallout
           title={t("agentPanel.states.failedToLoad")}
-          detail={sync.message}
-          isRetrying={sync.isRetrying}
+          detail={historyReplacement.message}
+          isRetrying={historyReplacement.isRetrying}
           onRetry={onRetry}
         />
       </View>
