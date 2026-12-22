@@ -1,6 +1,6 @@
 // The GPUI adapters exchange files as `file://` URIs. The renderer percent-encodes
 // the ones it emits (pasted files), so every adapter reads and writes them here.
-import { escapeFileUriText } from "../../src/attachments/escape-file-uri-text";
+import { escapeFileUriText } from "../../src/utils/escape-file-uri-text";
 
 /** The OS path named by a `file://` URI. Anything else is already a path and is returned as is. */
 export function fileUriToPath(value) {

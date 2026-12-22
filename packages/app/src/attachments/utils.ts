@@ -1,6 +1,6 @@
 import { generateMessageId } from "@/types/stream";
 import { isAbsolutePath } from "@/utils/path";
-import { escapeFileUriText } from "./escape-file-uri-text";
+import { escapeFileUriText } from "@/utils/escape-file-uri-text";
 import { isRasterImageMimeType } from "./file-types";
 
 export function generateAttachmentId(): string {
