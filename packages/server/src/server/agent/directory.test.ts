@@ -3,7 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import pino from "pino";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -20,7 +19,12 @@ import {
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { SortSpec } from "../pagination/sortable-pager.js";
 import { openDaemonDatabase } from "../database/index.js";
-import { agentStorageSchema, type StoredAgentRecord } from "./agent-storage.js";
+import {
+  agentStorageSchema,
+  parseStoredAgentRecord,
+  type StoredAgentRecord,
+} from "./agent-storage.js";
+import { AgentStorageTable } from "./agent-storage-table.js";
 import { createManagedAgent } from "./test-utils/managed-agent.js";
 
 const NOW = "2026-03-01T12:00:00.000Z";
@@ -590,7 +594,10 @@ async function seedHistory() {
   return { records, live };
 }
 
-async function historyDirectory(input: { live: StoredAgentRecord[]; storage?: AgentStorage }) {
+async function historyDirectory(input: {
+  live: StoredAgentRecord[];
+  storage?: ConstructorParameters<typeof AgentDirectory>[0]["storage"];
+}) {
   const workspaces = [workspace("open", false), workspace("hidden", true)];
   const byId = new Map(input.live.map((record) => [record.id, record]));
   return new AgentDirectory({
@@ -684,35 +691,57 @@ test("a batched scan lists what sorting the whole directory lists, from any curs
   }
 }, 60_000);
 
-test("a scan reads only the records it is asked to load", async () => {
-  // Every record is made unreadable, so each one that gets decoded is reported by its ID.
+test("a scan decodes a record only when it is loaded, and never a subagent it leaves out", async () => {
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [agentStorageSchema],
+    logger: createTestLogger(),
+  });
+  storage = new AgentStorage(home, createTestLogger(), { database });
+  const record = (id: string, parentId?: string): StoredAgentRecord => ({
+    id,
+    provider: "codex",
+    cwd: home,
+    workspaceId: "open",
+    createdAt: NOW,
+    updatedAt: NOW,
+    archivedAt: NOW,
+    lastStatus: "idle",
+    labels: parentId ? { [PARENT_AGENT_ID_LABEL]: parentId } : {},
+  });
+  for (const id of ["root-a", "root-b"]) await storage.upsert(record(id));
+  for (const id of ["child-a", "child-b"]) await storage.upsert(record(id, "root-a"));
+  // The same database, read through a table that says which records it decodes.
   const decoded: string[] = [];
-  const logger = pino(
-    { level: "error" },
-    { write: (line: string) => void decoded.push(JSON.parse(line).agentId) },
-  );
-  const database = openDaemonDatabase({ path: ":memory:", modules: [agentStorageSchema], logger });
-  storage = new AgentStorage(home, logger, { database });
-  await seedHistory();
-  database.write((sql) => sql.run("UPDATE agents SET record_json = '{}'"));
-  const history = await historyDirectory({ live: [] });
+  const table = new AgentStorageTable(database, (json, id) => {
+    decoded.push(id);
+    return parseStoredAgentRecord(JSON.parse(json));
+  });
+  const history = await historyDirectory({
+    live: [],
+    storage: {
+      get: async (id) => table.get(id),
+      listOrdered: async (query) => table.readOrdered(query),
+      listActive: () => storage.listActive(),
+      listByWorkspaces: (ids) => storage.listByWorkspaces(ids),
+      lastUserMessageAtByWorkspace: (ids) => storage.lastUserMessageAtByWorkspace(ids),
+    },
+  });
 
-  // Archived records are the ones not already in memory.
+  const listed = [];
   const scan = history.scan({
-    filter: { archivedOnly: true, includeUnavailablePersisted: true },
+    filter: { archivedOnly: true, excludeSubagents: true },
     sort: [{ key: "updated_at", direction: "desc" }],
     cursor: null,
-    firstBatchSize: 3,
+    firstBatchSize: 10,
   });
-  const batch = (await scan.next()).value!;
+  for await (const batch of scan) listed.push(...batch);
+  expect(listed.map((agent) => agent.id)).toEqual(["root-a", "root-b"]);
   expect(decoded).toEqual([]);
-  await Promise.all(batch.slice(0, 2).map((agent) => agent.load()));
 
-  expect(decoded.toSorted()).toEqual(
-    batch
-      .slice(0, 2)
-      .map((agent) => agent.id)
-      .toSorted(),
-  );
+  await listed[0]!.load();
+  expect(decoded).toEqual(["root-a"]);
+  await listed[1]!.load();
+  expect(decoded).toEqual(["root-a", "root-b"]);
   database.close();
 });

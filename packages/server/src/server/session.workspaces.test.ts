@@ -3615,7 +3615,16 @@ test("fetch_agent_history_request pages tied archives from an unavailable provid
 
 test("fetch_agent_history_request searches titles literally and ignoring case", async () => {
   const { session, emitted, store } = await historySession([], ["codex"]);
-  const titles = ["100% coverage", "snake_case rename", "back\\slash path", "ÉTÉ plan"];
+  // The last three are what `LIKE` would also find, reading `%`, `_` and `\\` as its own.
+  const titles = [
+    "100% coverage",
+    "snake_case rename",
+    "back\\slash path",
+    "ÉTÉ plan",
+    "100000 invoices",
+    "the crash",
+    "tasks backlog",
+  ];
   const records = titles.map((title, index) =>
     Object.assign(
       makeStoredAgent({
@@ -3637,7 +3646,7 @@ test("fetch_agent_history_request searches titles literally and ignoring case", 
   }
 
   expect(await found("100%")).toEqual(["100% coverage"]);
-  expect(await found("SNAKE_")).toEqual(["snake_case rename"]);
+  expect(await found("E_C")).toEqual(["snake_case rename"]);
   expect(await found("k\\s")).toEqual(["back\\slash path"]);
   expect(await found("été")).toEqual(["ÉTÉ plan"]);
 });
@@ -3783,10 +3792,7 @@ test("fetch_agent_history_request lists a workspace's archived agents and search
 
 test("fetch_agent_history_request pages a workspace's archived agents without their subagents", async () => {
   const emitted: SessionOutboundMessage[] = [];
-  const projected: string[] = [];
-  const { session, store } = databaseAgentSession(["codex"], {
-    onStoredProjection: (id) => projected.push(id),
-  });
+  const { session, store } = databaseAgentSession(["codex"]);
   const cwd = path.resolve("/tmp/archived-roots");
   const project = createPersistedProjectRecord({
     projectId: "proj-archived-roots",
@@ -3855,8 +3861,6 @@ test("fetch_agent_history_request pages a workspace's archived agents without th
   const second = await fetchPage("req-roots-2", first.pageInfo.nextCursor ?? undefined);
   expect(second.entries.map((entry) => entry.agent.id)).toEqual(["standalone"]);
   expect(second.pageInfo.hasMore).toBe(false);
-  // The children are left out before anything reads their records.
-  expect(projected.filter((id) => id.startsWith("child"))).toEqual([]);
 });
 
 test("fetch_agent_history_request filters across history and paginates chronologically", async () => {
