@@ -1,8 +1,8 @@
 import { expect, test } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { openAgentChat, openAgentRoute } from "../support/helpers/mock-agent";
 import {
   expectTimelinePromptVisible,
-  openAgentTimeline,
   seedLongMockAgentTimeline,
 } from "../support/helpers/timeline-pagination";
 import {
@@ -20,7 +20,7 @@ test.describe("Agent timeline sync retry", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 2 });
     try {
       gate.holdNextClientRequest("clear_agent_attention");
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await gate.waitForHeldClientRequest();
 
@@ -66,21 +66,27 @@ test.describe("Agent timeline sync retry", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 2 });
     try {
       gate.failTimelineResponses(agent.agentId);
-      await openAgentTimeline(page, agent);
+      await openAgentRoute(page, agent);
 
-      const loadError = page.getByTestId("agent-load-error");
-      const retry = page.getByTestId("agent-load-error-retry");
-      await expect(loadError).toBeVisible({ timeout: 60_000 });
-      await expect(loadError).toContainText("already has an active writer");
+      const callout = page.getByTestId("agent-timeline-sync-error");
+      const retry = page.getByTestId("agent-timeline-sync-retry");
+      await expect(callout).toBeVisible({ timeout: 60_000 });
+      await expect(callout).toContainText("already has an active writer");
+      await expect(page.getByTestId("message-input-root").filter({ visible: true })).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath("5-load-error.png"), fullPage: true });
 
+      gate.holdTimelineResponses(agent.agentId);
       await retry.click();
-      await expect(loadError).toBeVisible({ timeout: 30_000 });
+      await gate.waitForHeldTimelineResponse();
+      await expect(retry).toBeDisabled();
+      gate.releaseHeldTimelineResponses();
+      await expect(retry).toBeEnabled({ timeout: 30_000 });
+      await expect(callout).toContainText("already has an active writer");
       await page.screenshot({ path: testInfo.outputPath("6-load-retry-failed.png") });
 
       gate.allowTimelineResponses();
       await retry.click();
-      await expect(loadError).toBeHidden({ timeout: 30_000 });
+      await expect(callout).toBeHidden({ timeout: 30_000 });
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await page.screenshot({ path: testInfo.outputPath("7-load-recovered.png"), fullPage: true });
     } finally {
