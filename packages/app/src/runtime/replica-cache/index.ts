@@ -200,12 +200,14 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     ...TimelineItemBaseShape,
     kind: z.literal("tool_call"),
+    latestTimestamp: IsoDateSchema.optional(),
     provider: AgentProviderSchema,
     item: AgentTimelineItemPayloadSchema.refine((item) => item.type === "tool_call"),
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
     kind: z.literal("plugin"),
+    latestTimestamp: IsoDateSchema.optional(),
     pluginId: z.string(),
     pluginItemId: z.string(),
     itemKind: z.string(),
@@ -554,6 +556,23 @@ function serializeProviderSwitchItem(
   };
 }
 
+function serializeToolCallItem(
+  base: ReturnType<typeof timelineBase>,
+  item: Extract<StreamItem, { kind: "tool_call" }>,
+): StoredTimelineItem | null {
+  if (item.payload.source !== "agent") {
+    return null;
+  }
+  return {
+    ...base,
+    kind: item.kind,
+    ...(item.latestTimestamp ? { latestTimestamp: item.latestTimestamp.toISOString() } : {}),
+    provider: item.payload.data.provider,
+    ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
+    item: serializeAgentToolCall(item.payload.data),
+  };
+}
+
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
@@ -602,17 +621,12 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
     case "provider_switch":
       return serializeProviderSwitchItem(base, item);
     case "tool_call":
-      if (item.payload.source !== "agent") return null;
-      return {
-        ...base,
-        kind: item.kind,
-        provider: item.payload.data.provider,
-        item: serializeAgentToolCall(item.payload.data),
-      };
+      return serializeToolCallItem(base, item);
     case "plugin":
       return {
         ...base,
         kind: item.kind,
+        ...(item.latestTimestamp ? { latestTimestamp: item.latestTimestamp.toISOString() } : {}),
         pluginId: item.pluginId,
         pluginItemId: item.pluginItemId,
         itemKind: item.itemKind,
@@ -643,6 +657,7 @@ function deserializeTimelineItem(item: StoredTimelineItem): StreamItem {
       ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
       timestamp: new Date(item.timestamp),
       kind: item.kind,
+      ...(item.latestTimestamp ? { latestTimestamp: new Date(item.latestTimestamp) } : {}),
       pluginId: item.pluginId,
       pluginItemId: item.pluginItemId,
       itemKind: item.itemKind,
@@ -735,12 +750,29 @@ function deserializeBuiltinTimelineItem(
     case "provider_switch":
       return deserializeProviderSwitchItem(base, item);
     case "tool_call":
-      return {
-        ...base,
-        kind: item.kind,
-        payload: { source: "agent", data: deserializeAgentToolCall(item) },
-      };
+      return deserializeBuiltinToolCall(base, item);
   }
+}
+
+function deserializeBuiltinToolCall(
+  base: {
+    id: string;
+    timelineCursor?: StreamItem["timelineCursor"];
+    turnId?: string;
+    timestamp: Date;
+  },
+  item: Extract<StoredTimelineItem, { kind: "tool_call" }>,
+): StreamItem {
+  const tool = item.item;
+  if (tool.type !== "tool_call") {
+    throw new Error("Stored tool call contains a non-tool timeline item");
+  }
+  return {
+    ...base,
+    kind: item.kind,
+    ...(item.latestTimestamp ? { latestTimestamp: new Date(item.latestTimestamp) } : {}),
+    payload: { source: "agent", data: deserializeAgentToolCall(item) },
+  };
 }
 
 function deserializeAgentToolCall(
