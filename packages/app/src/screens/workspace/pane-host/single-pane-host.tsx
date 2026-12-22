@@ -31,7 +31,7 @@ export interface SinglePaneHostProps {
   switchDestination: SwitchDestination | null;
 }
 
-const SWITCH_NON_CHAT_USABLE: FirstContent = { kind: "usable", view: "other" };
+const SWITCH_NON_CHAT_CONTENT: FirstContent = { kind: "fallthrough", view: "other" };
 
 interface MobileMountedTabSlotProps {
   tabDescriptor: WorkspaceTabDescriptor;
@@ -59,7 +59,7 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
     tabDescriptor.target.kind === "agent" || tabDescriptor.target.kind === "draft";
   useSwitchDestinationReport(
     isConversationTab ? null : switchDestination,
-    isConversationTab ? null : SWITCH_NON_CHAT_USABLE,
+    isConversationTab ? null : SWITCH_NON_CHAT_CONTENT,
   );
   const handleTouch = useCallback(() => {
     if (paneId) onFocusPane(paneId);

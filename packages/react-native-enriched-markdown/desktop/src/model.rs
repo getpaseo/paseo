@@ -444,6 +444,8 @@ pub struct ImageStyle {
     #[serde(default)]
     pub aspect_ratio: f32,
     #[serde(default)]
+    pub resize_mode: String,
+    #[serde(default)]
     pub border_radius: f32,
     #[serde(default)]
     pub margin_top: f32,

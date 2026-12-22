@@ -258,19 +258,23 @@ export function resolveNextAccessPolicy(
   return { mode, relayRequiresAuth };
 }
 
+/** Redeeming and cancelling an invitation both consume it. */
+const SPENT_INVITE = {
+  ok: false,
+  reason: "invite_used",
+  message: "Invitation was already used or cancelled",
+} as const;
+
 function checkInvitationEligibility<Row extends { consumed_at: string | null; expires_at: string }>(
   row: Row | undefined,
   nowMs: number,
 ):
   | { ok: true; row: Row }
-  | { ok: false; reason: "invalid_invite" | "invite_expired"; message: string } {
-  if (!row || row.consumed_at !== null) {
-    return {
-      ok: false,
-      reason: "invalid_invite",
-      message: "Invitation is invalid or already used",
-    };
+  | { ok: false; reason: "invalid_invite" | "invite_expired" | "invite_used"; message: string } {
+  if (!row) {
+    return { ok: false, reason: "invalid_invite", message: "Invitation is invalid" };
   }
+  if (row.consumed_at !== null) return SPENT_INVITE;
   const expiresAtMs = Date.parse(row.expires_at);
   if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) {
     return { ok: false, reason: "invite_expired", message: "Invitation has expired" };
@@ -993,7 +997,7 @@ export class AccessStore {
           nowIso,
         );
         if (consumed.changes !== 1) {
-          throw new InviteRollbackError("invalid_invite", "Invitation is invalid or already used");
+          throw new InviteRollbackError(SPENT_INVITE.reason, SPENT_INVITE.message);
         }
 
         const issuer = sql.get<AccountRow>(

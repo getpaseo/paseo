@@ -33,6 +33,7 @@ import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import type { TerminalSession } from "../../../terminal/terminal.js";
 import type { ScheduleService } from "../../schedule/service.js";
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
+import { createTestEnsureAgentInitialized } from "../test-utils/agent-loading.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
@@ -391,15 +392,21 @@ function createConformanceDeps(options?: {
     },
     reloadStalePluginSession: async () => undefined,
     getAgentWaitingOn: () => 0,
+    getAgentLocalWaitingOn: () => 0,
     getAgentBackgroundWorkSummary: () => undefined,
-    assertSettingsMutationAllowedDuringSwitch: () => {},
+    ensureAgentInitialized: createTestEnsureAgentInitialized((agentId) => agents.get(agentId)),
+    effectiveOptionsFor: (_provider, own) => own ?? {},
+    resolveCapabilitiesFor: () => null,
     createAgent: async () => targetAgent,
-    setAgentMode: async () => null,
+    applyAgentConfig: async () => null,
     updateAgentMetadata: async () => {},
     getActiveCaller: () => null,
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
     cancelAgentRun: async () => ({ status: "settled" }),
     closeAgent: async () => {},
+    stopPendingResume: async () => {},
+    supersedePendingResume: () => false,
+    hasPendingActivity: () => false,
     respondToPermission: async () => {},
     listDraftControls: async () => ({ controls: [], options: {} }),
     listProviderSubagentActivity: async () => [],
@@ -417,15 +424,21 @@ function createConformanceDeps(options?: {
     | "streamAgent"
     | "reloadStalePluginSession"
     | "getAgentWaitingOn"
+    | "getAgentLocalWaitingOn"
     | "getAgentBackgroundWorkSummary"
-    | "assertSettingsMutationAllowedDuringSwitch"
+    | "ensureAgentInitialized"
+    | "effectiveOptionsFor"
+    | "resolveCapabilitiesFor"
     | "createAgent"
-    | "setAgentMode"
+    | "applyAgentConfig"
     | "updateAgentMetadata"
     | "getActiveCaller"
     | "archiveAgentForClient"
     | "cancelAgentRun"
     | "closeAgent"
+    | "stopPendingResume"
+    | "supersedePendingResume"
+    | "hasPendingActivity"
     | "respondToPermission"
     | "listDraftControls"
     | "listProviderSubagentActivity"
@@ -461,6 +474,7 @@ function createConformanceDeps(options?: {
     },
   ];
   const providerSnapshotManager = {
+    listRegisteredProviderIds: () => providerEntries.map((entry) => entry.provider),
     listProviders: async () => providerEntries,
     getProvider: async ({ provider }) =>
       providerEntries.find((entry) => entry.provider === provider) ?? providerEntries[0],
@@ -471,7 +485,11 @@ function createConformanceDeps(options?: {
     }),
   } satisfies Pick<
     ProviderSnapshotManager,
-    "listProviders" | "getProvider" | "listModels" | "resolveCreateConfig"
+    | "listRegisteredProviderIds"
+    | "listProviders"
+    | "getProvider"
+    | "listModels"
+    | "resolveCreateConfig"
   > as unknown as ProviderSnapshotManager;
 
   const workspaceRegistry = {

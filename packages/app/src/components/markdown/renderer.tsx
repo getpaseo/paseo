@@ -286,7 +286,7 @@ const MarkdownPart = memo(function MarkdownPart({
       destinations,
     },
     imageOccurrence,
-    ephemeralOccurrence ? { ephemeral: true } : undefined,
+    { ephemeral: ephemeralOccurrence, streaming },
   );
   const { t } = useTranslation();
   const toast = useOptionalToast();

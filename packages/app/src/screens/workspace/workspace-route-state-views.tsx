@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
 import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
@@ -17,7 +17,11 @@ import { useTimeAgo } from "@/hooks/use-time-ago";
 import { HostRefusalEmptyState } from "@/hosts/host-refusal-alert";
 import { formatConnectionStatus } from "@/utils/daemons";
 import { useNativeSplashHold } from "@/native-splash";
-import { useSwitchDestination, useSwitchDestinationReport } from "@/mobile-panels/switch-cover";
+import {
+  loadingSwitchContent,
+  useSwitchDestination,
+  useSwitchDestinationReport,
+} from "@/mobile-panels/switch-cover";
 import { useSettingsCoversWorkspace } from "@/navigation/settings-presentation/covers-workspace";
 import { useEnterToUnarchive } from "@/screens/workspace/use-enter-to-unarchive";
 import type {
@@ -119,16 +123,16 @@ export function WorkspaceLoading({ waitingFor }: { waitingFor: WorkspaceLoadingS
   const { t } = useTranslation();
   const switchDestination = useSwitchDestination();
   useNativeSplashHold(waitingFor === "cache");
-  const report = useMemo(() => ({ kind: "waiting" as const, reason: waitingFor }), [waitingFor]);
-  useSwitchDestinationReport(switchDestination, report);
-  const hideSpinner = switchDestination !== null;
+  useSwitchDestinationReport(
+    switchDestination,
+    loadingSwitchContent(waitingFor === "cache" ? "cache" : "host"),
+  );
   if (waitingFor === "cache") {
-    return <LoadingState testID="workspace-loading" hideSpinner={hideSpinner} />;
+    return <LoadingState testID="workspace-loading" />;
   }
   return (
     <LoadingState
       testID="workspace-loading"
-      hideSpinner={hideSpinner}
       accessibilityLabel={
         waitingFor === "connection" ? t("workspace.route.connecting") : t("workspace.route.loading")
       }
