@@ -2647,9 +2647,7 @@ function createToolCatalog(
       targetStatus === "running" ||
       targetStatus === "initializing" ||
       targetWaitingOn > 0 ||
-      agentManager.hasPendingWakeup(agentId) ||
-      agentManager.hasPendingPermissions(agentId) ||
-      agentManager.hasPendingResume(agentId) ||
+      agentManager.hasPendingActivity(agentId) ||
       (options.agentMessages?.().hasPending(agentId) ?? false)
     );
   }

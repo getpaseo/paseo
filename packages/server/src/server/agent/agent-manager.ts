@@ -2243,6 +2243,15 @@ export class AgentManager {
     return this.pendingResumes?.hasPending(agentId) ?? false;
   }
 
+  /** A wakeup, a permission request or a restart resume will continue the agent's work. */
+  hasPendingActivity(agentId: string): boolean {
+    return (
+      this.hasPendingWakeup(agentId) ||
+      this.hasPendingPermissions(agentId) ||
+      this.hasPendingResume(agentId)
+    );
+  }
+
   /** A prompt takes over an agent that still waits for its restart resume. */
   supersedePendingResume(agentId: string): boolean {
     return this.pendingResumes?.supersedePending(agentId) ?? false;
@@ -4558,9 +4567,7 @@ export class AgentManager {
     const hasOwnNonQueueWork =
       this.hasInFlightRun(agentId) ||
       this.getAgentWaitingOn(agentId) > 0 ||
-      this.hasPendingWakeup(agentId) ||
-      this.hasPendingPermissions(agentId) ||
-      this.hasPendingResume(agentId);
+      this.hasPendingActivity(agentId);
     const pendingSources = this.archivedQueueBoundary?.pendingSources?.(agentId) ?? [];
     const pendingIdCount = this.archivedQueueBoundary?.pendingIds(agentId).length ?? 0;
     const hasAnyQueue = pendingSources.length > 0 || pendingIdCount > 0;

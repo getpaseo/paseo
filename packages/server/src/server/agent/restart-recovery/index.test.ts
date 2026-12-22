@@ -9,6 +9,7 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestAgentMessages } from "../../test-utils/agent-messages.js";
 import { createMemoryAgentMessageQueueStore } from "../agent-messages/index.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
+import { gate } from "../../test-utils/gate.js";
 import { ensureAgentLoaded } from "../agent-loading.js";
 import { AgentManager } from "../agent-manager.js";
 import { sendPromptToAgent } from "../agent-prompt.js";
@@ -233,26 +234,6 @@ function heldDispatches() {
     },
     finishAll() {
       for (const finish of inFlight.values()) finish();
-    },
-  };
-}
-
-/** A point a write stops at until the test lets it through. */
-function gate() {
-  let enter!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    enter = resolve;
-  });
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return {
-    entered,
-    release,
-    async pass() {
-      enter();
-      await released;
     },
   };
 }
@@ -535,14 +516,7 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
   }
   const agentMessages = createTestAgentMessages({ agentManager, agentStorage, logger, store });
   let holding = false;
-  let releaseBlocker!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    releaseBlocker = resolve;
-  });
-  let reportBlockerHeld!: () => void;
-  const blockerHeld = new Promise<void>((resolve) => {
-    reportBlockerHeld = resolve;
-  });
+  const blockerHeld = gate();
   // Assembled as the daemon assembles it.
   const recovery = createRestartRecovery({
     storage: agentStorage,
@@ -558,8 +532,7 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
       // Only the resume itself waits; shutdown asks about eligibility again.
       if (holding && id === blocker.id) {
         holding = false;
-        reportBlockerHeld();
-        await blocked;
+        await blockerHeld.pass();
       }
       return true;
     },
@@ -567,7 +540,7 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
   });
   agentManager.setPendingResumes(recovery);
   onTestFinished(async () => {
-    releaseBlocker();
+    blockerHeld.release();
     recovery.close();
     await agentMessages.close();
     for (const agent of agentManager.listAgents()) await agentManager.closeAgent(agent.id);
@@ -580,7 +553,7 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
   await recovery.prepareStartup();
   holding = true;
   recovery.resumePending();
-  await blockerHeld;
+  await blockerHeld.entered;
   const signal = new AbortController().signal;
   await agentMessages.start({
     waitForResume: (id) => recovery.waitForResume(id, signal),
@@ -595,7 +568,7 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
     recovery,
     resumed,
     stopped,
-    releaseBlocker,
+    releaseBlocker: blockerHeld.release,
     signal,
     load,
     blockerId: blocker.id,
@@ -603,7 +576,7 @@ async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}
     dependencies: { agentManager, agentStorage, logger },
     /** Run both resumes to the end of whatever turn they leave behind. */
     async drain() {
-      releaseBlocker();
+      blockerHeld.release();
       for (const id of [blocker.id, queued.id]) {
         await recovery.waitForResume(id, signal);
         if (agentManager.getAgent(id)) {

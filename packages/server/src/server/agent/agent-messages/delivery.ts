@@ -1627,12 +1627,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   /**
    * The recipient's restart resume is over, so its restored queue may move. Only the first call
-   * moves it, and returns the step it reserved for an urgent message.
+   * moves it. `reserve` takes the queue step the caller already has in mind; otherwise an urgent
+   * message gets one. Returns the step it reserved.
    */
-  function releaseRestored(recipientId: string, inbox: Inbox): Promise<void> | null {
+  function releaseRestored(
+    recipientId: string,
+    inbox: Inbox,
+    reserve?: () => Promise<void>,
+  ): Promise<void> | null {
     if (!inbox.restoring) return null;
     inbox.restoring = false;
     if (closed || inboxes.get(recipientId) !== inbox) return null;
+    if (reserve) return reserve();
     if (inbox.messages.some(isUrgent)) return lineUpAttempt(recipientId, inbox);
     attempt(recipientId);
     return null;
@@ -1695,10 +1701,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
    * The recipient takes a new turn's request. A queue restored for after its restart resume
    * stops waiting when the request replaces that resume.
    */
-  function takeOver(recipientId: string): Promise<void> | null {
+  function takeOver(recipientId: string, reserve?: () => Promise<void>): Promise<void> | null {
     if (!dependencies.onPrompt?.(recipientId)) return null;
     const inbox = inboxes.get(recipientId);
-    return inbox ? releaseRestored(recipientId, inbox) : null;
+    return inbox ? releaseRestored(recipientId, inbox, reserve) : null;
   }
 
   /** The daemon's own notices do not take the recipient over. */
@@ -1707,9 +1713,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /** Reserve the recipient's next queue step; resolves when that step is over. */
-  function lineUpAttempt(recipientId: string, inbox: Inbox): Promise<void> {
+  function lineUpAttempt(
+    recipientId: string,
+    inbox: Inbox,
+    onDispatched?: (ids: readonly string[]) => void,
+  ): Promise<void> {
     return new Promise<void>((resolve) => {
-      lineUp(recipientId, inbox, { onDone: resolve });
+      lineUp(recipientId, inbox, { onDispatched, onDone: resolve });
     });
   }
 
@@ -1975,8 +1985,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       send: (joined: JoinedPrompt) => Promise<Result>,
     ): Promise<DirectSendResult<Result>> {
       const { recipientId } = direct;
-      const awaitStart = (started: Promise<void>): Promise<void> =>
-        dependencies.awaitStart?.(recipientId, started) ?? started;
       // A retried direct send whose earlier attempt was queued must return that queued entry
       // rather than duplicating or interrupting the turn ahead of it.
       if (direct.messageId) {
@@ -2030,7 +2038,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             void takeOverOnceAccepted({
               prompt: joined.prompt,
               result,
-              awaitStart,
               takeOver: () => void takeOver(recipientId),
             });
           }
@@ -2038,7 +2045,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           const mayReopenHeld = !direct.resumesTurn && !isCommand(direct.prompt);
           if (mayReopenHeld && hasHeldMessages() && result.disposition === "turn_started") {
             try {
-              await awaitStart(result.started);
+              await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);
             } catch {
               return;
             }
@@ -2099,23 +2106,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       inbox.cancelTimer();
       clearCap(inbox);
       inbox.phase = "waiting";
-      // The step reserved below takes the restored queue, so none is reserved for the takeover.
-      if (asksForTurn && dependencies.onPrompt?.(recipientId)) inbox.restoring = false;
-      let resolveDispatched!: (ids: readonly string[]) => void;
-      const dispatched = new Promise<readonly string[]>((resolve) => {
-        resolveDispatched = resolve;
-      });
       const dispatchedIds: string[] = [];
-      lineUp(recipientId, inbox, {
-        onDispatched: (ids) => {
+      const sendPromoted = (): Promise<void> =>
+        lineUpAttempt(recipientId, inbox, (ids) => {
           dispatchedIds.push(...ids);
-        },
-        onDone: () => {
-          if (dispatchedIds.length === 0) {
-            changed(recipientId);
-          }
-          resolveDispatched(dispatchedIds);
-        },
+        });
+      // A takeover that releases a restored queue sends the promoted messages as that release.
+      const released = asksForTurn ? takeOver(recipientId, sendPromoted) : null;
+      const dispatched = (released ?? sendPromoted()).then(() => {
+        if (dispatchedIds.length === 0) changed(recipientId);
+        return dispatchedIds;
       });
       return { status: "promoted", dispatched };
     },

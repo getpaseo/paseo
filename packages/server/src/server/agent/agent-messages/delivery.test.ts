@@ -1145,6 +1145,8 @@ function createRecipient(
     outOfBand?: (prompt: AgentPromptInput) => boolean;
     store?: AgentMessageQueueStore;
     onPrompt?: (recipientId: string) => boolean;
+    /** How long the daemon's callers wait for the provider to start a turn. */
+    awaitStart?: (recipientId: string, started: Promise<void>) => Promise<void>;
   } = {},
 ) {
   const clock = createClock();
@@ -1169,6 +1171,7 @@ function createRecipient(
     isRunning: () => running,
     canSteer: () => options.canSteer ?? true,
     onPrompt: options.onPrompt,
+    awaitStart: options.awaitStart,
     subscribe: (listener) => {
       settleListeners.add(listener);
       return () => settleListeners.delete(listener);
@@ -1832,6 +1835,30 @@ test("only a prompt the recipient accepted takes it over", async () => {
   await recipient.delivery.enqueue({ recipientId: "recipient", text: "and another" });
 
   expect(announced).toEqual(["recipient", "recipient"]);
+  await recipient.delivery.close();
+});
+
+test("a prompt the provider accepts after the start-wait deadline takes the recipient over", async () => {
+  const announced: string[] = [];
+  let accept!: () => void;
+  const started = new Promise<void>((resolve) => {
+    accept = resolve;
+  });
+  const recipient = createRecipient({
+    running: false,
+    awaitStart: () => Promise.reject(new Error("timed out waiting for the start")),
+    onPrompt: (recipientId) => {
+      announced.push(recipientId);
+      return false;
+    },
+  });
+
+  await recipient.person("hello", "person-1", { started });
+  expect(announced).toEqual([]);
+
+  accept();
+  await recipient.settle();
+  expect(announced).toEqual(["recipient"]);
   await recipient.delivery.close();
 });
 

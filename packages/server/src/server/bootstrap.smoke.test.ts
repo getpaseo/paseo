@@ -31,6 +31,8 @@ import { ensureAgentLoaded, loadAgentHistory } from "./agent/agent-loading.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
 import { ownerRequest } from "./test-utils/owner-request.js";
+import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
+import { gate } from "./test-utils/gate.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { createTestAgentClient, createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
@@ -43,7 +45,6 @@ import {
 } from "../utils/run-git-command.js";
 import { DEFAULT_GIT_PROCESS_POLICY } from "../utils/git-process-scheduler.js";
 import {
-  HubEnrollmentRejectedError,
   type HubEnrollment,
   type HubEnrollmentResult,
   type HubRelationshipRemote,
@@ -1191,9 +1192,8 @@ describe("paseo daemon bootstrap", () => {
         }),
       );
     }
-    const relationshipPath = path.join(paseoHome, "hub-relationship.json");
     await writeFile(
-      relationshipPath,
+      path.join(paseoHome, "hub-relationship.json"),
       `${JSON.stringify({
         version: 1,
         state: "pending",
@@ -1212,23 +1212,23 @@ describe("paseo daemon bootstrap", () => {
     );
 
     let loading = 0;
-    let markSlotsFull!: () => void;
-    const slotsFull = new Promise<void>((resolve) => {
-      markSlotsFull = resolve;
-    });
-    let releaseLoads!: () => void;
-    const loadsReleased = new Promise<void>((resolve) => {
-      releaseLoads = resolve;
-    });
+    const loads = gate();
     const codex = createTestAgentClient("codex", {
       beforeCreateSession: async () => {
         loading += 1;
-        if (loading === 4) markSlotsFull();
-        await loadsReleased;
+        if (loading === 4) loads.enter();
+        await loads.released;
       },
     });
     // Rollback shuts providers down, which lets the resumes it interrupted finish.
-    codex.shutdown = async () => releaseLoads();
+    codex.shutdown = async () => loads.release();
+    const speechService: SpeechService = {
+      ...createSpeechService({ logger: pino({ level: "silent" }) }),
+      // Speech starts last, so this fails a startup that has already begun its resumes.
+      start: () => {
+        throw new Error("speech failed to start");
+      },
+    };
     const daemon = await createPaseoDaemon(
       {
         listen: "127.0.0.1:0",
@@ -1245,14 +1245,16 @@ describe("paseo daemon bootstrap", () => {
       {
         builtinPlugins: new BuiltinPluginLoader(undefined, []),
         lazyTerminalWorker: true,
+        speechService,
         hubRelationshipRemote: {
-          // Startup fails here, with every resume slot taken: the daemon cannot delete the
-          // record of the enrollment the Hub refused.
-          async enroll() {
-            await slotsFull;
-            await rm(relationshipPath);
-            await mkdir(relationshipPath);
-            throw new HubEnrollmentRejectedError(403);
+          // Startup waits for this enrollment, so every resume slot is taken when it goes on.
+          async enroll(input) {
+            await loads.entered;
+            return {
+              daemonId: input.daemonId,
+              permissions: input.permissions,
+              webSocketUrl: "wss://hub.test/daemon",
+            };
           },
           async updatePermissions(input) {
             return { permissions: input.permissions };
@@ -1263,12 +1265,12 @@ describe("paseo daemon bootstrap", () => {
       },
     );
     onTestFinished(async () => {
-      releaseLoads();
+      loads.release();
       // The failed start has already torn most of this down.
       await Promise.allSettled([daemon.stop()]);
     });
 
-    await expect(daemon.start()).rejects.toThrow("directory");
+    await expect(daemon.start()).rejects.toThrow("speech failed to start");
 
     const stored = await new AgentStorage(agentStoragePath, pino({ level: "silent" })).listAll();
     expect(stored.filter((record) => record.resumeOnStartup)).toHaveLength(2);

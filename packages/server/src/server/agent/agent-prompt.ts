@@ -125,7 +125,6 @@ export function isCommand(prompt: AgentPromptInput): boolean {
 interface DispatchedPrompt {
   prompt: AgentPromptInput;
   result: PromptDispatchResult;
-  awaitStart?(started: Promise<void>): Promise<void>;
   takeOver(): void;
 }
 
@@ -136,13 +135,12 @@ interface DispatchedPrompt {
 export async function takeOverOnceAccepted({
   prompt,
   result,
-  awaitStart = (started) => started,
   takeOver,
 }: DispatchedPrompt): Promise<void> {
   if (result.disposition === "out_of_band" || isCommand(prompt)) return;
   if (result.disposition === "turn_started") {
     try {
-      await awaitStart(result.started);
+      await result.started;
     } catch {
       // The sender reports the failed start.
       return;
