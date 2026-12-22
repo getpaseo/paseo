@@ -1,7 +1,7 @@
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
-import { createRestartRecovery } from "./agent/restart-recovery/index.js";
-import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
+import { createRestartRecovery, createResumeDispatch } from "./agent/restart-recovery/index.js";
+import { unarchiveAgentState } from "./agent/agent-prompt.js";
 import { createChangeRequestWatches } from "./agent/change-request-watches/index.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
@@ -135,6 +135,8 @@ import {
   type AgentTimeline,
 } from "./agent/timeline/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
+import { creationStoreSchema } from "./creation/index.js";
+import { messageReceiptsSchema } from "./message-receipts/index.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
 import { AccessService, accessSchema } from "./access/index.js";
@@ -680,6 +682,8 @@ export async function createPaseoDaemon(
         mcpServerSchema,
         accessSchema,
         workspaceRegistrySchema,
+        creationStoreSchema,
+        messageReceiptsSchema,
       ],
       logger: rootLogger.child({ module: "database" }),
     });
@@ -791,6 +795,7 @@ async function assemblePaseoDaemon({
     }),
     builtinPlugins: resolveBuiltinPluginLoader(dependencies),
     settingsDirectory: path.join(config.paseoHome, "plugin-settings"),
+    dataDirectory: path.join(config.paseoHome, "plugin-data"),
     onRequiredPluginFailure: ({ pluginId, reason }) => {
       const message = `Required plugin "${pluginId}" stopped unexpectedly (${reason}). Stopping daemon to fail closed. Fix the plugin, or clear the required flag with "paseo plugin unrequire ${pluginId} --offline" or in config.json.`;
       logger.fatal({ pluginId, reason }, message);
@@ -1330,11 +1335,18 @@ async function assemblePaseoDaemon({
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),
     );
   };
+  const forgetWhatCredentialsProduced = (providers: readonly AgentProvider[]) => {
+    for (const provider of providers) agentManager.invalidateProviderAvailability(provider);
+    pluginRuntime.invalidateUsageForProviders(providers);
+  };
+  const unsubscribeInstanceSecrets = providerSnapshotManager.onInstanceSecretsChanged(
+    forgetWhatCredentialsProduced,
+  );
   const unsubscribeAuthenticationProviders =
     pluginRuntime.authentication?.subscribe((sourceId) => {
-      const providers = providerSnapshotManager.invalidateAuthenticationSource(sourceId);
-      for (const provider of providers) agentManager.invalidateProviderAvailability(provider);
-      pluginRuntime.invalidateUsageForProviders(providers);
+      forgetWhatCredentialsProduced(
+        providerSnapshotManager.invalidateAuthenticationSource(sourceId),
+      );
     }) ?? (() => {});
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);
@@ -1345,27 +1357,21 @@ async function assemblePaseoDaemon({
   await agentStorage.initialize();
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
+    dispatch: createResumeDispatch({
+      agentManager,
+      agentStorage,
+      agentMessages: () => wsServer?.agentMessages,
+      logger,
+    }),
+    report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
     settings: () => ({
       enabled: daemonConfigStore.get().resumeOnStartup === true,
       prompt: daemonConfigStore.get().resumePrompt ?? "Resume working.",
     }),
     eligible: async (record) =>
       !record.workspaceId || !(await workspaceRegistry?.get(record.workspaceId))?.archivedAt,
-    dispatch: (agentId, prompt) => {
-      if (!wsServer) throw new Error("Daemon is not accepting agent messages");
-      return sendPromptToAgent({
-        agentMessages: wsServer.agentMessages,
-        agentId,
-        prompt,
-        agentManager,
-        agentStorage,
-        logger,
-        unarchive: false,
-        resumesTurn: true,
-      });
-    },
-    report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
   });
+  agentManager.setPendingResumes(restartRecovery);
   await restartRecovery.prepareStartup();
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   await bootstrapWorkspaceRegistries({
@@ -2394,6 +2400,7 @@ async function assemblePaseoDaemon({
                 startPaused: true,
                 workspaceFileObserver,
                 projectConfigStore,
+                database,
               },
               workspaceAutoName,
               workspaceRuntimeStore,
@@ -2462,6 +2469,7 @@ async function assemblePaseoDaemon({
               workspaceArchiveFactory,
               projectIconStore,
             );
+            await wsServer.initializeReceiptStores();
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             // Scheduled runs open agents, so dispatch waits until plugins have started.
@@ -2541,11 +2549,14 @@ async function assemblePaseoDaemon({
       speechService.start();
       scriptHealthMonitor.start();
     } catch (error) {
+      // First, as in stop(): the resumes not yet started stay owed to the next start.
+      restartRecovery.close();
       await scheduleService.stop().catch(() => undefined);
       agentMcpTokens.clear();
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
       unsubscribeAuthenticationProviders();
+      unsubscribeInstanceSecrets();
       unsubscribePluginProviders();
       unsubscribeServiceTunnelStatus();
       await mcpServer.stop().catch(() => undefined);
@@ -2562,6 +2573,7 @@ async function assemblePaseoDaemon({
         await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       }
       await wsServer?.agentMessages.close().catch(() => undefined);
+      wsServer?.closeReceiptStores();
       projectConfigStore.dispose();
       workspaceFileObserver.dispose();
       try {
@@ -2576,6 +2588,8 @@ async function assemblePaseoDaemon({
 
   const stop = async (options?: { keepTerminals?: boolean }) => {
     try {
+      // First, so nothing below starts another resume or releases messages waiting for one.
+      restartRecovery.close();
       const keepTerminals = options?.keepTerminals === true;
       let terminalShutdownError: unknown = null;
       agentMcpTokens.clear();
@@ -2584,6 +2598,7 @@ async function assemblePaseoDaemon({
       // that is still open. Plugins themselves are stopped once every session
       // they serve has been closed, further down.
       unsubscribeAuthenticationProviders();
+      unsubscribeInstanceSecrets();
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
       unsubscribeRunningAgentInvalidation();
@@ -2691,6 +2706,7 @@ async function assemblePaseoDaemon({
       ownerListener = null;
       projectConfigStore.dispose();
       workspaceFileObserver.dispose();
+      wsServer?.closeReceiptStores();
       // A failed shutdown step must not leave paseo.db open or leak the launcher lease.
       try {
         await timeline.close();

@@ -34,7 +34,7 @@ Workspace archive runs lifecycle teardown from the exact `cwd` but removes only 
 `worktreeRoot` after its last active reference disappears. Worktree recovery recreates that backing
 checkout from `mainRepoRoot`, then restores the relative path from `worktreeRoot` to `cwd`.
 
-Paseo persists most stores as JSON files, and workspaces, agent timelines, and agent message queues in the [daemon database](#daemon-database). JSON data is validated at runtime with Zod schemas. Most JSON stores write atomically (write to temp file, then rename); a few still use plain `writeFile` — see each section. JSON stores have no schema-versioning/migration framework — schemas rely on optional fields with defaults for forward compatibility, with a small amount of inline normalization in `persisted-config.ts` for legacy provider/speech entries.
+Paseo persists most stores as JSON files. Workspaces, agent timelines, agent message queues, and creation and message receipts live in the [daemon database](#daemon-database). JSON data is validated at runtime with Zod schemas. Most JSON stores write atomically (write to temp file, then rename); a few still use plain `writeFile` — see each section. JSON stores have no schema-versioning/migration framework — schemas rely on optional fields with defaults for forward compatibility, with a small amount of inline normalization in `persisted-config.ts` for legacy provider/speech entries.
 
 All server-side stores live under `$PASEO_HOME` (defaults to `~/.paseo`).
 
@@ -57,6 +57,8 @@ $PASEO_HOME/
 ├── paseo.pid                            # Daemon PID lock file (publishes listen + ownerEndpoint)
 ├── worker-owner-endpoint.json           # Worker's ownerEndpoint for supervisors up to v0.21.6, which drop it from paseo.pid (mode 0600)
 ├── paseo.db                             # Daemon database (SQLite, with -wal and -shm files)
+├── creations.migrated/                  # Creation receipt JSON as it was when it moved into paseo.db
+├── agent-requests.migrated/             # Message receipt JSON as it was when it moved into paseo.db
 ├── daemon.log                           # Default log file (path configurable)
 ├── agents/
 │   └── {sanitized-cwd}/
@@ -189,8 +191,8 @@ Terminal activity contributes to the workspace status bucket **per `workspaceId`
 ## Daemon database
 
 `$PASEO_HOME/paseo.db` is one SQLite file that the daemon opens at startup with `node:sqlite`
-(`packages/server/src/server/database/`). Workspaces, agent timelines, agent message queues, and MCP Server tokens live here. Each store is a
-`SchemaModule`: its own table-name prefix and an append-only list of migrations.
+(`packages/server/src/server/database/`). Workspaces, agent timelines, agent message queues, creation
+and message receipts, and MCP Server tokens live here. Each store is a `SchemaModule`: its own table-name prefix and an append-only list of migrations.
 
 - **Migrations.** Startup runs every module's pending migrations in one transaction, so a failed
   migration leaves the file as it was. `schema_versions` records each module's version and
@@ -229,6 +231,20 @@ every update. See [owned history](timeline-sync.md#owned-history).
 and monotonic per-recipient sequence counters in `agent_message_queue_recipients`. Message text and
 structured payloads, including the `author` of a person's message, are stored as JSON strings so NUL
 bytes and lone surrogates round-trip through `node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
+
+### Creation and message receipts
+
+A receipt remembers a client's idempotency key so a retried request returns the first outcome.
+`CreationService` owns `creation_receipts` and the workspace and agent ids each one claimed in
+`creation_claims`. `MessageReceipts` owns `message_receipts`. Rows are keyed by SHA-256, and payloads
+are JSON strings.
+
+- **Retention.** A finished receipt is deleted 14 days after its last update, at startup and every six
+  hours, and a later retry with its key is a new request. A creation that is still in flight and a
+  `pending` message are never deleted: their outcome is unknown.
+- **Legacy JSON.** The first start moves `$PASEO_HOME/creations/` and `agent-requests/` into the
+  database, leaves out finished receipts past retention, and renames each directory to `.migrated`.
+  The import runs once. A daemon downgraded past this change starts with no receipts.
 
 ### Agent subscriptions
 

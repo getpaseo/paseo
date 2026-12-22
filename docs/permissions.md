@@ -15,13 +15,15 @@ A principal is the durable identity the daemon authorizes. A credential proves t
 
 Accounts are the principals that people and software sign in as, and they all have one shape. `permissions` is the only thing that says what an account may do. `service` marks an account held by software, so surfaces about people, such as **Shared access** and prompt attribution, leave it out. Do not branch authorization on it. `metadata` is data for plugins: Paseo stores it and never reads a key, and writing it takes `access.manage` even on your own account. The built-in root is the account whose id is `owner`.
 
-A pairing invitation is neither. It is an expiring, single-use exchange that creates a principal and credential with the permissions selected by its issuer.
+A pairing invitation is neither. It is an expiring, single-use exchange that creates a principal and credential with the permissions selected by its issuer. A spent invitation is refused as `invite_used` whether it was redeemed or cancelled: the store records one consumed time for both.
 
 ## Device keys in the app
 
 The app keeps one device key per daemon, so hosts cannot correlate a device by its key and removing a host ends that host's login. These rules keep that true:
 
-- Removing a host deletes its key.
+- Every invitation enrolls a new key, saved only once the daemon admits it. Reusing the saved key would fail with `device_key_conflict` when the invitation names a different account or the key was revoked.
+- Removing a host deletes its key. Removing it while connected revokes the credential first; offline, the daemon keeps listing the device.
+- Signing in with a new credential on a saved host revokes the old one, since its key is gone.
 - A refused connection never deletes a key. The relay can refuse a key that a direct connection to the same daemon is using.
 - Storage is the source of truth. Memory holds only keys not yet written, so a key removed in another browser tab is not used again. Each new key is written once, so signing in cannot bring a removed key back.
 - A host without a key gets a new one. Never fall back to `@paseo:device-keypair-v1`, the single key older builds shared: it is copied once onto the hosts saved at upgrade, and a fallback would sign a removed and re-added host back in. If a copy fails, the next launch retries only the hosts still listed from the first attempt, and removing a host takes it off that list.

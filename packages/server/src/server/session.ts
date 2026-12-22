@@ -5,9 +5,15 @@ import {
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import {
+  projectAgentMessageReceipt,
+  type AgentMessageBehavior,
+  type AgentMessageDelivery,
+  type AgentMessageReceipt,
+} from "./agent/agent-messages/index.js";
 import {
   AgentDirectory,
+  type AgentDirectoryCandidate,
   agentQueryMatchClass,
   createFetchAgentsPager,
   matchesAgentSnapshotFilters,
@@ -617,6 +623,14 @@ const nodeSessionFileSystem: SessionFileSystem = {
 // Stub types for features under development (modules not yet available)
 type AgentMcpTransportFactory = () => Promise<unknown>;
 
+function resolveAgentProjector({
+  agentProjector,
+  agentManager,
+  providerSnapshotManager,
+}: Pick<SessionOptions, "agentProjector" | "agentManager" | "providerSnapshotManager">) {
+  return agentProjector ?? new AgentProjector({ agentManager, providerSnapshotManager });
+}
+
 export interface SessionOptions {
   accessService?: AccessService;
   getAccessCallerContext?: () => Omit<AccessCallerContext, "permissions">;
@@ -663,6 +677,7 @@ export interface SessionOptions {
   paseoHome: string;
   worktreesRoot?: string;
   agentManager: AgentManager;
+  agentProjector?: Pick<AgentProjector, "projectStored">;
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   agentMessages: AgentMessageDelivery;
@@ -1103,7 +1118,7 @@ export class Session {
   >();
   private readonly terminalManager: TerminalManager | null;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
-  private readonly agentProjector: AgentProjector;
+  private readonly agentProjector: Pick<AgentProjector, "projectStored">;
   private readonly tunnelManager: TunnelManager | null;
   private readonly scriptRuntimeStore: WorkspaceScriptRuntimeStore | null;
   private readonly getDaemonTcpPort: (() => number | null) | null;
@@ -1674,13 +1689,9 @@ export class Session {
       resolveProjectPlacement: (workspaceId) =>
         this.buildProjectPlacementForWorkspaceId(workspaceId),
       projectLive: (agent) => this.buildAgentPayload(agent),
-      projectStored: (record) => this.buildStoredAgentPayload(record),
+      projectStored: (record, providers) => this.buildStoredAgentPayload(record, providers),
       isProviderVisible: (provider) => this.isProviderVisibleToClient(provider),
-      isStoredProviderAvailable: (record) =>
-        isStoredAgentProviderAvailable(
-          record,
-          new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
-        ),
+      registeredProviders: () => this.providerSnapshotManager.listRegisteredProviderIds(),
     });
     this.agentUpdates = createAgentUpdatesService({
       includesWorkspace: (agent, backgroundVisibility) =>
@@ -1730,10 +1741,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
-    this.agentProjector = new AgentProjector({
-      agentManager: this.agentManager,
-      providerSnapshotManager: this.providerSnapshotManager,
-    });
+    this.agentProjector = resolveAgentProjector(options);
     this.tunnelManager = tunnelManager ?? null;
     this.scriptRuntimeStore = scriptRuntimeStore ?? null;
     this.workspaceSetupObservation = workspaceSetupObservation ?? new WorkspaceSetupObservation();
@@ -2558,7 +2566,9 @@ export class Session {
       if (this.isCleanedUp) {
         return;
       }
-      await this.workspaceObservation.reconcileNow();
+      // Not awaited: the registry write resolves only after every session's listener, and clients
+      // already have the update. An observation pass can take as long as its slowest read.
+      this.workspaceObservation.scheduleReconcile({ immediate: true });
     } catch (error) {
       this.sessionLogger.warn(
         { err: error, workspaceId: mutation.workspaceId, mutationKind: mutation.kind },
@@ -3090,8 +3100,11 @@ export class Session {
     return this.withAgentRecord({ payload: toAgentPayload(source.agent), storedRecord: null });
   }
 
-  private buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload {
-    return this.agentProjector.projectStored(record);
+  private buildStoredAgentPayload(
+    record: StoredAgentRecord,
+    registeredProviders?: ReadonlySet<string>,
+  ): AgentSnapshotPayload {
+    return this.agentProjector.projectStored(record, { registeredProviders });
   }
 
   private isProviderVisibleToClient(provider: string): boolean {
@@ -5691,8 +5704,6 @@ export class Session {
           error: null,
         },
       });
-
-      await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
     } catch (error) {
       this.sessionLogger.error(
         { err: error, workspaceId, requestId },
@@ -7603,7 +7614,7 @@ export class Session {
   }
 
   private async collectFetchAgentsEntries(params: {
-    candidates: AgentSnapshotPayload[];
+    candidates: AgentDirectoryCandidate[];
     limit: number;
     getPlacement: (workspaceId: string | undefined) => Promise<{
       project: ProjectPlacementPayload | null;
@@ -7626,9 +7637,10 @@ export class Session {
     ) {
       const batch = candidates.slice(start, start + batchSize);
       const batchEntries = await Promise.all(
-        batch.map(async (agent) => {
-          const resolved = await getPlacement(agent.workspaceId);
+        batch.map(async (candidate) => {
+          const resolved = await getPlacement(candidate.workspaceId);
           if (!resolved || (!includeProjectless && !resolved.project)) return null;
+          const agent = candidate.snapshot();
           const workspace = search ? await this.workspaceForAgentSearch(agent, resolved) : null;
           return { entry: { agent, project: resolved.project }, workspace };
         }),
@@ -7821,7 +7833,7 @@ export class Session {
   }
 
   private async filterSortedAgentCandidates(input: {
-    candidates: AgentSnapshotPayload[];
+    candidates: AgentDirectoryCandidate[];
     filter: AgentUpdatesFilter | undefined;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
     includeProjectless: boolean;
@@ -7829,11 +7841,11 @@ export class Session {
       project: ProjectPlacementPayload | null;
       workspace: PersistedWorkspaceRecord | null;
     } | null>;
-  }): Promise<AgentSnapshotPayload[]> {
+  }): Promise<AgentDirectoryCandidate[]> {
     const { candidates, filter, activePlacementsByWorkspaceId, includeProjectless, getPlacement } =
       input;
     const prefiltered = filter
-      ? candidates.filter((agent) => matchesAgentSnapshotFilters(agent, filter))
+      ? candidates.filter((agent) => matchesAgentSnapshotFilters(agent.snapshot(), filter))
       : candidates;
 
     const projectKeys =
@@ -7863,11 +7875,11 @@ export class Session {
       );
     }
 
-    const matched: AgentSnapshotPayload[] = [];
+    const matched: AgentDirectoryCandidate[] = [];
     for (const agent of prefiltered) {
       if (
         await this.matchesSortedAgentCandidate({
-          agent,
+          agent: agent.snapshot(),
           projectKeys,
           queryText,
           includeProjectless,
@@ -7923,10 +7935,10 @@ export class Session {
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
     sort: SortSpec<FetchAgentsRequestSort["key"]>[];
-  }): Promise<AgentSnapshotPayload[]> {
+  }): Promise<AgentDirectoryCandidate[]> {
     const { request, filter, backgroundVisibility, activePlacementsByWorkspaceId, sort } = input;
     const workspaceIdFilter = filter?.workspaceId?.trim();
-    let agents = await this.listAgentPayloads({
+    let agents = await this.agentDirectory.listCandidates({
       workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : undefined,
       labels: filter?.labels,
       includeArchived: filter?.includeArchived,
@@ -7944,7 +7956,7 @@ export class Session {
           activePlacementsByWorkspaceId.has(agent.workspaceId),
       );
     }
-    return [...agents].sort((left, right) => this.agentsPager.compare(left, right, sort));
+    return this.agentsPager.sorted(agents, sort);
   }
 
   private async listSortedFetchAgentsEntries(input: {
@@ -11885,6 +11897,9 @@ export class Session {
           await this.agentQueue.flush({ agentId });
           return "queued";
         }
+        if (switched.disposition === "dispatched") {
+          return;
+        }
         const stored = await this.agentStorage.get(agentId);
         if (stored && !stored.title && !stored.lastUserMessageAt) {
           const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: msg.text });
@@ -12063,9 +12078,7 @@ export class Session {
       const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
       const identity = this.promptIdentity(author, msg.sourceAgentId);
       const sender = toQueuedSenderFromIdentity(identity);
-      let queuedReceipt:
-        | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
-        | undefined;
+      let messageReceipt: AgentMessageReceipt | undefined;
       const enqueue = async () => {
         await this.enforceAgentMessagePolicy({
           agentId,
@@ -12103,7 +12116,7 @@ export class Session {
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         });
-        queuedReceipt = receipt;
+        messageReceipt = receipt;
         void receipt.dispatched.catch((error) => {
           if (error instanceof Error && error.name === "AbortError") return;
           this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
@@ -12138,13 +12151,17 @@ export class Session {
           logger: this.sessionLogger,
         });
         if (result.disposition === "queued") {
-          queuedReceipt = result.receipt;
+          messageReceipt = result.receipt;
           void result.receipt.dispatched.catch((error) => {
             if (error instanceof Error && error.name === "AbortError") return;
             this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
           });
           await this.agentQueue.flush({ agentId });
           return "queued";
+        }
+        if (result.disposition === "dispatched") {
+          messageReceipt = result.receipt;
+          return;
         }
         if (result.disposition === "turn_started") {
           await waitForAgentRunStartWithTimeout(
@@ -12178,14 +12195,7 @@ export class Session {
           requestId: msg.requestId,
           agentId,
           accepted: true,
-          ...(queuedReceipt
-            ? {
-                deliveryStatus: "queued" as const,
-                messageId: queuedReceipt.messageId,
-                activeTurnBehavior: queuedReceipt.activeTurnBehavior,
-                guidance: queuedReceipt.guidance,
-              }
-            : {}),
+          ...(messageReceipt ? projectAgentMessageReceipt(messageReceipt) : {}),
           error: null,
         },
       });

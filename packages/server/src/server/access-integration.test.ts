@@ -853,7 +853,40 @@ describe("daemon accounts & admission integration", () => {
     second.ws.close();
   });
 
-  test("revoking one credential disconnects only that device and rejects reconnects with invalid_credential", async () => {
+  test("a device that revokes its own credential is answered before it is disconnected", async () => {
+    const daemon = await bootDaemon();
+    const ownerIpc = await openRawWsSession({
+      url: "ws://localhost/ws",
+      createConnection: () => connect(daemon.ownerEndpoint!),
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_owner_ipc_self_revoke",
+        clientType: "browser",
+      },
+    });
+    const session = await connectInvitedDevice({
+      wsUrl: `ws://127.0.0.1:${daemon.port}/ws`,
+      serverId: daemon.daemon.getServerId(),
+      clientId: "cid_guest_self_revoke",
+      token: await inviteNewAccount(ownerIpc, "Guest"),
+      label: "Guest phone",
+    });
+    const credentialId = session.serverInfo.currentCredentialId;
+    expect(credentialId).toMatch(/^cred_/);
+
+    const closed = session.waitForClose();
+    const revoke = await session.rpc({
+      type: "access.credential.revoke.request",
+      credentialId,
+    });
+    expect(revoke.payload).toMatchObject({ credentialId, revoked: true });
+    expect((await closed).code).toBe(4401);
+
+    ownerIpc.ws.close();
+  });
+
+  test("revoking one credential disconnects only that device and rejects reconnects with credential_revoked", async () => {
     const daemon = await bootDaemon();
     const serverId = daemon.daemon.getServerId();
     const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
@@ -956,7 +989,7 @@ describe("daemon accounts & admission integration", () => {
     expect(deniedA.frames[0]?.type).toBe("hello.challenge");
     expect(deniedA.frames[1]).toMatchObject({
       type: "hello.rejected",
-      reason: "invalid_credential",
+      reason: "credential_revoked",
     });
     expect(deniedA.close.code).toBe(4401);
 

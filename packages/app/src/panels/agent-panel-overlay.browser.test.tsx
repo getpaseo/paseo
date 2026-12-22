@@ -87,7 +87,11 @@ beforeEach(async () => {
     features: { providersSnapshot: true },
   });
   store.setViewedTimelineSync(SERVER_ID, PENDING_VIEWED_TIMELINE);
-  store.markAgentHistorySynchronized(SERVER_ID, AGENT_ID);
+  store.applyDiscardedTimelineResponse(SERVER_ID, AGENT_ID, {
+    newer: false,
+    synchronized: false,
+    acknowledgedClientMessageIds: [],
+  });
 
   container = document.createElement("div");
   container.style.width = "800px";

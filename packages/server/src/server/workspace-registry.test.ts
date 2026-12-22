@@ -21,12 +21,11 @@ import { createTestLogger } from "../test-utils/test-logger.js";
 import { writeJsonFileAtomic } from "./atomic-file.js";
 import type { DaemonDatabase } from "./database/index.js";
 import type { SqliteWorkspaceRegistry } from "./sqlite-workspace-registry.js";
+import { interceptDatabase, type RecordedQuery } from "./test-utils/database.js";
 import {
   createTestWorkspaceRegistry,
   explainQuery,
-  interceptDatabase,
   openTestWorkspaceDatabase,
-  type RecordedQuery,
 } from "./test-utils/workspace-registry.js";
 import { findCheckoutWorkspace } from "./session/workspace-checkout/index.js";
 import {

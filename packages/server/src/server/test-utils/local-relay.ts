@@ -13,6 +13,18 @@ export interface LocalRelayBridge {
  * A relay on 127.0.0.1 for tests: it pairs each client socket with a daemon data socket and forwards
  * frames without reading them, so a real daemon and a real client run their own relay E2EE over it.
  */
+/** Codes a socket reports for a close it never received; `close()` throws if asked to send one. */
+const UNSENDABLE_CLOSE_CODES = new Set([1005, 1006, 1015]);
+
+function forwardClose(target: WebSocket, code: number, reason: Buffer): void {
+  if (target.readyState !== WebSocket.OPEN) return;
+  if (UNSENDABLE_CLOSE_CODES.has(code)) {
+    target.terminate();
+    return;
+  }
+  target.close(code, reason.toString());
+}
+
 export async function startLocalRelayBridge(): Promise<LocalRelayBridge> {
   const server = createServer();
   const wss = new WebSocketServer({ server, path: "/ws" });
@@ -84,12 +96,8 @@ export async function startLocalRelayBridge(): Promise<LocalRelayBridge> {
           clientWs.send(data, { binary: isBinary });
         }
       });
-      clientWs.on("close", (code, reason) => {
-        if (ws.readyState === WebSocket.OPEN) ws.close(code, reason.toString());
-      });
-      ws.on("close", (code, reason) => {
-        if (clientWs.readyState === WebSocket.OPEN) clientWs.close(code, reason.toString());
-      });
+      clientWs.on("close", (code, reason) => forwardClose(ws, code, reason));
+      ws.on("close", (code, reason) => forwardClose(clientWs, code, reason));
     }
   });
 

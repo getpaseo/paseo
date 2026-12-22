@@ -172,15 +172,7 @@ async function probeDaemonReady(
 ): Promise<boolean> {
   try {
     const { exitCode } = await runPaseoCli(
-      {
-        port,
-        wsUrl: `ws://${TEST_DAEMON_HOST}:${port}`,
-        paseoHome,
-        workDir: "",
-        process: null,
-        isReady: false,
-        stop: async () => {},
-      },
+      { paseoHome, workDir: "" },
       viaHome
         ? ["agent", "ls", "--home", paseoHome]
         : ["agent", "ls", "--host", `${TEST_DAEMON_HOST}:${port}`],
@@ -347,7 +339,7 @@ export async function startTestDaemon(options?: {
  * to point at the test daemon.
  */
 export async function runPaseoCli(
-  ctx: TestDaemonContext,
+  ctx: Pick<TestDaemonContext, "paseoHome" | "workDir">,
   args: string[],
   options?: {
     timeout?: number;

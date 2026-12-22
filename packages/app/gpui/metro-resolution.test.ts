@@ -316,6 +316,23 @@ const CASES = [
     native: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
     web: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
   },
+  // No .gpui.* file yet, so GPUI takes the native default.
+  {
+    label: "terminal autofocus",
+    origin: path.join(APP_DIR, "src/components/terminal-pane.tsx"),
+    specifier: "./terminal-autofocus",
+    gpui: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
+    native: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
+    web: path.join(APP_DIR, "src/components/terminal-autofocus.web.ts"),
+  },
+  {
+    label: "terminal find shortcut",
+    origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
+    specifier: "./terminal-find-shortcut",
+    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
+  },
   {
     label: "startup splash logo",
     origin: path.join(APP_DIR, "src/screens/startup-splash-screen.tsx"),
@@ -323,6 +340,14 @@ const CASES = [
     gpui: path.join(APP_DIR, "src/screens/startup-splash-logo/index.gpui.tsx"),
     native: path.join(APP_DIR, "src/screens/startup-splash-logo/index.tsx"),
     web: path.join(APP_DIR, "src/screens/startup-splash-logo/index.web.tsx"),
+  },
+  {
+    label: "workspace tabs scroll",
+    origin: path.join(APP_DIR, "src/screens/workspace/tabs/tab-strip.tsx"),
+    specifier: "../workspace-tabs-scroll",
+    gpui: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
+    native: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.native.ts"),
+    web: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.web.ts"),
   },
 ];
 
@@ -372,6 +397,10 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/components/file-drop/file-drop-zone",
         path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
+      ],
+      [
+        "@/screens/workspace/workspace-tabs-scroll",
+        path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
       ],
     ] as const) {
       const ctx = createResolutionContext(
@@ -431,11 +460,19 @@ describe("GPUI Metro platform rule", () => {
     }
   });
 
-  function walkGpuiImportGraph(entry: string) {
+  function createDesktopResolver() {
     const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
     const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
       resolve: (...args: unknown[]) => unknown;
     };
+    return (origin: string, specifier: string) => {
+      const ctx = createResolutionContext(origin, config.resolver.sourceExts, true, resolver);
+      return config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+    };
+  }
+
+  function walkGpuiImportGraph(entry: string) {
+    const resolve = createDesktopResolver();
     const sourceRoot = path.join(APP_DIR, "src") + path.sep;
     const visited = new Set<string>();
     const bareImports: Array<{ origin: string; specifier: string }> = [];
@@ -450,8 +487,7 @@ describe("GPUI Metro platform rule", () => {
           bareImports.push({ origin: file, specifier });
           continue;
         }
-        const ctx = createResolutionContext(file, config.resolver.sourceExts, true, resolver);
-        const resolved = config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+        const resolved = resolve(file, specifier);
         if (resolved?.startsWith(sourceRoot) && /\.[cm]?[jt]sx?$/.test(resolved)) {
           pending.push(resolved);
         }
@@ -460,10 +496,7 @@ describe("GPUI Metro platform rule", () => {
     return {
       visited,
       bareImports,
-      resolve(origin: string, specifier: string) {
-        const ctx = createResolutionContext(origin, config.resolver.sourceExts, true, resolver);
-        return config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
-      },
+      resolve,
     };
   }
 
@@ -515,5 +548,19 @@ describe("GPUI Metro platform rule", () => {
     expect([...new Set(maskedResolutions)]).toEqual([
       path.join(GPUI_DIR, "adapters/masked-view.jsx"),
     ]);
+  });
+
+  test("GPUI resolves expo-clipboard and paste-input to the GPUI adapters", () => {
+    const resolve = createDesktopResolver();
+
+    expect(resolve(path.join(APP_DIR, "src/composer/index.tsx"), "expo-clipboard")).toBe(
+      path.join(GPUI_DIR, "adapters/clipboard.js"),
+    );
+    expect(
+      resolve(
+        path.join(APP_DIR, "src/components/ui/text-input/text-input.native.tsx"),
+        "@mattermost/react-native-paste-input",
+      ),
+    ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
 });
