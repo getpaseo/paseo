@@ -17,7 +17,11 @@ import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore } from "@/stores/session-store";
 import { createTestIdleAgent } from "@/test/agent";
-import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
+import {
+  connectHostRuntime,
+  createConnectedHostClient,
+  createHostConnection,
+} from "@/test/connected-host";
 import { testPane } from "@/test/pane";
 import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
@@ -62,21 +66,18 @@ function makeAgent() {
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let runtimeStore: HostRuntimeStore | null = null;
-let disconnectHost = NOOP;
+let hostConnection = createHostConnection();
 let workspaceModel: ReturnType<typeof createTestWorkspaceScreenModel> | null = null;
 
 beforeEach(async () => {
   await page.viewport(1280, 800);
+  hostConnection = createHostConnection();
   const client = createConnectedHostClient({
     serverId: SERVER_ID,
     features: { providersSnapshot: true },
+    connection: hostConnection,
     answers: {
       getProvidersSnapshot: () => new Promise(() => {}),
-      subscribeConnectionStatus: (listener) => {
-        disconnectHost = () => listener({ status: "disconnected", reason: "offline" });
-        listener({ status: "connected" });
-        return NOOP;
-      },
     },
   });
   runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client });
@@ -260,7 +261,7 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
 
   it("keeps the composer and says it is reconnecting on a first visit with no connection", async () => {
     await act(async () => {
-      disconnectHost();
+      hostConnection.disconnect();
     });
 
     await renderAgentPanel();

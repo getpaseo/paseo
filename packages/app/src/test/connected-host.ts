@@ -1,4 +1,4 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient, type ConnectionState } from "@getpaseo/client/internal/daemon-client";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { expect, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -20,12 +20,37 @@ function observe<T>(subscriptionId: string, snapshot: T) {
   });
 }
 
-/** A client whose host is connected and has nothing. `answers` replaces any of its requests. */
+/** The connection of a fake host. Every reader and listener of its client sees the same state. */
+export function createHostConnection() {
+  let state: ConnectionState = { status: "connected" };
+  const listeners = new Set<(state: ConnectionState) => void>();
+  return {
+    getState: () => state,
+    subscribe(listener: (state: ConnectionState) => void) {
+      listeners.add(listener);
+      listener(state);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    disconnect() {
+      state = { status: "disconnected", reason: "offline" };
+      for (const listener of listeners) listener(state);
+    },
+  };
+}
+
+/**
+ * A client whose host has nothing and stays connected until `connection` is disconnected.
+ * `answers` replaces any of its requests.
+ */
 export function createConnectedHostClient(input: {
   serverId: string;
   features?: ServerInfoStatusPayload["features"];
+  connection?: ReturnType<typeof createHostConnection>;
   answers?: Partial<DaemonClient>;
 }): DaemonClient {
+  const connection = input.connection ?? createHostConnection();
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1/connected-host",
     clientId: "connected-host-test",
@@ -51,11 +76,8 @@ export function createConnectedHostClient(input: {
       serverSentAt: 0,
       rttMs: 5,
     }),
-    getConnectionState: () => ({ status: "connected" as const }),
-    subscribeConnectionStatus: (listener) => {
-      listener({ status: "connected" });
-      return noop;
-    },
+    getConnectionState: connection.getState,
+    subscribeConnectionStatus: connection.subscribe,
     getLastServerInfoMessage: () => ({
       status: "server_info" as const,
       serverId: input.serverId,
