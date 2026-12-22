@@ -15,6 +15,7 @@ export {
   createAgentMessageDelivery,
   RECIPIENT_CLOSURE_REASONS,
   type AgentMessageDelivery,
+  type AgentMessageReceipt,
   type AgentMessageRemovalReason,
   type RecipientClosureReason,
   type RecipientStartupStatus,

@@ -7922,7 +7922,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
         error: null,
       });
 
-      await agentMessages.enqueue({
+      const dispatching = agentMessages.enqueue({
         recipientId: "agent-1",
         messageId: "m-dispatching",
         text: "Going out",
@@ -7950,6 +7950,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       });
 
       inFlight.resolve("turn_started");
+      await dispatching;
       await expect.poll(async () => (await agentMessages.list("agent-1")).items.length).toBe(0);
     } finally {
       running = false;
@@ -8486,16 +8487,18 @@ describe("session agent_update and agent_stream ordering", () => {
         text: "Steer by default",
         messageId: "msg-steer-default",
       });
-      expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+      const defaultResponse = findByType(messages, "send_agent_message_response");
+      expect(defaultResponse).toMatchObject({
         payload: {
           requestId: "req-default",
           accepted: true,
-          deliveryStatus: "queued",
+          disposition: "steered",
           activeTurnBehavior: "steer",
+          guidance: expect.stringContaining("Steered the running turn."),
         },
       });
-      await expect.poll(() => dispatched.length).toBe(1);
-      expect(dispatched[0]).toEqual({ activeTurnBehavior: "steer", idleOnly: false });
+      expect(defaultResponse?.payload).not.toHaveProperty("deliveryStatus");
+      expect(dispatched).toEqual([{ activeTurnBehavior: "steer", idleOnly: false }]);
 
       messages.length = 0;
       await session.handleMessage({
@@ -8515,6 +8518,97 @@ describe("session agent_update and agent_stream ordering", () => {
           activeTurnBehavior: "queue",
         },
       });
+    } finally {
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("concurrent idempotent send_agent_message_request retries share the in-flight steer attempt without deadlocking MessageReceipts", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-steer-retry-"));
+    const messageReceipts = new MessageReceipts(receiptDir);
+    const gate = deferred<void>();
+    let dispatchCount = 0;
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => true,
+      canSteer: () => true,
+      onDelivered: async ({ recipientId, id, fingerprint }) => {
+        if (fingerprint) {
+          await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+        }
+      },
+      dispatch: async (request) => {
+        dispatchCount += 1;
+        await gate.promise;
+        if (!request.admit()) throw new Error("not admitted");
+        return "steered";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      messageReceipts,
+      paseoHome: receiptDir,
+      agentManager: {
+        getAgent: (id: string) =>
+          ({
+            id,
+            status: "running",
+            config: { title: id === "sender-1" ? "Sender" : null },
+          }) as never,
+      },
+      agentStorage: {
+        get: async (id: string) =>
+          ({ id, title: id === "sender-1" ? "Sender" : null, lastUserMessageAt: null }) as never,
+      },
+    });
+    session.updateClientCapabilities({ agent_active_turn_behaviors: true });
+
+    try {
+      const first = session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-retry-1",
+        agentId: "agent-1",
+        sourceAgentId: "sender-1",
+        text: "Steer once",
+        messageId: "msg-idem-steer",
+      });
+      const second = session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-retry-2",
+        agentId: "agent-1",
+        sourceAgentId: "sender-1",
+        text: "Steer once",
+        messageId: "msg-idem-steer",
+      });
+      await vi.waitFor(() => expect(dispatchCount).toBe(1));
+      gate.resolve();
+      await Promise.all([first, second]);
+
+      const responses = messages.filter(
+        (m): m is Extract<SessionOutboundMessage, { type: "send_agent_message_response" }> =>
+          m.type === "send_agent_message_response",
+      );
+      expect(responses).toHaveLength(2);
+      for (const response of responses) {
+        expect(response.payload).toMatchObject({
+          accepted: true,
+          error: null,
+        });
+        expect(response.payload).not.toHaveProperty("deliveryStatus");
+      }
+      expect(responses.find((r) => r.payload.requestId === "req-retry-1")?.payload).toMatchObject({
+        disposition: "steered",
+        activeTurnBehavior: "steer",
+      });
+      expect(dispatchCount).toBe(1);
     } finally {
       await session.cleanup();
       await agentMessages.close();

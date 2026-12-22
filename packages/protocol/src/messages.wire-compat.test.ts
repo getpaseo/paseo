@@ -960,7 +960,7 @@ describe("provider metrics", () => {
     ).toBe(false);
   });
 
-  test("send_agent_message_response accepts messageId while older apps ignore it", () => {
+  test("send_agent_message_response accepts messageId and disposition while older apps ignore them", () => {
     const withMessageId = {
       type: "send_agent_message_response",
       payload: {
@@ -974,6 +974,22 @@ describe("provider metrics", () => {
     };
     expect(SessionOutboundMessageSchema.parse(withMessageId)).toEqual(withMessageId);
 
+    const dispatched = {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-2",
+        agentId: "agent-1",
+        accepted: true,
+        disposition: "steered" as const,
+        messageId: "msg-2",
+        activeTurnBehavior: "steer" as const,
+        guidance:
+          "Steered the running turn. The agent reads your message at its next step and keeps working.",
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(dispatched)).toEqual(dispatched);
+
     const legacyPayload = z.object({
       requestId: z.string(),
       agentId: z.string(),
@@ -982,6 +998,7 @@ describe("provider metrics", () => {
       error: z.string().nullable(),
     });
     expect(legacyPayload.parse(withMessageId.payload)).not.toHaveProperty("messageId");
+    expect(legacyPayload.parse(dispatched.payload)).not.toHaveProperty("disposition");
   });
 });
 

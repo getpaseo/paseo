@@ -85,11 +85,12 @@ test("an agent's message without a behavior steers a steering turn and can be ov
     const steered = await client.sendAgentMessage(recipient.id, "Adjust approach", {
       sourceAgentId: sender.id,
     });
-    expect(steered).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "steer" });
+    expect(steered).toMatchObject({ disposition: "steered", activeTurnBehavior: "steer" });
+    expect(steered).not.toHaveProperty("deliveryStatus");
     expect(steered.guidance).toBe(
-      "Steering the running turn. The agent reads your message at its next step and keeps working.",
+      "Steered the running turn. The agent reads your message at its next step and keeps working.",
     );
-    await expect.poll(() => runtime.prompts.length).toBe(2);
+    expect(runtime.prompts).toHaveLength(2);
     expect(runtime.prompts[1]).toContain("Adjust approach");
 
     const queued = await client.sendAgentMessage(recipient.id, "Report when done", {
@@ -116,11 +117,12 @@ test("an agent's steer joins the running turn at once", async () => {
       sourceAgentId: sender.id,
       activeTurnBehavior: "steer",
     });
-    expect(receipt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "steer" });
+    expect(receipt).toMatchObject({ disposition: "steered", activeTurnBehavior: "steer" });
+    expect(receipt).not.toHaveProperty("deliveryStatus");
     expect(receipt.guidance).toBe(
-      "Steering the running turn. The agent reads your message at its next step and keeps working.",
+      "Steered the running turn. The agent reads your message at its next step and keeps working.",
     );
-    await expect.poll(() => runtime.prompts.length).toBe(2);
+    expect(runtime.prompts).toHaveLength(2);
     expect(runtime.prompts[1]).toContain("Use the other API");
   } finally {
     await close();
@@ -486,10 +488,92 @@ test("agent steer falls back to queue on a non-steering provider without interru
       sourceAgentId: sender.id,
       activeTurnBehavior: "interrupt",
     });
-    expect(interrupt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "interrupt" });
-    await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(3);
+    expect(interrupt).toMatchObject({
+      disposition: "turn_started",
+      activeTurnBehavior: "interrupt",
+      guidance: "Interrupted the running turn and started a new turn with your message.",
+    });
+    expect(interrupt).not.toHaveProperty("deliveryStatus");
+    expect(runtime.prompts).toHaveLength(3);
     expect(interrupts).toBeGreaterThanOrEqual(1);
     expect(runtime.prompts[2]).toContain("Urgent stop");
+  } finally {
+    await client.close();
+    await daemon.close();
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("agent steer refused mid-turn by a steering-capable provider returns queued refusal guidance over WebSocket", async () => {
+  const artifacts = path.resolve(".artifacts");
+  await mkdir(artifacts, { recursive: true });
+  const root = await mkdtemp(path.join(artifacts, "agent-steer-refused-behavior-"));
+  const runtime = new V2Harness();
+  runtime.autoComplete = false;
+  runtime.api.model.list = async () => ({ location: runtime.info.location, data: [] });
+  runtime.api.provider.list = async () => ({
+    location: runtime.info.location,
+    data: [{ id: "test", name: "Test", activation: "enabled", package: "test" }],
+  });
+  runtime.prompt = async (input) => {
+    runtime.prompts.push(input.text);
+    runtime.startExecution();
+  };
+  const bridge = new OpenCodeBridge({
+    paseoHome: path.join(root, "bridge"),
+    logger: createTestLogger(),
+  });
+  await bridge.start();
+  const opencodeClient = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: runtime.runtime,
+    bridge,
+  });
+  const originalCreateSession = opencodeClient.createSession.bind(opencodeClient);
+  opencodeClient.createSession = async (config) => {
+    const session = await originalCreateSession(config);
+    session.steerActiveTurn = async () => ({ status: "unavailable" });
+    return session;
+  };
+  const daemon = await createTestPaseoDaemon({
+    agentClients: {
+      ...createTestAgentClients(),
+      opencode: opencodeClient,
+    },
+    paseoHomeRoot: path.join(root, "daemon"),
+    workDir: path.join(root, "static"),
+    cleanup: false,
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const recipient = await client.createAgent({
+      provider: "opencode",
+      cwd: root,
+      title: "Refusing Steer Worker",
+    });
+    const sender = await client.createAgent({ provider: "claude", cwd: root });
+    await client.sendMessage(recipient.id, "Long initial turn");
+    await client.waitForAgentUpsert(recipient.id, (agent) => agent.status === "running");
+
+    const refused = await client.sendAgentMessage(recipient.id, "Do not push yet", {
+      sourceAgentId: sender.id,
+      activeTurnBehavior: "steer",
+    });
+    expect(refused).toMatchObject({
+      deliveryStatus: "queued",
+      activeTurnBehavior: "queue",
+    });
+    expect(refused).not.toHaveProperty("disposition");
+    expect(refused.guidance).toContain("could not be steered mid-turn");
+    expect(refused.guidance).not.toContain("Steering the running turn");
+    expect(runtime.prompts).toHaveLength(1);
+
+    runtime.finishExecution();
+    await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(2);
+    expect(runtime.prompts[1]).toContain("Do not push yet");
   } finally {
     await client.close();
     await daemon.close();

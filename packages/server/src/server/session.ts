@@ -2,7 +2,11 @@ import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/inde
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import type {
+  AgentMessageBehavior,
+  AgentMessageDelivery,
+  AgentMessageReceipt,
+} from "./agent/agent-messages/index.js";
 import {
   AgentDirectory,
   agentQueryMatchClass,
@@ -12045,9 +12049,7 @@ export class Session {
       const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
       const identity = this.promptIdentity(author, msg.sourceAgentId);
       const sender = toQueuedSenderFromIdentity(identity);
-      let queuedReceipt:
-        | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
-        | undefined;
+      let messageReceipt: AgentMessageReceipt | undefined;
       const enqueue = async () => {
         await this.enforceAgentMessagePolicy({
           agentId,
@@ -12085,7 +12087,7 @@ export class Session {
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         });
-        queuedReceipt = receipt;
+        messageReceipt = receipt;
         void receipt.dispatched.catch((error) => {
           if (error instanceof Error && error.name === "AbortError") return;
           this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
@@ -12120,7 +12122,7 @@ export class Session {
           logger: this.sessionLogger,
         });
         if (result.disposition === "queued") {
-          queuedReceipt = result.receipt;
+          messageReceipt = result.receipt;
           void result.receipt.dispatched.catch((error) => {
             if (error instanceof Error && error.name === "AbortError") return;
             this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
@@ -12160,12 +12162,14 @@ export class Session {
           requestId: msg.requestId,
           agentId,
           accepted: true,
-          ...(queuedReceipt
+          ...(messageReceipt
             ? {
-                deliveryStatus: "queued" as const,
-                messageId: queuedReceipt.messageId,
-                activeTurnBehavior: queuedReceipt.activeTurnBehavior,
-                guidance: queuedReceipt.guidance,
+                ...(messageReceipt.status === "queued"
+                  ? { deliveryStatus: "queued" as const }
+                  : { disposition: messageReceipt.disposition }),
+                messageId: messageReceipt.messageId,
+                activeTurnBehavior: messageReceipt.activeTurnBehavior,
+                guidance: messageReceipt.guidance,
               }
             : {}),
           error: null,

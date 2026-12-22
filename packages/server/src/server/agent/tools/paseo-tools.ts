@@ -2,9 +2,12 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { AgentSubscriptions, InitialTargetState } from "../agent-subscriptions/index.js";
-import { toQueuedSender, type AgentMessageDelivery } from "../agent-messages/index.js";
+import {
+  toQueuedSender,
+  type AgentMessageDelivery,
+  type AgentMessageReceipt,
+} from "../agent-messages/index.js";
 import { SYSTEM_PLUGIN_CALLER, type DaemonCaller } from "../../authorization/index.js";
-import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
 import {
   describeSubscribedUpdates,
   TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
@@ -2547,7 +2550,7 @@ function createToolCatalog(
             targetAgentId: agentId,
           }) ?? false)
         : false;
-      function formatQueuedResponse(receipt: AgentMessageReceipt) {
+      function formatReceiptResponse(receipt: AgentMessageReceipt) {
         const baseGuidance = callerAgentId ? receipt.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
         const guidance = callerAgentId
           ? `${baseGuidance} ${promptSubscriptionGuidance(subscribed, callerAgentId)}`
@@ -2556,7 +2559,9 @@ function createToolCatalog(
           content: [],
           structuredContent: {
             success: true,
-            deliveryStatus: receipt.status,
+            ...(receipt.status === "queued"
+              ? { deliveryStatus: "queued" as const }
+              : { disposition: receipt.disposition }),
             messageId: receipt.messageId,
             activeTurnBehavior: receipt.activeTurnBehavior,
             status: agentManager.getAgent(agentId)?.lifecycle ?? "idle",
@@ -2583,7 +2588,7 @@ function createToolCatalog(
           sessionMode,
           activeTurnBehavior: activeTurnBehavior ?? "steer",
         });
-        return formatQueuedResponse(receipt);
+        return formatReceiptResponse(receipt);
       }
 
       const dispatch = await sendPromptToAgent({
@@ -2606,7 +2611,7 @@ function createToolCatalog(
 
       // Return once the provider has accepted the turn, so the status reports it running.
       if (dispatch.disposition === "queued") {
-        return formatQueuedResponse(dispatch.receipt);
+        return formatReceiptResponse(dispatch.receipt);
       }
       const { disposition } = dispatch;
       if (dispatch.disposition === "turn_started") {

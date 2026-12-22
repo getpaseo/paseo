@@ -56,6 +56,7 @@ export function createTestAgentMessages(params: {
         sessionMode: request.sessionMode,
         unarchive: request.unarchive,
         activeTurnBehavior: request.activeTurnBehavior,
+        replaceRunning: request.replaceRunning,
         idleOnly: request.idleOnly,
         admit: request.admit,
         clearPendingPermissions: request.clearPendingPermissions,
