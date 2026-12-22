@@ -10,7 +10,6 @@ import {
 } from "react";
 import {
   View,
-  Platform,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -47,7 +46,11 @@ import {
   createEndHoldDistance,
   type EndHoldDistance,
 } from "./native-disclosure-hold";
-import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
+import {
+  EndPinnedScrollView,
+  supportsNativeInitialEndPin,
+  type EndPinMode,
+} from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
@@ -511,12 +514,7 @@ function NativeStreamViewport(
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
-  // On iOS, EnrichedMarkdown triggers an async post-mount height update (`requestHeightUpdate` on
-  // `oldState == nullptr`), so settling on the first `onContentSizeChange` reveals before the
-  // tail row reaches its final height (`5/5` switches jumped by `+140..+470 pt` in live QA).
-  // Keep initial native end-pinning active on Android until iOS markdown reports its final height
-  // on initial layout. `PaseoScrollViewComponentView.mm` remains accurate and ready once enabled.
-  const usesInitialEndPin = Platform.OS === "android";
+  const usesInitialEndPin = supportsNativeInitialEndPin();
   let endPinMode: EndPinMode = "off";
   if (isEndPinned) {
     if (isListPlaced) {

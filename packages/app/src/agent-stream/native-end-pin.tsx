@@ -1,6 +1,7 @@
 import { forwardRef, type ReactNode } from "react";
 import {
   Animated,
+  Platform,
   type ScrollView,
   type ScrollViewProps,
   View,
@@ -38,9 +39,28 @@ const END_ANCHOR_POSITION = { minIndexForVisible: 0 };
 
 export type EndPinMode = "off" | "initial" | "following";
 
-interface EndPinnedScrollViewProps extends ScrollViewProps {
+export interface EndPinnedScrollViewProps extends ScrollViewProps {
   endPinMode: EndPinMode;
   children?: ReactNode;
+}
+
+/**
+ * True when the native scroll view pins to the end synchronously before Frame 1 paints,
+ * so cached chats can render visible on Commit 1 without an initial-fill cover.
+ */
+export const supportsSynchronousInitialEndPin = false;
+
+/**
+ * True when `EndPinnedScrollView` pins the initial offset to the end natively before
+ * LegendList settles its first `onReady` pass.
+ */
+export function supportsNativeInitialEndPin(): boolean {
+  // On iOS, EnrichedMarkdown triggers an async post-mount height update (`requestHeightUpdate` on
+  // `oldState == nullptr`), so settling on the first `onContentSizeChange` reveals before the
+  // tail row reaches its final height (`5/5` switches jumped by `+140..+470 pt` in live QA).
+  // Keep initial native end-pinning active on Android until iOS markdown reports its final height
+  // on initial layout. `PaseoScrollViewComponentView.mm` remains accurate and ready once enabled.
+  return Platform.OS === "android";
 }
 
 export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewProps>(
