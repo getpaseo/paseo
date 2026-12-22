@@ -1,9 +1,18 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import Download from "lucide-react-native/icons/download";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Image, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import {
+  Image,
+  ScrollView,
+  Text,
+  View,
+  useWindowDimensions,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { PluginListItem, PluginUpdatePreview } from "@getpaseo/protocol/messages";
 import {
@@ -14,6 +23,7 @@ import {
   type PluginListingDetail,
 } from "@getpaseo/protocol/plugin-registry";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import { ImageStepButton } from "@/components/image-step-button";
 import { useMarkdownParserReady } from "@/components/markdown/parser-ready";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { PAGE_LAYOUT_WIDE_MAX_WIDTH } from "@/components/page-layout";
@@ -211,6 +221,10 @@ function InstalledControls({
   );
 }
 
+const MEDIA_HEIGHT = 180;
+const MEDIA_ASPECT_RATIO = 16 / 10;
+const MEDIA_STEP = MEDIA_HEIGHT * MEDIA_ASPECT_RATIO + SPACING[3];
+
 function MediaImage({ url, onOpen }: { url: string; onOpen(url: string): void }) {
   const { t } = useTranslation();
   const source = useMemo(() => ({ uri: url }), [url]);
@@ -227,26 +241,90 @@ function MediaImage({ url, onOpen }: { url: string; onOpen(url: string): void })
   );
 }
 
-/** The listing's screenshots in a row; one opens full size in the lightbox. */
+/** The listing's screenshots in a row, with an arrow on each side that has more to show. */
 function MediaStrip({ urls }: { urls: string[] }) {
-  const [image, setImage] = useState<ImageLightboxSource | null>(null);
-  const open = useCallback((uri: string) => setImage({ type: "uri", uri }), []);
-  const close = useCallback(() => setImage(null), []);
+  const [openUrl, setOpenUrl] = useState<string | null>(null);
+  const image = useMemo<ImageLightboxSource | null>(
+    () => (openUrl === null ? null : { type: "uri", uri: openUrl }),
+    [openUrl],
+  );
+  const close = useCallback(() => setOpenUrl(null), []);
+  const stepImage = useCallback(
+    (step: number) =>
+      setOpenUrl((url) =>
+        url === null ? null : urls[(urls.indexOf(url) + step + urls.length) % urls.length],
+      ),
+    [urls],
+  );
+  const previousImage = useCallback(() => stepImage(-1), [stepImage]);
+  const nextImage = useCallback(() => stepImage(1), [stepImage]);
+
+  const scrollRef = useRef<ScrollView>(null);
+  const metrics = useRef({ offset: 0, viewport: 0, content: 0 });
+  const [hasPrevious, setHasPrevious] = useState(false);
+  const [hasNext, setHasNext] = useState(false);
+  const measure = useCallback((change: Partial<typeof metrics.current>) => {
+    Object.assign(metrics.current, change);
+    const { offset, viewport, content } = metrics.current;
+    setHasPrevious(offset > 1);
+    setHasNext(viewport > 0 && offset + viewport < content - 1);
+  }, []);
+  const onLayout = useCallback(
+    (event: LayoutChangeEvent) => measure({ viewport: event.nativeEvent.layout.width }),
+    [measure],
+  );
+  const onContentSizeChange = useCallback((content: number) => measure({ content }), [measure]);
+  const onScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) =>
+      measure({ offset: event.nativeEvent.contentOffset.x }),
+    [measure],
+  );
+  const scrollImages = useCallback((direction: 1 | -1) => {
+    const { offset, viewport } = metrics.current;
+    const distance = Math.max(1, Math.floor(viewport / MEDIA_STEP)) * MEDIA_STEP;
+    scrollRef.current?.scrollTo({
+      x: Math.max(0, offset + direction * distance),
+      animated: true,
+    });
+  }, []);
+  const scrollPrevious = useCallback(() => scrollImages(-1), [scrollImages]);
+  const scrollNext = useCallback(() => scrollImages(1), [scrollImages]);
+
   if (urls.length === 0) return null;
+  const steps = urls.length > 1;
   return (
-    <>
+    <View style={styles.mediaStrip}>
       <ScrollView
+        ref={scrollRef}
         horizontal
         showsHorizontalScrollIndicator={false}
-        style={styles.mediaStrip}
+        onLayout={onLayout}
+        onContentSizeChange={onContentSizeChange}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
         contentContainerStyle={styles.mediaRow}
       >
         {urls.map((url) => (
-          <MediaImage key={url} url={url} onOpen={open} />
+          <MediaImage key={url} url={url} onOpen={setOpenUrl} />
         ))}
       </ScrollView>
-      <AttachmentLightbox source={image} onClose={close} />
-    </>
+      {hasPrevious ? (
+        <ImageStepButton
+          direction="previous"
+          onPress={scrollPrevious}
+          testID="plugin-media-previous"
+        />
+      ) : null}
+      {hasNext ? (
+        <ImageStepButton direction="next" onPress={scrollNext} testID="plugin-media-next" />
+      ) : null}
+      <AttachmentLightbox
+        source={image}
+        onClose={close}
+        onPrevious={steps ? previousImage : undefined}
+        onNext={steps ? nextImage : undefined}
+      />
+    </View>
   );
 }
 
@@ -1107,11 +1185,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   block: { marginBottom: theme.spacing[4] },
   overview: { padding: theme.spacing[4] },
-  mediaStrip: { flexGrow: 0, marginBottom: theme.spacing[6] },
+  mediaStrip: { marginBottom: theme.spacing[6] },
   mediaRow: { gap: theme.spacing[3] },
   media: {
-    height: 180,
-    aspectRatio: 16 / 10,
+    height: MEDIA_HEIGHT,
+    aspectRatio: MEDIA_ASPECT_RATIO,
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
     borderColor: theme.colors.border,
