@@ -1,9 +1,10 @@
 import { useDragHandleProps } from "./use-drag-handle.web";
-import { useCallback, useId, useMemo, type ReactElement } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, type ReactElement } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { useCombinedRefs } from "@dnd-kit/utilities";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import type {
+  SortableInlineItemBounds,
   SortableInlineItemStyle,
   SortableInlineListProps,
 } from "./sortable-inline-list.types";
@@ -21,6 +22,7 @@ function SortableItem<T>({
   itemData,
   externalDndContext,
   itemStyle,
+  onItemLayout,
 }: {
   id: string;
   ids: string[];
@@ -32,6 +34,7 @@ function SortableItem<T>({
   itemData?: Record<string, unknown>;
   externalDndContext: boolean;
   itemStyle?: SortableInlineItemStyle;
+  onItemLayout?: (id: string, bounds: SortableInlineItemBounds) => void;
 }): ReactElement {
   const data = useMemo(
     () => ({ sortable: { containerId, index, items: ids }, ...itemData }),
@@ -51,6 +54,35 @@ function SortableItem<T>({
   });
 
   const nodeRef = useCombinedRefs(draggable.setNodeRef, droppable.setNodeRef);
+  const elementRef = useRef<HTMLDivElement | null>(null);
+  const attachRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      elementRef.current = node;
+      nodeRef(node);
+    },
+    [nodeRef],
+  );
+
+  // Re-measure when `index` changes so equal-width reorders still report updated `x`.
+  useLayoutEffect(() => {
+    if (!onItemLayout) return;
+    const node = elementRef.current;
+    const parent = node?.parentElement;
+    if (!node || !parent) return;
+    const report = () => {
+      const nodeRect = node.getBoundingClientRect();
+      const parentRect = parent.getBoundingClientRect();
+      onItemLayout(id, {
+        x: nodeRect.left - (parentRect.left + parent.clientLeft) + parent.scrollLeft,
+        width: nodeRect.width,
+      });
+    };
+    report();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(report);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [id, index, onItemLayout]);
 
   const drag = useCallback(() => {
     // dnd-kit handles drag initiation via listeners
@@ -79,7 +111,7 @@ function SortableItem<T>({
   };
 
   return (
-    <div ref={nodeRef} style={style}>
+    <div ref={attachRef} style={style}>
       {renderItem(info)}
     </div>
   );
@@ -93,6 +125,7 @@ export function SortableInlineList<T>({
   activeId = null,
   getItemData,
   itemStyle,
+  onItemLayout,
 }: SortableInlineListProps<T>) {
   const ids = useMemo(
     () => data.map((item, index) => keyExtractor(item, index)),
@@ -115,6 +148,7 @@ export function SortableInlineList<T>({
         itemData={getItemData?.(item, index)}
         externalDndContext={externalDndContext}
         itemStyle={itemStyle}
+        onItemLayout={onItemLayout}
       />
     );
   });

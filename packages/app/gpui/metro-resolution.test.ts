@@ -341,6 +341,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/screens/startup-splash-logo/index.tsx"),
     web: path.join(APP_DIR, "src/screens/startup-splash-logo/index.web.tsx"),
   },
+  {
+    label: "workspace tabs scroll",
+    origin: path.join(APP_DIR, "src/screens/workspace/tabs/tab-strip.tsx"),
+    specifier: "../workspace-tabs-scroll",
+    gpui: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
+    native: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.native.ts"),
+    web: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.web.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -389,6 +397,10 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/components/file-drop/file-drop-zone",
         path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
+      ],
+      [
+        "@/screens/workspace/workspace-tabs-scroll",
+        path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
       ],
     ] as const) {
       const ctx = createResolutionContext(
