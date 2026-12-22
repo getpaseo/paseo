@@ -1,23 +1,18 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Animated, Easing, StyleSheet, View } from "react-native";
 import MaskedView from "@react-native-masked-view/masked-view";
-import { withUnistyles } from "react-native-unistyles";
 import { PaseoLogo } from "@/components/icons/paseo-logo";
 import { useIndicatorMotion } from "@/components/indicator-motion";
-import type { Theme } from "@/styles/theme";
 import {
   DESKTOP_SPLASH_LOGO_SIZE,
   SPLASH_SHIMMER_DURATION_MS,
   SPLASH_SHIMMER_PEAK_WIDTH,
+  type StartupSplashLogoProps,
   buildSplashShimmerGradient,
   getSplashShimmerStrip,
 } from "./shimmer";
 
 const STRIP = getSplashShimmerStrip(DESKTOP_SPLASH_LOGO_SIZE, SPLASH_SHIMMER_PEAK_WIDTH);
-
-const foregroundColorMapping = (theme: Theme) => ({
-  color: theme.colors.foreground,
-});
 
 // Plain React Native styles: the sweeping gradient sits on a native-driver `Animated.View`
 // inside `RNCMaskedView` (`maskChildren: true`). See docs/unistyles.md.
@@ -42,7 +37,7 @@ const styles = StyleSheet.create({
   },
 });
 
-function GpuiStartupSplashLogo({ color = "#fafafa" }: { color?: string }) {
+export function StartupSplashLogo({ color }: StartupSplashLogoProps) {
   const motion = useIndicatorMotion();
   const translateX = useRef(new Animated.Value(STRIP.fromX, { useNativeDriver: true })).current;
 
@@ -101,5 +96,3 @@ function GpuiStartupSplashLogo({ color = "#fafafa" }: { color?: string }) {
     </View>
   );
 }
-
-export const StartupSplashLogo = withUnistyles(GpuiStartupSplashLogo, foregroundColorMapping);

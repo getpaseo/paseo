@@ -10,18 +10,13 @@ import Animated, {
 } from "react-native-reanimated";
 import MaskedView from "@react-native-masked-view/masked-view";
 import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "react-native-svg";
-import { withUnistyles } from "react-native-unistyles";
 import { PaseoLogo } from "@/components/icons/paseo-logo";
-import type { Theme } from "@/styles/theme";
 import {
   MOBILE_SPLASH_LOGO_SIZE,
   SPLASH_SHIMMER_DURATION_MS,
   SPLASH_SHIMMER_PEAK_WIDTH,
+  type StartupSplashLogoProps,
 } from "./shimmer";
-
-const foregroundColorMapping = (theme: Theme) => ({
-  color: theme.colors.foreground,
-});
 
 const styles = StyleSheet.create({
   logo: {
@@ -70,7 +65,7 @@ function ShimmerPeakGradient() {
   );
 }
 
-function NativeStartupSplashLogo({ color = "#fafafa" }: { color?: string }) {
+export function StartupSplashLogo({ color }: StartupSplashLogoProps) {
   const shimmerTranslateX = useSharedValue(-SPLASH_SHIMMER_PEAK_WIDTH);
 
   useEffect(() => {
@@ -118,5 +113,3 @@ function NativeStartupSplashLogo({ color = "#fafafa" }: { color?: string }) {
     </View>
   );
 }
-
-export const StartupSplashLogo = withUnistyles(NativeStartupSplashLogo, foregroundColorMapping);

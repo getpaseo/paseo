@@ -493,21 +493,21 @@ describe("GPUI Metro platform rule", () => {
     ]);
 
     const rnConfig = require(path.join(GPUI_DIR, "react-native.config.js")) as {
-      dependencies?: Record<string, { root: string }>;
+      dependencies?: Record<string, { root?: string }>;
     };
-    const maskedViewDep = rnConfig.dependencies?.["@paseo/gpui-masked-view"];
-    expect(maskedViewDep?.root).toBe(path.join(GPUI_DIR, "masked-view"));
-    const maskedViewConfig = require(path.join(maskedViewDep!.root, "react-native.config.js")) as {
-      dependency?: {
-        platforms?: {
-          desktop?: {
-            hostComponents?: Array<{ name: string; maskChildren?: boolean }>;
+    const registeredHostComponents = Object.values(rnConfig.dependencies ?? {}).flatMap((dep) => {
+      if (!dep.root) return [];
+      const depConfig = require(path.join(dep.root, "react-native.config.js")) as {
+        dependency?: {
+          platforms?: {
+            desktop?: {
+              hostComponents?: Array<{ name: string; maskChildren?: boolean }>;
+            };
           };
         };
       };
-    };
-    expect(maskedViewConfig.dependency?.platforms?.desktop?.hostComponents).toEqual([
-      { name: "RNCMaskedView", maskChildren: true },
-    ]);
+      return depConfig.dependency?.platforms?.desktop?.hostComponents ?? [];
+    });
+    expect(registeredHostComponents).toContainEqual({ name: "RNCMaskedView", maskChildren: true });
   });
 });

@@ -1,11 +1,11 @@
 import { useEffect, useMemo } from "react";
 import { View } from "react-native";
-import { withUnistyles } from "react-native-unistyles";
-import type { Theme } from "@/styles/theme";
 import {
   DESKTOP_SPLASH_LOGO_SIZE,
   SPLASH_SHIMMER_DURATION_MS,
   SPLASH_SHIMMER_PEAK_WIDTH,
+  type StartupSplashLogoProps,
+  buildWebSplashShimmerGradient,
 } from "./shimmer";
 
 const WEB_SPLASH_SHIMMER_KEYFRAME_ID = "paseo-splash-shimmer-keyframes";
@@ -40,11 +40,7 @@ function ensureWebSplashShimmerKeyframes(): void {
   webSplashShimmerRegistered = true;
 }
 
-const foregroundColorMapping = (theme: Theme) => ({
-  color: theme.colors.foreground,
-});
-
-function WebStartupSplashLogo({ color = "#fafafa" }: { color?: string }) {
+export function StartupSplashLogo({ color }: StartupSplashLogoProps) {
   useEffect(() => {
     ensureWebSplashShimmerKeyframes();
   }, []);
@@ -57,7 +53,7 @@ function WebStartupSplashLogo({ color = "#fafafa" }: { color?: string }) {
       WebkitMaskSize: "contain",
       WebkitMaskRepeat: "no-repeat",
       WebkitMaskPosition: "center",
-      background: `linear-gradient(90deg, ${color} 0%, ${color}88 40%, ${color}FF 50%, ${color}88 60%, ${color} 100%)`,
+      background: buildWebSplashShimmerGradient(color),
       backgroundSize: `${DESKTOP_SPLASH_LOGO_SIZE + SPLASH_SHIMMER_PEAK_WIDTH * 2}px ${DESKTOP_SPLASH_LOGO_SIZE}px`,
       animationName: WEB_SPLASH_SHIMMER_ANIMATION_NAME,
       animationDuration: `${SPLASH_SHIMMER_DURATION_MS}ms`,
@@ -69,5 +65,3 @@ function WebStartupSplashLogo({ color = "#fafafa" }: { color?: string }) {
 
   return <View testID="startup-splash-logo" style={shimmerStyle as never} />;
 }
-
-export const StartupSplashLogo = withUnistyles(WebStartupSplashLogo, foregroundColorMapping);

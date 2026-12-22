@@ -216,7 +216,7 @@ export function StartupSplashScreen({ bootstrapState }: StartupSplashScreenProps
   if (!isError) {
     return (
       <TitlebarDragSurface testID="startup-splash" style={styles.container}>
-        <StartupSplashLogo />
+        <StartupSplashLogo color={theme.colors.foreground} />
       </TitlebarDragSurface>
     );
   }
