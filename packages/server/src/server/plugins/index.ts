@@ -1049,7 +1049,8 @@ export class PluginService {
       this.publishTunnelProviders(pluginId);
     } catch (error) {
       try {
-        this.removeProviderRegistrations(pluginId);
+        // A group start announces the rollback with the rest, never a half-started registry.
+        this.removeProviderRegistrations(pluginId, group?.announceProviders);
         this.removeUsageSources(pluginId);
         await this.removeTunnelProviders(pluginId);
       } finally {
@@ -1348,12 +1349,15 @@ export class PluginService {
     };
   }
 
-  private removeProviderRegistrations(pluginId: string): void {
+  private removeProviderRegistrations(
+    pluginId: string,
+    announce: () => void = () => this.notifyProviderRegistrations(),
+  ): void {
     const ids = this.providerIdsByPlugin.get(pluginId);
     if (!ids) return;
     this.providerIdsByPlugin.delete(pluginId);
     for (const id of ids) this.providers.delete(id);
-    this.notifyProviderRegistrations();
+    announce();
   }
 
   private notifyProviderRegistrations(): void {

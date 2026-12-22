@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import pLimit, { type LimitFunction } from "p-limit";
 import pino from "pino";
 import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -3083,11 +3084,22 @@ describe("startup publication order", () => {
     await Promise.allSettled([starting]);
   }
 
+  // A plugin that launched and gave its slot back has initialized and now waits for its turn.
+  async function waitForTurnQueue(
+    fake: ReturnType<typeof createChildren>,
+    slots: LimitFunction,
+    pluginIds: string[],
+  ): Promise<void> {
+    await expect.poll(() => [...fake.launched].sort(), { timeout: 10_000 }).toEqual(pluginIds);
+    await expect.poll(() => slots.activeCount, { timeout: 10_000 }).toBe(0);
+  }
+
   it("gives a duplicate authentication source to the plugin whose turn comes first", async () => {
     const fake = createChildren((pluginId) => ({
       authenticationSources: [sharedLogin(pluginId)],
     }));
-    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const slots = pLimit(2);
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
     const first = await createPlugin("turn-first", source);
     const second = await createPlugin("turn-second", source);
     const turn = Promise.withResolvers<void>();
@@ -3102,8 +3114,7 @@ describe("startup publication order", () => {
       "Duplicate authentication source: shared-login",
     );
     try {
-      await expect.poll(() => fake.launched.length, { timeout: 10_000 }).toBe(2);
-      await new Promise((resolve) => setImmediate(resolve));
+      await waitForTurnQueue(fake, slots, ["turn-first", "turn-second"]);
       expect(runtime.authentication.list()).toEqual([]);
 
       turn.resolve();
@@ -3120,13 +3131,16 @@ describe("startup publication order", () => {
 
   it("stops a ready plugin that is still waiting for its turn", async () => {
     const fake = createChildren();
-    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const slots = pLimit(1);
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
     const directory = await createPlugin("waiting", source);
     const turn = Promise.withResolvers<void>();
     const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
     const rejected = expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
 
-    await expect.poll(() => runtime.stopPluginById("waiting"), { timeout: 10_000 }).toBe(true);
+    await waitForTurnQueue(fake, slots, ["waiting"]);
+
+    expect(await runtime.stopPluginById("waiting")).toBe(true);
     expect(fake.events).toEqual(["start:child", "shutdown:child", "exit:child"]);
     turn.resolve();
 
@@ -3136,13 +3150,13 @@ describe("startup publication order", () => {
 
   it("stops plugins waiting for their turn when the runtime stops", async () => {
     const fake = createChildren();
-    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const slots = pLimit(1);
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
     const directory = await createPlugin("waiting", source);
     const turn = Promise.withResolvers<void>();
     const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
     const rejected = expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
-    await expect.poll(() => fake.launched, { timeout: 10_000 }).toEqual(["waiting"]);
-    await new Promise((resolve) => setImmediate(resolve));
+    await waitForTurnQueue(fake, slots, ["waiting"]);
 
     await runtime.stopAll();
     expect(fake.events).toEqual(["start:child", "shutdown:child", "exit:child"]);
@@ -3154,13 +3168,13 @@ describe("startup publication order", () => {
 
   it("fails a start whose process exits while it waits for its turn", async () => {
     const fake = createChildren();
-    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const slots = pLimit(1);
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
     const directory = await createPlugin("waiting", source);
     const turn = Promise.withResolvers<void>();
     const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
     const rejected = expect(starting).rejects.toThrow("Plugin process exited: waiting");
-    await expect.poll(() => fake.launched, { timeout: 10_000 }).toEqual(["waiting"]);
-    await new Promise((resolve) => setImmediate(resolve));
+    await waitForTurnQueue(fake, slots, ["waiting"]);
 
     fake.children[0]!.exit();
     turn.resolve();
@@ -3173,25 +3187,22 @@ describe("startup publication order", () => {
     const ids = ["one", "two", "three", "four"];
     const gates = new Map(ids.map((id) => [id, Promise.withResolvers<object>()]));
     const fake = createChildren((pluginId) => gates.get(pluginId)!.promise);
-    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchConcurrency: 2 });
+    const slots = pLimit(2);
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
     const directories = await Promise.all(ids.map((id) => createPlugin(id, source)));
-    const compiled = new Set<string>();
     const cancelled = new Set<string>();
-    const canPublish = (id: string) => () => {
-      compiled.add(id);
-      return !cancelled.has(id);
-    };
+    const canPublish = (id: string) => () => !cancelled.has(id);
     const starts = new Map(
       ids.map((id, index) => [id, runtime.startPlugin(id, directories[index]!, canPublish(id))]),
     );
     const outcomes = Promise.allSettled(starts.values());
     try {
-      await expect.poll(() => compiled.size, { timeout: 10_000 }).toBe(4);
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(fake.launched).toHaveLength(2);
+      // All four have compiled: two hold the slots and two are queued behind them.
+      await expect.poll(() => slots.pendingCount, { timeout: 10_000 }).toBe(2);
+      await expect.poll(() => fake.launched.length, { timeout: 10_000 }).toBe(2);
 
       gates.get(fake.launched[0]!)!.resolve({});
-      await expect.poll(() => fake.launched.length).toBe(3);
+      await expect.poll(() => fake.launched.length, { timeout: 10_000 }).toBe(3);
 
       const queued = ids.find((id) => !fake.launched.includes(id))!;
       cancelled.add(queued);
@@ -3209,7 +3220,7 @@ describe("startup publication order", () => {
 
   it("frees the launch slot while a ready plugin waits for its turn", async () => {
     const fake = createChildren();
-    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchConcurrency: 1 });
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: pLimit(1) });
     const earlier = await createPlugin("earlier", source);
     const later = await createPlugin("later", source);
     const earlierSettled = Promise.withResolvers<void>();

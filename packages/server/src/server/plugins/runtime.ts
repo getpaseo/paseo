@@ -337,7 +337,7 @@ interface PluginRuntimeDependencies {
   spawnChild?: () => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
   /** How many plugin processes may be initializing at once. */
-  launchConcurrency?: number;
+  launchSlots?: LimitFunction;
 }
 
 // Plugin processes use the most memory while initializing, and daemons run under a memory cap.
@@ -544,7 +544,7 @@ export class PluginRuntime {
       logger: this.logger,
     });
     this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
-    this.launchSlots = pLimit(dependencies.launchConcurrency ?? DEFAULT_LAUNCH_CONCURRENCY);
+    this.launchSlots = dependencies.launchSlots ?? pLimit(DEFAULT_LAUNCH_CONCURRENCY);
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
       deliver: (notification) => this.requireSessionHost().sendPluginNotification(notification),

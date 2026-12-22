@@ -173,7 +173,11 @@ function createGatedRuntime(
   const running = new Set<string>();
   const start = async (pluginId: string, publishTurn?: Promise<unknown>) => {
     begun.push(pluginId);
-    await gate(pluginId).promise;
+    await gate(pluginId).promise.catch((error: unknown) => {
+      // A failure belongs to this attempt. The next start of this ID waits for its own outcome.
+      gates.delete(pluginId);
+      throw error;
+    });
     await publishTurn;
     running.add(pluginId);
   };
@@ -2936,24 +2940,39 @@ describe("startup fan-out", () => {
     await service.stopAllPlugins();
   });
 
-  it("gives a configured plugin a built-in's ID only when that built-in fails", async () => {
-    for (const outcome of ["starts", "fails"] as const) {
-      const gated = createGatedRuntime();
-      const service = createService(
-        await createHome(),
-        { core: directory("core") },
-        { runtime: gated.runtime, builtinPlugins: new BuiltinPluginLoader("/builtin", ["core"]) },
-      );
-      const starting = service.start();
-      await expect.poll(() => gated.begun).toEqual(["core"]);
+  async function startSharingBuiltinId() {
+    const gated = createGatedRuntime();
+    const service = createService(
+      await createHome(),
+      { core: directory("core") },
+      { runtime: gated.runtime, builtinPlugins: new BuiltinPluginLoader("/builtin", ["core"]) },
+    );
+    const starting = service.start();
+    await expect.poll(() => gated.begun).toEqual(["core"]);
+    return { gated, service, starting };
+  }
 
-      if (outcome === "starts") gated.finish("core");
-      else gated.fail("core", new Error("built-in exploded"));
-      await starting;
+  it("never starts a configured plugin that has a running built-in's ID", async () => {
+    const { gated, service, starting } = await startSharingBuiltinId();
 
-      expect(gated.begun).toEqual(outcome === "starts" ? ["core"] : ["core", "core"]);
-      await service.stopAllPlugins();
-    }
+    gated.finish("core");
+    await starting;
+
+    expect(gated.begun).toEqual(["core"]);
+    await service.stopAllPlugins();
+  });
+
+  it("starts a configured plugin with a built-in's ID when that built-in fails", async () => {
+    const { gated, service, starting } = await startSharingBuiltinId();
+
+    gated.fail("core", new Error("built-in exploded"));
+    await expect.poll(() => gated.begun, { timeout: 10_000 }).toEqual(["core", "core"]);
+    gated.finish("core");
+    await starting;
+
+    expect(catalogIds(service)).toEqual(["core"]);
+    expect(await service.listPlugins()).toMatchObject([{ id: "core", status: "running" }]);
+    await service.stopAllPlugins();
   });
 
   it("keeps duplicate usage sources and tunnel providers with the plugin listed first", async () => {
@@ -3009,6 +3028,30 @@ describe("startup fan-out", () => {
       ["beta-agent", "core-agent"],
       ["alpha-agent", "beta-agent", "core-agent"],
     ]);
+    await service.stopAllPlugins();
+  });
+
+  it("announces boot providers once when a plugin is rolled back", async () => {
+    const gated = createGatedRuntime(
+      {
+        alpha: agent("alpha-agent", "Alpha"),
+        broken: agent("broken-agent", "Broken"),
+        gamma: agent("gamma-agent", "Gamma"),
+      },
+      // The second claim on a usage source fails after that plugin's provider was added.
+      { usageSources: ["alpha", "broken"] },
+    );
+    for (const id of ["alpha", "broken", "gamma"]) gated.finish(id);
+    const service = createService(
+      await createHome(),
+      { alpha: directory("alpha"), broken: directory("broken"), gamma: directory("gamma") },
+      { runtime: gated.runtime },
+    );
+    const announced = announcedProviderIds(service);
+
+    await service.start();
+
+    expect(announced).toEqual([["alpha-agent", "gamma-agent"]]);
     await service.stopAllPlugins();
   });
 

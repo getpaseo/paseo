@@ -1230,31 +1230,54 @@ it("forks the compiler worker with windowsHide enabled", async () => {
 });
 
 describe("compiler worker pool", () => {
-  // Records every worker forked and the most tasks the workers ever held at once.
-  function observeCompiler(options: { poolSize?: number; onTask?: (worker: number) => void } = {}) {
+  // Says which task it took, then holds it until the test releases it.
+  const holdingWorker = `
+let held;
+process.on("message", (message) => {
+  if (message === "release") return process.send({ kind: "result", value: held });
+  held = message.directory;
+  process.send({ kind: "log", data: { pid: process.pid, task: held }, message: "accepted" });
+});
+`;
+
+  async function createHeldCompiler() {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-compiler-worker-"));
+    temporaryDirectories.push(directory);
+    const modulePath = path.join(directory, "worker.mjs");
+    await writeFile(modulePath, holdingWorker);
     const workers: ChildProcess[] = [];
-    let busy = 0;
-    let peak = 0;
+    const accepted: { pid: number; task: string }[] = [];
+    const compiler = new PluginCompiler({
+      forkWorker: (_modulePath, args, options) => {
+        const worker = fork(modulePath, args, { ...options, execArgv: [] });
+        workers.push(worker);
+        return worker;
+      },
+    });
+    const run = (name: string) =>
+      compiler.run({ kind: "prepare", directory: name, commands: [], environment: {} }, (data) =>
+        accepted.push(data as { pid: number; task: string }),
+      );
+    const workerHolding = (name: string) => {
+      const pid = accepted.find(({ task }) => task === name)?.pid;
+      return workers.find((worker) => worker.pid === pid)!;
+    };
+    const tasks = () => accepted.map(({ task }) => task);
+    return { compiler, workers, run, tasks, workerHolding };
+  }
+
+  // Records every real worker the compiler forks.
+  function observeCompiler(options: { poolSize?: number } = {}) {
+    const workers: ChildProcess[] = [];
     const compiler = new PluginCompiler({
       poolSize: options.poolSize,
       forkWorker: (modulePath, args, forkOptions) => {
         const worker = fork(modulePath, args, forkOptions);
-        const index = workers.push(worker) - 1;
-        const send = worker.send.bind(worker) as (...input: unknown[]) => boolean;
-        worker.send = ((...input: unknown[]) => {
-          busy += 1;
-          peak = Math.max(peak, busy);
-          const sent = send(...input);
-          options.onTask?.(index);
-          return sent;
-        }) as ChildProcess["send"];
-        worker.on("message", (reply: { kind: string }) => {
-          if (reply.kind !== "log") busy -= 1;
-        });
+        workers.push(worker);
         return worker;
       },
     });
-    return { compiler, workers, peak: () => peak };
+    return { compiler, workers };
   }
 
   async function clientTask() {
@@ -1270,19 +1293,25 @@ describe("compiler worker pool", () => {
     return worker.exitCode !== null || worker.signalCode !== null;
   }
 
-  it("runs two tasks in parallel by default and never forks more workers", async () => {
-    const observed = observeCompiler();
-    const task = await clientTask();
+  it("runs two tasks in parallel by default and queues the rest", async () => {
+    const held = await createHeldCompiler();
     try {
-      const results = await Promise.all(
-        Array.from({ length: 5 }, () => observed.compiler.run(task)),
-      );
+      const names = ["one", "two", "three"];
+      const results = names.map((name) => held.run(name));
 
-      expect(results).toEqual(Array.from({ length: 5 }, () => compiled));
-      expect(observed.peak()).toBe(2);
-      expect(observed.workers).toHaveLength(2);
+      await expect.poll(held.tasks, { timeout: 10_000 }).toHaveLength(2);
+      expect(held.workers).toHaveLength(2);
+      expect(held.tasks()).not.toContain("three");
+
+      held.workerHolding("one").send("release");
+      await expect.poll(held.tasks, { timeout: 10_000 }).toContain("three");
+      held.workerHolding("two").send("release");
+      held.workerHolding("three").send("release");
+
+      expect(await Promise.all(results)).toEqual(names);
+      expect(held.workers).toHaveLength(2);
     } finally {
-      await observed.compiler.close();
+      await held.compiler.close();
     }
   }, 30_000);
 
@@ -1290,8 +1319,8 @@ describe("compiler worker pool", () => {
     const observed = observeCompiler({ poolSize: 3 });
     const task = await clientTask();
     try {
-      await observed.compiler.run(task);
-      await observed.compiler.run(task);
+      expect(await observed.compiler.run(task)).toEqual(compiled);
+      expect(await observed.compiler.run(task)).toEqual(compiled);
 
       expect(observed.workers).toHaveLength(1);
     } finally {
@@ -1300,25 +1329,22 @@ describe("compiler worker pool", () => {
   }, 30_000);
 
   it("fails only the task of a worker that crashes and drains the rest", async () => {
-    const observed = observeCompiler({
-      onTask: (worker) => {
-        if (worker === 0) observed.workers[0]!.kill("SIGKILL");
-      },
-    });
-    const task = await clientTask();
+    const held = await createHeldCompiler();
     try {
-      const results = await Promise.allSettled(
-        Array.from({ length: 4 }, () => observed.compiler.run(task)),
-      );
+      const crashed = expect(held.run("crashed")).rejects.toThrow("Plugin compiler worker");
+      const survivor = held.run("survivor");
+      const queued = held.run("queued");
+      await expect.poll(held.tasks, { timeout: 10_000 }).toHaveLength(2);
 
-      expect(results.map(({ status }) => status)).toEqual([
-        "rejected",
-        "fulfilled",
-        "fulfilled",
-        "fulfilled",
-      ]);
+      held.workerHolding("crashed").kill("SIGKILL");
+      await crashed;
+      await expect.poll(held.tasks, { timeout: 10_000 }).toContain("queued");
+      held.workerHolding("survivor").send("release");
+      held.workerHolding("queued").send("release");
+
+      expect(await Promise.all([survivor, queued])).toEqual(["survivor", "queued"]);
     } finally {
-      await observed.compiler.close();
+      await held.compiler.close();
     }
   }, 30_000);
 
