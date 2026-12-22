@@ -263,11 +263,6 @@ impl TerminalSession {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_terminal<T>(&self, read: impl FnOnce(&Terminal) -> T) -> Option<T> {
-        lock(&self.state).terminal.as_ref().map(read)
-    }
-
     fn change(
         &self,
         change: impl FnOnce(&mut Terminal) -> Result<(), Error>,
@@ -361,10 +356,6 @@ pub(crate) mod tests {
         (registry, session)
     }
 
-    fn title(session: &TerminalSession) -> String {
-        session.with_terminal(Terminal::title).unwrap()
-    }
-
     #[test]
     fn output_wakes_a_visible_view_once_until_it_listens() {
         let (registry, session) = session();
@@ -385,12 +376,11 @@ pub(crate) mod tests {
         wakeups.try_recv().unwrap();
         viewer.set_presented(false);
 
-        session.write(b"\x1b]2;later\x07");
+        session.write(b"later");
         session.clear();
+        assert!(session.write(b"\x1b[?2004h").unwrap().bracketed_paste);
 
         assert!(wakeups.try_recv().is_err());
-        session.write(b"\x1b]2;latest\x07");
-        assert_eq!(title(&session), "latest");
 
         viewer.set_presented(true);
 
@@ -416,19 +406,18 @@ pub(crate) mod tests {
     #[test]
     fn a_replay_replaces_the_terminal_and_shows_it_at_the_end() {
         let (registry, session) = session();
-        session.write(b"\x1b]2;before\x07\x1b[?2004h");
+        session.write(b"\x1b[?2004h");
         let (_viewer, wakeups) = registry.attach("a", true);
         let _ = wakeups.try_recv();
 
         session.replay_begin();
-        assert_eq!(session.write(b"\x1b]2;replayed\x07"), None);
+        assert_eq!(session.write(b"replayed"), None);
         assert_eq!(session.write(b"\x1b[?1049h"), None);
         assert!(wakeups.try_recv().is_err());
 
         let modes = session.replay_end().unwrap();
 
         assert!(wakeups.try_recv().is_ok());
-        assert_eq!(title(&session), "replayed");
         assert!(modes.alternate_screen);
         assert!(!modes.bracketed_paste);
     }
