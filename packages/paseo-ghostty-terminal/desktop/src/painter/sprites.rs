@@ -26,7 +26,7 @@ pub enum Sprite {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Corner {
     TopLeft,
     TopRight,
@@ -68,39 +68,55 @@ fn arms(glyph: char) -> Option<[i32; 4]> {
     (arms != [0; 4]).then_some(arms)
 }
 
-pub fn is_sprite(glyph: char) -> bool {
-    matches!(glyph, '\u{256D}'..='\u{2570}' | '\u{2580}'..='\u{259F}') || arms(glyph).is_some()
+/// A character drawn here instead of by the font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// Straight arms from the middle of the cell, as in [`LINES`].
+    Lines([i32; 4]),
+    /// A rounded corner.
+    Arc(Corner),
+    /// A block element, by its code point.
+    Block(u32),
 }
 
-/// The shapes of `glyph` in a cell of `width` by `height` device pixels whose
-/// light lines are `light` thick. Empty for a glyph the font draws.
-pub fn sprites(glyph: char, width: i32, height: i32, light: i32) -> Vec<Sprite> {
-    if let Some(arms) = arms(glyph) {
-        return lines(arms, width, height, light);
+impl Shape {
+    /// `None` for a character the font draws.
+    pub fn of(glyph: char) -> Option<Shape> {
+        match glyph {
+            '╭' => Some(Shape::Arc(Corner::TopLeft)),
+            '╮' => Some(Shape::Arc(Corner::TopRight)),
+            '╯' => Some(Shape::Arc(Corner::BottomRight)),
+            '╰' => Some(Shape::Arc(Corner::BottomLeft)),
+            '\u{2580}'..='\u{259F}' => Some(Shape::Block(u32::from(glyph))),
+            _ => arms(glyph).map(Shape::Lines),
+        }
     }
-    // Where a line of `thickness` starts to sit in the middle.
-    let middle = |extent: i32, thickness: i32| (extent - thickness).div_euclid(2);
-    let (vertical, horizontal) = (middle(width, light), middle(height, light));
-    let arc = |x0, y0, x1, y1, corner| {
-        vec![Sprite::Arc {
-            rect: Rect { x0, y0, x1, y1 },
-            corner,
-            thickness: light,
-        }]
+
+    /// Its parts in a cell of `width` by `height` device pixels whose light
+    /// lines are `light` thick.
+    pub fn sprites(self, width: i32, height: i32, light: i32) -> Vec<Sprite> {
+        match self {
+            Shape::Lines(arms) => lines(arms, width, height, light),
+            Shape::Arc(corner) => vec![arc(corner, width, height, light)],
+            Shape::Block(code) => blocks(code, width, height),
+        }
+    }
+}
+
+fn arc(corner: Corner, width: i32, height: i32, light: i32) -> Sprite {
+    // Where a line starts to sit in the middle.
+    let middle = |extent: i32| (extent - light).div_euclid(2);
+    let (x, y) = (middle(width), middle(height));
+    let (x0, y0, x1, y1) = match corner {
+        Corner::TopLeft => (x, y, width, height),
+        Corner::TopRight => (0, y, x + light, height),
+        Corner::BottomRight => (0, 0, x + light, y + light),
+        Corner::BottomLeft => (x, 0, width, y + light),
     };
-    match glyph {
-        '╭' => arc(vertical, horizontal, width, height, Corner::TopLeft),
-        '╮' => arc(0, horizontal, vertical + light, height, Corner::TopRight),
-        '╯' => arc(
-            0,
-            0,
-            vertical + light,
-            horizontal + light,
-            Corner::BottomRight,
-        ),
-        '╰' => arc(vertical, 0, width, horizontal + light, Corner::BottomLeft),
-        '\u{2580}'..='\u{259F}' => blocks(glyph, width, height),
-        _ => Vec::new(),
+    Sprite::Arc {
+        rect: Rect { x0, y0, x1, y1 },
+        corner,
+        thickness: light,
     }
 }
 
@@ -136,12 +152,11 @@ fn lines(arms: [i32; 4], width: i32, height: i32, light: i32) -> Vec<Sprite> {
     sprites
 }
 
-fn blocks(glyph: char, width: i32, height: i32) -> Vec<Sprite> {
+fn blocks(code: u32, width: i32, height: i32) -> Vec<Sprite> {
     // Rounding the same fraction the same way makes complements meet exactly.
     let x = |eighths: i32| (width * eighths + 4) / 8;
     let y = |eighths: i32| (height * eighths + 4) / 8;
     let (half_x, half_y) = (x(4), y(4));
-    let code = u32::from(glyph);
     let shade = |alpha| {
         vec![Sprite::Fill {
             rect: Rect {
@@ -195,7 +210,9 @@ mod tests {
     use super::*;
 
     fn rects(glyph: char, width: i32, height: i32) -> Vec<Rect> {
-        sprites(glyph, width, height, 1)
+        let shape = Shape::of(glyph).unwrap();
+        shape
+            .sprites(width, height, 1)
             .into_iter()
             .map(|sprite| match sprite {
                 Sprite::Fill { rect, .. } | Sprite::Arc { rect, .. } => rect,
@@ -293,18 +310,13 @@ mod tests {
     }
 
     #[test]
-    fn only_glyphs_with_shapes_are_sprites() {
-        for code in 0x2500..=0x259F {
-            let glyph = char::from_u32(code).unwrap();
-            assert_eq!(
-                is_sprite(glyph),
-                !sprites(glyph, 8, 16, 1).is_empty(),
-                "{glyph}"
-            );
+    fn every_shape_has_parts_and_the_rest_is_left_to_the_font() {
+        for glyph in ('\u{2500}'..='\u{259F}').filter(|glyph| Shape::of(*glyph).is_some()) {
+            assert!(!rects(glyph, 8, 16).is_empty(), "{glyph}");
         }
         // Dashed, double and diagonal lines come from the font.
         for glyph in ['┄', '═', '╱', 'a'] {
-            assert!(!is_sprite(glyph), "{glyph}");
+            assert_eq!(Shape::of(glyph), None, "{glyph}");
         }
     }
 }

@@ -13,6 +13,14 @@ use crate::screen::Screen;
 /// a view for long.
 const WRITE_SLICE: usize = 64 * 1024;
 
+/// Names one render hold of a session. A terminal numbers its own holds from
+/// the start, so this also says which of the session's terminals it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoldId {
+    terminal: u64,
+    hold: u64,
+}
+
 /// The input modes JS follows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReportedModes {
@@ -132,15 +140,15 @@ impl Viewer {
         self.session.screen()
     }
 
-    /// See [`Terminal::render_hold`].
-    pub fn render_hold(&self) -> Option<u64> {
+    /// The hold in progress. See [`Terminal::render_hold`].
+    pub fn render_hold(&self) -> Option<HoldId> {
         self.session.render_hold()
     }
 
-    /// Stops waiting for the frame of hold `number`, and wakes every view to
-    /// paint what there is of it.
-    pub fn release_render_hold(&self, number: u64) {
-        self.session.release_render_hold(number);
+    /// Stops waiting for the frame of hold `id`, and wakes every view to paint
+    /// what there is of it.
+    pub fn release_render_hold(&self, id: HoldId) {
+        self.session.release_render_hold(id);
     }
 
     pub fn session_id(&self) -> &str {
@@ -173,6 +181,8 @@ pub struct TerminalSession {
 #[derive(Default)]
 struct State {
     terminal: Option<Terminal>,
+    /// How many terminals the session has been given.
+    installed: u64,
     /// A replay is rebuilding the terminal.
     replaying: bool,
     /// What views last painted, and keep painting during a replay.
@@ -206,8 +216,11 @@ impl State {
         self.viewers.iter_mut().for_each(ViewerSlot::wake);
     }
 
-    fn render_hold(&self) -> Option<u64> {
-        self.terminal.as_ref()?.render_hold()
+    fn render_hold(&self) -> Option<HoldId> {
+        Some(HoldId {
+            terminal: self.installed,
+            hold: self.terminal.as_ref()?.render_hold()?,
+        })
     }
 
     /// Brings the screen up to date, unless a replay holds it back.
@@ -284,17 +297,17 @@ impl TerminalSession {
         state.screen.clone()
     }
 
-    fn render_hold(&self) -> Option<u64> {
+    fn render_hold(&self) -> Option<HoldId> {
         lock(&self.state).render_hold()
     }
 
-    fn release_render_hold(&self, number: u64) {
+    fn release_render_hold(&self, id: HoldId) {
         let mut state = lock(&self.state);
-        if state.render_hold() != Some(number) {
+        if state.render_hold() != Some(id) {
             return;
         }
         if let Some(terminal) = state.terminal.as_mut() {
-            terminal.release_render_hold(number);
+            terminal.release_render_hold(id.hold);
         }
         if !state.replaying {
             state.repaint();
@@ -316,6 +329,7 @@ impl TerminalSession {
     fn install(&self, terminal: Terminal) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
         state.terminal = Some(terminal);
+        state.installed += 1;
         state.replaying = false;
         state.screen = None;
         state.publish()

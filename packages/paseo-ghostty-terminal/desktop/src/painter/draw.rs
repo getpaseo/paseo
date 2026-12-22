@@ -11,7 +11,7 @@ use paseo_ghostty_vt::{CellWidth, Underline};
 
 use super::metrics::{baseline, Metrics};
 use super::row::{color, Content, Decoration, DecorationKind, RowLayout, RowShaper};
-use super::sprites::{sprites, Corner, Rect, Sprite};
+use super::sprites::{Corner, Rect, Shape, Sprite};
 use super::{CursorShape, Prepared};
 
 impl Prepared {
@@ -94,8 +94,8 @@ impl Prepared {
         // The character under a block cursor, in the background color.
         match Content::of(&cell) {
             Content::Blank => {}
-            Content::Sprite(glyph) => {
-                grid.paint_sprite(glyph, column, line, color(screen.background), window);
+            Content::Sprite(shape) => {
+                grid.paint_sprite(shape, column, line, color(screen.background), window);
             }
             Content::Text(_) => {
                 let shaper = RowShaper {
@@ -158,7 +158,7 @@ impl Grid<'_> {
     fn paint_row(&self, row: &RowLayout, line: usize, window: &mut Window, cx: &mut App) {
         for sprite in &row.sprites {
             self.paint_sprite(
-                sprite.glyph,
+                sprite.shape,
                 sprite.column,
                 line,
                 color(sprite.color),
@@ -202,7 +202,7 @@ impl Grid<'_> {
 
     fn paint_sprite(
         &self,
-        glyph: char,
+        shape: Shape,
         column: u16,
         line: usize,
         color: Hsla,
@@ -218,7 +218,7 @@ impl Grid<'_> {
             })
         };
         let stroke = self.metrics.stroke();
-        for sprite in sprites(glyph, cell.x1 - cell.x0, cell.y1 - cell.y0, stroke) {
+        for sprite in shape.sprites(cell.x1 - cell.x0, cell.y1 - cell.y0, stroke) {
             match sprite {
                 Sprite::Fill { rect, alpha } => {
                     window.paint_quad(fill(place(rect), color.opacity(alpha)));

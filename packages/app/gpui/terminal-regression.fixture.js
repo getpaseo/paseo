@@ -1,6 +1,6 @@
 /* oxlint-disable import/no-unassigned-import, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Minimal terminal native regression scene. */
 import "./bootstrap";
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import { AppRegistry, Pressable, Text, View } from "react-native";
 import {
   GhosttyTerminalView,
@@ -27,6 +27,7 @@ async function createSession(sessionId, cols, rows, output) {
   write(sessionId, output);
 }
 
+const THEMES = { dark: DARK, light: LIGHT };
 // DECSCUSR: the steady block, bar and underline.
 const CURSOR_STYLES = { block: 2, bar: 6, underline: 4 };
 
@@ -39,8 +40,6 @@ function Button({ testID, onPress }) {
 }
 
 function TerminalRegression() {
-  const [theme, setTheme] = useState(DARK);
-
   useEffect(() => {
     void createSession("scene", 80, 24, OUTPUT);
     // A cursor on the "b".
@@ -50,13 +49,6 @@ function TerminalRegression() {
       NativeGhosttyTerminal.destroySession("cursor");
     };
   }, []);
-
-  const switchTheme = () => {
-    const next = theme === DARK ? LIGHT : DARK;
-    setTheme(next);
-    NativeGhosttyTerminal.setTheme("scene", next);
-    NativeGhosttyTerminal.setTheme("cursor", next);
-  };
 
   return (
     <View style={{ flex: 1, padding: 8, gap: 8, backgroundColor: "#808080" }}>
@@ -86,7 +78,16 @@ function TerminalRegression() {
             onPress={() => write("cursor", `${CSI}${style} q`)}
           />
         ))}
-        <Button testID="theme" onPress={switchTheme} />
+        {Object.entries(THEMES).map(([name, theme]) => (
+          <Button
+            key={name}
+            testID={`theme-${name}`}
+            onPress={() => {
+              NativeGhosttyTerminal.setTheme("scene", theme);
+              NativeGhosttyTerminal.setTheme("cursor", theme);
+            }}
+          />
+        ))}
       </View>
     </View>
   );

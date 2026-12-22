@@ -7,7 +7,7 @@ use gpui::{rgb, Hsla, Pixels, ShapedLine, TextRun, WindowTextSystem};
 use paseo_ghostty_vt::{CellWidth, Rgb, Underline};
 
 use super::metrics::Metrics;
-use super::sprites::is_sprite;
+use super::sprites::Shape;
 use crate::screen::{Row, ScreenCell};
 
 /// Columns filled with one color.
@@ -35,7 +35,7 @@ pub struct Decoration {
 #[derive(Debug, PartialEq)]
 pub struct Sprite {
     pub column: u16,
-    pub glyph: char,
+    pub shape: Shape,
     pub color: Rgb,
 }
 
@@ -83,7 +83,7 @@ pub enum Content<'a> {
     /// Nothing: an empty cell, a space or invisible text.
     Blank,
     /// Drawn by [`super::sprites`].
-    Sprite(char),
+    Sprite(Shape),
     /// Drawn by the font.
     Text(&'a str),
 }
@@ -93,11 +93,11 @@ impl<'a> Content<'a> {
         if cell.style.invisible {
             return Content::Blank;
         }
-        match only_character(cell.text) {
-            Some(' ') => Content::Blank,
-            Some(glyph) if is_sprite(glyph) => Content::Sprite(glyph),
-            _ if cell.text.is_empty() => Content::Blank,
-            _ => Content::Text(cell.text),
+        match cell.text {
+            "" | " " => Content::Blank,
+            text => only_character(text)
+                .and_then(Shape::of)
+                .map_or(Content::Text(text), Content::Sprite),
         }
     }
 }
@@ -165,11 +165,11 @@ impl RowShaper<'_> {
                         batch.text.push(' ');
                     }
                 }
-                Content::Sprite(glyph) => {
+                Content::Sprite(shape) => {
                     self.flush(batch.take(), &mut layout.text);
                     layout.sprites.push(Sprite {
                         column: cell.column,
-                        glyph,
+                        shape,
                         color: text_color,
                     });
                 }

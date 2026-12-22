@@ -10,7 +10,7 @@ use gpui::{
 use paseo_ghostty_vt::CursorPosition;
 
 use crate::painter::{cursor_mark, FontSpec, Painter, Prepared};
-use crate::session::{SessionRegistry, Viewer};
+use crate::session::{HoldId, SessionRegistry, Viewer};
 
 /// The shortest time between two repaints of a view, however fast output arrives.
 pub const WAKE_INTERVAL: Duration = Duration::from_millis(4);
@@ -34,7 +34,7 @@ pub struct TerminalSurface {
 }
 
 struct Hold {
-    number: u64,
+    id: HoldId,
     _timeout: Task<()>,
 }
 
@@ -136,26 +136,25 @@ impl TerminalSurface {
         }
         let held = self.viewer.render_hold();
         // Nothing new can show while the same hold lasts.
-        if held.is_some() && held == self.hold.as_ref().map(|hold| hold.number) {
+        if held.is_some() && held == self.hold.as_ref().map(|hold| hold.id) {
             return;
         }
-        self.hold = held.map(|number| Hold::time(number, cx));
+        self.hold = held.map(|id| Hold::time(id, cx));
         cx.notify();
     }
 }
 
 impl Hold {
-    /// Releases hold `number` after [`SYNC_TIMEOUT`], unless dropped first.
-    fn time(number: u64, cx: &mut Context<TerminalSurface>) -> Hold {
+    /// Releases hold `id` after [`SYNC_TIMEOUT`], unless dropped first.
+    fn time(id: HoldId, cx: &mut Context<TerminalSurface>) -> Hold {
         let timeout = cx.spawn(async move |surface, cx| {
             cx.background_executor().timer(SYNC_TIMEOUT).await;
             let _ = surface.update(cx, |surface, _| {
-                surface.hold = None;
-                surface.viewer.release_render_hold(number);
+                surface.viewer.release_render_hold(id);
             });
         });
         Hold {
-            number,
+            id,
             _timeout: timeout,
         }
     }

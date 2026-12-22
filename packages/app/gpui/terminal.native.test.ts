@@ -1,5 +1,6 @@
 // Pixel checks of the terminal painter in the real renderer, over
-// terminal-regression.fixture.js. The tests share one window.
+// terminal-regression.fixture.js. The tests share one window, so each starts it
+// over in the dark theme with no cursor focused.
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
@@ -108,6 +109,15 @@ async function click(testID: string) {
   await driver.click((await driver.nodeWithId(testID, true)).tag);
 }
 
+/** Whether the scene's blank cells and full blocks have the theme's colors. */
+async function themed(theme: Theme) {
+  const image = await capture("scene");
+  return (
+    solid(image, cells(70, 3, 8), rgb(theme.background)) &&
+    solid(image, cells(0, 13, 30, 2), rgb(theme.foreground))
+  );
+}
+
 async function screenshot(name: string) {
   mkdirSync(artifacts, { recursive: true });
   writeFileSync(path.join(artifacts, `${name}.png`), (await driver.captureWindow()).bytes);
@@ -135,6 +145,9 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal painter", () =
   // Not in beforeAll: the driver's captures poll, which only a test may do.
   beforeEach(async () => {
     if (!cell) await measureGrid();
+    await click("theme-dark");
+    await click("scene");
+    await expect.poll(() => themed(DARK)).toBe(true);
   });
 
   test("paints its grid from the top left corner", () => {
@@ -333,14 +346,7 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal painter", () =
   });
 
   test("repaints in the new theme", async () => {
-    await click("theme");
-    const themed = async (theme: Theme) => {
-      const image = await capture("scene");
-      return (
-        solid(image, cells(70, 3, 8), rgb(theme.background)) &&
-        solid(image, cells(0, 13, 30, 2), rgb(theme.foreground))
-      );
-    };
+    await click("theme-light");
     await expect.poll(() => themed(LIGHT)).toBe(true);
     await screenshot("light");
 
@@ -351,8 +357,5 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal painter", () =
     }
     // Program-chosen colors do not follow the theme.
     expect(solid(image, cells(0, 0, 40), [255, 0, 255])).toBe(true);
-
-    await click("theme");
-    await expect.poll(() => themed(DARK)).toBe(true);
   });
 });

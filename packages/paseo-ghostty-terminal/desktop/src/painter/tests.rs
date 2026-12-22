@@ -2,6 +2,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use paseo_ghostty_vt::{Palette, Terminal, Underline};
 
 use super::row::{DecorationKind, Fill, RowLayout};
+use super::sprites::Shape;
 use super::*;
 use crate::session::tests::options;
 
@@ -162,12 +163,13 @@ fn box_and_block_characters_are_not_shaped(cx: &mut TestAppContext) {
 
     let row = fixture.first_row("a│█b");
 
-    let sprites: Vec<(u16, char)> = row
+    let sprites: Vec<(u16, Shape)> = row
         .sprites
         .iter()
-        .map(|sprite| (sprite.column, sprite.glyph))
+        .map(|sprite| (sprite.column, sprite.shape))
         .collect();
-    assert_eq!(sprites, [(1, '│'), (2, '█')]);
+    let shape = |glyph| Shape::of(glyph).unwrap();
+    assert_eq!(sprites, [(1, shape('│')), (2, shape('█'))]);
     assert_eq!(runs(&row), [(0, "a"), (3, "b")]);
 }
 

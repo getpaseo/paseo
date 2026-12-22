@@ -80,6 +80,12 @@ impl Prepared {
     pub fn cursor(&self) -> Cursor {
         self.screen.cursor
     }
+
+    /// What this frame shows.
+    #[cfg(test)]
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
 }
 
 impl Painter {
