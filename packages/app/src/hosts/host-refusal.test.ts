@@ -57,6 +57,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
       secondaryActions: [],
+      canRemoveHost: false,
     });
 
     const incorrectPassword = resolveHostRefusal({
@@ -75,6 +76,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
       secondaryActions: [],
+      canRemoveHost: false,
     });
 
     const incompatibleDesktop = resolveHostRefusal({
@@ -94,6 +96,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Update required",
       primaryAction: { kind: "update_app" },
       secondaryActions: [],
+      canRemoveHost: false,
     });
 
     const incompatibleWeb = resolveHostRefusal({
@@ -125,6 +128,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
       secondaryActions: [],
+      canRemoveHost: false,
     });
     expect(isPasswordRefusal({ reason: "password_expired", accepts: ["password"] })).toBe(true);
   });
@@ -148,6 +152,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Update required",
       primaryAction: { kind: "update_app" },
       secondaryActions: [],
+      canRemoveHost: false,
     });
     expect(
       isPasswordRefusal({ reason: "pairing_required", accepts: ["invite"] }, ["password"]),
@@ -177,6 +182,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Pairing required",
       primaryAction: { kind: "scan_qr" },
       secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }, { kind: "retry" }],
+      canRemoveHost: false,
     });
 
     const desktop = resolveHostRefusal({
@@ -196,6 +202,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Pairing required",
       primaryAction: { kind: "pair_link" },
       secondaryActions: [{ kind: "enter_password" }, { kind: "retry" }],
+      canRemoveHost: false,
     });
   });
 
@@ -216,6 +223,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Refused",
       primaryAction: { kind: "retry" },
       secondaryActions: [],
+      canRemoveHost: false,
     });
 
     const withoutMessage = resolveHostRefusal({
@@ -233,6 +241,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Refused",
       primaryAction: { kind: "retry" },
       secondaryActions: [],
+      canRemoveHost: false,
     });
   });
 
@@ -259,6 +268,7 @@ describe("resolveHostRefusal", () => {
         shortStatus: "Access revoked",
         primaryAction: { kind: "pair_link" },
         secondaryActions: [],
+        canRemoveHost: true,
       });
     });
 
@@ -284,6 +294,7 @@ describe("resolveHostRefusal", () => {
         shortStatus: "Invite required",
         primaryAction: { kind: "pair_link" },
         secondaryActions: [{ kind: "retry" }],
+        canRemoveHost: true,
       });
       expect(resolve("auth_required", ["device_auth", "invite", "password"])).toMatchObject({
         title: "Invite required",
@@ -334,7 +345,19 @@ describe("resolveHostRefusal", () => {
         shortStatus: "Invite required",
         primaryAction: { kind: "pair_link" },
         secondaryActions: [],
+        canRemoveHost: false,
       });
+    });
+
+    it.each([
+      ["account_revoked", true],
+      ["credential_revoked", true],
+      ["auth_required", true],
+      ["invite_used", false],
+      ["incorrect_password", false],
+      ["something_new", false],
+    ])("offers to remove the host after %s: %s", (reason, offered) => {
+      expect(resolve(reason, ["device_auth", "invite", "password"]).canRemoveHost).toBe(offered);
     });
 
     it("says a revoked device had its access removed", () => {
@@ -345,6 +368,7 @@ describe("resolveHostRefusal", () => {
         shortStatus: "Access revoked",
         primaryAction: { kind: "pair_link" },
         secondaryActions: [],
+        canRemoveHost: true,
       });
     });
 
@@ -463,6 +487,7 @@ describe("resolveHostRefusal", () => {
         shortStatus: "Password required",
         primaryAction: { kind: "enter_password" },
         secondaryActions: [],
+        canRemoveHost: true,
       });
     });
 

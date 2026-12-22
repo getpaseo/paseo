@@ -6,12 +6,10 @@ import { StyleSheet } from "react-native-unistyles";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import type { BarcodeScanningResult, BarcodeSettings } from "expo-camera";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
-import { describeWrongHostLink, linkHostName } from "./direct-connection";
+import { describeWrongHostLink } from "./direct-connection";
 import type { PairingHostScope } from "./model";
 import { openPairScan, type PairScanState } from "./pair-scan-model";
-import { getIsElectron, isWeb } from "@/constants/platform";
-import { resolveHostRefusal } from "@/hosts/host-refusal";
-import { HostRefusalBody } from "@/hosts/host-refusal-body";
+import { isWeb } from "@/constants/platform";
 import { PairLinkModal } from "./pair-link-modal";
 import { Button } from "@/components/ui/button";
 
@@ -84,12 +82,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     textAlign: "center",
     fontSize: theme.fontSize.base,
-  },
-  refusalBox: {
-    marginTop: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    alignItems: "center",
-    gap: theme.spacing[1],
   },
   permissionCard: {
     marginTop: theme.spacing[6],
@@ -214,7 +206,7 @@ export function PairScanContent({
               {scanState.status === "pairing" ? (
                 <Text style={styles.helperText}>{t("pairing.scan.pairing")}</Text>
               ) : null}
-              <PairScanStoppedError scanState={scanState} scope={scope} />
+              <PairScanWrongHost scanState={scanState} scope={scope} />
               {scanState.status === "stopped" ? (
                 <Button
                   style={styles.scanAgainButton}
@@ -229,10 +221,10 @@ export function PairScanContent({
         )}
       </View>
       <PairLinkModal
-        visible={scanState.status === "passwordRequired"}
-        resume={scanState.status === "passwordRequired" ? scanState.resume : undefined}
+        visible={scanState.status === "unpaired"}
+        resume={scanState.status === "unpaired" ? scanState.resume : undefined}
         scope={scope}
-        onClose={scan.closePassword}
+        onClose={scan.closeSheet}
         onSaved={savePasswordPairing}
       />
     </View>
@@ -241,7 +233,7 @@ export function PairScanContent({
 
 const BARCODE_SCANNER_SETTINGS: BarcodeSettings = { barcodeTypes: ["qr"] };
 
-function PairScanStoppedError({
+function PairScanWrongHost({
   scanState,
   scope,
 }: {
@@ -250,39 +242,15 @@ function PairScanStoppedError({
 }) {
   const { t } = useTranslation();
   const hosts = useHosts();
-  if (scanState.status !== "stopped") return null;
-  if (scanState.helloRejection) {
-    const presentation = resolveHostRefusal({
-      rejection: scanState.helloRejection,
-      hostName: scope?.hostLabel ?? linkHostName(scanState.link ?? "", hosts, t),
-      t,
-      canUpdateApp: getIsElectron(),
-      canScanQr: !isWeb,
-    });
-    return (
-      <View style={styles.refusalBox} testID="pair-scan-refusal">
-        <Text style={styles.helperText}>{presentation.title}</Text>
-        <HostRefusalBody
-          presentation={presentation}
-          centered
-          numberOfLines={3}
-          testIDPrefix="pair-scan-refusal"
-        />
-      </View>
-    );
-  }
-  const message = scanState.wrongHost
-    ? describeWrongHostLink({
+  if (scanState.status !== "stopped" || !scanState.wrongHost) return null;
+  return (
+    <Text style={styles.helperText} dataDetectorType="none">
+      {describeWrongHostLink({
         serverId: scanState.wrongHost.serverId,
         hostLabel: scope?.hostLabel ?? t("pairing.unknownHost"),
         hosts,
         t,
-      })
-    : scanState.error;
-  if (!message) return null;
-  return (
-    <Text style={styles.helperText} dataDetectorType="none">
-      {message}
+      })}
     </Text>
   );
 }

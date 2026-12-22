@@ -28,20 +28,7 @@ export function HostConfirmationSheet() {
     <AdaptiveModalSheet header={header} visible onClose={cancel} testID="host-confirmation">
       <Text style={styles.confirmText}>{describeRequest(pending, t)}</Text>
       <SettingsCard>
-        {pending.kind === "newHost" ? (
-          <DetailRow
-            label={t("pairing.hostConfirmation.hostLabel")}
-            value={pending.serverId}
-            testID="host-confirmation-server-id"
-          />
-        ) : (
-          <DetailRow
-            label={t("pairing.hostConfirmation.savedHostLabel")}
-            value={formatSavedHost(pending.savedLabel, pending.serverId)}
-            testID="host-confirmation-saved-host"
-          />
-        )}
-        {"directEndpoint" in pending ? (
+        {pending.kind === "directInvite" ? (
           <DetailRow
             label={t("pairing.hostConfirmation.addressLabel")}
             value={pending.directEndpoint}
@@ -106,12 +93,25 @@ export function HostConfirmationSheet() {
   );
 }
 
-type RelayConfirmationRequest = Exclude<HostConfirmationRequest, { directEndpoint: string }>;
+type RelayConfirmationRequest = Exclude<HostConfirmationRequest, { kind: "directInvite" }>;
 
 function RelayDetailRows({ request }: { request: RelayConfirmationRequest }) {
   const { t } = useTranslation();
   return (
     <>
+      {request.kind === "newHost" ? (
+        <DetailRow
+          label={t("pairing.hostConfirmation.hostLabel")}
+          value={request.serverId}
+          testID="host-confirmation-server-id"
+        />
+      ) : (
+        <DetailRow
+          label={t("pairing.hostConfirmation.savedHostLabel")}
+          value={formatSavedHost(request.savedLabel, request.serverId)}
+          testID="host-confirmation-saved-host"
+        />
+      )}
       {request.kind === "keyChanged" ? (
         <DetailRow
           label={t("pairing.hostConfirmation.keyChanged.savedKeyLabel")}
@@ -152,6 +152,9 @@ function describeRequest(request: HostConfirmationRequest, t: TFunction): string
   }
   if (request.kind === "changedConnection") {
     return t("pairing.hostConfirmation.descriptionChanged");
+  }
+  if (request.kind === "directInvite") {
+    return t("pairing.hostConfirmation.directInvite.description");
   }
   return t("pairing.hostConfirmation.description");
 }

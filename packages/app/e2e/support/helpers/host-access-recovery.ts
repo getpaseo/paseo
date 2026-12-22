@@ -1,9 +1,11 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { buildConnectionOffer, encodeConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { buildNewWorkspaceRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
 import {
   cancelHostConfirmation,
   connectToConfirmedHost,
   hostConfirmation,
+  reopenPairingLinkWithSavedHosts,
 } from "./host-confirmation";
 import type { HostInvite } from "./host-access-cli";
 import { openSettings } from "./app";
@@ -12,14 +14,7 @@ import { openClientHostSettings } from "./settings";
 
 /** Opens an app invite link the way the browser does when someone taps it in a message. */
 export async function openInviteLink(page: Page, invite: HostInvite): Promise<void> {
-  // Keep the hosts saved so far: the fixture otherwise replaces them on every document load.
-  for (const target of ["/", `/settings/general${invite.offerFragment}`]) {
-    await page.evaluate(() => {
-      const nonce = localStorage.getItem("@paseo:e2e-seed-nonce");
-      if (nonce) localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
-    });
-    await page.goto(target);
-  }
+  await reopenPairingLinkWithSavedHosts(page, `/settings/general${invite.offerFragment}`);
 }
 
 /** A link to a host this app has never saved asks before connecting. */
@@ -128,14 +123,15 @@ export async function openPasteLinkFromRefusal(page: Page): Promise<void> {
 }
 
 export async function expectLinkForAnotherHostRejected(page: Page): Promise<void> {
-  const offer = {
-    v: 2,
+  const offer = buildConnectionOffer({
     serverId: "srv_someone_else",
     daemonPublicKeyB64: "c29tZW9uZUVsc2VzS2V5",
-    relay: { endpoint: "127.0.0.1:59998", useTls: false },
-  };
-  const encoded = Buffer.from(JSON.stringify(offer), "utf8").toString("base64url");
-  await page.getByTestId("pair-link-input").fill(`https://app.paseo.sh/#offer=${encoded}`);
+    endpoint: "127.0.0.1:59998",
+    useTls: false,
+  });
+  await page
+    .getByTestId("pair-link-input")
+    .fill(`https://app.paseo.sh/#offer=${encodeConnectionOffer(offer)}`);
   await page.getByTestId("pair-link-submit").click();
   await expect(page.getByTestId("pair-link-modal")).toContainText(
     /This link is for another host, not .+\./,

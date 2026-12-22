@@ -2488,6 +2488,9 @@ export const en = {
     },
     hostConfirmation: {
       addressLabel: "Address",
+      directInvite: {
+        description: "If you already saved this host, this replaces your login on it.",
+      },
       replaceLogin: {
         title: "Replace your login?",
         description: "Opening this link replaces your current login on “{{label}}”.",
@@ -4086,7 +4089,7 @@ export const en = {
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "Remove {{name}}? This will delete its saved connections.",
           confirmRevokeMessage:
-            "This deletes the saved connections for {{name}} and revokes this device's access.",
+            "This deletes the saved connections for {{name}} and tries to revoke this device's access.",
           leaveAction: "Leave host",
           leaveTitle: "Leave host",
           localConfirmMessage:

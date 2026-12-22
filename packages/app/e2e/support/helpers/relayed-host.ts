@@ -32,3 +32,25 @@ export async function startRelayedHost(
     },
   };
 }
+
+/** Two relayed hosts for one test. A failed start or close never leaves the other running. */
+export async function startRelayedHostPair(
+  serverIds: readonly [string, string],
+): Promise<{ first: RelayedHost; second: RelayedHost; close(): Promise<void> }> {
+  const first = await startRelayedHost(serverIds[0]);
+  const second = await startRelayedHost(serverIds[1]).catch(async (error: unknown) => {
+    await first.close();
+    throw error;
+  });
+  return {
+    first,
+    second,
+    async close() {
+      try {
+        await second.close();
+      } finally {
+        await first.close();
+      }
+    },
+  };
+}

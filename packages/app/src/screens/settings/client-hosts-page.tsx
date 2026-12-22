@@ -20,12 +20,11 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { SignedInAccountSection } from "@/devices/access";
 import type { EnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
-import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { resolveHostIcon } from "@/hosts/appearance";
 import { describeDisplayedConnection, describeHostConnection } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
-import { RemoveHostSheet, useRemovalRevokesAccess } from "@/hosts/remove-host-sheet";
+import { RemoveHostSheet, useHostRemoval } from "@/hosts/remove-host-sheet";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { useHostMutations, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
@@ -388,19 +387,14 @@ function ClientHostRoutesSection({
 
 function RemoveClientHostSection({
   host,
-  isLocalDaemon,
   onRemoved,
 }: {
   host: HostProfile;
-  isLocalDaemon: boolean;
   onRemoved?: () => void;
 }) {
   const { t } = useTranslation();
-  const { data: daemonStatusData } = useDaemonStatus();
   const [isConfirming, setIsConfirming] = useState(false);
-  const revokesAccess = useRemovalRevokesAccess(host.serverId);
-  const stopsOwnedDaemon = isLocalDaemon && daemonStatusData?.status?.ownedByDesktop === true;
-  const leaves = revokesAccess && !isLocalDaemon;
+  const { isLocalDaemon, stopsOwnedDaemon, leaves } = useHostRemoval(host.serverId);
 
   const handleOpenConfirm = useCallback(() => setIsConfirming(true), []);
   const handleCloseConfirm = useCallback(() => setIsConfirming(false), []);
@@ -436,12 +430,7 @@ function RemoveClientHostSection({
       </SettingsCard>
 
       {isConfirming ? (
-        <RemoveHostSheet
-          host={host}
-          isLocalDaemon={isLocalDaemon}
-          onClose={handleCloseConfirm}
-          onRemoved={onRemoved}
-        />
+        <RemoveHostSheet host={host} onClose={handleCloseConfirm} onRemoved={onRemoved} />
       ) : null}
     </SettingsSection>
   );
@@ -516,11 +505,7 @@ export function ClientHostDetailPage({
       <SignedInAccountSection serverId={serverId} />
       <ClientHostRoutesSection host={host} isLocalHost={isLocalDaemon} onAddHost={onAddHost} />
       <HostAppearanceSection host={host} />
-      <RemoveClientHostSection
-        host={host}
-        isLocalDaemon={isLocalDaemon}
-        onRemoved={onHostRemoved}
-      />
+      <RemoveClientHostSection host={host} onRemoved={onHostRemoved} />
     </View>
   );
 }

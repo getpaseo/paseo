@@ -2491,6 +2491,9 @@ export const ar: TranslationResources = {
     },
     hostConfirmation: {
       addressLabel: "العنوان",
+      directInvite: {
+        description: "إذا كنت قد حفظت هذا المضيف من قبل، فسيحل هذا محل تسجيل دخولك إليه.",
+      },
       replaceLogin: {
         title: "هل تريد استبدال تسجيل دخولك؟",
         description: "سيؤدي فتح هذا الرابط إلى استبدال تسجيل دخولك الحالي على “{{label}}”.",
@@ -3981,7 +3984,8 @@ export const ar: TranslationResources = {
           localHint: "Removes localhost from this device and stops the built-in daemon",
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "إزالة{{name}}؟ سيؤدي هذا إلى حذف اتصالاته المحفوظة.",
-          confirmRevokeMessage: "سيتم حذف الاتصالات المحفوظة لـ {{name}} وإلغاء وصول هذا الجهاز.",
+          confirmRevokeMessage:
+            "سيتم حذف الاتصالات المحفوظة لـ {{name}} ومحاولة إلغاء وصول هذا الجهاز.",
           leaveAction: "مغادرة المضيف",
           leaveTitle: "مغادرة المضيف",
           localConfirmMessage:

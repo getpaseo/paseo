@@ -2521,6 +2521,9 @@ export const es: TranslationResources = {
     },
     hostConfirmation: {
       addressLabel: "Dirección",
+      directInvite: {
+        description: "Si ya guardaste este host, esto reemplaza tu sesión en él.",
+      },
       replaceLogin: {
         title: "¿Sustituir tu sesión?",
         description: "Abrir este enlace sustituye tu sesión actual en “{{label}}”.",
@@ -3993,7 +3996,7 @@ export const es: TranslationResources = {
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "¿Quitar{{name}}? Esto eliminará sus conexiones guardadas.",
           confirmRevokeMessage:
-            "Se borrarán las conexiones guardadas de {{name}} y se revocará el acceso de este dispositivo.",
+            "Se borrarán las conexiones guardadas de {{name}} y se intentará revocar el acceso de este dispositivo.",
           leaveAction: "Salir del host",
           leaveTitle: "Salir del host",
           localConfirmMessage:

@@ -3,14 +3,13 @@ import type { ConnectionLinkImport, LinkPairing } from "@/runtime/host-runtime";
 import { openPairScan, type PairScanModel } from "./pair-scan-model";
 
 const LINK = "https://app.paseo.sh/#offer=abc";
-const PASSWORD = { reason: "password_required", accepts: ["password"] };
 const PAIRING: LinkPairing = {
   submit: async () => ({ status: "cancelled" }),
-  submitDirectInvite: async () => ({ status: "cancelled" }),
+  submitDirect: async () => ({ status: "cancelled" }),
 };
 
 /** The host runtime's side of a scan: each import resolves with the next queued outcome. */
-function createScanner(outcomes: Array<ConnectionLinkImport | Error>) {
+function createScanner(outcomes: ConnectionLinkImport[]) {
   const imports: string[] = [];
   const connected: string[] = [];
   const scan = openPairScan({
@@ -18,7 +17,6 @@ function createScanner(outcomes: Array<ConnectionLinkImport | Error>) {
       imports.push(link);
       const outcome = outcomes.shift();
       if (!outcome) throw new Error("No outcome queued for this import");
-      if (outcome instanceof Error) throw outcome;
       return outcome;
     },
     onConnected: (serverId) => connected.push(serverId),
@@ -42,7 +40,7 @@ describe("openPairScan", () => {
     scan.scan(LINK);
     await Promise.resolve();
     expect(imports).toEqual([LINK]);
-    expect(scan.getState()).toEqual({ status: "stopped", error: null });
+    expect(scan.getState()).toEqual({ status: "stopped" });
 
     scan.scanAgain();
     scan.scan(LINK);
@@ -84,54 +82,31 @@ describe("openPairScan", () => {
     expect(connected).toEqual(["srv_direct"]);
   });
 
-  it("ends the attempt when the password prompt closes", async () => {
-    const { scan, imports } = createScanner([
-      { status: "password_required", link: LINK, pairing: PAIRING, helloRejection: PASSWORD },
-    ]);
+  it.each([
+    {
+      status: "password_required",
+      helloRejection: { reason: "password_required", accepts: ["password"] },
+    },
+    { status: "refused", helloRejection: { reason: "invite_used", accepts: ["invite"] } },
+    { status: "failed", message: "Server disconnected" },
+  ] as const)(
+    "opens the pairing sheet on a code that did not connect ($status), until it closes",
+    async (failure) => {
+      const resume = { link: LINK, pairing: PAIRING, failure };
+      const { scan, imports } = createScanner([{ status: "unpaired", resume }]);
 
-    scan.scan(LINK);
-    await settled(scan);
-    expect(scan.getState()).toEqual({
-      status: "passwordRequired",
-      resume: { link: LINK, pairing: PAIRING, helloRejection: PASSWORD },
-    });
-    scan.scan(LINK);
+      scan.scan(LINK);
+      await settled(scan);
+      expect(scan.getState()).toEqual({ status: "unpaired", resume });
+      scan.scan(LINK);
 
-    scan.closePassword();
-    scan.scan(LINK);
+      scan.closeSheet();
+      scan.scan(LINK);
 
-    expect(scan.getState()).toEqual({ status: "stopped", error: null });
-    expect(imports).toEqual([LINK]);
-  });
-
-  it("stops with the error when an attempt fails", async () => {
-    const { scan, imports } = createScanner([new Error("Server disconnected")]);
-
-    scan.scan(LINK);
-    await settled(scan);
-    scan.scan(LINK);
-
-    expect(scan.getState()).toEqual({ status: "stopped", error: "Server disconnected" });
-    expect(imports).toEqual([LINK]);
-  });
-
-  it("shows why a host refused the code instead of asking for a password", async () => {
-    const helloRejection = { reason: "invite_used", accepts: ["invite"] };
-    const { scan, imports } = createScanner([
-      { status: "refused", link: LINK, pairing: PAIRING, helloRejection },
-    ]);
-
-    scan.scan(LINK);
-    await settled(scan);
-
-    expect(scan.getState()).toEqual({
-      status: "stopped",
-      error: null,
-      helloRejection,
-      link: LINK,
-    });
-    expect(imports).toEqual([LINK]);
-  });
+      expect(scan.getState()).toEqual({ status: "stopped" });
+      expect(imports).toEqual([LINK]);
+    },
+  );
 
   it("says a code is for another host than the one the scan was opened for", async () => {
     const { scan } = createScanner([{ status: "wrong_host", serverId: "srv_other" }]);
@@ -141,7 +116,6 @@ describe("openPairScan", () => {
 
     expect(scan.getState()).toEqual({
       status: "stopped",
-      error: null,
       wrongHost: { serverId: "srv_other" },
     });
   });

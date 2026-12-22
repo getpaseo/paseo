@@ -7,19 +7,30 @@ import { Button } from "@/components/ui/button";
 import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
+import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { useHostMutations, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
 
 const FLEX_1_STYLE = { flex: 1 };
 
-/** Whether removing this host now also revokes the credential this device is signed in with. */
-export function useRemovalRevokesAccess(serverId: string): boolean {
+/** What removing a host does right now, so every entry to it reads the same. */
+export function useHostRemoval(serverId: string) {
+  const isLocalDaemon = useIsLocalDaemon(serverId);
+  const { data: daemonStatusData } = useDaemonStatus();
   const isOnline = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
   const credentialId = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.currentCredentialId ?? null,
   );
-  return isOnline && credentialId !== null;
+  const revokesAccess = isOnline && credentialId !== null;
+  return {
+    isLocalDaemon,
+    /** It also tries to revoke the credential this device is signed in with. */
+    revokesAccess,
+    stopsOwnedDaemon: isLocalDaemon && daemonStatusData?.status?.ownedByDesktop === true,
+    /** The user reads it as leaving someone else's host. */
+    leaves: revokesAccess && !isLocalDaemon,
+  };
 }
 
 /**
@@ -28,12 +39,10 @@ export function useRemovalRevokesAccess(serverId: string): boolean {
  */
 export function RemoveHostSheet({
   host,
-  isLocalDaemon,
   onClose,
   onRemoved,
 }: {
   host: HostProfile;
-  isLocalDaemon: boolean;
   onClose: () => void;
   onRemoved?: () => void;
 }) {
@@ -42,10 +51,8 @@ export function RemoveHostSheet({
   const { updateSettings } = useDesktopSettings();
   const { data: daemonStatusData, setStatus } = useDaemonStatus();
   const [isRemoving, setIsRemoving] = useState(false);
-  const revokesAccess = useRemovalRevokesAccess(host.serverId);
+  const { isLocalDaemon, revokesAccess, stopsOwnedDaemon, leaves } = useHostRemoval(host.serverId);
   const daemonStatus = daemonStatusData?.status ?? null;
-  const stopsOwnedDaemon = isLocalDaemon && daemonStatus?.ownedByDesktop === true;
-  const leaves = revokesAccess && !isLocalDaemon;
 
   const actionLabel = leaves
     ? t("settings.host.daemon.remove.leaveAction")

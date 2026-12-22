@@ -5620,10 +5620,7 @@ describe("HostRuntimeStore", () => {
     const offerUrl = encodeOfferUrl(makeOffer());
     const relayLink = "relay://relay.example:443/srv_relay?key=AAAA&ssl=true";
 
-    // `#offer=` in the app URL, then a QR scan, then the pair-link and add-host modals.
-    await expect(store.importConnectionLink(offerUrl)).resolves.toEqual({
-      status: "cancelled",
-    });
+    // A link from outside the app, then the pair-link and add-host modals.
     await expect(store.importConnectionLink(offerUrl)).resolves.toEqual({
       status: "cancelled",
     });
@@ -5635,7 +5632,7 @@ describe("HostRuntimeStore", () => {
     });
 
     expect(requests).toEqual([
-      ...Array.from({ length: 3 }, () => ({
+      ...Array.from({ length: 2 }, () => ({
         id: expect.any(Number),
         serverId: "srv_offer",
         keyFingerprint: "pkte stof fer",
@@ -5662,10 +5659,6 @@ describe("HostRuntimeStore", () => {
     await store.beginLinkPairing().submit(offerUrl);
     expect(requests).toHaveLength(1);
 
-    await expect(store.importConnectionLink(offerUrl)).resolves.toEqual({
-      status: "connected",
-      serverId: "srv_offer",
-    });
     await expect(store.importConnectionLink(offerUrl)).resolves.toEqual({
       status: "connected",
       serverId: "srv_offer",
@@ -6314,11 +6307,14 @@ describe("HostRuntimeStore", () => {
     const link = "relay://relay.example:443/srv_pair?key=AAAA&ssl=true";
 
     const outcome = await store.importConnectionLink(link);
-    expect(outcome).toMatchObject({ status: "password_required", link });
+    expect(outcome).toMatchObject({
+      status: "unpaired",
+      resume: { link, failure: { status: "password_required" } },
+    });
     expect(store.getHosts()).toHaveLength(0);
-    if (outcome.status !== "password_required") throw new Error("expected password_required");
+    if (outcome.status !== "unpaired") throw new Error("expected unpaired");
 
-    await outcome.pairing.submit(outcome.link, "correct-password");
+    await outcome.resume.pairing.submit(outcome.resume.link, "correct-password");
     expect(requests).toHaveLength(1);
     expect(store.getHosts()[0]).toMatchObject({
       serverId: "srv_pair",
@@ -6365,7 +6361,7 @@ describe("HostRuntimeStore", () => {
     store.answerHostConfirmation(firstRequest.id, true);
 
     const secondRequest = requirePendingConfirmation(store);
-    expect(secondRequest.serverId).toBe("srv_second");
+    expect(secondRequest).toMatchObject({ serverId: "srv_second" });
     store.answerHostConfirmation(secondRequest.id, false);
     await expect(second).resolves.toEqual({ status: "cancelled" });
     expect(store.getHosts()).toEqual([]);
@@ -6762,8 +6758,8 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     answerHostConfirmations(store, true);
     const link = "relay://relay.example:443/srv_deep?key=AAAA&ssl=true";
     await expect(store.importConnectionLink(link)).resolves.toMatchObject({
-      status: "password_required",
-      link,
+      status: "unpaired",
+      resume: { link, failure: { status: "password_required" } },
     });
     expect(store.getHosts()).toEqual([]);
     store.syncHosts([]);
@@ -7236,7 +7232,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       throw new DaemonAuthenticationError("incorrect_password");
     });
 
-    await expect(opened).resolves.toMatchObject({ status: "password_required" });
+    await expect(opened).resolves.toMatchObject({
+      status: "unpaired",
+      resume: { failure: { status: "password_required" } },
+    });
 
     expect(store.getHosts()).toEqual([]);
     expect(await readRegistry(storage)).toBeNull();
@@ -7383,8 +7382,8 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const link = "relay://relay.example:443/srv_refuse?key=AAAA&ssl=true";
 
     await expect(store.importConnectionLink(link)).resolves.toMatchObject({
-      status: "refused",
-      helloRejection: { reason: "pairing_required" },
+      status: "unpaired",
+      resume: { failure: { status: "refused", helloRejection: { reason: "pairing_required" } } },
     });
 
     nextError = new DaemonHelloRejectedError({
@@ -7392,8 +7391,8 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       accepts: ["password"],
     });
     await expect(store.importConnectionLink(link)).resolves.toMatchObject({
-      status: "password_required",
-      link,
+      status: "unpaired",
+      resume: { link, failure: { status: "password_required" } },
     });
     store.syncHosts([]);
   });
@@ -8265,14 +8264,34 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     ]);
     expect(await storage.getItem("@paseo:daemon-registry")).not.toContain("paseo_inv_test");
 
-    // Scanning an invite for the saved address replaces its login, so only that one asked.
+    // A direct link does not say which host it is for, so once one is saved, scanning it asks.
     expect(requests).toMatchObject([
-      { kind: "replaceLogin", directEndpoint: "100.87.114.102:33367" },
+      { kind: "directInvite", directEndpoint: "100.87.114.102:33367" },
     ]);
 
     // A direct address with no invite is the Direct connection form's job, not a pairing link.
     await expect(store.beginLinkPairing().submit("tcp://100.87.114.102:33367")).rejects.toThrow();
     expect(invites).toHaveLength(2);
+  });
+
+  it("asks before a scanned direct invite signs in to a saved host known only by another address", async () => {
+    const { store, invites } = createInvitedProbeStore();
+    let answer = true;
+    const requests = answerHostConfirmations(store, () => answer);
+    await store
+      .beginLinkPairing()
+      .submit(encodeOfferUrl(makeOffer({ serverId: "srv_invite_probe" })));
+    const link = "tcp://100.87.114.102:33367?invite=paseo_inv_test";
+    const probesBefore = invites.length;
+
+    answer = false;
+    await expect(store.importConnectionLink(link)).resolves.toEqual({ status: "cancelled" });
+
+    expect(requests.at(-1)).toMatchObject({
+      kind: "directInvite",
+      directEndpoint: "100.87.114.102:33367",
+    });
+    expect(invites).toHaveLength(probesBefore);
   });
 
   it("redeems an opened link's invite before reporting connected, and reports a refused one", async () => {
@@ -8337,8 +8356,8 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       invite: "inv_bad_999",
     });
     await expect(store.importConnectionLink(rejectedUrl)).resolves.toMatchObject({
-      status: "refused",
-      helloRejection: { reason: "invalid_invite" },
+      status: "unpaired",
+      resume: { failure: { status: "refused", helloRejection: { reason: "invalid_invite" } } },
     });
     expect(store.getHosts().some((host) => host.serverId === "srv_deep_rejected")).toBe(false);
 

@@ -27,15 +27,16 @@ type RelayQuestion = {
   | { kind: "replaceLogin"; savedLabel: string }
 );
 
-/** The same as `replaceLogin` for a direct address, which carries no daemon key. */
-interface DirectLoginQuestion {
-  kind: "replaceLogin";
-  serverId: string;
-  savedLabel: string;
+/**
+ * Asked before a direct invite from outside signs in. A direct address does not say which host
+ * answers there, so with any host saved, the invite could replace that host's login.
+ */
+interface DirectInviteQuestion {
+  kind: "directInvite";
   directEndpoint: string;
 }
 
-type HostConfirmationQuestion = RelayQuestion | DirectLoginQuestion;
+type HostConfirmationQuestion = RelayQuestion | DirectInviteQuestion;
 
 export type HostConfirmationRequest = HostConfirmationQuestion & {
   /** Identifies this question, so an answer shown for it never answers a newer one. */
@@ -91,21 +92,10 @@ export class HostConfirmations {
     return this.ask({ ...question, id: this.nextRequestId++ });
   }
 
-  /** Asks before a link signs in again to the saved host that uses `endpoint`. */
-  confirmDirectLogin(endpoint: string, savedHosts: HostProfile[]): Promise<boolean> {
-    const savedHost = savedHosts.find((host) =>
-      host.connections.some(
-        (connection) => connection.type === "directTcp" && connection.endpoint === endpoint,
-      ),
-    );
-    if (!savedHost) return Promise.resolve(true);
-    return this.ask({
-      kind: "replaceLogin",
-      serverId: savedHost.serverId,
-      savedLabel: savedHost.label,
-      directEndpoint: endpoint,
-      id: this.nextRequestId++,
-    });
+  /** Resolves true without asking when no host is saved, as there is no login to replace. */
+  confirmDirectInvite(endpoint: string, savedHosts: HostProfile[]): Promise<boolean> {
+    if (savedHosts.length === 0) return Promise.resolve(true);
+    return this.ask({ kind: "directInvite", directEndpoint: endpoint, id: this.nextRequestId++ });
   }
 
   private ask(request: HostConfirmationRequest): Promise<boolean> {

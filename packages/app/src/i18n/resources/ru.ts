@@ -2517,6 +2517,9 @@ export const ru: TranslationResources = {
     },
     hostConfirmation: {
       addressLabel: "Адрес",
+      directInvite: {
+        description: "Если этот хост уже сохранён, ваш вход на нём будет заменён.",
+      },
       replaceLogin: {
         title: "Заменить ваш вход?",
         description: "Открытие этой ссылки заменит ваш текущий вход на “{{label}}”.",
@@ -4047,7 +4050,7 @@ export const ru: TranslationResources = {
           localConfirmTitle: "Удалить подключение к localhost и остановить демон?",
           confirmMessage: "Удалить {{name}}? Сохранённые подключения к этому хосту будут удалены.",
           confirmRevokeMessage:
-            "Сохранённые подключения к {{name}} будут удалены, а доступ этого устройства отозван.",
+            "Сохранённые подключения к {{name}} будут удалены, и будет предпринята попытка отозвать доступ этого устройства.",
           leaveAction: "Покинуть хост",
           leaveTitle: "Покинуть хост",
           localConfirmMessage:

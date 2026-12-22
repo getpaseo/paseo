@@ -154,9 +154,9 @@ export type HostRegistryStatus = "loading" | "ready";
 export interface LinkPairing {
   /** Probes the linked host and saves it once it admits this device. Connection errors throw. */
   submit(link: string, password?: string, origin?: LinkOrigin): Promise<LinkPairingResult>;
-  /** Redeems an invite the caller already read from a `tcp://` link. */
-  submitDirectInvite(
-    target: { endpoint: string; useTls: boolean; invite: string },
+  /** Connects a direct address the caller already parsed, redeeming its invite if it has one. */
+  submitDirect(
+    target: { endpoint: string; useTls: boolean; invite?: string },
     password?: string,
     origin?: LinkOrigin,
   ): Promise<LinkPairingResult>;
@@ -188,20 +188,22 @@ export type LinkPairingResult =
   | { status: "wrong_host"; serverId: string | null }
   | LinkRejection;
 
-/** What a pairing view starts from when a link arrived before it opened. */
+/** Why a link did not connect: the host turned this device down, or no usable answer came. */
+export type LinkFailure = LinkRejection | { status: "failed"; message: string };
+
+/** A link that did not connect, for a pairing view to open on. */
 export interface PairingResume {
   link: string;
   /** Keeps the user's confirmation, so a password retry does not ask again. */
-  pairing?: LinkPairing;
-  helloRejection?: DaemonHelloRejection;
-  errorMessage?: string;
+  pairing: LinkPairing;
+  failure: LinkFailure;
 }
 
 export type ConnectionLinkImport =
   | { status: "connected"; serverId: string }
   | { status: "cancelled" }
   | { status: "wrong_host"; serverId: string | null }
-  | (LinkRejection & { link: string; pairing: LinkPairing });
+  | { status: "unpaired"; resume: PairingResume };
 
 export type ActiveConnection =
   | { type: "routed"; endpoint: string; display: string }
@@ -2919,9 +2921,9 @@ export class HostRuntimeStore {
     return this.hostConfirmations.confirmLink(offer, this.hosts, { replacesLogin });
   }
 
-  private async confirmDirectLogin(endpoint: string): Promise<boolean> {
+  private async confirmDirectInvite(endpoint: string): Promise<boolean> {
     await this.loadRegistry();
-    return this.hostConfirmations.confirmDirectLogin(normalizeHostPort(endpoint), this.hosts);
+    return this.hostConfirmations.confirmDirectInvite(normalizeHostPort(endpoint), this.hosts);
   }
 
   getPendingHostConfirmation(): HostConfirmationRequest | null {
@@ -2944,12 +2946,9 @@ export class HostRuntimeStore {
   beginLinkPairing(scope: LinkPairingScope = {}): LinkPairing {
     const { expectedServerId } = scope;
     let approvedOffer: ConnectionOffer | null = null;
-    const submitDirectInvite: LinkPairing["submitDirectInvite"] = async (
-      target,
-      password,
-      origin,
-    ) => {
-      if (origin === "external" && !(await this.confirmDirectLogin(target.endpoint))) {
+    const submitDirect: LinkPairing["submitDirect"] = async (target, password, origin) => {
+      const asksFirst = origin === "external" && target.invite !== undefined;
+      if (asksFirst && !(await this.confirmDirectInvite(target.endpoint))) {
         return { status: "cancelled" };
       }
       try {
@@ -2957,7 +2956,7 @@ export class HostRuntimeStore {
           this.probeAndUpsertDirectConnection({
             endpoint: target.endpoint,
             useTls: target.useTls,
-            invite: target.invite,
+            ...(target.invite ? { invite: target.invite } : {}),
             password,
             serverId: expectedServerId,
           }),
@@ -2971,11 +2970,11 @@ export class HostRuntimeStore {
       }
     };
     return {
-      submitDirectInvite,
+      submitDirect,
       submit: async (link, password, origin) => {
         const directInvite = readDirectInviteLink(link);
         if (directInvite.status === "valid") {
-          return submitDirectInvite(directInvite, password ?? directInvite.password, origin);
+          return submitDirect(directInvite, password ?? directInvite.password, origin);
         }
         const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
         if (expectedServerId && offer.serverId !== expectedServerId) {
@@ -2998,12 +2997,22 @@ export class HostRuntimeStore {
     scope?: LinkPairingScope,
   ): Promise<ConnectionLinkImport> {
     const pairing = this.beginLinkPairing(scope);
-    const result = await pairing.submit(link, undefined, "external");
-    if (result.status === "connected") return { status: "connected", serverId: result.serverId };
-    if (result.status === "password_required" || result.status === "refused") {
-      return { ...result, link, pairing };
+    const unpaired = (failure: LinkFailure): ConnectionLinkImport => ({
+      status: "unpaired",
+      resume: { link, pairing, failure },
+    });
+    try {
+      const result = await pairing.submit(link, undefined, "external");
+      if (result.status === "connected") return { status: "connected", serverId: result.serverId };
+      if (result.status === "password_required" || result.status === "refused") {
+        return unpaired(result);
+      }
+      return result;
+    } catch (error) {
+      console.warn("[HostRuntime] Pairing link failed", error);
+      const message = error instanceof Error ? error.message : String(error);
+      return unpaired({ status: "failed", message });
     }
-    return result;
   }
 
   private async probeAndUpsertOffer(
@@ -4138,12 +4147,6 @@ export interface HostMutations {
     password?: string;
     label?: string;
   }) => Promise<HostProfile>;
-  probeAndUpsertDirectConnection: (input: {
-    endpoint: string;
-    useTls?: boolean;
-    password?: string;
-    label?: string;
-  }) => Promise<{ profile: HostProfile; serverId: string; hostname: string | null }>;
   probeAndUpsertRemoteSshConnection: (input: {
     host: string;
     sshPort?: number;
@@ -4167,7 +4170,6 @@ export function useHostMutations(): HostMutations {
   return useMemo(
     () => ({
       upsertDirectConnection: (input) => store.upsertDirectConnection(input),
-      probeAndUpsertDirectConnection: (input) => store.probeAndUpsertDirectConnection(input),
       probeAndUpsertRemoteSshConnection: (input) => store.probeAndUpsertRemoteSshConnection(input),
       beginLinkPairing: (scope) => store.beginLinkPairing(scope),
       renameHost: (serverId, label) => store.renameHost(serverId, label),

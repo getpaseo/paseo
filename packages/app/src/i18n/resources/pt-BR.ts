@@ -2503,6 +2503,9 @@ export const ptBR: TranslationResources = {
     },
     hostConfirmation: {
       addressLabel: "Endereço",
+      directInvite: {
+        description: "Se você já salvou este host, isso substitui seu login nele.",
+      },
       replaceLogin: {
         title: "Substituir seu login?",
         description: "Abrir este link substitui seu login atual em “{{label}}”.",
@@ -3975,7 +3978,7 @@ export const ptBR: TranslationResources = {
           localConfirmTitle: "Remover conexão localhost e parar daemon?",
           confirmMessage: "Remover {{name}}? Isso excluirá suas conexões salvas.",
           confirmRevokeMessage:
-            "Isso excluirá as conexões salvas de {{name}} e revogará o acesso deste dispositivo.",
+            "Isso excluirá as conexões salvas de {{name}} e tentará revogar o acesso deste dispositivo.",
           leaveAction: "Sair do host",
           leaveTitle: "Sair do host",
           localConfirmMessage:

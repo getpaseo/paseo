@@ -2489,6 +2489,9 @@ export const ko: TranslationResources = {
     },
     hostConfirmation: {
       addressLabel: "주소",
+      directInvite: {
+        description: "이미 저장한 호스트라면 해당 호스트의 로그인이 대체됩니다.",
+      },
       replaceLogin: {
         title: "로그인을 교체할까요?",
         description: "이 링크를 열면 “{{label}}”의 현재 로그인이 교체됩니다.",
@@ -4000,7 +4003,7 @@ export const ko: TranslationResources = {
           localConfirmTitle: "localhost 연결을 제거하고 데몬을 중지할까요?",
           confirmMessage: "{{name}}을(를) 제거할까요? 저장된 연결이 삭제됩니다.",
           confirmRevokeMessage:
-            "{{name}}의 저장된 연결이 삭제되고 이 기기의 액세스 권한이 취소됩니다.",
+            "{{name}}의 저장된 연결이 삭제되고 이 기기의 액세스 권한 취소를 시도합니다.",
           leaveAction: "호스트 나가기",
           leaveTitle: "호스트 나가기",
           localConfirmMessage:

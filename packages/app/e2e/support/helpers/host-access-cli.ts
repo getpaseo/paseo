@@ -1,6 +1,12 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
+import {
+  encodeConnectionOffer,
+  parseConnectionOfferFromUrl,
+  type ConnectionOffer,
+} from "@getpaseo/protocol/connection-offer";
+import { serializeConnectionUriForStorage } from "@getpaseo/protocol/daemon-endpoints";
 import type { LinkedHost } from "./host-confirmation";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 
@@ -42,6 +48,12 @@ async function createInvite(daemon: Daemon, args: string[]): Promise<HostInvite>
   };
 }
 
+function readOffer(invite: HostInvite): ConnectionOffer {
+  const offer = parseConnectionOfferFromUrl(invite.link);
+  if (!offer) throw new Error("The invitation link carries no offer");
+  return offer;
+}
+
 /** A pairing link for `daemon` that carries no invitation, as hosts shared before accounts did. */
 export async function pairingLinkWithoutInvite(daemon: Daemon): Promise<{
   /** Opens the link from the settings page, so only the link can move the app elsewhere. */
@@ -49,14 +61,11 @@ export async function pairingLinkWithoutInvite(daemon: Daemon): Promise<{
   host: LinkedHost;
 }> {
   const invite = await inviteNewAccount(daemon, "unused");
-  const offer = JSON.parse(
-    Buffer.from(invite.offerFragment.slice("#offer=".length), "base64url").toString("utf8"),
-  );
+  const offer = readOffer(invite);
   delete offer.invite;
   await revokeInvitation(daemon, invite);
-  const encoded = Buffer.from(JSON.stringify(offer), "utf8").toString("base64url");
   return {
-    path: `/settings/general#offer=${encoded}`,
+    path: `/settings/general#offer=${encodeConnectionOffer(offer)}`,
     host: {
       serverId: offer.serverId,
       relayEndpoint: offer.relay.endpoint,
@@ -67,11 +76,13 @@ export async function pairingLinkWithoutInvite(daemon: Daemon): Promise<{
 
 /** The same invitation as a link that dials `daemon` on this machine, without the relay. */
 export function directInviteLink(daemon: { port: number }, invite: HostInvite): string {
-  const offer = invite.offerFragment.slice("#offer=".length);
-  const { invite: token } = JSON.parse(Buffer.from(offer, "base64url").toString("utf8")) as {
-    invite: string;
-  };
-  return `tcp://127.0.0.1:${daemon.port}?invite=${encodeURIComponent(token)}`;
+  return serializeConnectionUriForStorage({
+    host: "127.0.0.1",
+    port: daemon.port,
+    isIpv6: false,
+    useTls: false,
+    invite: readOffer(invite).invite,
+  });
 }
 
 export function inviteNewAccount(daemon: Daemon, name: string): Promise<HostInvite> {

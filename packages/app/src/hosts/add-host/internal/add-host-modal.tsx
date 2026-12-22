@@ -18,22 +18,21 @@ import Form from "lucide-react-native/icons/form";
 import Link from "lucide-react-native/icons/link";
 import Link2 from "lucide-react-native/icons/link-2";
 import type { HostProfile } from "@/types/host-connection";
-import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
-import { useHosts, useHostMutations, type LinkPairingResult } from "@/runtime/host-runtime";
+import {
+  useHosts,
+  useHostMutations,
+  type LinkPairingResult,
+  type LinkRejection,
+} from "@/runtime/host-runtime";
 import { buildConnectionFailureCopy } from "@/components/connection-failure-copy";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { getIsElectron, isWeb } from "@/constants/platform";
-import {
-  canRecoverWithPassword,
-  resolveHostRefusal,
-  type HostRefusalPresentation,
-} from "@/hosts/host-refusal";
+import { resolveHostRefusal, type HostRefusalPresentation } from "@/hosts/host-refusal";
 import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
 import { useHardwareKeyboardPresent } from "@/keyboard/availability";
-import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import {
   canSwitchToForm,
   commitHost,
@@ -151,7 +150,7 @@ export function AddHostModal({ visible, onClose, onCancel, onSaved }: AddHostMod
 function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostModalProps) {
   const { t } = useTranslation();
   const daemons = useHosts();
-  const { probeAndUpsertDirectConnection, beginLinkPairing } = useHostMutations();
+  const { beginLinkPairing } = useHostMutations();
   const [linkPairing] = useState(() => beginLinkPairing());
   const isMobile = useIsCompactFormFactor();
   const keyboardPresent = useHardwareKeyboardPresent();
@@ -222,11 +221,11 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
   }, [isSaving, onCancel, onClose]);
 
   const showRefusal = useCallback(
-    (connection: ResolvedDirectConnection, rejection: DaemonHelloRejection) => {
+    (connection: ResolvedDirectConnection, result: LinkRejection) => {
       const link = connection.kind === "relay" ? connection.link : connection.uri;
       setRefusalPresentation(
         resolveHostRefusal({
-          rejection,
+          rejection: result.helloRejection,
           hostName: linkHostName(link, daemons, t),
           t,
           canUpdateApp: getIsElectron(),
@@ -234,7 +233,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
         }),
       );
       // URI mode has no Password field, so a password refusal asks for it here.
-      if (input.mode === "uri" && canRecoverWithPassword(rejection)) {
+      if (input.mode === "uri" && result.status === "password_required") {
         setInput((current) => promptForPassword(current));
       }
     },
@@ -256,25 +255,17 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
   );
 
   const connect = useCallback(
-    async (connection: ResolvedDirectConnection): Promise<LinkPairingResult> => {
-      // A connection that redeems an invite goes through the pairing flow.
+    (connection: ResolvedDirectConnection): Promise<LinkPairingResult> => {
       if (connection.kind === "relay") {
         return linkPairing.submit(connection.link, connection.password);
       }
-      if (connection.invite) {
-        return linkPairing.submitDirectInvite(
-          { endpoint: connection.endpoint, useTls: connection.useTls, invite: connection.invite },
-          connection.password,
-        );
-      }
-      const added = await probeAndUpsertDirectConnection({
-        endpoint: connection.endpoint,
-        useTls: connection.useTls,
-        ...(connection.password ? { password: connection.password } : {}),
-      });
-      return { status: "connected", ...added };
+      const { endpoint, useTls, invite, password } = connection;
+      return linkPairing.submitDirect(
+        { endpoint, useTls, ...(invite ? { invite } : {}) },
+        password,
+      );
     },
-    [linkPairing, probeAndUpsertDirectConnection],
+    [linkPairing],
   );
 
   const describeFailure = useCallback(
@@ -318,7 +309,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       setRefusalPresentation(null);
       const result = await connect(connection);
       if (result.status === "password_required" || result.status === "refused") {
-        showRefusal(connection, result.helloRejection);
+        showRefusal(connection, result);
         return;
       }
       // Cancelled. `wrong_host` needs a flow scoped to one host, which this form never is.
@@ -328,11 +319,6 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       onSaved?.({ profile, serverId, hostname, isNewHost });
       handleClose();
     } catch (error) {
-      const rejection = getConnectionHelloRejection(error);
-      if (rejection) {
-        showRefusal(connection, rejection);
-        return;
-      }
       const message = describeFailure(connection, error);
       setErrorMessage(message);
       if (connection.kind === "direct" && !isMobile) {

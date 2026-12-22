@@ -21,6 +21,8 @@ export interface HostRefusalPresentation {
   readonly primaryAction: HostRefusalAction;
   /** Further ways forward, best first. A phone offers scan, paste, then the password. */
   readonly secondaryActions: readonly HostRefusalAction[];
+  /** The host has shut this device out, so dropping the saved host is a way forward too. */
+  readonly canRemoveHost: boolean;
 }
 
 export interface ResolveHostRefusalOptions {
@@ -62,6 +64,12 @@ const KNOWN_REASONS: ReadonlyMap<string, KnownReasonKind> = new Map([
 ]);
 
 const INVITE_CREDENTIAL_KINDS = ["invite", "device_auth"] as const;
+
+const REMOVABLE_HOST_REASONS: ReadonlySet<string> = new Set([
+  "account_revoked",
+  "credential_revoked",
+  "auth_required",
+]);
 
 interface RejectionFacts {
   readonly acceptsPassword: boolean;
@@ -332,6 +340,7 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     description: hostMessage && lead !== "update" ? null : copy.description,
     hostMessage,
     shortStatus: copy.shortStatus,
+    canRemoveHost: REMOVABLE_HOST_REASONS.has(rejection.reason),
   };
   if (safeOpenUrlAction?.type === "open_url" && !showsPasswordEntry) {
     return {

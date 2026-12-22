@@ -2445,6 +2445,9 @@ export const zhCN: TranslationResources = {
     },
     hostConfirmation: {
       addressLabel: "地址",
+      directInvite: {
+        description: "如果你已保存此主机，这会替换你在该主机上的登录。",
+      },
       replaceLogin: {
         title: "替换你的登录？",
         description: "打开此链接会替换你当前在“{{label}}”上的登录。",
@@ -3921,7 +3924,7 @@ export const zhCN: TranslationResources = {
           localHint: "从此设备移除 localhost，并停止内置守护进程",
           localConfirmTitle: "移除 localhost 连接并停止守护进程？",
           confirmMessage: "移除 {{name}}？这会删除其已保存连接。",
-          confirmRevokeMessage: "这将删除 {{name}} 的已保存连接，并撤销此设备的访问权限。",
+          confirmRevokeMessage: "这将删除 {{name}} 的已保存连接，并尝试撤销此设备的访问权限。",
           leaveAction: "退出主机",
           leaveTitle: "退出主机",
           localConfirmMessage:

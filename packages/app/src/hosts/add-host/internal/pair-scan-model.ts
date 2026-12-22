@@ -1,24 +1,20 @@
-import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { ConnectionLinkImport, PairingResume } from "@/runtime/host-runtime";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 
 /**
  * One visit to the QR scan screen. The camera reports every frame that shows
- * a code, so an attempt that ends (Cancel on the host confirmation, a closed
- * password prompt, or an error) stops scanning until the user taps scan again.
+ * a code, so an attempt that ends (Cancel on the host confirmation, a code for
+ * another host, or a closed pairing sheet) stops scanning until the user taps scan again.
  * Without that, the code still in front of the camera starts a new attempt on
  * the next frame.
  */
 export type PairScanState =
   | { status: "scanning" }
   | { status: "pairing" }
-  | { status: "passwordRequired"; resume: PairingResume }
+  /** The code's link did not connect, and the pairing sheet is open on it. */
+  | { status: "unpaired"; resume: PairingResume }
   | {
       status: "stopped";
-      error: string | null;
-      /** What the scanned link's host answered, when it would not admit this device. */
-      helloRejection?: DaemonHelloRejection;
-      link?: string;
       /** The code names another host than the scan is scoped to. */
       wrongHost?: { serverId: string | null };
     }
@@ -31,8 +27,8 @@ export interface PairScanModel {
   scan: (data: string) => void;
   /** The user asked to scan again after an attempt ended. */
   scanAgain: () => void;
-  /** The user closed the password prompt, which ends the attempt. */
-  closePassword: () => void;
+  /** The user closed the pairing sheet, which ends the attempt. */
+  closeSheet: () => void;
   close: () => void;
 }
 
@@ -56,33 +52,22 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
   async function pair(link: string): Promise<void> {
     publish({ status: "pairing" });
-    try {
-      const outcome = await deps.importConnectionLink(link);
-      if (closed) return;
-      if (outcome.status === "connected") {
-        publish({ status: "connected" });
-        deps.onConnected(outcome.serverId);
-        return;
-      }
-      if (outcome.status === "password_required") {
-        const { link: passwordLink, pairing, helloRejection } = outcome;
-        const resume = { link: passwordLink, pairing, helloRejection };
-        publish({ status: "passwordRequired", resume });
-        return;
-      }
-      if (outcome.status === "refused") {
-        const { helloRejection } = outcome;
-        publish({ status: "stopped", error: null, helloRejection, link });
-        return;
-      }
-      if (outcome.status === "wrong_host") {
-        publish({ status: "stopped", error: null, wrongHost: { serverId: outcome.serverId } });
-        return;
-      }
-      publish({ status: "stopped", error: null });
-    } catch (error) {
-      publish({ status: "stopped", error: error instanceof Error ? error.message : String(error) });
+    const outcome = await deps.importConnectionLink(link);
+    if (closed) return;
+    if (outcome.status === "connected") {
+      publish({ status: "connected" });
+      deps.onConnected(outcome.serverId);
+      return;
     }
+    if (outcome.status === "unpaired") {
+      publish({ status: "unpaired", resume: outcome.resume });
+      return;
+    }
+    if (outcome.status === "wrong_host") {
+      publish({ status: "stopped", wrongHost: { serverId: outcome.serverId } });
+      return;
+    }
+    publish({ status: "stopped" });
   }
 
   return {
@@ -103,9 +88,9 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
       if (state.status !== "stopped") return;
       publish({ status: "scanning" });
     },
-    closePassword() {
-      if (state.status !== "passwordRequired") return;
-      publish({ status: "stopped", error: null });
+    closeSheet() {
+      if (state.status !== "unpaired") return;
+      publish({ status: "stopped" });
     },
     close() {
       closed = true;

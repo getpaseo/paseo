@@ -2541,6 +2541,10 @@ export const fr: TranslationResources = {
     },
     hostConfirmation: {
       addressLabel: "Adresse",
+      directInvite: {
+        description:
+          "Si vous avez déjà enregistré cet hôte, cela remplace votre connexion sur celui-ci.",
+      },
       replaceLogin: {
         title: "Remplacer votre connexion ?",
         description: "Ouvrir ce lien remplace votre connexion actuelle sur “{{label}}”.",
@@ -4070,7 +4074,7 @@ export const fr: TranslationResources = {
           localConfirmTitle: "Supprimer la connexion localhost et arrêter le daemon ?",
           confirmMessage: "Supprimer {{name}} ? Ses connexions enregistrées seront supprimées.",
           confirmRevokeMessage:
-            "Les connexions enregistrées de {{name}} seront supprimées et l’accès de cet appareil sera révoqué.",
+            "Les connexions enregistrées de {{name}} seront supprimées et la révocation de l’accès de cet appareil sera tentée.",
           leaveAction: "Quitter l’hôte",
           leaveTitle: "Quitter l’hôte",
           localConfirmMessage:

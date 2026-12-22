@@ -734,23 +734,10 @@ function OfferLinkListener() {
       if (!url) return;
       if (!url.includes("#offer=") && !url.includes("#connect=") && !url.startsWith("relay://"))
         return;
-      try {
-        const result = await getHostRuntimeStore().importConnectionLink(url);
-        if (cancelled) return;
-        if (result.status === "connected") {
-          openHost(result.serverId);
-          return;
-        }
-        if (result.status === "password_required" || result.status === "refused") {
-          const { link, pairing, helloRejection } = result;
-          openPairingSheet({ link, pairing, helloRejection });
-        }
-      } catch (error) {
-        console.warn("[OfferLinkListener] Pairing link failed", error);
-        if (cancelled) return;
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        openPairingSheet({ link: url, errorMessage });
-      }
+      const result = await getHostRuntimeStore().importConnectionLink(url);
+      if (cancelled) return;
+      if (result.status === "connected") openHost(result.serverId);
+      if (result.status === "unpaired") openPairingSheet(result.resume);
     };
 
     void Linking.getInitialURL()

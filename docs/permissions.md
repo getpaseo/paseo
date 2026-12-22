@@ -35,10 +35,12 @@ A password change closes the sessions the old password admitted and keeps every 
 
 ## Pairing links in the app
 
-Pasted, scanned and opened links share one flow, and it saves nothing until the host admits the device. A link to a host that is offline fails and stays in the pairing sheet.
+Pasted, scanned, opened and typed links share one flow, and it saves nothing until the host admits the device. A link that does not connect, whether the host refused it or never answered, stays in the pairing sheet with the reason.
 
 - A link that was scanned or opened asks before it replaces the login on a saved host. A pasted or typed link does not, because the user chose it.
+- A direct invite link does not name its host, so a scanned one asks whenever any host is saved.
 - A pairing flow opened from one host's refusal accepts that host only. A relay link names its host, so it is turned down before anything is sent. A direct link does not, so the client pins the server id and drops the connection before it sends the invitation proof.
+- Removing a saved host tries to revoke this device's credential and removes the host either way, so an offline host keeps the device listed until an owner revokes it.
 
 ## Permissions
 

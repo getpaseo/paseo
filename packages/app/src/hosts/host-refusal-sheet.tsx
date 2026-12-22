@@ -471,32 +471,21 @@ function HostRefusalSheet({
           />
         )}
 
-        <RefusalRemoveHost
-          serverId={serverId}
-          rejection={effectiveRejection}
-          size={controlSize}
-          disabled={isSubmitting}
-        />
+        {presentation.canRemoveHost ? (
+          <RefusalRemoveHost serverId={serverId} size={controlSize} disabled={isSubmitting} />
+        ) : null}
       </View>
     </AdaptiveModalSheet>
   );
 }
 
-const REMOVABLE_REFUSALS: ReadonlySet<string> = new Set([
-  "account_revoked",
-  "credential_revoked",
-  "auth_required",
-]);
-
 /** Lets the user drop a host that no longer admits this device. */
 function RefusalRemoveHost({
   serverId,
-  rejection,
   size,
   disabled,
 }: {
   serverId: string;
-  rejection: DaemonHelloRejection;
   size: "sm" | "md";
   disabled: boolean;
 }) {
@@ -516,7 +505,7 @@ function RefusalRemoveHost({
     router.replace(buildSettingsSectionRoute("hosts"));
   }, [pathname, router, serverId]);
 
-  if (!host || serverId === localServerId || !REMOVABLE_REFUSALS.has(rejection.reason)) return null;
+  if (!host || serverId === localServerId) return null;
 
   return (
     <>
@@ -531,12 +520,7 @@ function RefusalRemoveHost({
         {t("settings.host.daemon.remove.title")}
       </Button>
       {isConfirming ? (
-        <RemoveHostSheet
-          host={host}
-          isLocalDaemon={false}
-          onClose={handleClose}
-          onRemoved={handleRemoved}
-        />
+        <RemoveHostSheet host={host} onClose={handleClose} onRemoved={handleRemoved} />
       ) : null}
     </>
   );

@@ -32,16 +32,16 @@ import {
 } from "../support/helpers/host-access-recovery";
 import { openPairingLink } from "../support/helpers/host-confirmation";
 import { installDesktopWithLocalDaemon } from "../support/helpers/pair-device";
-import { startRelayedHost } from "../support/helpers/relayed-host";
+import { startRelayedHost, startRelayedHostPair } from "../support/helpers/relayed-host";
 import { openClientHostSettings } from "../support/helpers/settings";
 
 test("invite links join, replace a login, recover from revocation and leave the host", async ({
   page,
 }) => {
   test.setTimeout(180_000);
-  const host = await startRelayedHost("access-recovery");
-  const other = await startRelayedHost("access-recovery-other");
-  const { daemon } = host;
+  const hosts = await startRelayedHostPair(["access-recovery", "access-recovery-other"]);
+  const { daemon } = hosts.first;
+  const other = hosts.second;
 
   try {
     await gotoAppShell(page);
@@ -106,8 +106,7 @@ test("invite links join, replace a login, recover from revocation and leave the 
       await leaveHostFromHostPage(page, daemon);
     });
   } finally {
-    await other.close();
-    await host.close();
+    await hosts.close();
   }
 });
 

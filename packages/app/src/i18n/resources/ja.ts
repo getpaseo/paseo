@@ -2488,6 +2488,9 @@ export const ja: TranslationResources = {
     },
     hostConfirmation: {
       addressLabel: "アドレス",
+      directInvite: {
+        description: "このホストを保存済みの場合、現在のログインが置き換えられます。",
+      },
       replaceLogin: {
         title: "ログインを置き換えますか？",
         description: "このリンクを開くと、“{{label}}”の現在のログインが置き換えられます。",
@@ -3957,7 +3960,7 @@ export const ja: TranslationResources = {
           localConfirmTitle: "localhost接続を削除してデーモンを停止しますか？",
           confirmMessage: "{{name}}を削除しますか？保存された接続が削除されます。",
           confirmRevokeMessage:
-            "{{name}} の保存された接続が削除され、このデバイスのアクセス権が取り消されます。",
+            "{{name}} の保存された接続が削除され、このデバイスのアクセス権の取り消しを試みます。",
           leaveAction: "ホストから退出",
           leaveTitle: "ホストから退出",
           localConfirmMessage:

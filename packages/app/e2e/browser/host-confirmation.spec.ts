@@ -16,7 +16,7 @@ import {
   reopenPairingLinkWithSavedHosts,
   replaceHostIdentity,
 } from "../support/helpers/host-confirmation";
-import { startRelayedHost } from "../support/helpers/relayed-host";
+import { startRelayedHost, startRelayedHostPair } from "../support/helpers/relayed-host";
 
 test("a pairing link asks before saving a host and reconnects without asking again", async ({
   page,
@@ -57,8 +57,8 @@ test("a pairing link with a different key for a saved host warns before replacin
   page,
 }) => {
   // The same host id served by a daemon with its own key, as after a reinstall.
-  const original = await startRelayedHost("link-identity");
-  const reinstalled = await startRelayedHost("link-identity");
+  const hosts = await startRelayedHostPair(["link-identity", "link-identity"]);
+  const { first: original, second: reinstalled } = hosts;
   try {
     const saved = await pairingLinkWithoutInvite(original.daemon);
     const rotated = await pairingLinkWithoutInvite(reinstalled.daemon);
@@ -98,7 +98,6 @@ test("a pairing link with a different key for a saved host warns before replacin
       await expect(hostConfirmation(page)).toHaveCount(0);
     });
   } finally {
-    await reinstalled.close();
-    await original.close();
+    await hosts.close();
   }
 });

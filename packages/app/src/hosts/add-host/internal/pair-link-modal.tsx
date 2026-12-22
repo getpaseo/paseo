@@ -11,7 +11,7 @@ import type { PairingHostScope } from "./model";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { getIsElectron, isWeb } from "@/constants/platform";
-import { canRecoverWithPassword, resolveHostRefusal } from "@/hosts/host-refusal";
+import { resolveHostRefusal } from "@/hosts/host-refusal";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
 import { PairingTargetTracker } from "@/components/pair-link-credentials";
@@ -82,20 +82,21 @@ function PairLinkModalContent({
   const { beginLinkPairing } = useHostMutations();
   const [pairing] = useState(() => resume?.pairing ?? beginLinkPairing(scope));
   const initialUrl = resume?.link;
+  const failure = resume?.failure;
   const isMobile = useIsCompactFormFactor();
 
   const offerUrlRef = useRef(initialUrl ?? "");
   const targetTracker = useRef(new PairingTargetTracker(initialUrl));
   const inputRef = useRef<EditingTextInputHandle>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [errorMessage, setErrorMessage] = useState(resume?.errorMessage ?? "");
+  const [errorMessage, setErrorMessage] = useState(
+    failure?.status === "failed" ? failure.message : "",
+  );
   const [rejection, setRejection] = useState<DaemonHelloRejection | null>(
-    resume?.helloRejection ?? null,
+    failure && failure.status !== "failed" ? failure.helloRejection : null,
   );
   const [password, setPassword] = useState("");
-  const [needsPassword, setNeedsPassword] = useState(
-    () => rejection !== null && canRecoverWithPassword(rejection),
-  );
+  const [needsPassword, setNeedsPassword] = useState(failure?.status === "password_required");
   const [passwordResetKey, resetPasswordInput] = useReducer((key: number) => key + 1, 0);
 
   const clearInput = useCallback(() => {
