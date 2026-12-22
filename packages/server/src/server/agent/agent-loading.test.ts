@@ -7,8 +7,10 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
-import { AgentStorage } from "./agent-storage.js";
-import { withHomeAgentStorage } from "../test-utils/agent-storage.js";
+import {
+  TestAgentStorage as AgentStorage,
+  withHomeAgentStorage,
+} from "../test-utils/agent-storage.js";
 import { AgentTimeline } from "./timeline/index.js";
 import type {
   AgentClient,

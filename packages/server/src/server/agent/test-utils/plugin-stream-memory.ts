@@ -8,7 +8,8 @@ import pino from "pino";
 import { PluginAgentClientRegistry } from "../plugin-provider.js";
 import { AgentTimeline } from "../timeline/index.js";
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import { openDaemonDatabase } from "../../database/index.js";
+import { AgentStorage, agentStorageSchema } from "../agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
 
 if (!global.gc) throw new Error("Run with --expose-gc");
@@ -68,7 +69,12 @@ const registrations: ProviderRegistration[] = Array.from({ length: 3 }, (_, inde
 }));
 plugins.replace(registrations);
 const timeline = new AgentTimeline();
-const storage = new AgentStorage(root, logger);
+const database = openDaemonDatabase({
+  path: ":memory:",
+  modules: [agentStorageSchema],
+  logger,
+});
+const storage = new AgentStorage(root, logger, { database });
 const manager = new AgentManager({
   clients: plugins.clients(),
   providerDefinitions: buildProviderRegistry(logger, { pluginProviders: plugins.definitions() }),
@@ -184,7 +190,7 @@ for (const agent of agents) {
 }
 await plugins.shutdown();
 await manager.flushForShutdown();
-storage.close();
+database.close();
 await rm(root, { recursive: true, force: true });
 global.gc();
 const closed = process.memoryUsage().heapUsed - before;

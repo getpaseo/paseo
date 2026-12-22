@@ -12,7 +12,7 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
 import { PaseoToolInputError } from "../../tools/types.js";
 import { AgentManager } from "../../agent-manager.js";
-import { AgentStorage } from "../../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { createTestAgentClients } from "../../../test-utils/fake-agent-client.js";
 import { createTestAgentMessages } from "../../../test-utils/agent-messages.js";

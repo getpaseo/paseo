@@ -34,7 +34,7 @@ import {
 } from "./agent.js";
 import { AgentManager } from "../../agent-manager.js";
 import { ensureAgentLoaded } from "../../agent-loading.js";
-import { AgentStorage } from "../../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import { listImportableProviderSessions } from "../../import-sessions.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeProjectDirSync } from "./project-dir.js";

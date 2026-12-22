@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import type { AgentManager, PendingResumeCancellation } from "../agent-manager.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import { AgentTurnBusyError, sendPromptToAgent } from "../agent-prompt.js";
-import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
+import { isMidTurn, type AgentStorage, type StoredAgentRecord } from "../agent-storage.js";
 
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_SLOT_LEASE_MS = 30_000;

@@ -137,10 +137,7 @@ export async function forkPaseoHomeMetadata(input: {
     await rm(path.join(targetHome, `paseo.db${suffix}`), { force: true });
   }
 
-  const stored = copyStoredAgents(sourceHome, targetHome);
-  const agents = stored
-    ? { ...stored, skippedMissing: [] }
-    : await copyJsonTree(path.join(sourceHome, "agents"), path.join(targetHome, "agents"));
+  const agents = await copyStoredAgents(sourceHome, targetHome, copyJsonTree);
   const projects = await copyProjectRegistryFiles(sourceHome, targetHome);
   copyStoredWorkspaces(sourceHome, targetHome);
 

@@ -8,152 +8,30 @@ import type { HeapProfiler } from "node:inspector";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
-import { interceptDatabase, type RecordedQuery } from "../test-utils/workspace-registry.js";
 import {
-  AgentStorage,
+  explainQuery,
+  interceptDatabase,
+  type RecordedQuery,
+} from "../test-utils/workspace-registry.js";
+import {
   agentStorageSchema,
   parseStoredAgentRecord,
   type StoredAgentRecord,
 } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
-import type { ManagedAgent } from "./agent-manager.js";
-import type {
-  AgentPermissionRequest,
-  AgentProvider,
-  AgentSession,
-  AgentSessionConfig,
-} from "./agent-sdk-types.js";
-
-type ManagedAgentOverrides = Omit<
-  Partial<ManagedAgent>,
-  "config" | "pendingPermissions" | "session" | "activeForegroundTurnId"
-> & {
-  config?: Partial<AgentSessionConfig>;
-  pendingPermissions?: Map<string, AgentPermissionRequest>;
-  session?: AgentSession | null;
-  activeForegroundTurnId?: string | null;
-  runtimeInfo?: ManagedAgent["runtimeInfo"];
-  attention?: ManagedAgent["attention"];
-};
-
-function buildManagedAgentConfig(
-  provider: AgentProvider,
-  cwd: string,
-  configOverrides: Partial<AgentSessionConfig>,
-): AgentSessionConfig {
-  const config: AgentSessionConfig = {
-    provider,
-    cwd,
-    title: configOverrides.title,
-    modeId: configOverrides.modeId ?? "plan",
-    model: configOverrides.model ?? "gpt-5.1",
-    thinkingOptionId: configOverrides.thinkingOptionId,
-    providerOptions: configOverrides.providerOptions,
-    toolPolicy: configOverrides.toolPolicy,
-    systemPrompt: configOverrides.systemPrompt,
-    mcpServers: configOverrides.mcpServers,
-  };
-  return config;
-}
-
-function buildDefaultCapabilities() {
-  return {
-    supportsStreaming: true,
-    supportsSessionPersistence: true,
-    supportsDynamicModes: true,
-    supportsMcpServers: true,
-    supportsReasoningStream: true,
-    supportsToolInvocations: true,
-  };
-}
-
-function buildDefaultRuntimeInfo(params: {
-  provider: AgentProvider;
-  config: AgentSessionConfig;
-  sessionId: string;
-}) {
-  return {
-    provider: params.provider,
-    sessionId: params.sessionId,
-    model: params.config.model ?? null,
-    modeId: params.config.modeId ?? null,
-  };
-}
-
-interface ManagedAgentCore {
-  provider: AgentProvider;
-  cwd: string;
-  lifecycle: ManagedAgent["lifecycle"];
-  config: AgentSessionConfig;
-  session: AgentSession | null;
-  activeForegroundTurnId: string | null;
-  now: Date;
-}
-
-function resolveManagedAgentCore(overrides: ManagedAgentOverrides): ManagedAgentCore {
-  const now = overrides.updatedAt ?? new Date("2025-01-01T00:00:00.000Z");
-  const provider = overrides.provider ?? "claude";
-  const cwd = overrides.cwd ?? "/tmp/project";
-  const lifecycle = overrides.lifecycle ?? "idle";
-  const config = buildManagedAgentConfig(provider, cwd, overrides.config ?? {});
-  const session = lifecycle === "closed" ? null : (overrides.session ?? ({} as AgentSession));
-  const activeForegroundTurnId =
-    overrides.activeForegroundTurnId ?? (lifecycle === "running" ? "test-turn-id" : null);
-  return { provider, cwd, lifecycle, config, session, activeForegroundTurnId, now };
-}
-
-function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent {
-  const core = resolveManagedAgentCore(overrides);
-  return {
-    id: overrides.id ?? "agent-test",
-    provider: core.provider,
-    cwd: core.cwd,
-    workspaceId: overrides.workspaceId,
-    session: core.session,
-    capabilities: overrides.capabilities ?? buildDefaultCapabilities(),
-    capabilitiesLoaded: overrides.capabilitiesLoaded,
-    config: core.config,
-    lifecycle: core.lifecycle,
-    createdAt: overrides.createdAt ?? core.now,
-    updatedAt: overrides.updatedAt ?? core.now,
-    availableModes: overrides.availableModes ?? [],
-    availableModesLoaded: overrides.availableModesLoaded,
-    commands: overrides.commands,
-    currentModeId: overrides.currentModeId ?? core.config.modeId ?? null,
-    pendingPermissions: overrides.pendingPermissions ?? new Map<string, AgentPermissionRequest>(),
-    activeForegroundTurnId: core.activeForegroundTurnId,
-    foregroundTurnWaiters: new Set(),
-    unsubscribeSession: null,
-    timeline: overrides.timeline ?? [],
-    attention: overrides.attention ?? { requiresAttention: false },
-    runtimeInfo:
-      overrides.runtimeInfo ??
-      buildDefaultRuntimeInfo({
-        provider: core.provider,
-        config: core.config,
-        sessionId: overrides.sessionId ?? "session-123",
-      }),
-    persistence: overrides.persistence ?? null,
-    lastUserMessageAt: overrides.lastUserMessageAt ?? core.now,
-    lastUsage: overrides.lastUsage,
-    sessionMetrics: overrides.sessionMetrics,
-    lastError: overrides.lastError,
-    owner: overrides.owner,
-  };
-}
+import { buildDefaultCapabilities, createManagedAgent } from "./test-utils/managed-agent.js";
 
 describe("AgentStorage", () => {
   let tmpDir: string;
   let storagePath: string;
   let storage: AgentStorage;
   const logger = createTestLogger();
-  const opened: Array<{ close(): void }> = [];
+  const opened: DaemonDatabase[] = [];
 
   /** Without `database`, two instances behave like one home before and after a restart. */
   function openStorage(database?: DaemonDatabase): AgentStorage {
-    const next = new AgentStorage(storagePath, logger, { database });
-    opened.push(next);
-    return next;
+    return new AgentStorage(storagePath, logger, database && { database });
   }
 
   function openDatabase(): DaemonDatabase {
@@ -173,7 +51,7 @@ describe("AgentStorage", () => {
   });
 
   afterEach(() => {
-    for (const item of opened.splice(0)) item.close();
+    for (const database of opened.splice(0)) database.close();
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -1090,15 +968,19 @@ describe("AgentStorage", () => {
       ),
     );
     const database = openDatabase();
-    let batches = 0;
+    const storedRows = () =>
+      database.read((sql) => sql.get<{ count: number }>("SELECT count(*) AS count FROM agents"))!
+        .count;
     const interrupted = openStorage(
       interceptDatabase(database, {
         beforeWrite: () => {
-          if (++batches === 2) throw new Error("Simulated crash");
+          if (storedRows() > 0) throw new Error("Simulated crash");
         },
       }),
     );
     await expect(interrupted.initialize()).rejects.toThrow("Simulated crash");
+    expect(storedRows()).toBeGreaterThan(0);
+    expect(storedRows()).toBeLessThan(2001);
     expect(existsSync(storagePath)).toBe(true);
 
     const restarted = openStorage(database);
@@ -1139,20 +1021,20 @@ describe("AgentStorage", () => {
   });
 
   test("an unchanged record is not written, and later edits to a caller's object are", async () => {
-    let writes = 0;
-    const counted = openStorage(
-      interceptDatabase(openDatabase(), { beforeWrite: () => void writes++ }),
-    );
+    const database = openDatabase();
+    const rowsChanged = () =>
+      database.read((sql) => sql.get<{ total: number }>("SELECT total_changes() AS total")!.total);
+    const counted = openStorage(database);
     await counted.initialize();
     const record = { ...storedRecord("a"), title: "First" };
     await counted.upsert(record);
     const changes: string[] = [];
     counted.onRecordChange(({ next }) => changes.push(next!.title!));
-    writes = 0;
+    const before = rowsChanged();
 
     await counted.upsert({ ...record });
     await counted.setTitle("a", "First");
-    expect(writes).toBe(0);
+    expect(rowsChanged()).toBe(before);
 
     record.title = "Second";
     expect((await counted.get("a"))?.title).toBe("First");
@@ -1178,6 +1060,15 @@ describe("AgentStorage", () => {
     expect(changed).toEqual(["a", "a"]);
   });
 
+  test("returns the same record before and after a restart", async () => {
+    const { lastStatus: _lastStatus, labels: _labels, ...sparse } = storedRecord("a");
+    const unknownField = { config: { title: "Kept", unknown: true } };
+
+    await storage.upsert({ ...sparse, ...unknownField } as unknown as StoredAgentRecord);
+
+    expect(await storage.get("a")).toStrictEqual(await openStorage().get("a"));
+  });
+
   test("keeps NUL bytes and lone surrogates through a restart", async () => {
     const text = "a\u0000b\ud800";
     const record = { ...storedRecord("a"), title: text, metadata: { note: text } };
@@ -1198,50 +1089,47 @@ describe("AgentStorage", () => {
 
     expect(await storage.listIdsByPrefix("abc")).toEqual(["abc-1", "abc-2"]);
     expect(await storage.listIdsByPrefix("ABC")).toEqual([]);
+    expect(await storage.listIdsByPrefix("ABC", { ignoreCase: true })).toEqual(["abc-1", "abc-2"]);
     expect(await storage.listIdsByTitle("Fix")).toEqual(["abc-1"]);
     expect(await storage.listByWorkspaces(many, { includeArchived: true })).toHaveLength(2);
     expect((await storage.listWithoutWorkspaceId()).map((r) => r.id)).toEqual(["abc-3"]);
   });
 
-  test("every lookup is answered from an index", async () => {
+  test("no lookup scans the whole table", async () => {
     const database = openDatabase();
     const queries: RecordedQuery[] = [];
     const observed = openStorage(
       interceptDatabase(database, { onQuery: (query) => queries.push(query) }),
     );
-    function explain({ sql, params }: RecordedQuery): string[] {
-      return database
-        .read((reader) => reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params))
-        .map((row) => row.detail);
-    }
-    async function planOf(lookup: () => Promise<unknown>): Promise<string> {
+    const lookups: Record<string, () => Promise<unknown>> = {
+      initialize: () => observed.initialize(),
+      get: () => observed.get("a"),
+      listByWorkspaces: () => observed.listByWorkspaces(["w"], { includeArchived: true }),
+      listWithoutWorkspaceId: () => observed.listWithoutWorkspaceId(),
+      listArchivedMidTurn: () => observed.listArchivedMidTurn(),
+      lastUserMessageAtByWorkspace: () => observed.lastUserMessageAtByWorkspace(["w"]),
+      listByProviderSession: () => observed.listByProviderSession("codex", "s"),
+      findByDaemonExecution: () =>
+        observed.findByDaemonExecution({ kind: "daemon", daemonId: "d", executionId: "e" }),
+      listIdsByTitle: () => observed.listIdsByTitle("t"),
+      listIdsByPrefix: () => observed.listIdsByPrefix("p", { ignoreCase: true }),
+    };
+
+    const scans: Record<string, string[]> = {};
+    for (const [name, lookup] of Object.entries(lookups)) {
       queries.length = 0;
       await lookup();
-      return queries.flatMap(explain).join("; ");
+      expect(queries, name).not.toEqual([]);
+      scans[name] = queries.flatMap((query) => explainQuery(database, query).tableScans);
     }
 
-    expect(await planOf(() => observed.initialize())).toContain("idx_agents_active");
-    expect(await planOf(() => observed.get("a"))).toContain("sqlite_autoindex_agents_1");
-    expect(
-      await planOf(() => observed.listByWorkspaces(["w"], { includeArchived: true })),
-    ).toContain("idx_agents_workspace_archived");
-    expect(await planOf(() => observed.listWithoutWorkspaceId())).toContain(
-      "idx_agents_missing_workspace",
-    );
-    expect(await planOf(() => observed.lastUserMessageAtByWorkspace(["w"]))).toContain(
-      "idx_agents_workspace_prompt",
-    );
-    expect(await planOf(() => observed.listByProviderSession("codex", "s"))).toContain(
-      "idx_agent_provider_sessions_lookup",
-    );
-    expect(
-      await planOf(() =>
-        observed.findByDaemonExecution({ kind: "daemon", daemonId: "d", executionId: "e" }),
-      ),
-    ).toContain("idx_agents_daemon_execution");
-    expect(await planOf(() => observed.listIdsByTitle("t"))).toContain("idx_agents_title");
-    expect(await planOf(() => observed.listIdsByPrefix("p"))).toContain(
-      "sqlite_autoindex_agents_1",
+    expect(scans).toEqual(Object.fromEntries(Object.keys(lookups).map((name) => [name, []])));
+
+    // The latest prompts come from the index alone, also while some agents are excluded.
+    queries.length = 0;
+    await observed.lastUserMessageAtByWorkspace(["w"], { excludeAgentIds: ["a"] });
+    expect(queries.flatMap((query) => explainQuery(database, query).steps)).toContainEqual(
+      expect.stringContaining("COVERING INDEX idx_agents_workspace_prompt"),
     );
   });
 });

@@ -4,9 +4,14 @@ import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { AgentStorage, agentStorageSchema, parseStoredAgentRecord } from "../agent-storage.js";
+import { agentStorageSchema, parseStoredAgentRecord } from "../agent-storage.js";
 import { openDaemonDatabase } from "../../database/index.js";
 import type { ManagedAgent } from "../agent-manager.js";
+import { createManagedAgent } from "../test-utils/managed-agent.js";
+import {
+  TestAgentStorage as AgentStorage,
+  withHomeAgentStorage,
+} from "../../test-utils/agent-storage.js";
 import { buildArchivedAgentRecord } from "../agent-archive.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestAgentMessages } from "../../test-utils/agent-messages.js";
@@ -887,8 +892,6 @@ test("opening an agent that waits for its resume keeps the intent for another cr
     await restarted.applySnapshot(openedAgent({ ...running, lifecycle: "idle" }));
     expect((await restarted.get("waiting"))?.resumeOnStartup).toBe(false);
   } finally {
-    storage.close();
-    restarted.close();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -898,19 +901,7 @@ function openedAgent(input: {
   cwd: string;
   lifecycle: "initializing" | "idle" | "running";
 }): ManagedAgent {
-  return {
-    ...input,
-    provider: "codex",
-    config: { provider: "codex", cwd: input.cwd },
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    pendingPermissions: new Map(),
-    attention: { requiresAttention: false },
-    lastUserMessageAt: null,
-    persistence: null,
-    availableModes: [],
-    currentModeId: null,
-  } as unknown as ManagedAgent;
+  return createManagedAgent({ provider: "codex", ...input });
 }
 
 test("archiving an agent drops its pending resume", () => {
@@ -943,7 +934,6 @@ for (const seeder of ["setup", "shell", "setup-bom"] as const) {
         modules: [agentStorageSchema],
         logger: createTestLogger(),
       });
-      let copied: AgentStorage | undefined;
       try {
         const targetRoot = join(root, "target");
         const target = join(targetRoot, ".dev/paseo-home");
@@ -996,7 +986,7 @@ for (const seeder of ["setup", "shell", "setup-bom"] as const) {
         }
         expect((await readdir(target)).sort()).toEqual(["agents", "config.json"]);
         const config = readPersistedConfig(target);
-        copied = new AgentStorage(join(target, "agents"), createTestLogger());
+        const copied = new AgentStorage(join(target, "agents"), createTestLogger());
         const dispatched: string[] = [];
         const recovery = createRestartRecovery({
           storage: copied,
@@ -1021,9 +1011,9 @@ for (const seeder of ["setup", "shell", "setup-bom"] as const) {
           ["closed", false],
         ]);
         expect(readPersistedConfig(source).agents?.resumeOnStartup).toBe(true);
-        expect((await storage.get("live"))?.lastStatus).toBe("running");
+        const untouched = await withHomeAgentStorage(source, (reopened) => reopened.get("live"));
+        expect(untouched?.lastStatus).toBe("running");
       } finally {
-        copied?.close();
         database.close();
         await rm(root, { recursive: true, force: true });
       }

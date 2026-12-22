@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { AgentDirectory, createFetchAgentsPager, type BackgroundVisibility } from "./directory.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 

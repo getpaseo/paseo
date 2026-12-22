@@ -3,31 +3,31 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 /**
- * Gives a copy of a Paseo home the agents a source daemon keeps in `paseo.db`, as the JSON files
- * the target daemon imports. Returns null, writing nothing, when the source still keeps its agents
- * in JSON.
+ * Gives a copy of a Paseo home a source daemon's agents as the JSON files the target daemon
+ * imports: from `paseo.db`, or with `copyJsonDirectory` when the source still keeps them in JSON.
+ * Returns what was copied, or what `copyJsonDirectory` returns.
  *
  * COMPAT(agentStorageJsonImport): added in v0.23.0, remove after 2027-06-22. Without the import,
  * the target's `paseo.db` has to be given the rows directly.
- *
- * @returns {{ files: number, bytes: number } | null}
  */
-export function copyStoredAgents(sourceHome, targetHome) {
+export function copyStoredAgents(sourceHome, targetHome, copyJsonDirectory) {
+  const copyJsonRecords = () =>
+    copyJsonDirectory(join(sourceHome, "agents"), join(targetHome, "agents"));
   const databasePath = join(sourceHome, "paseo.db");
   if (!existsSync(databasePath)) {
-    return null;
+    return copyJsonRecords();
   }
 
   // Read-only, so a running daemon is not disturbed.
   const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
   try {
     if (!holdsAgents(database)) {
-      return null;
+      return copyJsonRecords();
     }
 
     const directory = join(targetHome, "agents");
     mkdirSync(directory, { recursive: true });
-    const copied = { files: 0, bytes: 0 };
+    const copied = { files: 0, bytes: 0, skippedMissing: [] };
     for (const row of database.prepare("SELECT id, record_json FROM agents").iterate()) {
       writeFileSync(join(directory, `${row.id}.json`), row.record_json);
       copied.files += 1;

@@ -23,7 +23,8 @@ import {
   type AgentManagerEvent,
   type ManagedAgent,
 } from "./agent-manager.js";
-import { AgentStorage, agentStorageSchema, parseStoredAgentRecord } from "./agent-storage.js";
+import { agentStorageSchema, parseStoredAgentRecord } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { interceptDatabase } from "../test-utils/workspace-registry.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";

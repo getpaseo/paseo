@@ -4,6 +4,15 @@ import type { DaemonDatabase, SchemaModule, SqlValue, WriteSql } from "../databa
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { DaemonAgentOwner } from "./agent-owner.js";
 
+/** A record left in one of these was cut off mid-turn. */
+const MID_TURN_STATUSES: readonly StoredAgentRecord["lastStatus"][] = ["initializing", "running"];
+// The partial index over archived records repeats this list, and only serves an identical one.
+const IS_MID_TURN_SQL = `last_status IN (${MID_TURN_STATUSES.map((status) => `'${status}'`).join(", ")})`;
+
+export function isMidTurn(status: StoredAgentRecord["lastStatus"]): boolean {
+  return MID_TURN_STATUSES.includes(status);
+}
+
 const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
@@ -49,8 +58,9 @@ CREATE INDEX IF NOT EXISTS idx_agents_missing_workspace
   ON agents (id)
   WHERE workspace_id IS NULL;
 
+-- SQLite reads the table for any column the index lacks, the ones its WHERE fixes included.
 CREATE INDEX IF NOT EXISTS idx_agents_workspace_prompt
-  ON agents (workspace_id, last_user_message_at DESC)
+  ON agents (workspace_id, last_user_message_at DESC, id, internal, background)
   WHERE workspace_id IS NOT NULL
     AND internal = 0
     AND background = 0
@@ -64,6 +74,11 @@ CREATE INDEX IF NOT EXISTS idx_agents_daemon_execution
 CREATE INDEX IF NOT EXISTS idx_agents_title
   ON agents (title)
   WHERE title IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agents_archived_mid_turn
+  ON agents (id)
+  WHERE archived_at IS NOT NULL
+    AND last_status IN ('initializing', 'running');
 
 CREATE INDEX IF NOT EXISTS idx_agent_provider_sessions_lookup
   ON agent_provider_sessions (provider, session_id, is_current);
@@ -106,14 +121,6 @@ export class AgentStorageTable {
     return record ?? null;
   }
 
-  /** The stored form of one record, to tell whether writing would change it. */
-  readStoredJson(agentId: string): string | null {
-    const row = this.database.read((sql) =>
-      sql.get<{ record_json: string }>("SELECT record_json FROM agents WHERE id = ?", agentId),
-    );
-    return row?.record_json ?? null;
-  }
-
   readAll(): StoredAgentRecord[] {
     return this.readRecords("SELECT id, record_json FROM agents");
   }
@@ -133,8 +140,7 @@ export class AgentStorageTable {
   /** Archived records that still say a turn was under way. */
   readArchivedMidTurn(): StoredAgentRecord[] {
     return this.readRecords(
-      "SELECT id, record_json FROM agents " +
-        "WHERE archived_at IS NOT NULL AND last_status IN ('running', 'initializing')",
+      `SELECT id, record_json FROM agents WHERE archived_at IS NOT NULL AND ${IS_MID_TURN_SQL}`,
     );
   }
 
@@ -177,9 +183,12 @@ export class AgentStorageTable {
       "internal = 0",
       "background = 0",
       "last_user_message_at IS NOT NULL",
-      "id NOT IN (SELECT value FROM json_each(?))",
     ];
-    const params: SqlValue[] = [JSON.stringify(input.excludeAgentIds)];
+    const params: SqlValue[] = [];
+    if (input.excludeAgentIds.length > 0) {
+      conditions.push("id NOT IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(input.excludeAgentIds));
+    }
     if (input.workspaceIds) {
       conditions.push("workspace_id IN (SELECT value FROM json_each(?))");
       params.push(JSON.stringify(input.workspaceIds));
@@ -194,13 +203,20 @@ export class AgentStorageTable {
     return new Map(rows.filter((row) => row.at).map((row) => [row.workspaceId, row.at]));
   }
 
-  /** Ids of agents that are not internal and start with `prefix`, matching case. */
-  readIdsByPrefix(prefix: string): string[] {
-    return this.readIds(
-      "SELECT id FROM agents WHERE id >= ? AND id < ? AND internal = 0",
-      prefix,
-      `${prefix}\u{10FFFF}`,
+  /** Ids of agents that are not internal and start with `prefix`. */
+  readIdsByPrefix(prefix: string, options: { ignoreCase: boolean }): string[] {
+    // Agent ids are UUIDs, written in one case or the other, so both are ranges of the id index.
+    const spellings = options.ignoreCase
+      ? new Set([prefix, prefix.toLowerCase(), prefix.toUpperCase()])
+      : [prefix];
+    const ids = Array.from(spellings, (spelling) =>
+      this.readIds(
+        "SELECT id FROM agents WHERE id >= ? AND id < ? AND internal = 0",
+        spelling,
+        `${spelling}\u{10FFFF}`,
+      ),
     );
+    return Array.from(new Set(ids.flat()));
   }
 
   /** Ids of agents that are not internal and titled exactly `title`. */
@@ -214,10 +230,17 @@ export class AgentStorageTable {
     );
   }
 
-  write(record: StoredAgentRecord, json: string): void {
-    this.database.write((sql) => {
+  /** Writes the record unless it is already stored as `json`, and says whether it wrote. */
+  writeIfChanged(record: StoredAgentRecord, json: string): boolean {
+    return this.database.write((sql) => {
+      const stored = sql.get<{ record_json: string }>(
+        "SELECT record_json FROM agents WHERE id = ?",
+        record.id,
+      );
+      if (stored?.record_json === json) return false;
       upsertAgent(sql, record, json);
       replaceProviderSessions(sql, record);
+      return true;
     });
   }
 
@@ -288,7 +311,7 @@ function upsertAgent(
     record.workspaceId || null,
     record.title ?? null,
     // The schema's default, which reading the record back applies too.
-    record.lastStatus ?? "closed",
+    record.lastStatus,
     record.internal ? 1 : 0,
     record.background ? 1 : 0,
     owner?.daemonId ?? null,

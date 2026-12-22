@@ -817,18 +817,13 @@ function createToolCatalog(
       return liveExact.id;
     }
 
-    // Agent ids are UUIDs, written in one case or the other.
     const normalized = trimmed.toLowerCase();
-    const spellings = new Set([trimmed, normalized, trimmed.toUpperCase()]);
-    const stored = await Promise.all(
-      Array.from(spellings, (spelling) => agentStorage.listIdsByPrefix(spelling)),
-    );
     const prefixMatches = Array.from(
       new Set([
         ...liveAgents
           .map((agent) => agent.id)
           .filter((id) => id.toLowerCase().startsWith(normalized)),
-        ...stored.flat(),
+        ...(await agentStorage.listIdsByPrefix(trimmed, { ignoreCase: true })),
       ]),
     );
 

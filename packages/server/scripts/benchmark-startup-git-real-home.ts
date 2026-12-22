@@ -87,9 +87,7 @@ async function freezeHome(sourceHome: string, requestedRoot: string | null): Pro
   rmSync(frozenHome, { recursive: true, force: true });
   mkdirSync(frozenHome, { recursive: true });
 
-  if (!copyStoredAgents(sourceHome, frozenHome)) {
-    copyJsonTree(path.join(sourceHome, "agents"), path.join(frozenHome, "agents"));
-  }
+  copyStoredAgents(sourceHome, frozenHome, copyJsonTree);
   copyJsonTree(path.join(sourceHome, "projects"), path.join(frozenHome, "projects"));
   copyStoredWorkspaces(sourceHome, frozenHome);
 

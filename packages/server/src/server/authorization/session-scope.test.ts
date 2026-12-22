@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { intersectSessionScopes, normalizeScopePath, SessionAuthorization } from "./index.js";
-import { AgentStorage } from "../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { runAccessAdmission } from "../plugins/access-policy.js";
 import {
   checkInboundScope,

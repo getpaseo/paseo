@@ -1,10 +1,8 @@
-import { mkdir } from "node:fs/promises";
-import path from "node:path";
 import { z } from "zod";
 import type { Logger } from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
-import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
+import type { DaemonDatabase } from "../database/index.js";
 import { moveToBackup } from "../file-backup.js";
 import {
   AgentFeatureSchema,
@@ -14,7 +12,12 @@ import {
 } from "../messages.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { importLegacyAgentRecords } from "./agent-storage-legacy.js";
-import { AgentStorageTable, agentStorageSchema, encodeAgentRecord } from "./agent-storage-table.js";
+import {
+  AgentStorageTable,
+  agentStorageSchema,
+  encodeAgentRecord,
+  isMidTurn,
+} from "./agent-storage-table.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import {
   type AgentCapabilityFlags,
@@ -183,7 +186,7 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
 
 const STORED_AGENT_SCHEMA = RAW_STORED_AGENT_SCHEMA.transform(foldLegacyRecordFields);
 
-export { agentStorageSchema };
+export { agentStorageSchema, isMidTurn };
 
 export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
   return STORED_AGENT_SCHEMA.parse(value);
@@ -311,8 +314,8 @@ export interface AgentRecordChange {
 export type AgentRecordChangeListener = (change: AgentRecordChange) => void;
 
 export interface AgentStorageOptions {
-  /** The daemon's database. Without one, records live in `<baseDir>.sqlite` until `close`. */
-  database?: DaemonDatabase;
+  /** Opened with `agentStorageSchema`. The caller closes it. */
+  database: DaemonDatabase;
 }
 
 /**
@@ -326,8 +329,7 @@ export class AgentStorage {
   /** Unarchived records. */
   private readonly active = new Map<string, StoredAgentRecord>();
   private readonly activeIdsByWorkspace = new Map<string, Set<string>>();
-  private database: DaemonDatabase | null;
-  private readonly ownsDatabase: boolean;
+  private readonly database: DaemonDatabase;
   private table: AgentStorageTable | null = null;
   private loadPromise: Promise<AgentStorageTable> | null = null;
   private readonly logger: Logger;
@@ -336,20 +338,14 @@ export class AgentStorage {
   constructor(
     private readonly baseDir: string,
     logger: Logger,
-    options?: AgentStorageOptions,
+    options: AgentStorageOptions,
   ) {
     this.logger = logger.child({ module: "agent", component: "agent-storage" });
-    this.database = options?.database ?? null;
-    this.ownsDatabase = !options?.database;
+    this.database = options.database;
   }
 
   async initialize(): Promise<void> {
     await this.load();
-  }
-
-  /** Closes a database this instance opened. One it was given stays open. */
-  close(): void {
-    if (this.ownsDatabase) this.database?.close();
   }
 
   /**
@@ -451,10 +447,10 @@ export class AgentStorage {
     );
   }
 
-  /** Ids of agents that are not internal and start with `prefix`, matching case. */
-  async listIdsByPrefix(prefix: string): Promise<string[]> {
+  /** Ids of agents that are not internal and start with `prefix`. */
+  async listIdsByPrefix(prefix: string, options?: { ignoreCase?: boolean }): Promise<string[]> {
     const table = await this.load();
-    return table.readIdsByPrefix(prefix);
+    return table.readIdsByPrefix(prefix, { ignoreCase: options?.ignoreCase === true });
   }
 
   /** Ids of agents that are not internal and titled exactly `title`. */
@@ -506,11 +502,12 @@ export class AgentStorage {
     record: StoredAgentRecord,
     previous: StoredAgentRecord | null,
   ): void {
-    const json = encodeAgentRecord(record);
-    if (table.readStoredJson(record.id) === json) return;
-    // A copy, so a caller that goes on editing its record does not edit the stored one.
-    const next = JSON.parse(json) as StoredAgentRecord;
-    table.write(next, json);
+    // Cache what a later read of the database returns. The copy also keeps a caller that goes on
+    // editing its record from editing the stored one. A record no read could parse, say from a
+    // provider's stray value, is kept as written rather than failing the write.
+    const copy: StoredAgentRecord = JSON.parse(encodeAgentRecord(record));
+    const next = STORED_AGENT_SCHEMA.safeParse(copy).data ?? copy;
+    if (!table.writeIfChanged(next, encodeAgentRecord(next))) return;
     this.cacheRecord(next);
     this.emitRecordChange({ previous, next });
   }
@@ -620,7 +617,6 @@ export class AgentStorage {
   }
 
   private async doLoad(): Promise<AgentStorageTable> {
-    this.database ??= await this.openOwnDatabase();
     const table = new AgentStorageTable(this.database, (json, agentId) =>
       this.decodeRecord(json, agentId),
     );
@@ -647,17 +643,6 @@ export class AgentStorage {
     for (const record of table.readActive()) this.cacheRecord(record);
     this.table = table;
     return table;
-  }
-
-  // Beside the record directory: the import renames that directory.
-  private async openOwnDatabase(): Promise<DaemonDatabase> {
-    const databasePath = `${path.resolve(this.baseDir)}.sqlite`;
-    await mkdir(path.dirname(databasePath), { recursive: true });
-    return openDaemonDatabase({
-      path: databasePath,
-      modules: [agentStorageSchema],
-      logger: this.logger,
-    });
   }
 
   private decodeRecord(json: string, agentId: string): StoredAgentRecord | null {

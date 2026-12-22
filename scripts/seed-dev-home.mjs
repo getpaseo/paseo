@@ -42,9 +42,7 @@ export function seedPaseoHome(source, target) {
 
   mkdirSync(target, { recursive: true });
   console.log(`  Seed:    copying metadata from ${source}`);
-  if (!copyStoredAgents(source, target)) {
-    copyJsonTree(join(source, "agents"), join(target, "agents"));
-  }
+  copyStoredAgents(source, target, copyJsonTree);
   copyJsonTree(join(source, "projects"), join(target, "projects"));
   copyStoredWorkspaces(source, target);
 
