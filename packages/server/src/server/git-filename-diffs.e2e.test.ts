@@ -72,9 +72,9 @@ test("a rename-only commit returns zero added or deleted lines through the clien
   try {
     writeFileSync(join(cwd, "old.txt"), "same\n");
     git("add", ".");
-    git("commit", "-m", "initial");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
     git("mv", "old.txt", "new.txt");
-    git("commit", "-m", "rename");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "rename");
     const sha = git("rev-parse", "HEAD");
 
     await client.connect();
@@ -122,7 +122,7 @@ test.skipIf(process.platform === "win32")(
       git("config", "core.quotepath", "false");
       for (const name of names) writeFileSync(join(cwd, name), "before\n");
       git("add", ".");
-      git("commit", "-m", "initial");
+      git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
       for (const name of names) writeFileSync(join(cwd, name), "after\n");
 
       await client.connect();
@@ -135,7 +135,7 @@ test.skipIf(process.platform === "win32")(
       }
 
       git("add", ".");
-      git("commit", "-m", "edit");
+      git("-c", "commit.gpgsign=false", "commit", "-m", "edit");
       const sha = git("rev-parse", "HEAD");
       for (const name of names) {
         const commit = await client.getCommitFileDiff(cwd, sha, name);
@@ -257,7 +257,7 @@ test("refreshing a non-Git workspace succeeds while a Git comparison is open", a
   try {
     writeFileSync(join(cwd, "file.txt"), "committed content\n");
     git("add", ".");
-    git("commit", "-m", "base");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "base");
     await client.connect();
     const states: import("@getpaseo/client").DiffState[] = [];
     const observation = client.observeDiff({
