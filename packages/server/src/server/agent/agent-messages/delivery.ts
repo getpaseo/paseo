@@ -78,24 +78,24 @@ interface Message {
   beforeDispatch?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
 }
-export type AgentMessageReceipt =
-  | {
-      status: "dispatched";
-      disposition: PromptDispatchDisposition;
-      messageId: string;
-      activeTurnBehavior: AgentMessageBehavior;
-      /** What happened to the message. */
-      guidance: string;
-      dispatched: Promise<PromptDispatchDisposition>;
-    }
-  | {
-      status: "queued";
-      messageId: string;
-      activeTurnBehavior: AgentMessageBehavior;
-      /** What happens to the message, and how the sender can change it. */
-      guidance: string;
-      dispatched: Promise<PromptDispatchDisposition>;
-    };
+export interface DispatchedAgentMessageReceipt {
+  status: "dispatched";
+  disposition: PromptDispatchDisposition;
+  messageId: string;
+  activeTurnBehavior: AgentMessageBehavior;
+  /** What happened to the message. */
+  guidance: string;
+  dispatched: Promise<PromptDispatchDisposition>;
+}
+export interface QueuedAgentMessageReceipt {
+  status: "queued";
+  messageId: string;
+  activeTurnBehavior: AgentMessageBehavior;
+  /** What happens to the message, and how the sender can change it. */
+  guidance: string;
+  dispatched: Promise<PromptDispatchDisposition>;
+}
+export type AgentMessageReceipt = DispatchedAgentMessageReceipt | QueuedAgentMessageReceipt;
 export type ProjectedAgentMessageReceipt =
   | {
       disposition: PromptDispatchDisposition;
@@ -132,7 +132,17 @@ export function projectAgentMessageReceipt(
 
 export type DirectSendResult<Result extends PromptDispatchResult> =
   | Result
-  | { disposition: "queued"; receipt: AgentMessageReceipt };
+  | { disposition: "queued"; receipt: QueuedAgentMessageReceipt }
+  | { disposition: "dispatched"; receipt: DispatchedAgentMessageReceipt };
+
+function toDirectReceiptResult<Result extends PromptDispatchResult>(
+  receipt: AgentMessageReceipt,
+): DirectSendResult<Result> {
+  if (receipt.status === "queued") {
+    return { disposition: "queued", receipt };
+  }
+  return { disposition: "dispatched", receipt };
+}
 /** What a queued message is. Urgency and the hold change while it waits. */
 type QueuedContent = Omit<EnqueueStoreInput, "urgency" | "held" | "insertBeforeId">;
 interface Admitted extends QueuedContent {
@@ -1924,14 +1934,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       // A retried direct send whose earlier attempt was queued must return that queued entry
       // rather than duplicating or interrupting the turn ahead of it.
       if (direct.messageId) {
-        const existing = inboxes
-          .get(recipientId)
-          ?.messages.find((entry) => entry.id === direct.messageId);
-        if (existing) {
-          if (existing.fingerprint !== direct.fingerprint)
-            throw new Error("agent_request_key_conflict");
-          await existing.saved;
-          return { disposition: "queued", receipt: existing.receipt };
+        const duplicate = findDuplicate(recipientId, direct.messageId, direct.fingerprint);
+        if (duplicate?.kind === "completing") {
+          return toDirectReceiptResult(duplicate.receipt);
+        }
+        if (duplicate?.kind === "queued") {
+          await duplicate.item.saved;
+          return toDirectReceiptResult(duplicate.item.receipt);
         }
       }
 
@@ -1951,7 +1960,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const boundary = queuedBehindCurrentProvider();
       if (boundary) {
         const receipt = await enqueueDirect({ direct, insertBeforeId: boundary.insertBeforeId });
-        return { disposition: "queued", receipt };
+        return toDirectReceiptResult(receipt);
       }
 
       return new Promise<DirectSendResult<Result>>((resolve, reject) => {
@@ -1964,7 +1973,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
                 direct,
                 insertBeforeId: deferredBoundary.insertBeforeId,
               });
-              resolve({ disposition: "queued", receipt });
+              resolve(toDirectReceiptResult(receipt));
               return;
             }
             result = await send(prepareDirectPrompt(direct));

@@ -1186,6 +1186,7 @@ function createRecipient(
     dispatch: async (request) => {
       // The manager admits the prompt, the provider gets it, and the provider answers.
       await managerReady;
+      if (!request.admit()) throw new Error("The prompt was not admitted");
       const wasRunning = running;
       if (
         options.refuseSteer &&
@@ -1195,7 +1196,6 @@ function createRecipient(
       ) {
         throw new AgentTurnBusyError("steer unavailable");
       }
-      if (!request.admit()) throw new Error("The prompt was not admitted");
       recordReceived(request.messageIds);
       sent.push({
         ids: request.messageIds,
@@ -4898,6 +4898,66 @@ test("concurrent idempotent retry shares the in-flight urgent attempt and post-c
     "agent_request_key_conflict",
   );
   expect(dispatchCalls).toBe(1);
+
+  deliveredGate.resolve();
+  await delivery.close();
+});
+
+test("sendDirect returns dispatched (not queued) when retrying a message that already dispatched during completion", async () => {
+  const deliveredGate = Promise.withResolvers<void>();
+  let dispatchCalls = 0;
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    canSteer: () => true,
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      dispatchCalls += 1;
+      return "steered";
+    },
+    onDelivered: async () => {
+      await deliveredGate.promise;
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const payload = {
+    recipientId: "recipient",
+    messageId: "direct-retry-dispatched",
+    fingerprint: "fp-direct-retry",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Steer once",
+    activeTurnBehavior: "steer" as const,
+  };
+  const first = await delivery.enqueue(payload);
+  expect(first).toMatchObject({ status: "dispatched", disposition: "steered" });
+
+  let directSendCalls = 0;
+  const retry = await delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      prompt: "Steer once",
+      messageId: payload.messageId,
+      fingerprint: payload.fingerprint,
+      providerSwitch: { provider: "codex" },
+    },
+    async () => {
+      directSendCalls += 1;
+      return { disposition: "turn_started" as const, started: Promise.resolve() };
+    },
+  );
+  expect(retry).toMatchObject({
+    disposition: "dispatched",
+    receipt: {
+      status: "dispatched",
+      disposition: "steered",
+      messageId: payload.messageId,
+    },
+  });
+  expect(dispatchCalls).toBe(1);
+  expect(directSendCalls).toBe(0);
 
   deliveredGate.resolve();
   await delivery.close();
