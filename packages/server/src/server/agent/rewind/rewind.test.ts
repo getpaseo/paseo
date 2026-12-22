@@ -835,18 +835,9 @@ const EVERY_SEND: Send[] = ["steer", "interrupt", "queued"];
 /** A chat holding A and B whose provider takes a while to rewind. */
 async function createSlowRewind(backend?: DeferredTimelineBackend, registry?: AgentStorage) {
   const order: string[] = [];
-  let enter!: () => void;
-  let release!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    enter = resolve;
-  });
-  const released = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let notifyWaiting!: () => void;
-  const waiting = new Promise<void>((resolve) => {
-    notifyWaiting = resolve;
-  });
+  const { promise: entered, resolve: enter } = Promise.withResolvers<void>();
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  const { promise: waiting, resolve: notifyWaiting } = Promise.withResolvers<void>();
   class ObservableGates extends RewindGates {
     override waitUntilOpen(agentId: string) {
       const open = super.waitUntilOpen(agentId);
@@ -921,15 +912,16 @@ async function createSlowRewind(backend?: DeferredTimelineBackend, registry?: Ag
     await settle();
   }
   order.length = 0;
-  async function rewindAndSend(how: Send) {
+  async function duringSlowRewind(operation: () => Promise<unknown>, checkHeld?: () => void) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const rewind = manager.rewind(agentId, "B", "conversation");
-      const sent = send("C", how);
+      const pending = operation();
       await entered;
       await vi.advanceTimersByTimeAsync(RESCUE_MS * 3);
+      checkHeld?.();
       release();
-      await Promise.all([rewind, sent]);
+      await Promise.all([rewind, pending]);
     } finally {
       vi.useRealTimers();
       release();
@@ -948,7 +940,7 @@ async function createSlowRewind(backend?: DeferredTimelineBackend, registry?: Ag
         release();
       }
     },
-    rewindAndSend,
+    duringSlowRewind,
     entered,
     release,
     steered,
@@ -1005,7 +997,7 @@ describe("a prompt sent while a rewind is underway", () => {
   test.each(EVERY_SEND)("on an idle agent, a %s waits and joins the rewound chat", async (how) => {
     const chat = await createSlowRewind();
 
-    await chat.rewindAndSend(how);
+    await chat.duringSlowRewind(() => chat.send("C", how));
 
     expect(chat.order).toEqual(["rewind begins", "rewind ends", "turn C"]);
     expect(await chat.shown()).toEqual(["A", "C"]);
@@ -1019,7 +1011,7 @@ describe("a prompt sent while a rewind is underway", () => {
       await chat.startLongTurn("long");
       chat.order.length = 0;
 
-      await chat.rewindAndSend(how);
+      await chat.duringSlowRewind(() => chat.send("C", how));
 
       expect(chat.steered).toEqual([]);
       expect(chat.order).toEqual(["interrupt", "rewind begins", "rewind ends", "turn C"]);
@@ -1030,21 +1022,15 @@ describe("a prompt sent while a rewind is underway", () => {
 
   test.each(["immediate", "provider entered"])("Stop waits for rewind (%s)", async (timing) => {
     const chat = await createSlowRewind();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const rewind = chat.manager.rewind(chat.agentId, "B", "conversation");
-      if (timing === "provider entered") await chat.entered;
-      const stop = chat.manager.cancelAgentRun(chat.agentId).then(() => chat.order.push("stop"));
-      await chat.entered;
-      await vi.advanceTimersByTimeAsync(RESCUE_MS * 3);
-      expect(chat.order).toEqual(["rewind begins"]);
-      chat.release();
-      await Promise.all([rewind, stop]);
-      expect(chat.order).toEqual(["rewind begins", "rewind ends", "stop"]);
-    } finally {
-      chat.release();
-      vi.useRealTimers();
-    }
+    await chat.duringSlowRewind(
+      async () => {
+        if (timing === "provider entered") await chat.entered;
+        await chat.manager.cancelAgentRun(chat.agentId);
+        chat.order.push("stop");
+      },
+      () => expect(chat.order).toEqual(["rewind begins"]),
+    );
+    expect(chat.order).toEqual(["rewind begins", "rewind ends", "stop"]);
     await chat.send("C", "interrupt");
     expect(await chat.shown()).toEqual(["A", "C"]);
   });
