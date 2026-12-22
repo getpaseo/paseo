@@ -321,6 +321,45 @@ describe("createWebStreamStrategy", () => {
     expect(row.querySelector("button")!.textContent).toBe("Loaded");
   });
 
+  it.each([
+    { turn: "idle", footer: null, expected: ["32px"] },
+    { turn: "running", footer: <div style={VIRTUAL_ROW_STYLE} />, expected: ["24px", "32px"] },
+  ])("keeps the overlay clearance below the footer of an $turn chat", ({ footer, expected }) => {
+    const strategy = createWebStreamStrategy({ isMobileBreakpoint: false });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const rendered = strategy.render({
+      agentId: "agent",
+      segments: { historyVirtualized: [], historyMounted: [userMessage(0)], liveHead: [] },
+      boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
+      renderers: { ...createRenderers(() => {}), renderLiveAuxiliary: () => footer },
+      bottomOverlayInset: 32,
+      listEmptyComponent: null,
+      viewportRef: React.createRef<StreamViewportHandle>(),
+      routeBottomAnchorRequest: null,
+      isAuthoritativeHistoryReady: true,
+      onNearBottomChange: () => {},
+      onNearHistoryStart: async () => true,
+      isLoadingOlderHistory: false,
+      hasOlderHistory: false,
+      olderHistoryProgressKey: null,
+      scrollEnabled: true,
+      listStyle: null,
+      baseListContentContainerStyle: null,
+      forwardListContentContainerStyle: null,
+      contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+    });
+    act(() => root?.render(rendered));
+
+    const content = container.querySelector(
+      '[data-testid="agent-chat-scroll"]',
+    )!.firstElementChild!;
+    const tail = Array.from(content.lastElementChild!.children) as HTMLElement[];
+    expect(tail.map((element) => element.style.height)).toEqual(expected);
+  });
+
   it("keeps the timeline width stable with an overlay scrollbar", () => {
     const strategy = createWebStreamStrategy({ isMobileBreakpoint: false });
     container = document.createElement("div");

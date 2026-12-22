@@ -61,15 +61,6 @@ function hasOptimisticCreateContinuity(input: AgentScreenMachineInput): boolean 
   return input.continuity.kind === "optimistic-create";
 }
 
-function shouldBlockInitialAuthoritativeReadyState(input: AgentScreenMachineInput): boolean {
-  return (
-    !input.isArchived &&
-    !hasOptimisticCreateContinuity(input) &&
-    !input.hasHydratedHistoryBefore &&
-    (input.needsAuthoritativeSync || input.isHistorySyncing)
-  );
-}
-
 export interface AgentScreenMachineMemory {
   hasRenderedReady: boolean;
   lastReadyAgent: AgentScreenAgent | null;
@@ -84,6 +75,11 @@ export type AgentScreenReadySyncState =
       ui: "overlay" | "status" | "silent";
     }
   | { status: "sync_error"; isRetrying: boolean };
+
+/** Why a ready chat has none of its history to show. */
+export type UnavailableHistory =
+  | { reason: "offline" }
+  | { reason: "load-failed"; message: string | null };
 
 export type AgentScreenViewState =
   | {
@@ -104,6 +100,7 @@ export type AgentScreenViewState =
       agent: AgentScreenAgent;
       source: "authoritative" | "optimistic" | "stale";
       sync: AgentScreenReadySyncState;
+      unavailableHistory: UnavailableHistory | null;
       isArchiving: boolean;
     };
 
@@ -216,6 +213,21 @@ function resolveAgentScreenSync(args: {
   return { status: "idle" };
 }
 
+function resolveUnavailableHistory(
+  input: AgentScreenMachineInput,
+  sync: AgentScreenReadySyncState,
+): UnavailableHistory | null {
+  // A chat being created shows the prompt that created it.
+  if (input.hasHydratedHistoryBefore || hasOptimisticCreateContinuity(input)) return null;
+  if (sync.status === "reconnecting") return { reason: "offline" };
+  if (sync.status !== "sync_error") return null;
+  const message =
+    input.missingAgentState.kind === "error"
+      ? input.missingAgentState.message
+      : input.visibilityCatchUpError;
+  return { reason: "load-failed", message };
+}
+
 export function deriveAgentScreenViewState({
   input,
   memory,
@@ -233,7 +245,6 @@ export function deriveAgentScreenViewState({
 
   const useOptimisticCreateFlowAgent = shouldUseOptimisticCreateFlowAgent(input);
   const candidateAgent = resolveCandidateAgent({ input, useOptimisticCreateFlowAgent });
-  const shouldBlockReadyState = shouldBlockInitialAuthoritativeReadyState(input);
 
   if (input.missingAgentState.kind === "not_found") {
     return {
@@ -255,27 +266,18 @@ export function deriveAgentScreenViewState({
     };
   }
 
+  // With a known agent the chat stays up and reports the failure itself.
   if (
     input.visibilityCatchUpStatus === "error" &&
     input.visibilityCatchUpError &&
     !input.hasHydratedHistoryBefore &&
+    !candidateAgent &&
     !nextMemory.hasRenderedReady
   ) {
     return {
       state: {
         tag: "error",
         message: input.visibilityCatchUpError,
-      },
-      memory: nextMemory,
-    };
-  }
-
-  if (candidateAgent && shouldBlockReadyState && !nextMemory.hasRenderedReady) {
-    return {
-      state: {
-        tag: "boot",
-        reason: "loading",
-        source: "none",
       },
       memory: nextMemory,
     };
@@ -316,6 +318,7 @@ export function deriveAgentScreenViewState({
       agent: displayAgent,
       source,
       sync,
+      unavailableHistory: resolveUnavailableHistory(input, sync),
       isArchiving: input.isArchivingCurrentAgent,
     },
     memory: nextMemory,

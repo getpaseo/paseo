@@ -249,7 +249,7 @@ describe("deriveAgentScreenViewState", () => {
     expectSyncErrorSync(ready);
   });
 
-  it("shows the owner error when the first timeline load fails", () => {
+  it("keeps the chat up with the owner error when the first timeline load fails", () => {
     const result = deriveAgentScreenViewState({
       input: {
         ...createBaseInput(),
@@ -260,11 +260,62 @@ describe("deriveAgentScreenViewState", () => {
       memory: createBaseMemory(),
     });
 
-    expect(result.state).toEqual({
-      tag: "error",
+    const ready = expectReadyState(result.state);
+    expect(ready.sync).toEqual({ status: "sync_error", isRetrying: false });
+    expect(ready.unavailableHistory).toEqual({
+      reason: "load-failed",
       message: "already has an active writer",
     });
     expect(result.memory.hadInitialSyncFailure).toBe(true);
+  });
+
+  it("shows the owner error full screen when the failed chat has no known agent", () => {
+    const result = deriveAgentScreenViewState({
+      input: {
+        ...createBaseInput(),
+        visibilityCatchUpStatus: "error",
+        visibilityCatchUpError: "already has an active writer",
+      },
+      memory: createBaseMemory(),
+    });
+
+    expect(result.state).toEqual({ tag: "error", message: "already has an active writer" });
+  });
+
+  it("reports a first visit with no connection as history it is still reconnecting for", () => {
+    const result = deriveAgentScreenViewState({
+      input: {
+        ...createBaseInput(),
+        agent: createAgent("agent-1"),
+        isConnected: false,
+        needsAuthoritativeSync: true,
+      },
+      memory: createBaseMemory(),
+    });
+
+    const ready = expectReadyState(result.state);
+    expect(ready.sync).toEqual({ status: "reconnecting" });
+    expect(ready.unavailableHistory).toEqual({ reason: "offline" });
+  });
+
+  it.each([
+    { name: "history is already on this device", input: { hasHydratedHistoryBefore: true } },
+    {
+      name: "the chat is being created",
+      input: { continuity: { kind: "optimistic-create" as const, agent: createAgent("agent-1") } },
+    },
+  ])("keeps the chat readable offline when $name", ({ input }) => {
+    const result = deriveAgentScreenViewState({
+      input: {
+        ...createBaseInput(),
+        agent: createAgent("agent-1"),
+        isConnected: false,
+        ...input,
+      },
+      memory: createBaseMemory(),
+    });
+
+    expect(expectReadyState(result.state).unavailableHistory).toBeNull();
   });
 
   it("keeps sync errors non-blocking once the screen was ready", () => {
@@ -401,7 +452,7 @@ describe("deriveAgentScreenViewState", () => {
     expect(ready.sync.status).toBe("idle");
   });
 
-  it("keeps first route entry blocked until authoritative history is applied", () => {
+  it("renders a known agent on first entry while its history loads", () => {
     const memory = createBaseMemory();
     const input: AgentScreenMachineInput = {
       ...createBaseInput(),
@@ -412,14 +463,11 @@ describe("deriveAgentScreenViewState", () => {
     };
 
     const result = deriveAgentScreenViewState({ input, memory });
+    const ready = expectReadyState(result.state);
 
-    expect(result.state).toEqual({
-      tag: "boot",
-      reason: "loading",
-      source: "none",
-    });
-    expect(result.memory.hasRenderedReady).toBe(false);
-    expect(result.memory.lastReadyAgent).toBeNull();
+    expect(ready.source).toBe("authoritative");
+    expect(ready.sync).toEqual({ status: "catching_up", ui: "overlay" });
+    expect(ready.unavailableHistory).toBeNull();
   });
 
   it.each(["error", "retrying"] as const)("shows archived history sync %s", (status) => {
@@ -715,13 +763,6 @@ describe("deriveAgentScreenViewState", () => {
       isHistorySyncing: true,
       visibilityCatchUpStatus: "pending" as const,
     };
-
-    // Without prior ready render, the same unarchived input stays in boot.
-    const freshBoot = deriveAgentScreenViewState({
-      input: unarchivedInput,
-      memory: createBaseMemory(),
-    });
-    expect(freshBoot.state.tag).toBe("boot");
 
     // Because this screen already rendered ready while archived, unarchiving stays ready.
     const unarchivedResult = deriveAgentScreenViewState({

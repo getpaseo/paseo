@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View, type LayoutChangeEvent, type StyleProp, type TextStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
+import { LRUCache } from "@/utils/lru-cache";
 import { resolveTailEllipsis, tailEllipsisCandidates } from "./resolve";
 
 interface MeasuredWidths {
@@ -10,10 +11,18 @@ interface MeasuredWidths {
   candidates: (number | undefined)[];
 }
 
+// What each text last measured. A line that mounts with known text draws it on its first frame,
+// and layout corrects a width that has since changed.
+const measuredTexts = new LRUCache<string, MeasuredWidths & { box?: number }>(64);
+
+function recallWidths(text: string): MeasuredWidths {
+  return measuredTexts.get(text) ?? { text, candidates: [] };
+}
+
 /**
  * One line of text that shrinks with its row and, when it does not fit, ends on a whole word
- * and an ellipsis ("Ten second…"), never on a space. It measures itself, so it stays invisible
- * for the frame before its widths are known.
+ * and an ellipsis ("Ten second…"), never on a space. It measures itself, so text it has not
+ * measured before stays invisible until its widths are known.
  */
 export function TailEllipsisText({
   text,
@@ -26,9 +35,17 @@ export function TailEllipsisText({
   testID?: string;
 }) {
   const candidates = useMemo(() => tailEllipsisCandidates(text), [text]);
-  const [boxWidth, setBoxWidth] = useState<number | undefined>(undefined);
-  const [widths, setWidths] = useState<MeasuredWidths>({ text, candidates: [] });
-  const current = widths.text === text ? widths : { text, candidates: [] };
+  const [boxWidth, setBoxWidth] = useState(() => measuredTexts.get(text)?.box);
+  const [widths, setWidths] = useState(() => recallWidths(text));
+  const current = widths.text === text ? widths : recallWidths(text);
+  useEffect(() => {
+    measuredTexts.set(text, {
+      text,
+      box: boxWidth,
+      full: current.full,
+      candidates: current.candidates,
+    });
+  }, [text, boxWidth, current.full, current.candidates]);
 
   const onBoxLayout = useCallback((event: LayoutChangeEvent) => {
     const width = readMeasuredWidth(event);
@@ -39,7 +56,9 @@ export function TailEllipsisText({
       const width = readMeasuredWidth(event);
       if (width === null) return;
       setWidths((previous) => {
-        const base = previous.text === text ? previous : { text, candidates: [] };
+        const base = previous.text === text ? previous : recallWidths(text);
+        const known = slot === "full" ? base.full : base.candidates[slot];
+        if (base === previous && known === width) return previous;
         if (slot === "full") return { ...base, full: width };
         const next = [...base.candidates];
         next[slot] = width;

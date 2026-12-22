@@ -62,6 +62,7 @@ function makeAgent() {
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let runtimeStore: HostRuntimeStore | null = null;
+let disconnectHost = NOOP;
 let workspaceModel: ReturnType<typeof createTestWorkspaceScreenModel> | null = null;
 
 beforeEach(async () => {
@@ -71,6 +72,11 @@ beforeEach(async () => {
     features: { providersSnapshot: true },
     answers: {
       getProvidersSnapshot: () => new Promise(() => {}),
+      subscribeConnectionStatus: (listener) => {
+        disconnectHost = () => listener({ status: "disconnected", reason: "offline" });
+        listener({ status: "connected" });
+        return NOOP;
+      },
     },
   });
   runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client });
@@ -87,11 +93,6 @@ beforeEach(async () => {
     features: { providersSnapshot: true },
   });
   store.setViewedTimelineSync(SERVER_ID, PENDING_VIEWED_TIMELINE);
-  store.applyDiscardedTimelineResponse(SERVER_ID, AGENT_ID, {
-    newer: false,
-    synchronized: false,
-    acknowledgedClientMessageIds: [],
-  });
 
   container = document.createElement("div");
   container.style.width = "800px";
@@ -163,35 +164,39 @@ function WorkspacePaneTestProviders({
   );
 }
 
+async function renderAgentPanel() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  await act(async () => {
+    root?.render(
+      <AppTestProviders queryClient={queryClient} hostRuntime={runtimeStore!}>
+        <WorkspacePaneTestProviders model={workspaceModel!}>
+          <PaneFocusProvider value={PANE_FOCUS_VALUE}>
+            <PaneProvider
+              {...testPane({
+                workspace: WORKSPACE,
+                tabId: "tab-agent-1",
+                target: AGENT_TARGET,
+              })}
+            >
+              <AgentPanelContent
+                serverId={SERVER_ID}
+                workspace={WORKSPACE}
+                target={AGENT_TARGET}
+                surface={SURFACE}
+                isPaneFocused
+              />
+            </PaneProvider>
+          </PaneFocusProvider>
+        </WorkspacePaneTestProviders>
+      </AppTestProviders>,
+    );
+  });
+}
+
 describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
   it("keeps the composer uncovered, interactive, and showing the known model while history and provider snapshots are pending", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
-    await act(async () => {
-      root?.render(
-        <AppTestProviders queryClient={queryClient} hostRuntime={runtimeStore!}>
-          <WorkspacePaneTestProviders model={workspaceModel!}>
-            <PaneFocusProvider value={PANE_FOCUS_VALUE}>
-              <PaneProvider
-                {...testPane({
-                  workspace: WORKSPACE,
-                  tabId: "tab-agent-1",
-                  target: AGENT_TARGET,
-                })}
-              >
-                <AgentPanelContent
-                  serverId={SERVER_ID}
-                  workspace={WORKSPACE}
-                  target={AGENT_TARGET}
-                  surface={SURFACE}
-                  isPaneFocused
-                />
-              </PaneProvider>
-            </PaneFocusProvider>
-          </WorkspacePaneTestProviders>
-        </AppTestProviders>,
-      );
-    });
+    await renderAgentPanel();
 
     const overlay = page.getByTestId("agent-history-overlay");
     const composerRoot = page.getByTestId("message-input-root");
@@ -215,5 +220,44 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
     await userEvent.type(textbox, "Follow-up prompt");
     await expect.element(textbox).toHaveTextContent("Follow-up prompt");
     await expect.element(overlay).toBeVisible();
+  });
+
+  it("keeps the composer and says it is reconnecting on a first visit with no connection", async () => {
+    await act(async () => {
+      disconnectHost();
+    });
+
+    await renderAgentPanel();
+
+    const placeholder = page.getByTestId("agent-history-offline");
+    await expect.element(placeholder).toHaveTextContent("Reconnecting");
+    await expect.element(page.getByTestId("message-input-root")).toBeVisible();
+    expect(page.getByTestId("agent-history-overlay").query()).toBeNull();
+    expect(page.getByTestId("agent-reconnecting-toast").query()).toBeNull();
+    // Nothing has loaded, so the empty-chat line must be covered.
+    const emptyLine = page.getByText("No messages yet").query();
+    if (emptyLine) {
+      const rect = emptyLine.getBoundingClientRect();
+      const topmost = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      expect(placeholder.element().contains(topmost)).toBe(true);
+    }
+  });
+
+  it("reports a failed first load over the history with the host's reason and a retry", async () => {
+    const retried: string[] = [];
+    useSessionStore.getState().setViewedTimelineSync(SERVER_ID, {
+      ...PENDING_VIEWED_TIMELINE,
+      getAgentTimelineStatus: () => "error",
+      getAgentTimelineError: () => "thread already has an active writer",
+      retryVisibleAgentTimeline: (agentId) => retried.push(agentId),
+    });
+
+    await renderAgentPanel();
+
+    const callout = page.getByTestId("agent-timeline-sync-error");
+    await expect.element(callout).toHaveTextContent("thread already has an active writer");
+    await expect.element(page.getByTestId("message-input-root")).toBeVisible();
+    await userEvent.click(page.getByTestId("agent-timeline-sync-retry"));
+    expect(retried).toEqual([AGENT_ID]);
   });
 });

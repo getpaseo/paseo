@@ -59,3 +59,15 @@ it("shows a replacement label as wide as the previous one", async () => {
   renderLabel("Opus 4.8", 400);
   await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Opus 4.8", visible: true }));
 });
+
+it("draws a text it has measured before on the first frame", async () => {
+  const width = 12 * 10;
+  renderLabel("Ten second replay", width);
+  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Ten second…", visible: true }));
+
+  act(() => root.unmount());
+  root = createRoot(host);
+  renderLabel("Ten second replay", width);
+
+  expect(shownLabel()).toEqual({ text: "Ten second…", visible: true });
+});

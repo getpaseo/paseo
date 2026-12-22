@@ -1,4 +1,10 @@
-import React, { act, useMemo, type ReactNode } from "react";
+import React, {
+  act,
+  Profiler,
+  useMemo,
+  type ProfilerOnRenderCallback,
+  type ReactNode,
+} from "react";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -422,4 +428,87 @@ describe("CompactModelSheet on wide viewports (iPad / narrow desktop split pane)
     await nextPaint();
     expect(document.activeElement).not.toBe(requireTestId("dock-touch-no-focus"));
   });
+});
+
+function labelledProviders(modelLabel: string): ProviderSelectorProvider[] {
+  return [
+    {
+      id: "claude",
+      label: "Claude",
+      modelSelection: {
+        kind: "models",
+        rows: [
+          {
+            favoriteKey: "claude:claude-opus-4",
+            provider: "claude",
+            providerLabel: "Claude",
+            modelId: "claude-opus-4",
+            modelLabel,
+          },
+        ],
+      },
+    },
+  ];
+}
+
+function isDrawn(testID: string): boolean {
+  let element: HTMLElement | null = requireTestId(testID);
+  while (element) {
+    if (getComputedStyle(element).opacity === "0") return false;
+    element = element.parentElement;
+  }
+  return true;
+}
+
+const triggerUpdates: string[] = [];
+const recordTriggerUpdates: ProfilerOnRenderCallback = (_id, phase) => {
+  if (phase !== "mount") triggerUpdates.push(phase);
+};
+
+function mountTrigger(modelLabel: string) {
+  act(() => root?.unmount());
+  container?.remove();
+  queryClient?.clear();
+  triggerUpdates.length = 0;
+  mount(
+    <Profiler id="trigger" onRender={recordTriggerUpdates}>
+      <FoldedHarness providers={labelledProviders(modelLabel)} />
+    </Profiler>,
+  );
+}
+
+async function waitForLabels() {
+  await expect.poll(() => isDrawn("combined-model-selector-model-label")).toBe(true);
+}
+
+// Layout events arrive from a ResizeObserver, after paint.
+const settleLayout = () => act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+
+describe("folded model trigger widths", () => {
+  it("draws a label it has measured before on the first frame, without measuring again", async () => {
+    mountTrigger("Seen Before");
+    expect(isDrawn("combined-model-selector-model-label")).toBe(false);
+    await waitForLabels();
+
+    mountTrigger("Seen Before");
+    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
+    expect(queryTestId("combined-model-selector-thinking-label")).not.toBeNull();
+    await settleLayout();
+
+    expect(triggerUpdates).toEqual([]);
+  });
+
+  it("forgets the least recently drawn label past 64", async () => {
+    mountTrigger("Oldest");
+    await waitForLabels();
+    for (let index = 0; index < 64; index += 1) {
+      mountTrigger(`Newer ${index}`);
+      await waitForLabels();
+    }
+
+    mountTrigger("Newer 63");
+    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
+    mountTrigger("Oldest");
+    expect(isDrawn("combined-model-selector-model-label")).toBe(false);
+  }, 30_000);
 });
