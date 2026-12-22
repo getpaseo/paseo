@@ -5038,7 +5038,7 @@ export class AgentManager {
           if (!nextProfile) return;
           agent.profile = nextProfile;
           this.touchUpdatedAt(agent);
-          this.emitState(agent, { persist: false });
+          this.emitState(agent, { persist: "deferred" });
           mutated = true;
         });
       }

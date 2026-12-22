@@ -1568,7 +1568,14 @@ it("leaves a form that has never been open untouched", () => {
   // Every existing agent's chat mounts a hidden draft form. A new state object here
   // re-renders that whole chat on mount.
   const initial: AgentFormReducerState = {
-    form: { provider: null, modeId: "", model: "", thinkingOptionId: "", systemPrompt: "" },
+    form: {
+      provider: null,
+      modeId: "",
+      model: "",
+      thinkingOptionId: "",
+      systemPrompt: "",
+      profileId: "",
+    },
     userModified: INITIAL_USER_MODIFIED,
     resolution: PENDING_AGENT_FORM_RESOLUTION,
   };
