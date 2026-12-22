@@ -9,6 +9,26 @@ const MID_TURN_STATUSES: readonly StoredAgentRecord["lastStatus"][] = ["initiali
 // The partial index over archived records repeats this list, and only serves an identical one.
 const IS_MID_TURN_SQL = `last_status IN (${MID_TURN_STATUSES.map((status) => `'${status}'`).join(", ")})`;
 
+/**
+ * The agents whose provider sessions the import picker leaves out. Archived agents a user could see
+ * are not among them: the picker offers those again. The partial index repeats this expression.
+ */
+const HOLDS_SESSIONS_SQL = "(archived_at IS NULL OR internal = 1 OR background = 1)";
+
+/** One id a stored agent's provider session can be listed by. */
+export interface HeldProviderSession {
+  provider: string;
+  handle: string;
+  /** False for a handle that is only the session's native handle. */
+  isSessionId: boolean;
+}
+
+export interface ImportHoldings {
+  sessions: HeldProviderSession[];
+  /** Which of the asked-about agents are archived and offered for import again. */
+  restorableAgentIds: Set<string>;
+}
+
 export function isMidTurn(status: StoredAgentRecord["lastStatus"]): boolean {
   return MID_TURN_STATUSES.includes(status);
 }
@@ -38,6 +58,7 @@ CREATE TABLE IF NOT EXISTS agent_provider_sessions (
   provider TEXT NOT NULL,
   session_id TEXT NOT NULL,
   is_current INTEGER NOT NULL, -- 1 = current persistence, 0 = previousSessions
+  is_session_id INTEGER NOT NULL, -- 1 = the handle's sessionId, 0 = only its nativeHandle
   PRIMARY KEY (agent_id, provider, session_id, is_current)
 );
 
@@ -70,6 +91,10 @@ CREATE INDEX IF NOT EXISTS idx_agents_daemon_execution
   ON agents (owner_daemon_id, owner_execution_id)
   WHERE owner_daemon_id IS NOT NULL
     AND owner_execution_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agents_holding_sessions
+  ON agents (id, provider, archived_at, internal, background)
+  WHERE (archived_at IS NULL OR internal = 1 OR background = 1);
 
 CREATE INDEX IF NOT EXISTS idx_agents_title
   ON agents (title)
@@ -161,6 +186,32 @@ export class AgentStorageTable {
       JSON.stringify(input.providers),
       input.sessionId,
     );
+  }
+
+  /** Reads columns only, so it costs nothing for the archived agents the picker offers again. */
+  readImportHoldings(agentIds: readonly string[]): ImportHoldings {
+    // A current handle is filed under its agent's provider, a previous one under its own.
+    const sessions = this.database.read((sql) =>
+      sql.all<{ provider: string; handle: string; isSessionId: number }>(
+        "SELECT CASE held.is_current WHEN 1 THEN agents.provider ELSE held.provider END " +
+          "AS provider, held.session_id AS handle, held.is_session_id AS isSessionId " +
+          "FROM agents CROSS JOIN agent_provider_sessions AS held ON held.agent_id = agents.id " +
+          `WHERE ${HOLDS_SESSIONS_SQL}`,
+      ),
+    );
+    const restorableAgentIds = this.readIds(
+      "SELECT id FROM agents " +
+        `WHERE id IN (SELECT value FROM json_each(?)) AND NOT ${HOLDS_SESSIONS_SQL}`,
+      JSON.stringify(agentIds),
+    );
+    return {
+      sessions: sessions.map(({ provider, handle, isSessionId }) => ({
+        provider,
+        handle,
+        isSessionId: isSessionId === 1,
+      })),
+      restorableAgentIds: new Set(restorableAgentIds),
+    };
   }
 
   readByDaemonExecution(owner: DaemonAgentOwner): StoredAgentRecord | null {
@@ -351,15 +402,20 @@ function replaceProviderSessions(sql: WriteSql, record: StoredAgentRecord): void
     ...(record.previousSessions ?? []).map((handle) => ({ handle, isCurrent: 0 })),
   ];
   for (const { handle, isCurrent } of handles) {
-    for (const sessionId of [handle.sessionId, handle.nativeHandle]) {
+    for (const [sessionId, isSessionId] of [
+      [handle.sessionId, 1],
+      [handle.nativeHandle, 0],
+    ] as const) {
       if (typeof sessionId !== "string") continue;
       sql.run(
-        "INSERT OR IGNORE INTO agent_provider_sessions " +
-          "(agent_id, provider, session_id, is_current) VALUES (?, ?, ?, ?)",
+        "INSERT INTO agent_provider_sessions " +
+          "(agent_id, provider, session_id, is_current, is_session_id) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT DO UPDATE SET is_session_id = max(is_session_id, excluded.is_session_id)",
         record.id,
         handle.provider,
         sessionId,
         isCurrent,
+        isSessionId,
       );
     }
   }

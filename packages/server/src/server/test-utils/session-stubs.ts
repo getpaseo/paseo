@@ -95,6 +95,7 @@ export function asAgentStorage(stub: {
         .map((record) => record.id);
     },
     listByProviderSession: async () => [],
+    readImportHoldings: async () => ({ sessions: [], restorableAgentIds: new Set<string>() }),
     listByWorkspace: async () => [],
     onRecordChange: () => () => {},
     ...stub,

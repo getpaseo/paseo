@@ -17,6 +17,7 @@ import {
   agentStorageSchema,
   encodeAgentRecord,
   isMidTurn,
+  type ImportHoldings,
 } from "./agent-storage-table.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import {
@@ -445,6 +446,15 @@ export class AgentStorage {
         includePreviousSessions: options?.includePreviousSessions === true,
       }),
     );
+  }
+
+  /**
+   * The provider sessions stored agents keep out of the import picker, and which of `agentIds` it
+   * offers again.
+   */
+  async readImportHoldings(agentIds: readonly string[]): Promise<ImportHoldings> {
+    const table = await this.load();
+    return table.readImportHoldings(agentIds);
   }
 
   /** Ids of agents that are not internal and start with `prefix`. */

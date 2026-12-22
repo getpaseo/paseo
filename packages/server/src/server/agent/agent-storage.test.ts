@@ -1110,6 +1110,49 @@ describe("AgentStorage", () => {
     expect((await storage.listWithoutWorkspaceId()).map((r) => r.id)).toEqual(["abc-3"]);
   });
 
+  test("tells the import picker what agents hold without reading their records", async () => {
+    const database = openDatabase();
+    const queries: RecordedQuery[] = [];
+    const observed = openStorage(
+      interceptDatabase(database, { onQuery: (query) => queries.push(query) }),
+    );
+    const archivedAt = "2026-01-02T00:00:00.000Z";
+    function agent(id: string, sessionId: string): StoredAgentRecord {
+      return { ...storedRecord(id), persistence: { provider: "codex", sessionId } };
+    }
+    await observed.upsert({
+      ...agent("active", "current"),
+      persistence: { provider: "codex", sessionId: "current", nativeHandle: "native" },
+      previousSessions: [
+        { provider: "claude", sessionId: "before", nativeHandle: "both" },
+        { provider: "claude", sessionId: "both" },
+      ],
+    });
+    await observed.upsert({ ...agent("background", "plugin"), background: true, archivedAt });
+    await observed.upsert({ ...agent("internal", "helper"), internal: true, archivedAt });
+    await observed.upsert({ ...agent("restorable", "old"), archivedAt });
+
+    queries.length = 0;
+    const holdings = await observed.readImportHoldings(["active", "background", "restorable"]);
+
+    expect(holdings.restorableAgentIds).toEqual(new Set(["restorable"]));
+    expect(
+      holdings.sessions.map((held) => `${held.provider}:${held.handle}:${held.isSessionId}`).sort(),
+    ).toEqual([
+      "claude:before:true",
+      "claude:both:true",
+      "codex:current:true",
+      "codex:helper:true",
+      "codex:native:false",
+      "codex:plugin:true",
+    ]);
+    expect(queries.map((query) => query.sql).join()).not.toContain("record_json");
+    // Archived agents the picker offers again are not in the index, so they cost nothing.
+    expect(queries.flatMap((query) => queryPlan(database, query))).toContainEqual(
+      expect.stringContaining("COVERING INDEX idx_agents_holding_sessions"),
+    );
+  });
+
   test("no lookup scans the whole table", async () => {
     const database = openDatabase();
     const queries: RecordedQuery[] = [];
@@ -1124,6 +1167,7 @@ describe("AgentStorage", () => {
       listArchivedMidTurn: () => observed.listArchivedMidTurn(),
       lastUserMessageAtByWorkspace: () => observed.lastUserMessageAtByWorkspace(["w"]),
       listByProviderSession: () => observed.listByProviderSession("codex", "s"),
+      readImportHoldings: () => observed.readImportHoldings(["a"]),
       findByDaemonExecution: () =>
         observed.findByDaemonExecution({ kind: "daemon", daemonId: "d", executionId: "e" }),
       listIdsByTitle: () => observed.listIdsByTitle("t"),
