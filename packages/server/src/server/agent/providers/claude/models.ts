@@ -658,7 +658,7 @@ function resolveRowEffortLevels(
   if (row.supportsEffort === false) {
     return undefined;
   }
-  if (hasCapabilityMetadata || row.supportsThinkingOff !== undefined) {
+  if (hasCapabilityMetadata) {
     return undefined;
   }
   return manifestEntry?.effortLevels ?? getClaudeCustomModelEffortLevels();
