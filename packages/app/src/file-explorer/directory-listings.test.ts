@@ -170,6 +170,16 @@ describe("directory listings across Refresh", () => {
     expect(model.state().directories.get("src")?.entries[0]?.name).toBe("index.ts");
   });
 
+  it("refreshes every expanded folder across multiple waves of requests", async () => {
+    const model = explorer();
+    const paths = Array.from({ length: 20 }, (_, index) => `folder-${index}`);
+    await model.reload(paths, async (path) => directory(path, ["fresh.md"]));
+
+    for (const path of paths) {
+      expect(model.state().directories.get(path)?.entries[0]?.name).toBe("fresh.md");
+    }
+  });
+
   it("stops issuing queued requests after another refresh invalidates a batch", async () => {
     const model = explorer();
     const pending = deferred<ExplorerDirectory>();
