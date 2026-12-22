@@ -1,5 +1,6 @@
 import { memo, type ReactNode, type RefObject } from "react";
 import type { StreamItem } from "@/types/stream";
+import { RenderProfile } from "@/utils/render-profiler";
 import { DisclosureRow } from "./disclosure";
 import type { StreamLayoutItem } from "./layout";
 import type { StreamViewportHandle } from "./strategy";
@@ -31,9 +32,11 @@ const StreamRow = memo(function StreamRow({
   viewportRef: RefObject<StreamViewportHandle | null>;
 }) {
   return (
-    <DisclosureRow rowId={item.id} viewportRef={viewportRef}>
-      {renderStreamItem(item, layoutItem)}
-    </DisclosureRow>
+    <RenderProfile id={`StreamRow:${item.kind}`}>
+      <DisclosureRow rowId={item.id} viewportRef={viewportRef}>
+        {renderStreamItem(item, layoutItem)}
+      </DisclosureRow>
+    </RenderProfile>
   );
 });
 

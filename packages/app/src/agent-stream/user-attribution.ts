@@ -57,8 +57,9 @@ export interface ThreadAttribution {
 
 export function createThreadAttribution(): ThreadAttribution {
   const authors = new Map<string, ResolvedAuthor>();
+  let listed = indexAccounts(null);
   let shared: {
-    accounts: UserAttributionInput["accounts"];
+    listed: ListedAccounts;
     self: ResolvedAuthor | null;
     attribution: UserAttribution;
   } | null = null;
@@ -73,13 +74,30 @@ export function createThreadAttribution(): ThreadAttribution {
 
   return {
     read({ messages, accounts, self: signedIn }) {
-      if (!isSharedThread(messages, accounts, signedIn)) return SOLO_THREAD;
+      if (listed.accounts !== accounts) listed = indexAccounts(accounts);
+      if (!isSharedThread(messages, listed, signedIn)) return SOLO_THREAD;
       const self = signedIn && interned(signedIn);
-      if (!shared || shared.accounts !== accounts || shared.self !== self) {
-        shared = { accounts, self, attribution: attribute(accounts, self, interned) };
+      if (!shared || shared.listed !== listed || shared.self !== self) {
+        shared = { listed, self, attribution: attribute(listed, self, interned) };
       }
       return shared.attribution;
     },
+  };
+}
+
+/** One account list, looked up by id. */
+interface ListedAccounts {
+  accounts: UserAttributionInput["accounts"];
+  byId: ReadonlyMap<string, AttributionAccount>;
+  /** Accounts that are people: service accounts do not make a solo daemon shared. */
+  people: number;
+}
+
+function indexAccounts(accounts: UserAttributionInput["accounts"]): ListedAccounts {
+  return {
+    accounts,
+    byId: new Map(accounts?.map((account) => [account.id, account])),
+    people: accounts?.filter((account) => !account.service).length ?? 0,
   };
 }
 
@@ -100,7 +118,7 @@ function stampedAuthor(
  */
 function isSharedThread(
   messages: readonly UserMessageItem[],
-  accounts: UserAttributionInput["accounts"],
+  listed: ListedAccounts,
   self: ResolvedAuthor | null,
 ): boolean {
   const authorIds = new Set<string>();
@@ -108,12 +126,10 @@ function isSharedThread(
     const author = stampedAuthor(message, self);
     if (author) authorIds.add(author.accountId);
   }
-  // Service accounts do not make a solo daemon shared; one that writes in a thread is an author.
-  const people = accounts?.filter((account) => !account.service).length ?? 0;
-  const listed = new Set(accounts?.map((account) => account.id));
+  // A service account that writes in a thread is an author.
   const everyAuthorListed =
-    accounts === null || [...authorIds].every((accountId) => listed.has(accountId));
-  return people > 1 || authorIds.size > 1 || !everyAuthorListed;
+    listed.accounts === null || [...authorIds].every((accountId) => listed.byId.has(accountId));
+  return listed.people > 1 || authorIds.size > 1 || !everyAuthorListed;
 }
 
 /**
@@ -122,16 +138,14 @@ function isSharedThread(
  * prompts, and from the stamp the prompt carries when the account is gone.
  */
 function attribute(
-  accounts: UserAttributionInput["accounts"],
+  listed: ListedAccounts,
   self: ResolvedAuthor | null,
   interned: (author: ResolvedAuthor) => ResolvedAuthor,
 ): UserAttribution {
-  const live = new Map(accounts?.map((account) => [account.id, account]));
-
   function resolve(message: UserMessageItem): ResolvedAuthor | null {
     const stamped = stampedAuthor(message, self);
     if (!stamped) return null;
-    const current = live.get(stamped.accountId);
+    const current = listed.byId.get(stamped.accountId);
     return interned(
       current
         ? { accountId: current.id, label: current.label, avatarRevision: current.avatarRevision }

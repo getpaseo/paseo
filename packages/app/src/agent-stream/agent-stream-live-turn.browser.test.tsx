@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n as testI18n } from "@/i18n/i18next";
 import { AgentStreamView, type AgentStreamViewProps } from "@/agent-stream/view";
@@ -30,8 +31,8 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS, type ChatDisplay } from "@/hooks/use-settings";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { defaultHostAppearance } from "@/hosts/appearance";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 
 void testI18n;
 
@@ -52,28 +53,31 @@ const noopToast: ToastApi = {
 const STREAM_FRAME_STYLE = { width: 760, height: 520 };
 const SCROLLABLE_FRAME_STYLE = { width: 760, height: 420 };
 
+const PANE_FOCUS = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
+
+function streamTree(node: ReactNode): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <PortalProvider>
+        <CoreRegistriesProvider>
+          <ToastApiProvider api={noopToast}>
+            <PaneFocusProvider value={PANE_FOCUS}>
+              <View style={STREAM_FRAME_STYLE}>{node}</View>
+              <FloatingPanelPortalHost />
+            </PaneFocusProvider>
+          </ToastApiProvider>
+        </CoreRegistriesProvider>
+      </PortalProvider>
+    </QueryClientProvider>
+  );
+}
+
 function mountStream(node: ReactNode): HTMLDivElement {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   queryClient = new QueryClient();
-  const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
-  act(() =>
-    root.render(
-      <QueryClientProvider client={queryClient}>
-        <PortalProvider>
-          <CoreRegistriesProvider>
-            <ToastApiProvider api={noopToast}>
-              <PaneFocusProvider value={focus}>
-                <View style={STREAM_FRAME_STYLE}>{node}</View>
-                <FloatingPanelPortalHost />
-              </PaneFocusProvider>
-            </ToastApiProvider>
-          </CoreRegistriesProvider>
-        </PortalProvider>
-      </QueryClientProvider>,
-    ),
-  );
+  act(() => root.render(streamTree(node)));
   return container;
 }
 
@@ -206,25 +210,7 @@ describe("AgentStreamView flat live turn", () => {
   });
 
   function renderLive(props: AgentStreamViewProps) {
-    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
-    act(() =>
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <PortalProvider>
-            <CoreRegistriesProvider>
-              <ToastApiProvider api={noopToast}>
-                <PaneFocusProvider value={focus}>
-                  <View style={STREAM_FRAME_STYLE}>
-                    <AgentStreamView {...props} />
-                  </View>
-                  <FloatingPanelPortalHost />
-                </PaneFocusProvider>
-              </ToastApiProvider>
-            </CoreRegistriesProvider>
-          </PortalProvider>
-        </QueryClientProvider>,
-      ),
-    );
+    act(() => root.render(streamTree(<AgentStreamView {...props} />)));
   }
 
   it("keeps live turn rows stable as work arrives, folds Turn 1 once on steer, and keeps Turn 2 flat", async () => {
@@ -1291,99 +1277,45 @@ describe("AgentStreamView history row renders", () => {
   const HOST = "host-accounts";
   const OWNER = { id: "owner", label: "Robin", avatarRevision: null, service: false };
   const SECOND = { id: "second", label: "Alex", avatarRevision: null, service: false };
-  let publishAccounts: (accounts: unknown[]) => void = () => {};
-
-  interface TestRuntime {
-    setHostsAndSync(hosts: unknown[]): void;
-    controllers: Map<string, { updateSnapshot(patch: Record<string, unknown>): void }>;
-  }
-  const runtime = () => getHostRuntimeStore() as unknown as TestRuntime;
+  let publishAccounts: ((snapshot: AccessAccountsSnapshot) => void) | null = null;
+  let hostRuntime: HostRuntimeStore;
 
   // A host with accounts, whose account list arrives when the test says so.
-  beforeEach(() => {
-    const client = {
-      isConnected: true,
-      getLastServerInfoMessage: () => null,
-      supportsBackgroundWorkspaces: () => false,
-      on: () => () => {},
-      subscribeRawMessages: () => () => {},
-      observeEvents: () => ({ subscribe: () => () => {}, release: async () => {} }),
-      listLabels: async () => ({ labels: [] }),
-      listProjects: async () => ({ projects: [] }),
-      listWorkspaces: async () => ({ workspaces: [] }),
-      fetchWorkspaces: async () => ({ workspaces: [] }),
-      observeAccessAccounts(listener: (snapshot: { accounts: unknown[] }) => void) {
-        publishAccounts = (accounts) => listener({ accounts });
-        return { subscribe: () => () => {}, ready: Promise.resolve(), release() {} };
-      },
-    } as unknown as DaemonClient;
-    const now = "2026-04-20T00:00:00.000Z";
-    act(() => {
-      runtime().setHostsAndSync([
-        {
-          serverId: HOST,
-          label: HOST,
-          appearance: defaultHostAppearance(),
-          lifecycle: {},
-          connections: [],
-          preferredConnectionId: null,
-          createdAt: now,
-          updatedAt: now,
+  beforeEach(async () => {
+    const observeAccessAccounts = ((listener?: (snapshot: AccessAccountsSnapshot) => void) => {
+      publishAccounts = listener ?? null;
+      return {
+        subscriptionId: "accounts",
+        ready: Promise.resolve(),
+        subscribe: () => () => {},
+        release: async () => {
+          publishAccounts = null;
         },
-      ]);
-      runtime().controllers.get(HOST)?.updateSnapshot({ connectionStatus: "online", client });
-      useSessionStore.getState().initializeSession(HOST, client, 1);
-      useSessionStore.getState().updateSessionServerInfo(HOST, {
+      };
+    }) as unknown as DaemonClient["observeAccessAccounts"];
+    hostRuntime = await connectHostRuntime({
+      serverId: HOST,
+      client: createConnectedHostClient({
         serverId: HOST,
-        hostname: HOST,
-        version: "1.0.0",
         features: { daemonAccounts: true },
-      });
+        answers: { observeAccessAccounts },
+      }),
     });
-  });
-
-  afterEach(() => {
-    act(() => {
-      root.unmount();
-      runtime().setHostsAndSync([]);
+    globalThis.__PASEO_RENDER_PROFILE_ENABLED__ = true;
+    globalThis.__PASEO_RENDER_PROFILE__ = [];
+    // Runs after the stream is unmounted.
+    return () => {
+      globalThis.__PASEO_RENDER_PROFILE_ENABLED__ = false;
+      globalThis.__PASEO_RENDER_PROFILE__ = [];
+      hostRuntime.dispose();
       useSessionStore.getState().clearSession(HOST);
-    });
+    };
   });
 
-  // The row renderer asks the prompt's date for its time each time it draws the row. The date is
-  // watched because the stream may hand a row a copy of the prompt, and every copy shares it. The
-  // stream's turn timing reads the same date, so only calls from the view count.
-  function watchRowRenders(prompt: UserMessageItem): () => number {
-    let renders = 0;
-    const time = prompt.timestamp.getTime();
-    prompt.timestamp.getTime = () => {
-      const caller = new Error().stack?.split("\n")[2];
-      if (caller?.includes("/agent-stream/view.tsx")) {
-        renders += 1;
-      }
-      return time;
-    };
-    return () => renders;
-  }
-
-  function element(props: AgentStreamViewProps) {
-    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
-    return (
-      <QueryClientProvider client={queryClient}>
-        <PortalProvider>
-          <CoreRegistriesProvider>
-            <ToastApiProvider api={noopToast}>
-              <PaneFocusProvider value={focus}>
-                <View style={STREAM_FRAME_STYLE}>
-                  <AgentStreamView {...props} />
-                </View>
-                <FloatingPanelPortalHost />
-              </PaneFocusProvider>
-            </ToastApiProvider>
-          </CoreRegistriesProvider>
-        </PortalProvider>
-      </QueryClientProvider>
-    );
+  /** How many times a prompt's row has rendered. */
+  function promptRowRenders(): number {
+    const samples = globalThis.__PASEO_RENDER_PROFILE__ ?? [];
+    return samples.filter((sample) => sample.id === "StreamRow:user_message").length;
   }
 
   function thread(history: StreamItem[], head: StreamItem[]): AgentStreamViewProps {
@@ -1396,44 +1328,49 @@ describe("AgentStreamView history row renders", () => {
   }
 
   async function show(props: AgentStreamViewProps) {
-    if (!container?.isConnected) {
-      mountStream(null);
+    const view = (
+      <HostRuntimeStoreProvider store={hostRuntime}>
+        <AgentStreamView {...props} />
+      </HostRuntimeStoreProvider>
+    );
+    if (container?.isConnected) {
+      act(() => root.render(streamTree(view)));
+    } else {
+      mountStream(view);
     }
-    act(() => root.render(element(props)));
     await settle();
   }
 
-  async function receiveAccounts(accounts: unknown[]) {
-    act(() => publishAccounts(accounts));
+  async function receiveAccounts(accounts: AccessAccountsSnapshot["accounts"]) {
+    await expect.poll(() => publishAccounts).not.toBeNull();
+    act(() => publishAccounts?.({ accounts }));
     await settle();
   }
 
   it("keeps mounted history rows when a solo host's account list arrives", async () => {
     const prompt = userPrompt("u1", "Fix webhook timeout");
-    const rowRenders = watchRowRenders(prompt);
     await show(thread([prompt, assistantReply("a1", "Done.")], []));
-    const rendersOnMount = rowRenders();
+    const rendersOnMount = promptRowRenders();
     expect(rendersOnMount).toBeGreaterThan(0);
 
     await receiveAccounts([OWNER]);
 
-    expect(rowRenders()).toBe(rendersOnMount);
+    expect(promptRowRenders()).toBe(rendersOnMount);
   });
 
   it("keeps mounted history rows while the live turn grows", async () => {
-    const prompt = userPrompt("u1", "Fix webhook timeout");
-    const history = [prompt, assistantReply("a1", "Done.")];
-    const next = userPrompt("u2", "Now the retries");
-    const rowRenders = watchRowRenders(prompt);
-    await show(thread(history, [next]));
+    // The only prompt is in history, so every prompt row render counted here is a history row.
+    const history = [userPrompt("u1", "Fix webhook timeout"), assistantReply("a1", "Done.")];
+    await show(thread(history, [assistantReply("a2", "Looking.")]));
     await receiveAccounts([OWNER]);
-    const rendersBeforeGrowth = rowRenders();
+    const rendersBeforeGrowth = promptRowRenders();
+    expect(rendersBeforeGrowth).toBeGreaterThan(0);
 
-    await show(thread(history, [next, assistantReply("a2", "Looking.")]));
-    await show(thread(history, [next, assistantReply("a2", "Looking. Found it.")]));
+    await show(thread(history, [assistantReply("a2", "Looking. Found")]));
+    await show(thread(history, [assistantReply("a2", "Looking. Found it.")]));
 
     await expect.poll(() => container.textContent).toContain("Found it.");
-    expect(rowRenders()).toBe(rendersBeforeGrowth);
+    expect(promptRowRenders()).toBe(rendersBeforeGrowth);
   });
 
   it("estimates a collapsed long prompt at the height its row draws", async () => {
