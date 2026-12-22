@@ -12,6 +12,12 @@ export type SetClipboardImageInput =
   | { base64: string; path?: never }
   | { path: string; base64?: never };
 
+/** `text` is the companion filename a file manager such as Finder puts beside the paths. */
+export interface SetClipboardFilesInput {
+  paths: string[];
+  text?: string;
+}
+
 export interface ElementCapture {
   /** The PNG as the renderer returned it. */
   bytes: Buffer;
@@ -104,6 +110,7 @@ export interface GpuiDriver {
   replaceText(tag: number, text: string): Promise<void>;
   clipboardImage(): Promise<ClipboardImageResult>;
   setClipboardImage(input: SetClipboardImageInput): Promise<void>;
+  setClipboardFiles(input: SetClipboardFilesInput): Promise<void>;
   openWorkspace(workspaceRow: DriverNode): Promise<void>;
   openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode>;
   /** The visible composer's input, once draft hydration has stopped replacing it. */
@@ -191,6 +198,16 @@ export async function connectGpuiDriver(options: {
     const result = await request<{ set: boolean; error?: string }>("setClipboardImage", params);
     if (!result.set) {
       throw new Error(result.error ?? "setClipboardImage failed");
+    }
+  }
+
+  async function setClipboardFiles({ paths, text }: SetClipboardFilesInput): Promise<void> {
+    const result = await request<{ set: boolean; error?: string }>("setClipboardFiles", {
+      paths,
+      text,
+    });
+    if (!result.set) {
+      throw new Error(result.error ?? "setClipboardFiles failed");
     }
   }
 
@@ -300,6 +317,7 @@ export async function connectGpuiDriver(options: {
     replaceText,
     clipboardImage,
     setClipboardImage,
+    setClipboardFiles,
     openWorkspace,
     openWorkspaceAndWaitForComposer,
     waitForComposer,
