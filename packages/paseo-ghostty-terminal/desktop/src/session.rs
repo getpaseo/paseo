@@ -125,8 +125,9 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn session(&self) -> &TerminalSession {
-        &self.session
+    /// The color behind the text, or `None` without a terminal.
+    pub fn background(&self) -> Option<Rgb> {
+        self.session.background()
     }
 
     pub fn session_id(&self) -> &str {
@@ -468,16 +469,16 @@ pub(crate) mod tests {
     fn a_view_stays_attached_from_before_create_until_after_destroy() {
         let registry = Arc::<SessionRegistry>::default();
         let (viewer, wakeups) = registry.attach("a", true);
-        assert_eq!(viewer.session().background(), None);
+        assert_eq!(viewer.background(), None);
         wakeups.try_recv().unwrap();
 
         registry.create("a", options()).unwrap();
         wakeups.try_recv().unwrap();
-        assert!(viewer.session().background().is_some());
+        assert!(viewer.background().is_some());
 
         registry.destroy("a");
         wakeups.try_recv().unwrap();
-        assert_eq!(viewer.session().background(), None);
+        assert_eq!(viewer.background(), None);
 
         registry.create("a", options()).unwrap();
         assert!(wakeups.try_recv().is_ok());

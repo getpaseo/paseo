@@ -42,10 +42,11 @@ writeFileSync(
 autolink({ projectRoot: testApp, configFile: autolinkConfig });
 const autolinked = path.join(testApp, "desktop/autolink");
 
-// Cargo honours patches only from the workspace root or a config file.
-const filesystemRoot = path.parse(bridge).root;
-const patches = managedPatchEntries(path.join(scoped, "core"), filesystemRoot).map(
-  ([name, spec]) => `${name} = ${spec.replace('path = "', `path = "${filesystemRoot}`)}`,
+// Cargo honours patches only from the workspace root or a config file. It reads
+// relative paths in a config file from the parent of the file's directory, which
+// here is the crate.
+const patches = managedPatchEntries(path.join(scoped, "core"), crate).map(
+  ([name, spec]) => `${name} = ${spec}`,
 );
 const config = path.join(crate, "target/patches.toml");
 writeFileSync(config, ["[patch.crates-io]", ...patches, ""].join("\n"));

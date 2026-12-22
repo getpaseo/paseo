@@ -45,15 +45,19 @@ impl TerminalSurface {
         }
     }
 
-    pub fn viewer(&self) -> &Viewer {
-        &self.viewer
+    pub fn session_id(&self) -> &str {
+        self.viewer.session_id()
+    }
+
+    pub fn set_presented(&self, presented: bool) {
+        self.viewer.set_presented(presented);
     }
 }
 
 impl Render for TerminalSurface {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let surface = div().size_full();
-        match self.viewer.session().background() {
+        match self.viewer.background() {
             Some(color) => surface.bg(rgb(u32::from_be_bytes([0, color.r, color.g, color.b]))),
             None => surface,
         }
@@ -128,15 +132,15 @@ mod tests {
         }
         assert_eq!(repaints.get(), 0);
 
-        cx.update(|cx| surface.read(cx).viewer().set_presented(true));
+        cx.update(|cx| surface.read(cx).set_presented(true));
         settle(cx);
 
         assert_eq!(repaints.get(), 1);
         // Caught up, so showing it again has nothing to add.
         cx.update(|cx| {
-            let viewer = surface.read(cx).viewer();
-            viewer.set_presented(false);
-            viewer.set_presented(true);
+            let surface = surface.read(cx);
+            surface.set_presented(false);
+            surface.set_presented(true);
         });
         settle(cx);
         assert_eq!(repaints.get(), 1);
@@ -148,11 +152,11 @@ mod tests {
 
         registry.get("a").unwrap().write(b"x");
         cx.run_until_parked();
-        cx.update(|cx| surface.read(cx).viewer().set_presented(false));
+        cx.update(|cx| surface.read(cx).set_presented(false));
         settle(cx);
         assert_eq!(repaints.get(), 0);
 
-        cx.update(|cx| surface.read(cx).viewer().set_presented(true));
+        cx.update(|cx| surface.read(cx).set_presented(true));
         settle(cx);
         assert_eq!(repaints.get(), 1);
     }

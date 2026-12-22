@@ -29,11 +29,11 @@ impl TerminalView {
         let surface = self
             .surface
             .take()
-            .filter(|surface| surface.read(cx).viewer().session_id() == session_id)
+            .filter(|surface| surface.read(cx).session_id() == session_id)
             .unwrap_or_else(|| {
                 cx.new(|cx| TerminalSurface::new(registry, session_id, presented, cx))
             });
-        surface.read(cx).viewer().set_presented(presented);
+        surface.read(cx).set_presented(presented);
         self.surface.insert(surface)
     }
 
