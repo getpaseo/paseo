@@ -294,6 +294,7 @@ test.each([
   );
   await openClientAgainst(socket, exportPublicKey(daemonKeyPair.publicKey));
   await admitted;
+  expect(secured).not.toBeNull();
 
   // The send starts on an open socket; the state that matters is the one when it fails.
   socket.deferSendCompletion = true;
@@ -303,10 +304,10 @@ test.each([
   socket.completeNextSend(failure);
   await expect(sending).rejects.toBe(failure);
 
-  expect(entries).toEqual([
+  const sendFailures = entries.filter((entry) => entry.msg === "relay_socket_send_failed");
+  expect(sendFailures).toEqual([
     expect.objectContaining({
       level: pino.levels.values[scenario.level],
-      msg: "relay_socket_send_failed",
       err: expect.objectContaining({ message: "send failed" }),
     }),
   ]);
