@@ -894,11 +894,7 @@ function toDaemonAgentCreateOptions(
 
 export function createPaseoApi(
   daemonClient: DaemonClient,
-  scopeOptions?: {
-    signal?: AbortSignal;
-    /** The error a call raises once this API is disposed. */
-    disposedMessage?: string;
-  },
+  scopeOptions?: { signal?: AbortSignal },
 ): PaseoApi {
   const handles = new Set<{ release(): Promise<void> }>();
   const agentListeners = new Set<PaseoAgentUpdateHandler>();
@@ -906,7 +902,9 @@ export function createPaseoApi(
   const lifetime = new AbortController();
   const assertActive = () => {
     if (!lifetime.signal.aborted) return;
-    throw new Error(scopeOptions?.disposedMessage ?? "Paseo API is disposed");
+    // A closed client says why, which explains more than this API's own state.
+    daemonClient.assertOpen();
+    throw new Error("Paseo API is disposed");
   };
   const own = <T extends { release(): Promise<void> }>(create: () => T): T => {
     assertActive();

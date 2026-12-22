@@ -47,6 +47,7 @@ async function host(version = "0.8.0", pluginPath?: string) {
       : {},
   });
   const service = new PluginService(pino({ level: "silent" }), store, version, {
+    dataDirectory: path.join(home, "plugin-data"),
     managedSources: new ManagedPluginSources(home),
   });
   services.push(service);

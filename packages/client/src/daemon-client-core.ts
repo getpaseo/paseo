@@ -2109,9 +2109,7 @@ export class DaemonClientCore {
   // ============================================================================
 
   async connect(): Promise<void> {
-    if (this.connectionState.status === "disposed") {
-      throw new Error("Daemon client is disposed");
-    }
+    this.assertOpen();
     if (this.connectionState.status === "connected") {
       return;
     }
@@ -4151,7 +4149,7 @@ export class DaemonClientCore {
 
   private readonly creations = new CreationClient({
     supports: (feature) => {
-      return this.lastServerInfoMessage?.features?.[feature] === true;
+      return this.hostFeatures()?.[feature] === true;
     },
     requestId: () => this.createRequestId(),
     request: (kind, input) =>
@@ -9153,8 +9151,13 @@ export class DaemonClientCore {
     return requestId ?? crypto.randomUUID();
   }
 
+  /** The configured reason, for clients derived from this one. */
+  getClosedMessage(): string | undefined {
+    return this.config.closedMessage;
+  }
+
   /** Throws once this client is closed, saying why. */
-  private assertOpen(): void {
+  assertOpen(): void {
     if (this.connectionState.status === "disposed") throw this.closedError();
   }
 

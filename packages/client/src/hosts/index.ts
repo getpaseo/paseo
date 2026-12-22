@@ -208,6 +208,7 @@ export function createHostActions(
       const client = new DaemonClient({
         url: "ws://routed-host/ws",
         clientId: scopeId,
+        closedMessage: origin.getClosedMessage(),
         // The routed API's archive returns warnings and takes `force`, like the origin SDK.
         capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
         ...(frameCodecs.length > 0 ? { frameCodecs } : {}),

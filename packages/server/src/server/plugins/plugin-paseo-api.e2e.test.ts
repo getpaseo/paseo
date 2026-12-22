@@ -355,9 +355,11 @@ const reuse = defineRpc({ name: "reuse", input: z.object({}), output: z.record(z
 export default function contribute(server) {
   let retained;
   let agent;
-  server.handle(retain, (_input, { paseo }) => {
+  let derived;
+  server.handle(retain, async (_input, { paseo }) => {
     retained = paseo;
     agent = paseo.agents.ref("agent");
+    derived = await paseo.hosts.client((await paseo.hosts.list()).self.serverId);
     return {};
   });
   server.handle(reuse, async () => {
@@ -373,6 +375,9 @@ export default function contribute(server) {
       config: () => retained.config.get(),
       providers: () => retained.providers.waitForReady(),
       accounts: () => retained.access.accounts.list(),
+      createWithId: () => retained.workspaces.create({ source: { kind: "directory", path: "/tmp" }, workspaceId: "wks_chosen" }),
+      derivedHosts: () => derived.hosts.list(),
+      derivedConfig: () => derived.config.get(),
     };
     const failures = {};
     for (const [name, call] of Object.entries(calls)) {
@@ -418,6 +423,9 @@ export default function contribute(server) {
       config: disposed,
       providers: disposed,
       accounts: disposed,
+      createWithId: disposed,
+      derivedHosts: disposed,
+      derivedConfig: disposed,
     });
   } finally {
     await client.close();

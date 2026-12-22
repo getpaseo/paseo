@@ -130,7 +130,6 @@ function createTestRuntime(
   version = "0.4.0",
 ): PluginRuntime {
   const dataDirectory = createTempDirSync("paseo-plugin-data-");
-  temporaryDirectories.push(dataDirectory);
   return new PluginRuntime(logger, version, {
     dataDirectory,
     ...dependencies,
@@ -2767,6 +2766,7 @@ export default function contribute() {
 describe("async plugin contribution", () => {
   it("is ready only after setup finishes, then runs the resolved cleanup on stop", async () => {
     const directory = await createPlugin("async-setup", "export default () => {};");
+    const setup = path.join(directory, "setup.txt");
     const cleaned = path.join(directory, "cleaned.txt");
     await writeFile(
       path.join(directory, "index.server.ts"),
@@ -2774,17 +2774,14 @@ describe("async plugin contribution", () => {
 export default async function contribute(server) {
   // A send that waits on the daemon must not deadlock startup.
   const sent = await server.notifications.send({ title: "Starting", body: "Opening storage" });
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  console.log("setup finished: " + sent.status);
+  writeFileSync(${JSON.stringify(setup)}, sent.status);
   return () => writeFileSync(${JSON.stringify(cleaned)}, "cleaned");
 }`,
     );
     const runtime = createTestRuntime();
     try {
       await runtime.startPlugin("async-setup", directory);
-      await expect
-        .poll(() => pluginMessages(runtime, "async-setup"))
-        .toContain("setup finished: sent");
+      expect(await readTextIfPresent(setup)).toBe("sent");
       expect(await readTextIfPresent(cleaned)).toBeNull();
       await runtime.stopPluginById("async-setup");
       await expect.poll(() => readTextIfPresent(cleaned)).toBe("cleaned");
@@ -2808,7 +2805,7 @@ export default async function contribute(server) {
     const directory = await createPlugin(
       "async-failure",
       `export default async function contribute() {
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await null;
   ${body}
 }`,
     );

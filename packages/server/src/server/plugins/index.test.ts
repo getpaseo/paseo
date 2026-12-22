@@ -245,7 +245,10 @@ describe("PluginService", () => {
         runtime === "builtin" ? ["provider-status"] : [],
       );
       const service = bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.4.0", { builtinPlugins }),
+        new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+          dataDirectory: path.join(home, "plugin-data"),
+          builtinPlugins,
+        }),
       );
       await service.start();
       try {
@@ -311,7 +314,10 @@ describe("PluginService", () => {
         runtime === "builtin" ? ["provider-update"] : [],
       );
       const service = bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.4.0", { builtinPlugins }),
+        new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+          dataDirectory: path.join(home, "plugin-data"),
+          builtinPlugins,
+        }),
       );
       await service.start();
       try {
@@ -392,7 +398,10 @@ describe("PluginService", () => {
         runtime === "builtin" ? ["provider-installation"] : [],
       );
       const service = bindTestSessionHost(
-        new PluginService(pino({ level: "silent" }), store, "0.4.0", { builtinPlugins }),
+        new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+          dataDirectory: path.join(home, "plugin-data"),
+          builtinPlugins,
+        }),
       );
       await service.start();
       try {
@@ -947,7 +956,9 @@ export default function contribute(server) {
     );
     const store = createStore(home);
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0"),
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
+      }),
     );
     await service.start();
 
@@ -1140,6 +1151,7 @@ export default function contribute(server: PluginServerContext) {
         const open = () =>
           bindTestSessionHost(
             new PluginService(pino({ level: "silent" }), store, "0.8.0", {
+              dataDirectory: path.join(home, "plugin-data"),
               managedSources: new ManagedPluginSources(home),
               settingsDirectory,
             }),
@@ -1265,6 +1277,7 @@ export default function contribute(server: PluginServerContext) {
       const store = createStore(home);
       service = bindTestSessionHost(
         new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+          dataDirectory: path.join(home, "plugin-data"),
           managedSources: new ManagedPluginSources(home),
         }),
       );
@@ -1447,6 +1460,7 @@ export default function contribute(server: PluginServerContext) {
       "failed-update": { source: "directory", path: initial.directory, enabled: true },
     });
     const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      dataDirectory: path.join(home, "plugin-data"),
       runtime,
       managedSources,
     });
@@ -1573,7 +1587,9 @@ export default function contribute(plugin: unknown) {
     );
     const store = createStore(home);
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0"),
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
+      }),
     );
     await service.start();
     await service.installDirectory({ path: directory });
@@ -1631,7 +1647,10 @@ export default function contribute(plugin: unknown) {
     };
     const store = createStore(home);
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
+        runtime,
+      }),
     );
     try {
       await service.start();
@@ -1670,6 +1689,7 @@ export default function contribute(plugin: unknown) {
     await store.patch({ pluginsEnabled: false });
     const paused = createPausedRuntime();
     const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      dataDirectory: path.join(home, "plugin-data"),
       runtime: paused.runtime,
     });
     await service.start();
@@ -1695,6 +1715,7 @@ export default function contribute(plugin: unknown) {
     });
     const paused = createPluginSelectivePausedRuntime("unused");
     const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      dataDirectory: path.join(home, "plugin-data"),
       runtime: paused.runtime,
     });
     await service.start();
@@ -1714,6 +1735,7 @@ export default function contribute(plugin: unknown) {
     });
     const paused = createPausedRuntime();
     const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      dataDirectory: path.join(home, "plugin-data"),
       runtime: paused.runtime,
     });
     await service.start();
@@ -1735,6 +1757,7 @@ export default function contribute(plugin: unknown) {
     });
     const paused = createPausedRuntime();
     const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      dataDirectory: path.join(home, "plugin-data"),
       runtime: paused.runtime,
     });
     await service.start();
@@ -1760,6 +1783,7 @@ export default function contribute(plugin: unknown) {
     });
     const paused = createPluginSelectivePausedRuntime("occupier");
     const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+      dataDirectory: path.join(home, "plugin-data"),
       runtime: paused.runtime,
     });
     await service.start();
@@ -1959,6 +1983,7 @@ describe("PluginService registry source resolution", () => {
     await store.patch({ pluginsEnabled: false });
     const service = bindTestSessionHost(
       new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
         managedSources: new ManagedPluginSources(home, { defaultUrl: url }),
       }),
     );
@@ -2073,6 +2098,7 @@ export default function contribute() {
     openService = () =>
       bindTestSessionHost(
         new PluginService(pino({ level: "silent" }), store, "0.8.0", {
+          dataDirectory: path.join(home, "plugin-data"),
           managedSources: new ManagedPluginSources(home),
         }),
       );
@@ -2339,6 +2365,7 @@ describe("PluginService required plugin concurrency", () => {
 
     const service = bindTestSessionHost(
       new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
         runtime,
         onRequiredPluginFailure: (failure) => failures.push(failure),
       }),
@@ -2414,6 +2441,7 @@ describe("PluginService required plugin concurrency", () => {
 
     const service = bindTestSessionHost(
       new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
         runtime,
         onRequiredPluginFailure: (failure) => failures.push(failure),
       }),
@@ -2477,6 +2505,7 @@ describe("PluginService required plugin concurrency", () => {
 
       const service = bindTestSessionHost(
         new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+          dataDirectory: path.join(home, "plugin-data"),
           runtime,
           onRequiredPluginFailure: (failure) => failures.push(failure),
         }),
@@ -2539,6 +2568,7 @@ describe("PluginService required plugin concurrency", () => {
 
     const service = bindTestSessionHost(
       new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
         runtime,
         onRequiredPluginFailure: (failure) => failures.push(failure),
       }),
@@ -2652,6 +2682,7 @@ describe("PluginService required plugin concurrency", () => {
     });
     const service = bindTestSessionHost(
       new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
         runtime,
         managedSources,
         onRequiredPluginFailure: (failure) => failures.push(failure),
@@ -2747,7 +2778,10 @@ describe("PluginService required plugin concurrency", () => {
     };
 
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
+        runtime,
+      }),
     );
     await service.start();
     expect(running.has("guard")).toBe(false);
@@ -2794,6 +2828,7 @@ describe("PluginService required plugin concurrency", () => {
 
     const service = bindTestSessionHost(
       new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
         runtime,
         onRequiredPluginFailure: (failure) => failures.push(failure),
       }),
@@ -2831,7 +2866,10 @@ describe("PluginService required plugin concurrency", () => {
       createPluginSelectivePausedRuntime("disabled");
 
     const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        dataDirectory: path.join(home, "plugin-data"),
+        runtime,
+      }),
     );
     await service.start();
     expect([...starts].sort()).toEqual(["guard", "optional"]);

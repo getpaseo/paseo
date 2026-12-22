@@ -1,3 +1,4 @@
+import path from "node:path";
 import pino from "pino";
 import { DaemonConfigStore } from "../../daemon-config-store.js";
 import { PluginService } from "../index.js";
@@ -72,14 +73,12 @@ export function bindTestSessionHost(service: PluginService): PluginService {
 export function createPluginTestService(
   home: string,
   plugins: DirectoryPluginConfigs = {},
-  dependencies: ConstructorParameters<typeof PluginService>[3] = {},
+  dependencies: Partial<ConstructorParameters<typeof PluginService>[3]> = {},
 ): PluginService {
   return bindTestSessionHost(
-    new PluginService(
-      pino({ level: "silent" }),
-      createPluginTestStore(home, plugins),
-      "0.4.0",
-      dependencies,
-    ),
+    new PluginService(pino({ level: "silent" }), createPluginTestStore(home, plugins), "0.4.0", {
+      dataDirectory: path.join(home, "plugin-data"),
+      ...dependencies,
+    }),
   );
 }

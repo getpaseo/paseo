@@ -44,7 +44,9 @@ const store = new DaemonConfigStore(directory, {
     "responsive-build": { source: "directory", path: directory, enabled: false },
   },
 });
-const service = new PluginService(pino({ level: "silent" }), store, "0.4.0");
+const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+  dataDirectory: path.join(directory, "plugin-data"),
+});
 await service.start();
 try {
   for (const action of [

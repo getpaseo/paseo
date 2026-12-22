@@ -761,7 +761,7 @@ export function createPluginWorker(options: {
         callScopeId,
       ),
     });
-    const api = createPaseoApi(client, { disposedMessage: CALL_SCOPE_ENDED_MESSAGE });
+    const api = createPaseoApi(client);
     let disposed = false;
     const scope = {
       paseo: api,
