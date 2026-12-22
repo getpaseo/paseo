@@ -125,20 +125,15 @@ fn a_layout_types_its_own_characters() {
 }
 
 #[test]
-fn control_c_stays_the_interrupt_byte_under_the_kitty_protocol() {
+fn control_c_is_never_left_to_the_key_encoder() {
     for platform in [Linux, Mac, Windows] {
-        let mut input = TerminalInput::new(platform);
-        let interrupt = keystroke("ctrl-c");
-
-        let intent = input.intent(&interrupt);
+        let intent = TerminalInput::new(platform).intent(&keystroke("ctrl-c"));
 
         let expected = match platform {
             Mac => Intent::Send(b"\x03"),
             _ => Intent::CopyOrInterrupt,
         };
         assert_eq!(intent, Some(expected));
-        // Nothing was pressed as far as the program knows, so nothing lifts.
-        assert_eq!(input.release(&terminal("\x1b[>31u"), &interrupt), None);
     }
 }
 

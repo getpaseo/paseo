@@ -51,6 +51,22 @@ async function runAdapterModuleProbe(scriptBody: string) {
         path: "fake-react-native",
         namespace: "fake-rn",
       }));
+      pluginBuild.onResolve({ filter: /\/TextInputState$/ }, () => ({
+        path: "fake-text-input-state",
+        namespace: "fake-focus",
+      }));
+      pluginBuild.onLoad({ filter: /.*/, namespace: "fake-focus" }, () => ({
+        loader: "js",
+        contents: `
+          let focused = null;
+          export default {
+            currentlyFocusedInput: () => focused,
+            focusInput: (input) => {
+              focused = input;
+            },
+          };
+        `,
+      }));
       pluginBuild.onLoad({ filter: /.*/, namespace: "fake-rn" }, () => ({
         loader: "js",
         contents: `
@@ -82,6 +98,8 @@ async function runAdapterModuleProbe(scriptBody: string) {
           };
           export const PixelRatio = { get: () => 2, getFontScale: () => 1 };
           export const StyleSheet = { create: (obj) => obj, hairlineWidth: 1 };
+          export const TextInput = () => null;
+          export const Animated = {};
         `,
       }));
     },
@@ -133,6 +151,21 @@ test("the GPUI Unistyles adapter exports every component the Unistyles plugin re
 });
 
 describe("GPUI Unistyles adapter", () => {
+  test("publishes the focused text input as TextInput.State, as React Native does", async () => {
+    const out = await runAdapterModuleProbe(`
+      import { TextInput } from "./adapters/unistyles-components.js";
+      import TextInputState from "react-native/Libraries/Components/TextInput/TextInputState";
+
+      const composer = {};
+      TextInputState.focusInput(composer);
+      console.log(JSON.stringify({
+        reportsComposer: TextInput.State.currentlyFocusedInput() === composer,
+      }));
+    `);
+
+    expect(out.reportsComposer).toBe(true);
+  });
+
   test("caches StyleSheet.create evaluations per (themeName, themeVersion, breakpoint) and invalidates on updateTheme/setTheme", async () => {
     const out = await runAdapterModuleProbe(`
       StyleSheet.configure({

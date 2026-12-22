@@ -1,6 +1,5 @@
 import {
-  type ComponentProps,
-  type ElementRef,
+  type ComponentType,
   type Ref,
   useEffect,
   useImperativeHandle,
@@ -8,41 +7,56 @@ import {
   useRef,
   useState,
 } from "react";
-import { StyleSheet } from "react-native";
+import { type StyleProp, StyleSheet, type ViewStyle } from "react-native";
 import type {
   TerminalEmulatorHandle,
   TerminalEmulatorProps,
 } from "../../components/terminal-emulator-contract";
 import { useRetainedPanelActive } from "../../components/retained-panel";
-import { TerminalUpdateHost } from "../../components/terminal-update-host";
+import { requireInputModeReplay } from "../../components/terminal-replay-gate";
 import { useStableEvent } from "../../hooks/use-stable-event";
 import type { ClaimedShortcut } from "../../keyboard";
-import type {
-  GhosttyTerminalView,
-  GhosttyTerminalViewCommands,
-  TerminalAppShortcut,
-} from "../../../../paseo-ghostty-terminal/src";
-import { resolveTerminalRendererSelection } from "../native-renderer/terminal-renderer-capability";
+import type { TerminalAppShortcut } from "../../../../paseo-ghostty-terminal/src";
 import { resolveTerminalFontFamily, resolveTerminalFontSize } from "../runtime/terminal-font";
 import { toTerminalPalette } from "./palette";
-import { type GhosttyTerminalNative, TerminalSession } from "./session";
+import { type GhosttyTerminalNative, type TerminalGridSize, TerminalSession } from "./session";
 
-export type GhosttySurfaceProps = ComponentProps<typeof GhosttyTerminalView> & {
-  ref: Ref<ElementRef<typeof GhosttyTerminalView>>;
-};
+export type { GhosttyTerminalNative } from "./session";
+
+export interface GhosttySurfaceHandle {
+  focus(): void;
+  blur(): void;
+  /** Sends `text` to the program as pasted. */
+  paste(text: string): void;
+}
+
+/** The view that paints a session and takes its input. */
+export interface GhosttySurfaceProps {
+  ref: Ref<GhosttySurfaceHandle>;
+  testID: string;
+  style: StyleProp<ViewStyle>;
+  sessionId: string;
+  presented: boolean;
+  fontFamily: string;
+  fontSize: number;
+  appShortcuts: readonly TerminalAppShortcut[];
+  onFocus(): void;
+  /** What to write to the program. */
+  onInput(data: string): void;
+  /** The grid that fits the view, when it changes. */
+  onGridResize(size: TerminalGridSize): void;
+}
 
 /** The native terminal and what it needs from the app. */
 export interface GpuiTerminalBindings {
   native: GhosttyTerminalNative;
-  Surface: typeof GhosttyTerminalView;
-  commands: typeof GhosttyTerminalViewCommands;
-  toExactArrayBuffer(data: Uint8Array): ArrayBuffer;
+  Surface: ComponentType<GhosttySurfaceProps>;
   /** Calls `listener` with the keys the app has bound, then on every change. */
   subscribeAppShortcuts(listener: (shortcuts: readonly ClaimedShortcut[]) => void): () => void;
 }
 
 export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
-  const { native, Surface, commands, toExactArrayBuffer, subscribeAppShortcuts } = bindings;
+  const { native, Surface, subscribeAppShortcuts } = bindings;
 
   function useAppShortcuts(): TerminalAppShortcut[] {
     const [shortcuts, setShortcuts] = useState<TerminalAppShortcut[]>([]);
@@ -77,7 +91,7 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
       focusRequestToken = 0,
       resizeRequestToken = 0,
     } = props;
-    const viewRef = useRef<ElementRef<typeof GhosttyTerminalView>>(null);
+    const surfaceRef = useRef<GhosttySurfaceHandle>(null);
     const presented = useRetainedPanelActive();
     const appShortcuts = useAppShortcuts();
     const palette = useMemo(() => toTerminalPalette(terminalTheme), [terminalTheme]);
@@ -94,7 +108,6 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
       () =>
         new TerminalSession({
           native,
-          toExactArrayBuffer,
           streamKey,
           characterWidths,
           scrollbackLines,
@@ -128,8 +141,8 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
     }, [session, resizeRequestToken]);
 
     const focus = useStableEvent(() => {
-      if (!viewRef.current) return;
-      commands.focus(viewRef.current);
+      if (!surfaceRef.current) return;
+      surfaceRef.current.focus();
       session.claimSize();
     });
 
@@ -142,9 +155,7 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
       (): TerminalEmulatorHandle => ({
         writeOutput: (data) => session.writeOutput(data),
         replay: (event) => session.replay(event),
-        paste: (text) => {
-          if (viewRef.current) commands.paste(viewRef.current, text);
-        },
+        paste: (text) => surfaceRef.current?.paste(text),
         copySelection: async (clipboard) => {
           const text = await session.getSelection();
           if (text) await clipboard.writeText(text);
@@ -153,22 +164,16 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
         clear: () => session.clear(),
         claimSize: () => session.claimSize(),
         showKeyboard: focus,
-        blur: () => {
-          if (viewRef.current) commands.blur(viewRef.current);
-        },
+        blur: () => surfaceRef.current?.blur(),
       }),
       [focus, session],
     );
 
     const handleSurfaceFocus = useStableEvent(() => void props.onFocus?.());
-    const handleSurfaceInput = useStableEvent<
-      Parameters<NonNullable<GhosttySurfaceProps["onTerminalInput"]>>,
-      void
-    >(({ nativeEvent }) => void props.onInput?.({ data: nativeEvent.data, source: "terminal" }));
-    const handleSurfaceResize = useStableEvent<
-      Parameters<NonNullable<GhosttySurfaceProps["onTerminalResize"]>>,
-      void
-    >(({ nativeEvent: { cols, rows } }) => session.setSize({ cols, rows }));
+    const handleSurfaceInput = useStableEvent(
+      (data: string) => void props.onInput?.({ data, source: "terminal" }),
+    );
+    const handleGridResize = useStableEvent((size: TerminalGridSize) => session.setSize(size));
 
     const style = useMemo(
       () => [styles.surface, { backgroundColor: terminalTheme.background }],
@@ -177,7 +182,7 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
 
     return (
       <Surface
-        ref={viewRef}
+        ref={surfaceRef}
         testID={testId}
         style={style}
         sessionId={session.id}
@@ -186,19 +191,13 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
         fontSize={resolveTerminalFontSize(fontSize)}
         appShortcuts={appShortcuts}
         onFocus={handleSurfaceFocus}
-        onTerminalInput={handleSurfaceInput}
-        onTerminalResize={handleSurfaceResize}
+        onInput={handleSurfaceInput}
+        onGridResize={handleGridResize}
       />
     );
   }
 
-  return function TerminalEmulator(props: TerminalEmulatorProps) {
-    const selection = resolveTerminalRendererSelection({
-      supportsTerminalInputModeReplay: props.supportsTerminalInputModeReplay,
-    });
-    if (selection === "update-host") return <TerminalUpdateHost {...props} />;
-    return <GpuiTerminal {...props} />;
-  };
+  return requireInputModeReplay(GpuiTerminal);
 }
 
 const styles = StyleSheet.create({

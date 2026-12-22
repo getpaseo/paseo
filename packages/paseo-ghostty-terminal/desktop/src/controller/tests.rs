@@ -1,30 +1,32 @@
-//! A controller serving a surface in a test window. The renderer's node is
-//! stood in for by a focusable `div` that calls it as the renderer does.
+//! A terminal view in a test window. The renderer's node is stood in for by a
+//! focusable `div` that calls the view's controller as the renderer does.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    canvas, div, point, px, size, AppContext, ClipboardItem, Context, Entity, FocusHandle,
-    InteractiveElement, IntoElement, Keystroke, Modifiers, ParentElement, Pixels, Render,
-    ScrollDelta, ScrollEvent, Size, Styled, Subscription, TestAppContext, VisualTestContext,
-    Window,
+    canvas, div, point, px, size, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyUpEvent, Keystroke, Modifiers, ParentElement, Pixels, Render, ScrollDelta,
+    ScrollEvent, Size, Styled, TestAppContext, VisualTestContext, Window,
 };
 use react_native_gpui::extensions::input::EditCommand;
 use react_native_gpui::extensions::InteractiveComponent;
 
 use super::*;
+use crate::painter::FontSpec;
 use crate::session::tests::options;
 use crate::session::SessionRegistry;
-use crate::surface::WAKE_INTERVAL;
+use crate::surface::{TerminalSurface, WAKE_INTERVAL};
+use crate::view::TerminalView;
 
 struct Node {
     controller: Rc<Controller>,
     surface: Entity<TerminalSurface>,
     focus: FocusHandle,
     size: Size<Pixels>,
-    _events: Subscription,
+    /// Holds the surface's connection to the controller, as the node does.
+    _view: TerminalView,
 }
 
 impl Render for Node {
@@ -73,24 +75,22 @@ fn mount(cx: &mut TestAppContext) -> Terminal<'_> {
     let session = registry.get("a").unwrap();
     let outputs = Rc::<RefCell<Vec<Output>>>::default();
     let said = outputs.clone();
-    let controller = Rc::new(Controller::new(
+    let mut view = TerminalView::new(
         Platform::Linux,
         Rc::new(move |output| said.borrow_mut().push(output)),
-    ));
+    );
+    let controller = view.controller().clone();
     let served = controller.clone();
     let (node, cx) = cx.add_window_view(|_, cx| {
-        let surface = cx.new(|cx| TerminalSurface::new(&registry, "a", true, cx));
-        served.attach(&surface, cx);
-        let listening = served.clone();
-        let events = cx.subscribe(&surface, move |_, _, event, _| {
-            listening.surface_event(event);
-        });
+        let surface = view
+            .show(&registry, "a", true, FontSpec::default(), cx)
+            .clone();
         Node {
-            controller: served.clone(),
+            controller: served,
             surface,
             focus: cx.focus_handle(),
             size: size(px(400.), px(300.)),
-            _events: events,
+            _view: view,
         }
     });
     let mut terminal = Terminal {
@@ -126,6 +126,16 @@ impl Terminal<'_> {
 
     fn press(&mut self, keystrokes: &str) -> String {
         self.cx.simulate_keystrokes(keystrokes);
+        self.settle();
+        self.input()
+    }
+
+    /// Presses and releases `keystroke`, returning what both sent.
+    fn tap(&mut self, keystroke: &'static str) -> String {
+        self.cx.simulate_keystrokes(keystroke);
+        self.cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(keystroke).unwrap(),
+        });
         self.settle();
         self.input()
     }
@@ -174,11 +184,27 @@ impl Terminal<'_> {
     }
 
     fn scroll(&mut self, delta: ScrollDelta, modifiers: Modifiers) {
+        self.scroll_at(px(5.), delta, modifiers);
+    }
+
+    /// Turns the wheel `x` from the left of the first row.
+    fn scroll_at(&mut self, x: Pixels, delta: ScrollDelta, modifiers: Modifiers) {
         self.cx.simulate_event(ScrollEvent {
-            position: point(px(5.), px(5.)),
+            position: point(x, px(5.)),
             delta,
             modifiers,
             ..ScrollEvent::default()
+        });
+        self.settle();
+    }
+
+    /// Widens the node and the terminal well past 95 columns.
+    fn widen(&mut self) {
+        self.session.resize(200, 24).unwrap();
+        let node = self.node.clone();
+        node.update(self.cx, |node, cx| {
+            node.size = size(px(1600.), px(300.));
+            cx.notify();
         });
         self.settle();
     }
@@ -299,15 +325,23 @@ fn control_c_copies_a_selection_and_otherwise_interrupts(cx: &mut TestAppContext
     assert_eq!(terminal.press("ctrl-shift-c"), "");
     assert_eq!(terminal.copy(), None);
 
-    terminal
-        .session
-        .read(|terminal| terminal.selection().select_all());
+    terminal.session.select_all();
 
     assert_eq!(terminal.press("ctrl-c"), "");
     assert_eq!(terminal.copy().as_deref(), Some("selected"));
     terminal.clipboard("");
     assert!(terminal.edit(EditCommand::Copy));
     assert_eq!(terminal.copy().as_deref(), Some("selected"));
+}
+
+#[gpui::test]
+fn control_c_stays_the_interrupt_byte_under_the_kitty_protocol(cx: &mut TestAppContext) {
+    let mut terminal = mount(cx);
+    terminal.program("\x1b[>31u");
+
+    // Releases reach this program for the keys it saw pressed.
+    assert_eq!(terminal.tap("a"), "\x1b[97;;97u\x1b[97;1:3u");
+    assert_eq!(terminal.tap("ctrl-c"), "\x03");
 }
 
 #[gpui::test]
@@ -393,6 +427,37 @@ fn the_wheel_is_reported_to_a_program_that_tracks_the_mouse(cx: &mut TestAppCont
     terminal.scroll(lines(2.), Modifiers::shift());
     assert_eq!(terminal.input(), "");
     assert_ne!(terminal.top_line(), bottom);
+}
+
+#[gpui::test]
+fn sgr_mouse_reports_reach_past_column_95(cx: &mut TestAppContext) {
+    let mut terminal = mount(cx);
+    terminal.widen();
+    terminal.program("\x1b[?1000h\x1b[?1006h");
+
+    terminal.scroll_at(px(1400.), lines(1.), Modifiers::default());
+
+    let report = terminal.input();
+    let column: u16 = report
+        .strip_prefix("\x1b[<64;")
+        .and_then(|rest| rest.strip_suffix(";1M"))
+        .unwrap_or_else(|| panic!("not a wheel report: {report:?}"))
+        .parse()
+        .unwrap();
+    assert!(column > 95, "{column}");
+}
+
+#[gpui::test]
+fn a_legacy_mouse_report_past_column_95_is_dropped(cx: &mut TestAppContext) {
+    let mut terminal = mount(cx);
+    terminal.widen();
+    terminal.program("\x1b[?1000h");
+
+    terminal.scroll(lines(1.), Modifiers::default());
+    assert_eq!(terminal.input(), "\x1b[M`!!");
+
+    terminal.scroll_at(px(1400.), lines(1.), Modifiers::default());
+    assert_eq!(terminal.input(), "");
 }
 
 #[gpui::test]

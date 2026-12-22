@@ -5,25 +5,27 @@ import {
 } from "@getpaseo/protocol/terminal-input-mode";
 import type { TerminalResizeEvent } from "../../components/terminal-emulator-contract";
 import type {
-  NativeGhosttyTerminal,
+  InputModeChange,
+  SessionConfig,
   TerminalPalette,
 } from "../../../../paseo-ghostty-terminal/src";
 import type { TerminalCharacterWidths } from "../character-widths";
 
-export type GhosttyTerminalNative = Pick<
-  typeof NativeGhosttyTerminal,
-  | "createSession"
-  | "destroySession"
-  | "writeOutput"
-  | "replayBegin"
-  | "replayData"
-  | "replayEnd"
-  | "resize"
-  | "setTheme"
-  | "clear"
-  | "getSelection"
-  | "onInputModeChange"
->;
+/** The native terminals, by session id. */
+export interface GhosttyTerminalNative {
+  createSession(sessionId: string, config: SessionConfig): Promise<void>;
+  destroySession(sessionId: string): void;
+  writeOutput(sessionId: string, data: Uint8Array): void;
+  replayBegin(sessionId: string): void;
+  replayData(sessionId: string, data: Uint8Array): void;
+  replayEnd(sessionId: string): void;
+  resize(sessionId: string, cols: number, rows: number): void;
+  setTheme(sessionId: string, theme: TerminalPalette): void;
+  clear(sessionId: string): void;
+  getSelection(sessionId: string): Promise<string>;
+  /** Returns how to stop listening. */
+  onInputModeChange(listener: (change: InputModeChange) => void): () => void;
+}
 
 export interface TerminalGridSize {
   cols: number;
@@ -38,7 +40,6 @@ export interface TerminalSessionEvents {
 
 export interface TerminalSessionOptions {
   native: GhosttyTerminalNative;
-  toExactArrayBuffer(data: Uint8Array): ArrayBuffer;
   streamKey: string;
   characterWidths: TerminalCharacterWidths;
   scrollbackLines: number;
@@ -63,7 +64,7 @@ export class TerminalSession {
   /** Counts terminals, so that a slow create cannot speak for a later one. */
   private attempt = 0;
   private replaying = false;
-  private modes: { remove(): void } | null = null;
+  private stopModes: (() => void) | null = null;
 
   constructor(options: TerminalSessionOptions) {
     sessionCount += 1;
@@ -74,7 +75,7 @@ export class TerminalSession {
   start(): void {
     const { native, events } = this.options;
     this.running = true;
-    this.modes = native.onInputModeChange((change) => {
+    this.stopModes = native.onInputModeChange((change) => {
       if (change.sessionId !== this.id) return;
       events.onInputModeChange({
         kittyKeyboardFlags: change.kittyKeyboardFlags,
@@ -88,8 +89,8 @@ export class TerminalSession {
 
   stop(): void {
     this.running = false;
-    this.modes?.remove();
-    this.modes = null;
+    this.stopModes?.();
+    this.stopModes = null;
     if (this.status === "none") return;
     const wasReady = this.status === "ready";
     this.status = "none";
@@ -122,11 +123,11 @@ export class TerminalSession {
   }
 
   writeOutput(data: Uint8Array): void {
-    this.options.native.writeOutput(this.id, this.options.toExactArrayBuffer(data));
+    this.options.native.writeOutput(this.id, data);
   }
 
   replay(event: TerminalReplayEvent): void {
-    const { native, toExactArrayBuffer } = this.options;
+    const { native } = this.options;
     if (event.type === "begin") {
       this.replaying = true;
       native.replayBegin(this.id);
@@ -134,7 +135,7 @@ export class TerminalSession {
       return;
     }
     if (event.type === "data") {
-      native.replayData(this.id, toExactArrayBuffer(event.data));
+      native.replayData(this.id, event.data);
       return;
     }
     this.replaying = false;

@@ -127,8 +127,7 @@ impl Controller {
     fn copy_selection(&self, cx: &App) -> bool {
         let text = self
             .session()
-            .and_then(|session| session.read(|terminal| terminal.selection().text()))
-            .flatten()
+            .and_then(|session| session.selected_text())
             .filter(|text| !text.is_empty());
         let Some(text) = text else {
             return false;
@@ -192,8 +191,11 @@ impl Controller {
         if bytes.is_empty() {
             return;
         }
-        // Everything sent is text or a UTF-8 encoded sequence; the legacy mouse
-        // formats that are not are dropped.
+        // Input is a string all the way to the daemon, which writes its UTF-8 to
+        // the pty. A legacy (X10) mouse report past column or row 95 has a byte
+        // that no string can carry, so it is dropped: moving the pointer to fit
+        // would scroll whatever is there instead. SGR reports (`?1006h`) are
+        // ASCII at any position.
         if let Ok(data) = String::from_utf8(bytes) {
             (self.emit)(Output::Input(data));
         }

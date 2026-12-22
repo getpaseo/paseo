@@ -11,7 +11,7 @@ import type {
 import { i18n } from "@/i18n/i18next";
 import type { ClaimedShortcut } from "@/keyboard";
 import type { InputModeChange, SessionConfig } from "../../../../paseo-ghostty-terminal/src";
-import { createGpuiTerminalEmulator, type GhosttySurfaceProps } from ".";
+import { createGpuiTerminalEmulator, type GhosttySurfaceHandle, type GhosttySurfaceProps } from ".";
 
 const COLORS = [
   "background",
@@ -37,8 +37,9 @@ const COLORS = [
   "brightCyan",
   "brightWhite",
 ] as const;
+// A different color for each, so that one in another's place shows.
 const THEME = Object.fromEntries(
-  COLORS.map((name) => [name, "#102030"]),
+  COLORS.map((name, index) => [name, `#${index.toString(16).padStart(6, "0")}`]),
 ) as unknown as TerminalTheme;
 
 /** The native terminal, recording what it is asked to do. */
@@ -46,7 +47,6 @@ function createTerminalHost() {
   const calls: unknown[][] = [];
   const modeListeners = new Set<(change: InputModeChange) => void>();
   const shortcutListeners = new Set<(shortcuts: readonly ClaimedShortcut[]) => void>();
-  const view = {} as never;
   let surface: GhosttySurfaceProps | null = null;
   let selection = "";
 
@@ -56,9 +56,15 @@ function createTerminalHost() {
       calls.push([name, ...args]);
     };
 
+  const handle: GhosttySurfaceHandle = {
+    focus: record("focus"),
+    blur: record("blur"),
+    paste: record("paste"),
+  };
+
   function Surface(props: GhosttySurfaceProps) {
     surface = props;
-    useImperativeHandle(props.ref, () => view, []);
+    useImperativeHandle(props.ref, () => handle, []);
     return null;
   }
 
@@ -77,17 +83,11 @@ function createTerminalHost() {
       clear: record("clear"),
       getSelection: async () => selection,
       onInputModeChange: (listener) => {
-        modeListeners.add(listener as (change: InputModeChange) => void);
-        return { remove: () => modeListeners.delete(listener as never) } as never;
+        modeListeners.add(listener);
+        return () => void modeListeners.delete(listener);
       },
     },
-    Surface: Surface as unknown as Parameters<typeof createGpuiTerminalEmulator>[0]["Surface"],
-    commands: {
-      focus: () => calls.push(["focus"]),
-      blur: () => calls.push(["blur"]),
-      paste: (_view, text) => calls.push(["paste", text]),
-    },
-    toExactArrayBuffer: (data) => data.slice().buffer,
+    Surface,
     subscribeAppShortcuts: (listener) => {
       shortcutListeners.add(listener);
       listener([]);
@@ -190,7 +190,7 @@ function mount(initial: Partial<TerminalEmulatorProps> = {}) {
     },
     async measure(cols: number, rows: number) {
       await act(async () => {
-        host.surface().onTerminalResize?.({ nativeEvent: { cols, rows } } as never);
+        host.surface().onGridResize({ cols, rows });
       });
     },
   };
@@ -215,10 +215,11 @@ describe("GPUI terminal emulator", () => {
           characterWidths: "graphemes",
           scrollbackLines: 1000,
           theme: {
-            foreground: 0x102030,
-            background: 0x102030,
-            cursor: 0x102030,
-            ansi: Array(16).fill(0x102030),
+            foreground: 1,
+            background: 0,
+            cursor: 2,
+            // Black to bright white are the theme's seventh color onwards.
+            ansi: Array.from({ length: 16 }, (_, index) => index + 6),
           },
         },
       ],
@@ -287,10 +288,10 @@ describe("GPUI terminal emulator", () => {
     expect(terminal.host.calls).toEqual([
       ["replayBegin", id],
       ["resize", id, 120, 40],
-      ["replayData", id, new Uint8Array([1, 2]).buffer],
+      ["replayData", id, new Uint8Array([1, 2])],
       ["resize", id, 90, 30],
       ["replayEnd", id],
-      ["writeOutput", id, new Uint8Array([3]).buffer],
+      ["writeOutput", id, new Uint8Array([3])],
     ]);
   });
 
@@ -302,8 +303,8 @@ describe("GPUI terminal emulator", () => {
     const clipboard = { writeText: async (text: string) => void written.push(text) };
 
     await act(async () => {
-      terminal.host.surface().onTerminalInput?.({ nativeEvent: { data: "\x03" } } as never);
-      terminal.host.surface().onFocus?.({} as never);
+      terminal.host.surface().onInput("\x03");
+      terminal.host.surface().onFocus();
       terminal.handle().paste("hello");
       terminal.handle().showKeyboard();
       terminal.handle().blur();
@@ -312,7 +313,7 @@ describe("GPUI terminal emulator", () => {
       terminal.host.select("picked");
       expect(await terminal.handle().copySelection(clipboard)).toBe("picked");
     });
-    await terminal.update({ terminalTheme: { ...THEME, background: "#000000" } });
+    await terminal.update({ terminalTheme: { ...THEME, background: "#ffffff" } });
     await terminal.update({ focusRequestToken: 1 });
 
     expect(written).toEqual(["picked"]);
@@ -322,7 +323,7 @@ describe("GPUI terminal emulator", () => {
     expect(terminal.host.named("focus")).toHaveLength(2);
     expect(terminal.host.named("blur")).toHaveLength(1);
     expect(terminal.host.named("clear")).toHaveLength(1);
-    expect(terminal.host.named("setTheme").at(-1)?.[2]).toMatchObject({ background: 0x000000 });
+    expect(terminal.host.named("setTheme").at(-1)?.[2]).toMatchObject({ background: 0xffffff });
     expect(terminal.host.named("createSession")).toHaveLength(1);
   });
 

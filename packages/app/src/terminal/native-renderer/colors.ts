@@ -1,26 +1,7 @@
 import type { TerminalCell } from "@getpaseo/protocol/messages";
 import { PASEO_TERMINAL_STYLE_FLAGS } from "../../../modules/paseo-terminal/contract";
 import type { TerminalTheme } from "../../components/terminal-emulator-contract";
-import { parseTerminalColor } from "../parse-terminal-color";
-
-const ANSI_THEME_KEYS = [
-  "black",
-  "red",
-  "green",
-  "yellow",
-  "blue",
-  "magenta",
-  "cyan",
-  "white",
-  "brightBlack",
-  "brightRed",
-  "brightGreen",
-  "brightYellow",
-  "brightBlue",
-  "brightMagenta",
-  "brightCyan",
-  "brightWhite",
-] as const;
+import { ANSI_THEME_KEYS, parseTerminalColor } from "../terminal-colors";
 
 const CUBE_LEVELS = [0, 0x5f, 0x87, 0xaf, 0xd7, 0xff] as const;
 const DEFAULT_COLOR_MODE = 0;

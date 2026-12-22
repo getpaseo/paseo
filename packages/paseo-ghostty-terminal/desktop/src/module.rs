@@ -127,8 +127,7 @@ impl NativeGhosttyTerminalSpec for GhosttyTerminalModule {
     async fn get_selection(&self, session_id: String) -> Result<String, ModuleError> {
         let session = self.registry.get(&session_id);
         Ok(session
-            .and_then(|session| session.read(|terminal| terminal.selection().text()))
-            .flatten()
+            .and_then(|session| session.selected_text())
             .unwrap_or_default())
     }
 }

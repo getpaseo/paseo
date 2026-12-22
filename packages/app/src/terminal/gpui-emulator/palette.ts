@@ -1,25 +1,6 @@
 import type { TerminalTheme } from "../../components/terminal-emulator-contract";
 import type { TerminalPalette } from "../../../../paseo-ghostty-terminal/src";
-import { parseTerminalColor } from "../parse-terminal-color";
-
-const ANSI_THEME_KEYS = [
-  "black",
-  "red",
-  "green",
-  "yellow",
-  "blue",
-  "magenta",
-  "cyan",
-  "white",
-  "brightBlack",
-  "brightRed",
-  "brightGreen",
-  "brightYellow",
-  "brightBlue",
-  "brightMagenta",
-  "brightCyan",
-  "brightWhite",
-] as const;
+import { ANSI_THEME_KEYS, parseTerminalColor } from "../terminal-colors";
 
 /** The theme as the 0xRRGGBB colors the native terminal takes. */
 export function toTerminalPalette(theme: TerminalTheme): TerminalPalette {

@@ -28,11 +28,16 @@ struct Attached {
 }
 
 impl TerminalView {
-    pub fn new(emit: Emit) -> TerminalView {
+    pub fn new(platform: Platform, emit: Emit) -> TerminalView {
         TerminalView {
             attached: None,
-            controller: Rc::new(Controller::new(Platform::CURRENT, emit)),
+            controller: Rc::new(Controller::new(platform, emit)),
         }
+    }
+
+    /// What the node's keys, commands and input go to.
+    pub fn controller(&self) -> &Rc<Controller> {
+        &self.controller
     }
 
     pub fn show(
@@ -107,15 +112,16 @@ impl PaseoGhosttyTerminalViewSpec for TerminalView {
         cx: &mut PaseoGhosttyTerminalViewContext,
     ) -> Self {
         let events = cx.event_sender();
-        let mut view = TerminalView::new(Rc::new(move |output| match output {
+        let emit = Rc::new(move |output| match output {
             Output::Input(data) => events.terminal_input(OnTerminalInput { data }),
             Output::Resize { cols, rows } => events.terminal_resize(OnTerminalResize {
                 cols: cols.into(),
                 rows: rows.into(),
             }),
-        }));
+        });
+        let mut view = TerminalView::new(Platform::CURRENT, emit);
         view.apply(props, cx);
-        cx.host_mut().set_interactive(view.controller.clone());
+        cx.host_mut().set_interactive(view.controller().clone());
         view
     }
 
@@ -162,7 +168,7 @@ mod tests {
     #[gpui::test]
     fn the_surface_follows_the_props_and_detaches_on_unmount(cx: &mut TestAppContext) {
         let registry = Arc::<SessionRegistry>::default();
-        let mut view = TerminalView::new(Rc::new(|_| {}));
+        let mut view = TerminalView::new(Platform::Linux, Rc::new(|_| {}));
         let mut show = |id: &str, presented, cx: &mut TestAppContext| {
             let surface = cx.update(|cx| {
                 view.show(&registry, id, presented, FontSpec::default(), cx)

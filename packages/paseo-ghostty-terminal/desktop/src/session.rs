@@ -291,10 +291,25 @@ impl TerminalSession {
         state.publish()
     }
 
-    /// Reads the terminal, for encoding input against its modes. `read` must
-    /// not change what is on screen: no view is told to repaint.
-    pub fn read<T>(&self, read: impl FnOnce(&mut Terminal) -> T) -> Option<T> {
-        lock(&self.state).terminal.as_mut().map(read)
+    /// Reads the terminal, for encoding input against its modes.
+    pub fn read<T>(&self, read: impl FnOnce(&Terminal) -> T) -> Option<T> {
+        lock(&self.state).terminal.as_ref().map(read)
+    }
+
+    /// The selected text, or `None` with nothing selected.
+    pub fn selected_text(&self) -> Option<String> {
+        // Ghostty reads a selection through its mutable handle.
+        lock(&self.state).terminal.as_mut()?.selection().text()
+    }
+
+    /// Stands in for the pointer selection that views do not have yet.
+    #[cfg(test)]
+    pub fn select_all(&self) {
+        let mut state = lock(&self.state);
+        if let Some(terminal) = state.terminal.as_mut() {
+            terminal.selection().select_all();
+            state.repaint();
+        }
     }
 
     /// Scrolls the viewport; negative is up, into the scrollback.

@@ -1,3 +1,23 @@
+/** The theme colors of ANSI indices 0 to 15, in order. */
+export const ANSI_THEME_KEYS = [
+  "black",
+  "red",
+  "green",
+  "yellow",
+  "blue",
+  "magenta",
+  "cyan",
+  "white",
+  "brightBlack",
+  "brightRed",
+  "brightGreen",
+  "brightYellow",
+  "brightBlue",
+  "brightMagenta",
+  "brightCyan",
+  "brightWhite",
+] as const;
+
 function argb(input: { alpha: number; red: number; green: number; blue: number }): number {
   const channel = (value: number) => Math.max(0, Math.min(255, Math.round(value)));
   return (

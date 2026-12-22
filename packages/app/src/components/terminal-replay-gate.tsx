@@ -1,11 +1,21 @@
-import { useEffect } from "react";
+import { type ComponentType, useEffect } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { TerminalEmulatorProps } from "./terminal-emulator-contract";
 
-/** What a native terminal shows for a host too old to drive it. */
-export function TerminalUpdateHost({
+/**
+ * A native terminal can only drive a host that replays input modes, and asks to
+ * update any other. `Terminal` is the platform's renderer.
+ */
+export function requireInputModeReplay(Terminal: ComponentType<TerminalEmulatorProps>) {
+  return function TerminalEmulator(props: TerminalEmulatorProps) {
+    if (!props.supportsTerminalInputModeReplay) return <UpdateHost {...props} />;
+    return <Terminal {...props} />;
+  };
+}
+
+function UpdateHost({
   streamKey,
   onRendererReadyChange,
 }: Pick<TerminalEmulatorProps, "streamKey" | "onRendererReadyChange">) {
