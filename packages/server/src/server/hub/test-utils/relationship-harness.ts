@@ -40,6 +40,7 @@ import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { AgentStorage } from "../../agent/agent-storage.js";
 import { AgentManager } from "../../agent/agent-manager.js";
+import { AgentProjector } from "../../agent/agent-projections.js";
 import { DaemonExecutions } from "../daemon-executions.js";
 import {
   createAgentCommand,
@@ -1745,6 +1746,13 @@ export class HubRelationshipHarness {
       daemonId: this.relationshipFile()!.relationship.daemonId,
       agentManager: manager,
       agentStorage: storage,
+      agentProjector: new AgentProjector({
+        agentManager: manager,
+        providerSnapshotManager: {
+          listRegisteredProviderIds: () => manager.getRegisteredProviderIds(),
+          peek: () => ({ modes: [] }),
+        },
+      }),
       createAgent: (input) =>
         createAgentCommand(
           {

@@ -128,3 +128,33 @@ if(DEFINED RN_GPUI_BOOST_ARCHIVE_DIR AND EXISTS "${RN_GPUI_BOOST_ARCHIVE_DIR}/bo
   set_property(GLOBAL APPEND PROPERTY RN_GPUI_PACKAGE_MODULE_INCLUDE_DIRS
     "${RN_GPUI_BOOST_ARCHIVE_DIR}/boost_1_83_0")
 endif()
+
+# Sanitizer stress test for the bridge (cpp/tests/run-sanitized.sh). Off by default, so the app
+# build never compiles it. The bridge and the shadow node are compiled again here with the sanitizer
+# and the flags rn_gpui_modules uses; the script links them against the runtime from the build's own
+# link list, leaving out rn_gpui_modules, whose copy of the bridge would be a second one. The props
+# of the codegen are compiled here too: the archive that holds them also holds every other
+# component, and linking it drags in the window host.
+option(ENRICHED_MARKDOWN_STRESS_TEST "Build the objects of the enriched_md_stress test" OFF)
+set(ENRICHED_MARKDOWN_STRESS_SANITIZER "address" CACHE STRING "Sanitizer for the stress test: address, thread or undefined")
+if(ENRICHED_MARKDOWN_STRESS_TEST)
+  add_library(enriched_md_stress_objects OBJECT EXCLUDE_FROM_ALL
+    "${CMAKE_CURRENT_LIST_DIR}/cpp/tests/GpuiMarkdownBridgeStress.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/cpp/GpuiMarkdownBridge.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/cpp/EnrichedMarkdownGpuiShadowNodes.cpp"
+    "${_enriched_md_codegen}/react/renderer/components/EnrichedMarkdownTextSpec/Props.cpp"
+    "${_enriched_md_codegen}/react/renderer/components/EnrichedMarkdownTextSpec/EventEmitters.cpp")
+  target_include_directories(enriched_md_stress_objects PRIVATE
+    "$<TARGET_PROPERTY:rn_gpui_modules,INCLUDE_DIRECTORIES>")
+  target_compile_definitions(enriched_md_stress_objects PRIVATE
+    "$<TARGET_PROPERTY:rn_gpui_modules,COMPILE_DEFINITIONS>")
+  target_compile_options(enriched_md_stress_objects PRIVATE
+    "$<TARGET_PROPERTY:rn_gpui_modules,COMPILE_OPTIONS>"
+    -O1 -g -fno-omit-frame-pointer "-fsanitize=${ENRICHED_MARKDOWN_STRESS_SANITIZER}")
+  set_target_properties(enriched_md_stress_objects PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+  # Everything the executable is made of besides the runtime: the sanitized objects and the parser.
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/enriched_md_stress.objects" CONTENT
+    "$<JOIN:$<TARGET_OBJECTS:enriched_md_stress_objects>;$<TARGET_OBJECTS:enriched_md_md4c>;${_enriched_md_highlight_sources};$<TARGET_OBJECTS:enriched_md_core>,\n>\n")
+endif()
