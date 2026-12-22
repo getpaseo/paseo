@@ -1,3 +1,4 @@
+import { isProviderAuthRequiredError } from "./providers/login-errors.js";
 import { isSameOrDescendantPath } from "../path-utils.js";
 import type {
   AgentListItemPayload,
@@ -256,6 +257,7 @@ export function toAgentPayload(
 
   if (agent.lastError !== undefined) {
     payload.lastError = agent.lastError;
+    if (isProviderAuthRequiredError(agent.lastError)) payload.lastErrorAuthRequired = true;
   }
 
   // Handle attention state
@@ -490,6 +492,7 @@ function buildStoredAgentPayload(
     labels: normalizeLabels(record.labels),
     metadata: record.metadata,
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
+    ...(isProviderAuthRequiredError(record.lastError) ? { lastErrorAuthRequired: true } : {}),
     ...projectSessionMetrics(record.sessionMetrics),
     ...(resolved.providerAvailable ? {} : { providerUnavailable: true }),
   };

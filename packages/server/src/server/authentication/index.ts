@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { AuthenticationSource } from "@getpaseo/plugin/server/authentication";
+import {
+  AuthenticationError,
+  type AuthenticationSource,
+} from "@getpaseo/plugin/server/authentication";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import {
   AuthProblemSchema,
@@ -768,16 +771,8 @@ export class AuthenticationService {
         input: {},
         signal: source.lifetime.signal,
       });
-    } catch {
-      if (revoked)
-        throw new Error(
-          "Authentication was revoked, but the local login could not be cleared; disconnect to finish",
-        );
-      throw new Error(
-        revoke
-          ? "Unable to revoke authentication; local login retained"
-          : "Unable to disconnect authentication",
-      );
+    } catch (error) {
+      throw disconnectFailure(error, revoke, revoked);
     } finally {
       source.mutating = false;
       this.forgetRetired(source);
@@ -853,3 +848,16 @@ export {
 } from "./internal/session.js";
 
 export { createAuthenticationPluginBridge } from "./internal/plugin-bridge.js";
+
+function disconnectFailure(error: unknown, revoke: boolean, revoked: boolean) {
+  if (!revoke && error instanceof AuthenticationError && error.message.length <= 1024) return error;
+  if (revoked)
+    return new Error(
+      "Authentication was revoked, but the local login could not be cleared; disconnect to finish",
+    );
+  return new Error(
+    revoke
+      ? "Unable to revoke authentication; local login retained"
+      : "Unable to disconnect authentication",
+  );
+}

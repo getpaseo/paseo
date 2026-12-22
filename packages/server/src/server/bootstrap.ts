@@ -1338,6 +1338,12 @@ async function assemblePaseoDaemon({
   const unsubscribeInstanceSecrets = providerSnapshotManager.onInstanceSecretsChanged(
     forgetWhatCredentialsProduced,
   );
+  if (pluginRuntime.authentication)
+    providerSnapshotManager.registerLoginSources(pluginRuntime.authentication, (provider) => {
+      void agentManager
+        .clearProviderAuthErrors(provider)
+        .catch((err) => logger.warn({ err, provider }, "Could not clear provider sign-in errors"));
+    });
   const unsubscribeAuthenticationProviders =
     pluginRuntime.authentication?.subscribe((sourceId) => {
       forgetWhatCredentialsProduced(

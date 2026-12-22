@@ -1,3 +1,4 @@
+import { isProviderAuthRequiredError } from "./providers/login-errors.js";
 import { isDeepStrictEqual } from "node:util";
 import { setImmediate } from "node:timers/promises";
 import type {
@@ -779,6 +780,7 @@ export interface CreateAgentOptions {
 }
 
 interface CreateAgentRegistrationOptions {
+  lastError?: string;
   history: "discard" | "keep";
   publishWhenReady?: boolean;
 }
@@ -1450,6 +1452,13 @@ function resolveResumeConfigAndHandle(
     ? (normalizePersistenceForConfig(handle, mergedConfig, { stripConfig: true }) ?? handle)
     : handle;
   return { mergedConfig, resumeHandle };
+}
+
+// Opening history can start a session. It does not retry the failed turn or renew the login.
+function storedLoginError(record: StoredAgentRecord) {
+  return isProviderAuthRequiredError(record.lastError)
+    ? (record.lastError ?? undefined)
+    : undefined;
 }
 
 function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
@@ -2950,7 +2959,11 @@ export class AgentManager {
         ...(options?.caller ? { caller: options.caller } : {}),
       },
       // The stored agent's history is still its own; registration keeps it.
-      { history: "keep", publishWhenReady: options?.publishWhenReady },
+      {
+        history: "keep",
+        publishWhenReady: options?.publishWhenReady,
+        lastError: storedLoginError(record),
+      },
     );
   }
 
@@ -2969,7 +2982,7 @@ export class AgentManager {
     config: AgentSessionConfig,
     resolvedAgentId: string,
     options: CreateAgentOptions,
-    { history, publishWhenReady }: CreateAgentRegistrationOptions,
+    { history, publishWhenReady, lastError }: CreateAgentRegistrationOptions,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     config = this.withConvertedOptions(config);
@@ -3046,6 +3059,7 @@ export class AgentManager {
       owner: options.owner,
       background: options.background,
       launchEnv: options.env ? { ...options.env } : undefined,
+      lastError,
       publishWhenReady,
     });
     this.syncAgentMcpTokenAfterLaunch(resolvedAgentId, providerLaunchConfig);
@@ -3265,6 +3279,7 @@ export class AgentManager {
         ? {
             metadata: record.metadata,
             attention: extractAttention(record),
+            lastError: storedLoginError(record),
             // Shown until the reopened session reports its own.
             sessionMetrics: record.sessionMetrics,
             storedRuntimeInfo: record.runtimeInfo,
@@ -5394,6 +5409,44 @@ export class AgentManager {
     }
     await this.fireAgentDetached(agentId);
     return { record: result.record, live: false, previousParentAgentId };
+  }
+
+  // Keep failed turns in history. Only clear the current error after a verified sign-in.
+  async clearProviderAuthErrors(provider: AgentProvider): Promise<void> {
+    const needsClearing = (agent: {
+      provider: string;
+      internal?: boolean;
+      lastError?: string | null;
+    }) =>
+      !agent.internal &&
+      agent.provider === provider &&
+      isProviderAuthRequiredError(agent.lastError);
+    for (const agentId of Array.from(this.agents.keys())) {
+      const agent = this.agents.get(agentId);
+      if (!agent || !needsClearing(agent)) continue;
+      await this.runLifecycleMutation(agentId, async () => {
+        const live = this.agents.get(agentId);
+        if (!live || !needsClearing(live)) return;
+        live.lastError = undefined;
+        await this.persistAndEmitState(live);
+      });
+    }
+    if (!this.registry) return;
+    const registry = this.registry;
+    for (const stored of await registry.listActive()) {
+      if (this.agents.has(stored.id) || !needsClearing(stored)) continue;
+      await this.runLifecycleMutation(stored.id, async () => {
+        const record = await registry.get(stored.id);
+        if (!record || this.agents.has(record.id) || !needsClearing(record)) return;
+        const nextRecord: StoredAgentRecord = {
+          ...record,
+          lastError: null,
+          updatedAt: this.nextStoredUpdatedAt(record),
+        };
+        await registry.upsert(nextRecord);
+        this.dispatchStoredAgentUpdated(nextRecord);
+      });
+    }
   }
 
   private async fireAgentDetached(agentId: string): Promise<void> {

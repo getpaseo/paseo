@@ -62,6 +62,8 @@ interface ProviderRegistrationBase {
    */
   catalogRefresh?: ProviderCatalogRefreshMode;
   authentication?: { sourceId: string; credentialType?: string };
+  /** Run the configured provider CLI and pass one authorization code to stdin. */
+  authorizationCodeLogin?: { args: string[]; prompt: string; disconnectGuidance: string };
   /** Equal keys share discovery within this provider. Include effective configuration and execution environment. */
   getCatalogCacheKey?(options: ProviderCatalogOptions): Promise<string | undefined>;
   /**

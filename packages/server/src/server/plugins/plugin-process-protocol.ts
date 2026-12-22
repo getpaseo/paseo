@@ -90,6 +90,8 @@ interface PluginProviderMetadataBase {
   requiresConfiguration?: boolean;
   catalogRefresh?: ProviderCatalogRefreshMode;
   authentication?: { sourceId: string; credentialType?: string };
+  /** Run the configured provider CLI and pass one authorization code to stdin. */
+  authorizationCodeLogin?: { args: string[]; prompt: string; disconnectGuidance: string };
   hasCatalogCacheKey?: boolean;
   hasStatus?: boolean;
   installation?: PluginProviderInstallationMetadata;
@@ -487,6 +489,13 @@ const providerMetadataFields = {
   requiresConfiguration: z.boolean().optional(),
   catalogRefresh: ProviderCatalogRefreshModeSchema.optional(),
   authentication: AuthenticationLinkSchema.optional(),
+  authorizationCodeLogin: z
+    .object({
+      args: z.array(z.string()).min(1),
+      prompt: z.string().min(1),
+      disconnectGuidance: z.string().min(1).max(1024),
+    })
+    .optional(),
   hasCatalogCacheKey: z.boolean().optional(),
   hasStatus: z.boolean().optional(),
   installation: z
