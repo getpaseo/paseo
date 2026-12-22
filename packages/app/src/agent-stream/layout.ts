@@ -1,8 +1,15 @@
+import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import type { TurnTiming } from "@/timeline/turn-time";
-import type { StreamItem } from "@/types/stream";
+import { getAssistantReply, type StreamItem } from "@/types/stream";
 import { getAssistantMessageSpacing, getGapBetweenStreamItems } from "./spacing";
 import type { StreamFrameChildOrder, StreamStrategy } from "./strategy";
-import { continuesResponse, continuesTurn, isResponseBoundary } from "./turn-membership";
+import {
+  continuesResponse,
+  continuesTurn,
+  isTurnTrigger,
+  turnSource,
+  isResponseBoundary,
+} from "./turn-membership";
 
 export type StreamToolSequence = "single" | "first" | "middle" | "last" | "none";
 
@@ -10,6 +17,7 @@ export interface TurnFooterHost {
   itemId: string;
   items: StreamItem[];
   timing?: TurnTiming;
+  turnMetrics?: AgentMetric[];
   startIndex: number;
 }
 
@@ -69,10 +77,12 @@ function createTurnFooterHost(input: {
   index: number;
   timingByItemId: Map<string, TurnTiming>;
 }): TurnFooterHost {
+  const { turnMetrics } = turnSource(input.item);
   return {
     itemId: input.item.id,
     items: input.items,
     timing: input.timingByItemId.get(input.item.id),
+    ...(turnMetrics ? { turnMetrics } : {}),
     startIndex: input.index,
   };
 }
@@ -84,9 +94,7 @@ function findTurnFooterSource(input: {
   boundaryAboveItems?: StreamItem[] | null;
   boundaryAboveIndex?: number | null;
 }): TurnFooterSource | null {
-  const last = input.items[input.startIndex];
-  const toolFallback: TurnFooterSource | null =
-    last?.kind === "tool_call" ? { item: last, items: input.items, index: input.startIndex } : null;
+  let fallback: TurnFooterSource | null = null;
   let items = input.items;
   let index = input.startIndex;
   let canCrossBoundary = true;
@@ -100,11 +108,12 @@ function findTurnFooterSource(input: {
     ) {
       const item = items[index];
       if (!item || (laterItem && !continuesResponse(item, laterItem))) {
-        return toolFallback;
+        return fallback;
       }
-      if (item.kind === "assistant_message") {
+      if (getAssistantReply(item)) {
         return { item, items, index };
       }
+      if (!fallback && !isTurnTrigger(item)) fallback = { item, items, index };
       laterItem = item;
     }
 
@@ -114,7 +123,7 @@ function findTurnFooterSource(input: {
       input.boundaryAboveIndex === null ||
       input.boundaryAboveIndex === undefined
     ) {
-      return toolFallback;
+      return fallback;
     }
 
     items = input.boundaryAboveItems;
@@ -138,6 +147,8 @@ function resolveAuxiliaryTurnFooter(input: StreamLayoutInput): TurnFooterHost | 
     strategy: input.strategy,
     items: footerItems,
     startIndex: latestIndex,
+    boundaryAboveItems: input.liveHead.length ? input.history : null,
+    boundaryAboveIndex: input.strategy.getHistoryLiveBoundaryIndex(input.history),
   });
   if (!source) {
     return null;
@@ -162,7 +173,7 @@ function resolveCompletedFooter(input: {
   boundaryAboveItems: StreamItem[] | null;
   boundaryAboveIndex: number | null;
 }): TurnFooterHost | null {
-  if (input.item.kind === "user_message" || !isResponseBoundary(input.item, input.belowItem)) {
+  if (!isResponseBoundary(input.item, input.belowItem)) {
     return null;
   }
 
@@ -247,6 +258,7 @@ function areTurnFooterHostsEqual(
   return (
     left.itemId === right.itemId &&
     left.timing === right.timing &&
+    left.turnMetrics === right.turnMetrics &&
     left.startIndex === right.startIndex &&
     left.items === right.items
   );
@@ -342,6 +354,13 @@ function layoutSegmentItem(
 // kind and id don't change when only its text grows.
 const historyLayoutCache = new WeakMap<StreamItem[], Map<string, StreamLayoutItem[]>>();
 
+// Fork depends on where the next turn starts. Its latest streaming seq can keep changing.
+function liveBoundaryKey(item: StreamItem | null): string {
+  if (!item) return "null";
+  const cursor = item.timelineCursor;
+  return JSON.stringify([item.id, item.kind, item.turnId, cursor?.epoch, cursor?.anchorSeq]);
+}
+
 export function layoutStream(input: StreamLayoutInput): StreamLayout {
   const auxiliaryTurnFooter = resolveAuxiliaryTurnFooter(input);
   const hasAuxiliaryFooter = input.isTurnActive || auxiliaryTurnFooter !== null;
@@ -360,9 +379,7 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     const historyCacheKey = [
       frameOrder,
       historyBoundaryIndex ?? "null",
-      liveHeadBoundaryItem?.id ?? "null",
-      liveHeadBoundaryItem?.kind ?? "null",
-      liveHeadBoundaryItem?.turnId ?? "null",
+      liveBoundaryKey(liveHeadBoundaryItem),
       auxiliaryTurnFooter?.itemId ?? "null",
       hasAuxiliaryFooter ? "footer" : "no-footer",
     ].join(":");

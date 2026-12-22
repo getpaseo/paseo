@@ -8,13 +8,20 @@ import {
   invalidatePrPaneTimelineForCheckout,
 } from "@/git/query-keys";
 import { type CheckoutPrStatusPayload, normalizeCheckoutPrStatusPayload } from "@/git/pr-status";
-import { resetDraftAgentCommandsForCheckout } from "@/agent-commands/cache";
+import { invalidateDraftAgentCommandsForCheckout } from "@/agent-commands/cache";
+import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 
 export type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
 export type { CheckoutPrStatusPayload } from "@/git/pr-status";
 
 export interface CheckoutStatusClient {
   getCheckoutStatus: (cwd: string) => Promise<CheckoutStatusPayload>;
+}
+
+function normalizeCheckoutStatusPayload<T extends CheckoutStatusPayload>(payload: T): T {
+  const baseNormalized = normalizeCheckoutBaseRef(payload);
+  const cwd = normalizeWorkspacePath(baseNormalized.cwd) ?? baseNormalized.cwd;
+  return cwd === baseNormalized.cwd ? baseNormalized : { ...baseNormalized, cwd };
 }
 
 export async function fetchCheckoutStatus({
@@ -25,7 +32,7 @@ export async function fetchCheckoutStatus({
   serverId: string;
   cwd: string;
 }): Promise<CheckoutStatusPayload> {
-  const payload = normalizeCheckoutBaseRef(await client.getCheckoutStatus(cwd));
+  const payload = normalizeCheckoutStatusPayload(await client.getCheckoutStatus(cwd));
   return payload;
 }
 
@@ -56,7 +63,7 @@ export function applyCheckoutStatusUpdateFromEvent({
   serverId: string;
   message: CheckoutStatusUpdate;
 }): void {
-  const payload = normalizeCheckoutBaseRef(message.payload);
+  const payload = normalizeCheckoutStatusPayload(message.payload);
   const prStatus = payload.prStatus
     ? normalizeCheckoutPrStatusPayload(payload.prStatus)
     : undefined;
@@ -66,7 +73,7 @@ export function applyCheckoutStatusUpdateFromEvent({
   );
   queryClient.setQueryData(checkoutStatusQueryKey(serverId, payload.cwd), cachePayload);
   if (previousStatus?.currentBranch !== payload.currentBranch) {
-    void resetDraftAgentCommandsForCheckout(queryClient, { serverId, cwd: payload.cwd });
+    void invalidateDraftAgentCommandsForCheckout(queryClient, { serverId, cwd: payload.cwd });
   }
   void queryClient.invalidateQueries({
     queryKey: checkoutCommitsQueryKey(serverId, payload.cwd),

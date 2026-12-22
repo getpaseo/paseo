@@ -17,6 +17,9 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { useDragReorderState } from "./drag-reorder";
+import type { SortableInlineItemStyle } from "./sortable-inline-list.types";
+
+export type { SortableInlineItemStyle } from "./sortable-inline-list.types";
 
 const restrictToHorizontalAxis: Modifier = ({ transform }) => ({
   ...transform,
@@ -40,6 +43,7 @@ function SortableItem<T>({
   disabled,
   itemData,
   externalDndContext,
+  itemStyle,
 }: {
   id: string;
   item: T;
@@ -50,6 +54,7 @@ function SortableItem<T>({
   disabled: boolean;
   itemData?: Record<string, unknown>;
   externalDndContext: boolean;
+  itemStyle?: SortableInlineItemStyle;
 }): ReactElement {
   const {
     attributes,
@@ -78,12 +83,16 @@ function SortableItem<T>({
 
   const style = useMemo(
     () => ({
+      display: "flex" as const,
+      flexDirection: "row" as const,
+      flexGrow: 0,
+      ...itemStyle,
       transform: combinedTransform || undefined,
       transition,
       opacity: computeDragOpacity(Boolean(externalDndContext), isDragging),
       zIndex: isDragging ? 1000 : 1,
     }),
-    [combinedTransform, transition, externalDndContext, isDragging],
+    [combinedTransform, transition, externalDndContext, isDragging, itemStyle],
   );
 
   const info: DraggableRenderItemInfo<T> = {
@@ -123,11 +132,12 @@ export function SortableInlineList<T>({
   externalDndContext = false,
   activeId: externalActiveId = null,
   getItemData,
+  itemStyle,
 }: {
   data: T[];
   keyExtractor: (item: T, index: number) => string;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
-  onDragEnd?: (data: T[]) => void;
+  onDragEnd?: (data: T[], movedKey: string) => void;
   useDragHandle?: boolean;
   disabled?: boolean;
   activationDistance?: number;
@@ -135,6 +145,7 @@ export function SortableInlineList<T>({
   externalDndContext?: boolean;
   activeId?: string | null;
   getItemData?: (item: T, index: number) => Record<string, unknown>;
+  itemStyle?: SortableInlineItemStyle;
 }): ReactElement {
   const {
     activeId: internalActiveId,
@@ -182,6 +193,7 @@ export function SortableInlineList<T>({
             disabled={disabled}
             itemData={getItemData?.(item, index)}
             externalDndContext={externalDndContext}
+            itemStyle={itemStyle}
           />
         );
       })}

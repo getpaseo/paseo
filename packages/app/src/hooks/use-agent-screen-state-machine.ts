@@ -43,6 +43,7 @@ export interface AgentScreenMachineInput {
   isArchived: boolean;
   missingAgentState: AgentScreenMissingState;
   isConnected: boolean;
+  isConnectionRefused?: boolean;
   isArchivingCurrentAgent: boolean;
   isHistorySyncing: boolean;
   needsAuthoritativeSync: boolean;
@@ -181,6 +182,9 @@ function resolveAgentScreenSync(args: {
   ) {
     return { status: "idle" };
   }
+  if (input.isConnectionRefused) {
+    return { status: "idle" };
+  }
   // A reconnected chat is not back until the daemon answers whether it is current.
   if (
     (!input.isConnected || input.visibilityCatchUpStatus === "reattaching") &&
@@ -266,7 +270,7 @@ export function deriveAgentScreenViewState({
     };
   }
 
-  if (candidateAgent && shouldBlockReadyState) {
+  if (candidateAgent && shouldBlockReadyState && !nextMemory.hasRenderedReady) {
     return {
       state: {
         tag: "boot",

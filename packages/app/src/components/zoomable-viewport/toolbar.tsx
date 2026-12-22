@@ -1,6 +1,8 @@
 import React from "react";
 import { Pressable, View } from "react-native";
-import { Scan, ZoomIn, ZoomOut } from "lucide-react-native";
+import Scan from "lucide-react-native/icons/scan";
+import ZoomIn from "lucide-react-native/icons/zoom-in";
+import ZoomOut from "lucide-react-native/icons/zoom-out";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -42,18 +44,21 @@ export const ViewportToolbar = React.memo(function ViewportToolbar({
       label: t("message.diagram.zoomIn"),
       onPress: onZoomIn,
       disabled: scale >= maxScale,
+      testID: "zoomable-viewport-zoom-in",
     },
     {
       icon: ZoomOut,
       label: t("message.diagram.zoomOut"),
       onPress: onZoomOut,
       disabled: scale <= minScale,
+      testID: "zoomable-viewport-zoom-out",
     },
     {
       icon: Scan,
       label: t("message.diagram.resetZoom"),
       onPress: onReset,
       disabled: scale === 1,
+      testID: "zoomable-viewport-reset",
     },
     ...actions.map((action) => ({ ...action, disabled: false })),
   ];

@@ -4,13 +4,14 @@ import type { DiffFileSection } from "./types";
 import type { DiffDocumentProps } from "./types";
 
 interface DocumentFileHeaderProps {
-  file: DiffFileSection;
+  file: Pick<DiffFileSection, "file" | "fileIndex" | "path" | "isCollapsed">;
   selectedPath: string | null;
   mode: DiffDocumentProps["mode"];
   onToggleFile: (path: string) => void;
   onSelectPath: (path: string) => void;
   canvasRendered?: boolean;
   onActiveChange?: (active: boolean) => void;
+  testID?: string;
 }
 
 export const DocumentFileHeader = memo(function DocumentFileHeader({
@@ -21,6 +22,7 @@ export const DocumentFileHeader = memo(function DocumentFileHeader({
   onSelectPath,
   canvasRendered = false,
   onActiveChange,
+  testID,
 }: DocumentFileHeaderProps) {
   const activate = useCallback(
     (path: string) => {
@@ -50,7 +52,7 @@ export const DocumentFileHeader = memo(function DocumentFileHeader({
       onDownload={working?.onDownload}
       onDuplicate={working?.onDuplicate}
       onRevert={working?.onRevert}
-      testID={`diff-file-${file.fileIndex}`}
+      testID={testID ?? `diff-file-${file.fileIndex}`}
       canvasRendered={canvasRendered}
       onActiveChange={onActiveChange}
     />
@@ -92,6 +94,7 @@ function documentFileHeaderIdentityMatches(
     previous.onSelectPath !== next.onSelectPath ||
     previous.canvasRendered !== next.canvasRendered ||
     previous.onActiveChange !== next.onActiveChange ||
+    previous.testID !== next.testID ||
     previous.mode.kind !== next.mode.kind
   );
 }

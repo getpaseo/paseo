@@ -1,7 +1,7 @@
 // Composer autocomplete placement on iOS with the software keyboard: chat, workspace
 // draft tab, and New workspace. Run where agent-device reaches the simulator, with the
 // development app connected to the fixture host. See docs/mobile-testing.md.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -317,6 +317,296 @@ async function runBoundedPreview() {
   await runCase("preview", "files", fileCase);
 }
 
+// A finger drifts a few points during a tap, so tap the composer's controls with a
+// short drag while the keyboard is open. The model picker must open, and on a wide
+// layout its popover must end above the keyboard.
+function dragTap(rect) {
+  ad(
+    "gesture",
+    "pan",
+    String(Math.round(rect.x + rect.width / 2)),
+    String(Math.round(rect.y + rect.height / 2)),
+    "0",
+    "3",
+    "120",
+  );
+}
+
+// Waits until the keyboard is shown and the node with `id` stops moving.
+async function settledWithKeyboard(name, id) {
+  let previousTop;
+  return waitFor(name, (snap) => {
+    const node = nodeById(snap, id);
+    if (!node || !keyboardShown(snap)) return false;
+    const stable = node.rect.y === previousTop;
+    previousTop = node.rect.y;
+    return stable;
+  });
+}
+
+const keyboardTop = (snap) =>
+  snap.data.nodes.find((node) => node.type === "Keyboard" && node.rect).rect.y;
+
+async function runControlTaps() {
+  await clearInput("controls");
+  const attach = nodeById(
+    await settledWithKeyboard("controls-attach-before", "message-input-root"),
+    "message-input-attach-button",
+  );
+  dragTap(attach.rect);
+  // Wide layouts show the attachment menu as a popover and phones as a sheet; both list the items.
+  await waitFor("controls-attach-menu", (snap) =>
+    Boolean(nodeById(snap, "message-input-attachment-menu-item-file")),
+  );
+  process.stdout.write("PASS drag tap on attach opened the attachment menu\n");
+  // The open menu hides the composer from accessibility. Its backdrop covers the top-left corner.
+  ad("press", "20", "120");
+  await waitFor("controls-attach-closed", (snap) => Boolean(nodeById(snap, "message-input-root")));
+  await clearInput("controls-model");
+
+  const trigger = nodeById(
+    await settledWithKeyboard("controls-model-before", "message-input-root"),
+    "combined-model-selector",
+  );
+  dragTap(trigger.rect);
+  const sheetOpen = (snap) =>
+    snap.data.nodes.some((node) => node.type === "Button" && node.label === "Close");
+  const opened = await waitFor(
+    "controls-model-picker",
+    (snap) => Boolean(nodeById(snap, "combobox-desktop-container")) || sheetOpen(snap),
+  );
+  process.stdout.write("PASS drag tap on the model selector opened the picker\n");
+  if (!nodeById(opened, "combobox-desktop-container")) return;
+  const settled = await settledWithKeyboard("controls-model-popover", "combobox-desktop-container");
+  const frame = nodeById(settled, "combobox-desktop-container").rect;
+  const bottom = frame.y + frame.height;
+  const covered = frame.y < trigger.rect.y + trigger.rect.height && bottom > trigger.rect.y;
+  if (covered || bottom > keyboardTop(settled) + 1) {
+    throw new Error(
+      `Model popover spans ${Math.round(frame.y)}-${Math.round(bottom)}; it must clear the trigger at ${Math.round(trigger.rect.y)} and the keyboard at ${Math.round(keyboardTop(settled))}`,
+    );
+  }
+  process.stdout.write(
+    `PASS model popover ${Math.round(frame.y)}-${Math.round(bottom)} clears the trigger and the keyboard\n`,
+  );
+}
+
+// Fullscreen is a layout mode of the same mounted editor: the toggle keeps its focus and
+// the keyboard, and each mode lands at its resting place. A focus loss used to close
+// the keyboard on every toggle, and a stale keyboard lift left the fullscreen composer
+// 310pt above the screen with only Send visible. Sample for a while after each
+// toggle, because the stale lift could land late.
+const fullscreenDraft = Array.from(
+  { length: 8 },
+  (_, line) => `Line ${line + 1} of the fullscreen draft`,
+).join("\n");
+
+async function assertFullscreenToggleHolds(name, place) {
+  const deadline = Date.now() + 2_500;
+  let samples = 0;
+  while (Date.now() < deadline || samples < 3) {
+    const snap = snapshot(`${name}-${samples}`);
+    samples += 1;
+    // A dismissed keyboard stays in the tree for a while, parked below the screen.
+    const screen = snap.data.nodes.find((node) => node.type === "Application").rect;
+    if (!keyboardShown(snap) || keyboardTop(snap) >= screen.y + screen.height)
+      throw new Error(`${name}: the toggle closed the keyboard`);
+    const problem = place(snap, keyboardTop(snap));
+    if (problem) throw new Error(`${name}: ${problem}`);
+  }
+  process.stdout.write(`PASS ${name}: keyboard open and placement held over ${samples} samples\n`);
+}
+
+// New workspace submits with Create where a chat has Send.
+const sendButton = (snap) =>
+  snap.data.nodes.find(
+    (node) =>
+      node.type === "Button" &&
+      node.rect &&
+      (node.label === "Send message" || node.identifier === "workspace-create-submit"),
+  )?.rect;
+
+const enteredFullscreen = (snap, keyboard) => {
+  const frame = nodeById(snap, "composer-fullscreen")?.rect;
+  const send = sendButton(snap);
+  if (!frame || !send) return "fullscreen composer or Send is missing";
+  // The frame fills the screen below the safe area, behind the keyboard.
+  if (frame.y < 0 || frame.y + frame.height < keyboard)
+    return `fullscreen composer spans ${Math.round(frame.y)}-${Math.round(frame.y + frame.height)}, not the screen behind the keyboard at ${Math.round(keyboard)}`;
+  if (send.y + send.height > keyboard + 1)
+    return `Send ends at ${Math.round(send.y + send.height)}, below the keyboard at ${Math.round(keyboard)}`;
+  return null;
+};
+
+// Leaving fullscreen returns the composer to where it rested on the keyboard before.
+const exitedFullscreen = (resting) => (snap) => {
+  if (nodeById(snap, "composer-fullscreen")) return "still fullscreen";
+  const composer = nodeById(snap, "message-input-root")?.rect;
+  if (!composer) return "composer is missing";
+  const bottom = composer.y + composer.height;
+  if (Math.abs(bottom - resting) > 1)
+    return `composer ends at ${Math.round(bottom)}, not at its resting ${Math.round(resting)}`;
+  return null;
+};
+
+// Snapshots sample about once a second, so they cannot see one wrong frame. Record the
+// screen through a run of toggles instead: Send has one place inline and one in
+// fullscreen, and every recorded frame must draw it at one of the two. A keyboard lift
+// that landed a frame after its layout drew Send 310pt higher for that frame. Needs
+// ffmpeg on the PATH.
+async function assertSendHoldsEveryFrame(name, { screen, keyboard, sends, toggle }) {
+  const video = path.join(artifactsDir, `${name.replaceAll(" ", "-")}.mp4`);
+  const recorder = spawn(
+    "xcrun",
+    ["simctl", "io", udid ?? "booted", "recordVideo", "--codec", "h264", "--force", video],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  const finished = new Promise((resolve) => recorder.once("exit", resolve));
+  await new Promise((resolve, reject) => {
+    recorder.stderr.on("data", (chunk) => {
+      if (String(chunk).includes("Recording started")) resolve();
+    });
+    finished.then(() => reject(new Error(`${name}: the screen recording did not start`)));
+  });
+  // The first frame is the settled inline composer.
+  await sleep(500);
+  await toggle();
+  await sleep(1_000);
+  recorder.kill("SIGINT");
+  await finished;
+
+  // Decode the column of the screen that holds Send in both modes, one pixel per point.
+  const left = Math.floor(Math.min(...sends.map((send) => send.x)));
+  const right = Math.ceil(Math.max(...sends.map((send) => send.x + send.width)));
+  const width = right - left;
+  const height = Math.round(screen.height);
+  const column = `crop=iw*${width / screen.width}:ih:iw*${left / screen.width}:0,scale=${width}:${height}`;
+  const pixels = execFileSync(
+    "ffmpeg",
+    ["-loglevel", "fatal", "-i", video, "-fps_mode", "passthrough", "-vf", column].concat([
+      "-f",
+      "rawvideo",
+      "-pix_fmt",
+      "rgb24",
+      "-",
+    ]),
+    { maxBuffer: 1024 ** 3 },
+  );
+  const frameSize = width * height * 3;
+  const frameCount = Math.floor(pixels.length / frameSize);
+  if (frameCount < 2) throw new Error(`${name}: the recording holds ${frameCount} frames`);
+
+  // Send's colour is the commonest one in the middle of its inline rect.
+  const [inline] = sends;
+  const counts = new Map();
+  for (let y = inline.y + inline.height / 4; y < inline.y + (inline.height * 3) / 4; y += 1) {
+    for (let x = inline.x + inline.width / 4; x < inline.x + (inline.width * 3) / 4; x += 1) {
+      const at = (Math.round(y) * width + Math.round(x - left)) * 3;
+      const colour = (pixels[at] >> 3) * 1024 + (pixels[at + 1] >> 3) * 32 + (pixels[at + 2] >> 3);
+      counts.set(colour, (counts.get(colour) ?? 0) + 1);
+    }
+  }
+  const [accent] = [...counts].sort((a, b) => b[1] - a[1])[0];
+  const isAccent = (at) =>
+    Math.abs((pixels[at] >> 3) - Math.floor(accent / 1024)) <= 2 &&
+    Math.abs((pixels[at + 1] >> 3) - (Math.floor(accent / 32) % 32)) <= 2 &&
+    Math.abs((pixels[at + 2] >> 3) - (accent % 32)) <= 2;
+  // The vertical centre of the rows Send's colour fills, above the keyboard.
+  const sendCentre = (frame) => {
+    const rows = [];
+    for (let y = 0; y < Math.floor(keyboard); y += 1) {
+      let filled = 0;
+      for (let x = 0; x < width; x += 1) {
+        if (isAccent(frame * frameSize + (y * width + x) * 3)) filled += 1;
+      }
+      if (filled >= inline.width * 0.4) rows.push(y);
+    }
+    return rows.length > 0 ? (rows[0] + rows.at(-1) + 1) / 2 : null;
+  };
+  const places = [];
+  for (let frame = 0; frame < frameCount; frame += 1) {
+    const centre = sendCentre(frame);
+    const known = places.some(
+      (place) =>
+        place === centre || (place !== null && centre !== null && Math.abs(place - centre) <= 2),
+    );
+    if (known) continue;
+    if (places.length === 2) {
+      const drawn = centre === null ? "did not draw Send" : `drew Send at ${Math.round(centre)}`;
+      throw new Error(
+        `${name}: frame ${frame + 1} of ${frameCount} ${drawn}; it rests at ${places.map((place) => (place === null ? "nowhere" : Math.round(place))).join(" and ")}. See ${video}`,
+      );
+    }
+    places.push(centre);
+  }
+  if (places.length !== 2 || places.includes(null))
+    throw new Error(`${name}: expected Send at two places, saw ${places.join(" and ")}`);
+  process.stdout.write(
+    `PASS ${name}: Send drawn only at ${places.map(Math.round).join(" and ")} over ${frameCount} frames\n`,
+  );
+}
+
+async function runFullscreenToggles(host) {
+  // The enter glyph sits in the input's own padding, so selectors report it covered.
+  const buttonCentre = (name, snap, label) => {
+    const button = snap.data.nodes.find(
+      (node) => node.type === "Button" && node.label === label && node.rect,
+    )?.rect;
+    if (!button) throw new Error(`${name}: missing ${label}`);
+    return [
+      String(Math.round(button.x + button.width / 2)),
+      String(Math.round(button.y + button.height / 2)),
+    ];
+  };
+  const pressButton = (name, label) => ad("press", ...buttonCentre(name, snapshot(name), label));
+  // A run that failed in fullscreen leaves the composer there.
+  if (nodeById(snapshot(`${host}-fullscreen-start`), "composer-fullscreen"))
+    pressButton(`${host} fullscreen start`, "Exit fullscreen");
+  await clearInput(`${host}-fullscreen`);
+  ad("type", fullscreenDraft);
+  const typed = nodeById(
+    await settledWithKeyboard(`${host}-fullscreen-typed`, "message-input-root"),
+    "message-input-root",
+  ).rect;
+  const resting = typed.y + typed.height;
+  for (let round = 1; round <= 4; round += 1) {
+    pressButton(`${host} fullscreen enter ${round} button`, "Fullscreen");
+    await assertFullscreenToggleHolds(`${host} fullscreen enter ${round}`, enteredFullscreen);
+    pressButton(`${host} fullscreen exit ${round} button`, "Exit fullscreen");
+    await assertFullscreenToggleHolds(
+      `${host} fullscreen exit ${round}`,
+      exitedFullscreen(resting),
+    );
+  }
+
+  const inline = snapshot(`${host}-fullscreen-frames-inline`);
+  const enter = buttonCentre(`${host} fullscreen frames`, inline, "Fullscreen");
+  ad("press", ...enter);
+  const entered = await waitFor(`${host}-fullscreen-frames-entered`, (snap) =>
+    Boolean(nodeById(snap, "composer-fullscreen") && sendButton(snap)),
+  );
+  const exit = buttonCentre(`${host} fullscreen frames`, entered, "Exit fullscreen");
+  ad("press", ...exit);
+  await waitFor(
+    `${host}-fullscreen-frames-exited`,
+    (snap) => !nodeById(snap, "composer-fullscreen"),
+  );
+  await assertSendHoldsEveryFrame(`${host} fullscreen frames`, {
+    screen: inline.data.nodes.find((node) => node.type === "Application").rect,
+    keyboard: keyboardTop(inline),
+    sends: [sendButton(inline), sendButton(entered)],
+    toggle: async () => {
+      for (let round = 1; round <= 8; round += 1) {
+        ad("press", ...enter);
+        await sleep(600);
+        ad("press", ...exit);
+        await sleep(600);
+      }
+    },
+  });
+  await clearInput(`${host}-fullscreen-done`);
+}
+
 if (scenario !== "all") {
   ad(
     "open",
@@ -328,7 +618,14 @@ if (scenario !== "all") {
   await waitFor("draft", (snap) => Boolean(nodeById(snap, "message-input-root")), 60_000);
   if (scenario === "growth") await runLiveGrowth();
   else if (scenario === "previews") await runBoundedPreview();
-  else throw new Error(`Unknown scenario: ${scenario}`);
+  else if (scenario === "controls") await runControlTaps();
+  else if (scenario === "fullscreen") {
+    await runFullscreenToggles("draft");
+    // New workspace hides its header in fullscreen, which resizes the dock on each toggle.
+    ad("open", `paseo://new?serverId=${serverId}`, "--platform", "ios", ...deviceArgs);
+    await waitFor("new-workspace", (snap) => Boolean(nodeById(snap, "message-input-root")), 60_000);
+    await runFullscreenToggles("new-workspace");
+  } else throw new Error(`Unknown scenario: ${scenario}`);
   process.stdout.write(`Composer ${scenario} regression passed. Artifacts: ${artifactsDir}\n`);
   process.exit(0);
 }

@@ -1,5 +1,6 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 type WebSocketMessage = string | Buffer;
 
@@ -14,32 +15,28 @@ interface SendAgentMessageRequest {
 }
 
 function readSendRequest(message: WebSocketMessage): SendAgentMessageRequest | null {
-  if (typeof message !== "string") return null;
-  try {
-    const envelope = JSON.parse(message) as {
-      type?: unknown;
-      message?: Record<string, unknown>;
-    };
-    const request = envelope.type === "session" ? envelope.message : null;
-    if (
-      request?.type !== "send_agent_message_request" ||
-      typeof request.requestId !== "string" ||
-      typeof request.agentId !== "string"
-    ) {
-      return null;
-    }
-    return {
-      type: "send_agent_message_request",
-      requestId: request.requestId,
-      text: request.text,
-      attachments: request.attachments,
-      agentId: request.agentId,
-      activeTurnBehavior:
-        typeof request.activeTurnBehavior === "string" ? request.activeTurnBehavior : undefined,
-    };
-  } catch {
+  const envelope = parseWsJsonFrame<{
+    type?: unknown;
+    message?: Record<string, unknown>;
+  }>(message);
+  if (!envelope) return null;
+  const request = envelope.type === "session" ? envelope.message : null;
+  if (
+    request?.type !== "send_agent_message_request" ||
+    typeof request.requestId !== "string" ||
+    typeof request.agentId !== "string"
+  ) {
     return null;
   }
+  return {
+    type: "send_agent_message_request",
+    requestId: request.requestId,
+    text: request.text,
+    attachments: request.attachments,
+    agentId: request.agentId,
+    activeTurnBehavior:
+      typeof request.activeTurnBehavior === "string" ? request.activeTurnBehavior : undefined,
+  };
 }
 
 export async function gateNextAgentMessage(page: Page) {
@@ -69,6 +66,8 @@ export async function gateNextAgentMessage(page: Page) {
     server.onMessage((message) => ws.send(message));
   });
 
+  let nextIndex = 0;
+
   const waitForRequest = async (count = 1): Promise<SendAgentMessageRequest> => {
     while (requests.length < count) {
       await new Promise<void>((resolve) => requestWaiters.add(resolve));
@@ -76,16 +75,27 @@ export async function gateNextAgentMessage(page: Page) {
     return requests[count - 1];
   };
 
+  const accept = (index = 0) => {
+    const heldMessage = heldMessages[index];
+    if (!serverSocket || !heldMessage) {
+      throw new Error("No held send-agent-message request to accept");
+    }
+    serverSocket.send(heldMessage);
+    heldMessages[index] = null;
+  };
+
   return {
     waitForRequest,
     requestCount: () => requests.length,
-    accept(index = 0) {
-      const heldMessage = heldMessages[index];
-      if (!serverSocket || !heldMessage) {
-        throw new Error("No held send-agent-message request to accept");
-      }
-      serverSocket.send(heldMessage);
-      heldMessages[index] = null;
+    accept,
+    async waitForNext() {
+      const index = nextIndex;
+      nextIndex += 1;
+      const request = await waitForRequest(index + 1);
+      return {
+        request,
+        accept: () => accept(index),
+      };
     },
     async disconnect(): Promise<void> {
       if (!browserSocket) throw new Error("No browser daemon socket to disconnect");

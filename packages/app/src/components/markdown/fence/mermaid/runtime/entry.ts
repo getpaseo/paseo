@@ -40,6 +40,9 @@ function initializeMermaid(colorScheme: "light" | "dark"): void {
     ],
     flowchart: { htmlLabels: false },
     class: { htmlLabels: false },
+    // A gantt chart takes the width of the element it renders in, which is the oversized staging
+    // container. Keep it as wide as this frame, which on native is the message column.
+    gantt: { useWidth: document.body.clientWidth },
   });
 }
 
@@ -94,10 +97,34 @@ function measureDiagram(host: HTMLElement, svg: SVGSVGElement | null): DiagramSi
   };
 }
 
+// Mermaid's default tick interval can leave date labels overlapping even at column width.
+// Keep the grid and omit only labels that collide with the previous visible label.
+function thinGanttLabels(svg: SVGSVGElement): void {
+  for (const grid of svg.querySelectorAll(".grid")) {
+    let previousRight = -Infinity;
+    for (const label of grid.querySelectorAll<SVGTextElement>(".tick text")) {
+      const rect = label.getBoundingClientRect();
+      if (rect.left < previousRight) {
+        label.style.visibility = "hidden";
+      } else {
+        previousRight = rect.right;
+      }
+    }
+  }
+}
+
 async function render(message: MermaidRuntimeRenderMessage): Promise<void> {
   try {
     initializeMermaid(message.colorScheme);
-    const { svg } = await mermaid.render(`paseo-mermaid-${message.revision}`, message.source);
+    const staging = document.getElementById("staging");
+    if (!staging) {
+      throw new Error("Missing Mermaid staging container");
+    }
+    const { svg } = await mermaid.render(
+      `paseo-mermaid-${message.revision}`,
+      message.source,
+      staging,
+    );
     if (message.revision !== latestRevision) {
       return;
     }
@@ -110,6 +137,9 @@ async function render(message: MermaidRuntimeRenderMessage): Promise<void> {
     const element = host.querySelector("svg");
     if (element) {
       stretchToFrame(element);
+      if (message.thinGanttLabels && mermaid.detectType(message.source) === "gantt") {
+        thinGanttLabels(element);
+      }
     }
     const size = measureDiagram(host, element);
     sendToHost({

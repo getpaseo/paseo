@@ -1,4 +1,4 @@
-import { createElement, useEffect, useMemo, type ReactNode } from "react";
+import { createElement, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import type { ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -12,13 +12,14 @@ import {
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import {
   DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT,
   resolveKeyboardShift,
   reserveKeyboardLayoutShift,
   shouldReconcileHiddenKeyboardEnd,
 } from "./policy";
-import { KeyboardShiftContext, useKeyboardShift } from "./context";
+import { KeyboardShiftContext, KeyboardTargetShiftContext, useKeyboardShift } from "./context";
 
 type KeyboardShiftMode = "translate" | "padding";
 
@@ -29,6 +30,7 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
   const isIos = Platform.OS === "ios";
   const isMoving = useSharedValue(false);
   const layoutShift = useSharedValue(0);
+  const [targetShift, setTargetShift] = useState(0);
   useEffect(() => {
     bottomInset.value = insets.bottom;
   }, [bottomInset, insets.bottom]);
@@ -61,6 +63,7 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
           phase: "start",
         });
         isMoving.value = true;
+        scheduleOnRN(setTargetShift, target);
       },
       onEnd: (event) => {
         "worklet";
@@ -81,6 +84,7 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
           keyboardProgress.value = 0;
         }
         isMoving.value = false;
+        scheduleOnRN(setTargetShift, target);
       },
     },
     [bottomInset, isIos, isMoving, keyboardHeight, keyboardProgress, layoutShift],
@@ -96,7 +100,11 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
     [bottomInset, isMoving, layoutShift, shift],
   );
 
-  return createElement(KeyboardShiftContext.Provider, { value }, children);
+  return createElement(
+    KeyboardShiftContext.Provider,
+    { value },
+    createElement(KeyboardTargetShiftContext.Provider, { value: targetShift }, children),
+  );
 }
 
 export function useKeyboardShiftStyle(input: { mode: KeyboardShiftMode; enabled?: boolean }): {

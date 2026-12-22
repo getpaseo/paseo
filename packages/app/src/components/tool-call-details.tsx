@@ -5,33 +5,62 @@ import {
   ScrollView as RNScrollView,
   type StyleProp,
   type ViewStyle,
+  type ScrollViewProps,
 } from "react-native";
 import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
 import {
   buildPaseoToolDetailSections,
   type PaseoToolDetailSection,
 } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { buildLineDiff, parseUnifiedDiff, type DiffLine } from "@/utils/tool-call-parsers";
-import { highlightDiffLines } from "@/utils/diff-highlight";
+import { useHighlightedDiffLines } from "@/utils/diff-highlight";
 import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { extensionFromPath, highlightToKeyedLines } from "@/utils/highlight-cache";
+import { plainToKeyedLines, useKeyedHighlightedLines } from "@/utils/highlight-cache";
 import { HighlightedLines } from "./highlighted-content";
 import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
 import { isWeb } from "@/constants/platform";
+import { ScrollView } from "@/components/ui/scroll-view";
 
-const ScrollView = isWeb ? RNScrollView : GHScrollView;
+// Horizontal code scrolls through the shared ScrollView, which keeps its swipes from the mobile
+// panels. Vertical section scrolling keeps its own scroller.
+const SectionScrollView = isWeb ? RNScrollView : GHScrollView;
+
+// A capped detail scrolls as a whole. Only full-height sheets need section scrollers.
+function DetailSectionBody({
+  fillAvailableHeight,
+  style,
+  contentContainerStyle,
+  children,
+  ...scrollProps
+}: ScrollViewProps & { fillAvailableHeight: boolean }) {
+  const bodyStyle = useMemo(() => [style, contentContainerStyle], [style, contentContainerStyle]);
+  if (fillAvailableHeight) {
+    return (
+      <SectionScrollView
+        {...scrollProps}
+        style={style}
+        contentContainerStyle={contentContainerStyle}
+      >
+        {children}
+      </SectionScrollView>
+    );
+  }
+  return <View style={bodyStyle}>{children}</View>;
+}
 
 // ---- Content Component ----
 
 interface ToolCallDetailsContentProps {
+  borderless?: boolean;
   toolName?: string;
+  mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
   errorText?: string;
   maxHeight?: number;
@@ -40,6 +69,7 @@ interface ToolCallDetailsContentProps {
 }
 
 interface DetailStyles {
+  fillAvailableHeight: boolean;
   sectionFillStyle: StyleProp<ViewStyle>;
   codeBlockFillStyle: StyleProp<ViewStyle>;
   codeVerticalScrollStyle: StyleProp<ViewStyle>;
@@ -49,7 +79,6 @@ interface DetailStyles {
   jsonScrollErrorCombined: StyleProp<ViewStyle>;
   fullBleedContainerStyle: StyleProp<ViewStyle>;
   loadingContainerStyle: StyleProp<ViewStyle>;
-  resolvedMaxHeight: number | undefined;
   shouldFill: boolean;
   isFullBleed: boolean;
 }
@@ -67,11 +96,15 @@ function resolveShouldFill(
   return t === "shell" || t === "edit" || t === "write" || t === "read";
 }
 
-function useDetailStyles(
-  detail: ToolCallDetail | undefined,
-  resolvedMaxHeight: number | undefined,
-  fillAvailableHeight: boolean,
-): DetailStyles {
+function useDetailStyles({
+  detail,
+  fillAvailableHeight,
+  borderless,
+}: {
+  detail: ToolCallDetail | undefined;
+  fillAvailableHeight: boolean;
+  borderless: boolean;
+}): DetailStyles {
   const isFullBleed = resolveIsFullBleed(detail);
   const shouldFill = resolveShouldFill(detail, fillAvailableHeight);
   const codeBlockStyle = isFullBleed ? styles.fullBleedBlock : styles.diffContainer;
@@ -85,30 +118,18 @@ function useDetailStyles(
     [codeBlockStyle, shouldFill],
   );
   const codeVerticalScrollStyle = useMemo(
-    () => [
-      styles.codeVerticalScroll,
-      resolvedMaxHeight !== undefined && inlineUnistylesStyle({ maxHeight: resolvedMaxHeight }),
-      shouldFill && styles.fillHeight,
-    ],
-    [resolvedMaxHeight, shouldFill],
+    () => [styles.codeVerticalScroll, shouldFill && styles.fillHeight],
+    [shouldFill],
   );
+  const scrollAreaStyle = borderless ? styles.borderless : styles.scrollArea;
   const scrollAreaFillStyle = useMemo(
-    () => [
-      styles.scrollArea,
-      resolvedMaxHeight !== undefined && inlineUnistylesStyle({ maxHeight: resolvedMaxHeight }),
-      shouldFill && styles.fillHeight,
-    ],
-    [resolvedMaxHeight, shouldFill],
+    () => [scrollAreaStyle, shouldFill && styles.fillHeight],
+    [scrollAreaStyle, shouldFill],
   );
-  const scrollAreaStyle = useMemo(
-    () => [
-      styles.scrollArea,
-      resolvedMaxHeight !== undefined && inlineUnistylesStyle({ maxHeight: resolvedMaxHeight }),
-    ],
-    [resolvedMaxHeight],
-  );
-  const jsonScrollCombined = styles.jsonScroll;
-  const jsonScrollErrorCombined = [styles.jsonScroll, styles.jsonScrollError];
+  const jsonScrollCombined = borderless ? styles.borderless : styles.jsonScroll;
+  const jsonScrollErrorCombined = borderless
+    ? styles.borderless
+    : [styles.jsonScroll, styles.jsonScrollError];
   const fullBleedContainerStyle = useMemo(
     () => [
       isFullBleed ? styles.fullBleedContainer : styles.paddedContainer,
@@ -122,6 +143,7 @@ function useDetailStyles(
   );
 
   return {
+    fillAvailableHeight,
     sectionFillStyle,
     codeBlockFillStyle,
     codeVerticalScrollStyle,
@@ -131,20 +153,19 @@ function useDetailStyles(
     jsonScrollErrorCombined,
     fullBleedContainerStyle,
     loadingContainerStyle,
-    resolvedMaxHeight,
     shouldFill,
     isFullBleed,
   };
 }
 
-function useDiffLines(detail: ToolCallDetail | undefined): DiffLine[] | undefined {
-  return useMemo(() => {
-    if (!detail || detail.type !== "edit") return undefined;
-    const diffLines = detail.unifiedDiff
-      ? parseUnifiedDiff(detail.unifiedDiff)
-      : buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
-    return highlightDiffLines(diffLines, detail.filePath);
+function useEditDiffLines(detail: Extract<ToolCallDetail, { type: "edit" }>): DiffLine[] {
+  const baseDiffLines = useMemo(() => {
+    if (detail.unifiedDiff) {
+      return parseUnifiedDiff(detail.unifiedDiff);
+    }
+    return buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
   }, [detail]);
+  return useHighlightedDiffLines(baseDiffLines, detail.filePath);
 }
 
 interface ShellDetailProps {
@@ -160,7 +181,8 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
   return (
     <View style={ds.sectionFillStyle}>
       <View style={ds.codeBlockFillStyle}>
-        <ScrollView
+        <DetailSectionBody
+          fillAvailableHeight={ds.fillAvailableHeight}
           style={ds.codeVerticalScrollStyle}
           contentContainerStyle={styles.codeVerticalContent}
           nestedScrollEnabled
@@ -180,29 +202,24 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
               </Text>
             </View>
           </ScrollView>
-        </ScrollView>
+        </DetailSectionBody>
       </View>
     </View>
   );
 }
 
 interface EditDetailProps {
-  diffLines: DiffLine[] | undefined;
+  detail: Extract<ToolCallDetail, { type: "edit" }>;
   ds: DetailStyles;
 }
 
-function EditDetailSection({ diffLines, ds }: EditDetailProps) {
+function EditDetailSection({ detail, ds }: EditDetailProps) {
+  const diffLines = useEditDiffLines(detail);
   return (
     <View style={ds.sectionFillStyle}>
-      {diffLines ? (
-        <View style={ds.codeBlockFillStyle}>
-          <DiffViewer
-            diffLines={diffLines}
-            maxHeight={ds.resolvedMaxHeight}
-            fillAvailableHeight={ds.shouldFill}
-          />
-        </View>
-      ) : null}
+      <View style={ds.codeBlockFillStyle}>
+        <DiffViewer diffLines={diffLines} fillAvailableHeight={ds.shouldFill} />
+      </View>
     </View>
   );
 }
@@ -223,12 +240,17 @@ function ScrollableTextSection({
   filePath,
   startLine,
 }: ScrollableContentProps) {
-  const keyedLines = useMemo(
-    () => (filePath ? highlightToKeyedLines(content, extensionFromPath(filePath)) : null),
-    [content, filePath],
-  );
+  const highlighted = useKeyedHighlightedLines(content, filePath);
+  const keyedLines = useMemo(() => {
+    if (highlighted) return highlighted;
+    // Preserve line-number gutters on file-backed Read blocks while syntax highlighting loads or
+    // when it is unavailable, keeping the MAX_HIGHLIGHT_CHARS cap enforced inside plainToKeyedLines.
+    if (!filePath || startLine === undefined) return null;
+    return plainToKeyedLines(content);
+  }, [content, filePath, highlighted, startLine]);
   const body = (
-    <ScrollView
+    <DetailSectionBody
+      fillAvailableHeight={ds.fillAvailableHeight}
       style={ds.scrollAreaFillStyle}
       contentContainerStyle={styles.scrollContent}
       nestedScrollEnabled
@@ -243,7 +265,7 @@ function ScrollableTextSection({
           </Text>
         )}
       </ScrollView>
-    </ScrollView>
+    </DetailSectionBody>
   );
   if (!wrapInSectionFill) return body;
   return <View style={ds.sectionFillStyle}>{body}</View>;
@@ -258,7 +280,8 @@ interface FetchDetailProps {
 function FetchDetailSection({ url, result, ds }: FetchDetailProps) {
   return (
     <View style={ds.sectionFillStyle}>
-      <ScrollView
+      <DetailSectionBody
+        fillAvailableHeight={ds.fillAvailableHeight}
         style={ds.scrollAreaFillStyle}
         contentContainerStyle={styles.scrollContent}
         nestedScrollEnabled
@@ -269,7 +292,7 @@ function FetchDetailSection({ url, result, ds }: FetchDetailProps) {
             {result ? `${url}\n\n${result}` : url}
           </Text>
         </ScrollView>
-      </ScrollView>
+      </DetailSectionBody>
     </View>
   );
 }
@@ -277,7 +300,8 @@ function FetchDetailSection({ url, result, ds }: FetchDetailProps) {
 function ScrollablePlainTextSection({ text, ds }: { text: string; ds: DetailStyles }) {
   return (
     <View style={styles.section}>
-      <ScrollView
+      <DetailSectionBody
+        fillAvailableHeight={ds.fillAvailableHeight}
         style={ds.scrollAreaStyle}
         contentContainerStyle={styles.scrollContent}
         nestedScrollEnabled
@@ -286,7 +310,7 @@ function ScrollablePlainTextSection({ text, ds }: { text: string; ds: DetailStyl
         <Text selectable style={styles.plainText}>
           {text}
         </Text>
-      </ScrollView>
+      </DetailSectionBody>
     </View>
   );
 }
@@ -304,7 +328,8 @@ function buildSearchSections(detail: SearchDetail, ds: DetailStyles): ReactNode[
   if (detail.content) {
     out.push(
       <View key="search-content" style={styles.section}>
-        <ScrollView
+        <DetailSectionBody
+          fillAvailableHeight={ds.fillAvailableHeight}
           style={ds.scrollAreaStyle}
           contentContainerStyle={styles.scrollContent}
           nestedScrollEnabled
@@ -315,7 +340,7 @@ function buildSearchSections(detail: SearchDetail, ds: DetailStyles): ReactNode[
               {detail.content}
             </Text>
           </ScrollView>
-        </ScrollView>
+        </DetailSectionBody>
       </View>,
     );
   }
@@ -345,6 +370,9 @@ function buildSearchSections(detail: SearchDetail, ds: DetailStyles): ReactNode[
         </Text>
       </View>,
     );
+  }
+  if (out.length === 0 && detail.query) {
+    return [<ScrollablePlainTextSection key="search-query" text={detail.query} ds={ds} />];
   }
   return out;
 }
@@ -437,18 +465,19 @@ function PaseoDetailSection({ section }: { section: PaseoToolDetailSection }) {
 
 function buildPaseoUnknownSections(
   toolName: string | undefined,
+  mcp: McpToolIdentity | undefined,
   detail: UnknownDetail,
 ): ReactNode[] | null {
   if (!toolName) return null;
-  const sections = buildPaseoToolDetailSections(toolName, detail.input, detail.output);
+  const sections = buildPaseoToolDetailSections(toolName, detail.input, detail.output, mcp);
   if (!sections) return null;
   return sections.map((section) => <PaseoDetailSection key={section.title} section={section} />);
 }
 
 function buildDetailSections(
   toolName: string | undefined,
+  mcp: McpToolIdentity | undefined,
   detail: ToolCallDetail | undefined,
-  diffLines: DiffLine[] | undefined,
   ds: DetailStyles,
   t: TFunction,
 ): ReactNode[] {
@@ -460,7 +489,7 @@ function buildDetailSections(
   }
   if (detail.type === "worktree_setup" || detail.type === "sub_agent") return [];
   if (detail.type === "edit") {
-    return [<EditDetailSection key="edit" diffLines={diffLines} ds={ds} />];
+    return [<EditDetailSection key="edit" detail={detail} ds={ds} />];
   }
   if (detail.type === "write") {
     return [
@@ -499,7 +528,7 @@ function buildDetailSections(
     return [<ScrollablePlainTextSection key="plain-text" text={detail.text} ds={ds} />];
   }
   if (detail.type === "unknown") {
-    return buildPaseoUnknownSections(toolName, detail) ?? buildUnknownSections(detail, ds, t);
+    return buildPaseoUnknownSections(toolName, mcp, detail) ?? buildUnknownSections(detail, ds, t);
   }
   return [];
 }
@@ -540,18 +569,20 @@ function LoadingSkeleton({ containerStyle }: { containerStyle: StyleProp<ViewSty
 
 export function ToolCallDetailsContent({
   toolName,
+  mcp,
   detail,
   errorText,
   maxHeight,
+  borderless = false,
   fillAvailableHeight = false,
   showLoadingSkeleton = false,
 }: ToolCallDetailsContentProps) {
   const { t } = useTranslation();
   const resolvedMaxHeight = fillAvailableHeight ? undefined : (maxHeight ?? 300);
-  const ds = useDetailStyles(detail, resolvedMaxHeight, fillAvailableHeight);
-  const diffLines = useDiffLines(detail);
+  // The allowance belongs to the whole disclosure, rather than each section.
+  const ds = useDetailStyles({ detail, fillAvailableHeight, borderless });
 
-  const sections: ReactNode[] = buildDetailSections(toolName, detail, diffLines, ds, t);
+  const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, ds, t);
 
   if (errorText) {
     sections.push(<ErrorSection key="error" errorText={errorText} ds={ds} />);
@@ -564,6 +595,17 @@ export function ToolCallDetailsContent({
     return <Text style={styles.emptyStateText}>{t("toolCallDetails.empty")}</Text>;
   }
 
+  if (resolvedMaxHeight !== undefined) {
+    return (
+      <SectionScrollView
+        style={inlineUnistylesStyle({ maxHeight: resolvedMaxHeight })}
+        contentContainerStyle={ds.fullBleedContainerStyle}
+        nestedScrollEnabled
+      >
+        {sections}
+      </SectionScrollView>
+    );
+  }
   return <View style={ds.fullBleedContainerStyle}>{sections}</View>;
 }
 
@@ -686,6 +728,9 @@ const styles = StyleSheet.create((theme) => {
       paddingHorizontal: insets.padding,
       paddingVertical: insets.padding,
     },
+    borderless: {
+      backgroundColor: theme.colors.surface2,
+    },
     scrollArea: {
       borderWidth: theme.borderWidth[1],
       borderColor: theme.colors.border,
@@ -726,6 +771,7 @@ const styles = StyleSheet.create((theme) => {
       color: theme.colors.destructive,
     },
     emptyStateText: {
+      padding: insets.padding,
       color: theme.colors.foregroundMuted,
       fontSize: theme.fontSize.base,
       fontStyle: "italic",

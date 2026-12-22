@@ -1,13 +1,15 @@
 #!/usr/bin/env npx tsx
 
 /**
- * Regression: app-style restart requests must trigger supervised worker restart
- * (worker PID changes) while keeping the daemon healthy.
+ * Regressions on one supervised daemon:
+ * - app-style restart requests must trigger supervised worker restart
+ *   (worker PID changes) while keeping the daemon healthy
+ * - a worker must exit when its supervisor IPC channel closes, instead of
+ *   becoming an orphaned daemon
  */
 
 import assert from "node:assert";
-import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
@@ -17,66 +19,22 @@ import {
   type WebSocketLike,
 } from "@getpaseo/client/internal/daemon-client";
 import { readDaemonInstance, isSameDaemonInstance } from "@getpaseo/server/daemon-control";
-import { runLocalPaseo } from "./helpers/local-cli.ts";
+import { removeDaemonHome } from "./helpers/daemon-env.ts";
 import { getAvailablePort } from "./helpers/network.ts";
+import { isProcessRunning, waitUntil } from "./helpers/process.ts";
+import { startDevSupervisor } from "./helpers/supervisor.ts";
 
-const pollIntervalMs = 100;
 const daemonReadyTimeoutMs = 120_000;
-const testEnv = {
-  PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: process.env.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD ?? "0",
-  PASEO_DICTATION_ENABLED: process.env.PASEO_DICTATION_ENABLED ?? "0",
-  PASEO_VOICE_MODE_ENABLED: process.env.PASEO_VOICE_MODE_ENABLED ?? "0",
-};
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+console.log("=== Daemon Restart and Supervisor Loss (supervisor regressions) ===\n");
 
-function isProcessRunning(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return false;
-  }
-
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function readCapturedSupervisorLogs(paseoHome: string, recentLogs: string): Promise<string> {
-  const durableLogs = await readFile(join(paseoHome, "daemon.log"), "utf8").catch(() => "");
-  return `${recentLogs}\n${durableLogs}`;
-}
-
-async function waitFor(
-  check: () => Promise<boolean> | boolean,
-  timeoutMs: number,
-  message: string,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-
-  async function poll(): Promise<void> {
-    if (await check()) return;
-    if (Date.now() >= deadline) throw new Error(message);
-    await sleep(pollIntervalMs);
-    return poll();
-  }
-
-  return poll();
-}
-
-console.log("=== Daemon Restart (supervisor regression) ===\n");
-
-const port = await getAvailablePort();
 const paseoHome = await mkdtemp(join(tmpdir(), "paseo-restart-supervisor-"));
-const cliRoot = join(import.meta.dirname, "..");
-const host = `127.0.0.1:${port}`;
+// Fixed, unlike the helper's default: the client reconnects to this address after the restart.
+const host = `127.0.0.1:${await getAvailablePort()}`;
 
-let supervisorProcess: ChildProcess | null = null;
-let recentSupervisorLogs = "";
+let supervisorProcess: ReturnType<typeof startDevSupervisor> | undefined;
 let client: DaemonClient | undefined;
+let workerPid: number | undefined;
 const availabilityLog = join(paseoHome, "availability.log");
 
 try {
@@ -102,42 +60,16 @@ import('node:fs').then(({appendFileSync}) => {
   }
   console.log("Test 1: start supervisor-entrypoint in dev mode with isolated PASEO_HOME");
 
-  supervisorProcess = spawn(
-    process.execPath,
-    ["--import", "tsx", "../server/scripts/supervisor-entrypoint.ts", "--dev"],
-    {
-      cwd: cliRoot,
-      env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-        ),
-        HOME: paseoHome,
-        USERPROFILE: paseoHome,
-        ...testEnv,
-        PASEO_HOME: paseoHome,
-        PASEO_LISTEN: host,
-        PASEO_RELAY_ENABLED: "false",
-        CI: "true",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-
-  supervisorProcess.stdout?.on("data", (chunk) => {
-    recentSupervisorLogs = (recentSupervisorLogs + chunk.toString()).slice(-8000);
-  });
-  supervisorProcess.stderr?.on("data", (chunk) => {
-    recentSupervisorLogs = (recentSupervisorLogs + chunk.toString()).slice(-8000);
-  });
+  supervisorProcess = startDevSupervisor({ paseoHome, listen: host });
 
   let supervisor = await readDaemonInstance(paseoHome);
-  await waitFor(
+  await waitUntil(
     async () => {
       supervisor = await readDaemonInstance(paseoHome);
       return supervisor?.pid === supervisorProcess?.pid && Boolean(supervisor?.listen);
     },
-    daemonReadyTimeoutMs,
     "daemon did not publish its bound endpoint in time",
+    daemonReadyTimeoutMs,
   );
   assert(supervisor?.listen, "owned supervisor should publish its bound endpoint");
   const supervisorPid = supervisor.pid;
@@ -180,7 +112,7 @@ import('node:fs').then(({appendFileSync}) => {
   // A restart includes worker startup and client reconnection, as initial readiness does.
   const deadline = Date.now() + daemonReadyTimeoutMs;
   let statusAfterRestart = statusBeforeRestart;
-  await waitFor(
+  await waitUntil(
     async () => {
       try {
         const observed = await client!.getDaemonStatus({
@@ -195,8 +127,8 @@ import('node:fs').then(({appendFileSync}) => {
         throw error;
       }
     },
-    daemonReadyTimeoutMs,
     "worker pid did not change after restart request",
+    daemonReadyTimeoutMs,
   );
   assert.notStrictEqual(
     statusAfterRestart.pid,
@@ -215,7 +147,7 @@ import('node:fs').then(({appendFileSync}) => {
     isSameDaemonInstance(supervisor, current),
     "supervisor start time should remain stable across restart",
   );
-  const capturedSupervisorLogs = await readCapturedSupervisorLogs(paseoHome, recentSupervisorLogs);
+  const capturedSupervisorLogs = await supervisorProcess.logs();
   assert(
     capturedSupervisorLogs.includes('"msg":"Worker requested restart"') &&
       capturedSupervisorLogs.includes('"reason":"settings_update"'),
@@ -230,25 +162,24 @@ import('node:fs').then(({appendFileSync}) => {
     `restart should run daemon cleanup before replacing the worker, logs:\n${capturedSupervisorLogs}`,
   );
   console.log("✓ app-style restart keeps daemon healthy and restarts worker\n");
+
+  console.log("Test 3: killing supervisor should make worker exit via IPC disconnect");
+  workerPid = statusAfterRestart.pid;
+  assert.notStrictEqual(workerPid, supervisorPid, "the worker is a separate process");
+  await client.close();
+  supervisorProcess.kill("SIGKILL");
+  await waitUntil(supervisorProcess.hasExited, "supervisor remained running after SIGKILL", 15_000);
+  await waitUntil(
+    () => !isProcessRunning(workerPid),
+    "worker remained running after supervisor IPC disconnect",
+    15_000,
+  );
+  console.log("✓ worker exited after supervisor disconnect\n");
 } finally {
   await client?.close();
-  if (supervisorProcess?.pid && isProcessRunning(supervisorProcess.pid)) {
-    supervisorProcess.kill("SIGTERM");
-    await waitFor(
-      () => !isProcessRunning(supervisorProcess!.pid ?? -1),
-      5000,
-      "supervisor cleanup timed out",
-    ).catch(() => {
-      supervisorProcess?.kill("SIGKILL");
-    });
-  }
-
-  await runLocalPaseo(["daemon", "stop", "--home", paseoHome, "--force"]);
-  await rm(paseoHome, { recursive: true, force: true });
+  await supervisorProcess?.dispose();
+  if (workerPid && isProcessRunning(workerPid)) process.kill(workerPid, "SIGKILL");
+  await removeDaemonHome(paseoHome);
 }
 
-if (recentSupervisorLogs.trim().length === 0) {
-  console.log("(no supervisor logs captured)");
-}
-
-console.log("=== Supervisor restart regression test passed ===");
+console.log("=== Supervisor restart and loss regression tests passed ===");

@@ -6,7 +6,9 @@ import {
   matchRanges,
   scoreMatch,
   scorePathMatch,
+  prepareTextFieldsMatcher,
   scoreTextFields,
+  textFieldsMatchClass,
 } from "./text-match.js";
 
 function markUp(query: string, text: string, options?: Parameters<typeof scoreMatch>[2]): string {
@@ -248,6 +250,24 @@ describe("scoreTextFields", () => {
   });
 });
 
+describe("textFieldsMatchClass", () => {
+  it("keeps positional tier differences inside one class", () => {
+    expect(textFieldsMatchClass("lo", ["fix-login-bug"])).toBe("word");
+    expect(textFieldsMatchClass("lo", ["Login page fix"])).toBe("word");
+  });
+
+  it("takes the loosest token's class", () => {
+    expect(textFieldsMatchClass("auth", ["oauth-refactor"])).toBe("inside-word");
+    expect(textFieldsMatchClass("fix auth", ["fix", "oauth"])).toBe("inside-word");
+    expect(textFieldsMatchClass("fix lgn", ["fix", "login"])).toBe("scattered");
+    expect(textFieldsMatchClass("stipe", ["stripe"], { typoTolerant: true })).toBe("scattered");
+  });
+
+  it("returns null when a token matches no field", () => {
+    expect(textFieldsMatchClass("fix zebra", ["fix"])).toBeNull();
+  });
+});
+
 describe("compareMatchScores", () => {
   it("sorts by tier ascending", () => {
     expect(compareMatchScores({ tier: 1, offset: 10 }, { tier: 2, offset: 0 })).toBeLessThan(0);
@@ -298,4 +318,16 @@ describe("matchRanges", () => {
   it("returns nothing for an empty query", () => {
     expect(matchRanges("", "anything", { tier: 0, offset: 0 })).toEqual([]);
   });
+});
+
+it.each([
+  { query: "stripe bulling", options: { typoTolerant: true } },
+  { query: "stripe bulling", options: { typoTolerant: false } },
+  { query: "strpe", options: { subsequence: true } },
+  { query: "strpe", options: { subsequence: false } },
+])("filters rows like scoring $query with $options", ({ query, options }) => {
+  const matches = prepareTextFieldsMatcher(query, options);
+  for (const fields of [["Stripe", "Billing"], ["Stripe"], ["Billing", "Stripe"], []]) {
+    expect(matches(fields)).toBe(scoreTextFields(query, fields, options) !== null);
+  }
 });

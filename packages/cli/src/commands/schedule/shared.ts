@@ -1,3 +1,4 @@
+import { parseSafeInteger } from "../../utils/integer.js";
 import type { DaemonTarget } from "../../utils/daemon-target.js";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import type { CommandError, CommandOptions } from "../../output/index.js";
@@ -12,7 +13,8 @@ import type {
   UpdateScheduleNewAgentConfig,
 } from "./types.js";
 import { parseDuration } from "../../utils/duration.js";
-import { resolveProviderAndModel } from "../../utils/provider-model.js";
+import { resolveCallerPath } from "../../utils/paths.js";
+import { parseModelOption, resolveProviderAndModel } from "../../utils/provider-model.js";
 import { everyMsToFiveFieldCron } from "@getpaseo/protocol/schedule/cadence";
 
 export interface ScheduleCommandOptions extends CommandOptions {
@@ -116,7 +118,8 @@ function resolveScheduleTarget(args: {
   if (hasExplicitNewAgentOption) {
     throw {
       code: "INVALID_TARGET",
-      message: "--provider/--mode/--thinking can only be used with a new-agent target",
+      message:
+        "--provider/--mode/--thinking/--archive-on-finish can only be used with a new-agent target",
       details: "Use --target new-agent or omit --target to create a new agent schedule",
     } satisfies CommandError;
   }
@@ -148,6 +151,7 @@ export function parseScheduleCreateInput(options: {
   mode?: string;
   thinking?: string;
   cwd?: string;
+  archiveOnFinish?: boolean;
   host?: string;
   daemonTarget: import("../../utils/daemon-target.js").DaemonTarget;
   maxRuns?: string;
@@ -191,19 +195,26 @@ export function parseScheduleCreateInput(options: {
     } satisfies CommandError;
   }
   const hasExplicitNewAgentOption =
-    options.provider !== undefined || options.mode !== undefined || options.thinking !== undefined;
+    options.provider !== undefined ||
+    options.mode !== undefined ||
+    options.thinking !== undefined ||
+    options.archiveOnFinish !== undefined;
   const createNewAgentTarget = (): ScheduleTarget => {
     const resolvedProviderModel = resolveProviderAndModel({
       provider: options.provider,
     });
+    const cwd = cwdInput && resolveCallerPath(cwdInput, options.daemonTarget);
     return {
       type: "new-agent",
       config: {
         provider: resolvedProviderModel.provider,
-        cwd: cwdInput ?? process.cwd(),
+        cwd: cwd ?? process.cwd(),
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
         ...(modeId ? { modeId } : {}),
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
+        ...(options.archiveOnFinish !== undefined
+          ? { archiveOnFinish: options.archiveOnFinish }
+          : {}),
       },
     };
   };
@@ -239,6 +250,7 @@ function resolveRunOnCreate(
 }
 
 export interface ScheduleUpdateOptionsInput {
+  daemonTarget: import("../../utils/daemon-target.js").DaemonTarget;
   id: string;
   every?: string;
   cron?: string;
@@ -249,6 +261,7 @@ export interface ScheduleUpdateOptionsInput {
   model?: string;
   mode?: string;
   cwd?: string;
+  archiveOnFinish?: boolean;
   maxRuns?: string;
   expiresIn?: string;
   clearMaxRuns?: boolean;
@@ -413,7 +426,7 @@ function buildNewAgentConfigPatch(
   options: ScheduleUpdateOptionsInput,
 ): UpdateScheduleNewAgentConfig | undefined {
   const patch: UpdateScheduleNewAgentConfig = {};
-  if (options.provider !== undefined || options.model !== undefined) {
+  if (options.provider !== undefined) {
     const resolved = resolveProviderAndModel({
       provider: options.provider,
       model: options.model,
@@ -422,6 +435,8 @@ function buildNewAgentConfigPatch(
     if (resolved.model !== undefined) {
       patch.model = resolved.model;
     }
+  } else if (options.model !== undefined) {
+    patch.model = parseModelOption(options.model);
   }
   if (options.mode !== undefined) {
     const trimmed = options.mode.trim();
@@ -435,14 +450,17 @@ function buildNewAgentConfigPatch(
         message: "--cwd cannot be empty",
       } satisfies CommandError;
     }
-    patch.cwd = trimmed;
+    patch.cwd = resolveCallerPath(trimmed, options.daemonTarget);
+  }
+  if (options.archiveOnFinish !== undefined) {
+    patch.archiveOnFinish = options.archiveOnFinish;
   }
   return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
 function parsePositiveInt(value: string, flag: string): number {
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  const parsed = parseSafeInteger(value);
+  if (parsed === undefined || parsed <= 0) {
     throw {
       code: "INVALID_INTEGER",
       message: `${flag} must be a positive integer`,

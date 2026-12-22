@@ -1,3 +1,5 @@
+import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import { isSettingsPathname } from "@/utils/host-routes";
 import { createStore } from "zustand/vanilla";
 
 interface SettingsRouteEntry {
@@ -7,14 +9,51 @@ interface SettingsRouteEntry {
 
 interface SettingsSelectionState {
   selectedServerId: string | null;
+  sidebarWorkspace: ActiveWorkspaceSelection | null;
+}
+
+export function selectSettingsSidebarWorkspace(
+  state: SettingsSelectionState,
+): ActiveWorkspaceSelection | null {
+  return state.sidebarWorkspace;
 }
 
 export function createSettingsPresentation() {
-  const store = createStore<SettingsSelectionState>(() => ({ selectedServerId: null }));
+  const store = createStore<SettingsSelectionState>(() => ({
+    selectedServerId: null,
+    sidebarWorkspace: null,
+  }));
   const enteredRoutes = new Map<string, string>();
   let inSettings = false;
   let sidebarOffset = 0;
   let sidebarOwner: object | null = null;
+  let awaitingContentPresentation = false;
+
+  function beginSidebarVisit(workspace: ActiveWorkspaceSelection | null) {
+    awaitingContentPresentation = true;
+    store.setState({
+      sidebarWorkspace: workspace
+        ? { serverId: workspace.serverId, workspaceId: workspace.workspaceId }
+        : null,
+    });
+  }
+
+  function presentContent(): boolean {
+    if (!awaitingContentPresentation) return false;
+    awaitingContentPresentation = false;
+    return true;
+  }
+
+  function clearSidebarVisit() {
+    awaitingContentPresentation = false;
+    if (store.getState().sidebarWorkspace !== null) {
+      store.setState({ sidebarWorkspace: null });
+    }
+  }
+
+  function getSidebarWorkspace(): ActiveWorkspaceSelection | null {
+    return selectSettingsSidebarWorkspace(store.getState());
+  }
 
   function attachSidebar() {
     const owner = {};
@@ -32,18 +71,16 @@ export function createSettingsPresentation() {
     };
   }
 
-  function enterRoute(
-    { key, pathname }: SettingsRouteEntry,
-    workspaceServerId: string | null,
-  ): void {
-    const isSettings = pathname === "/settings" || pathname.startsWith("/settings/");
-    if (!isSettings) {
+  function enterRoute(entry: SettingsRouteEntry | null, workspaceServerId: string | null) {
+    if (!entry || !isSettingsPathname(entry.pathname)) {
+      clearSidebarVisit();
       sidebarOffset = 0;
       sidebarOwner = null;
       inSettings = false;
       enteredRoutes.clear();
       return;
     }
+    const { key, pathname } = entry;
     // A retained route returning through Back must not replay its old host intent.
     if (enteredRoutes.get(key) === pathname) return;
     const isNewVisit = !inSettings;
@@ -62,5 +99,14 @@ export function createSettingsPresentation() {
     store.setState({ selectedServerId: serverId });
   }
 
-  return { store, enterRoute, selectHost, attachSidebar };
+  return {
+    store,
+    enterRoute,
+    selectHost,
+    attachSidebar,
+    beginSidebarVisit,
+    clearSidebarVisit,
+    getSidebarWorkspace,
+    presentContent,
+  };
 }

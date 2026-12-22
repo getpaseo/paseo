@@ -1,6 +1,5 @@
-import { getFileExtension } from "@/attachments/file-types";
-import { copyDesktopAttachmentFile } from "@/desktop/attachments/desktop-file-commands";
-import { readDesktopFileBase64 } from "@/desktop/attachments/desktop-preview-url";
+import { getMimeTypeFromPath } from "@/attachments/file-types";
+export { readDesktopFileBytes } from "@/attachments/read-desktop-file-bytes";
 
 export interface SelectedFile {
   fileName: string;
@@ -8,21 +7,10 @@ export interface SelectedFile {
   readBytes(): Promise<Uint8Array>;
 }
 
-function base64ToUint8Array(base64: string): Uint8Array {
-  const binaryString = atob(base64);
-  const bytes = new Uint8Array(binaryString.length);
-  for (let i = 0; i < binaryString.length; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-  return bytes;
-}
-
-export async function readDesktopFileBytes(path: string): Promise<Uint8Array> {
-  const { path: managedPath } = await copyDesktopAttachmentFile({
-    attachmentId: crypto.randomUUID(),
-    sourcePath: path,
-    extension: getFileExtension(path) || null,
-  });
-  const base64 = await readDesktopFileBase64(managedPath);
-  return base64ToUint8Array(base64);
+export function selectedFileFromWebFile(file: File): SelectedFile {
+  return {
+    fileName: file.name,
+    mimeType: file.type || getMimeTypeFromPath(file.name),
+    readBytes: async () => new Uint8Array(await file.arrayBuffer()),
+  };
 }

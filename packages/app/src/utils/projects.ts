@@ -1,6 +1,10 @@
-import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  resolveWorkspaceBranch,
+  type ProjectDescriptor,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 import type { HostProjectListItem } from "@/projects/host-project-model";
-import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
+import { buildWorkspaceStructure } from "@/projects/workspace-structure";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 
 export interface WorkspaceSummary {
@@ -8,6 +12,8 @@ export interface WorkspaceSummary {
   name: string;
   title?: string;
   workspaceKind: WorkspaceDescriptor["workspaceKind"];
+  /** Started by automation rather than the user. The sidebar hides it unless asked. */
+  background: boolean;
   status: WorkspaceDescriptor["status"];
   currentBranch: string | null;
   archivingAt?: string;
@@ -55,8 +61,16 @@ export interface BuildProjectsInput {
   hosts: ProjectHost[];
 }
 
+/** A workspace that belongs to no project, on the host that runs it. */
+export interface UnownedWorkspaceEntry {
+  serverId: string;
+  serverName: string;
+  workspace: WorkspaceSummary;
+}
+
 export interface BuildProjectsResult {
   projects: ProjectSummary[];
+  unownedWorkspaces: UnownedWorkspaceEntry[];
 }
 
 export function getProjectSummaryForHostProject(
@@ -121,13 +135,13 @@ function findProjectMetadata(
 }
 
 function buildHostProjectEntries(hosts: ProjectHost[]): HostProjectListItem[] {
-  return buildWorkspaceStructureProjects({
+  return buildWorkspaceStructure({
     sessions: hosts.map((host) => ({
       serverId: host.serverId,
       projects: host.projects,
       workspaces: host.workspaces,
     })),
-  });
+  }).projects;
 }
 
 function resolveHostRepoRoot(input: {
@@ -152,14 +166,14 @@ function toChangeRequestNumber(workspace: WorkspaceDescriptor): number | null {
 }
 
 function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
-  const currentBranch = workspace.gitRuntime?.currentBranch?.trim();
   return {
     id: workspace.id,
     name: workspace.name,
     ...(workspace.title ? { title: workspace.title } : {}),
     workspaceKind: workspace.workspaceKind,
+    background: workspace.background ?? false,
     status: workspace.status,
-    currentBranch: currentBranch && currentBranch !== "HEAD" ? currentBranch : null,
+    currentBranch: resolveWorkspaceBranch(workspace),
     ...(workspace.archivingAt ? { archivingAt: workspace.archivingAt } : {}),
     changeRequestNumber: toChangeRequestNumber(workspace),
     statusEnteredAt: workspace.statusEnteredAt,
@@ -270,6 +284,7 @@ function attachHostWorkspaces(
   );
 
   for (const workspace of host.workspaces) {
+    if (workspace.projectId === null) continue;
     const key = projectViewKeyByProjectId.get(workspace.projectId);
     if (key) groups.get(key)?.hostsByServerId.get(host.serverId)?.workspaces.push(workspace);
   }
@@ -296,5 +311,15 @@ export function buildProjects(input: BuildProjectsInput): BuildProjectsResult {
     return left.viewKey.localeCompare(right.viewKey);
   });
 
-  return { projects };
+  const unownedWorkspaces = input.hosts.flatMap((host) =>
+    host.workspaces
+      .filter((workspace) => workspace.projectId === null)
+      .map((workspace) => ({
+        serverId: host.serverId,
+        serverName: host.serverName,
+        workspace: toWorkspaceSummary(workspace),
+      })),
+  );
+
+  return { projects, unownedWorkspaces };
 }

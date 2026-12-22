@@ -16,21 +16,22 @@ import path from "node:path";
 import pino from "pino";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "../../agent-sdk-types.js";
-import {
-  PiProviderOptionsSchema,
-  PiRpcAgentClient,
-  PiRpcAgentSession,
-  transformPiModels,
-} from "./agent.js";
+import { PiProviderOptionsSchema, PiRpcAgentClient, PiRpcAgentSession } from "./agent.js";
 import { PiCliRuntime } from "./cli-runtime.js";
 import { FakePi } from "./test-utils/fake-pi.js";
 import { createPiExtensionHost } from "./extensions/index.js";
 import { PiExtensionHost } from "./extensions/host.js";
 import type { PiModel, PiThinkingLevel } from "./rpc-types.js";
 import type { PiUsagePollScheduler } from "./usage-poller.js";
+import { isolatePaseoHome } from "../../../../test-utils/isolated-paseo-home.js";
+
+isolatePaseoHome();
+
+// A run Pi starts by itself carries the id the session assigns to it.
+const AUTONOMOUS_TURN_ID = expect.stringMatching(/^autonomous-/);
 
 const ONE_BY_ONE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
@@ -153,24 +154,28 @@ function parseEntryCapture(notification: string): unknown {
 
 async function loadPaseoExtensionListeners(
   extensionPath: string,
-  registerMcpServer: (name: string, config: unknown) => void = () => undefined,
-): Promise<Map<string, PaseoExtensionListener>> {
+  registerMcpServer: ((name: string, config: unknown) => void) | null = () => undefined,
+): Promise<{
+  listeners: Map<string, PaseoExtensionListener>;
+  commands: string[];
+}> {
   const listeners = new Map<string, PaseoExtensionListener>();
+  const commands: string[] = [];
   const extension = (await import(pathToFileURL(extensionPath).href)) as {
     default: (piApi: {
       on: (event: string, listener: PaseoExtensionListener) => void;
       events: { on: () => void };
-      registerCommand: () => void;
-      registerMcpServer: (name: string, config: unknown) => void;
+      registerCommand: (name: string) => void;
+      registerMcpServer?: (name: string, config: unknown) => void;
     }) => void;
   };
   extension.default({
     on: (event, listener) => listeners.set(event, listener),
     events: { on: () => undefined },
-    registerCommand: () => undefined,
-    registerMcpServer,
+    registerCommand: (name) => commands.push(name),
+    ...(registerMcpServer ? { registerMcpServer } : {}),
   });
-  return listeners;
+  return { listeners, commands };
 }
 
 async function readRegisteredMcpServers(extensionPath: string): Promise<Record<string, unknown>> {
@@ -181,11 +186,31 @@ async function readRegisteredMcpServers(extensionPath: string): Promise<Record<s
   return servers;
 }
 
-async function applyPaseoExtensionSystemPrompt(
+// Pi 1.2+ passes the structured prompt inputs and diffs `sections` after the handlers run, so an
+// extension that edits `sections` composes with the sections later extensions write. Returning
+// `systemPrompt` instead makes Pi replace the whole prompt for the run and drop those sections.
+async function runPaseoExtensionBeforeAgentStart(
+  extensionPath: string,
+  systemPrompt: string,
+): Promise<{ forcedSystemPrompt: string | undefined; sections: Record<string, string> }> {
+  const { listeners } = await loadPaseoExtensionListeners(extensionPath);
+  const sections: Record<string, string> = { cwd: "<cwd>\n/workspace\n</cwd>" };
+  const result = await listeners.get("before_agent_start")?.({
+    systemPrompt,
+    systemPromptOptions: { sections },
+  });
+  return {
+    forcedSystemPrompt: (result as { systemPrompt?: string } | undefined)?.systemPrompt,
+    sections,
+  };
+}
+
+// Pi releases before `systemPromptOptions` only accept the whole prompt back.
+async function applyPaseoExtensionSystemPromptToLegacyPi(
   extensionPath: string,
   systemPrompt: string,
 ): Promise<string | undefined> {
-  const listeners = await loadPaseoExtensionListeners(extensionPath);
+  const { listeners } = await loadPaseoExtensionListeners(extensionPath);
   const result = await listeners.get("before_agent_start")?.({ systemPrompt });
   return (result as { systemPrompt?: string } | undefined)?.systemPrompt;
 }
@@ -203,10 +228,42 @@ async function createSession(
   events: SessionEvents;
 }> {
   const client = createClient(pi, usagePollScheduler);
-  const session = (await client.createSession(createConfig())) as PiRpcAgentSession;
+  const session = (await client.createSession(createConfig(), {
+    approveProjectResources: true,
+  })) as PiRpcAgentSession;
   const events = new SessionEvents(session);
   return { pi, session, events };
 }
+
+test("puts the MCP server and tool on a live proxy call's timeline row", async () => {
+  const pi = new FakePi();
+  const session = await createClient(pi).createSession(
+    createConfig({ mcpServers: { test_mcp: { type: "stdio", command: "node" } } }),
+    { approveProjectResources: true },
+  );
+  onTestFinished(() => session.close());
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+
+  pi.latestSession().emit({
+    type: "tool_execution_start",
+    toolCallId: "tool-1",
+    toolName: "mcp",
+    args: { tool: "test_mcp_echo_ping" },
+  });
+
+  await vi.waitFor(() =>
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          name: "test_mcp.echo_ping",
+          mcp: { server: "test_mcp", tool: "echo_ping" },
+        }),
+      }),
+    ),
+  );
+});
 
 test("forwards launch-context env to the Pi process launch", async () => {
   const pi = new FakePi();
@@ -224,15 +281,42 @@ test("forwards launch-context env to the Pi process launch", async () => {
   await session.close();
 });
 
+test("approves project-local Pi resources for trusted interactive sessions", async () => {
+  const pi = new FakePi();
+  const client = createClient(pi);
+  const session = await client.createSession(createConfig(), {
+    approveProjectResources: true,
+  });
+
+  expect(pi.recordedLaunches[0]?.argv).toContain("--approve");
+
+  await session.close();
+});
+
+test("does not approve project-local Pi resources for untrusted interactive sessions", async () => {
+  const pi = new FakePi();
+  const client = createClient(pi);
+  const session = await client.createSession(createConfig(), {
+    approveProjectResources: false,
+  });
+
+  expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
+
+  await session.close();
+});
+
 test("starts internal Pi agents without persisting a native session", async () => {
   const pi = new FakePi();
   const client = createClient(pi);
-  const session = await client.createSession(createConfig({ internal: true }));
+  const session = await client.createSession(createConfig({ internal: true }), {
+    approveProjectResources: true,
+  });
 
   expect(pi.recordedLaunches[0]).toMatchObject({
     noSession: true,
     argv: expect.arrayContaining(["--no-session"]),
   });
+  expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
 
   await session.close();
 });
@@ -522,6 +606,174 @@ describe("PiRpcAgentSession", () => {
     });
     await expect(session.close()).resolves.toBeUndefined();
   });
+  test("answers a Pi select with selectedActionId when it names an offered label", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Allow bash?",
+      options: ["Yes", "No"],
+    });
+
+    await session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([{ id: "ui-1", response: { value: "Yes" } }]);
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
+  test("answers a Pi confirm approved by selectedActionId as confirmed", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "confirm",
+      title: "Authorize",
+      message: "Run it?",
+    });
+
+    await session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "ui-1", response: { confirmed: true } },
+    ]);
+  });
+
+  test("rejects an undeliverable Pi allow and keeps the request pending for a corrected retry", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Allow bash?",
+      options: ["Yes", "No"],
+    });
+
+    await expect(
+      session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Sure" }),
+    ).rejects.toThrow(/"Yes", "No"/);
+    await expect(session.respondToPermission("ui-1", { behavior: "allow" })).rejects.toThrow(
+      /must name the option/,
+    );
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions()).toHaveLength(1);
+
+    await session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" });
+    expect(fakeSession.extensionUiResponses).toEqual([{ id: "ui-1", response: { value: "Yes" } }]);
+  });
+
+  test("never answers a free-text Pi input with a generic selectedActionId", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "input",
+      title: "Name?",
+    });
+
+    await expect(
+      session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" }),
+    ).rejects.toThrow(/updatedInput\.answers/);
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions()).toHaveLength(1);
+  });
+
+  test("prefers updatedInput.answers over selectedActionId and maps a confirm No", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Pick",
+      options: ["A", "B"],
+    });
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-2",
+      method: "confirm",
+      title: "Authorize",
+    });
+
+    await session.respondToPermission("ui-1", {
+      behavior: "allow",
+      selectedActionId: "A",
+      updatedInput: { answers: { Response: "B" } },
+    });
+    await session.respondToPermission("ui-2", { behavior: "allow", selectedActionId: "No" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "ui-1", response: { value: "B" } },
+      { id: "ui-2", response: { confirmed: false } },
+    ]);
+  });
+
+  test("quotes and caps what a rejected Pi allow echoes back", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+    const options = Array.from({ length: 25 }, (_, index) => `Option ${index}`);
+    options[0] = "Yes', 'No\u001b[31m";
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Pick",
+      options,
+    });
+
+    const error = await session
+      .respondToPermission("ui-1", { behavior: "allow", selectedActionId: "x".repeat(500) })
+      .catch((caught: unknown) => caught as Error);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain("\"Yes', 'No\\u001b[31m\"");
+    expect(message).not.toContain("\u001b");
+    expect(message).toContain("and 5 more");
+    expect(message).not.toContain("x".repeat(100));
+    expect(message).toContain(`--input '{"answers":{"Response":"<answer>"}}'`);
+  });
+
+  test("caps each echoed option label length in a rejected Pi allow error", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-long-label",
+      method: "select",
+      title: "Pick",
+      options: ["y".repeat(500), "Short"],
+    });
+
+    const error = await session
+      .respondToPermission("ui-long-label", { behavior: "allow" })
+      .catch((caught: unknown) => caught as Error);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain(`"${"y".repeat(80)}"...`);
+    expect(message).not.toContain("y".repeat(100));
+    expect(message).toContain('"Short"');
+  });
+
   test("bridges Pi RPC select extension UI requests through question permissions", async () => {
     const { pi, session, events } = await createSession();
     const fakeSession = pi.latestSession();
@@ -976,6 +1228,337 @@ describe("PiRpcAgentSession", () => {
     });
   });
 
+  test("streams Pi content blocks by content index when an earlier thinking delta arrives late", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("hello");
+    fakeSession.emit({
+      type: "message_start",
+      message: {
+        role: "assistant",
+        responseId: "response-1",
+        content: [
+          { type: "thinking", thinking: "" },
+          { type: "text", text: "" },
+        ],
+      },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "verify" },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "Answer" },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "." },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_end", contentIndex: 0 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: " complete." },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_end", contentIndex: 1 },
+    });
+
+    expect(events.timelineItems()).toEqual([
+      { type: "reasoning", text: "verify" },
+      { type: "reasoning", text: "." },
+      { type: "assistant_message", text: "Answer", messageId: "response-1" },
+      { type: "assistant_message", text: " complete.", messageId: "response-1" },
+    ]);
+  });
+
+  test("keeps Pi answer text and fenced code blocks intact when thinking interleaves mid-word", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("show code");
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: {
+        type: "text_delta",
+        contentIndex: 0,
+        delta: '```ts\nconst msg = "Validation makes that fail lou',
+      },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 1 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: {
+        type: "thinking_delta",
+        contentIndex: 1,
+        delta: "All green. Note: the broker caches this value.",
+      },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_end", contentIndex: 1 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: {
+        type: "text_delta",
+        contentIndex: 0,
+        delta: 'dly instead of silently";\n```',
+      },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_end", contentIndex: 0 },
+    });
+
+    expect(events.timelineItems()).toEqual([
+      {
+        type: "assistant_message",
+        text: '```ts\nconst msg = "Validation makes that fail lou',
+        messageId: "response-1",
+      },
+      {
+        type: "assistant_message",
+        text: 'dly instead of silently";\n```',
+        messageId: "response-1",
+      },
+      {
+        type: "reasoning",
+        text: "All green. Note: the broker caches this value.",
+      },
+    ]);
+  });
+
+  test("flushes indexed Pi blocks under the previous message id when its end event is missing", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("hello");
+    fakeSession.emit({
+      type: "message_start",
+      message: {
+        role: "assistant",
+        responseId: "response-1",
+        content: [],
+      },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "think" },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "answer" },
+    });
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-2", content: [] },
+    });
+
+    expect(events.timelineItems()).toEqual([
+      { type: "reasoning", text: "think" },
+      { type: "assistant_message", text: "answer", messageId: "response-1" },
+    ]);
+  });
+
+  test("flushes buffered Pi content when Stop interrupts a turn mid-stream", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    fakeSession.abort = async () => {
+      // Pi emits an aborted terminal response before acknowledging abort (interruptingTurn path).
+      fakeSession.finishTurn({
+        role: "assistant",
+        responseId: "response-1",
+        stopReason: "aborted",
+        errorMessage: "Interrupted by user",
+        content: [],
+      });
+    };
+
+    const { turnId } = await session.startTurn("hello");
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "plan" },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "partial answer" },
+    });
+
+    // Block 1 is still buffered behind unfinished block 0 before Stop.
+    expect(events.timelineItems()).toEqual([{ type: "reasoning", text: "plan" }]);
+
+    await session.interrupt();
+
+    expect(events.timelineItems()).toEqual([
+      { type: "reasoning", text: "plan" },
+      { type: "assistant_message", text: "partial answer", messageId: "response-1" },
+    ]);
+    await expect(events.nextTurnCancellation()).resolves.toEqual({
+      type: "turn_canceled",
+      provider: "pi",
+      reason: "interrupted",
+      turnId,
+    });
+  });
+
+  test("flushes buffered Pi content when Stop resolves without an agent_end frame", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    const { turnId } = await session.startTurn("hello");
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "plan" },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "partial answer" },
+    });
+
+    await session.interrupt();
+
+    expect(events.timelineItems()).toEqual([
+      { type: "reasoning", text: "plan" },
+      { type: "assistant_message", text: "partial answer", messageId: "response-1" },
+    ]);
+    await expect(events.nextTurnCancellation()).resolves.toEqual({
+      type: "turn_canceled",
+      provider: "pi",
+      reason: "interrupted",
+      turnId,
+    });
+  });
+
+  test("does not stall later Pi text blocks behind a non-streamed or toolCall entry at index 0", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("hello");
+    fakeSession.emit({
+      type: "message_start",
+      message: {
+        role: "assistant",
+        responseId: "response-1",
+        content: [
+          { type: "toolCall", id: "tc-1", name: "bash", arguments: {} },
+          { type: "text", text: "" },
+        ],
+      },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      message: {
+        role: "assistant",
+        responseId: "response-1",
+        content: [
+          { type: "toolCall", id: "tc-1", name: "bash", arguments: {} },
+          { type: "text", text: "" },
+        ],
+      },
+      assistantMessageEvent: { type: "toolcall_start", contentIndex: 0 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      message: {
+        role: "assistant",
+        responseId: "response-1",
+        content: [
+          { type: "toolCall", id: "tc-1", name: "bash", arguments: {} },
+          { type: "text", text: "Immediate" },
+        ],
+      },
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "Immediate" },
+    });
+
+    // Must stream immediately without waiting for toolcall_end(0) or message_end.
+    expect(events.timelineItems()).toEqual([
+      { type: "assistant_message", text: "Immediate", messageId: "response-1" },
+    ]);
+  });
+
+  test("does not stall later Pi text blocks behind an unstreamed empty placeholder at index 0", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("hello");
+    fakeSession.emit({
+      type: "message_start",
+      message: {
+        role: "assistant",
+        responseId: "response-1",
+        content: [
+          { type: "thinking", thinking: "" },
+          { type: "text", text: "" },
+        ],
+      },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "Direct answer" },
+    });
+
+    expect(events.timelineItems()).toEqual([
+      { type: "assistant_message", text: "Direct answer", messageId: "response-1" },
+    ]);
+  });
+
   test("emits live user messages with submitted Pi tree entry ids", async () => {
     const { pi, session, events } = await createSession();
     const fakeSession = pi.latestSession();
@@ -999,12 +1582,16 @@ describe("PiRpcAgentSession", () => {
   test("uses the Pi entry attached to a submitted prompt after resuming old history", async () => {
     const pi = new FakePi();
     const client = createClient(pi);
-    const session = (await client.resumeSession({
-      provider: "pi",
-      sessionId: "pi-session-1",
-      nativeHandle: "/tmp/native-pi-session",
-      metadata: { cwd: "/workspace/project" },
-    })) as PiRpcAgentSession;
+    const session = (await client.resumeSession(
+      {
+        provider: "pi",
+        sessionId: "pi-session-1",
+        nativeHandle: "/tmp/native-pi-session",
+        metadata: { cwd: "/workspace/project" },
+      },
+      undefined,
+      { approveProjectResources: true },
+    )) as PiRpcAgentSession;
     const events = new SessionEvents(session);
     const fakeSession = pi.latestSession();
     fakeSession.treeUserEntries = [{ id: "entry-old", parentId: null, text: "old prompt" }];
@@ -1100,6 +1687,87 @@ describe("PiRpcAgentSession", () => {
     ]);
   });
 
+  test("keeps the turn open when an extension sends context before Pi answers the prompt", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    // Pi answers `prompt` after before_agent_start, where extensions inject hidden context.
+    fakeSession.holdNextPrompt();
+    const { turnId } = await session.startTurn("hello", { clientMessageId: "client-hello" });
+    fakeSession.emit({
+      type: "message_end",
+      message: {
+        role: "custom",
+        customType: "project-context",
+        content: [{ type: "text", text: "Hidden context" }],
+        display: false,
+      },
+    });
+    // Pi writes its answer and agent_start back to back.
+    const answered = fakeSession.answerHeldPrompt();
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({ type: "turn_start" });
+    await answered;
+    fakeSession.finishSubmittedUserMessage({ id: "entry-hello", parentId: null, text: "hello" });
+
+    expect(events.turnCompletedEvents()).toHaveLength(0);
+    expect(events.timelineItems()).toEqual([
+      {
+        type: "user_message",
+        text: "hello",
+        messageId: "entry-hello",
+        clientMessageId: "client-hello",
+      },
+    ]);
+
+    fakeSession.finishTurn();
+    expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+    expect(events.turnCompletedEvents()).toHaveLength(1);
+    await session.close();
+  });
+
+  test("keeps the turn open when Pi has answered the prompt and is still starting the run", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    fakeSession.holdNextPrompt();
+    const { turnId } = await session.startTurn("hello");
+    fakeSession.emit({
+      type: "message_end",
+      message: {
+        role: "custom",
+        content: [{ type: "text", text: "Hidden context" }],
+        display: false,
+      },
+    });
+    fakeSession.state = { ...fakeSession.state, isStreaming: true };
+    await fakeSession.answerHeldPrompt();
+    await flushTurnScheduling();
+    expect(events.turnCompletedEvents()).toHaveLength(0);
+
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.finishTurn();
+    expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+    await session.close();
+  });
+
+  test("completes a prompt an extension handled with a custom message once Pi answers it", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    fakeSession.holdNextPrompt();
+    const { turnId } = await session.startTurn("show status");
+    fakeSession.emit({
+      type: "message_end",
+      message: { role: "custom", content: [{ type: "text", text: "Extension output" }] },
+    });
+    expect(events.turnCompletedEvents()).toHaveLength(0);
+
+    await fakeSession.answerHeldPrompt();
+    expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+    await session.close();
+  });
+
   test("settles an autonomous turn triggered by a Pi extension custom message", async () => {
     const { pi, events } = await createSession();
     const fakeSession = pi.latestSession();
@@ -1136,13 +1804,15 @@ describe("PiRpcAgentSession", () => {
         error: null,
       },
     ]);
-    expect(events.turnLifecycleEvents()).toEqual([{ type: "turn_started", turnId: undefined }]);
+    expect(events.turnLifecycleEvents()).toEqual([
+      { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+    ]);
 
     fakeSession.settleTurn();
 
     expect(events.turnLifecycleEvents()).toEqual([
-      { type: "turn_started", turnId: undefined },
-      { type: "turn_completed", turnId: undefined },
+      { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+      { type: "turn_completed", turnId: AUTONOMOUS_TURN_ID },
     ]);
   });
 
@@ -1226,12 +1896,14 @@ describe("PiRpcAgentSession", () => {
 
       const stopping = session.interrupt();
       await turnFinished.promise;
-      expect(events.turnLifecycleEvents()).toEqual([{ type: "turn_started", turnId: undefined }]);
+      expect(events.turnLifecycleEvents()).toEqual([
+        { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+      ]);
       abortFinished.resolve();
       await stopping;
       expect(events.turnLifecycleEvents()).toEqual([
-        { type: "turn_started", turnId: undefined },
-        { type: "turn_canceled", turnId: undefined },
+        { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+        { type: "turn_canceled", turnId: AUTONOMOUS_TURN_ID },
       ]);
 
       const { turnId } = await session.startTurn("follow-up");
@@ -1261,10 +1933,10 @@ describe("PiRpcAgentSession", () => {
     fakeSession.finishTurn({ role: "assistant", stopReason: "stop", content: [] });
 
     expect(events.turnLifecycleEvents()).toEqual([
-      { type: "turn_started", turnId: undefined },
-      { type: "turn_completed", turnId: undefined },
-      { type: "turn_started", turnId: undefined },
-      { type: "turn_completed", turnId: undefined },
+      { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+      { type: "turn_completed", turnId: AUTONOMOUS_TURN_ID },
+      { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+      { type: "turn_completed", turnId: AUTONOMOUS_TURN_ID },
     ]);
   });
 
@@ -1290,8 +1962,8 @@ describe("PiRpcAgentSession", () => {
     expect(events.turnLifecycleEvents()).toEqual([
       { type: "turn_started", turnId },
       { type: "turn_completed", turnId },
-      { type: "turn_started", turnId: undefined },
-      { type: "turn_failed", turnId: undefined },
+      { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+      { type: "turn_failed", turnId: AUTONOMOUS_TURN_ID },
     ]);
   });
 
@@ -1313,8 +1985,8 @@ describe("PiRpcAgentSession", () => {
 
     await expect(session.interrupt()).rejects.toThrow("Pi process exited");
     expect(events.turnLifecycleEvents()).toEqual([
-      { type: "turn_started", turnId: undefined },
-      { type: "turn_failed", turnId: undefined },
+      { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+      { type: "turn_failed", turnId: AUTONOMOUS_TURN_ID },
     ]);
     await expect(events.nextTurnFailure()).resolves.toMatchObject({ error: "Pi process exited" });
   });
@@ -1336,7 +2008,7 @@ describe("PiRpcAgentSession", () => {
 
     await expect(session.interrupt()).rejects.toThrow("Abort failed");
     await expect(events.nextTurnFailure()).resolves.toMatchObject({
-      turnId: undefined,
+      turnId: AUTONOMOUS_TURN_ID,
       error: expect.stringContaining("Provider disconnected"),
     });
   });
@@ -1560,7 +2232,7 @@ describe("PiRpcAgentSession", () => {
         },
       },
       {},
-      { env: { RESUME_PROBE: "expected" } },
+      { env: { RESUME_PROBE: "expected" }, approveProjectResources: true },
     );
 
     expect(session.usageSession?.()).toMatchObject({
@@ -1581,6 +2253,7 @@ describe("PiRpcAgentSession", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--thinking",
       "high",
       "--session",
@@ -1677,6 +2350,30 @@ describe("PiRpcAgentSession", () => {
     const history = session.streamHistory();
     await expect(history.next()).rejects.toThrow("History unavailable");
     expect(pi.latestSession().closeCalls).toBe(1);
+  });
+
+  test("reports a rejected Pi capture prompt without an unhandled rejection", async () => {
+    const pi = new FakePi();
+    const session = await createClient(pi).resumeSession(
+      {
+        provider: "pi",
+        sessionId: "pi-session-1",
+        nativeHandle: "/tmp/native-pi-session",
+        metadata: { cwd: tmpdir() },
+      },
+      {},
+      undefined,
+      { purpose: "history" },
+    );
+    onTestFinished(() => session.close());
+    const runtime = pi.latestSession();
+    const error = new Error("Capture prompt rejected");
+
+    runtime.holdNextPrompt();
+    const assertion = expect(session.streamHistory().next()).rejects.toThrow(error);
+    await runtime.failHeldPrompt(error);
+    await assertion;
+    expect(runtime.closeCalls).toBe(1);
   });
 
   test("keeps an interactive Pi runtime open after replaying history", async () => {
@@ -1802,13 +2499,31 @@ describe("PiRpcAgentSession", () => {
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({ thinkingOptionId: "high" });
   });
 
+  test("does not approve persisted Pi sessions when the workspace is untrusted", async () => {
+    const pi = new FakePi();
+    const client = createClient(pi);
+
+    await client.resumeSession(
+      {
+        provider: "pi",
+        sessionId: "pi-session-untrusted",
+        nativeHandle: "/tmp/native-pi-untrusted",
+        metadata: { cwd: "/workspace/untrusted" },
+      },
+      undefined,
+      { approveProjectResources: false },
+    );
+
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
+  });
+
   test("reports the persisted Pi entry attached to the submitted message", async () => {
     const pi = new FakePi();
     const client = createClient(pi);
     const session = await client.createSession(createConfig());
     const extensionPath = pi.recordedLaunches[0]?.extensionPaths[0];
     expect(extensionPath).toBeDefined();
-    const listeners = await loadPaseoExtensionListeners(extensionPath!);
+    const { listeners } = await loadPaseoExtensionListeners(extensionPath!);
     const submittedMessage = { role: "user", content: "new prompt" };
     const entries: Array<{
       type: string;
@@ -1852,7 +2567,9 @@ describe("PiRpcAgentSession", () => {
     const pi = new FakePi();
     const session = await createClient(pi).createSession(createConfig());
     onTestFinished(() => session.close());
-    const listeners = await loadPaseoExtensionListeners(pi.recordedLaunches[0]!.extensionPaths[0]!);
+    const { listeners } = await loadPaseoExtensionListeners(
+      pi.recordedLaunches[0]!.extensionPaths[0]!,
+    );
     // "abandoned" was rewound; "two" was sent from the same parent afterwards.
     const entries = [
       piUserEntry({ id: "one", parentId: null, text: "first" }),
@@ -1892,7 +2609,9 @@ describe("PiRpcAgentSession", () => {
       createConfig({
         systemPrompt: "Agent prompt",
         daemonAppendSystemPrompt: "Daemon prompt",
+        pluginAppendSystemPrompt: ["Plugin one", "Plugin two"],
       }),
+      { approveProjectResources: true },
     );
 
     const actualLaunch = pi.recordedLaunches[0]!;
@@ -1904,13 +2623,28 @@ describe("PiRpcAgentSession", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--extension",
       actualLaunch.extensionPaths[0],
     ]);
 
     await expect(
-      applyPaseoExtensionSystemPrompt(actualLaunch.extensionPaths[0]!, "Pi project prompt"),
-    ).resolves.toBe("Pi project prompt\n\nAgent prompt\n\nDaemon prompt");
+      runPaseoExtensionBeforeAgentStart(actualLaunch.extensionPaths[0]!, "Pi project prompt"),
+    ).resolves.toEqual({
+      forcedSystemPrompt: undefined,
+      sections: {
+        cwd: "<cwd>\n/workspace\n</cwd>",
+        paseo_system_prompt: "Agent prompt\n\nDaemon prompt\n\nPlugin one\n\nPlugin two",
+      },
+    });
+    await expect(
+      applyPaseoExtensionSystemPromptToLegacyPi(
+        actualLaunch.extensionPaths[0]!,
+        "Pi project prompt",
+      ),
+    ).resolves.toBe(
+      "Pi project prompt\n\nAgent prompt\n\nDaemon prompt\n\nPlugin one\n\nPlugin two",
+    );
 
     await session.close();
   });
@@ -1933,7 +2667,9 @@ describe("PiRpcAgentSession", () => {
       },
       {
         daemonAppendSystemPrompt: "Daemon prompt",
+        pluginAppendSystemPrompt: ["Plugin one", "Plugin two"],
       },
+      { approveProjectResources: true },
     );
 
     expect(pi.recordedLaunches).toHaveLength(1);
@@ -1947,6 +2683,7 @@ describe("PiRpcAgentSession", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--thinking",
       "high",
       "--session",
@@ -1955,8 +2692,13 @@ describe("PiRpcAgentSession", () => {
       actualLaunch.extensionPaths[0],
     ]);
     await expect(
-      applyPaseoExtensionSystemPrompt(actualLaunch.extensionPaths[0]!, "Pi project prompt"),
-    ).resolves.toBe("Pi project prompt\n\nAgent prompt\n\nDaemon prompt");
+      runPaseoExtensionBeforeAgentStart(actualLaunch.extensionPaths[0]!, "Pi project prompt"),
+    ).resolves.toMatchObject({
+      forcedSystemPrompt: undefined,
+      sections: {
+        paseo_system_prompt: "Agent prompt\n\nDaemon prompt\n\nPlugin one\n\nPlugin two",
+      },
+    });
   });
 
   test("updates model and thinking through Pi runtime commands", async () => {
@@ -2183,6 +2925,85 @@ describe("PiRpcAgentSession", () => {
     ]);
   });
 
+  test("requests session reload when settings change after Stop retires Pi", async () => {
+    const { pi, session } = await createSession();
+    try {
+      await session.startTurn("hello");
+      pi.latestSession().emit({ type: "process_exit", error: "Pi stopped", stopTimedOut: true });
+
+      await expect(session.setModel("openai/gpt-4o")).rejects.toThrow(
+        /after its process was stopped/,
+      );
+      await expect(session.setThinkingOption("high")).rejects.toThrow(
+        /after its process was stopped/,
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([false, true])(
+    "closing Pi releases an active turn without publishing a terminal outcome (autonomous=%s)",
+    async (autonomous) => {
+      const { pi, session, events } = await createSession();
+      if (autonomous) {
+        pi.latestSession().emit({ type: "agent_start" });
+        pi.latestSession().emit({ type: "turn_start" });
+      } else {
+        await session.startTurn("keep working");
+      }
+      const before = events.turnLifecycleEvents();
+
+      await session.close();
+
+      expect(pi.latestSession().closeCalls).toBe(1);
+      expect(events.turnLifecycleEvents()).toEqual(before);
+    },
+  );
+
+  test("Pi reports cancellation when shutdown joins a timed-out Stop", async () => {
+    const { pi, session, events } = await createSession();
+    const { turnId } = await session.startTurn("stop working");
+    pi.latestSession().closeOutcome = "stopped";
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents().at(-1)).toEqual({ type: "turn_canceled", turnId });
+  });
+
+  test("Pi reports a turn that finishes during shutdown", async () => {
+    const { pi, session, events } = await createSession();
+    const { turnId } = await session.startTurn("finish working");
+    pi.latestSession().closeOutcome = "completed";
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents().at(-1)).toEqual({ type: "turn_completed", turnId });
+  });
+
+  test("closing Pi before prompt acknowledgement preserves the unfinished turn", async () => {
+    const { pi, session, events } = await createSession();
+    pi.latestSession().holdNextPrompt();
+    await session.startTurn("keep working");
+    expect(pi.latestSession().prompts).toHaveLength(1);
+    const before = events.turnLifecycleEvents();
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents()).toEqual(before);
+  });
+
+  test("a rejected prompt still fails an open Pi session", async () => {
+    const { pi, session, events } = await createSession();
+    pi.latestSession().holdNextPrompt();
+    await session.startTurn("keep working");
+
+    await pi.latestSession().failHeldPrompt(new Error("Prompt rejected"));
+
+    await expect(events.nextTurnFailure()).resolves.toMatchObject({ error: "Prompt rejected" });
+    await session.close();
+  });
+
   test("fails the active turn when the Pi process exits mid-turn", async () => {
     const { pi, session, events } = await createSession();
 
@@ -2231,11 +3052,11 @@ describe("PiRpcAgentSession", () => {
 
     await expect(events.nextTurnFailure()).resolves.toMatchObject({
       error: "Pi exited",
-      turnId: undefined,
+      turnId: AUTONOMOUS_TURN_ID,
     });
     expect(events.turnLifecycleEvents()).toEqual([
-      { type: "turn_started", turnId: undefined },
-      { type: "turn_failed", turnId: undefined },
+      { type: "turn_started", turnId: AUTONOMOUS_TURN_ID },
+      { type: "turn_failed", turnId: AUTONOMOUS_TURN_ID },
     ]);
   });
 
@@ -2517,6 +3338,37 @@ describe("PiRpcAgentSession", () => {
 });
 
 describe("PiRpcAgentSession steering", () => {
+  test("steers a run Pi started by itself instead of refusing it", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({ type: "turn_start" });
+    const [started] = events.turnLifecycleEvents();
+    // The manager keeps a provider turn id and steers with it.
+    const result = await session.steerActiveTurn("join the running work", {
+      expectedTurnId: started?.turnId ?? "autonomous-assigned-by-manager",
+    });
+
+    expect(started?.turnId).toEqual(expect.any(String));
+    expect(result).toEqual({ status: "accepted" });
+    expect(fakeSession.steerCalls).toEqual([{ message: "join the running work", imageCount: 0 }]);
+
+    fakeSession.finishAgentRun({
+      message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] },
+      willRetry: false,
+    });
+    fakeSession.settleTurn();
+    await flushTurnScheduling();
+    expect(events.turnCompletedEvents()).toEqual([
+      expect.objectContaining({ turnId: started?.turnId }),
+    ]);
+    const idle = await session.steerActiveTurn("after the run", {
+      expectedTurnId: started?.turnId ?? "autonomous-assigned-by-manager",
+    });
+    expect(idle).toEqual({ status: "unavailable" });
+  });
+
   test("steers the active Pi turn and correlates the echoed user message", async () => {
     const { pi, session, events } = await createSession();
     const fakeSession = pi.latestSession();
@@ -2628,6 +3480,62 @@ describe("PiRpcAgentSession steering", () => {
 
     expect(result).toEqual({ status: "unavailable" });
     expect(fakeSession.steerCalls).toEqual([]);
+  });
+
+  test("runs a Pi extension command sent mid-turn without interrupting the turn", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    fakeSession.commands = [
+      { name: "keepwarm", description: "Keep the cache warm", source: "extension" },
+      { name: "skill:review", description: "Review", source: "skill" },
+      { name: "fix-tests", description: "Fix tests", source: "prompt" },
+    ];
+    const { turnId } = await session.startTurn("run");
+    await flushTurnScheduling();
+
+    const handler = session.tryHandleOutOfBand("  /keepwarm on 3h ");
+    expect(handler).not.toBeNull();
+    await handler?.run({ emit: () => {} });
+    await flushTurnScheduling();
+
+    expect(fakeSession.prompts).toEqual([
+      { message: "run", imageCount: 0 },
+      { message: "/keepwarm on 3h", imageCount: 0 },
+    ]);
+    expect(fakeSession.controlRequests).toEqual([]);
+    // Skills, prompt templates and commands Pi doesn't list keep the normal path.
+    for (const input of ["/skill:review", "/fix-tests", "/model", "/keepwarmer"]) {
+      expect(session.tryHandleOutOfBand(input)).toBeNull();
+    }
+
+    fakeSession.finishTurn();
+    await events.nextTurnCompletion();
+    expect(events.turnLifecycleEvents()).toContainEqual({ type: "turn_completed", turnId });
+    expect(session.tryHandleOutOfBand("/keepwarm off")).toBeNull();
+  });
+
+  test("reports a mid-turn extension command failure without waiting for its ack", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+    fakeSession.commands = [{ name: "keepwarm", description: "Keep warm", source: "extension" }];
+    await session.startTurn("run");
+    await flushTurnScheduling();
+    fakeSession.holdNextPrompt();
+    const emitted: AgentStreamEvent[] = [];
+
+    // The handler returns while Pi still runs the command, so Stop stays available.
+    await session.tryHandleOutOfBand("/keepwarm on")?.run({ emit: (event) => emitted.push(event) });
+    expect(emitted).toEqual([]);
+    await fakeSession.failHeldPrompt(new Error("keepwarm exploded"));
+
+    expect(emitted).toEqual([
+      {
+        type: "timeline",
+        provider: "pi",
+        item: { type: "assistant_message", text: "[Error] keepwarm exploded" },
+      },
+    ]);
+    expect(fakeSession.controlRequests).toEqual([]);
   });
 
   test("falls back when the Pi binary lacks the steer RPC", async () => {
@@ -2835,6 +3743,53 @@ describe("PiRpcAgentClient", () => {
     ]);
   });
 
+  test.each([
+    { name: "Final session name", expectedTitle: "Final session name" },
+    { name: "  重构登录模块  ", expectedTitle: "重构登录模块" },
+    { name: undefined, expectedTitle: undefined },
+    { name: "   ", expectedTitle: undefined },
+  ])("imports the native Pi session name: $name", async ({ name, expectedTitle }) => {
+    const root = mkdtempSync(path.join(tmpdir(), "paseo-pi-import-name-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const cwd = path.join(root, "workspace");
+    mkdirSync(cwd);
+    const sessionFile = path.join(root, "session.jsonl");
+    const firstPrompt = "The first prompt is not the session name";
+    const transcript = `${[
+      { type: "session", version: 3, id: "named-session", cwd },
+      ...(name?.trim() ? [{ type: "session_info", name: "Older name" }] : []),
+      { type: "message", message: { role: "user", content: firstPrompt } },
+      { type: "custom", customType: "padding", data: "a".repeat(70 * 1024) },
+      { type: "session_info", name },
+      { type: "session_info", name: "Generated", autoTitle: true },
+      { type: "custom", customType: "padding", data: "b".repeat(270 * 1024) },
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join("\n")}\n`;
+    writeFileSync(sessionFile, transcript);
+    const pi = new FakePi();
+    pi.queueSessionSetup((session) => {
+      session.state.sessionName = "Generated";
+      session.messages = [{ role: "user", content: firstPrompt }];
+    });
+    const client = new PiRpcAgentClient({ logger: pino({ level: "silent" }), runtime: pi });
+    const imported = await client.importSession(
+      { providerHandleId: sessionFile, cwd },
+      { config: createConfig({ cwd }), storedConfig: createConfig({ cwd }) },
+    );
+    onTestFinished(() => imported.session.close());
+
+    expect(imported.config.title).toBe(expectedTitle);
+    expect(imported.timeline).toEqual([
+      expect.objectContaining({
+        item: expect.objectContaining({ type: "user_message", text: firstPrompt }),
+      }),
+    ]);
+    expect(pi.recordedLaunches).toHaveLength(1);
+    expect(pi.latestSession().sessionNameRequests).toEqual([]);
+    expect(readFileSync(sessionFile, "utf8")).toBe(transcript);
+  });
+
   test("imports JSONL sessions with the recorded model and thinking level", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "paseo-pi-import-config-"));
     const cwd = path.join(root, "workspace");
@@ -2890,7 +3845,11 @@ describe("PiRpcAgentClient", () => {
 
     const imported = await client.importSession(
       { providerHandleId: sessionFile, cwd },
-      { config: createConfig({ cwd }), storedConfig: createConfig({ cwd }) },
+      {
+        config: createConfig({ cwd }),
+        storedConfig: createConfig({ cwd }),
+        launchContext: { approveProjectResources: true },
+      },
     );
 
     const actualLaunch = pi.recordedLaunches[0]!;
@@ -2899,6 +3858,7 @@ describe("PiRpcAgentClient", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--thinking",
       "high",
       "--session",
@@ -2949,6 +3909,7 @@ describe("PiRpcAgentClient", () => {
       modes: [],
     });
     expect(pi.recordedLaunches[0]).toMatchObject({ cwd: "/workspace/with-extension" });
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
   });
 
   test("marks the model Pi resolves from its own settings as the catalog default", async () => {
@@ -3213,6 +4174,33 @@ describe("PiRpcAgentClient", () => {
     expect(events.eventTypes()).not.toContain("turn_failed");
   });
 
+  test("sends a prompt waiting on compaction when an extension adds context as compaction ends", async () => {
+    const { pi, session, events } = await createSession();
+    onTestFinished(() => session.close());
+    const fakeSession = pi.latestSession();
+    const compactionFinished = Promise.withResolvers<void>();
+    fakeSession.compactCompletion = compactionFinished.promise;
+    const handler = session.tryHandleOutOfBand("/compact");
+    const compaction = handler!.run({ emit: () => {} });
+    const { turnId } = await session.startTurn("continue after compaction");
+    await flushTurnScheduling();
+
+    // A session_compact handler calling pi.sendMessage() while Pi is idle appends the message
+    // before Pi answers the compact request.
+    fakeSession.emit({
+      type: "message_end",
+      message: { role: "custom", display: false, content: [{ type: "text", text: "Context" }] },
+    });
+    compactionFinished.resolve();
+    await compaction;
+    await flushTurnScheduling();
+    expect(fakeSession.prompts).toEqual([{ message: "continue after compaction", imageCount: 0 }]);
+    expect(events.turnLifecycleEvents()).toEqual([]);
+
+    fakeSession.finishTurn();
+    expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+  });
+
   test.each(["interrupt", "close"] as const)(
     "does not send a prompt waiting on compaction after %s",
     async (action) => {
@@ -3445,7 +4433,7 @@ describe("PiRpcAgentClient", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           },
           localSecret: {
             type: "stdio",
@@ -3461,8 +4449,9 @@ describe("PiRpcAgentClient", () => {
     expect(pi.recordedLaunches).toHaveLength(2);
     expect(pi.recordedLaunches[0]).toMatchObject({
       cwd: "/tmp/paseo-pi-rpc-test",
-      argv: ["pi", "--mode", "rpc"],
+      mcpConfigPath: undefined,
     });
+    expect(pi.recordedLaunches[0]!.extensionPaths).toHaveLength(1);
     const actualLaunch = pi.recordedLaunches[1]!;
     expect(actualLaunch.extensionPaths).toHaveLength(1);
     expect(actualLaunch.argv).toEqual([
@@ -3489,7 +4478,7 @@ describe("PiRpcAgentClient", () => {
           directTools: ["brave_llm_context"],
         },
         paseo: {
-          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           auth: false,
           oauth: false,
         },
@@ -3518,7 +4507,7 @@ describe("PiRpcAgentClient", () => {
       client.createSession(
         createConfig({
           mcpServers: {
-            paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents" },
+            paseo: { type: "http", url: "http://127.0.0.1:6767/_internal/mcp/agents" },
           },
         }),
         { env: { PI_CODING_AGENT_DIR: agentDir } },
@@ -3540,7 +4529,7 @@ describe("PiRpcAgentClient", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
             headers: { Authorization: "Bearer token" },
           },
           local: { type: "stdio", command: "node", args: ["server.js"], env: { KEY: "`${x}`" } },
@@ -3549,12 +4538,13 @@ describe("PiRpcAgentClient", () => {
     );
 
     expect(session.capabilities.supportsMcpServers).toBe(true);
-    const actualLaunch = pi.recordedLaunches[1]!;
+    expect(pi.recordedLaunches).toHaveLength(1);
+    const actualLaunch = pi.recordedLaunches[0]!;
     expect(actualLaunch.argv).not.toContain("--mcp-config");
     const extensionPath = actualLaunch.extensionPaths[0]!;
     expect(await readRegisteredMcpServers(extensionPath)).toEqual({
       paseo: {
-        url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+        url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
         headers: { Authorization: "Bearer token" },
       },
       local: { command: "node", args: ["server.js"], env: { KEY: "`${x}`" } },
@@ -3574,17 +4564,23 @@ describe("PiRpcAgentClient", () => {
     pi.queueCommands([{ name: "mcp", source: "extension", sourceInfo: { path: "builtin:mcp" } }]);
     const session = await client.resumeSession(persistence, {
       mcpServers: {
-        paseo: { type: "http", url: "http://127.0.0.1:7777/mcp/agents?callerAgentId=agent-2" },
+        paseo: {
+          type: "http",
+          url: "http://127.0.0.1:7777/_internal/mcp/agents?callerAgentId=agent-2",
+        },
       },
     });
     onTestFinished(() => session.close());
 
     expect(session.capabilities.supportsMcpServers).toBe(true);
-    const actualLaunch = pi.recordedLaunches.at(-1)!;
+    expect(pi.recordedLaunches).toHaveLength(2);
+    const actualLaunch = pi.recordedLaunches[1]!;
     expect(actualLaunch.session).toBe(persistence.nativeHandle);
     expect(actualLaunch.argv).not.toContain("--mcp-config");
     expect(await readRegisteredMcpServers(actualLaunch.extensionPaths[0]!)).toEqual({
-      paseo: { url: "http://127.0.0.1:7777/mcp/agents?callerAgentId=agent-2" },
+      paseo: {
+        url: "http://127.0.0.1:7777/_internal/mcp/agents?callerAgentId=agent-2",
+      },
     });
   });
 
@@ -3598,7 +4594,7 @@ describe("PiRpcAgentClient", () => {
     ]);
     const session = await createClient(pi).createSession(
       createConfig({
-        mcpServers: { paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents" } },
+        mcpServers: { paseo: { type: "http", url: "http://127.0.0.1:6767/_internal/mcp/agents" } },
       }),
       { env: { PI_CODING_AGENT_DIR: agentDir } },
     );
@@ -3620,6 +4616,8 @@ describe("PiRpcAgentClient", () => {
       createClient(pi).createSession(createConfig({ mcpServers: { [name]: config } })),
     ).rejects.toThrow(name);
     expect(pi.recordedLaunches).toHaveLength(1);
+    expect(pi.latestSession().closeCalls).toBe(1);
+    expect(existsSync(pi.recordedLaunches[0]!.extensionPaths![0]!)).toBe(false);
   });
 
   test("does not pass MCP config when pi-mcp-adapter is not loaded", async () => {
@@ -3632,14 +4630,15 @@ describe("PiRpcAgentClient", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           },
         },
       }),
     );
 
-    expect(pi.recordedLaunches).toHaveLength(2);
-    const actualLaunch = pi.recordedLaunches[1]!;
+    expect(pi.recordedLaunches).toHaveLength(1);
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
+    const actualLaunch = pi.recordedLaunches[0]!;
     expect(actualLaunch.extensionPaths).toHaveLength(1);
     expect(actualLaunch.argv).toEqual([
       "pi",
@@ -3651,6 +4650,364 @@ describe("PiRpcAgentClient", () => {
     expect(actualLaunch.mcpConfigPath).toBeUndefined();
     expect(session.capabilities.supportsMcpServers).toBe(false);
   });
+
+  test("skips registerMcpServer cleanly in paseo-integration.mjs when absent on older Pi", async () => {
+    const pi = new FakePi();
+    pi.queueCommands([
+      {
+        name: "mcp",
+        source: "extension",
+        sourceInfo: { path: "builtin:mcp", source: "builtin" },
+      },
+    ]);
+    const session = await createClient(pi).createSession(
+      createConfig({
+        mcpServers: {
+          paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+        },
+      }),
+    );
+    onTestFinished(() => session.close());
+
+    const extensionPath = pi.recordedLaunches[0]!.extensionPaths![0]!;
+    const loaded = await loadPaseoExtensionListeners(extensionPath, null);
+    expect(loaded.listeners.has("session_start")).toBe(true);
+    expect(loaded.commands).toEqual(["paseo_capture_entries", "paseo_tree"]);
+  });
+
+  test("launches built-in MCP sessions in one process across create, resume, and distinct worktrees", async () => {
+    const pi = new FakePi();
+    const builtinCommands = [
+      { name: "mcp", source: "extension" as const, sourceInfo: { path: "builtin:mcp" } },
+    ];
+    pi.queueCommands(builtinCommands);
+    pi.queueCommands(builtinCommands);
+    pi.queueCommands(builtinCommands);
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    const first = await client.createSession(createConfig({ cwd: "/tmp/paseo-wt-1", mcpServers }), {
+      env: { PASEO_AGENT_ID: "agent-1", PASEO_WORKSPACE_ID: "ws-1" },
+    });
+    onTestFinished(() => first.close());
+    const persistence = first.describePersistence()!;
+    const resumed = await client.resumeSession(
+      persistence,
+      { mcpServers },
+      { env: { PASEO_AGENT_ID: "agent-1", PASEO_WORKSPACE_ID: "ws-1" } },
+    );
+    onTestFinished(() => resumed.close());
+    const second = await client.createSession(
+      createConfig({ cwd: "/tmp/paseo-wt-2", mcpServers }),
+      { env: { PASEO_AGENT_ID: "agent-2", PASEO_WORKSPACE_ID: "ws-2" } },
+    );
+    onTestFinished(() => second.close());
+
+    expect(pi.recordedLaunches).toHaveLength(3);
+    expect(first.capabilities.supportsMcpServers).toBe(true);
+    expect(resumed.capabilities.supportsMcpServers).toBe(true);
+    expect(second.capabilities.supportsMcpServers).toBe(true);
+    for (const launch of pi.recordedLaunches) {
+      expect(launch.mcpConfigPath).toBeUndefined();
+    }
+  });
+
+  test.each([
+    { name: "legacy", config: { type: "sse" as const, url: "https://example.com/sse" } },
+    { name: "foo.bar", config: { type: "http" as const, url: "https://example.com/mcp" } },
+  ])(
+    "allows $name when pi-mcp-adapter is active after deferred built-in validation",
+    async ({ name, config }) => {
+      const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
+      onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+      const pi = new FakePi();
+      pi.queueCommands([
+        { name: "mcp", source: "extension", sourceInfo: { source: "npm:pi-mcp-adapter" } },
+      ]);
+      const launchExtensionContents: Array<Record<string, unknown>> = [];
+      const trackingRuntime = {
+        startSession: async (input: Parameters<FakePi["startSession"]>[0]) => {
+          if (input.extensionPaths?.[0]) {
+            launchExtensionContents.push(await readRegisteredMcpServers(input.extensionPaths[0]));
+          }
+          return pi.startSession(input);
+        },
+      };
+
+      const session = await new PiRpcAgentClient({
+        logger: pino({ level: "silent" }),
+        runtime: trackingRuntime,
+      }).createSession(createConfig({ mcpServers: { [name]: config } }), {
+        env: { PI_CODING_AGENT_DIR: agentDir },
+      });
+      onTestFinished(() => session.close());
+
+      expect(pi.recordedLaunches).toHaveLength(2);
+      expect(launchExtensionContents).toEqual([{}, {}]);
+      expect(existsSync(pi.recordedLaunches[0]!.extensionPaths![0]!)).toBe(false);
+      expect(pi.recordedLaunches[1]!.mcpConfigPath).toEqual(expect.any(String));
+      expect(session.capabilities.supportsMcpServers).toBe(true);
+    },
+  );
+
+  test("reuses the pi-mcp-adapter hint across create and resume despite per-agent env changes", async () => {
+    const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
+    onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+    const pi = new FakePi();
+    pi.queueCommands([
+      { name: "mcp", source: "extension", sourceInfo: { source: "npm:pi-mcp-adapter" } },
+    ]);
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    const first = await client.createSession(createConfig({ mcpServers }), {
+      env: {
+        PI_CODING_AGENT_DIR: agentDir,
+        PASEO_AGENT_ID: "agent-1",
+        PASEO_AGENT_CWD: "/tmp/paseo-pi-rpc-test",
+        PASEO_WORKSPACE_ID: "ws-1",
+      },
+    });
+    onTestFinished(() => first.close());
+    expect(pi.recordedLaunches).toHaveLength(2);
+    const persistence = first.describePersistence()!;
+
+    const second = await client.createSession(createConfig({ mcpServers }), {
+      env: {
+        PI_CODING_AGENT_DIR: agentDir,
+        PASEO_AGENT_ID: "agent-2",
+        PASEO_AGENT_CWD: "/tmp/other-agent-cwd-value",
+        PASEO_WORKSPACE_ID: "ws-2",
+      },
+    });
+    onTestFinished(() => second.close());
+    expect(pi.recordedLaunches).toHaveLength(3);
+    expect(pi.recordedLaunches[2]!.mcpConfigPath).toEqual(expect.any(String));
+    expect(await readRegisteredMcpServers(pi.recordedLaunches[2]!.extensionPaths![0]!)).toEqual({});
+    expect(second.capabilities.supportsMcpServers).toBe(true);
+
+    const resumed = await client.resumeSession(
+      persistence,
+      { mcpServers },
+      {
+        env: {
+          PI_CODING_AGENT_DIR: agentDir,
+          PASEO_AGENT_ID: "agent-3",
+          PASEO_AGENT_CWD: "/tmp/paseo-pi-rpc-test",
+          PASEO_WORKSPACE_ID: "ws-3",
+        },
+      },
+    );
+    onTestFinished(() => resumed.close());
+    expect(pi.recordedLaunches).toHaveLength(4);
+    expect(pi.recordedLaunches[3]!.mcpConfigPath).toEqual(expect.any(String));
+    expect(resumed.capabilities.supportsMcpServers).toBe(true);
+  });
+
+  test("isolates adapter hints by cwd, wrap, approveProjectResources, and non-volatile env and bounds cache size", async () => {
+    const agentDirA = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-a-"));
+    const agentDirB = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-b-"));
+    onTestFinished(() => {
+      rmSync(agentDirA, { recursive: true, force: true });
+      rmSync(agentDirB, { recursive: true, force: true });
+    });
+    const adapterCommands = [
+      { name: "mcp", source: "extension" as const, sourceInfo: { source: "npm:pi-mcp-adapter" } },
+    ];
+    const builtinCommands = [
+      { name: "mcp", source: "extension" as const, sourceInfo: { path: "builtin:mcp" } },
+    ];
+    const pi = new FakePi();
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    // Seed adapter hint for (cwd1, agentDirA, wrap=none, approve=false).
+    pi.queueCommands(adapterCommands);
+    const seeded = await client.createSession(createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDirA },
+    });
+    await seeded.close();
+    expect(pi.recordedLaunches).toHaveLength(2);
+
+    // Different cwd -> must not use adapter hint.
+    pi.queueCommands(builtinCommands);
+    const diffCwd = await client.createSession(createConfig({ cwd: "/tmp/pi-cwd-2", mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDirA },
+    });
+    await diffCwd.close();
+    expect(pi.recordedLaunches).toHaveLength(3);
+    expect(pi.recordedLaunches[2]!.mcpConfigPath).toBeUndefined();
+
+    // Different wrap -> must not use adapter hint.
+    pi.queueCommands(builtinCommands);
+    const diffWrap = await client.createSession(
+      createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }),
+      {
+        env: { PI_CODING_AGENT_DIR: agentDirA },
+        wrap: ["env", "FOO=1"],
+      },
+    );
+    await diffWrap.close();
+    expect(pi.recordedLaunches).toHaveLength(4);
+    expect(pi.recordedLaunches[3]!.mcpConfigPath).toBeUndefined();
+
+    // Different approveProjectResources -> must not use adapter hint.
+    pi.queueCommands(builtinCommands);
+    const diffApprove = await client.createSession(
+      createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }),
+      {
+        env: { PI_CODING_AGENT_DIR: agentDirA },
+        approveProjectResources: true,
+      },
+    );
+    await diffApprove.close();
+    expect(pi.recordedLaunches).toHaveLength(5);
+    expect(pi.recordedLaunches[4]!.mcpConfigPath).toBeUndefined();
+
+    // Different non-volatile env -> must not use adapter hint.
+    pi.queueCommands(builtinCommands);
+    const diffEnv = await client.createSession(createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDirB },
+    });
+    await diffEnv.close();
+    expect(pi.recordedLaunches).toHaveLength(6);
+    expect(pi.recordedLaunches[5]!.mcpConfigPath).toBeUndefined();
+
+    // Fill cache past bound so the seeded entry is evicted.
+    for (let index = 0; index < 70; index += 1) {
+      pi.queueCommands(adapterCommands);
+      pi.queueCommands([]);
+      const session = await client.createSession(
+        createConfig({ cwd: `/tmp/pi-evict-${index}`, mcpServers }),
+        { env: { PI_CODING_AGENT_DIR: agentDirA } },
+      );
+      await session.close();
+    }
+
+    const launchesBeforeEvictedRetry = pi.recordedLaunches.length;
+    pi.queueCommands(builtinCommands);
+    const afterEviction = await client.createSession(
+      createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }),
+      { env: { PI_CODING_AGENT_DIR: agentDirA } },
+    );
+    await afterEviction.close();
+    expect(pi.recordedLaunches).toHaveLength(launchesBeforeEvictedRetry + 1);
+    expect(pi.recordedLaunches.at(-1)!.mcpConfigPath).toBeUndefined();
+  });
+
+  test("self-heals when a hinted pi-mcp-adapter is removed and Pi rejects --mcp-config", async () => {
+    const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
+    onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+    const pi = new FakePi();
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    // Cold launch learns adapter hint.
+    pi.queueCommands([
+      { name: "mcp", source: "extension", sourceInfo: { source: "npm:pi-mcp-adapter" } },
+    ]);
+    const initial = await client.createSession(createConfig({ mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    });
+    await initial.close();
+    expect(pi.recordedLaunches).toHaveLength(2);
+
+    // Adapter is uninstalled: hinted launch fails with Unknown option: --mcp-config,
+    // evicts the hint, cleans up temp files, and retries once on builtin MCP.
+    pi.queueCommands([]);
+    pi.queueSessionSetup((session) => {
+      session.getStateError = new Error(
+        "Pi RPC process exited with code 1 and signal null\nError: Unknown option: --mcp-config",
+      );
+    });
+    pi.queueCommands([{ name: "mcp", source: "extension", sourceInfo: { path: "builtin:mcp" } }]);
+    const healed = await client.createSession(createConfig({ mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    });
+    onTestFinished(() => healed.close());
+
+    expect(pi.recordedLaunches).toHaveLength(4);
+    const failedHintedLaunch = pi.recordedLaunches[2]!;
+    const recoveredLaunch = pi.recordedLaunches[3]!;
+    expect(failedHintedLaunch.mcpConfigPath).toEqual(expect.any(String));
+    expect(existsSync(failedHintedLaunch.mcpConfigPath!)).toBe(false);
+    expect(existsSync(failedHintedLaunch.extensionPaths![0]!)).toBe(false);
+    expect(recoveredLaunch.mcpConfigPath).toBeUndefined();
+    expect(await readRegisteredMcpServers(recoveredLaunch.extensionPaths![0]!)).toEqual({
+      paseo: {
+        url: "http://127.0.0.1:6767/mcp/agents",
+      },
+    });
+    expect(healed.capabilities.supportsMcpServers).toBe(true);
+
+    // Next launch stays on the 1-launch builtin path because the hint was evicted.
+    pi.queueCommands([{ name: "mcp", source: "extension", sourceInfo: { path: "builtin:mcp" } }]);
+    const next = await client.createSession(createConfig({ mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    });
+    onTestFinished(() => next.close());
+    expect(pi.recordedLaunches).toHaveLength(5);
+    expect(pi.recordedLaunches[4]!.mcpConfigPath).toBeUndefined();
+  });
+
+  test("self-heals hinted adapter resume on Unknown option: --mcp-config and preserves hint on unrelated errors", async () => {
+    const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
+    onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+    const pi = new FakePi();
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    pi.queueCommands([
+      { name: "mcp", source: "extension", sourceInfo: { source: "npm:pi-mcp-adapter" } },
+    ]);
+    const initial = await client.createSession(createConfig({ mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    });
+    const persistence = initial.describePersistence()!;
+    await initial.close();
+
+    // Unrelated startup failure must not evict the adapter hint or retry.
+    pi.queueCommands([]);
+    pi.queueSessionSetup((session) => {
+      session.getStateError = new Error("Pi RPC process exited with code 1 and signal null\nBoom");
+    });
+    await expect(
+      client.resumeSession(persistence, { mcpServers }, { env: { PI_CODING_AGENT_DIR: agentDir } }),
+    ).rejects.toThrow("Boom");
+    expect(pi.recordedLaunches).toHaveLength(3);
+    expect(existsSync(pi.recordedLaunches[2]!.mcpConfigPath!)).toBe(false);
+
+    // Hint is still active, then Unknown option: --mcp-config triggers self-heal on resume.
+    pi.queueCommands([]);
+    pi.queueSessionSetup((session) => {
+      session.getStateError = new Error(
+        "Pi RPC process exited with code 1 and signal null\nError: Unknown option: --mcp-config",
+      );
+    });
+    pi.queueCommands([]);
+    const resumed = await client.resumeSession(
+      persistence,
+      { mcpServers },
+      { env: { PI_CODING_AGENT_DIR: agentDir } },
+    );
+    onTestFinished(() => resumed.close());
+
+    expect(pi.recordedLaunches).toHaveLength(5);
+    expect(pi.recordedLaunches[3]!.mcpConfigPath).toEqual(expect.any(String));
+    expect(existsSync(pi.recordedLaunches[3]!.mcpConfigPath!)).toBe(false);
+    expect(pi.recordedLaunches[4]!.mcpConfigPath).toBeUndefined();
+    expect(resumed.capabilities.supportsMcpServers).toBe(false);
+  });
 });
 
 describe("PiRpcAgentClient history resume", () => {
@@ -3660,7 +5017,7 @@ describe("PiRpcAgentClient history resume", () => {
     sourceInfo: { path: "builtin:mcp" },
   } as const;
   const PASEO_MCP_SERVERS = {
-    paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents" },
+    paseo: { type: "http", url: "http://127.0.0.1:6767/_internal/mcp/agents" },
   } as const;
 
   interface ArchivedPiSession {
@@ -3915,7 +5272,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     });
     onTestFinished(() => session.close());
 
-    expect(pi.recordedLaunches.map((launch) => launch.cwd)).toEqual([homedir(), homedir()]);
+    expect(pi.recordedLaunches.map((launch) => launch.cwd)).toEqual([homedir()]);
     expect(session.capabilities.supportsMcpServers).toBe(true);
   });
 
@@ -3958,9 +5315,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 
     const launches = fakePiProcess.readLaunches();
     const home = realpathSync.native(homedir());
-    expect(launches.map((launch) => realpathSync.native(launch.cwd))).toEqual([home, home]);
+    expect(launches.map((launch) => realpathSync.native(launch.cwd))).toEqual([home]);
     expect(session.capabilities.supportsMcpServers).toBe(true);
-    const sessionCopy = launches[1]!.session!;
+    const sessionCopy = launches[0]!.session!;
     expect(readUtf8File(sessionCopy)).toContain('"type":"model_change"');
     expect(session.describePersistence()?.nativeHandle).toBe(archived.sessionFile);
 
@@ -3970,35 +5327,91 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   });
 });
 
-describe("transformPiModels", () => {
-  test("normalizes labels that include the upstream provider prefix", () => {
-    expect(
-      transformPiModels([
-        {
-          provider: "pi",
-          id: "openrouter/google/gemini-2.5-flash-lite",
-          label: "openrouter/google/gemini_2.5 flash lite",
-        },
-        {
-          provider: "pi",
-          id: "openrouter/openai/gpt-5.5",
-          label: "openrouter/OpenAI: GPT-5.5",
-        },
-      ]),
-    ).toEqual([
-      {
-        provider: "pi",
-        id: "openrouter/google/gemini-2.5-flash-lite",
-        label: "gemini 2.5 flash lite",
-        description: "openrouter/google/gemini_2.5 flash lite",
+describe("Pi catalog model labels", () => {
+  test.each([
+    {
+      name: "keeps slashes and underscores inside a free-text model name",
+      model: {
+        provider: "llama-swap",
+        id: "s-q3fn(p-t)",
+        name: "Qwen3.8 Flash Next IQ3_S, prior + tail skip (fastest, ~60-70 tok/s on 0.2.10, 52/56)",
       },
-      {
-        provider: "pi",
-        id: "openrouter/openai/gpt-5.5",
-        label: "GPT-5.5",
-        description: "openrouter/OpenAI: GPT-5.5",
+      label: "Qwen3.8 Flash Next IQ3_S, prior + tail skip (fastest, ~60-70 tok/s on 0.2.10, 52/56)",
+    },
+    {
+      name: "keeps a free-text name that ends in a slash-separated word",
+      model: {
+        provider: "llama-swap",
+        id: "ds-strata-6",
+        name: "DeepSeek V4.1 Flash 2.25bpw via Strata (full 6 experts, untested, ~5-6 tok/s)",
       },
-    ]);
+      label: "DeepSeek V4.1 Flash 2.25bpw via Strata (full 6 experts, untested, ~5-6 tok/s)",
+    },
+    {
+      name: "keeps a colon inside a free-text model name",
+      model: {
+        provider: "llama-swap",
+        id: "qwen3-tail",
+        name: "Qwen3 IQ3_S (tail skip: on, 52/56)",
+      },
+      label: "Qwen3 IQ3_S (tail skip: on, 52/56)",
+    },
+    {
+      name: "keeps a colon inside a bracketed model annotation",
+      model: {
+        provider: "amd-tokenlab",
+        id: "Qwen3.8-27B",
+        name: "Qwen3.8-27B [CI: 68.1]",
+      },
+      label: "Qwen3.8-27B [CI: 68.1]",
+    },
+    {
+      name: "drops a vendor prefix that carries a bracketed tag",
+      model: {
+        provider: "openrouter",
+        id: "tokenlab/Qwen3.8-27B",
+        name: "[free] TokenLab: Qwen3.8-27B",
+      },
+      label: "Qwen3.8-27B",
+    },
+    {
+      name: "drops the vendor prefix from an upstream model name",
+      model: { provider: "openrouter", id: "openai/gpt-5.5", name: "OpenAI: GPT-5.5" },
+      label: "GPT-5.5",
+    },
+    {
+      name: "shortens a path-like name to its last segment",
+      model: {
+        provider: "openrouter",
+        id: "google/gemini-2.5-flash-lite",
+        name: "google/gemini-2.5-flash-lite",
+      },
+      label: "gemini-2.5-flash-lite",
+    },
+    {
+      name: "falls back to the last segment of a path-like id",
+      model: { provider: "openrouter", id: "google/gemini_2.5-flash-lite" },
+      label: "gemini 2.5-flash-lite",
+    },
+    {
+      name: "falls back to an id with spaces when the name is blank",
+      model: { provider: "local", id: "DeepSeek-V4.1-Flash 2.25bpw (Strata)", name: "  " },
+      label: "DeepSeek-V4.1-Flash 2.25bpw (Strata)",
+    },
+  ])("$name", async ({ model, label }) => {
+    const pi = new FakePi();
+    pi.queueSessionSetup((session) => {
+      session.models = [model];
+    });
+
+    const catalog = await createClient(pi).fetchCatalog({
+      scope: "workspace",
+      cwd: "/workspace/project",
+      force: false,
+    });
+
+    expect(catalog.models.map((entry) => entry.label)).toEqual([label]);
+    expect(catalog.models[0]?.id).toBe(`${model.provider}/${model.id}`);
   });
 });
 
@@ -4020,6 +5433,16 @@ test("pi runtime safety protects queued replies and runtime-owned activity", asy
   expect(await session.canStopRuntime!()).toBe(true);
   native.getStateError = new Error("Unable to prove idle");
   await expect(session.canStopRuntime!()).rejects.toThrow("Unable to prove idle");
+});
+
+test("pi runtime safety lets idle cleanup collect a runtime whose process exited", async () => {
+  const runtime = new FakePi();
+  const session = await createClient(runtime).createSession(createConfig());
+  onTestFinished(() => session.close());
+  const native = runtime.latestSession();
+  native.getStateError = new Error("Pi RPC process is closed");
+  native.emit({ type: "process_exit", error: "Pi exited" });
+  expect(await session.canStopRuntime!()).toBe(true);
 });
 
 test("reserves the Pi turn while an image prompt is materialized", async () => {
@@ -4191,4 +5614,186 @@ test("Pi image rendering preserves turn ownership across an interrupt and follow
   expect(imageEvent).toMatchObject({ turnId: first.turnId });
   native.finishTurn();
   await events.nextTurnCompletion();
+});
+
+describe("Pi native Paseo tools", () => {
+  test("advertises supportsNativePaseoTools and bridges native tools across create, resume, and close", async () => {
+    const pi = new FakePi();
+    const client = createClient(pi);
+    expect(client.capabilities.supportsNativePaseoTools).toBe(true);
+
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const paseoTools = {
+      tools: new Map([
+        [
+          "list_agents",
+          {
+            name: "list_agents",
+            title: "List Agents",
+            description: "List running agents",
+            group: "agents" as const,
+            scope: "agent" as const,
+            permission: "agents:read" as const,
+            handler: async () => ({ content: [{ type: "text", text: "[]" }] }),
+          },
+        ],
+        [
+          "speak",
+          {
+            name: "speak",
+            description: "Speak to user",
+            group: "voice" as const,
+            scope: "agent" as const,
+            permission: "agents:read" as const,
+            handler: async () => ({ content: [{ type: "text", text: "spoken" }] }),
+          },
+        ],
+      ]),
+      getTool(name: string) {
+        return this.tools.get(name);
+      },
+      async executeTool(name: string, input: unknown) {
+        executed.push({ name, input });
+        return {
+          content: [{ type: "text", text: `ran:${name}` }],
+          structuredContent: { ok: true, name },
+        };
+      },
+    };
+
+    const session = await client.createSession(createConfig(), { paseoTools });
+    expect(session.capabilities.supportsNativePaseoTools).toBe(true);
+    const launch = pi.recordedLaunches[0]!;
+    const extensionPath = launch.extensionPaths[0]!;
+
+    // Load the generated paseo-integration.mjs and invoke registered native tools against the live bridge.
+    const registered: Array<{
+      name: string;
+      exposure?: string;
+      execute: (id: string, params: unknown) => Promise<Record<string, unknown>>;
+    }> = [];
+    const extMod = (await import(`${pathToFileURL(extensionPath).href}?t=${Date.now()}`)) as {
+      default: (api: Record<string, unknown>) => void;
+    };
+    extMod.default({
+      registerTool: (tool: (typeof registered)[number]) => registered.push(tool),
+      on: () => undefined,
+      events: { on: () => undefined },
+      registerCommand: () => undefined,
+      getAllTools: () => [],
+      getActiveTools: () => ["read", "bash"],
+      setActiveTools: () => undefined,
+    });
+
+    expect(registered.map((tool) => ({ name: tool.name, exposure: tool.exposure }))).toEqual([
+      { name: "list_agents", exposure: "deferred" },
+      { name: "speak", exposure: "direct" },
+    ]);
+
+    const result = await registered[0]!.execute("call-1", { includeArchived: true });
+    expect(result).toEqual({
+      content: [{ type: "text", text: "ran:list_agents" }],
+      details: { server: "paseo", tool: "list_agents" },
+      structuredContent: { ok: true, name: "list_agents" },
+    });
+    expect(executed).toEqual([{ name: "list_agents", input: { includeArchived: true } }]);
+
+    // Live tool_execution events attach Paseo MCP identity while keeping bare native tool names.
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const native = pi.latestSession();
+    native.emit({
+      type: "tool_execution_start",
+      toolCallId: "tc-paseo-1",
+      toolName: "list_agents",
+      args: {},
+    });
+    native.emit({
+      type: "tool_execution_end",
+      toolCallId: "tc-paseo-1",
+      toolName: "list_agents",
+      result,
+      isError: false,
+    });
+    const toolEvents = events.filter(
+      (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+        event.type === "timeline" && event.item.type === "tool_call",
+    );
+    expect(toolEvents).toHaveLength(2);
+    expect(toolEvents[0]!.item).toMatchObject({
+      type: "tool_call",
+      callId: "tc-paseo-1",
+      name: "list_agents",
+      mcp: { server: "paseo", tool: "list_agents" },
+      status: "running",
+    });
+    expect(toolEvents[1]!.item).toMatchObject({
+      type: "tool_call",
+      callId: "tc-paseo-1",
+      name: "list_agents",
+      mcp: { server: "paseo", tool: "list_agents" },
+      status: "completed",
+    });
+
+    // Closing the session tears down both the temp extension file and the localhost bridge.
+    const persistence = session.describePersistence()!;
+    await session.close();
+    expect(existsSync(extensionPath)).toBe(false);
+    await expect(registered[0]!.execute("call-2", {})).rejects.toThrow();
+
+    // Resuming the session spins up a fresh bridge and extension with the resumed catalog.
+    const resumed = await client.resumeSession(persistence, undefined, { paseoTools });
+    const resumedExtensionPath = pi.recordedLaunches[1]!.extensionPaths[0]!;
+    const resumedRegistered: typeof registered = [];
+    const resumedMod = (await import(
+      `${pathToFileURL(resumedExtensionPath).href}?t=${Date.now()}`
+    )) as { default: (api: Record<string, unknown>) => void };
+    resumedMod.default({
+      registerTool: (tool: (typeof registered)[number]) => resumedRegistered.push(tool),
+      on: () => undefined,
+      events: { on: () => undefined },
+      registerCommand: () => undefined,
+      getAllTools: () => [],
+      getActiveTools: () => ["read", "bash"],
+      setActiveTools: () => undefined,
+    });
+    const resumedResult = await resumedRegistered[0]!.execute("call-3", {});
+    expect(resumedResult).toEqual({
+      content: [{ type: "text", text: "ran:list_agents" }],
+      details: { server: "paseo", tool: "list_agents" },
+      structuredContent: { ok: true, name: "list_agents" },
+    });
+    await resumed.close();
+    expect(existsSync(resumedExtensionPath)).toBe(false);
+    await expect(resumedRegistered[0]!.execute("call-4", {})).rejects.toThrow();
+  });
+});
+
+test("live Pi grep shows a multiline diagnostic once as plain text", async () => {
+  const { pi, session, events } = await createSession();
+  onTestFinished(() => session.close());
+  const native = pi.latestSession();
+  await session.startTurn("search");
+  native.emit({
+    type: "tool_execution_start",
+    toolCallId: "missing",
+    toolName: "grep",
+    args: { pattern: "needle" },
+  });
+  const result = { content: [{ type: "text" as const, text: "Missing path\nCheck directory" }] };
+  native.emit({
+    type: "tool_execution_end",
+    toolCallId: "missing",
+    toolName: "grep",
+    result,
+    isError: true,
+  });
+  native.finishTurn();
+  await events.nextTurnCompletion();
+  expect(
+    events.timelineItems().find((item) => item.type === "tool_call" && item.status === "failed"),
+  ).toMatchObject({
+    error: "Missing path\nCheck directory",
+    detail: { type: "search", query: "needle", content: undefined },
+  });
 });

@@ -13,6 +13,22 @@ function baseModel(overrides: Partial<OmpModel> = {}): OmpModel {
 }
 
 describe("mapOmpModel thinking options", () => {
+  test("offers persistent thinking when the model reports it", () => {
+    const model = baseModel({
+      reasoning: true,
+      thinking: { mode: "effort", efforts: ["high", "persistent"] },
+    });
+
+    const result = mapOmpModel(model, "omp");
+
+    expect(result.thinkingOptions?.map((option) => option.id)).toEqual([
+      "auto",
+      "high",
+      "persistent",
+    ]);
+    expect(result.defaultThinkingOptionId).toBe("high");
+  });
+
   test("limits thinking options to the model's reported efforts", () => {
     const model = baseModel({
       reasoning: true,
@@ -164,7 +180,7 @@ describe("mapOmpModel thinking options", () => {
 
     expect(result.provider).toBe("omp");
     expect(result.id).toBe("pioneer/canada-quant/glm-5.2");
-    expect(result.label).toBe("pioneer/GLM-5.2");
+    expect(result.label).toBe("GLM-5.2");
     expect(result.metadata).toEqual({ provider: "pioneer", modelId: "canada-quant/glm-5.2" });
   });
 });

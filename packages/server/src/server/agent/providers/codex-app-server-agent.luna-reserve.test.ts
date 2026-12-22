@@ -4,6 +4,7 @@ import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
 import {
   createFakeCodexAppServer,
+  waitForNextEvent,
   type FakeCodexAppServer,
 } from "./codex/test-utils/fake-app-server.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -51,7 +52,6 @@ function startReserveTest(model: string): ReserveTest {
   let rateLimits: unknown = reserveOffered;
   const appServer = createFakeCodexAppServer({
     "account/rateLimits/read": () => (typeof rateLimits === "function" ? rateLimits() : rateLimits),
-    "turn/interrupt": () => ({}),
   });
   const session = new CodexAppServerAgentSession(
     { provider: "codex", cwd: "/workspace/project", modeId: "auto", model },
@@ -320,27 +320,37 @@ describe("Luna Reserve fallback", () => {
     }
   });
 
-  test("a Stop after the reserve turn was sent interrupts that turn", async () => {
-    const t = startReserveTest(LUNA);
-    try {
-      await t.session.startTurn("refactor the parser");
-      t.appServer.startsTurn({ threadId: "thread-1", turnId: "native-1" });
-      t.appServer.completeTurn({ status: "failed", error: USAGE_LIMIT });
-      await t.waitForTurnStarts(2);
+  test.each([false, true])(
+    "a Stop after sending the reserve turn interrupts it (started: %s)",
+    async (started) => {
+      const t = startReserveTest(LUNA);
+      try {
+        await t.session.startTurn("refactor the parser");
+        t.appServer.startsTurn({ threadId: "thread-1", turnId: "native-1" });
+        t.appServer.completeTurn({ status: "failed", error: USAGE_LIMIT });
+        await t.waitForTurnStarts(2);
 
-      const stop = t.session.interrupt();
-      t.appServer.startsTurn({ threadId: "thread-1", turnId: "native-2" });
-      await stop;
-
-      const interrupts = t.appServer
-        .requests()
-        .filter((request) => request.method === "turn/interrupt")
-        .map((request) => request.params);
-      expect(interrupts).toEqual([{ threadId: "thread-1", turnId: "native-2" }]);
-    } finally {
-      await t.session.close();
-    }
-  });
+        if (started) {
+          const ready = waitForNextEvent(t.session, "turn_started");
+          t.appServer.startsTurn({ threadId: "thread-1", turnId: "native-2" });
+          await ready;
+        }
+        const terminal = t.nextTerminal();
+        const stop = t.session.interrupt();
+        // Codex accepts an empty ID before turn/started identifies the native turn.
+        expect(await t.appServer.waitForRequest("turn/interrupt")).toEqual({
+          threadId: "thread-1",
+          turnId: started ? "native-2" : "",
+        });
+        t.appServer.completeTurn({ status: "interrupted" });
+        await stop;
+        expect(await terminal).toMatchObject({ type: "turn_canceled" });
+        t.appServer.assertNoErrors();
+      } finally {
+        await t.session.close();
+      }
+    },
+  );
 
   test("the continuation prompt is not shown as the user's message", async () => {
     const t = startReserveTest(LUNA);
@@ -395,10 +405,12 @@ test("history leaves out a Luna Reserve continuation", async () => {
   const internals = session as unknown as {
     connectionState: string;
     currentThreadId: string;
+    savedThreadId: string;
     client: { request: (method: string, params: unknown) => Promise<unknown> };
   };
   internals.connectionState = "connected";
   internals.currentThreadId = "thread-1";
+  internals.savedThreadId = "thread-1";
   internals.client = {
     request: async (method, params) => {
       if (method !== "thread/read") {

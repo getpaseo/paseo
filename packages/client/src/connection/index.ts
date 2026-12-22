@@ -11,6 +11,7 @@ import {
   type ServerInfoStatusPayload,
 } from "@getpaseo/protocol/messages";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
+import type { DaemonProtocolCodec } from "../daemon-protocol-codec.js";
 
 export class ConnectionSubscriptions extends OwnedSubscriptions {
   private legacy: LegacySubscriptions | null = null;
@@ -18,6 +19,10 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
   constructor(
     private readonly connection: OwnedSubscriptionsHost & {
       send(message: ObservationRequest): Promise<void>;
+      codec: Pick<
+        DaemonProtocolCodec,
+        "parseInbound" | "parseAgentSnapshot" | "matchesBrowserRegistration"
+      >;
     },
   ) {
     super({
@@ -45,6 +50,7 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
           info,
           this.connection.send,
           capabilities?.[CLIENT_CAPS.browserHost],
+          this.connection.codec,
         );
       }
     }
@@ -125,9 +131,11 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
 // Protocol support belongs to the installed client. Only browser hosting needs
 // a resource supplied by the caller. Keep this exhaustive as the protocol evolves.
 export const DEFAULT_CLIENT_CAPABILITIES = {
+  [CLIENT_CAPS.agentActiveTurnBehaviors]: true,
   [CLIENT_CAPS.terminalChunkedReplay]: true,
   [CLIENT_CAPS.binaryChunkingV1]: true,
   [CLIENT_CAPS.helloRejection]: true,
+  [CLIENT_CAPS.evolvableHelloRejection]: true,
   [CLIENT_CAPS.ownedSubscriptions]: true,
   [CLIENT_CAPS.allProviders]: true,
   [CLIENT_CAPS.selectiveAgentTimeline]: true,
@@ -140,14 +148,36 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.compactProviderSnapshots]: true,
   [CLIENT_CAPS.providerSnapshotReferences]: true,
   [CLIENT_CAPS.timelineReplacementInvalidation]: true,
+  [CLIENT_CAPS.timelineRewindOperations]: true,
   [CLIENT_CAPS.timelineNotifications]: true,
   [CLIENT_CAPS.pluginTimelineItems]: true,
+  [CLIENT_CAPS.timelineProviderSwitches]: true,
   [CLIENT_CAPS.workspaceSetupBlocked]: true,
   [CLIENT_CAPS.workspaceSetupObservation]: true,
   [CLIENT_CAPS.pluginBinaryPayloads]: true,
   [CLIENT_CAPS.backgroundAgents]: true,
   [CLIENT_CAPS.explicitEventSubscriptions]: true,
-} satisfies Record<Exclude<ClientCapability, typeof CLIENT_CAPS.browserHost>, true>;
+  [CLIENT_CAPS.workspaceWaitingStatus]: true,
+  // COMPAT(projectlessWorkspaces): opt-in per consumer, since a workspace may then have no project.
+  // The app and CLI opt in; other SDK consumers keep receiving project-owned workspaces only.
+  // COMPAT(workspaceArchiveWarnings): opt-in per consumer, since warned archives block with warnings.
+  // The app, the CLI and the SDK (`createPaseoClient`, routed hosts, plugins) opt in; a bare
+  // DaemonClient keeps legacy non-blocking behavior until it opts in.
+  // COMPAT(providerSubagentArchive): opt-in per consumer until packages/app reconciler and
+  // selectors filter archivedAt; un-opted clients keep receiving remove broadcasts.
+  // Note: `deviceAuth` is advertised by DaemonClient when a `deviceKeyStore` is configured.
+} satisfies Record<
+  Exclude<
+    ClientCapability,
+    | typeof CLIENT_CAPS.browserHost
+    | typeof CLIENT_CAPS.frameCodecs
+    | typeof CLIENT_CAPS.projectlessWorkspaces
+    | typeof CLIENT_CAPS.workspaceArchiveWarnings
+    | typeof CLIENT_CAPS.providerSubagentArchive
+    | typeof CLIENT_CAPS.deviceAuth
+  >,
+  true
+>;
 
 /** Calling releases demand; ready waits for membership, or local attachment on broadcast hosts. */
 export type TimelineSubscription = (() => void) & {

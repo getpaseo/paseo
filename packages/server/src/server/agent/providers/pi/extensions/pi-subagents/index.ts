@@ -8,19 +8,44 @@ const Args = z
   .object({
     agent: z.string().trim().min(1).optional(),
     task: z.string().trim().min(1).optional(),
+    workflowScript: z.string().trim().min(1).optional(),
+    workflow: z.string().trim().min(1).optional(),
     async: z.boolean().optional(),
     action: z.unknown().optional(),
+    message: z.string().optional(),
   })
   .passthrough();
+function spawnTarget(args: z.infer<typeof Args>) {
+  if (args.action !== undefined) return undefined;
+  if (args.async === false && (args.workflowScript || args.workflow)) {
+    return { agent: "workflow", task: args.workflow ?? "Workflow", workflow: true };
+  }
+  if (!args.agent || !args.task) return undefined;
+  return { agent: args.agent, task: args.task, workflow: false };
+}
+
 const Row = z
   .object({
     index: z.number().int().nonnegative().optional(),
     agent: z.string().trim().min(1),
+    interrupted: z.boolean().optional(),
+    detached: z.boolean().optional(),
     exitCode: z.number().optional(),
     success: z.boolean().optional(),
     sessionFile: z.string().trim().min(1).optional(),
   })
   .passthrough();
+
+function resultStatus(
+  row: z.infer<typeof Row>,
+  { workflow, failed }: { workflow: boolean; failed: boolean },
+) {
+  if (workflow && row.detached) return "running";
+  if (workflow && row.interrupted) return "canceled";
+  if (!workflow && failed) return "failed";
+  return (row.success ?? row.exitCode === 0) ? "completed" : "failed";
+}
+
 const Completion = z
   .object({ runId: z.string().trim().min(1), results: z.array(Row) })
   .passthrough();
@@ -71,6 +96,13 @@ export const piSubagents: PiExtension = {
   createSession: () => {
     const callsByRun = new Map<string, string>();
     const readSessions = new Set<string>();
+    // Pi resumes append to the source transcript, but each attempt has its own timeline reader.
+    const rememberSession = (id: string, file: string) => {
+      const key = JSON.stringify([id, file]);
+      if (readSessions.has(key)) return false;
+      readSessions.add(key);
+      return true;
+    };
     /** Keyed by async directory, which both status.json and the completion notice carry. */
     const asyncRuns = new Map<string, { owner: string; polling: boolean }>();
     const rememberAsyncRun = (details: z.infer<typeof Details>, call: PiExtensionToolCall) => {
@@ -82,25 +114,23 @@ export const piSubagents: PiExtension = {
       owner: string,
       rows: z.infer<typeof Row>[],
       description?: string,
-      failed = false,
+      { failed = false, workflow = false } = {},
     ) => {
       const subagents: NonNullable<PiExtensionToolMapping["subagents"]> = [];
       const childSessions: NonNullable<PiExtensionToolMapping["childSessions"]> = [];
       for (const [index, row] of rows.entries()) {
-        const id = rows.length === 1 ? owner : `${owner}:${row.index ?? index}`;
+        // A workflow flattens independent runs whose local indices can all start at zero.
+        const position = workflow ? index : (row.index ?? index);
+        const id = rows.length === 1 || (workflow && index === 0) ? owner : `${owner}:${position}`;
         subagents.push({
           type: "upsert",
           id,
           title: row.agent,
           description,
           toolCallId: owner,
-          status:
-            failed || row.success === false || (row.success !== true && row.exitCode !== 0)
-              ? "failed"
-              : "completed",
+          status: resultStatus(row, { workflow, failed }),
         });
-        if (row.sessionFile && !readSessions.has(row.sessionFile)) {
-          readSessions.add(row.sessionFile);
+        if (row.sessionFile && rememberSession(id, row.sessionFile)) {
           childSessions.push({ id, file: row.sessionFile });
         }
       }
@@ -123,22 +153,56 @@ export const piSubagents: PiExtension = {
       }
       return subagents.length ? { subagents, childSessions } : undefined;
     };
+    const mapResume = (call: PiExtensionToolCall, description?: string) => {
+      // A resume can reject or only reattach to existing work. Declare a new attempt only once
+      // Pi confirms it launched an async single run; its new directory owns all later signals.
+      if (call.status !== "completed") return undefined;
+      const details = Details.safeParse(
+        typeof call.result === "object" ? call.result?.details : null,
+      );
+      if (
+        !details.success ||
+        details.data.mode !== "single" ||
+        !details.data.asyncId ||
+        !details.data.asyncDir ||
+        details.data.results.length !== 0
+      )
+        return undefined;
+      callsByRun.set(details.data.runId ?? details.data.asyncId, call.callId);
+      rememberAsyncRun(details.data, call);
+      return {
+        subagents: [
+          {
+            type: "upsert" as const,
+            id: call.callId,
+            title: "Subagent",
+            description,
+            toolCallId: call.callId,
+            status: "running" as const,
+          },
+        ],
+      };
+    };
     const mapSpawn = (call: PiExtensionToolCall) => {
       const args = Args.safeParse(call.args);
-      if (!args.success || args.data.action !== undefined || !args.data.agent || !args.data.task)
-        return undefined;
+      if (!args.success) return undefined;
+      if (args.data.action === "resume")
+        return mapResume(call, args.data.message ?? args.data.task);
+      const target = spawnTarget(args.data);
+      if (!target) return undefined;
+      const { agent, task, workflow } = target;
       const detail = {
         type: "sub_agent" as const,
-        subAgentType: args.data.agent,
-        description: args.data.task,
+        subAgentType: agent,
+        description: task,
         // COMPAT(subagent-log): remove after 2027-04-30.
         log: "",
       };
       const base = {
         type: "upsert" as const,
         id: call.callId,
-        title: args.data.agent,
-        description: args.data.task,
+        title: agent,
+        description: task,
         toolCallId: call.callId,
       };
       if (call.status === "running")
@@ -163,11 +227,14 @@ export const piSubagents: PiExtension = {
           ],
         };
       }
-      if (details.data.results.length === 0 && call.status === "failed")
-        return { detail, subagents: [{ ...base, status: "failed" as const }] };
+      if (details.data.results.length === 0 && (workflow || call.status === "failed"))
+        return { detail, subagents: [{ ...base, status: call.status }] };
       return {
         detail,
-        ...collectRows(call.callId, details.data.results, args.data.task, call.status === "failed"),
+        ...collectRows(call.callId, details.data.results, task, {
+          failed: call.status === "failed",
+          workflow,
+        }),
       };
     };
     return {
@@ -199,8 +266,7 @@ export const piSubagents: PiExtension = {
           }
           const file = owner ? line.match(/^Session file: (.+)$/)?.[1] : undefined;
           if (!owner || !file) continue;
-          if (!readSessions.has(file)) {
-            readSessions.add(file);
+          if (rememberSession(owner, file)) {
             childSessions.push({ id: owner, file });
           }
           owner = undefined;
@@ -225,8 +291,7 @@ export const piSubagents: PiExtension = {
             const id = parsed.data.steps.length === 1 ? run.owner : `${run.owner}:${index}`;
             const status = asyncChildStatus(parsed.data.state, step.status);
             subagents.push({ type: "upsert", id, title: step.agent, status });
-            if (step.sessionFile && !readSessions.has(step.sessionFile)) {
-              readSessions.add(step.sessionFile);
+            if (step.sessionFile && rememberSession(id, step.sessionFile)) {
               childSessions.push({ id, file: step.sessionFile });
             }
           }
