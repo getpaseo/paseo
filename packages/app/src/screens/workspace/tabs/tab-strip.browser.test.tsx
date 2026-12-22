@@ -1,4 +1,16 @@
-import { DndContext, pointerWithin, type DragEndEvent, type DragOverEvent } from "@dnd-kit/core";
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  pointerWithin,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragOverEvent,
+} from "@dnd-kit/core";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
@@ -181,13 +193,20 @@ describe("TabStrip", () => {
   });
 });
 
+const tabCollision: CollisionDetection = (args) =>
+  args.pointerCoordinates ? pointerWithin(args) : closestCenter(args);
+
 function DragScope({
   enabled,
   children,
   ...events
 }: React.ComponentProps<typeof DndContext> & { enabled?: boolean }) {
+  const sensors = useSensors(
+    useSensor(PointerSensor),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
   return enabled ? (
-    <DndContext collisionDetection={pointerWithin} {...events}>
+    <DndContext sensors={sensors} collisionDetection={tabCollision} {...events}>
       {children}
     </DndContext>
   ) : (
@@ -247,4 +266,23 @@ it("drops a dragged tab on its neighbor after resizing the rail", async () => {
   await expect.poll(() => targetId).toBe("b");
   pointer(document, "pointerup", target);
   await expect.poll(() => drops).toEqual(["b"]);
+});
+
+it("moves the keyboard drag target to the next tab on ArrowRight", async () => {
+  let targetId: string | undefined;
+  await renderStrip(
+    ["a", "b", "c"],
+    { externalDndContext: true, paneId: "pane", availableWidth: 800 },
+    {
+      onDragOver: ({ over }) => {
+        targetId = over?.data.current?.tabId;
+      },
+    },
+  );
+  act(() => (chip("a").element() as HTMLElement).focus());
+  await userEvent.keyboard("[Space]");
+  await expect.poll(() => targetId).toBe("a");
+  await userEvent.keyboard("[ArrowRight]");
+  await expect.poll(() => targetId).toBe("b");
+  await userEvent.keyboard("[Escape]");
 });
