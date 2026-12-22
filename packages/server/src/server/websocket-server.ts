@@ -565,9 +565,15 @@ function createNoopProjectRegistry(): ProjectRegistry {
 function createNoopWorkspaceRegistry(): WorkspaceRegistry {
   return {
     initialize: async () => {},
-    existsOnDisk: async () => true,
+    hasPersistedState: async () => true,
     listAll: async () => [],
     listActive: async () => [],
+    countAll: async () => 0,
+    listArchived: async () => [],
+    listUntrusted: async () => [],
+    listByDirectories: async () => [],
+    listNearDirectories: async () => [],
+    peekNearDirectories: () => [],
     get: async () => null,
     update: async () => null,
     upsert: async () => {},

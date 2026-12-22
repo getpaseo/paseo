@@ -34,7 +34,7 @@ Workspace archive runs lifecycle teardown from the exact `cwd` but removes only 
 `worktreeRoot` after its last active reference disappears. Worktree recovery recreates that backing
 checkout from `mainRepoRoot`, then restores the relative path from `worktreeRoot` to `cwd`.
 
-Paseo persists most stores as JSON files, and agent timelines and agent message queues in the [daemon database](#daemon-database). JSON data is validated at runtime with Zod schemas. Most JSON stores write atomically (write to temp file, then rename); a few still use plain `writeFile` — see each section. JSON stores have no schema-versioning/migration framework — schemas rely on optional fields with defaults for forward compatibility, with a small amount of inline normalization in `persisted-config.ts` for legacy provider/speech entries.
+Paseo persists most stores as JSON files, and workspaces, agent timelines, and agent message queues in the [daemon database](#daemon-database). JSON data is validated at runtime with Zod schemas. Most JSON stores write atomically (write to temp file, then rename); a few still use plain `writeFile` — see each section. JSON stores have no schema-versioning/migration framework — schemas rely on optional fields with defaults for forward compatibility, with a small amount of inline normalization in `persisted-config.ts` for legacy provider/speech entries.
 
 All server-side stores live under `$PASEO_HOME` (defaults to `~/.paseo`).
 
@@ -65,8 +65,8 @@ $PASEO_HOME/
 │   └── {scheduleId}.json                # One file per schedule
 ├── projects/
 │   ├── projects.json                    # Project registry
-│   ├── workspaces.v2.json               # Workspace registry: every workspace, with or without a project
-│   ├── workspaces.json                  # Superseded registry, read once to create workspaces.v2.json
+│   ├── workspaces.v2.json               # Placeholder; workspaces live in paseo.db
+│   ├── workspaces*.json.migrated        # Workspace JSON as it was when it moved into paseo.db
 │   ├── workspace-labels.json            # Shared host-local label catalog
 │   ├── workspace-labels.transaction.json # Recoverable catalog/assignment compound commit
 │   └── icons/                           # Host-local custom project icon images
@@ -189,7 +189,7 @@ Terminal activity contributes to the workspace status bucket **per `workspaceId`
 ## Daemon database
 
 `$PASEO_HOME/paseo.db` is one SQLite file that the daemon opens at startup with `node:sqlite`
-(`packages/server/src/server/database/`). Agent timelines, agent message queues, and MCP Server tokens live here. Each store is a
+(`packages/server/src/server/database/`). Workspaces, agent timelines, agent message queues, and MCP Server tokens live here. Each store is a
 `SchemaModule`: its own table-name prefix and an append-only list of migrations.
 
 - **Migrations.** Startup runs every module's pending migrations in one transaction, so a failed
@@ -560,9 +560,9 @@ workspace together with its owning project.
 
 ## 5. Workspace Registry
 
-**Path:** `$PASEO_HOME/projects/workspaces.v2.json`
+**Path:** the `workspaces` table in [`paseo.db`](#daemon-database), owned by `WorkspaceRegistry`
 
-Array of workspace records. A workspace is a specific working directory within a project, or a standalone Paseo-managed directory when `projectId` is `null`.
+A workspace is a specific working directory within a project, or a standalone Paseo-managed directory when `projectId` is `null`.
 
 | Field                          | Type                                                         | Description                                                                                                                                                                                   |
 | ------------------------------ | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -587,27 +587,38 @@ Array of workspace records. A workspace is a specific working directory within a
 | `pinnedAt`                     | `string \| null` (ISO 8601)                                  | Pinned-to-top-of-sidebar timestamp; null means "not pinned"                                                                                                                                   |
 | `untrustedSource`              | `{ kind: "change_request", forge, number, headRepository }?` | Provenance captured when a cross-repository change request creates the workspace. Missing means repository automation is allowed; explicit setup removes the field.                           |
 
-### Registry file and rollback
+### Storage
 
-`workspaces.v2.json` is the only file the daemon reads and writes for workspaces. On the first start
-after an upgrade the daemon copies every record from `workspaces.json` into it with one atomic write
-and leaves `workspaces.json` as it was. From then on `workspaces.json` is ignored, including when
-`workspaces.v2.json` is empty. A fresh home starts with no file and creates `workspaces.v2.json` on the
-first write.
+Each row holds the whole record as JSON in `record_json`, plus the columns queries filter and sort
+on. The JSON string keeps NUL bytes and lone surrogates intact through `node:sqlite`.
+
+Only active workspaces are cached in memory, because a long-lived host has about a hundred archived
+workspaces for every active one. Archived records are read from SQLite when asked for. Directory
+lookups use expression indexes on the lowercased `cwd` and `worktreeRoot`; `LOWER` folds ASCII only,
+so the indexes narrow candidates and the caller's path comparison decides.
+
+### Import from JSON
+
+The first start with this table imports `workspaces.v2.json`, or `workspaces.json` when a home has
+no v2 file. The rows and an import marker in `workspace_registry_meta` commit together, so a crash
+either leaves the files authoritative or the database authoritative. After the commit the daemon
+renames what it found to `*.migrated` (`*.migrated-2` and up when that name is taken) and writes a
+placeholder object to `workspaces.v2.json`. A fresh home gets the placeholder too. The daemon
+finishes an interrupted rename on the next start and never reads the files again.
 
 A file the daemon cannot parse stops startup with an error that names the file. The daemon never
-starts from an empty registry in its place, because the next write would replace the records on disk.
-If the copy fails, `workspaces.v2.json` is not created and the next start tries again.
+starts from an empty registry in its place.
 
-An older daemon does not know `workspaces.v2.json`. After a downgrade it keeps reading and writing
-`workspaces.json`, so it shows the workspaces as they were at the upgrade and its changes stay there.
-The next upgrade keeps `workspaces.v2.json` and discards those changes. Everything stored on a workspace
-record, including titles, pins, label assignments and archive state, follows the same rule. Agent
-records and `projects.json` are separate files that both daemons read and write.
+The placeholder exists for downgrades. A daemon from before the move expects a list and refuses to
+start, instead of showing an empty host or writing a second registry beside the database. It starts
+again once the backup the placeholder names is copied over `workspaces.v2.json`, with the workspaces
+as they were at the move. Updating again returns to `paseo.db` and ignores what the older daemon
+changed. A home whose `paseo.db` is missing also refuses to start, because the placeholder says the
+records are somewhere the daemon cannot find. The placeholder is only read when the database has no
+import marker, so it does not catch a `paseo.db` copied in from another home.
 
-The split exists because an older daemon parses `projectId` as a required string. A single
-`workspaces.json` holding one `projectId: null` record would load as empty on that daemon, and its
-next write would erase every workspace in the file.
+Anything that copies a home's metadata has to take the workspaces from `paseo.db`
+(`scripts/copy-stored-workspaces.mjs`); copying the JSON files alone copies the placeholder.
 
 > **Opaque-ID invariant:** `workspaceId` is opaque identity, never a filesystem path. Filesystem and git operations take `cwd`/`workspaceDirectory` only — never the id. A compatibility-only first-materialization bootstrap still groups pre-registry agent records by path and Git remote so existing installs retain their legacy records. That grouping never runs against a live registry, and its keys are not runtime project or workspace identity.
 
@@ -624,9 +635,9 @@ fields cannot land half-applied. Workspaces store label names, so a rename and a
 workspace assignments through one serialized compound commit while a recolour is catalog-only; a
 rename onto a name the host already has is refused rather than merged. A prepared
 `workspace-labels.transaction.json` contains both before and after images. The daemon writes the
-catalog and workspace files, then atomically changes the transaction to committed; that phase
+catalog file and the workspace rows, then atomically changes the transaction to committed; that phase
 change is the durable commit point. Recovery rolls prepared transactions back before either
-directory is served. A committed marker proves both data files were already written, so recovery
+directory is served. A committed marker proves the catalog and the rows were already written, so recovery
 only loads the current catalog and retries marker cleanup; it never reapplies stale workspace
 after-images over later registry mutations. A request rejected before the commit point therefore
 cannot take effect after restart. If the live daemon cannot determine or restore the durable state,
