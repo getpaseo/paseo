@@ -4,7 +4,7 @@ import Bot from "lucide-react-native/icons/bot";
 import PackagePlus from "lucide-react-native/icons/package-plus";
 import { SvgXml } from "react-native-svg";
 import { afterEach, describe, expect, it } from "vitest";
-import { replaceProviderSnapshotIcons } from "@/data/provider-icons";
+import { providerSnapshotIcons, replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { useProviderIcon, useProviderIcons, type ProviderIconComponent } from "./provider-icons";
 
 afterEach(cleanup);
@@ -18,7 +18,7 @@ function renderIcon(Component: ProviderIconComponent) {
 }
 
 describe("useProviderIcon", () => {
-  it.each(["devin", "hermes", "kiro", "antigravity"])(
+  it.each(["devin", "hermes", "kiro", "antigravity", "mistral-vibe"])(
     "#7087: %s has a provider mark before a host snapshot arrives",
     (provider) => {
       const Icon = renderHook(() => useProviderIcon(provider)).result.current;
@@ -94,4 +94,56 @@ it("updates collection consumers when their host snapshot arrives", () => {
   expect(result.current(provider)).toBe(Bot);
   act(() => replaceProviderSnapshotIcons(serverId, [{ provider, iconSvg: svg }]));
   expect(renderIcon(result.current(provider))).toMatchObject({ props: { xml: svg } });
+});
+
+it("keeps the stored icon reference when a snapshot repeats the same base provider", () => {
+  replaceProviderSnapshotIcons("repeat", [{ provider: "claude-work", extends: "claude" }]);
+  const first = providerSnapshotIcons.getState().get("repeat")?.get("claude-work");
+
+  replaceProviderSnapshotIcons("repeat", [{ provider: "claude-work", extends: "claude" }]);
+  expect(providerSnapshotIcons.getState().get("repeat")?.get("claude-work")).toBe(first);
+
+  replaceProviderSnapshotIcons("repeat", [{ provider: "claude-work", extends: "codex" }]);
+  expect(providerSnapshotIcons.getState().get("repeat")?.get("claude-work")).toEqual({
+    extends: "codex",
+  });
+});
+
+it("resolves derived built-in and plugin icons per host while giving custom iconSvg precedence", () => {
+  const customSvg = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /></svg>';
+  const pluginSvg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
+  const builtinClaude = renderHook(() => useProviderIcon("claude")).result.current;
+
+  act(() => {
+    replaceProviderSnapshotIcons("work", [
+      { provider: "claude-work", extends: "claude" },
+      { provider: "claude-zai", extends: "claude", iconSvg: customSvg },
+      { provider: "muse-work", extends: "muse", iconSvg: pluginSvg },
+      { provider: "legacy-derived" },
+    ]);
+    replaceProviderSnapshotIcons("other", []);
+  });
+
+  expect(renderHook(() => useProviderIcon("claude-work", "work")).result.current).toBe(
+    builtinClaude,
+  );
+  expect(renderHook(() => useProviderIcons("work")).result.current("claude-work")).toBe(
+    builtinClaude,
+  );
+  expect(renderHook(() => useProviderIcon("claude-work", "other")).result.current).toBe(Bot);
+  expect(renderHook(() => useProviderIcon("legacy-derived", "work")).result.current).toBe(Bot);
+
+  expect(
+    renderIcon(renderHook(() => useProviderIcon("claude-zai", "work")).result.current),
+  ).toMatchObject({ type: SvgXml, props: { xml: customSvg } });
+  expect(
+    renderIcon(renderHook(() => useProviderIcons("work")).result.current("claude-zai")),
+  ).toMatchObject({ type: SvgXml, props: { xml: customSvg } });
+
+  expect(
+    renderIcon(renderHook(() => useProviderIcon("muse-work", "work")).result.current),
+  ).toMatchObject({ type: SvgXml, props: { xml: pluginSvg } });
+  expect(
+    renderIcon(renderHook(() => useProviderIcons("work")).result.current("muse-work")),
+  ).toMatchObject({ type: SvgXml, props: { xml: pluginSvg } });
 });

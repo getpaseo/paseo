@@ -49,6 +49,8 @@ export interface SheetPaneProps {
   opener?: WorkspaceTabTarget | null;
   /** Only the top sheet's pane is focused; a covered one stays as live as the pane under it. */
   isTop: boolean;
+  /** Read outside the sheet's portal, so it arrives with `sheet`. */
+  panelRevision: number;
 }
 
 interface SheetPaneExit {
@@ -62,7 +64,14 @@ const SheetPaneExitContext = createContext<SheetPaneExit | null>(null);
  * A tab shown in a sheet: its header (icon, title, Back, Open as tab, Close), which drags the
  * sheet, over its pane. Every sheet container renders this; only the container differs.
  */
-export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: SheetPaneProps) {
+export function SheetPane({
+  sheet,
+  onClose,
+  onBack,
+  opener = null,
+  isTop,
+  panelRevision,
+}: SheetPaneProps) {
   const { t } = useTranslation();
   const workspace = useWorkspaceRef();
   const host = useSheetPaneHost();
@@ -123,11 +132,6 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
     }),
     [tab],
   );
-  const { buildContent } = host;
-  const content = useMemo(
-    () => buildContent(tabDescriptor, onClose),
-    [buildContent, onClose, tabDescriptor],
-  );
   const exit = useMemo<SheetPaneExit>(() => ({ close: onClose, opener }), [onClose, opener]);
   const isPaneFocused = isTop && host.isWorkspaceFocused;
   useViewedAgent({
@@ -150,7 +154,11 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
           testID="sheet-tab-body"
         >
           <WorkspacePaneContent
-            content={content}
+            tab={tabDescriptor}
+            panelRevision={panelRevision}
+            paneId={null}
+            host="sheet"
+            onCloseCurrentTab={onClose}
             isWorkspaceFocused={host.isWorkspaceFocused}
             isPaneFocused={isPaneFocused}
           />

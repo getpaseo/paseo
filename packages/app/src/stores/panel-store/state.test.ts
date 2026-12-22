@@ -22,6 +22,36 @@ function makePanelState(overrides: Partial<PanelCoreState> = {}): PanelCoreState
   };
 }
 
+it("skips repeated workspace paths while saving real changes", () => {
+  const panels = usePanelStore.getState();
+  const workspace = workspaceRef("repeat-host", "repeat-path-fixture");
+  panels.setExpandedPathsForWorkspace(workspace, [".", "src"]);
+  panels.setDiffCollapsedFoldersForWorkspace(workspace.key, ["src"]);
+  panels.setCollapsedFilePathsForWorkspace(workspace.key, ["file"]);
+  const saved = usePanelStore.getState();
+  panels.setExpandedPathsForWorkspace(workspace, (paths) => [...paths]);
+  panels.setDiffCollapsedFoldersForWorkspace(workspace.key, ["src"]);
+  panels.setCollapsedFilePathsForWorkspace(workspace.key, ["file"]);
+  expect(usePanelStore.getState()).toBe(saved);
+  panels.setExpandedPathsForWorkspace(workspace, ["."]);
+  panels.setDiffCollapsedFoldersForWorkspace(workspace.key, ["lib"]);
+  panels.setCollapsedFilePathsForWorkspace(workspace.key, ["other"]);
+  const changed = usePanelStore.getState();
+  expect(changed.diffCollapsedFoldersByWorkspace[workspace.key]).toEqual(["lib"]);
+  expect(changed.collapsedFilePathsByWorkspace[workspace.key]).toEqual(["other"]);
+  expect(usePanelStore.getState().expandedPathsByWorkspace[workspace.key]).toEqual(["."]);
+});
+
+it("drops the legacy expanded-paths key even when the paths are unchanged", () => {
+  const workspace = workspaceRef("repeat-host", "legacy-path-fixture");
+  const legacyKey = `workspace:${workspace.workspaceId}`;
+  usePanelStore.setState({
+    expandedPathsByWorkspace: { [workspace.key]: ["."], [legacyKey]: ["src"] },
+  });
+  usePanelStore.getState().setExpandedPathsForWorkspace(workspace, ["."]);
+  expect(usePanelStore.getState().expandedPathsByWorkspace).toEqual({ [workspace.key]: ["."] });
+});
+
 describe("panel-store migration", () => {
   it("defaults hidden-file visibility to showing hidden files", () => {
     const state = migratePanelState({}, 10);

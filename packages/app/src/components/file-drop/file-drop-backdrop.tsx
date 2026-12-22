@@ -24,7 +24,7 @@ export function FileDropBackdrop() {
   const animatedStyle = useAnimatedStyle(() => {
     const active = isDragging?.value && hasSink?.value && !suppressed?.value;
     return { opacity: withTiming(active ? 1 : 0, { duration: 150 }) };
-  });
+  }, [isDragging, hasSink, suppressed]);
 
   const overlayStyle = useMemo(() => [positionStyles.overlay, animatedStyle], [animatedStyle]);
 

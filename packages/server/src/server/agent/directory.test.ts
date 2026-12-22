@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { buildStoredAgentPayload } from "./agent-projections.js";
+import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import { AgentStorage } from "./agent-storage.js";
 import {
   AgentDirectory,
@@ -66,7 +66,7 @@ beforeEach(async () => {
     },
     projectStored: (record, providers) => {
       projected.push(record.id);
-      return buildStoredAgentPayload(record, providers, (_provider, own) => own ?? {});
+      return projectTestStoredAgent(record, { validProviders: providers });
     },
     isProviderVisible: () => true,
     registeredProviders: () => registeredProviders,
@@ -91,21 +91,22 @@ test("paging candidates only project the selected stored row, once per request",
 
 test("archived status priorities match projected rows without projecting the archive", async () => {
   const record = (await storage.get("visible"))!;
-  for (const [lastStatus, attentionReason] of [
-    ["idle", "permission"],
-    ["error", "error"],
-    ["running", null],
-    ["initializing", null],
-    ["closed", null],
+  for (const [lastStatus, attentionReason, requiresAttention] of [
+    ["idle", "permission", true],
+    ["idle", "permission", false],
+    ["error", "error", true],
+    ["running", null, false],
+    ["initializing", null, false],
+    ["closed", null, false],
   ] as const) {
     const stored = {
       ...record,
       archivedAt: NOW,
       lastStatus,
       attentionReason,
-      requiresAttention: attentionReason !== null,
+      requiresAttention,
     };
-    const full = buildStoredAgentPayload(stored, ["codex"], (_, own) => own ?? {});
+    const full = projectTestStoredAgent(stored, { validProviders: ["codex"] });
     expect(
       candidateStatusPriority({
         stored,
@@ -316,7 +317,7 @@ async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promi
         throw new Error("No live agents");
       },
       projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex", "claude"], (_provider, own) => own ?? {}),
+        projectTestStoredAgent(record, { validProviders: ["codex", "claude"] }),
       isProviderVisible: () => true,
       registeredProviders: () => ["codex", "claude"],
     });
@@ -476,8 +477,7 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       projectLive: () => {
         throw new Error("No live agents");
       },
-      projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+      projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
       isProviderVisible: () => true,
       registeredProviders: () => ["codex", "claude"],
     });

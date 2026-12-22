@@ -540,6 +540,10 @@ export function normalizeHostSectionSlug(value: string): HostSectionSlug | null 
   return LEGACY_HOST_SECTION_SLUGS[value] ?? null;
 }
 
+export function isSettingsPathname(pathname: string | null | undefined): boolean {
+  return pathname === "/settings" || Boolean(pathname?.startsWith("/settings/"));
+}
+
 export function buildSettingsRoute() {
   return "/settings" as const;
 }

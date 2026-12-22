@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import type { AgentFileExplorerState, ExplorerDirectory } from "@/stores/session-store";
 
 export const DIRECTORY_LISTING_INVALIDATED = Symbol("directory-listing-invalidated");
@@ -9,6 +10,24 @@ export type DirectoryListingResult =
 type UpdateExplorerState = (
   update: (state: AgentFileExplorerState) => AgentFileExplorerState,
 ) => AgentFileExplorerState | null;
+
+function reuseUnchangedEntries(
+  previous: ExplorerDirectory | undefined,
+  listing: ExplorerDirectory,
+): ExplorerDirectory {
+  if (previous === listing) return listing;
+  if (
+    !previous ||
+    previous.path !== listing.path ||
+    previous.entries.length !== listing.entries.length
+  )
+    return listing;
+  const unchanged = listing.entries.every((entry, index) =>
+    shallow(entry, previous.entries[index]),
+  );
+  if (!unchanged) return listing;
+  return { ...listing, entries: previous.entries };
+}
 
 function pushHistory(history: string[], path: string): string[] {
   const normalizedHistory = history.length === 0 ? ["."] : history;
@@ -46,11 +65,12 @@ export async function loadExplorerDirectory({
   if (!initial) return null;
   const generation = initial.listingGeneration;
   try {
-    const directory = await listDirectory();
+    let directory = await listDirectory();
     let accepted = false;
     updateState((state) => {
       if (state.listingGeneration !== generation) return state;
       accepted = true;
+      directory = reuseUnchangedEntries(state.directories.get(directory.path), directory);
       const directories = new Map(state.directories);
       directories.set(directory.path, directory);
       return { ...state, directories, isLoading: false, lastError: null, pendingRequest: null };

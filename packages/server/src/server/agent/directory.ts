@@ -12,6 +12,7 @@ import { resolveStoredAgentUpdatedAt } from "../persistence-hooks.js";
 import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
+import { projectStoredAttention } from "./agent-projections.js";
 import {
   AGENT_STATUS_SORT_ORDER,
   compareAgentListItems,
@@ -59,8 +60,7 @@ export function candidateStatusPriority(candidate: AgentDirectoryCandidate): num
     const record = candidate.stored;
     return getAgentStatusPriority({
       status: record.lastStatus,
-      requiresAttention: record.requiresAttention,
-      attentionReason: record.attentionReason,
+      ...projectStoredAttention(record),
     });
   }
   const agent = candidateSnapshot(candidate);
