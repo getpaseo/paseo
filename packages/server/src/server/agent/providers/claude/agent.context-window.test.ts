@@ -440,7 +440,7 @@ test("isolates learned context window caches across distinct registered Claude p
       resolveBinary: async () => process.execPath,
       runtimeSettings: identicalRuntimeSettings,
       providerInstance: { id: "claude-profile-a", label: "Claude Profile A", extends: "claude" },
-      contextWindowCacheDir: cacheDir,
+      providerCacheDir: cacheDir,
       queryFactory: ({ prompt, options }) =>
         contextQuery({
           runtimeModel: options.model ?? sharedModel,
@@ -452,7 +452,7 @@ test("isolates learned context window caches across distinct registered Claude p
       resolveBinary: async () => process.execPath,
       runtimeSettings: identicalRuntimeSettings,
       providerInstance: { id: "claude-profile-b", label: "Claude Profile B", extends: "claude" },
-      contextWindowCacheDir: cacheDir,
+      providerCacheDir: cacheDir,
       queryFactory: ({ prompt, options }) =>
         contextQuery({
           runtimeModel: options.model ?? sharedModel,
@@ -471,7 +471,7 @@ test("isolates learned context window caches across distinct registered Claude p
     // Second daemon lifetime: recreate BOTH profiles through buildProviderRegistry with
     // identical launch settings — providerInstance.id alone must keep their caches isolated.
     const registry = buildProviderRegistry(createTestLogger(), {
-      claudeContextWindowCacheDir: cacheDir,
+      providerCacheDir: cacheDir,
       providerOverrides: {
         "claude-profile-a": {
           extends: "claude",
@@ -510,7 +510,7 @@ test("isolates learned context window caches across distinct registered Claude p
       resolveBinary: async () => process.execPath,
       runtimeSettings: identicalRuntimeSettings,
       providerInstance: { id: "claude-profile-a", label: "Claude Profile A", extends: "claude" },
-      contextWindowCacheDir: cacheDir,
+      providerCacheDir: cacheDir,
       queryFactory: ({ prompt, options }) =>
         contextQuery({
           runtimeModel: options.model ?? sharedModel,
@@ -522,7 +522,7 @@ test("isolates learned context window caches across distinct registered Claude p
       resolveBinary: async () => process.execPath,
       runtimeSettings: identicalRuntimeSettings,
       providerInstance: { id: "claude-profile-b", label: "Claude Profile B", extends: "claude" },
-      contextWindowCacheDir: cacheDir,
+      providerCacheDir: cacheDir,
       queryFactory: ({ prompt, options }) =>
         contextQuery({
           runtimeModel: options.model ?? sharedModel,

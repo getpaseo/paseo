@@ -26,13 +26,23 @@ export function isClaudeEffortLevel(value: unknown): value is ClaudeEffortLevel 
   return typeof value === "string" && CLAUDE_EFFORT_LEVEL_SET.has(value);
 }
 
+export const CLAUDE_MODEL_FAMILIES = ["mythos", "fable", "opus", "sonnet", "haiku"] as const;
+
+export type ClaudeModelFamily = (typeof CLAUDE_MODEL_FAMILIES)[number];
+
+const CLAUDE_FAMILY_LABELS: Record<ClaudeModelFamily, string> = {
+  mythos: "Mythos",
+  fable: "Fable",
+  opus: "Opus",
+  sonnet: "Sonnet",
+  haiku: "Haiku",
+};
+
+const CLAUDE_FAMILY_PATTERN = CLAUDE_MODEL_FAMILIES.join("|");
+
 export const STANDARD_BUILT_IN_CLAUDE_ALIASES: ReadonlySet<string> = new Set([
   "default",
-  "opus",
-  "fable",
-  "sonnet",
-  "haiku",
-  "mythos",
+  ...CLAUDE_MODEL_FAMILIES,
 ]);
 
 const CLAUDE_EFFORT_LEVELS = {
@@ -511,9 +521,7 @@ export function normalizeClaudeManifestModelId(value: string | null | undefined)
     return trimmed;
   }
 
-  const singleSegmentMatch = trimmed.match(
-    /^(?:claude[-_ ])?(mythos|fable|opus|sonnet|haiku)[-_ ]+(\d+)(?:\[1m\])?(?:[-_ ]+\d{8})?(?:\[1m\])?$/i,
-  );
+  const singleSegmentMatch = trimmed.match(CLAUDE_SINGLE_SEGMENT_ID_RE);
   if (singleSegmentMatch) {
     return normalizeSingleSegmentClaudeModelId(
       singleSegmentMatch[1],
@@ -522,9 +530,7 @@ export function normalizeClaudeManifestModelId(value: string | null | undefined)
     );
   }
 
-  const runtimeMatch = trimmed.match(
-    /^(?:claude[-_ ])?(mythos|fable|opus|sonnet|haiku)[-_ ]+(\d+)[-.](\d+)(?:\[1m\])?(?:[-_ ]+\d{8})?(?:\[1m\])?$/i,
-  );
+  const runtimeMatch = trimmed.match(CLAUDE_MAJOR_MINOR_ID_RE);
   if (!runtimeMatch) {
     return null;
   }
@@ -553,9 +559,7 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
   }
 
   // Keep the numeric suffix intact so the manifest decides whether it dates a release.
-  const runtimeId = value.match(
-    /claude[-_ ](?:mythos|fable|opus|sonnet|haiku)[-_ ]+\d+(?:[-.]\d+)?/i,
-  )?.[0];
+  const runtimeId = value.match(CLAUDE_EMBEDDED_RUNTIME_ID_RE)?.[0];
   if (!runtimeId) {
     return null;
   }
@@ -577,22 +581,32 @@ export function getClaudeCustomModelThinkingOptions(): AgentSelectOption[] {
   });
 }
 
-const CLAUDE_FAMILY_LABELS: Record<string, string> = {
-  mythos: "Mythos",
-  fable: "Fable",
-  opus: "Opus",
-  sonnet: "Sonnet",
-  haiku: "Haiku",
-};
+const CLAUDE_SINGLE_SEGMENT_ID_RE = new RegExp(
+  `^(?:claude[-_ ])?(${CLAUDE_FAMILY_PATTERN})[-_ ]+(\\d+)(?:\\[1m\\])?(?:[-_ ]+\\d{8})?(?:\\[1m\\])?$`,
+  "i",
+);
 
-const CLAUDE_FAMILY_VERSION_RE =
-  /(?:^|[./:])claude[-_ ](mythos|fable|opus|sonnet|haiku)[-_ ](\d+)(?:[-.](\d{1,2})(?=$|[-_ @[]|v\d))?(?:(?:[-_ ]|@)\d{8})?(?:[-_ ]v\d+(?::\d+)?)?(?:\[1m\])?$/i;
+const CLAUDE_MAJOR_MINOR_ID_RE = new RegExp(
+  `^(?:claude[-_ ])?(${CLAUDE_FAMILY_PATTERN})[-_ ]+(\\d+)[-.](\\d+)(?:\\[1m\\])?(?:[-_ ]+\\d{8})?(?:\\[1m\\])?$`,
+  "i",
+);
 
-const STANDARD_FIRST_PARTY_CLAUDE_ID_RE =
-  /^claude-(?:mythos|fable|opus|sonnet|haiku)-\d+(?:-\d{1,2})?(?:-\d{8})?(?:\[1m\])?$/;
+const CLAUDE_EMBEDDED_RUNTIME_ID_RE = new RegExp(
+  `claude[-_ ](?:${CLAUDE_FAMILY_PATTERN})[-_ ]+\\d+(?:[-.]\\d+)?`,
+  "i",
+);
+
+const CLAUDE_FAMILY_VERSION_RE = new RegExp(
+  `(?:^|[./:])claude[-_ ](${CLAUDE_FAMILY_PATTERN})[-_ ](\\d+)(?:[-.](\\d{1,2})(?=$|[-_ @[]|v\\d))?(?:(?:[-_ ]|@)\\d{8})?(?:[-_ ]v\\d+(?::\\d+)?)?(?:\\[1m\\])?$`,
+  "i",
+);
+
+const STANDARD_FIRST_PARTY_CLAUDE_ID_RE = new RegExp(
+  `^claude-(?:${CLAUDE_FAMILY_PATTERN})-\\d+(?:-\\d{1,2})?(?:-\\d{8})?(?:\\[1m\\])?$`,
+);
 
 export interface ParsedClaudeFamilyVersion {
-  family: string;
+  family: ClaudeModelFamily;
   major: number;
   minor: number | null;
   hasOneMillionSuffix: boolean;
@@ -608,7 +622,7 @@ export function parseClaudeFamilyVersion(id: string): ParsedClaudeFamilyVersion 
     return null;
   }
   return {
-    family: match[1].toLowerCase(),
+    family: match[1].toLowerCase() as ClaudeModelFamily,
     major: Number(match[2]),
     minor: match[3] !== undefined ? Number(match[3]) : null,
     hasOneMillionSuffix: trimmed.toLowerCase().endsWith("[1m]"),

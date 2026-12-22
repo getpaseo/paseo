@@ -11,6 +11,7 @@ import { STANDARD_BUILT_IN_CLAUDE_ALIASES, findClaudeManifestEntry } from "./mod
 
 const STORE_VERSION = 1 as const;
 const MAX_LEARNED_WINDOWS = 128;
+const CLAUDE_CONTEXT_WINDOWS_SUBDIR = "claude-context-windows";
 
 const PersistedContextWindowsSchema = z
   .object({
@@ -24,11 +25,11 @@ const PersistedContextWindowsSchema = z
  * profiles each own a single writer and never overwrite or leak each other's learned limits.
  */
 export function resolveClaudeContextWindowCachePath(input: {
-  cacheDir: string | undefined;
+  providerCacheDir: string | undefined;
   profileId: string;
   runtimeSettings?: ProviderRuntimeSettings;
 }): string | undefined {
-  if (!input.cacheDir) {
+  if (!input.providerCacheDir) {
     return undefined;
   }
   const sortedEnv = input.runtimeSettings?.env
@@ -38,7 +39,7 @@ export function resolveClaudeContextWindowCachePath(input: {
     .update(JSON.stringify([input.profileId, input.runtimeSettings?.command ?? null, sortedEnv]))
     .digest("hex")
     .slice(0, 16);
-  return path.join(input.cacheDir, `${scopeHash}.json`);
+  return path.join(input.providerCacheDir, CLAUDE_CONTEXT_WINDOWS_SUBDIR, `${scopeHash}.json`);
 }
 
 /**
@@ -47,8 +48,6 @@ export function resolveClaudeContextWindowCachePath(input: {
  */
 export class ClaudeContextWindowStore {
   private readonly windows = new Map<string, number>();
-  private readonly pendingStartupWrites = new Set<string>();
-  private loaded = false;
   private readonly loadPromise: Promise<void>;
   private writeLane: Promise<void> = Promise.resolve();
 
@@ -56,12 +55,7 @@ export class ClaudeContextWindowStore {
     private readonly filePath: string | undefined,
     private readonly logger: Logger,
   ) {
-    if (filePath) {
-      this.loadPromise = this.loadFromDisk(filePath);
-    } else {
-      this.loaded = true;
-      this.loadPromise = Promise.resolve();
-    }
+    this.loadPromise = filePath ? this.loadFromDisk(filePath) : Promise.resolve();
   }
 
   async ready(): Promise<void> {
@@ -104,9 +98,6 @@ export class ClaudeContextWindowStore {
     if (this.windows.get(trimmed) === normalizedTokens) {
       return false;
     }
-    if (!this.loaded) {
-      this.pendingStartupWrites.add(trimmed);
-    }
     // Refresh insertion order so pruning evicts the least-recently-updated entries.
     this.windows.delete(trimmed);
     this.windows.set(trimmed, normalizedTokens);
@@ -123,43 +114,37 @@ export class ClaudeContextWindowStore {
   }
 
   private async loadFromDisk(filePath: string): Promise<void> {
+    let raw: string;
     try {
-      let raw: string;
-      try {
-        raw = await readFile(filePath, "utf8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-          this.logger.warn(
-            { err: error, filePath },
-            "Failed to read Claude learned context windows cache; starting empty",
-          );
-        }
-        return;
-      }
-
-      try {
-        const parsed = PersistedContextWindowsSchema.safeParse(JSON.parse(raw));
-        if (!parsed.success) {
-          this.logger.warn(
-            { filePath, issues: parsed.error.issues.length },
-            "Ignoring invalid Claude learned context windows cache",
-          );
-          return;
-        }
-        for (const [modelId, tokens] of Object.entries(parsed.data.windows)) {
-          if (this.pendingStartupWrites.has(modelId)) continue;
-          this.windows.set(modelId, tokens);
-        }
-        this.prune();
-      } catch (error) {
+      raw = await readFile(filePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
         this.logger.warn(
           { err: error, filePath },
-          "Failed to parse Claude learned context windows cache; starting empty",
+          "Failed to read Claude learned context windows cache; starting empty",
         );
       }
-    } finally {
-      this.loaded = true;
-      this.pendingStartupWrites.clear();
+      return;
+    }
+
+    try {
+      const parsed = PersistedContextWindowsSchema.safeParse(JSON.parse(raw));
+      if (!parsed.success) {
+        this.logger.warn(
+          { filePath, issues: parsed.error.issues.length },
+          "Ignoring invalid Claude learned context windows cache",
+        );
+        return;
+      }
+      for (const [modelId, tokens] of Object.entries(parsed.data.windows)) {
+        this.windows.set(modelId, tokens);
+      }
+      this.prune();
+    } catch (error) {
+      this.logger.warn(
+        { err: error, filePath },
+        "Failed to parse Claude learned context windows cache; starting empty",
+      );
     }
   }
 

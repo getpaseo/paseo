@@ -1,9 +1,5 @@
-import type {
-  AgentModelDefinition,
-  AgentOptionControl,
-  AgentOptionToggleControl,
-} from "../../agent-sdk-types.js";
-import { resolveClaudeModelCapabilities } from "./models.js";
+import type { AgentOptionControl, AgentOptionToggleControl } from "../../agent-sdk-types.js";
+import type { ClaudeModelCapabilities } from "./models.js";
 
 export const CLAUDE_FAST_MODE_CONTROL: AgentOptionToggleControl = {
   type: "toggle",
@@ -22,19 +18,10 @@ const CLAUDE_ULTRACODE_CONTROL: AgentOptionToggleControl = {
   icon: "Workflow",
 };
 
-export function claudeModelSupportsFastMode(
-  modelId: string | null | undefined,
-  catalogModels?: readonly AgentModelDefinition[] | null,
-): boolean {
-  return resolveClaudeModelCapabilities(modelId, { catalogModels }).supportsFastMode;
-}
-
 export function buildClaudeControls(
-  modelId: string | null | undefined,
+  capabilities: Pick<ClaudeModelCapabilities, "supportsFastMode" | "supportsUltracode">,
   independentUltracode: boolean,
-  catalogModels?: readonly AgentModelDefinition[] | null,
 ): AgentOptionControl[] {
-  const capabilities = resolveClaudeModelCapabilities(modelId, { catalogModels });
   return [
     ...(capabilities.supportsFastMode ? [{ ...CLAUDE_FAST_MODE_CONTROL }] : []),
     ...(independentUltracode && capabilities.supportsUltracode

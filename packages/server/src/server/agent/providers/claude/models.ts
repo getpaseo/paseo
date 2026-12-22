@@ -7,6 +7,7 @@ import type { ClaudeDiscoveryResult, DiscoveredClaudeModel } from "./model-disco
 import {
   CLAUDE_DEFAULT_THINKING_OPTION_ID,
   CLAUDE_DISABLED_THINKING_OPTION_ID,
+  CLAUDE_MODEL_FAMILIES,
   STANDARD_BUILT_IN_CLAUDE_ALIASES,
   type ClaudeEffortLevel,
   buildClaudeCompatAliasDefinitions,
@@ -39,7 +40,10 @@ const CLAUDE_SETTINGS_MODEL_ENV_KEYS = [
 ] as const;
 
 const GENERIC_DEFAULT_LABEL_RE = /^default(?:\s*\([^)]*\))?$/i;
-const GENERIC_BARE_FAMILY_LABEL_RE = /^(?:claude\s+)?(?:opus|sonnet|haiku|fable|mythos)$/i;
+const GENERIC_BARE_FAMILY_LABEL_RE = new RegExp(
+  `^(?:claude\\s+)?(?:${CLAUDE_MODEL_FAMILIES.join("|")})$`,
+  "i",
+);
 const DATED_FIRST_PARTY_SUFFIX_RE = /^(.+)-\d{8}(\[1m\])?$/i;
 const FIRST_PARTY_API_BASE_URL_RE = /^https:\/\/api\.anthropic\.com\/?$/i;
 const FAST_MODE_ENV_BLOCKED_REASONS = new Set(["disabled_by_env", "not_first_party"]);
@@ -60,7 +64,6 @@ export interface ClaudeSettingsCatalogInfo {
 
 export interface SynthesizeClaudeCatalogInput {
   discovery: ClaudeDiscoveryResult;
-  claudeCodeVersion?: string;
   learnedContextWindows?: ReadonlyMap<string, number>;
   isCustomGatewayEnv?: boolean;
   hasRestrictedSettings?: boolean;
@@ -208,7 +211,8 @@ function createSynthesisContext(
   input: SynthesizeClaudeCatalogInput,
   deduped: readonly MergedDiscoveredRow[],
 ): CatalogSynthesisContext {
-  const { discovery, claudeCodeVersion, learnedContextWindows } = input;
+  const { discovery, learnedContextWindows } = input;
+  const claudeCodeVersion = discovery.claudeCodeVersion;
   const hasExplicitOverflow = discovery.models.some((row) => row.overflow === true);
   const hasCapabilityMetadata = discovery.models.some(rowCarriesCapabilityMetadata);
   const isFirstParty = discovery.apiProvider === "firstParty";

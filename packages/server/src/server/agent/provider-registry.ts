@@ -182,8 +182,8 @@ export interface BuildProviderRegistryOptions {
   isDev?: boolean;
   ompRuntime?: OmpRuntime;
   openCodeBridge?: OpenCodeBridge;
-  /** Optional directory for per-profile persisted Claude context window caches. */
-  claudeContextWindowCacheDir?: string;
+  /** Optional provider-neutral cache root directory; providers choose their own subdirectories. */
+  providerCacheDir?: string;
   /** Instance hooks of built-in providers, by provider id. */
   builtinInstanceHooks?: Record<string, ProviderInstanceHooks>;
   /** Where instance directories and secrets live. Without it, instances are not configurable. */
@@ -192,7 +192,7 @@ export interface BuildProviderRegistryOptions {
 
 interface ProviderClientFactoryOptions extends Pick<
   BuildProviderRegistryOptions,
-  "workspaceGitService" | "managedProcesses" | "ompRuntime" | "claudeContextWindowCacheDir"
+  "workspaceGitService" | "managedProcesses" | "ompRuntime" | "providerCacheDir"
 > {
   openCodeBridge?: OpenCodeBridge;
   providerInstance?: ProviderInstanceIdentity;
@@ -253,7 +253,7 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
       logger,
       runtimeSettings,
       providerInstance: options?.providerInstance,
-      contextWindowCacheDir: options?.claudeContextWindowCacheDir,
+      providerCacheDir: options?.providerCacheDir,
     }),
   codex: (logger, runtimeSettings, options) =>
     new CodexAppServerAgentClient(logger, runtimeSettings, {
@@ -946,7 +946,7 @@ function registerBuiltinProviders(
     | "managedProcesses"
     | "ompRuntime"
     | "openCodeBridge"
-    | "claudeContextWindowCacheDir"
+    | "providerCacheDir"
     | "isDev"
     | "builtinInstanceHooks"
   >,
@@ -974,7 +974,7 @@ function registerBuiltinProviders(
           managedProcesses: options.managedProcesses,
           ompRuntime: options.ompRuntime,
           openCodeBridge: options.openCodeBridge,
-          claudeContextWindowCacheDir: options.claudeContextWindowCacheDir,
+          providerCacheDir: options.providerCacheDir,
           providerInstance,
         }),
     });
@@ -1278,7 +1278,7 @@ export function buildProviderRegistry(
     managedProcesses: options?.managedProcesses,
     ompRuntime: options?.ompRuntime,
     openCodeBridge: options?.openCodeBridge,
-    claudeContextWindowCacheDir: options?.claudeContextWindowCacheDir,
+    providerCacheDir: options?.providerCacheDir,
     isDev: options?.isDev === true,
     builtinInstanceHooks: options?.builtinInstanceHooks,
   });

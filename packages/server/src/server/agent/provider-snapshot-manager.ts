@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import type { Logger } from "pino";
@@ -351,7 +351,7 @@ export class ProviderSnapshotManager {
   readonly installations: ProviderInstallations;
   private pluginProvidersSettled = false;
   private readonly catalogCache: ProviderCatalogCache | null;
-  private readonly claudeContextWindowCacheDir?: string;
+  private readonly providerCacheDir?: string;
   private readonly refreshSchedule: ProviderRefreshSchedule | null;
 
   constructor(options: ProviderSnapshotManagerOptions) {
@@ -360,8 +360,8 @@ export class ProviderSnapshotManager {
     this.catalogCache = options.catalogCachePath
       ? new ProviderCatalogCache(options.catalogCachePath, this.logger)
       : null;
-    this.claudeContextWindowCacheDir = options.catalogCachePath
-      ? join(dirname(options.catalogCachePath), "claude-context-windows")
+    this.providerCacheDir = options.catalogCachePath
+      ? dirname(options.catalogCachePath)
       : undefined;
     this.pluginProviders = new PluginAgentClientRegistry(
       options.logger.child({ module: "plugin-providers" }),
@@ -1344,7 +1344,7 @@ export class ProviderSnapshotManager {
       workspaceGitService: this.workspaceGitService,
       managedProcesses: this.managedProcesses,
       openCodeBridge: this.openCodeBridge,
-      claudeContextWindowCacheDir: this.claudeContextWindowCacheDir,
+      providerCacheDir: this.providerCacheDir,
       instanceStorage: this.instanceStorage,
       isDev: this.isDev,
     });

@@ -5494,4 +5494,114 @@ describe("peek", () => {
       manager.destroy();
     }
   });
+
+  test("prevents a superseded overlapping Claude probe from overwriting published controls and session guards", async () => {
+    const configDir = createWorkspaceDirectories(1, "claude-overlap")[0]!;
+    let releaseOlderProbe!: () => void;
+    let markOlderProbeStarted!: () => void;
+    const olderProbePending = new Promise<void>((finish) => {
+      releaseOlderProbe = finish;
+    });
+    const olderProbeStarted = new Promise<void>((finish) => {
+      markOlderProbeStarted = finish;
+    });
+    let discoveryCalls = 0;
+
+    const claudeClient = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      resolveBinary: async () => process.execPath,
+      resolveVersion: async () => "2.1.400",
+      discoverModels: async () => {
+        const call = ++discoveryCalls;
+        if (call === 1) {
+          markOlderProbeStarted();
+          await olderProbePending;
+          return {
+            claudeCodeVersion: "2.1.400",
+            apiProvider: "firstParty",
+            models: [
+              {
+                value: "default",
+                resolvedModel: "claude-opus-5-7",
+                displayName: "Opus 5.7",
+                description: "Superseded probe with Fast Mode",
+                supportsEffort: true,
+                supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+                supportsFastMode: true,
+                supportsThinkingOff: false,
+              },
+            ],
+          };
+        }
+        return {
+          claudeCodeVersion: "2.1.400",
+          apiProvider: "firstParty",
+          models: [
+            {
+              value: "default",
+              resolvedModel: "claude-opus-5-7",
+              displayName: "Opus 5.7",
+              description: "Newer manual refresh without Fast Mode",
+              supportsEffort: true,
+              supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+              supportsFastMode: false,
+              supportsThinkingOff: false,
+            },
+          ],
+        };
+      },
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: { claude: claudeClient },
+      providerOverrides: {
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+        pi: { enabled: false },
+        omp: { enabled: false },
+      },
+    });
+    try {
+      // Probe 1 starts and blocks before returning Fast Mode enabled.
+      const olderLoad = manager.getProvider({ provider: "claude", wait: true });
+      await olderProbeStarted;
+
+      // Probe 2 (manual refresh) supersedes probe 1 and publishes Fast Mode disabled first.
+      await manager.refreshSettingsSnapshot({ providers: ["claude"] });
+      expect(discoveryCalls).toBe(2);
+
+      // Now let the superseded older probe finish last.
+      releaseOlderProbe();
+      await olderLoad;
+
+      // Picker, draft controls, and session guards must all keep probe 2 (no Fast Mode).
+      const published = await manager.getProvider({ provider: "claude", wait: true });
+      expect(published.models?.[0]?.metadata?.supportsFastMode).toBeUndefined();
+
+      const controls = await claudeClient.listControls({
+        provider: "claude",
+        cwd: configDir,
+        model: "claude-opus-5-7",
+      });
+      expect(controls.controls.map((c) => c.key)).toEqual(["ultracode"]);
+
+      const session = await claudeClient.createSession({
+        provider: "claude",
+        cwd: configDir,
+        model: "claude-opus-5-7",
+        providerOptions: { fast_mode: true },
+      });
+      try {
+        expect(session.openOptionsPatch).toEqual({ fast_mode: false });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      releaseOlderProbe();
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
 });

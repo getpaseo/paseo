@@ -1108,7 +1108,6 @@ describe("Claude discovery-first catalog synthesis", () => {
   it("synthesizes first-party OAuth 15-row discovery with dedupe, overflow legacy, manifest overlay, and [1m] siblings", () => {
     const models = synthesizeDiscoveredClaudeCatalog({
       discovery: oauth21354Discovery,
-      claudeCodeVersion: "2.1.354",
     });
     expect(models).not.toBeNull();
     if (!models) throw new Error("Expected synthesized catalog");
@@ -1168,7 +1167,6 @@ describe("Claude discovery-first catalog synthesis", () => {
 
   it("folds older version-filtered manifest rows as legacy on first-party 5-row API-key alias discovery", () => {
     const models = synthesizeDiscoveredClaudeCatalog({
-      claudeCodeVersion: "2.1.354",
       discovery: {
         claudeCodeVersion: "2.1.354",
         apiProvider: "firstParty",
@@ -1243,7 +1241,6 @@ describe("Claude discovery-first catalog synthesis", () => {
 
   it("suppresses Fast Mode across 5-row legacy fallback rows when fast_mode_disabled_reason blocks the environment", () => {
     const models = synthesizeDiscoveredClaudeCatalog({
-      claudeCodeVersion: "2.1.354",
       discovery: {
         claudeCodeVersion: "2.1.354",
         apiProvider: "firstParty",
@@ -1325,7 +1322,6 @@ describe("Claude discovery-first catalog synthesis", () => {
 
   it("preserves Bedrock and Vertex native IDs, ranks legacy by family version, and never injects first-party rows", () => {
     const bedrockModels = synthesizeDiscoveredClaudeCatalog({
-      claudeCodeVersion: "2.1.354",
       discovery: {
         claudeCodeVersion: "2.1.354",
         apiProvider: "bedrock",
@@ -1391,7 +1387,6 @@ describe("Claude discovery-first catalog synthesis", () => {
     expect(bedrockModels?.some((m) => m.id.endsWith("[1m]"))).toBe(false);
 
     const vertexModels = synthesizeDiscoveredClaudeCatalog({
-      claudeCodeVersion: "2.1.354",
       discovery: {
         claudeCodeVersion: "2.1.354",
         apiProvider: "vertex",
@@ -1436,7 +1431,6 @@ describe("Claude discovery-first catalog synthesis", () => {
 
   it("preserves restricted custom gateway / modelPicker.options verbatim with zero native leakage (#8321)", () => {
     const models = synthesizeDiscoveredClaudeCatalog({
-      claudeCodeVersion: "2.1.354",
       hasRestrictedSettings: true,
       isCustomGatewayEnv: true,
       discovery: {
@@ -1484,7 +1478,6 @@ describe("Claude discovery-first catalog synthesis", () => {
 
   it("does not inject older manifest rows when a restricted alias subset omits built-in families", () => {
     const models = synthesizeDiscoveredClaudeCatalog({
-      claudeCodeVersion: "2.1.354",
       discovery: {
         claudeCodeVersion: "2.1.354",
         apiProvider: "firstParty",
@@ -1515,7 +1508,6 @@ describe("Claude discovery-first catalog synthesis", () => {
 
   it("demotes claude-opus-5-6 to legacy via family-version rank when a day-0 model arrives without overflow", () => {
     const models = synthesizeDiscoveredClaudeCatalog({
-      claudeCodeVersion: "2.1.400",
       discovery: {
         claudeCodeVersion: "2.1.400",
         apiProvider: "bedrock",
