@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -67,17 +67,38 @@ async function expectDesktopReloadsAfterRendererIsTerminated(desktop) {
     .toBe("Desktop ready");
 }
 
-function findMainWindowRendererPid() {
+function findMainWindowRendererPid(rootPid) {
   if (process.platform !== "linux") return null;
-  for (const entry of readdirSync("/proc")) {
-    if (!/^\d+$/.test(entry)) continue;
-    try {
-      const cmdline = readFileSync(`/proc/${entry}/cmdline`, "utf8");
-      if (cmdline.includes("--type=renderer") && cmdline.includes("--paseo-w")) {
-        return Number(entry);
+  if (!rootPid) {
+    throw new Error("Cannot find the main window renderer without the desktop process id");
+  }
+  const psOutput = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" });
+  const childrenByParent = new Map();
+  for (const line of psOutput.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    const children = childrenByParent.get(ppid);
+    if (children) children.push(pid);
+    else childrenByParent.set(ppid, [pid]);
+  }
+  const queue = [rootPid];
+  const seen = new Set(queue);
+  while (queue.length > 0) {
+    const parent = queue.shift();
+    for (const child of childrenByParent.get(parent) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      queue.push(child);
+      try {
+        const cmdline = readFileSync(`/proc/${child}/cmdline`, "utf8");
+        if (cmdline.includes("--type=renderer") && cmdline.includes("--paseo-w")) {
+          return child;
+        }
+      } catch {
+        // Process exited while scanning.
       }
-    } catch {
-      // Process exited while scanning.
     }
   }
   return null;
@@ -142,12 +163,36 @@ async function expectDesktopSurvivesRendererKillDuringFirstLoad() {
   desktop.stderr.on("data", (chunk) => {
     stderr += chunk;
   });
+  const deadline = Date.now() + 15_000;
+  let rejectFirstRequest;
+  const firstRequestFailure = new Promise((_, reject) => {
+    rejectFirstRequest = reject;
+  });
+  const onDesktopExit = (code, signal) => {
+    rejectFirstRequest(
+      new Error(
+        `Desktop exited (code ${code}, signal ${signal}) before its first page request: ${stderr.trim()}`,
+      ),
+    );
+  };
+  const onDesktopError = (error) => {
+    rejectFirstRequest(new Error(`Desktop failed to start: ${error.message}`, { cause: error }));
+  };
+  desktop.once("exit", onDesktopExit);
+  desktop.once("error", onDesktopError);
+  const firstRequestTimeout = setTimeout(
+    () => {
+      rejectFirstRequest(
+        new Error(`Timed out waiting for the first page request: ${stderr.trim()}`),
+      );
+    },
+    Math.max(0, deadline - Date.now()),
+  );
   try {
-    await firstRequestSeen;
-    const deadline = Date.now() + 15_000;
+    await Promise.race([firstRequestSeen, firstRequestFailure]);
     let pid = null;
     while (Date.now() < deadline && desktop.exitCode === null) {
-      pid = findMainWindowRendererPid();
+      pid = findMainWindowRendererPid(desktop.pid);
       if (pid !== null) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -166,16 +211,19 @@ async function expectDesktopSurvivesRendererKillDuringFirstLoad() {
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(desktop.exitCode).toBeNull();
   } finally {
-    if (desktop.exitCode === null) desktop.kill("SIGTERM");
+    clearTimeout(firstRequestTimeout);
+    desktop.off("exit", onDesktopExit);
+    desktop.off("error", onDesktopError);
+    if (desktop.exitCode === null && desktop.pid !== undefined) desktop.kill("SIGTERM");
     await new Promise((resolve) => {
-      if (desktop.exitCode !== null) {
+      if (desktop.exitCode !== null || desktop.pid === undefined) {
         resolve();
         return;
       }
       desktop.once("exit", resolve);
       setTimeout(resolve, 3000);
     });
-    if (desktop.exitCode === null) desktop.kill("SIGKILL");
+    if (desktop.exitCode === null && desktop.pid !== undefined) desktop.kill("SIGKILL");
     server.close();
     await rm(killRoot, { recursive: true, force: true });
   }
