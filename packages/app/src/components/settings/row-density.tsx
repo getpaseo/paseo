@@ -83,6 +83,12 @@ export function useSettingsRowLayout(): SettingsRowLayout {
   return useMemo(() => layoutFor(placement), [placement]);
 }
 
+export const settingsRevealStyles = StyleSheet.create((theme) => ({
+  highlighted: {
+    backgroundColor: theme.colors.surfaceSelected,
+  },
+}));
+
 const styles = StyleSheet.create((theme) => ({
   baseRow: createCardRowGeometry(theme),
   rowTitle: {

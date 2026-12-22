@@ -4,8 +4,9 @@ import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { useSettingsRevealTarget } from "@/settings-search/reveal";
 import { ICON_SIZE } from "@/styles/theme";
-import { useSettingsRowLayout } from "./row-density";
+import { settingsRevealStyles, useSettingsRowLayout } from "./row-density";
 
 const ThemedPlus = withUnistyles(Plus);
 
@@ -18,24 +19,29 @@ type HoverState = PressableStateCallbackType & { hovered?: boolean };
 export function SettingsAddRow({
   label,
   onPress,
+  revealId,
   testID,
 }: {
   label: string;
   onPress: () => void;
+  revealId?: string;
   testID?: string;
 }) {
   const layout = useSettingsRowLayout();
+  const { ref, isHighlighted } = useSettingsRevealTarget(label, revealId);
   const rowStyle = useCallback(
     ({ hovered, pressed }: HoverState) => [
       layout.row,
       styles.row,
       hovered && styles.hovered,
       pressed && styles.pressed,
+      isHighlighted && settingsRevealStyles.highlighted,
     ],
-    [layout],
+    [isHighlighted, layout],
   );
   return (
     <PressHighlight
+      ref={ref}
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}

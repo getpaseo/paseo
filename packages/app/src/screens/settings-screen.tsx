@@ -19,26 +19,8 @@ import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
-import Settings from "lucide-react-native/icons/settings";
-import Palette from "lucide-react-native/icons/palette";
 import Server from "lucide-react-native/icons/server";
-import Boxes from "lucide-react-native/icons/boxes";
-import Keyboard from "lucide-react-native/icons/keyboard";
-import Info from "lucide-react-native/icons/info";
-import Bell from "lucide-react-native/icons/bell";
 import Plus from "lucide-react-native/icons/plus";
-import FolderOpen from "lucide-react-native/icons/folder-open";
-import FolderGit2 from "lucide-react-native/icons/folder-git-2";
-import SquareTerminal from "lucide-react-native/icons/square-terminal";
-import Smartphone from "lucide-react-native/icons/smartphone";
-import Sparkles from "lucide-react-native/icons/sparkles";
-import Mic from "lucide-react-native/icons/mic";
-import Blocks from "lucide-react-native/icons/blocks";
-import PanelLeft from "lucide-react-native/icons/panel-left";
-import MessageSquare from "lucide-react-native/icons/message-square";
-import Layers from "lucide-react-native/icons/layers";
-import Laptop from "lucide-react-native/icons/laptop";
-import Cable from "lucide-react-native/icons/cable";
 import { McpServerSettings } from "@/mcp-server";
 import { useHostFeature } from "@/runtime/host-features";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
@@ -82,6 +64,12 @@ import { EditorSection } from "@/screens/settings/editor-section";
 import { FilesSection } from "@/screens/settings/files-section";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { SearchField } from "@/components/ui/search-field";
+import { openSettingsSearchItem } from "@/settings-search/open";
+import { SettingsSearchResults } from "@/settings-search/results";
+import { SettingsRevealScope, type SettingsRevealPage } from "@/settings-search/reveal";
+import { searchSettings, type SettingsSearchItem } from "@/settings-search/search";
+import { useSettingsSearchItems } from "@/settings-search/use-settings-search-items";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
@@ -165,93 +153,30 @@ import {
 } from "@/utils/host-routes";
 import {
   selectSettingsHost,
+  setSettingsSearchQuery,
   useSettingsHostSelection,
+  useSettingsSearchQuery,
   useSettingsSidebarScroll,
 } from "@/navigation/settings-presentation";
 import { returnFromSettings, type SettingsView } from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
-import { builtinSidebarNavIcon } from "@/sidebar-nav";
+import {
+  HOST_SECTION_ITEMS,
+  SIDEBAR_SECTION_ITEMS,
+  isSectionAvailable,
+} from "@/screens/settings/section-items";
 
 // ---------------------------------------------------------------------------
 // View model
 // ---------------------------------------------------------------------------
 
-interface SidebarSectionItem {
-  id: SettingsSectionSlug;
-  labelKey: string;
-  icon: ComponentType<{ size: number; color: string }>;
-  desktopOnly?: boolean;
-  webOnly?: boolean;
-  hardwareKeyboardOnly?: boolean;
-  /** The page body, for pages that need nothing from the settings screen. */
-  Content?: ComponentType;
-}
-
-const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
-  { id: "general", labelKey: "settings.sections.general", icon: Settings },
-  { id: "hosts", labelKey: "settings.sections.hosts", icon: Laptop },
-  {
-    id: "appearance",
-    labelKey: "settings.sections.appearance",
-    icon: Palette,
-    Content: AppearanceSection,
-  },
-  {
-    id: "sidebar",
-    labelKey: "settings.sections.sidebar",
-    icon: PanelLeft,
-    Content: SidebarNavSection,
-  },
-  { id: "chat", labelKey: "settings.sections.chatAndPanes", icon: MessageSquare },
-  {
-    id: "shortcuts",
-    labelKey: "settings.sections.shortcuts",
-    icon: Keyboard,
-    hardwareKeyboardOnly: true,
-    Content: KeyboardShortcutsSection,
-  },
-  {
-    id: "notifications",
-    labelKey: "settings.sections.notifications",
-    icon: Bell,
-  },
-  { id: "about", labelKey: "settings.sections.about", icon: Info },
-];
-
-function isSectionAvailable(
-  item: SidebarSectionItem,
-  isDesktopApp: boolean,
-  hardwareKeyboardPresent: boolean,
-): boolean {
-  if (item.hardwareKeyboardOnly && !hardwareKeyboardPresent) return false;
-  return (!item.desktopOnly || isDesktopApp) && (!item.webOnly || isWeb);
-}
-
-interface HostSectionItem {
-  id: HostSectionSlug;
-  labelKey: string;
-  icon: ComponentType<{ size: number; color: string }>;
-}
-
-const HOST_SECTION_ITEMS: HostSectionItem[] = [
-  { id: "providers", labelKey: "settings.hostSections.providers", icon: Boxes },
-  { id: "agent-profiles", labelKey: "settings.hostSections.agentProfiles", icon: Layers },
-  { id: "tools", labelKey: "settings.hostSections.tools", icon: Sparkles },
-  { id: "projects", labelKey: "settings.projects", icon: FolderOpen },
-  { id: "workspaces", labelKey: "settings.hostSections.workspaces", icon: FolderGit2 },
-  { id: "voice", labelKey: "settings.hostSections.voice", icon: Mic },
-  {
-    id: "usage",
-    labelKey: "settings.hostSections.usage",
-    icon: builtinSidebarNavIcon("usage"),
-  },
-  { id: "terminals", labelKey: "settings.hostSections.terminals", icon: SquareTerminal },
-  { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },
-  { id: "devices", labelKey: "devices.title", icon: Smartphone },
-  { id: "mcp-server", labelKey: "mcpServer.title", icon: Cable },
-  { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
-];
+/** The page body, for pages that need nothing from the settings screen. */
+const SECTION_CONTENT: Partial<Record<SettingsSectionSlug, ComponentType>> = {
+  appearance: AppearanceSection,
+  sidebar: SidebarNavSection,
+  shortcuts: KeyboardShortcutsSection,
+};
 
 function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>): ReactNode {
   switch (view.section) {
@@ -1167,8 +1092,17 @@ function SidebarGroup({ label, children }: { label?: string; children: ReactNode
   );
 }
 
+function viewSearchPage(view: SettingsView): SettingsRevealPage | null {
+  if (view.kind === "section") return { scope: "app", section: view.section };
+  if (view.kind === "host") {
+    return { scope: "host", section: view.section, serverId: view.serverId };
+  }
+  return null;
+}
+
 interface SettingsSidebarProps {
   view: SettingsView;
+  onOpenSearchItem: (item: SettingsSearchItem) => void;
   onSelectSection: (section: SettingsSectionSlug) => void;
   onSelectHostSection: (section: HostSectionSlug) => void;
   onSelectHost: (serverId: string) => void;
@@ -1180,6 +1114,7 @@ interface SettingsSidebarProps {
 
 function SettingsSidebar({
   view,
+  onOpenSearchItem,
   onSelectSection,
   onSelectHostSection,
   onSelectHost,
@@ -1216,6 +1151,15 @@ function SettingsSidebar({
     [isCompact],
   );
   const sidebarScroll = useSettingsSidebarScroll(isDesktop);
+  const searchItems = useSettingsSearchItems(activeHostServerId);
+  const searchQuery = useSettingsSearchQuery();
+  const searchResults = useMemo(
+    () => searchSettings(searchItems, searchQuery),
+    [searchItems, searchQuery],
+  );
+  const openFirstResult = useCallback(() => {
+    if (searchResults[0]) onOpenSearchItem(searchResults[0]);
+  }, [onOpenSearchItem, searchResults]);
   const outerContainerStyle = useMemo(
     () => [isDesktop ? sidebarStyles.desktopContainer : sidebarStyles.mobileContainer],
     [isDesktop],
@@ -1236,7 +1180,23 @@ function SettingsSidebar({
   if (view.kind === "provider") selectedHostSection = "providers";
   if (view.kind === "plugin" || view.kind === "pluginListing") selectedHostSection = "plugins";
 
-  const sidebarBody = (
+  const searchField = (
+    <View style={isCompact ? sidebarStyles.searchCompact : sidebarStyles.searchWide}>
+      <SearchField
+        value={searchQuery}
+        onChangeText={setSettingsSearchQuery}
+        placeholder={t("settings.searchPlaceholder")}
+        clearAccessibilityLabel={t("shell.commandCenter.clearSearch")}
+        onSubmitEditing={openFirstResult}
+        clearOnEscape
+        fullWidth
+        testID="settings-search-input"
+      />
+    </View>
+  );
+  const sidebarBody = searchQuery.trim() ? (
+    <SettingsSearchResults results={searchResults} onOpen={onOpenSearchItem} />
+  ) : (
     <>
       <SidebarGroup label={t("settings.groups.app")}>
         {items.map((item) => (
@@ -1322,7 +1282,9 @@ function SettingsSidebar({
               testID="settings-back-to-workspace"
             />
           </TitlebarDragSurface>
+          {searchField}
           <ScrollView
+            keyboardShouldPersistTaps="handled"
             style={sidebarStyles.scrollBody}
             showsVerticalScrollIndicator={false}
             testID="settings-sidebar-scroll-body"
@@ -1332,7 +1294,10 @@ function SettingsSidebar({
           </ScrollView>
         </View>
       ) : (
-        sidebarBody
+        <>
+          {searchField}
+          {sidebarBody}
+        </>
       )}
     </View>
   );
@@ -1435,6 +1400,7 @@ function SettingsDetailPane({
   onRegisterBeforeLeave: (guard: SettingsBeforeLeaveGuard | null) => void;
   content: React.ReactNode;
 }) {
+  const searchPage = useMemo(() => viewSearchPage(view), [view]);
   const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
   const pageTitle =
     !isCompactLayout &&
@@ -1455,17 +1421,22 @@ function SettingsDetailPane({
             onRegisterBeforeLeave={onRegisterBeforeLeave}
           />
         ) : (
-          <PageLayout
-            // A project or provider page draws its own title on desktop, naming the list it came from.
-            title={pageTitle}
-            onBack={isCompactLayout ? onBack : undefined}
-            actions={detailActions}
-            width={detailWidth}
-            titleTestID={isCompactLayout ? undefined : "settings-detail-header-title"}
-            testID={isCompactLayout ? undefined : "settings-detail-scroll-body"}
-          >
-            {content}
-          </PageLayout>
+          <SettingsRevealScope page={searchPage}>
+            {(revealScroll) => (
+              <PageLayout
+                // A project or provider page draws its own title on desktop, naming the list it came from.
+                title={pageTitle}
+                onBack={isCompactLayout ? onBack : undefined}
+                actions={detailActions}
+                width={detailWidth}
+                titleTestID={isCompactLayout ? undefined : "settings-detail-header-title"}
+                testID={isCompactLayout ? undefined : "settings-detail-scroll-body"}
+                {...revealScroll}
+              >
+                {content}
+              </PageLayout>
+            )}
+          </SettingsRevealScope>
         )}
       </View>
     </WindowChromeRegion>
@@ -1640,6 +1611,16 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     [activeHostServerId, guardNavigation, handleAddHost, navigateRoute, view],
   );
 
+  const handleOpenSearchItem = useCallback(
+    (item: SettingsSearchItem) => {
+      const currentPage = viewSearchPage(view);
+      guardNavigation(() =>
+        openSettingsSearchItem(item, activeHostServerId, navigateRoute, currentPage),
+      );
+    },
+    [activeHostServerId, guardNavigation, navigateRoute, view],
+  );
+
   const handleSelectClientHost = useCallback(
     (serverId: string) => {
       const target = buildClientHostSettingsRoute(serverId);
@@ -1812,8 +1793,10 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
               diagnostics={aboutDiagnostics}
             />
           );
-        default:
-          return item.Content ? <item.Content /> : null;
+        default: {
+          const Content = SECTION_CONTENT[view.section];
+          return Content ? <Content /> : null;
+        }
       }
     }
     return null;
@@ -1833,11 +1816,13 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
       <View style={[styles.container, COMPACT_ROOT_TOUCH_STYLE]} onLayout={onContentLayout}>
         <BackHeader title={t("settings.title")} onBack={handleBackToWorkspace} />
         <ScrollView
+          keyboardShouldPersistTaps="handled"
           style={[styles.scrollView, COMPACT_ROOT_TOUCH_STYLE]}
           contentContainerStyle={insetBottomStyle}
         >
           <SettingsSidebar
             view={view}
+            onOpenSearchItem={handleOpenSearchItem}
             onSelectSection={handleSelectSection}
             onSelectHostSection={handleSelectHostSection}
             onSelectHost={handleSelectHost}
@@ -1861,6 +1846,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
           <WindowChromeRegion corners="top-left">
             <SettingsSidebar
               view={view}
+              onOpenSearchItem={handleOpenSearchItem}
               onSelectSection={handleSelectSection}
               onSelectHostSection={handleSelectHostSection}
               onSelectHost={handleSelectHost}
@@ -1991,6 +1977,14 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   },
   sidebarDragArea: {
     position: "relative",
+  },
+  searchWide: {
+    paddingHorizontal: theme.spacing[2],
+    paddingTop: theme.spacing[2],
+  },
+  searchCompact: {
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
   },
   mobileContainer: {
     paddingVertical: theme.spacing[2],

@@ -396,7 +396,7 @@ export function buildContributionSections(
         : undefined;
     const section = existing ?? {
       id: contribution.group,
-      band: CONTRIBUTION_SECTION_BAND,
+      band: contribution.groupBand ?? CONTRIBUTION_SECTION_BAND,
       rank: contribution.groupRank,
       title,
       results: [],
@@ -404,7 +404,12 @@ export function buildContributionSections(
     registryIndexById.set(contribution.id, index);
     section.results.push(contributionResult(contribution));
     if (score) scoreById.set(contribution.id, score);
-    if (score && (!section.score || compareCommandCenterScores(score, section.score) < 0)) {
+    const ranksByScore = section.band === CONTRIBUTION_SECTION_BAND;
+    if (
+      score &&
+      ranksByScore &&
+      (!section.score || compareCommandCenterScores(score, section.score) < 0)
+    ) {
       section.score = score;
     }
     groups.set(contribution.group, section);

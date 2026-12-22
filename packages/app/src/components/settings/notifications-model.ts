@@ -6,6 +6,14 @@ import type { HostFeatureName, HostFeatureSessionState } from "@/runtime/host-fe
 
 export type NotificationEventKey = keyof NotificationPreferences["events"];
 
+export const NOTIFICATION_EVENT_KEYS: readonly NotificationEventKey[] = [
+  "agentPermission",
+  "agentError",
+  "agentFinished",
+  "terminalNeedsInput",
+  "terminalFinished",
+];
+
 export interface NotificationPluginEntry {
   id: string;
   label: string;

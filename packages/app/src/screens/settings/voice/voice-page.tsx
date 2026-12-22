@@ -126,6 +126,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
             envVar={envOverrides["features.dictation.enabled"]}
             value={features.dictation.enabled}
             onChange={setDictationEnabled}
+            revealId="voice.dictation.enabled"
           />
           {siteRow("dictation.stt", t("settings.voice.sites.dictationStt"))}
         </SettingsCard>
@@ -142,6 +143,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
             envVar={envOverrides["features.voiceMode.enabled"]}
             value={features.voiceMode.enabled}
             onChange={setVoiceModeEnabled}
+            revealId="voice.voiceMode.enabled"
           />
           {siteRow("voiceMode.stt", t("settings.voice.sites.voiceModeStt"))}
           {siteRow("voiceMode.tts", t("settings.voice.sites.voiceModeTts"))}
@@ -182,16 +184,22 @@ function FeatureSwitchRow({
   envVar,
   value,
   onChange,
+  revealId,
 }: {
   label: string;
   hint: string;
   envVar: string | undefined;
   value: boolean;
   onChange: (value: boolean) => void;
+  revealId: string;
 }) {
   const { t } = useTranslation();
   return (
-    <SettingsRow label={label} hint={envVar ? t("settings.voice.setBy", { name: envVar }) : hint}>
+    <SettingsRow
+      label={label}
+      hint={envVar ? t("settings.voice.setBy", { name: envVar }) : hint}
+      revealId={revealId}
+    >
       <Switch
         value={value}
         onValueChange={onChange}
@@ -221,6 +229,7 @@ function SpeechSiteRow({
       summary={summaryLabel(t, summary)}
       onPress={open}
       disabled={summary.kind === "unknown"}
+      revealId={`voice.site.${siteId}`}
       testID={`voice-site-${siteId}`}
     />
   );

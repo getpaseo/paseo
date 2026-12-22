@@ -2957,6 +2957,7 @@ export const ja: TranslationResources = {
   },
   settings: {
     title: "設定",
+    searchPlaceholder: "設定を検索",
     loading: "設定を読み込み中...",
     loadFailed: "設定を読み込めませんでした",
     groups: {

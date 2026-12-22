@@ -2953,6 +2953,7 @@ export const en = {
   },
   settings: {
     title: "Settings",
+    searchPlaceholder: "Search settings",
     loading: "Loading settings...",
     loadFailed: "Unable to load settings",
     groups: {

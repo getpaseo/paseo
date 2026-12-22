@@ -189,6 +189,7 @@ export function AgentToolsRow({
       hint={hint}
       hintStatus={hintStatus}
       control={masterControl}
+      revealGroupId="host.tools.groups"
       testID="host-page-tools-row"
     >
       {visibleGroups.map((group) => (

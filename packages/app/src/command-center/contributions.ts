@@ -65,6 +65,8 @@ interface CommandCenterContributionBase {
   id: string;
   group: string;
   groupRank: number;
+  /** The group's section band. Left out, the group moves up as it matches the query better. */
+  groupBand?: number;
   rank: number;
   keywords: readonly string[];
   visibility: "always" | "query";

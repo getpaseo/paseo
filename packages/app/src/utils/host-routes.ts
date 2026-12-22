@@ -544,6 +544,19 @@ export function isSettingsPathname(pathname: string | null | undefined): boolean
   return pathname === "/settings" || Boolean(pathname?.startsWith("/settings/"));
 }
 
+export function parseSettingsHostServerIdFromPathname(pathname: string): string | null {
+  const pathOnly = stripSearchAndHash(pathname);
+  const match = /^\/settings\/hosts\/([^/]+)(?:\/|$)/.exec(pathOnly);
+  if (!match) {
+    return null;
+  }
+  const raw = match[1];
+  if (!raw) {
+    return null;
+  }
+  return trimNonEmpty(decodeSegment(raw));
+}
+
 export function buildSettingsRoute() {
   return "/settings" as const;
 }

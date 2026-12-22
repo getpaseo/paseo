@@ -601,6 +601,20 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
   );
 }
 
+export function canShowRemoteDaemonUpdate(input: {
+  isLocalHost: boolean;
+  appVersion: string | null;
+  daemonVersion: string | null;
+  supportsSelfUpdate: boolean;
+  desktopManaged: boolean;
+}): boolean {
+  if (input.isLocalHost) return false;
+  return (
+    isVersionMismatch(input.appVersion, input.daemonVersion) &&
+    (input.supportsSelfUpdate || input.desktopManaged)
+  );
+}
+
 type DaemonUpdateState =
   | { status: "idle" }
   | { status: "complete"; workerVersion: string }
@@ -627,7 +641,6 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
   );
 
   const appVersion = resolveAppVersion();
-  const hasVersionMismatch = isVersionMismatch(appVersion, daemonVersion);
 
   useEffect(() => {
     return () => {
@@ -740,7 +753,13 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
       });
   }, [daemonClient, host.label, host.serverId, isHostConnected, t]);
 
-  const shouldShowUpdate = hasVersionMismatch && (supportsSelfUpdate || desktopManaged);
+  const shouldShowUpdate = canShowRemoteDaemonUpdate({
+    isLocalHost: false,
+    appVersion,
+    daemonVersion,
+    supportsSelfUpdate,
+    desktopManaged,
+  });
   if (!shouldShowUpdate && updateState.status !== "complete") {
     return null;
   }

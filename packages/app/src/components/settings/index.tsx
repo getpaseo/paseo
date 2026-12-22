@@ -26,7 +26,8 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { settingsStyles } from "@/styles/settings";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
-import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { useSettingsRevealTarget } from "@/settings-search/reveal";
+import { settingsRevealStyles, useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
 import { SettingsRowMenu } from "./row-menu";
@@ -64,6 +65,8 @@ interface AppRowExtras {
   /** Marks a text hint as work under way, a fault, or a value still loading. */
   hintStatus?: SettingsRowHintStatus;
   errorTestID?: string;
+  /** Stable id for settings search reveal when the label is dynamic or shared with another row. */
+  revealId?: string;
 }
 
 export type SettingsRowLink = Pick<
@@ -101,13 +104,18 @@ export function SettingsRow({
   error,
   errorTestID,
   controlLayout = "intrinsic",
+  revealId,
   children,
   testID,
 }: AppSettingsRowProps) {
   const layout = useSettingsRowLayout();
+  const { ref, isHighlighted } = useSettingsRevealTarget(label, revealId);
   const hasLinks = links !== undefined && links.length > 0;
   const hasSubtext = Boolean(hint || hintStatus || hasLinks || error);
-  const rowStyle = useMemo(() => [layout.row, styles.adaptiveRow], [layout]);
+  const rowStyle = useMemo(
+    () => [layout.row, styles.adaptiveRow, isHighlighted && settingsRevealStyles.highlighted],
+    [isHighlighted, layout],
+  );
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
     [hasSubtext],
@@ -119,7 +127,7 @@ export function SettingsRow({
   const controlStyle = controlLayout === "fill" ? styles.controlFluid : styles.control;
 
   return (
-    <View style={rowStyle} testID={testID}>
+    <View ref={ref} style={rowStyle} testID={testID}>
       <View style={leadStyle}>
         {leading ? <View style={styles.leading}>{leading}</View> : null}
         <View style={styles.labelColumn}>

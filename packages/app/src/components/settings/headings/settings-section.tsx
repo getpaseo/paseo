@@ -5,7 +5,9 @@ import { StyleSheet } from "react-native-unistyles";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { HeadingTrailing } from "./heading-trailing";
 import { SettingsInfoTip } from "./settings-info-tip";
+import { useSettingsRevealTarget } from "@/settings-search/reveal";
 import { settingsStyles } from "@/styles/settings";
+import { settingsRevealStyles } from "../row-density";
 
 interface SettingsSectionProps {
   title: string;
@@ -23,6 +25,7 @@ interface SettingsSectionProps {
   link?: Pick<ExternalLinkProps, "href" | "label" | "accessibilityLabel" | "tooltip" | "testID">;
   /** An action at the header's end, such as Refresh or Add. A link to a page is `link`. */
   trailing?: ReactNode;
+  revealId?: string;
   testID?: string;
   style?: StyleProp<ViewStyle>;
   /**
@@ -44,19 +47,21 @@ export function SettingsSection({
   info,
   link,
   trailing,
+  revealId,
   testID,
   style,
   flush,
   children,
 }: SettingsSectionProps) {
+  const { ref, isHighlighted } = useSettingsRevealTarget(title, revealId);
   const sectionStyle = useMemo(
     () => [settingsStyles.section, flush ? styles.flush : null, style],
     [flush, style],
   );
   return (
-    <View style={sectionStyle} testID={testID}>
+    <View ref={ref} style={sectionStyle} testID={testID}>
       <View style={styles.header}>
-        <View style={styles.titleRow}>
+        <View style={[styles.titleRow, isHighlighted && settingsRevealStyles.highlighted]}>
           {leading}
           <Text style={settingsStyles.sectionHeaderTitle}>{title}</Text>
           {info ? (

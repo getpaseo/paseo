@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { createSettingsPresentation, selectSettingsSidebarWorkspace } from "./model";
 
+describe("Settings search", () => {
+  it("keeps the query while moving between pages and forgets it once Settings is left", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute({ key: "/settings", pathname: "/settings" }, null);
+    settings.setSearchQuery("code size");
+    settings.enterRoute({ key: "/settings/appearance", pathname: "/settings/appearance" }, null);
+    expect(settings.store.getState().searchQuery).toBe("code size");
+    settings.enterRoute(null, null);
+    expect(settings.store.getState().searchQuery).toBe("");
+  });
+});
+
 describe("Settings host selection", () => {
   it("keeps picker choices across sections, replacement and Back", () => {
     const settings = createSettingsPresentation();

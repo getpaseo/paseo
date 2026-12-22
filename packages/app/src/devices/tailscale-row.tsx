@@ -20,12 +20,11 @@ import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { describeTailscale } from "./tailscale-hint";
-import { resolveTailscaleControlState } from "./tailscale-state";
+import { resolveTailscaleControlState, TAILSCALE_LABEL } from "./tailscale-state";
 
 const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
-// A product name, the same in every language.
-const LABEL = "Tailscale";
+const LABEL = TAILSCALE_LABEL;
 
 type HostClient = NonNullable<ReturnType<typeof useHostRuntimeClient>>;
 

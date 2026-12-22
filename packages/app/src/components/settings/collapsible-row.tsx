@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { isWeb } from "@/constants/platform";
+import { useSettingsRevealExpand, type SettingsRevealRequest } from "@/settings-search/reveal";
 import { SettingsRowChildren } from "./row-children";
 import { SettingsRowHeader, type SettingsRowHintStatus } from "./row-header";
 
@@ -22,6 +23,9 @@ interface SettingsCollapsibleRowProps {
   /** Names the expand/collapse button for assistive tech when the label alone is not enough. */
   accessibilityLabel?: string;
   defaultExpanded?: boolean;
+  revealId?: string;
+  /** Opens the row automatically when settings search targets a child in this group. */
+  revealGroupId?: string;
   testID?: string;
   /** The rows revealed underneath, separated like the rows of a `SettingsCard` and laid out as nested rows. */
   children: ReactNode;
@@ -43,10 +47,19 @@ export function SettingsCollapsibleRow({
   trailing,
   accessibilityLabel,
   defaultExpanded = false,
+  revealId,
+  revealGroupId,
   testID,
   children,
 }: SettingsCollapsibleRowProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const expandRequest = useSettingsRevealExpand(revealGroupId);
+  const expandedForRequestRef = useRef<SettingsRevealRequest | null>(null);
+  useLayoutEffect(() => {
+    if (!expandRequest || expandedForRequestRef.current === expandRequest) return;
+    expandedForRequestRef.current = expandRequest;
+    setExpanded(true);
+  }, [expandRequest]);
   const toggle = useCallback(() => setExpanded((value) => !value), []);
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   // React Native Web does not map `accessibilityState.expanded` to `aria-expanded`.
@@ -71,6 +84,7 @@ export function SettingsCollapsibleRow({
         expanded={expanded}
         accessibilityState={accessibilityState}
         webAccessibilityProps={webExpandedProps}
+        revealId={revealId}
         testID={testID ? `${testID}-toggle` : undefined}
       />
       {expanded ? <SettingsRowChildren>{children}</SettingsRowChildren> : null}

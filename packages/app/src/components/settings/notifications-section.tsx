@@ -5,6 +5,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { normalizeNotificationPreferences } from "@getpaseo/protocol/notification-preferences";
 import { SettingsCard, SettingsInfoTip, SettingsRow, SettingsSection } from "@/components/settings";
 import {
+  NOTIFICATION_EVENT_KEYS,
   collectNotificationPlugins,
   hasConnectedHostMissingPushHidePreviews,
   hasConnectedHostMissingPushPreferences,
@@ -22,14 +23,6 @@ import { useInstalledPlugins } from "@/plugins/registry";
 import { supportsPushNotifications } from "@/push-notifications";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-
-const EVENT_KEYS: readonly NotificationEventKey[] = [
-  "agentPermission",
-  "agentError",
-  "agentFinished",
-  "terminalNeedsInput",
-  "terminalFinished",
-];
 
 interface EventSwitchRowProps {
   eventKey: NotificationEventKey;
@@ -279,7 +272,7 @@ export function NotificationsSection() {
       >
         <View style={!preferences.enabled ? styles.disabledCard : undefined}>
           <SettingsCard testID="notifications-events-card">
-            {EVENT_KEYS.map((eventKey) => (
+            {NOTIFICATION_EVENT_KEYS.map((eventKey) => (
               <EventSwitchRow
                 key={eventKey}
                 eventKey={eventKey}

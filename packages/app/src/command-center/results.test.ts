@@ -565,6 +565,31 @@ describe("Command Center relevance ordering", () => {
     expect(projection.selectableResults.map((result) => result.id)).toEqual(["schedules", "auto"]);
   });
 
+  it("keeps a group that asks for it below actions and Workspaces, however well it matches", () => {
+    const setting = {
+      ...contribution({ id: "terminals", group: "settings", groupRank: 3 }),
+      groupBand: PINNED_SECTION_BAND,
+    };
+    const newTerminal = contribution({ id: "new terminals", group: "actions", groupRank: 0 });
+    const workspaces = {
+      id: "workspaces",
+      band: PINNED_SECTION_BAND,
+      rank: 2,
+      title: "Workspaces",
+      results: [workspace("my terminals")],
+    };
+    const projection = projectCommandCenterRows(
+      [...buildContributionSections([setting, newTerminal], "terminals"), workspaces],
+      metrics,
+    );
+
+    expect(projection.selectableResults.map((result) => result.id)).toEqual([
+      "new terminals",
+      "my terminals",
+      "terminals",
+    ]);
+  });
+
   it("sorts sections handed to it out of order", () => {
     const sections = buildContributionSections([schedulesAction(), autoModeChoice()], "auto");
     const workspaces = {

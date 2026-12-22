@@ -3011,6 +3011,7 @@ export const fr: TranslationResources = {
   },
   settings: {
     title: "Paramètres",
+    searchPlaceholder: "Rechercher dans les paramètres",
     loading: "Chargement des paramètres…",
     loadFailed: "Impossible de charger les paramètres",
     groups: {

@@ -1,5 +1,8 @@
 import type { TailscaleStatus } from "@getpaseo/protocol/messages";
 
+// A product name, the same in every language.
+export const TAILSCALE_LABEL = "Tailscale";
+
 export type TailscaleErrorKey =
   | "devices.tailscale.turnOnError"
   | "devices.tailscale.turnOffError"

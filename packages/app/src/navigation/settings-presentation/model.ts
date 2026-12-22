@@ -1,5 +1,6 @@
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import { isSettingsPathname } from "@/utils/host-routes";
+import { requestSettingsReveal } from "@/settings-search/reveal";
+import { isSettingsPathname, parseSettingsHostServerIdFromPathname } from "@/utils/host-routes";
 import { createStore } from "zustand/vanilla";
 
 interface SettingsRouteEntry {
@@ -10,6 +11,8 @@ interface SettingsRouteEntry {
 interface SettingsSelectionState {
   selectedServerId: string | null;
   sidebarWorkspace: ActiveWorkspaceSelection | null;
+  /** Kept outside the sidebar, which remounts with every page it opens. */
+  searchQuery: string;
 }
 
 export function selectSettingsSidebarWorkspace(
@@ -22,6 +25,7 @@ export function createSettingsPresentation() {
   const store = createStore<SettingsSelectionState>(() => ({
     selectedServerId: null,
     sidebarWorkspace: null,
+    searchQuery: "",
   }));
   const enteredRoutes = new Map<string, string>();
   let inSettings = false;
@@ -78,6 +82,8 @@ export function createSettingsPresentation() {
       sidebarOwner = null;
       inSettings = false;
       enteredRoutes.clear();
+      setSearchQuery("");
+      requestSettingsReveal(null);
       return;
     }
     const { key, pathname } = entry;
@@ -87,12 +93,16 @@ export function createSettingsPresentation() {
     inSettings = true;
     enteredRoutes.set(key, pathname);
 
-    const hostMatch = /^\/settings\/hosts\/([^/]+)(?:\/|$)/.exec(pathname);
-    if (hostMatch) {
-      store.setState({ selectedServerId: decodeURIComponent(hostMatch[1]) });
+    const routeServerId = parseSettingsHostServerIdFromPathname(pathname);
+    if (routeServerId) {
+      store.setState({ selectedServerId: routeServerId });
     } else if (isNewVisit) {
       store.setState({ selectedServerId: workspaceServerId });
     }
+  }
+
+  function setSearchQuery(searchQuery: string): void {
+    if (store.getState().searchQuery !== searchQuery) store.setState({ searchQuery });
   }
 
   function selectHost(serverId: string): void {
@@ -103,6 +113,7 @@ export function createSettingsPresentation() {
     store,
     enterRoute,
     selectHost,
+    setSearchQuery,
     attachSidebar,
     beginSidebarVisit,
     clearSidebarVisit,

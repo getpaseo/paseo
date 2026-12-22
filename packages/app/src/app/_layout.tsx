@@ -48,6 +48,7 @@ import { resolveWindowChromeAppearance } from "@/appearance/theme-catalog";
 import { CommandCenter } from "@/command-center/command-center";
 import { WorkspaceSwitcherHud } from "@/workspace-switcher";
 import { CommandCenterRootActions } from "@/command-center/root-registration";
+import { SettingsCommandCenterActions } from "@/settings-search/command-center";
 import { CommandCenterProvider } from "@/command-center/provider";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
 import { PluginCommandCenterActions } from "@/plugins/command-center/registration";
@@ -573,6 +574,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <LegacyAgentSkillsMigration />
         <WorktreeSetupCalloutSource />
         <CommandCenterRootActions />
+        <SettingsCommandCenterActions />
         <CommandCenterWorkspaceActions />
         <PluginCommandCenterActions />
         <PluginShortcuts plugins={pluginRegistry} />

@@ -2955,6 +2955,7 @@ export const ko: TranslationResources = {
   },
   settings: {
     title: "설정",
+    searchPlaceholder: "설정 검색",
     loading: "설정 불러오는 중...",
     loadFailed: "설정을 불러올 수 없습니다",
     groups: {

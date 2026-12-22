@@ -188,7 +188,8 @@ async function expectWorkspaceArchivedOnDaemon(seeded: SeededWorkspace): Promise
 
 async function archiveActiveWorkspaceFromOpenPanel(panel: Locator): Promise<void> {
   await panel.getByTestId("command-center-input").fill("archive");
-  const archive = panel.getByRole("button", { name: /^Archive(?: workspace)?(?:\s|$)/ });
+  // The archiving settings match too, below the workspace's own action.
+  const archive = panel.getByRole("button", { name: /^Archive(?: workspace)?(?:\s|$)/ }).first();
   await expect(archive).toBeVisible({ timeout: 30_000 });
   await archive.click();
 }

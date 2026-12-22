@@ -2993,6 +2993,7 @@ export const ar: TranslationResources = {
   },
   settings: {
     title: "إعدادات",
+    searchPlaceholder: "البحث في الإعدادات",
     loading: "جارٍ تحميل الإعدادات...",
     loadFailed: "تعذّر تحميل الإعدادات",
     groups: {

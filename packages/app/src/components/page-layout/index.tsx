@@ -1,6 +1,6 @@
 import { AppearanceText as Text } from "@/appearance/text";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode, type Ref, type RefCallback } from "react";
 import { Platform, ScrollView, View, type PressableStateCallbackType } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -20,6 +20,9 @@ const PageScrollView =
     ? withContentDrag(KeyboardAwareScrollView)
     : withContentDrag(ScrollView);
 
+/** What every platform's page scroll view can do. */
+export type PageScrollHandle = Pick<ScrollView, "scrollTo">;
+
 interface PageLayoutProps {
   title?: string;
   /** Short page description shown below the title on desktop and above the body on compact. */
@@ -33,6 +36,11 @@ interface PageLayoutProps {
   actions?: ReactNode;
   /** `wide` for pages that lay content out in a grid, such as a gallery. Defaults to a reading column. */
   width?: "default" | "wide";
+  /** The page's scroll view, for a caller that scrolls to something on the page. */
+  scrollRef?: RefCallback<PageScrollHandle>;
+  /** The column that holds the page's content, to measure against with `scrollRef`. */
+  contentRef?: Ref<View>;
+  onContentLayout?: () => void;
   children: ReactNode;
 }
 
@@ -50,6 +58,9 @@ export function PageLayout({
   descriptionTestID,
   actions,
   width = "default",
+  scrollRef,
+  contentRef,
+  onContentLayout,
   children,
 }: PageLayoutProps) {
   const isCompact = useIsCompactFormFactor();
@@ -83,13 +94,18 @@ export function PageLayout({
         <MenuHeader borderless />
       )}
       <PageScrollView
+        ref={scrollRef}
         // Leave room for field borders and padding around the focused native input.
         {...(Platform.OS === "android" ? { bottomOffset: SPACING[4] } : {})}
         style={styles.scroll}
         contentContainerStyle={scrollContentStyle}
         testID={testID}
       >
-        <View style={width === "wide" ? styles.contentWide : styles.content}>
+        <View
+          ref={contentRef}
+          onLayout={onContentLayout}
+          style={width === "wide" ? styles.contentWide : styles.content}
+        >
           {pageHeader}
           {children}
         </View>

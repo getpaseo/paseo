@@ -2970,6 +2970,7 @@ export const ptBR: TranslationResources = {
   },
   settings: {
     title: "Configurações",
+    searchPlaceholder: "Buscar nas configurações",
     loading: "Carregando configurações...",
     loadFailed: "Não foi possível carregar as configurações",
     groups: {

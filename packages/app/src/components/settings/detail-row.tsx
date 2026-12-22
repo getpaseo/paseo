@@ -24,6 +24,7 @@ interface SettingsDetailRowProps {
   control?: ReactNode;
   /** Names the row for assistive tech when the label alone does not say where it leads. */
   accessibilityLabel?: string;
+  revealId?: string;
   testID?: string;
 }
 

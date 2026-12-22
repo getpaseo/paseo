@@ -2988,6 +2988,7 @@ export const ru: TranslationResources = {
   },
   settings: {
     title: "Настройки",
+    searchPlaceholder: "Поиск в настройках",
     loading: "Загрузка настроек...",
     loadFailed: "Не удалось загрузить настройки",
     groups: {

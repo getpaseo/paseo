@@ -230,7 +230,7 @@ test.describe("Settings sidebar scroll and typography", () => {
       await scrollSettingsSidebarToEnd(page);
       await page.setViewportSize({ width: 1000, height: 1100 });
       await expectSettingsSidebarScrollOffset(page, 0);
-      await page.setViewportSize({ width: 1000, height: 500 });
+      await page.setViewportSize({ width: 1000, height: 540 });
       await openSettingsSection(page, "appearance");
       await expectSettingsSidebarScrollOffset(page, 0);
       await scrollSettingsSidebarToEnd(page);
@@ -298,10 +298,11 @@ test.describe("Settings sidebar scroll and typography", () => {
       await expectSettingsSidebarScrollOffset(page, appScrollTop);
 
       // Scroll up before clicking Shortcuts so Playwright doesn't scroll the sidebar itself.
-      await scrollSettingsSidebarUp(page, 60);
-      await expectSettingsSidebarScrollOffset(page, appScrollTop - 60);
+      const scrollUp = Math.min(40, appScrollTop);
+      await scrollSettingsSidebarUp(page, scrollUp);
+      await expectSettingsSidebarScrollOffset(page, appScrollTop - scrollUp);
       await openSettingsSection(page, "shortcuts");
-      await expectSettingsSidebarScrollOffset(page, appScrollTop - 60);
+      await expectSettingsSidebarScrollOffset(page, appScrollTop - scrollUp);
     });
   });
 });

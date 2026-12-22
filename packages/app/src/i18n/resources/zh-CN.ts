@@ -2905,6 +2905,7 @@ export const zhCN: TranslationResources = {
   },
   settings: {
     title: "设置",
+    searchPlaceholder: "搜索设置",
     loading: "正在加载设置...",
     loadFailed: "无法加载设置",
     groups: {

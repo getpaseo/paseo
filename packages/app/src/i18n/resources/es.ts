@@ -2989,6 +2989,7 @@ export const es: TranslationResources = {
   },
   settings: {
     title: "Ajustes",
+    searchPlaceholder: "Buscar en ajustes",
     loading: "Cargando configuración...",
     loadFailed: "No se pueden cargar los ajustes",
     groups: {

@@ -10,7 +10,8 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { useSettingsRevealTarget } from "@/settings-search/reveal";
+import { settingsRevealStyles, useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { SettingsRowTitle } from "./row-label";
 
 const ThemedChevron = withUnistyles(ChevronRight);
@@ -51,6 +52,7 @@ export interface SettingsRowHeaderProps {
   accessibilityState?: AccessibilityState;
   /** Props React Native Web does not derive from `accessibilityState`, such as `aria-expanded`. */
   webAccessibilityProps?: Record<string, unknown> | null;
+  revealId?: string;
   testID?: string;
 }
 
@@ -84,14 +86,23 @@ export function SettingsRowHeader({
   accessibilityLabel,
   accessibilityState,
   webAccessibilityProps,
+  revealId,
   testID,
 }: SettingsRowHeaderProps) {
   const layout = useSettingsRowLayout();
+  const { ref, isHighlighted } = useSettingsRevealTarget(label, revealId);
   const [pointerOver, setPointerOver] = useState(false);
   const handlePointerEnter = useCallback(() => setPointerOver(true), []);
   const handlePointerLeave = useCallback(() => setPointerOver(false), []);
   const hovered = pointerOver && !disabled;
-  const rowStyle = useMemo(() => [layout.row, hovered && styles.hovered], [hovered, layout]);
+  const rowStyle = useMemo(
+    () => [
+      layout.row,
+      hovered && styles.hovered,
+      isHighlighted && settingsRevealStyles.highlighted,
+    ],
+    [hovered, isHighlighted, layout],
+  );
   const chevronStyle = useMemo(
     () => [styles.chevron, expanded && styles.chevronExpanded],
     [expanded],
@@ -112,6 +123,7 @@ export function SettingsRowHeader({
   return (
     <PressRow
       {...webAccessibilityProps}
+      rowRef={ref}
       style={rowStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}

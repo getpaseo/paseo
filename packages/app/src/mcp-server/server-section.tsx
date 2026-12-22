@@ -268,6 +268,7 @@ function TunnelRow({
       hintStatus={content.hintStatus}
       error={error}
       errorTestID="mcp-server-tunnel-error"
+      revealId="mcp.tunnel"
       testID="mcp-server-tunnel"
     >
       {view.kind === "none" ? (
@@ -349,6 +350,7 @@ function CustomUrlRow({
       <SettingsAddRow
         label={t("mcpServer.urls.customUrlAdd")}
         onPress={onEdit}
+        revealId="mcp.customUrl"
         testID="mcp-server-public-url-add"
       />
     );
@@ -362,6 +364,7 @@ function CustomUrlRow({
           ? t("mcpServer.server.saveFailed", { message: remove.error.message })
           : undefined
       }
+      revealId="mcp.customUrl"
       testID="mcp-server-public-url"
     >
       <View style={styles.trailing}>

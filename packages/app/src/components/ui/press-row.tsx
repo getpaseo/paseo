@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { View, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "./press-highlight";
@@ -18,6 +18,8 @@ export interface PressRowProps extends PressTargetProps {
   pressTargetStyle?: StyleProp<ViewStyle>;
   /** On the press target: the button that assistive tech and tests press. */
   pressTestID?: string;
+  /** On the row. */
+  rowRef?: Ref<View>;
   /** On the row. */
   testID?: string;
   /** On the row, so hover holds while the pointer is over an action. */
@@ -54,6 +56,7 @@ export function PressRow({
   highlightStyle,
   pressTargetStyle,
   pressTestID,
+  rowRef,
   testID,
   onPointerEnter,
   onPointerLeave,
@@ -66,6 +69,7 @@ export function PressRow({
 }: PressRowProps) {
   return (
     <View
+      ref={rowRef}
       style={[styles.row, style]}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
