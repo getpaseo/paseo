@@ -14,6 +14,10 @@ import {
   parseAgentMessages,
   type AgentMessageQueueStore,
 } from "./index.js";
+import {
+  createDispatchTracker,
+  waitForDispatchOrEnqueueFailure,
+} from "../../test-utils/agent-messages.js";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
 
 function createClock() {
@@ -1146,21 +1150,10 @@ function createRecipient(
   const sent: Dispatched[] = [];
   /** Message ids in the order the provider received them, whoever sent the prompt. */
   const received: string[] = [];
-  const receivedWaiters = new Set<() => void>();
+  const dispatchTracker = createDispatchTracker();
   function recordReceived(ids: readonly string[]): void {
     received.push(...ids);
-    for (const notify of receivedWaiters) notify();
-  }
-  function waitForReceived(...messageIds: string[]): Promise<void> {
-    return new Promise<void>((resolve) => {
-      const check = () => {
-        if (!messageIds.every((id) => received.includes(id))) return;
-        receivedWaiters.delete(check);
-        resolve();
-      };
-      receivedWaiters.add(check);
-      check();
-    });
+    dispatchTracker.record(ids);
   }
   const settleListeners = new Set<(recipientId: string) => void>();
   const stopListeners = new Set<(recipientId: string) => void>();
@@ -1235,7 +1228,7 @@ function createRecipient(
     clock,
     sent,
     received,
-    waitForReceived,
+    waitForReceived: (...messageIds: string[]) => dispatchTracker.waitFor(...messageIds),
     delivery,
     settle,
     ids: () => sent.flatMap((dispatch) => dispatch.ids),
@@ -4594,25 +4587,9 @@ test("urgent steer blocked by conflicting sessionMode, restoring, or Stop report
     text: "Steer before stop",
     activeTurnBehavior: "steer",
   });
-  await new Promise<void>((resolve, reject) => {
-    let done = false;
-    const fail = (error: unknown) => {
-      if (done) return;
-      done = true;
-      reject(error);
-    };
-    stopSteerPromise.catch(fail);
-    void (async () => {
-      try {
-        await stopRecipient.waitForReceived("steer-stopped");
-        if (done) return;
-        done = true;
-        resolve();
-      } catch (error) {
-        fail(error);
-      }
-    })();
-  });
+  await waitForDispatchOrEnqueueFailure(stopRecipient.waitForReceived("steer-stopped"), [
+    stopSteerPromise,
+  ]);
   await stopRecipient.stop();
   await provider.refuse(new Error("canceled by stop"));
   const stoppedReceipt = await stopSteerPromise;

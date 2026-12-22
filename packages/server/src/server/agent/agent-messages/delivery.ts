@@ -300,8 +300,6 @@ interface Dependencies {
     callback: () => void,
     kind?: "quiet" | "collecting" | "dispatch_deadline",
   ) => () => void;
-  /** Bound how long an urgent enqueue awaits its immediate dispatch attempt. */
-  immediateDispatchTimeoutMs?: number;
 }
 export const RECIPIENT_CLOSURE_REASONS = ["archived", "deleted"] as const;
 export type RecipientClosureReason = (typeof RECIPIENT_CLOSURE_REASONS)[number];
@@ -623,8 +621,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       timer.unref?.();
       return () => clearTimeout(timer);
     });
-  const immediateDispatchTimeoutMs =
-    dependencies.immediateDispatchTimeoutMs ?? IMMEDIATE_DISPATCH_TIMEOUT_MS;
   const inboxes = new Map<string, Inbox>();
   const unclearedIds = new Map<string, Set<string>>();
   const releasing = new Map<string, Promise<void>>();
@@ -1701,7 +1697,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         cancelPendingWaits.delete(cancel);
         resolve({ kind: "timeout" });
       };
-      const cancelScheduled = schedule(immediateDispatchTimeoutMs, finish, "dispatch_deadline");
+      const cancelScheduled = schedule(IMMEDIATE_DISPATCH_TIMEOUT_MS, finish, "dispatch_deadline");
       const cancel = () => {
         cancelScheduled();
         finish();

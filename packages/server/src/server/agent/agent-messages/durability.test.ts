@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import {
+  createDispatchTracker,
+  waitForDispatchOrEnqueueFailure,
+} from "../../test-utils/agent-messages.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
@@ -107,19 +111,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     prompt: AgentPromptInput;
     authors: ReadonlyMap<string, UserMessageAuthor>;
   }> = [];
-  const sentWaiters = new Set<() => void>();
-  function waitForSent(...messageIds: string[]): Promise<void> {
-    return new Promise<void>((resolve) => {
-      const check = () => {
-        const seenIds = new Set(sent.flatMap((dispatch) => dispatch.ids));
-        if (!messageIds.every((id) => seenIds.has(id))) return;
-        sentWaiters.delete(check);
-        resolve();
-      };
-      sentWaiters.add(check);
-      check();
-    });
-  }
+  const dispatchTracker = createDispatchTracker();
   const withdrawn: string[] = [];
   const withdrawnEvents: Array<{ recipientId: string; id: string; reason: string }> = [];
   const purgedClearedIds: Array<{ recipientId: string; ids: readonly string[] }> = [];
@@ -166,7 +158,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         prompt: request.prompt,
         authors: request.authorsByMessageId,
       });
-      for (const notify of sentWaiters) notify();
+      dispatchTracker.record(request.messageIds);
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
       return "turn_started";
@@ -188,7 +180,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     store,
     errors,
     sent,
-    waitForSent,
+    waitForSent: (...messageIds: string[]) => dispatchTracker.waitFor(...messageIds),
     withdrawn,
     withdrawnEvents,
     purgedClearedIds,
@@ -311,33 +303,6 @@ test("a retried admission is the same message, and a reused id for another reque
   await second.delivery.close();
 });
 
-function waitForSentOrEnqueueFailure(
-  ready: Promise<void>,
-  enqueues: readonly Promise<unknown>[],
-): Promise<void> {
-  let done = false;
-  return new Promise<void>((resolve, reject) => {
-    const fail = (error: unknown) => {
-      if (done) return;
-      done = true;
-      reject(error);
-    };
-    for (const enqueue of enqueues) {
-      enqueue.catch(fail);
-    }
-    void (async () => {
-      try {
-        await ready;
-        if (done) return;
-        done = true;
-        resolve();
-      } catch (error) {
-        fail(error);
-      }
-    })();
-  });
-}
-
 test("a dispatch the crash interrupted is removed if the history shows it, and sent again if not", async () => {
   const home = await createHome();
   const crashed = openDaemon(home, { neverAnswers: true });
@@ -349,7 +314,7 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
     recipientId: "lost",
     activeTurnBehavior: "steer",
   });
-  await waitForSentOrEnqueueFailure(crashed.waitForSent("seen", "unseen"), [
+  await waitForDispatchOrEnqueueFailure(crashed.waitForSent("seen", "unseen"), [
     seenEnqueue,
     unseenEnqueue,
   ]);
@@ -528,7 +493,7 @@ test("a withdrawn message is never sent, in this daemon or after a restart", asy
 test("a message the provider is receiving can no longer be withdrawn or promoted", async () => {
   const daemon = openDaemon(await createHome(), { neverAnswers: true });
   const goingEnqueue = queue(daemon.delivery, "going", { activeTurnBehavior: "steer" });
-  await waitForSentOrEnqueueFailure(daemon.waitForSent("going"), [goingEnqueue]);
+  await waitForDispatchOrEnqueueFailure(daemon.waitForSent("going"), [goingEnqueue]);
 
   await expect(daemon.delivery.withdraw("parent", "going")).resolves.toEqual({
     status: "already_dispatching",

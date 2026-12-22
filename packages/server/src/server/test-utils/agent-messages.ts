@@ -76,3 +76,63 @@ export function createTestAgentMessages(params: {
       ),
   });
 }
+
+/** Tracks message IDs that have reached dispatch and lets tests await them cleanly. */
+export function createDispatchTracker() {
+  const seen = new Set<string>();
+  const waiters = new Set<() => void>();
+  return {
+    record(ids: readonly string[]): void {
+      for (const id of ids) seen.add(id);
+      for (const notify of waiters) notify();
+    },
+    waitFor(...messageIds: string[]): Promise<void> {
+      return new Promise<void>((resolve) => {
+        const check = () => {
+          if (!messageIds.every((id) => seen.has(id))) return;
+          waiters.delete(check);
+          resolve();
+        };
+        waiters.add(check);
+        check();
+      });
+    },
+  };
+}
+
+/** Wait until expected IDs reach dispatch, failing immediately if any enqueue settles early. */
+export async function waitForDispatchOrEnqueueFailure(
+  ready: Promise<void>,
+  enqueues: readonly Promise<unknown>[],
+): Promise<void> {
+  let done = false;
+  const outcome = await new Promise<{ ok: true } | { ok: false; error: unknown }>((resolve) => {
+    const finish = (result: { ok: true } | { ok: false; error: unknown }) => {
+      if (done) return;
+      done = true;
+      resolve(result);
+    };
+    for (const enqueue of enqueues) {
+      void (async () => {
+        try {
+          const receipt = await enqueue;
+          finish({
+            ok: false,
+            error: new Error(`Enqueue settled before dispatch (${JSON.stringify(receipt)})`),
+          });
+        } catch (error) {
+          finish({ ok: false, error });
+        }
+      })();
+    }
+    void (async () => {
+      try {
+        await ready;
+        finish({ ok: true });
+      } catch (error) {
+        finish({ ok: false, error });
+      }
+    })();
+  });
+  if (!outcome.ok) throw outcome.error;
+}
