@@ -5,18 +5,23 @@
 // compiles, so this autolinks a throwaway app whose one dependency is this
 // package (and the JS engine that autolinking requires) and tests against that.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const bridge = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = path.join(bridge, "../app/gpui");
 const crate = path.join(bridge, "desktop");
 const scoped = path.join(app, "node_modules/@react-native-gpui");
-const { autolink, managedPatchEntries } = await import(
-  pathToFileURL(path.join(scoped, "cli/src/autolink.js")).href
-);
 const require = createRequire(import.meta.url);
 
 const testApp = path.join(crate, "target/test-app");
@@ -39,17 +44,22 @@ writeFileSync(
     },
   }),
 );
-autolink({ projectRoot: testApp, configFile: autolinkConfig });
+const cli = path.join(app, "node_modules/.bin/react-native-gpui");
+const autolinkArgs = ["autolink", "--project-root", testApp, "--config-json", autolinkConfig];
+const linked = spawnSync(cli, autolinkArgs, { stdio: "inherit" });
+if (linked.status !== 0) process.exit(linked.status ?? 1);
 const autolinked = path.join(testApp, "desktop/autolink");
 
-// Cargo honours patches only from the workspace root or a config file. It reads
-// relative paths in a config file from the parent of the file's directory, which
-// here is the crate.
-const patches = managedPatchEntries(path.join(scoped, "core"), crate).map(
-  ([name, spec]) => `${name} = ${spec}`,
-);
-const config = path.join(crate, "target/patches.toml");
-writeFileSync(config, ["[patch.crates-io]", ...patches, ""].join("\n"));
+// Autolinking adds to the throwaway app's manifest the patches that point
+// crates.io at the installed React Native GPUI. Cargo honours them only from a
+// workspace root or a config file, and reads a config file's relative paths from
+// the parent of its directory, which here is that manifest's directory.
+const manifestText = readFileSync(path.join(testApp, "desktop/Cargo.toml"), "utf8");
+const config = path.join(testApp, "desktop/.cargo/config.toml");
+mkdirSync(path.dirname(config), { recursive: true });
+// The table runs from its header up to the next line that opens another one.
+const [patchTable] = manifestText.match(/^\[patch\.crates-io\]$(\n(?!\[).*)*/mu);
+writeFileSync(config, `${patchTable.trimEnd()}\n`);
 copyFileSync(path.join(app, "desktop/Cargo.lock"), path.join(crate, "Cargo.lock"));
 
 const manifest = path.join(crate, "Cargo.toml");
