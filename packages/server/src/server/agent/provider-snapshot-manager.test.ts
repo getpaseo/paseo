@@ -1,13 +1,5 @@
 import pino from "pino";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -4813,18 +4805,23 @@ function createOnDemandCatalogPlugin(input: {
   };
 }
 
-/** One daemon lifetime with a plugin. It shuts down once, which also flushes the saved catalog. */
-async function runPluginDaemon(
-  input: { cacheDir: string; registration: ProviderRegistration },
+/** One daemon lifetime. It shuts down once, which also flushes the saved catalog. */
+async function runCachingDaemon(
+  input: {
+    cacheDir: string;
+    registration?: ProviderRegistration;
+    extraClients?: Partial<Record<AgentProvider, AgentClient>>;
+  },
   run: (manager: ProviderSnapshotManager) => Promise<void>,
 ): Promise<void> {
   const manager = new ProviderSnapshotManager({
     logger: createTestLogger(),
     catalogCachePath: join(input.cacheDir, "catalog.json"),
     providerOverrides: PUBLICATION_PROVIDERS,
+    extraClients: input.extraClients,
   });
   try {
-    manager.replacePluginProviders([input.registration]);
+    if (input.registration) manager.replacePluginProviders([input.registration]);
     await run(manager);
   } finally {
     await manager.shutdown();
@@ -4841,7 +4838,7 @@ test("a plugin registered after a restart hydrates its saved catalog instead of 
     onCatalogRequest: () => (catalogRequests += 1),
   });
   const runDaemon = (run: (manager: ProviderSnapshotManager) => Promise<void>) =>
-    runPluginDaemon({ cacheDir, registration }, run);
+    runCachingDaemon({ cacheDir, registration }, run);
   const cwd = resolve("/tmp/plugin-restart-catalog");
 
   try {
@@ -4860,72 +4857,67 @@ test("a plugin registered after a restart hydrates its saved catalog instead of 
   }
 });
 
-/** An on-demand plugin launching a real file, run across daemon lifetimes. */
-function onDemandPluginInstall() {
-  const dir = mkdtempSync(join(tmpdir(), "paseo-plugin-upgrade-catalog-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const executable = join(dir, "harness");
-  writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
-  let catalogRequests = 0;
-  const registration: ProviderRegistration = {
-    ...createOnDemandCatalogPlugin({
-      id: "upgrade-plugin",
-      modelId: "same-model",
-      onCatalogRequest: () => (catalogRequests += 1),
-    }),
-    command: [executable],
-  };
-  return {
-    cachePath: join(dir, "catalog.json"),
-    upgrade: () => writeFileSync(executable, "#!/bin/sh\n# upgraded\n"),
-    catalogRequests: () => catalogRequests,
-    runDaemon: (run: (read: () => Promise<unknown>) => Promise<void>) =>
-      runPluginDaemon({ cacheDir: dir, registration }, (manager) =>
-        run(() => manager.getProvider({ provider: "upgrade-plugin", wait: true })),
-      ),
-  };
-}
-
 test.skipIf(isPlatform("win32"))(
   "an upgrade that leaves an on-demand catalog unchanged is saved, so a restart does not fetch again",
   async () => {
-    const plugin = onDemandPluginInstall();
+    const dir = mkdtempSync(join(tmpdir(), "paseo-plugin-upgrade-catalog-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const executable = join(dir, "harness");
+    writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
+    let catalogRequests = 0;
+    const registration: ProviderRegistration = {
+      ...createOnDemandCatalogPlugin({
+        id: "upgrade-plugin",
+        modelId: "same-model",
+        onCatalogRequest: () => (catalogRequests += 1),
+      }),
+      command: [executable],
+    };
+    const runDaemon = (run: (read: () => Promise<unknown>) => Promise<void>) =>
+      runCachingDaemon({ cacheDir: dir, registration }, (manager) =>
+        run(() => manager.getProvider({ provider: "upgrade-plugin", wait: true })),
+      );
 
-    await plugin.runDaemon(async (read) => {
+    await runDaemon(async (read) => {
       await read();
-      plugin.upgrade();
+      writeFileSync(executable, "#!/bin/sh\n# upgraded\n");
       await read();
-      expect(plugin.catalogRequests()).toBe(2);
+      expect(catalogRequests).toBe(2);
     });
-    await plugin.runDaemon(async (read) => {
+    await runDaemon(async (read) => {
       await read();
-      expect(plugin.catalogRequests()).toBe(2);
+      expect(catalogRequests).toBe(2);
     });
   },
 );
 
-test.skipIf(isPlatform("win32"))(
-  "a saved catalog with no fingerprint is fetched again once one can be read",
-  async () => {
-    const plugin = onDemandPluginInstall();
-    await plugin.runDaemon(async (read) => {
-      await read();
+test("a saved catalog with no fingerprint is fetched again once one can be read", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-unstamped-catalog-"));
+  onTestFinished(() => rmSync(cacheDir, { recursive: true, force: true }));
+  let fingerprint: string | undefined;
+  let catalogRequests = 0;
+  const client = createExtraClient("codex", {
+    catalogRefresh: "on_demand",
+    isAvailable: async () => true,
+    getCatalogBinaryFingerprint: async () => fingerprint,
+    async fetchCatalog() {
+      catalogRequests += 1;
+      return { models: [{ provider: "codex", id: "saved-model", label: "Saved" }], modes: [] };
+    },
+  });
+  const readAfterRestart = () =>
+    runCachingDaemon({ cacheDir, extraClients: { codex: client } }, async (manager) => {
+      await manager.getProvider({ provider: "codex", wait: true });
     });
-    // As saved while the executable could not be read.
-    const saved = readFileSync(plugin.cachePath, "utf8");
-    writeFileSync(
-      plugin.cachePath,
-      JSON.stringify(
-        JSON.parse(saved, (key, value) => (key === "binaryFingerprint" ? undefined : value)),
-      ),
-    );
 
-    await plugin.runDaemon(async (read) => {
-      await read();
-      expect(plugin.catalogRequests()).toBe(2);
-    });
-  },
-);
+  // Saved while the fingerprint could not be read.
+  await readAfterRestart();
+  fingerprint = "installed";
+  await readAfterRestart();
+  expect(catalogRequests).toBe(2);
+  await readAfterRestart();
+  expect(catalogRequests).toBe(2);
+});
 
 test("replacing a plugin registration replaces clients and refreshes catalogs for derived providers", async () => {
   const closed: string[] = [];
