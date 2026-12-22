@@ -84,7 +84,10 @@ export function asAgentStorage(stub: {
       );
     },
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
+    listIdsByPrefix: async () => [],
+    listIdsByTitle: async () => [],
     listByProviderSession: async () => [],
+    readImportHoldings: async () => ({ sessions: [], restorableAgentIds: new Set<string>() }),
     listByWorkspace: async () => [],
     onRecordChange: () => () => {},
     ...stub,

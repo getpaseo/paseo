@@ -565,13 +565,8 @@ Closing a subagent's tab on one client doesn't affect other clients' layouts. Th
 
 ## Storage
 
-```
-$PASEO_HOME/agents/{cwd-with-dashes}/{agent-id}.json
-```
-
-`{cwd-with-dashes}` is derived from the agent's filesystem `cwd`. It is not the workspace id; agent storage stays cwd-keyed while workspace identity is the opaque workspace id.
-
-Each agent is a single JSON file. Fields relevant to this doc:
+Each agent is one record in the daemon database, keyed by agent id. See
+[data-model.md](data-model.md#1-agent-record). Fields relevant to this doc:
 
 | Field                                        | Type          | Meaning                                                                            |
 | -------------------------------------------- | ------------- | ---------------------------------------------------------------------------------- |

@@ -69,9 +69,7 @@ export async function backfillWorkspaceIdForLegacyAgents(options: {
   logger: Logger;
 }): Promise<number> {
   // One-time migration updates archived agents as well as active agents.
-  const unownedRecords = (await options.agentStorage.listAll()).filter(
-    (record) => !record.workspaceId,
-  );
+  const unownedRecords = await options.agentStorage.listWithoutWorkspaceId();
   if (unownedRecords.length === 0) {
     return 0;
   }

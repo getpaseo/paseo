@@ -51,7 +51,8 @@ import { createTerminalManager } from "../terminal/terminal-manager.js";
 import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
 import type { ProviderSubagentDescriptor } from "./agent/provider-subagents/store.js";
 import { WorkspaceProvisioningError } from "./session/workspace-provisioning/workspace-provisioning-service.js";
-import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import { type StoredAgentRecord } from "./agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "./test-utils/agent-storage.js";
 import type {
   AgentClient,
   AgentCreateSessionOptions,
@@ -4133,23 +4134,13 @@ test("fetch_recent_provider_sessions_request lists importable provider sessions 
       providerErrors: [],
     };
   };
-  session.agentStorage.listAll = async () => [
-    {
-      id: "stored-agent",
-      provider: "codex",
-      cwd: "/tmp/recent",
-      createdAt: "2026-04-30T00:00:00.000Z",
-      updatedAt: "2026-04-30T00:00:00.000Z",
-      title: "Stored",
-      labels: {},
-      lastStatus: "closed",
-      persistence: {
-        provider: "codex",
-        sessionId: "stored-session",
-        nativeHandle: "stored-handle",
-      },
-    },
-  ];
+  session.agentStorage.readImportHoldings = async () => ({
+    sessions: [
+      { provider: "codex", handle: "stored-session", isSessionId: true },
+      { provider: "codex", handle: "stored-handle", isSessionId: false },
+    ],
+    restorableAgentIds: new Set<string>(),
+  });
 
   await session.handleMessage({
     type: "fetch_recent_provider_sessions_request",
@@ -4200,7 +4191,6 @@ test("fetch_recent_provider_sessions_request forwards providerFilter to agent ma
 
   session.emit = (message) => emitted.push(message as { type: string; payload: unknown });
   session.agentManager.listAgents = () => [];
-  session.agentStorage.listAll = async () => [];
   session.agentManager.listImportableSessions = async (options?: unknown) => {
     capturedOptions = options as { providerFilter?: Set<string>; limit?: number };
     return {
@@ -4245,7 +4235,6 @@ test("fetch_recent_provider_sessions_request reports filteredAlreadyImportedCoun
       },
     },
   ];
-  session.agentStorage.listAll = async () => [];
   session.agentManager.listImportableSessions = async () => ({
     sessions: [
       {
@@ -11147,6 +11136,7 @@ function createPrCheckoutGitHubService(params: { headRef: string }): ForgeServic
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     defaultCheckoutRefs: ({ changeRequestNumber }) => [
       { remoteName: "origin", remoteRef: `refs/pull/${changeRequestNumber}/head` },

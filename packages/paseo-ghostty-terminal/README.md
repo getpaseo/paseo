@@ -1,7 +1,16 @@
-# paseo-ghostty-vt
+# Paseo Ghostty terminal
 
-A Rust terminal engine over the official, unpatched `libghostty-vt`, for native terminal views. It
-depends on no UI framework, so any native host can use it. Nothing links it yet.
+Native terminal views over the official, unpatched `libghostty-vt`.
+
+| Directory                 | What it is                                                          |
+| ------------------------- | ------------------------------------------------------------------- |
+| `crates/paseo-ghostty-vt` | The terminal engine. No UI framework, so any native host can use it |
+| `desktop`                 | The GPUI host, which the GPUI app autolinks                         |
+| `src`                     | The JavaScript bindings                                             |
+
+The GPUI app links the host. No screen uses it yet.
+
+## Engine
 
 ```rust
 let mut terminal = Terminal::new(TerminalOptions {
@@ -36,6 +45,18 @@ the program has set.
 | A pointer drag  | `Terminal::selection`, then paint `Row::selection`       |
 | A copy shortcut | `Terminal::selection`, then `Selection::text`            |
 
+## GPUI host
+
+`NativeGhosttyTerminal` owns terminals by session id and takes pty output as bytes.
+`PaseoGhosttyTerminalView` shows one of them.
+
+- Pass output through `toExactArrayBuffer`. The module rejects a `Uint8Array`.
+- A view can mount before its session is created, and stays attached across a destroy and create.
+- A view with `presented` false is never repainted. Its terminal keeps taking output.
+- Nothing repaints between `replayBegin` and `replayEnd`, and a view drawn meanwhile keeps its old
+  background.
+- The view paints only the terminal's background color.
+
 ## Test
 
 ```sh
@@ -43,8 +64,16 @@ cd crates/paseo-ghostty-vt
 cargo test
 ```
 
-The build needs Node, a Rust toolchain and libclang. It runs `scripts/prepare-libghostty-vt.mjs`,
-which fetches the library on first use.
+The host is tested against the GPUI app's installed React Native GPUI, from the repository root:
+
+```sh
+npm run gpui:install
+node packages/paseo-ghostty-terminal/scripts/test-desktop.mjs
+```
+
+The builds need Node, a Rust toolchain and libclang. They run `scripts/prepare-libghostty-vt.mjs`,
+which fetches the library on first use. The host also needs what the
+[GPUI app](../app/gpui/README.md) needs.
 
 ## Provenance
 
