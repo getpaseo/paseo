@@ -35,11 +35,16 @@ fn character_widths_choose_between_graphemes_and_codepoints() {
 
 #[test]
 fn character_widths_survive_a_reset() {
-    let mut terminal = with_widths(CharacterWidths::Graphemes);
-    terminal.write(b"\x1bc");
-    assert_eq!(advance(&mut terminal, "❤\u{fe0f}"), 2);
-    terminal.reset();
-    assert_eq!(advance(&mut terminal, "❤\u{fe0f}"), 2);
+    for (widths, heart) in [
+        (CharacterWidths::Graphemes, 2),
+        (CharacterWidths::Legacy, 1),
+    ] {
+        let mut terminal = with_widths(widths);
+        terminal.write(b"\x1bc");
+        assert_eq!(advance(&mut terminal, "❤\u{fe0f}"), heart, "{widths:?}");
+        terminal.reset();
+        assert_eq!(advance(&mut terminal, "❤\u{fe0f}"), heart, "{widths:?}");
+    }
 }
 
 #[test]

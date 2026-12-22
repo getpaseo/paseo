@@ -18,7 +18,6 @@ let mut rows = frame.rows();
 while let Some(mut row) = rows.next() {
     if row.is_dirty() {
         // paint row.cells()
-        row.clear_dirty();
     }
 }
 frame.mark_clean();
