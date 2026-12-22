@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
+import type { PluginRegistryIndex } from "@getpaseo/protocol/plugin-registry";
 import { describe, expect, it } from "vitest";
 import { getTranslator } from "~/i18n";
 import { pageMeta } from "~/meta";
@@ -52,14 +53,7 @@ const plugin: Plugin = {
 };
 describe("plugin registry", () => {
   it("loads a directory and a detail from a static HTTP registry", async () => {
-    const index = {
-      schemaVersion: 1,
-      registry: { name: "Internal", url: "https://example.test" },
-      categories: [],
-      plugins: [plugin],
-      featured: [plugin.id],
-      generatedAt: "2026-10-03",
-    };
+    const index = registryIndex({ featured: [plugin.id] });
     const detail = { ...plugin, readme: "# Example" };
     const server = createServer((request, response) => {
       const value = request.url === "/index.json" ? index : detail;
@@ -255,14 +249,7 @@ describe("plugin registry", () => {
       `plugins:index:v1:${base}`,
       JSON.stringify({
         fetchedAt: Date.now(),
-        value: {
-          schemaVersion: 1,
-          registry: { name: "Internal", url: base },
-          categories: [],
-          plugins: [plugin],
-          featured: [],
-          generatedAt: "2026-10-03",
-        },
+        value: registryIndex(),
       }),
     );
     const response = await handlePluginRegistryRequest(
@@ -477,14 +464,10 @@ describe("plugin registry", () => {
 
   it("includes dynamic index.categories in sitemap-plugins.xml", async () => {
     const cache = memoryKv();
-    const index = {
-      schemaVersion: 1,
-      registry: { name: "Test", url: "https://registry.example.test" },
+    const index = registryIndex({
       categories: [{ slug: "workflows", label: "Workflows" }],
       plugins: [{ ...plugin, categories: ["workflows"] }],
-      featured: [],
-      generatedAt: "2026-10-03",
-    };
+    });
     await cache.put(
       "plugins:index:v1:https://registry.example.test",
       JSON.stringify({ fetchedAt: Date.now(), value: index }),
@@ -527,14 +510,10 @@ describe("plugin registry", () => {
 
   it("shows the first four featured plugins in the registry's order, with their own installs", async () => {
     const installs = { ada: 1, bea: 2, cat: 3, dot: 4, eve: 5 };
-    const index = {
-      schemaVersion: 1,
-      registry: { name: "Test", url: "https://registry.example.test" },
-      categories: [],
+    const index = registryIndex({
       plugins: Object.keys(installs).map(listedBy),
       featured: ["eve", "gone", "bea", "dot", "ada", "cat"].map((owner) => `${owner}/example`),
-      generatedAt: "2026-10-03",
-    };
+    });
     const context = { cache: memoryKv(), waitUntil: () => undefined };
     for (const [owner, total] of Object.entries(installs)) {
       for (let install = 0; install < total; install += 1) {
@@ -557,14 +536,7 @@ describe("plugin registry", () => {
   });
 
   it("lists the featured plugins without installs until the counts are cached", async () => {
-    const index = {
-      schemaVersion: 1,
-      registry: { name: "Test", url: "https://registry.example.test" },
-      categories: [],
-      plugins: [plugin],
-      featured: [plugin.id],
-      generatedAt: "2026-10-03",
-    };
+    const index = registryIndex({ featured: [plugin.id] });
     const context = { cache: memoryKv(), waitUntil: () => undefined };
     const registry = await startRegistry((response) => response.end(JSON.stringify(index)));
     try {
@@ -603,14 +575,7 @@ describe("plugin registry", () => {
   });
 
   it("returns a cold landing-page showcase before the registry responds and warms the shared index", async () => {
-    const index = {
-      schemaVersion: 1,
-      registry: { name: "Test", url: "https://registry.example.test" },
-      categories: [],
-      plugins: [plugin],
-      featured: [],
-      generatedAt: "2026-10-03",
-    };
+    const index = registryIndex();
     let onRequest: (response: ServerResponse) => void = () => undefined;
     const requested = new Promise<ServerResponse>((resolve) => {
       onRequest = resolve;
@@ -640,17 +605,26 @@ function listedBy(owner: string): Plugin {
   return { ...plugin, id: `${owner}/example` };
 }
 
+/** What a registry's index file holds. It lists `plugin` and features nothing unless told otherwise. */
+function registryIndex({
+  categories = [],
+  plugins = [plugin],
+  featured = [],
+}: Partial<Pick<PluginRegistryIndex, "categories" | "plugins" | "featured">> = {}) {
+  return {
+    schemaVersion: 1,
+    registry: { name: "Test", url: "https://registry.example.test" },
+    categories,
+    plugins,
+    featured,
+    generatedAt: "2026-10-03",
+  };
+}
+
 /** A cache holding a fresh registry index with `plugin`, so no request reaches the registry. */
 function seededIndex(): KVNamespace {
   const cache = memoryKv();
-  const index = {
-    schemaVersion: 1,
-    registry: { name: "Test", url: "https://registry.example.test" },
-    categories: [],
-    plugins: [plugin],
-    featured: [plugin.id],
-    generatedAt: "2026-10-03",
-  };
+  const index = registryIndex({ featured: [plugin.id] });
   void cache.put(
     "plugins:index:v1:https://registry.example.test",
     JSON.stringify({ fetchedAt: Date.now(), value: index }),
