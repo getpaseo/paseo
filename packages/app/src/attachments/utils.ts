@@ -121,6 +121,12 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+// `fileUriToPath` reads `%` as an escape, and native file APIs read `#` and `?` as the start of
+// a fragment or query. Text going into a `file://` URI escapes all three.
+function escapeFileUriText(text: string): string {
+  return text.replace(/[%#?]/g, (character) => encodeURIComponent(character));
+}
+
 export function pathToFileUri(path: string): string {
   if (path.startsWith("file://")) {
     return path;
@@ -131,15 +137,20 @@ export function pathToFileUri(path: string): string {
   }
 
   if (path.startsWith("/")) {
-    return `file://${path}`;
+    return `file://${escapeFileUriText(path)}`;
   }
 
   // UNC paths: \\server\share -> file://server/share
   if (path.startsWith("\\\\")) {
-    return `file:${path.replace(/\\/g, "/")}`;
+    return `file:${escapeFileUriText(path.replace(/\\/g, "/"))}`;
   }
 
-  return `file:///${path.replace(/\\/g, "/")}`;
+  return `file:///${escapeFileUriText(path.replace(/\\/g, "/"))}`;
+}
+
+/** The URI of a file named `fileName` inside `directoryUri`, which ends in `/`. */
+export function appendFileName(directoryUri: string, fileName: string): string {
+  return `${directoryUri}${escapeFileUriText(fileName)}`;
 }
 
 function decodeFilePathSource(source: string): string {
