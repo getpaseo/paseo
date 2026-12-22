@@ -85,5 +85,9 @@ describe("DaemonStateGuard", () => {
     });
 
     expect(guard.reachesDaemonState({ cwd: home, relativePath: "config.json" })).toBe(false);
+    expect(guard.reachesDaemonState({ cwd: home, relativePath: "client-keypair.json" })).toBe(true);
+    expect(guard.reachesDaemonState({ cwd: home, relativePath: ".client-keypair.json.tmp" })).toBe(
+      true,
+    );
   });
 });

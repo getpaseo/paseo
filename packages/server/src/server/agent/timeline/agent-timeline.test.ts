@@ -44,6 +44,38 @@ describe.each(
     },
   ]),
 )("AgentTimeline over a $name backend", ({ create, createTimeline }) => {
+  it("checks delivery after a queued retirement and before committing the next row", async () => {
+    const timeline = createTimeline();
+    const scope = root("ordered");
+    await timeline.create(scope);
+    await append(timeline, scope.agentId, { type: "user_message", messageId: "u", text: "prompt" });
+    const intent = await timeline.beginRewind(scope, "u");
+    await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    const steps: string[] = [];
+    const retirement = timeline.completeRewind(scope, intent.id, {
+      publish: () => {
+        steps.push("retire");
+      },
+    });
+    const write = timeline.ingest(
+      scope,
+      { item: { type: "notification", level: "info", message: "ready" } },
+      {
+        delivery: () => {
+          steps.push("check");
+          return () => {
+            steps.push("record");
+          };
+        },
+        publish: () => {
+          steps.push("publish");
+        },
+      },
+    );
+    await Promise.all([retirement, write]);
+    expect(steps).toEqual(["retire", "check", "record", "publish"]);
+  });
+
   it("lets a read observe writes called before it without awaiting them", async () => {
     const timeline = createTimeline();
     void timeline.create(root("a"), { epoch: "e" });
@@ -1813,6 +1845,20 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     expect(await turnMetricsByRow(timeline)).toEqual([null, null, metrics]);
   });
 
+  it("stamps trailing reasoning before a newer prompt", async () => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, { epoch: "e" });
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "go" }, turnId: "one" },
+      { item: { type: "reasoning", text: "before" }, turnId: "one" },
+      { item: { ...tool, status: "completed" }, turnId: "one" },
+      { item: { type: "reasoning", text: "after" }, turnId: "one" },
+      { item: { type: "user_message", text: "next" }, turnId: "two" },
+    ]);
+    await timeline.stampTurnMetrics(scope, metrics, { turnId: "one" });
+    expect(await turnMetricsByRow(timeline)).toEqual([null, null, null, metrics, null]);
+  });
+
   it("leaves the previous turn alone when the completed turn has no footer row", async () => {
     const timeline = new AgentTimeline(create());
     await timeline.create(scope, { epoch: "e" });
@@ -1820,11 +1866,10 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
       { item: { type: "user_message", text: "one" } },
       { item: { type: "assistant_message", text: "Answer one" } },
       { item: { type: "user_message", text: "two" } },
-      { item: { type: "reasoning", text: "thinking" } },
     ]);
 
     expect(await timeline.stampTurnMetrics(scope, metrics)).toBeNull();
-    expect(await turnMetricsByRow(timeline)).toEqual([null, null, null, null]);
+    expect(await turnMetricsByRow(timeline)).toEqual([null, null, null]);
   });
 
   it("finds the completed turn by id when a newer turn already has rows", async () => {
@@ -1854,6 +1899,68 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     expect(await turnMetricsByRow(timeline)).toEqual([null, null]);
   });
 
+  it("does not bridge distinct runtime IDs through an untagged card", async () => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, { epoch: "e" });
+    await timeline.append(scope, [
+      { item: { type: "reasoning", text: "first" }, turnId: "one" },
+      {
+        item: {
+          type: "plugin",
+          id: "status",
+          pluginId: "test",
+          kind: "status",
+          version: 1,
+          data: {},
+        },
+      },
+      { item: { type: "assistant_message", text: "next" }, turnId: "two" },
+    ]);
+    await timeline.stampTurnMetrics(scope, metrics, { turnId: "one" });
+    expect(await turnMetricsByRow(timeline)).toEqual([null, metrics, null]);
+  });
+
+  it("includes an untagged card after a tagged prompt but stops at the next trigger", async () => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, { epoch: "e" });
+    const item = {
+      type: "plugin",
+      id: "status",
+      pluginId: "test",
+      kind: "status",
+      version: 1,
+      data: {},
+    } as const;
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "first" }, turnId: "one" },
+      { item },
+      { item: { type: "user_message", text: "next" }, turnId: "two" },
+      { item: { ...item, id: "next" } },
+    ]);
+    await timeline.stampTurnMetrics(scope, metrics, { turnId: "one" });
+    expect(await turnMetricsByRow(timeline)).toEqual([null, metrics, null, null]);
+  });
+
+  it.each([
+    { name: "untagged update", turnId: undefined, expected: metrics },
+    { name: "new turn", turnId: "another", expected: null },
+  ])("preserves updated card metrics only within a turn ($name)", async ({ turnId, expected }) => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, { epoch: "e" });
+    const item = {
+      type: "plugin",
+      id: "status",
+      pluginId: "test",
+      kind: "status",
+      version: 1,
+      data: { status: "running" },
+    } as const;
+    await timeline.append(scope, [{ item }]);
+    await timeline.stampTurnMetrics(scope, metrics);
+    await timeline.ingest(scope, { item: { ...item, data: { status: "complete" } }, turnId });
+    expect(await turnMetricsByRow(timeline)).toEqual([expected]);
+  });
+
   it("keeps the metrics when a late update lands on the stamped row", async () => {
     const timeline = new AgentTimeline(create());
     await timeline.create(scope, { epoch: "e" });
@@ -1871,23 +1978,26 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     });
   });
 
-  it("keeps the stats on a message whose chunks the projection merges", async () => {
-    const timeline = new AgentTimeline(create());
-    const at = "2026-11-22T00:00:00.000Z";
-    await timeline.create(scope, {
-      epoch: "e",
-      entries: [
-        { timestamp: at, item: { type: "user_message", text: "go" } },
-        { timestamp: at, item: { type: "assistant_message", text: "Do" } },
-        { timestamp: at, item: { type: "assistant_message", text: "ne" }, turnMetrics: metrics },
-      ],
-    });
+  it.each(["assistant_message", "reasoning"] as const)(
+    "keeps the stats when the projection merges %s chunks",
+    async (type) => {
+      const timeline = new AgentTimeline(create());
+      const at = "2026-11-22T00:00:00.000Z";
+      await timeline.create(scope, {
+        epoch: "e",
+        entries: [
+          { timestamp: at, item: { type: "user_message", text: "go" } },
+          { timestamp: at, item: { type, text: "Do" } },
+          { timestamp: at, item: { type, text: "ne" }, turnMetrics: metrics },
+        ],
+      });
 
-    const rows = (await timeline.fetch(scope)).rows;
+      const rows = (await timeline.fetch(scope)).rows;
 
-    expect(rows).toHaveLength(2);
-    expect(rows[1]).toMatchObject({ item: { text: "Done" }, turnMetrics: metrics });
-  });
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toMatchObject({ item: { text: "Done" }, turnMetrics: metrics });
+    },
+  );
 
   it("keeps the stats on a tool card whose updates the projection merges", async () => {
     const timeline = new AgentTimeline(create());

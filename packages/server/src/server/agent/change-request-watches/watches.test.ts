@@ -947,6 +947,94 @@ test("retries a failed pending digest for an unsupported forge once the message 
   }
 });
 
+test("wakes the owner once for an edited summary and preserves revisions across restart", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  let h = createHarness(home);
+  const comment = {
+    id: "summary",
+    kind: "comment" as const,
+    url: `${url}#issuecomment-1`,
+    updatedAt: "2026-11-27T10:00:00Z",
+  };
+  try {
+    await h.watches.start();
+    await h.watches.subscribe("owner", url);
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [comment] });
+    await vi.advanceTimersByTimeAsync(32_000);
+    h.turns.length = 0;
+    h.busy.add("owner");
+    const edited = { ...comment, updatedAt: "2026-11-27T11:00:00Z" };
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [edited] });
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [edited] });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    h.idle("owner");
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0]).toMatchObject({ recipientId: "owner" });
+    expect(h.turns[0]!.prompt).toContain(`Updated comment: ${comment.url}`);
+    expect(h.turns[0]!.prompt.match(/Updated comment:/g)).toHaveLength(1);
+    await h.close();
+
+    h = createHarness(home);
+    await h.watches.start();
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [edited] });
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [comment] });
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [edited] });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    await h.observations.get(url)!.snapshot({
+      ...initial,
+      activity: [{ ...edited, updatedAt: "2026-11-27T12:00:00Z" }],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0]!.prompt).toContain(`Updated comment: ${comment.url}`);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("reconciles legacy ID-only baselines once without replaying every old comment", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const { activity: _activity, ...snapshot } = initial;
+  await writeFile(
+    join(home, "change-request-watches.json"),
+    JSON.stringify([
+      {
+        url,
+        snapshot,
+        seenActivity: ["first", "second"],
+        watchers: [{ agentId: "owner" }],
+      },
+    ]),
+  );
+  const h = createHarness(home);
+  const activity = ["first", "second"].map((id) => ({
+    id,
+    kind: "comment" as const,
+    url: `${url}#issuecomment-${id}`,
+    updatedAt: "2026-11-27T10:00:00Z",
+  }));
+  try {
+    await h.watches.start();
+    await h.observations.get(url)!.snapshot({ ...initial, activity });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(1);
+    expect(h.turns[0]!.prompt).toContain("recheck current status");
+    expect(h.turns[0]!.prompt).not.toContain("#issuecomment-");
+    await h.observations.get(url)!.snapshot({ ...initial, activity });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(1);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("recovers active watches even when pruning archived watchers cannot be written", async () => {
   const home = await createTestHome();
   const file = join(home, "change-request-watches.json");
@@ -1115,7 +1203,7 @@ test("wakes once when remaining pending checks settle with prior failures and su
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(1);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
     expect(h.turns[0]!.prompt).toContain('Check failed on aaa: "lint"');
 
     // Remaining pending check passes -> 0 pending left, overall still failed -> settled wakeup.
@@ -1128,7 +1216,7 @@ test("wakes once when remaining pending checks settle with prior failures and su
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(2);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
     expect(h.turns[1]).toEqual({
       recipientId: "agent-1",
       prompt: expect.stringContaining("Checks settled with failures on aaa."),
@@ -1158,7 +1246,7 @@ test("wakes once when remaining pending checks settle with prior failures and su
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(3);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(3));
     expect(h.turns[2]!.prompt).toContain('Check failed on aaa: "unit"');
 
     await gitlabObserver.snapshot({
@@ -1171,7 +1259,7 @@ test("wakes once when remaining pending checks settle with prior failures and su
       activity: [{ id: "comment:50", kind: "comment", url: `${gitlabUrl}#note_50` }],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(4);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(4));
     expect(h.turns[3]!.prompt).toContain("Checks settled with failures on aaa.");
     expect(h.turns[3]!.prompt).toContain(`${gitlabUrl}#note_50`);
   } finally {
@@ -1222,7 +1310,7 @@ test("ignores mid-run passing checks while another check remains pending", async
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(1);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
     expect(h.turns[0]!.prompt).toContain('Check failed on aaa: "unit"');
 
     // One of the remaining checks passes while another is still pending -> zero wakeups.
@@ -1251,7 +1339,7 @@ test("ignores mid-run passing checks while another check remains pending", async
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(2);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
     expect(h.turns[1]!.prompt).toContain("Checks settled with failures on aaa.");
   } finally {
     await h.close();
@@ -1286,7 +1374,7 @@ test("does not add a redundant settled-with-failures line when the last pending 
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(1);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
     expect(h.turns[0]!.prompt).toContain('Check failed on aaa: "test"');
     expect(h.turns[0]!.prompt).not.toContain("Checks settled");
 
@@ -1301,7 +1389,7 @@ test("does not add a redundant settled-with-failures line when the last pending 
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(2);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
     expect(h.turns[1]!.prompt).toContain('Check failed on bbb: "lint"');
 
     await observer.snapshot({
@@ -1314,7 +1402,7 @@ test("does not add a redundant settled-with-failures line when the last pending 
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(3);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(3));
     expect(h.turns[2]!.prompt).toContain('Check failed on bbb: "test"');
     expect(h.turns[2]!.prompt).not.toContain("Checks settled");
 

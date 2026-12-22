@@ -1,6 +1,12 @@
 import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
 import { describeDaemonTarget } from "../../utils/daemon-target.js";
+import {
+  type AgentLookupClient,
+  compareAgentsByUpdate,
+  fetchAllAgents,
+  parseAgentSelection,
+} from "../../utils/agent-directory.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
 import type {
@@ -64,57 +70,36 @@ export async function runStopCommand(
   options: AgentStopOptions,
   _command: Command,
 ): Promise<AgentStopResult> {
-  // Validate arguments - need either an id, --all, or --cwd
-  if (!id && !options.all && !options.cwd) {
-    const error: CommandError = {
-      code: "MISSING_ARGUMENT",
-      message: "Agent ID required unless --all or --cwd is specified",
-      details: "Usage: paseo agent stop <id> | --all | --cwd <path>",
-    };
-    throw error;
-  }
+  return stopAgents(id, options, connectToDaemon);
+}
 
-  const client = await connectToDaemon({ target: options.daemonTarget });
+export async function stopAgents(
+  id: string | undefined,
+  options: AgentStopOptions,
+  connect: (options: Parameters<typeof connectToDaemon>[0]) => Promise<
+    AgentLookupClient & { cancelAgentWithHeldQueue(id: string): Promise<string[]> } & {
+      close(): Promise<void>;
+    }
+  >,
+): Promise<AgentStopResult> {
+  const selection = parseAgentSelection("stop", id, options);
+
+  const client = await connect({ target: options.daemonTarget });
 
   try {
-    const fetchPayload = await client.fetchAgents({ filter: { includeArchived: true } });
-    let agents = fetchPayload.entries.map((entry) => entry.agent);
+    const runningIds = await runningAgentIds(client, selection);
     const stoppedIds: string[] = [];
     const heldQueues: HeldQueueReminder[] = [];
 
-    if (options.all) {
-      // Stop all agents (not archived)
-      agents = agents.filter((a) => !a.archivedAt);
-    } else if (options.cwd) {
-      // Stop agents in directory
-      agents = agents.filter((a) => {
-        if (a.archivedAt) return false;
-        return isSameOrDescendantPath(options.cwd!, a.cwd);
-      });
-    } else if (id) {
-      // Stop specific agent
-      const fetchResult = await client.fetchAgent({ agentId: id });
-      if (!fetchResult) {
-        const error: CommandError = {
-          code: "AGENT_NOT_FOUND",
-          message: `No agent found matching: ${id}`,
-          details: "Use `paseo ls` to list available agents",
-        };
-        throw error;
-      }
-      agents = [fetchResult.agent];
-    }
-
     // Interrupt each running agent. Idle agents are a no-op.
     const stopResults = await Promise.all(
-      agents.map(async (agent) => {
-        if (agent.status !== "running") return { ok: true as const, id: agent.id, stopped: false };
+      runningIds.map(async (agentId) => {
         try {
-          const firstLines = await client.cancelAgentWithHeldQueue(agent.id);
-          return { ok: true as const, id: agent.id, stopped: true, firstLines };
+          const firstLines = await client.cancelAgentWithHeldQueue(agentId);
+          return { ok: true as const, id: agentId, firstLines };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          return { ok: false as const, id: agent.id, message };
+          return { ok: false as const, id: agentId, message };
         }
       }),
     );
@@ -123,16 +108,14 @@ export async function runStopCommand(
         console.error(`Warning: Failed to stop agent ${result.id.slice(0, 7)}: ${result.message}`);
         continue;
       }
-      if (result.stopped) {
-        stoppedIds.push(result.id);
-        if (result.firstLines?.length) {
-          heldQueues.push({
-            agentId: result.id,
-            count: result.firstLines.length,
-            firstLines: result.firstLines,
-            resumeCommand: formatResumeCommand(result.id, options),
-          });
-        }
+      stoppedIds.push(result.id);
+      if (result.firstLines.length) {
+        heldQueues.push({
+          agentId: result.id,
+          count: result.firstLines.length,
+          firstLines: result.firstLines,
+          resumeCommand: formatResumeCommand(result.id, options),
+        });
       }
     }
 
@@ -175,4 +158,35 @@ export async function runStopCommand(
     };
     throw error;
   }
+}
+
+async function runningAgentIds(
+  client: AgentLookupClient,
+  selection: ReturnType<typeof parseAgentSelection>,
+) {
+  const runningIds: string[] = [];
+
+  if (selection.kind !== "id") {
+    const agents = await fetchAllAgents(client, { filter: { statuses: ["running"] } });
+    agents.sort(compareAgentsByUpdate);
+    for (const agent of agents) {
+      if (selection.kind === "all" || isSameOrDescendantPath(selection.cwd, agent.cwd)) {
+        runningIds.push(agent.id);
+      }
+    }
+  } else {
+    // Stop specific agent
+    const fetchResult = await client.fetchAgent({ agentId: selection.id });
+    if (!fetchResult) {
+      const error: CommandError = {
+        code: "AGENT_NOT_FOUND",
+        message: `No agent found matching: ${selection.id}`,
+        details: "Use `paseo ls` to list available agents",
+      };
+      throw error;
+    }
+    if (fetchResult.agent.status === "running") runningIds.push(fetchResult.agent.id);
+  }
+
+  return runningIds;
 }

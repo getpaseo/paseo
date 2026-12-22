@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
 import type pino from "pino";
-import { createAgentUpdatesService, matchesAgentUpdatesFilter } from "./agent-updates-service.js";
+import {
+  type AgentUpdatesServiceDeps,
+  createAgentUpdatesService,
+  matchesAgentUpdatesFilter,
+} from "./agent-updates-service.js";
 import type {
   AgentSnapshotPayload,
   ProjectPlacementPayload,
@@ -94,7 +98,7 @@ function makeProject(overrides?: Partial<ProjectPlacementPayload>): ProjectPlace
   };
 }
 
-function buildHarness() {
+function buildHarness(includesWorkspace?: AgentUpdatesServiceDeps["includesWorkspace"]) {
   const emitted: SessionOutboundMessage[] = [];
   const workspaceUpdates: string[] = [];
   const queuedWorkspaceUpdates: Promise<void>[] = [];
@@ -105,9 +109,13 @@ function buildHarness() {
   let providerVisible: (provider: string) => boolean = () => true;
   let buildAgentPayloadError: Error | null = null;
   let enrichProjectedPayload = false;
+  let resolveLatestAgentPayloadOverride:
+    | ((agentId: string) => Promise<AgentSnapshotPayload | null>)
+    | null = null;
   const directorySync = new DirectorySyncService("test-generation");
 
   const service = createAgentUpdatesService({
+    includesWorkspace,
     emit: (message) => emitted.push(message),
     enrichAgentPayload: async (payload) => {
       if (enrichProjectedPayload) {
@@ -126,10 +134,16 @@ function buildHarness() {
       }
       return registeredPayload;
     },
-    buildStoredAgentPayload: (record) => {
-      const payload = payloadById.get(record.id);
+    resolveLatestAgentPayload: async (agentId) => {
+      if (resolveLatestAgentPayloadOverride) {
+        return resolveLatestAgentPayloadOverride(agentId);
+      }
+      if (buildAgentPayloadError) {
+        throw buildAgentPayloadError;
+      }
+      const payload = payloadById.get(agentId);
       if (!payload) {
-        throw new Error(`no payload registered for ${record.id}`);
+        throw new Error(`no payload registered for ${agentId}`);
       }
       return payload;
     },
@@ -143,18 +157,20 @@ function buildHarness() {
         await pending;
       }
     },
-    sequenceAgentUpdate: (payload, agent, project, agentId, includeSequence) =>
+    sequenceAgentUpdate: (payload, agent, project, agentId, includeSequence, visibility) =>
       directorySync.sequenceAgentUpdate(
         payload,
-        agent && project ? { agent, project } : null,
+        agent ? { agent, project } : null,
         agentId,
         includeSequence,
+        visibility,
       ),
     logger: { error: (...args: unknown[]) => loggedErrors.push(args) } as unknown as pino.Logger,
   });
 
   return {
     service,
+    directorySync,
     emitted,
     workspaceUpdates,
     loggedErrors,
@@ -175,6 +191,11 @@ function buildHarness() {
     },
     useProjectedPayload() {
       enrichProjectedPayload = true;
+    },
+    setResolveLatestAgentPayload(
+      resolver: (agentId: string) => Promise<AgentSnapshotPayload | null>,
+    ) {
+      resolveLatestAgentPayloadOverride = resolver;
     },
     failBuildAgentPayload(error: Error) {
       buildAgentPayloadError = error;
@@ -490,7 +511,7 @@ describe("emitStoredRecord", () => {
 
     const payload = await h.service.emitStoredRecord(h.stored("a"));
 
-    expect(payload.id).toBe("a");
+    expect(payload?.id).toBe("a");
     expect(h.agentUpdates()).toEqual([
       { kind: "upsert", agent: expect.objectContaining({ id: "a" }), project: makeProject() },
     ]);
@@ -526,7 +547,7 @@ describe("emitStoredRecord", () => {
 
     const payload = await h.service.emitStoredRecord(h.stored("a"));
 
-    expect(payload.id).toBe("a");
+    expect(payload?.id).toBe("a");
     expect(h.agentUpdates()).toEqual([]);
   });
 });
@@ -797,6 +818,76 @@ test("flushPendingUpdates waits for in-flight live agent updates to finish", asy
   ]);
 });
 
+test.each(["query", "background"])(
+  "a %s removal leaves a later archive visible on reconnect",
+  async (reason) => {
+    const background = reason === "background";
+    const h = buildHarness(
+      async (agent, visibility) => visibility === true || agent.workspaceId !== "hidden",
+    );
+    const project = makeProject();
+    const a = h.register(
+      { ...makeAgentPayload({ id: "a", workspaceId: "one" }), title: "Alpha" },
+      project,
+    );
+    const b = h.register(makeAgentPayload({ id: "b", workspaceId: "two" }), project);
+    const initial = h.directorySync.synchronizeAgents(
+      [
+        { agent: a, project },
+        { agent: b, project },
+      ],
+      {},
+      true,
+    );
+    h.service.beginSubscription({
+      subscriptionId: "all",
+      backgroundVisibility: true,
+      syncEnabled: true,
+    });
+    h.service.flushBootstrapped("all", { snapshotAgentIds: ["a", "b"] });
+    const filtered: SessionOutboundMessage[] = [];
+    h.service.beginSubscription({
+      subscriptionId: "filtered",
+      filter: background ? {} : { query: "Alpha" },
+      syncEnabled: background,
+      emit: (message) => filtered.push(message),
+    });
+    h.service.flushBootstrapped("filtered", { snapshotAgentIds: background ? ["a", "b"] : ["a"] });
+    h.register({ ...a, title: "Gamma", workspaceId: background ? "hidden" : "one" }, project);
+    await h.service.emitStoredRecord(h.stored("a"));
+    expect(filtered).toEqual([
+      {
+        type: "agent_update",
+        payload: {
+          kind: "remove",
+          agentId: "a",
+          ...(background ? { generation: "test-generation", seq: expect.any(Number) } : {}),
+        },
+      },
+    ]);
+    const updated = h.register({ ...b, title: "Beta" }, project);
+    await h.service.emitStoredRecord(h.stored("b"));
+    const last = h.agentUpdates().at(-1);
+    expect(last).toMatchObject({
+      kind: "upsert",
+      agent: { id: "b" },
+      generation: initial.sync.generation,
+      seq: expect.any(Number),
+    });
+    const afterSeq = last?.seq;
+    if (afterSeq === undefined) throw new Error("Missing live cursor");
+    h.service.clearSubscription("all");
+    const catchup = h.directorySync.synchronizeAgents(
+      [{ agent: updated, project }],
+      { generation: initial.sync.generation, afterSeq },
+      true,
+    );
+    expect(catchup.sync).toMatchObject({
+      mode: "changes",
+      removals: [{ id: "a", seq: afterSeq + 1 }],
+    });
+  },
+);
 test("non-sync paginated subscriptions (snapshotAgentIds: null) still emit removals for page-2+ agents", async () => {
   const h = buildHarness();
   h.service.beginSubscription({ subscriptionId: "sub", filter: { archived: false } });
@@ -868,7 +959,7 @@ test("keeps projectless agents matching workspace title or branch in live query 
   const service = createAgentUpdatesService({
     emit: (message) => emitted.push(message),
     enrichAgentPayload: async (value) => value,
-    buildStoredAgentPayload: () => payload,
+    resolveLatestAgentPayload: async () => payload,
     isProviderVisibleToClient: () => true,
     buildProjectPlacementForWorkspaceId: async () => null,
     resolveWorkspacePlacement: async (workspaceId) =>
@@ -916,4 +1007,159 @@ test("keeps projectless agents matching workspace title or branch in live query 
       project: null,
     }),
   ]);
+});
+
+test("serializes emitStoredRecord behind an in-flight forwardLiveAgent via liveAgentUpdateTails", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: { includeArchived: false } });
+  h.service.flushBootstrapped("sub", { snapshotAgentIds: ["a"] });
+
+  const livePayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "idle",
+    archivedAt: null,
+  });
+  const archivedPayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "closed",
+    archivedAt: "2026-03-02T00:00:00.000Z",
+  });
+  h.register(archivedPayload);
+
+  const slowLiveEnrich = deferred<AgentSnapshotPayload>();
+  h.queuePayloadBuilds(slowLiveEnrich.promise);
+
+  const liveUpdate = h.service.forwardLiveAgent(h.managed("a"));
+  const archiveEmit = h.service.emitStoredRecord(h.stored("a"));
+
+  slowLiveEnrich.resolve(livePayload);
+  await Promise.all([liveUpdate, archiveEmit]);
+
+  expect(h.agentUpdates()).toEqual([
+    { kind: "upsert", agent: livePayload, project: makeProject() },
+    { kind: "remove", agentId: "a" },
+  ]);
+});
+
+test("emitStoredRecord resolves latest state inside liveAgentUpdateTails and never overwrites an unarchive with stale remove", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: { includeArchived: false } });
+  h.service.flushBootstrapped("sub", { snapshotAgentIds: [] });
+
+  const unarchivedPayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "closed",
+    archivedAt: null,
+  });
+  h.register(unarchivedPayload);
+
+  let current = unarchivedPayload;
+  h.setResolveLatestAgentPayload(async () => current);
+
+  const slowQueued = deferred<AgentSnapshotPayload>();
+  h.queuePayloadBuilds(slowQueued.promise);
+  const inFlight = h.service.forwardLiveAgent(h.managed("a"));
+  const staleArchiveEmit = h.service.emitStoredRecord({
+    ...h.stored("a"),
+    archivedAt: "2026-03-02T00:00:00.000Z",
+  });
+
+  slowQueued.resolve(unarchivedPayload);
+  const [_, returnedPayload] = await Promise.all([inFlight, staleArchiveEmit]);
+
+  expect(returnedPayload?.archivedAt).toBeNull();
+  expect(h.agentUpdates()).toEqual([
+    { kind: "upsert", agent: unarchivedPayload, project: makeProject() },
+    { kind: "upsert", agent: unarchivedPayload, project: makeProject() },
+  ]);
+});
+
+test("forwardStoredAgent resolves latest state inside liveAgentUpdateTails and emits remove after intervening archive", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: { includeArchived: false } });
+  h.service.flushBootstrapped("sub", { snapshotAgentIds: ["a"] });
+
+  const activePayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "closed",
+    archivedAt: null,
+  });
+  const archivedPayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "closed",
+    archivedAt: "2026-03-02T00:00:00.000Z",
+  });
+  h.register(activePayload);
+
+  let current = activePayload;
+  h.setResolveLatestAgentPayload(async () => current);
+
+  const slowQueued = deferred<AgentSnapshotPayload>();
+  h.queuePayloadBuilds(slowQueued.promise);
+  const inFlight = h.service.forwardLiveAgent(h.managed("a"));
+  const staleForwardStored = h.service.forwardStoredAgent(h.stored("a"));
+
+  // Storage transitions to archived before either queued update publishes.
+  current = archivedPayload;
+  slowQueued.resolve(archivedPayload);
+  await Promise.all([inFlight, staleForwardStored]);
+
+  expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "a" }]);
+});
+
+test("emitStoredRecord rejects caller without triggering an unhandledRejection on queue cleanup", async () => {
+  const h = buildHarness();
+  h.setResolveLatestAgentPayload(async () => {
+    throw new Error("storage read failed");
+  });
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    await expect(h.service.emitStoredRecord(h.stored("a"))).rejects.toThrow("storage read failed");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("does not mutate canonical collections when includeSequence is false", () => {
+  const service = new DirectorySyncService("generation");
+  const agentA = { agent: makeAgentPayload({ id: "agent-a" }), project: null };
+  const agentB = { agent: makeAgentPayload({ id: "agent-b" }), project: null };
+  const initial = service.synchronizeAgents([agentA, agentB], {});
+  expect(initial.sync.headSeq).toBe(2);
+
+  // Filtered/non-sync removal must not tombstone a still-active agent or advance headSeq.
+  const removePayload = { kind: "remove" as const, agentId: "agent-a" };
+  expect(service.sequenceAgentUpdate(removePayload, null, "agent-a", false)).toEqual(removePayload);
+
+  // Advance headSeq via another active agent, then archive agent-a while client is offline.
+  const updatedB = { ...agentB, agent: { ...agentB.agent, title: "Beta-2" } };
+  const sequencedB = service.sequenceAgentUpdate(
+    { kind: "upsert" as const, agent: updatedB.agent, project: null },
+    updatedB,
+    "agent-b",
+    true,
+  );
+  expect(sequencedB.seq).toBe(3);
+
+  const catchup = service.synchronizeAgents([updatedB], {
+    generation: "generation",
+    afterSeq: 3,
+  });
+  expect(catchup.sync).toMatchObject({
+    mode: "changes",
+    headSeq: 4,
+    removals: [{ id: "agent-a", seq: 4 }],
+  });
 });

@@ -1,3 +1,4 @@
+import { scheduleKeywords } from "./schedules";
 import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -26,7 +27,7 @@ import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { openWorkspaceSwitcherSticky } from "@/workspace-switcher";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
@@ -116,7 +117,7 @@ function SwitchWorkspaceIcon({ size }: CommandCenterIconProps) {
 export function CommandCenterRootActions() {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const toast = useToast();
   const browserHostLabel = getDesktopHost()?.browserHostLabel;
   const shortcutsAvailable = useHardwareKeyboardPresent();
@@ -131,7 +132,7 @@ export function CommandCenterRootActions() {
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
   const isCompact = useIsCompactFormFactor();
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const getRouteLocation = useGetCurrentRouteLocation();
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
   const toggleAgentList = isCompact ? toggleMobileAgentList : toggleDesktopAgentList;
@@ -188,7 +189,7 @@ export function CommandCenterRootActions() {
         visibility: "query",
         run: () => {
           clearCommandCenterFocusRestoreElement();
-          openWorkspaceSwitcherSticky(activeWorkspaceSelection);
+          openWorkspaceSwitcherSticky(getRouteLocation().activeWorkspace);
         },
         presentation: {
           kind: "action",
@@ -239,7 +240,7 @@ export function CommandCenterRootActions() {
         group: "actions",
         groupRank: 0,
         rank: 5,
-        keywords: ["schedules", "scheduled", "automation", "recurring"],
+        keywords: scheduleKeywords(i18n.language),
         visibility: "always",
         run: () => {
           clearCommandCenterFocusRestoreElement();
@@ -382,8 +383,8 @@ export function CommandCenterRootActions() {
 
     return availableActions;
   }, [
-    activeWorkspaceSelection,
     browserHostLabel,
+    getRouteLocation,
     groupMode,
     homeRoute,
     actionRegistry,
@@ -396,6 +397,7 @@ export function CommandCenterRootActions() {
     settingsRoute,
     shortcutsAvailable,
     t,
+    i18n.language,
     themeOptions,
     toast,
     toggleAgentList,

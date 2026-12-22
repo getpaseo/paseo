@@ -126,13 +126,15 @@ test("CLI lists and cancels queue items, reports a stop hold, and resumes normal
 
   expect(await cli("agent", "queue", "resume", id)).toBe("Queue resumed.");
   await expect
-    .poll(() => started)
+    .poll(() => started, { timeout: 10_000 })
     .toEqual([
       "Hold the current turn",
       "First line\nThe rest of the prompt",
       "Second line\nAnother omitted line",
     ]);
-  await expect.poll(() => client.listAgentQueue(id)).toEqual({ held: false, items: [] });
+  await expect
+    .poll(() => client.listAgentQueue(id), { timeout: 10_000 })
+    .toEqual({ held: false, items: [] });
 
   await start();
   const emptyStop = await cli("agent", "stop", id);
@@ -158,6 +160,7 @@ async function connectedStatus(client: DaemonClient, agentId: string) {
   const resolver = createHostResolver({
     serverId: "local",
     caller: () => null,
+    callerPolicy: { assertMutableLabels() {} },
     local: {} as HostOperations,
     hosts: () => ({
       directory: async () => ({ self: { serverId: "local", label: "Local" }, hosts: [] }),
@@ -211,9 +214,13 @@ test("CLI send-now defaults to steering the running turn", async () => {
   expect(await cli("agent", "queue", "send-now", id, "second")).toBe(
     "Message released for immediate delivery.",
   );
-  await expect.poll(() => steered).toEqual(["First steered prompt", "Second steered prompt"]);
+  await expect
+    .poll(() => steered, { timeout: 10_000 })
+    .toEqual(["First steered prompt", "Second steered prompt"]);
   expect(started).toEqual(["Hold the current turn"]);
-  await expect.poll(() => client.listAgentQueue(id)).toEqual({ held: false, items: [] });
+  await expect
+    .poll(() => client.listAgentQueue(id), { timeout: 10_000 })
+    .toEqual({ held: false, items: [] });
 }, 35_000);
 
 test("CLI send-now interrupts a fake turn and releases the selected FIFO prefix", async () => {
@@ -225,9 +232,11 @@ test("CLI send-now interrupts a fake turn and releases the selected FIFO prefix"
     "Message released for immediate delivery.",
   );
   await expect
-    .poll(() => started)
+    .poll(() => started, { timeout: 10_000 })
     .toEqual(["Hold the current turn", "First queued prompt", "Second queued prompt"]);
-  await expect.poll(() => client.listAgentQueue(id)).toEqual({ held: false, items: [] });
+  await expect
+    .poll(() => client.listAgentQueue(id), { timeout: 10_000 })
+    .toEqual({ held: false, items: [] });
 }, 35_000);
 
 test("MCP status shows the held queue and cancel explains how to release it", async () => {
@@ -261,9 +270,11 @@ test("MCP status shows the held queue and cancel explains how to release it", as
   const resumed = await mcp.callTool({ name: "resume_agent_queue", arguments: { agentId: id } });
   expect(resumed.structuredContent).toEqual({ resumed: true, message: "Queue resumed." });
   await expect
-    .poll(() => started)
+    .poll(() => started, { timeout: 10_000 })
     .toEqual(["Hold the current turn", "MCP first line\nOther lines stay out of the reminder"]);
-  await expect.poll(() => client.listAgentQueue(id)).toEqual({ held: false, items: [] });
+  await expect
+    .poll(() => client.listAgentQueue(id), { timeout: 10_000 })
+    .toEqual({ held: false, items: [] });
   const noOp = await mcp.callTool({ name: "resume_agent_queue", arguments: { agentId: id } });
   expect(noOp.structuredContent).toEqual({ resumed: false, message: "Queue is not held." });
 

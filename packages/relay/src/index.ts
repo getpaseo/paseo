@@ -18,3 +18,16 @@ export {
 } from "./encrypted-channel.js";
 export { maxSecuredPlaintextByteLength } from "./secure-channel.js";
 export type { Transport, EncryptedChannelEvents } from "./encrypted-channel.js";
+export {
+  deriveRelayRouteId,
+  formatRelayPreimageAuthHeader,
+  generateRelayRouteSecret,
+  isPreimageRouteId,
+  isReservedRelayRouteId,
+  parseAndVerifyRelayPreimageAuth,
+} from "./route-auth.js";
+export type {
+  RelayRouteAuthErrorReason,
+  RelayRouteAuthResult,
+  RelayRouteAuthTier,
+} from "./route-auth.js";

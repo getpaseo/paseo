@@ -1,0 +1,66 @@
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { captureNode, connectGpuiDriver, type GpuiDriver } from "./driver-client";
+
+// Runs the daemon-free pane-surface scene in the compiled GPUI app. Bundle
+// pane-surface-regression.fixture.js, start the driver-enabled binary with
+// RN_GPUI_BUNDLE pointing at it, and pass its loopback URL and token here.
+//
+// The driver's `getProps` does not report a node's cursor yet, so the cursor test reads the
+// renderer's own debug log instead: launch the app with RUST_LOG=react_native_gpui::style=debug,
+// send its output to a file, and name the file in PASEO_GPUI_TEST_APP_LOG. It is the exact proof
+// the renderer exposes today. Replace it with a driver query once `getProps` returns `cursor`.
+const endpoint = process.env.PASEO_GPUI_TEST_URL;
+const token = process.env.PASEO_GPUI_TEST_TOKEN;
+const appLog = process.env.PASEO_GPUI_TEST_APP_LOG;
+const paneSurfaceScene = process.env.PASEO_GPUI_TEST_SCENE === "pane-surface";
+const screenshotName = process.env.PASEO_GPUI_TEST_SHOT_NAME ?? "after";
+const screenshotDirectory = path.resolve(
+  import.meta.dirname,
+  "../../../.artifacts/gpui/pane-surface",
+);
+
+let driver: GpuiDriver;
+
+beforeAll(async () => {
+  if (!endpoint || !paneSurfaceScene) return;
+  if (!token) throw new Error("PASEO_GPUI_TEST_TOKEN is required");
+  driver = await connectGpuiDriver({ endpoint, token });
+});
+
+afterAll(() => driver?.close());
+
+test.skipIf(!endpoint || !paneSurfaceScene)(
+  "the pane page paints surface0 pixels that differ from a surface1 launcher row",
+  async () => {
+    // Saved first so a failing run still leaves the picture of what was painted.
+    const scene = await captureNode(driver, "scene");
+    mkdirSync(screenshotDirectory, { recursive: true });
+    writeFileSync(path.join(screenshotDirectory, `${screenshotName}.png`), scene.bytes);
+
+    const surface0 = (await captureNode(driver, "surface0-reference")).pixelAt(0.5, 0.5);
+    const surface1 = (await captureNode(driver, "surface1-reference")).pixelAt(0.5, 0.5);
+    const pane = await captureNode(driver, "pane-surface");
+    const row = await captureNode(driver, "launcher-row");
+
+    // The row has a margin, so the pane's top-left corner shows the page and nothing else.
+    expect(pane.pixelAt(0.002, 0.002)).toEqual(surface0);
+    expect(row.pixelAt(0.5, 0.5)).toEqual(surface1);
+    expect(surface0).not.toEqual(surface1);
+  },
+  30_000,
+);
+
+test.skipIf(!endpoint || !paneSurfaceScene || !appLog)(
+  "the sidebar resize handle resolves the column resize cursor",
+  async () => {
+    await driver.nodeWithId("sidebar-resize-handle", true);
+
+    // The scene gives a cursor to the resize handle alone.
+    await expect
+      .poll(() => readFileSync(appLog!, "utf8"), { timeout: 10_000 })
+      .toMatch(/\[style\] cursor ordinal \d+ -> ResizeColumn/);
+  },
+  30_000,
+);

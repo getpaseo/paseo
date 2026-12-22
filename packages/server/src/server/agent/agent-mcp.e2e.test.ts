@@ -110,6 +110,14 @@ async function createMcpClient(url: string, authToken?: string | RequestInit): P
   return { callTool: boundCallTool, close: () => rawClient.close() };
 }
 
+const TEMP_DIR_RM_OPTIONS = {
+  recursive: true,
+  force: true,
+  // Windows can briefly hold temp directory handles open (EBUSY) after daemon stop while child handles drain.
+  maxRetries: 10,
+  retryDelay: 100,
+} as const;
+
 interface OfflineDaemon {
   mcpUrl: string;
   localRequest: RequestInit;
@@ -119,7 +127,7 @@ interface OfflineDaemon {
 async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<OfflineDaemon> {
   const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
   const removeDirectories = async () => {
-    await rm(paseoHome, { recursive: true, force: true });
+    await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
   };
   const daemon = await createPaseoDaemon(
     {
@@ -398,8 +406,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -420,7 +428,7 @@ describe("agent MCP end-to-end (offline)", () => {
       expect(await listWorkspaces(daemon.client)).toEqual([created]);
     } finally {
       await daemon.stop();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -491,8 +499,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client?.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -599,13 +607,13 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await disabledClient.close();
       await disabledDaemon.stop();
-      await rm(disabledPaseoHome, { recursive: true, force: true });
-      await rm(disabledStaticDir, { recursive: true, force: true });
-      await rm(disabledAgentCwd, { recursive: true, force: true });
+      await rm(disabledPaseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(disabledStaticDir, TEMP_DIR_RM_OPTIONS);
+      await rm(disabledAgentCwd, TEMP_DIR_RM_OPTIONS);
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -641,24 +649,57 @@ describe("agent MCP end-to-end (offline)", () => {
 
       const updated = await client.callTool({
         name: "update_agent",
-        args: { agentId, settings: { modeId: "default" } },
+        args: {
+          agentId,
+          settings: {
+            modeId: "default",
+            model: "claude-sonnet-4-5",
+            thinkingOptionId: "high",
+            features: { alpha: true, beta: "keep" },
+          },
+        },
       });
       expect(updated.isError).not.toBe(true);
-      expect(daemon.daemon.agentManager.getAgent(agentId)?.currentModeId).toBe("default");
-
-      await client.callTool({ name: "kill_agent", args: { agentId } });
+      // Asleep edits must not wake the provider session.
       expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+      const afterUpdate = await daemon.daemon.agentStorage.get(agentId);
+      expect(afterUpdate?.lastModeId).toBe("default");
+      expect(afterUpdate?.config).toEqual({
+        modeId: "default",
+        model: "claude-sonnet-4-5",
+        thinkingOptionId: "high",
+        providerOptions: { alpha: true, beta: "keep" },
+      });
+
+      const cleared = await client.callTool({
+        name: "update_agent",
+        args: {
+          agentId,
+          settings: {
+            model: null,
+            thinkingOptionId: null,
+            features: { alpha: null },
+          },
+        },
+      });
+      expect(cleared.isError).not.toBe(true);
+      expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+      const afterClear = await daemon.daemon.agentStorage.get(agentId);
+      expect(afterClear?.config?.model).toBeUndefined();
+      expect(afterClear?.config?.thinkingOptionId).toBeUndefined();
+      expect(afterClear?.config?.providerOptions).toEqual({ beta: "keep" });
 
       const modeSet = await client.callTool({
         name: "set_agent_mode",
         args: { agentId, modeId: "bypassPermissions" },
       });
       expect(modeSet.isError).not.toBe(true);
-      expect(daemon.daemon.agentManager.getAgent(agentId)?.currentModeId).toBe("bypassPermissions");
+      expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+      expect((await daemon.daemon.agentStorage.get(agentId))?.lastModeId).toBe("bypassPermissions");
     } finally {
       await client.close();
       await daemon.close();
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -718,7 +759,7 @@ describe("agent MCP end-to-end (offline)", () => {
       await settingsClient.close();
       await client.close();
       await daemon.close();
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -778,8 +819,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -940,8 +981,8 @@ describe("agent MCP end-to-end (offline)", () => {
         }
         await mcpClient?.close().catch(() => undefined);
         await daemon.stop();
-        await rm(paseoHome, { recursive: true, force: true });
-        await rm(agentCwd, { recursive: true, force: true });
+        await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+        await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
       }
 
       // After daemon.stop(), the dedicated loopback listener is closed.
@@ -1015,8 +1056,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -1183,8 +1224,8 @@ describe("agent MCP end-to-end (offline)", () => {
     } finally {
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -1295,8 +1336,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(repoRoot, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(repoRoot, TEMP_DIR_RM_OPTIONS);
     }
   }, 60_000);
 });
@@ -1406,7 +1447,7 @@ describe("agent MCP protocol negotiation", () => {
       expect(getStructuredContent(archived)).toEqual({ success: true });
     } finally {
       await daemon.stop();
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 });
@@ -1690,8 +1731,8 @@ describe("voice-only speak MCP delivery", () => {
       } finally {
         await wsClient.close();
         await daemon.stop();
-        await rm(paseoHome, { recursive: true, force: true });
-        await rm(agentCwd, { recursive: true, force: true });
+        await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+        await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
       }
     },
     30_000,
@@ -1774,6 +1815,58 @@ describe("queued send_agent_prompt closure notifications", () => {
       },
     };
   }
+
+  test("queued messages identify the renamed sender", async () => {
+    const env = await openQueuedDaemon({});
+    try {
+      const cwd = env.workDir;
+      const { workspace } = await env.wsClient.createWorkspace({
+        source: { kind: "directory", path: cwd },
+      });
+      const workspaceId = workspace!.id;
+      const sender = await env.daemon.agentManager.createAgent(
+        { provider: "codex", cwd, title: "Original sender" },
+        undefined,
+        { workspaceId },
+      );
+      const mcp = await env.connectAgentMcp(sender.id);
+      const renamed = await mcp.callTool({
+        name: "update_agent",
+        args: { agentId: sender.id, name: "Renamed sender" },
+      });
+      expect(renamed.isError).not.toBe(true);
+      const child = await mcp.callTool({
+        name: "create_agent",
+        args: {
+          title: "Child",
+          provider: "codex/gpt-5.4-mini",
+          workspaceId,
+          initialPrompt: "First task",
+        },
+      });
+      expect(child.isError).not.toBe(true);
+      const id = String(getStructuredContent(child)?.agentId);
+      const sourceFor = (text: string) =>
+        env.prompts
+          .flatMap((prompt) => parseAgentMessages(prompt) ?? [])
+          .find((message) => message.text === text)?.source;
+      const expectSender = async (text: string) => {
+        await expect
+          .poll(() => sourceFor(text), { timeout: 10000 })
+          .toMatchObject({ agentId: sender.id, title: "Renamed sender" });
+      };
+      await expectSender("First task");
+      await waitForAgentFinish({ client: mcp, agentId: id });
+      await env.queuePrompt(mcp, id, "Second task");
+      await expectSender("Second task");
+      await env.wsClient.sendAgentMessage(id, "Third task", {
+        sourceAgentId: sender.id,
+      });
+      await expectSender("Third task");
+    } finally {
+      await env.stop();
+    }
+  });
 
   test("live MCP archive/delete notifies subscribed queued callers (including active+queued) and preserves reopen and silence controls", async () => {
     const env = await openQueuedDaemon({
