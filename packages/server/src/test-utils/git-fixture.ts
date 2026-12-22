@@ -4,14 +4,23 @@ import path from "node:path";
 import { createIsolatedGitEnv } from "../utils/git-test-env.js";
 import { createTempDir, removeTempDir, removeTempDirSync } from "./temp-dir.js";
 
-export interface GitFixtureOptions {
-  withRemote?: boolean;
-  branch?: string;
-  cleanup?: "test" | "manual";
-}
+export type GitFixtureOptions =
+  | {
+      dir?: undefined;
+      withRemote?: boolean;
+      branch?: string;
+      cleanup?: "test" | "manual";
+    }
+  | {
+      dir: string;
+      branch?: string;
+      withRemote?: never;
+      cleanup?: never;
+    };
 
 export interface GitFixture {
   dir: string;
+  headOid: string;
   remoteDir?: string;
   git: (args: string[], options?: { cwd?: string; input?: string }) => Promise<string>;
   cleanup: () => Promise<void>;
@@ -29,6 +38,7 @@ interface TemplateSpec {
 
 interface CachedTemplate {
   root: string;
+  headOid: string;
 }
 
 const REPO_TEMPLATE_CONFIG: ReadonlyArray<readonly [string, string]> = [
@@ -52,14 +62,27 @@ let exitCleanupRegistered = false;
 /**
  * Create an isolated git repository fixture by copying a per-worker cached template repo.
  * When `withRemote` is true, also provisions a paired bare `origin` remote repository.
+ * When `dir` is provided, populates that caller-owned directory directly without creating a temp dir.
  */
 export async function createGitFixture(options?: GitFixtureOptions): Promise<GitFixture> {
   const spec: TemplateSpec = {
     branch: options?.branch ?? "main",
-    withRemote: options?.withRemote ?? false,
+    withRemote: options?.dir === undefined && (options?.withRemote ?? false),
   };
 
   const template = await getOrCreateTemplate(spec);
+
+  if (options?.dir !== undefined) {
+    const dir = options.dir;
+    await mkdir(dir, { recursive: true });
+    await cp(path.join(template.root, "repo"), dir, { recursive: true });
+    return buildGitFixture({
+      dir,
+      headOid: template.headOid,
+      cleanup: () => Promise.resolve(),
+    });
+  }
+
   const fixtureRoot = await createTempDir("paseo-git-fixture-", { cleanup: options?.cleanup });
   const dir = path.join(fixtureRoot, "repo");
   const remoteDir = spec.withRemote ? path.join(fixtureRoot, "remote.git") : undefined;
@@ -74,18 +97,32 @@ export async function createGitFixture(options?: GitFixtureOptions): Promise<Git
     throw error;
   }
 
-  let cleanupPromise: Promise<void> | null = null;
-
-  return {
+  return buildGitFixture({
     dir,
-    ...(remoteDir !== undefined ? { remoteDir } : {}),
+    headOid: template.headOid,
+    remoteDir,
+    cleanup: () => removeTempDir(fixtureRoot),
+  });
+}
+
+function buildGitFixture(input: {
+  dir: string;
+  headOid: string;
+  remoteDir?: string;
+  cleanup: () => Promise<void>;
+}): GitFixture {
+  let cleanupPromise: Promise<void> | null = null;
+  return {
+    dir: input.dir,
+    headOid: input.headOid,
+    ...(input.remoteDir !== undefined ? { remoteDir: input.remoteDir } : {}),
     git: (args, gitOptions) =>
       runGit(args, {
-        cwd: gitOptions?.cwd ?? dir,
+        cwd: gitOptions?.cwd ?? input.dir,
         input: gitOptions?.input,
       }),
     cleanup: () => {
-      cleanupPromise ??= removeTempDir(fixtureRoot);
+      cleanupPromise ??= input.cleanup();
       return cleanupPromise;
     },
   };
@@ -190,6 +227,7 @@ async function initializeTemplate(spec: TemplateSpec): Promise<CachedTemplate> {
     await writeFile(path.join(repoDir, "README.md"), "initial\n", "utf8");
     await runGit(["add", "README.md"], { cwd: repoDir });
     await runGit(["commit", "-m", "initial commit"], { cwd: repoDir });
+    const headOid = await runGit(["rev-parse", "HEAD"], { cwd: repoDir });
 
     if (spec.withRemote) {
       const remoteDir = path.join(root, "remote.git");
@@ -200,7 +238,7 @@ async function initializeTemplate(spec: TemplateSpec): Promise<CachedTemplate> {
       await runGit(["push", "-u", "origin", spec.branch], { cwd: repoDir });
     }
 
-    return { root };
+    return { root, headOid };
   } catch (error) {
     templateRoots.delete(root);
     await removeTempDir(root);

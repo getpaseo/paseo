@@ -8,6 +8,7 @@ import { AgentManager } from "./agent-manager.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
 import { AgentStorage } from "./agent-storage.js";
+import { AgentTimeline } from "./timeline/index.js";
 import type {
   AgentClient,
   AgentLaunchContext,
@@ -78,7 +79,10 @@ test("loads archived records for history and active records with the interactive
     await ensureAgentLoaded(archived.id, { agentManager: manager, agentStorage: storage, logger });
     await ensureAgentLoaded(active.id, { agentManager: manager, agentStorage: storage, logger });
 
-    expect(resumeOptions).toEqual([{ purpose: "history" }, { purpose: "interactive" }]);
+    expect(resumeOptions).toEqual([
+      { purpose: "history", authoritativeConfig: true },
+      { purpose: "interactive", authoritativeConfig: true },
+    ]);
     expect(resolvedWorkspaceIds).toEqual(["workspace-active"]);
     expect(launchContexts[2]?.approveProjectResources).toBeUndefined();
     expect(launchContexts[3]?.approveProjectResources).toBe(true);
@@ -264,14 +268,18 @@ test("reads stored history without starting or requiring the provider, and impor
   };
   const agentId = "00000000-0000-4000-8000-000000000601";
   const managers: AgentManager[] = [];
-  function startDaemon(): AgentManager {
-    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  function startDaemon(
+    clients: Partial<Record<AgentProvider, AgentClient>> = { codex: client },
+    timeline = new AgentTimeline(),
+  ) {
+    const manager = new AgentManager({ clients, registry: storage, timeline, logger });
     managers.push(manager);
     return manager;
   }
 
   try {
-    const manager = startDaemon();
+    const sharedTimeline = new AgentTimeline();
+    const manager = startDaemon({ codex: client }, sharedTimeline);
     const agent = await manager.createAgent({ provider: "codex", cwd: root }, agentId, {
       workspaceId: "workspace-a",
     });
@@ -291,27 +299,27 @@ test("reads stored history without starting or requiring the provider, and impor
     expect(await manager.getTimeline(agentId)).toEqual(transcript);
     expect(manager.getAgent(agentId)).toBeNull();
     // Stored history needs no provider, so it still reads once the provider is removed.
+    const withoutProvider = startDaemon({}, sharedTimeline);
     await expect(
       loadAgentHistory(agentId, {
-        agentManager: manager,
+        agentManager: withoutProvider,
         agentStorage: storage,
         logger,
-        validProviders: [],
       }),
     ).resolves.toMatchObject({ kind: "stored", record: { id: agentId } });
     expect(resumes).toBe(0);
 
     // A restarted daemon has no history in memory; the provider's own history is imported,
     // which needs the provider.
-    const restarted = startDaemon();
+    const restartedWithoutProvider = startDaemon({});
     await expect(
       loadAgentHistory(agentId, {
-        agentManager: restarted,
+        agentManager: restartedWithoutProvider,
         agentStorage: storage,
         logger,
-        validProviders: [],
       }),
     ).rejects.toThrow("references unavailable provider 'codex'");
+    const restarted = startDaemon();
     const loaded = await loadAgentHistory(agentId, {
       agentManager: restarted,
       agentStorage: storage,
@@ -539,7 +547,10 @@ test("timeline reads of stored history leave the provider closed until a prompt 
     ]);
     // The prompt resumed once, and the concurrent prompts after the removed-cwd read share one
     // resume. Every resume is interactive, so no history session needs replacing.
-    expect(purposes).toEqual([{ purpose: "interactive" }, { purpose: "interactive" }]);
+    expect(purposes).toEqual([
+      { purpose: "interactive", authoritativeConfig: true },
+      { purpose: "interactive", authoritativeConfig: true },
+    ]);
   } finally {
     await ctx.cleanup();
     await rm(cwd, { recursive: true, force: true });
@@ -657,3 +668,103 @@ test.each(["mode", "thinking", "rewind"])(
   },
   30000,
 );
+
+test("two AgentManager instances loading the same agentId concurrently do not share pending initializations", async () => {
+  const rootA = await mkdtemp(path.join(tmpdir(), "agent-loading-iso-a-"));
+  const rootB = await mkdtemp(path.join(tmpdir(), "agent-loading-iso-b-"));
+  const logger = createTestLogger();
+  const storageA = new AgentStorage(path.join(rootA, "agents"), logger);
+  const storageB = new AgentStorage(path.join(rootB, "agents"), logger);
+  const agentId = "00000000-0000-4000-8000-000000000999";
+
+  let releaseA!: () => void;
+  const releaseAPromise = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+  let startedA!: () => void;
+  const startedAPromise = new Promise<void>((resolve) => {
+    startedA = resolve;
+  });
+
+  const clientA = createTestAgentClient("codex", {
+    beforeResumeSession: async () => {
+      startedA();
+      await releaseAPromise;
+    },
+  });
+  const clientB = createTestAgentClient("codex");
+
+  const managerA = new AgentManager({
+    clients: { codex: clientA },
+    registry: storageA,
+    logger,
+  });
+  const managerB = new AgentManager({
+    clients: { codex: clientB },
+    registry: storageB,
+    logger,
+  });
+
+  try {
+    const now = "2026-01-01T00:00:00.000Z";
+    await storageA.upsert({
+      id: agentId,
+      provider: "codex",
+      cwd: rootA,
+      createdAt: now,
+      updatedAt: now,
+      title: "Instance A",
+      lastStatus: "closed",
+      persistence: { provider: "codex", sessionId: "session-a" },
+    });
+    await storageB.upsert({
+      id: agentId,
+      provider: "codex",
+      cwd: rootB,
+      createdAt: now,
+      updatedAt: now,
+      title: "Instance B",
+      lastStatus: "closed",
+      persistence: { provider: "codex", sessionId: "session-b" },
+    });
+
+    const loadA = ensureAgentLoaded(agentId, {
+      agentManager: managerA,
+      agentStorage: storageA,
+      logger,
+    });
+    await startedAPromise;
+
+    // Start B while A is in flight, then release A before awaiting both so a shared
+    // pending promise fails directly on the distinct cwd/sessionId assertions.
+    const loadB = ensureAgentLoaded(agentId, {
+      agentManager: managerB,
+      agentStorage: storageB,
+      logger,
+    });
+    releaseA();
+    const [agentA, agentB] = await Promise.all([loadA, loadB]);
+    expect(agentA.cwd).toBe(rootA);
+    expect(agentA.persistence?.sessionId).toBe("session-a");
+    expect(agentB.cwd).toBe(rootB);
+    expect(agentB.persistence?.sessionId).toBe("session-b");
+  } finally {
+    releaseA();
+    await Promise.all([
+      managerA.closeAgent(agentId).catch(() => undefined),
+      managerB.closeAgent(agentId).catch(() => undefined),
+    ]);
+    await Promise.all([
+      managerA.flush().catch(() => undefined),
+      managerB.flush().catch(() => undefined),
+    ]);
+    await Promise.all([
+      storageA.flush().catch(() => undefined),
+      storageB.flush().catch(() => undefined),
+    ]);
+    await Promise.all([
+      rm(rootA, { recursive: true, force: true }),
+      rm(rootB, { recursive: true, force: true }),
+    ]);
+  }
+});

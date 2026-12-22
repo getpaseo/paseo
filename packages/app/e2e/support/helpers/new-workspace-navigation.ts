@@ -98,11 +98,6 @@ export async function verifyDelayedWorkspaceCreation(
         const url = new URL(page.url());
         newDraftRoute = url.pathname + url.search;
       }
-      // Recording pacing only; the response is held deterministically above.
-      if (process.env.E2E_RECORD_VIDEO === "1") {
-        await page.mouse.move(1100, 80);
-        await page.waitForTimeout(1500);
-      }
       delay.release();
     });
 
@@ -116,7 +111,9 @@ export async function verifyDelayedWorkspaceCreation(
       await expect
         .poll(() => countWorkspaceTerminals(client, created.id))
         .toBe(launch === "terminal" ? 1 : 0);
-      // A negative navigation assertion needs an observation window after completion.
+      // A negative navigation assertion needs an observation window after completion because the
+      // background submit handlers return silently without emitting a browser-visible completion
+      // event.
       await page.waitForTimeout(5000);
       const expectedRoute =
         destination === "new-draft"
@@ -181,10 +178,6 @@ export async function verifyDelayedWorkspaceCreation(
         expect(delay.agentRequests).toHaveLength(1);
         await openNewWorkspaceComposer(page, project);
         await expectNewWorkspaceDraft(page, destination === "new-draft" ? NEXT_PROMPT : "");
-      }
-      if (process.env.E2E_RECORD_VIDEO === "1") {
-        await page.mouse.move(1100, 80);
-        await page.waitForTimeout(1500);
       }
     });
   } catch (error) {

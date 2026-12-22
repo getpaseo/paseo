@@ -5,6 +5,7 @@ import { usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
 import equal from "fast-deep-equal";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { parentPrefix, type ProviderDescriptors } from "./provider-index";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 
@@ -47,7 +48,12 @@ export interface ProviderSubagentRow {
 export type SubagentRow = PaseoSubagentRow | ProviderSubagentRow;
 
 type SessionStoreSnapshot = ReturnType<typeof useSessionStore.getState>;
-type ProviderSubagentStoreSnapshot = ReturnType<typeof useProviderSubagentStore.getState>;
+type ProviderSubagentStoreSnapshot = Pick<
+  ReturnType<typeof useProviderSubagentStore.getState>,
+  "pendingArchivedIds" | "hiddenFromTrack"
+> & {
+  descriptors: Pick<ProviderDescriptors, "get">;
+};
 
 interface SelectSubagentsParams {
   serverId: string;
@@ -150,10 +156,10 @@ export function selectProviderSubagentsForParent(
   if (!supported) return EMPTY_PROVIDER_SUBAGENT_ROWS;
   if (params.providerParentSubagentId && !nestingSupported) return EMPTY_PROVIDER_SUBAGENT_ROWS;
   const rows: ProviderSubagentRow[] = [];
-  const prefix = `${params.serverId}\0${params.parentAgentId}\0`;
-  for (const [key, subagent] of state.descriptors) {
+  const bucket = state.descriptors.get(parentPrefix(params.serverId, params.parentAgentId));
+  if (!bucket) return EMPTY_PROVIDER_SUBAGENT_ROWS;
+  for (const [key, subagent] of bucket) {
     if (
-      !key.startsWith(prefix) ||
       subagent.archivedAt != null ||
       state.pendingArchivedIds.has(key) ||
       state.hiddenFromTrack.has(key)

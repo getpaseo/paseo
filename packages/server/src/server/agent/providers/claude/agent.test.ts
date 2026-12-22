@@ -13,6 +13,12 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeQueryFactory } from "./query.js";
+import {
+  createInitMessage,
+  createQueryFactoryForTurns,
+  createSuccessResult,
+  type QueryFactoryForTurnsOptions,
+} from "./test-utils/query-factory.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -724,6 +730,7 @@ describe("ClaudeAgentSession features", () => {
       applyFlagSettings: vi.fn(async () => undefined),
       setModel: vi.fn(async () => undefined),
       getContextUsage: vi.fn(async () => undefined),
+      supportedCommands: vi.fn(async () => []),
       [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
         return {
           next: async () => {
@@ -1241,6 +1248,112 @@ describe("ClaudeAgentSession features", () => {
       }
     } finally {
       await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("setModel waits for in-flight launch flags, ignores rejected launches, updates active foreground turns, and keeps thinking unchanged on failure", async () => {
+    const order: string[] = [];
+    const { queryFactory, queryMock } = createQueryMock();
+    let releaseFlags!: () => void;
+    let enteredFlags!: () => void;
+    const flagsEntered = new Promise<void>((resolve) => {
+      enteredFlags = resolve;
+    });
+    const flagsGate = new Promise<void>((resolve) => {
+      releaseFlags = resolve;
+    });
+    queryMock.applyFlagSettings.mockImplementation(async () => {
+      enteredFlags();
+      await flagsGate;
+      order.push("flags:done");
+    });
+    queryMock.setModel.mockImplementation(async (model?: string) => {
+      order.push(`setModel:${model ?? "null"}`);
+    });
+
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const orderedSession = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-opus-4-6",
+      providerOptions: { fast_mode: true },
+    });
+    try {
+      const pendingCommands = orderedSession.listCommands!();
+      await flagsEntered;
+      const pendingSetModel = orderedSession.setModel!("claude-sonnet-4-6");
+      releaseFlags();
+      await Promise.all([pendingCommands, pendingSetModel]);
+      expect(order).toEqual(["flags:done", "setModel:claude-sonnet-4-6", "flags:done"]);
+    } finally {
+      await orderedSession.close();
+    }
+
+    // Rejected flag setup must never receive a setModel call.
+    const rejectedMock = createQueryMock();
+    rejectedMock.queryMock.applyFlagSettings.mockRejectedValue(new Error("flag launch failed"));
+    const rejectedClient = new ClaudeAgentClient({
+      logger,
+      queryFactory: rejectedMock.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const rejectedSession = await rejectedClient.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-opus-4-6",
+      thinkingOptionId: "off",
+      providerOptions: { fast_mode: true },
+    });
+    const rejectedEvents: AgentStreamEvent[] = [];
+    rejectedSession.subscribe((event) => rejectedEvents.push(event));
+    try {
+      await expect(rejectedSession.setModel!("claude-fable-5-2")).rejects.toThrow(
+        "flag launch failed",
+      );
+      expect(rejectedMock.queryMock.setModel).not.toHaveBeenCalled();
+      expect(rejectedEvents.filter((event) => event.type === "thinking_option_changed")).toEqual(
+        [],
+      );
+      expect((await rejectedSession.getRuntimeInfo()).model).toBe("claude-opus-4-6");
+      rejectedMock.queryMock.applyFlagSettings.mockResolvedValue(undefined);
+      await rejectedSession.listCommands!();
+      expect(rejectedMock.launches.at(-1)?.options.model).toBe("claude-opus-4-6");
+      expect(rejectedMock.launches.at(-1)?.options.thinking).toEqual({ type: "disabled" });
+    } finally {
+      await rejectedSession.close();
+    }
+
+    // Active foreground turn with a pending restart must still receive setModel.
+    const streaming = createStreamingQueryMock();
+    const fgClient = new ClaudeAgentClient({
+      logger,
+      queryFactory: streaming.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const fgSession = await fgClient.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-opus-4-6",
+    });
+    try {
+      const runningTurn = fgSession.run("hold turn");
+      streaming.push(createInitMessage("claude-fg-1") as SDKMessage);
+      await vi.waitFor(() => expect(streaming.launches).toHaveLength(1));
+
+      await fgSession.setThinkingOption!("high");
+      await fgSession.setModel!("claude-sonnet-4-6");
+      expect(streaming.queryMock.setModel).toHaveBeenCalledWith("claude-sonnet-4-6");
+
+      streaming.push(
+        createSuccessResult({ session_id: "claude-fg-1", result: "ok" }) as SDKMessage,
+      );
+      await runningTurn;
+    } finally {
+      await fgSession.close();
     }
   });
 
@@ -2349,7 +2462,7 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
-  test("rejects an initial disabled-thinking config for an unsupported model", async () => {
+  test("opens an incompatible disabled-thinking config without wedging and rejects it on prompt send", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
       logger,
@@ -2357,14 +2470,27 @@ describe("ClaudeAgentSession features", () => {
       resolveBinary: async () => "/test/claude/bin",
     });
 
-    await expect(
-      client.createSession({
-        provider: "claude",
-        cwd: process.cwd(),
-        model: "claude-fable-5",
-        thinkingOptionId: "off",
-      }),
-    ).rejects.toThrow("Thinking option 'off' is not available for model 'claude-fable-5'");
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-fable-5",
+      thinkingOptionId: "off",
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      await session.startTurn("hello");
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "turn_failed",
+          error: expect.stringContaining(
+            "Thinking option 'off' is not available for model 'claude-fable-5'",
+          ),
+        }),
+      );
+    } finally {
+      await session.close();
+    }
   });
 
   test("returns a next-turn notice when changing Claude thinking during an active turn", async () => {
@@ -3959,11 +4085,6 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
 describe("ClaudeAgentSession context window usage", () => {
   const logger = createTestLogger();
 
-  interface QueryFactoryForTurnsOptions {
-    getContextUsage?: ReturnType<typeof vi.fn>;
-    model?: string;
-  }
-
   async function createSessionForTest(): Promise<TestClaudeSession> {
     const client = new ClaudeAgentClient({ logger, resolveBinary: async () => "/test/claude/bin" });
     const session = await client.createSession({
@@ -4110,110 +4231,6 @@ describe("ClaudeAgentSession context window usage", () => {
       events.push(event);
     }
     return events;
-  }
-
-  function createQueryFactoryForTurns(
-    turns: Array<Array<Record<string, unknown>>>,
-    options?: QueryFactoryForTurnsOptions,
-  ) {
-    return vi.fn(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
-      const queuedMessages: Array<Record<string, unknown>> = [];
-      const waiters: Array<() => void> = [];
-      let turnIndex = 0;
-      const closedRef = { value: false };
-      const getContextUsage = options?.getContextUsage ?? vi.fn(async () => undefined);
-
-      function wakeNextWaiter() {
-        const waiter = waiters.shift();
-        waiter?.();
-      }
-
-      function enqueue(message: Record<string, unknown>) {
-        queuedMessages.push(message);
-        wakeNextWaiter();
-      }
-
-      void (async () => {
-        for await (const _ of prompt) {
-          const turnMessages = turns[turnIndex] ?? [];
-          turnIndex += 1;
-          for (const message of turnMessages) {
-            enqueue(message);
-          }
-        }
-        closedRef.value = true;
-        wakeNextWaiter();
-      })();
-
-      return {
-        next: vi.fn(async () => {
-          while (queuedMessages.length === 0 && !closedRef.value) {
-            await new Promise<void>((resolve) => {
-              waiters.push(resolve);
-            });
-          }
-          if (queuedMessages.length === 0) {
-            return { done: true, value: undefined };
-          }
-          return { done: false, value: queuedMessages.shift() };
-        }),
-        interrupt: vi.fn(async () => undefined),
-        return: vi.fn(async () => {
-          closedRef.value = true;
-          wakeNextWaiter();
-          return undefined;
-        }),
-        close: vi.fn(() => {
-          closedRef.value = true;
-          wakeNextWaiter();
-        }),
-        setPermissionMode: vi.fn(async () => undefined),
-        setModel: vi.fn(async () => undefined),
-        getContextUsage,
-        supportedModels: vi.fn(async () => []),
-        supportedCommands: vi.fn(async () => []),
-        rewindFiles: vi.fn(async () => ({ canRewind: true })),
-        [Symbol.asyncIterator]() {
-          return this;
-        },
-      };
-    });
-  }
-
-  function createInitMessage(sessionId = "session-1"): Record<string, unknown> {
-    return {
-      type: "system",
-      subtype: "init",
-      session_id: sessionId,
-      permissionMode: "default",
-      model: "claude-sonnet-4-6",
-    };
-  }
-
-  function createSuccessResult(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-    return {
-      type: "result",
-      subtype: "success",
-      duration_ms: 100,
-      duration_api_ms: 75,
-      is_error: false,
-      num_turns: 1,
-      result: "done",
-      stop_reason: null,
-      total_cost_usd: 0.25,
-      usage: {
-        input_tokens: 10,
-        cache_read_input_tokens: 5,
-        output_tokens: 7,
-      },
-      modelUsage: {
-        "claude-sonnet-4-6": { contextWindow: 200_000 },
-      },
-      permission_denials: [],
-      uuid: "result-1",
-      session_id: "session-1",
-      ...overrides,
-    };
   }
 
   function createMessageStartEvent(

@@ -1,4 +1,5 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
+import { parseHelloRejectedAction } from "@getpaseo/protocol/access";
 import type { TFunction } from "i18next";
 
 export const SUPPORTED_CREDENTIAL_KINDS = ["password", "device_auth", "invite"] as const;
@@ -9,6 +10,7 @@ export type HostRefusalAction =
   | { kind: "pair_link" }
   | { kind: "scan_qr" }
   | { kind: "update_app" }
+  | { kind: "open_url"; url: string; label?: string }
   | { kind: "retry" };
 
 export interface HostRefusalPresentation {
@@ -284,10 +286,13 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     canRecoverWithPassword(rejection, supportedCredentials);
   const lead = showsPasswordEntry ? "password" : ownLead;
 
-  // A reason the app knows renders only trusted client copy. Only an unknown reason may quote the host.
+  const safeOpenUrlAction = parseHelloRejectedAction(rejection.action);
+  // A reason the app knows renders only trusted client copy unless a valid open_url plugin refusal carries a message.
   const isKnownReason = KNOWN_REASONS.has(rejection.reason);
   const hostMessage =
-    !isKnownReason && !showsPasswordEntry && rejection.message
+    (!isKnownReason || safeOpenUrlAction?.type === "open_url") &&
+    !showsPasswordEntry &&
+    rejection.message
       ? t("hostRefusal.messageFromHost", { hostName, message: rejection.message })
       : null;
   const copy = resolveCopy(
@@ -297,14 +302,26 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     t,
   );
 
-  return {
+  const base = {
     title: copy.title,
     // The host's message stands in for the description, except where the app must explain the update.
     description: hostMessage && lead !== "update" ? null : copy.description,
     hostMessage,
     shortStatus: copy.shortStatus,
-    ...resolveActions(lead, facts, { canUpdateApp, canScanQr }),
   };
+  if (safeOpenUrlAction?.type === "open_url" && !showsPasswordEntry) {
+    return {
+      ...base,
+      primaryAction: {
+        kind: "open_url",
+        url: safeOpenUrlAction.url,
+        ...(safeOpenUrlAction.label !== undefined ? { label: safeOpenUrlAction.label } : {}),
+      },
+      secondaryActions: [{ kind: "retry" }],
+    };
+  }
+
+  return { ...base, ...resolveActions(lead, facts, { canUpdateApp, canScanQr }) };
 }
 
 export function getHostRefusalActionLabel(action: HostRefusalAction, t: TFunction): string {
@@ -317,6 +334,8 @@ export function getHostRefusalActionLabel(action: HostRefusalAction, t: TFunctio
       return t("hostRefusal.actions.scanQr");
     case "update_app":
       return t("hostRefusal.actions.checkForUpdates");
+    case "open_url":
+      return action.label?.trim() || t("hostRefusal.actions.openSignIn");
     case "retry":
       return t("common.actions.retry");
   }
