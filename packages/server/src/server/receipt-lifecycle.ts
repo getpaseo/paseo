@@ -53,7 +53,6 @@ export interface ReceiptLifecycleOptions {
   /** Deletes up to `limit` finished receipts last written before `beforeMs`; returns how many. */
   prune: (beforeMs: number, limit: number) => number;
   pruneBatchSize: number;
-  retentionMs?: number;
   logger: Logger;
 }
 
@@ -147,7 +146,7 @@ export class ReceiptLifecycle {
   }
 
   private cutoff(): number {
-    return Date.now() - (this.options.retentionMs ?? RECEIPT_RETENTION_MS);
+    return Date.now() - RECEIPT_RETENTION_MS;
   }
 
   private readLegacyImport(): LegacyImport | null {

@@ -52,7 +52,6 @@ export interface CreationServiceOptions {
   /** Looks up an agent created before creation had its own store. */
   findLegacyAgentCreation: (idempotencyKey: string) => Promise<LegacyAgentCreation | null>;
   validateCompleted?: (snapshot: CreationSnapshot) => Promise<void>;
-  retentionMs?: number;
 }
 
 /** What admitting a request found: an outcome already recorded, or a run to wait for. */
@@ -72,7 +71,7 @@ export class CreationService {
   private readonly findLegacyAgentCreation: CreationServiceOptions["findLegacyAgentCreation"];
 
   constructor(options: CreationServiceOptions) {
-    const { database, legacyDirectory, logger, retentionMs } = options;
+    const { database, legacyDirectory, logger } = options;
     const table = new CreationReceiptsTable(database);
     this.table = table;
     this.logger = logger;
@@ -81,7 +80,6 @@ export class CreationService {
     this.lifecycle = new ReceiptLifecycle({
       meta: table,
       legacyDirectory,
-      retentionMs,
       logger,
       pruneBatchSize: PRUNE_BATCH_SIZE,
       prune: (beforeMs, limit) => table.pruneExpired(beforeMs, limit),

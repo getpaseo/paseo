@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import type { RecordedQuery } from "../test-utils/database.js";
 import {
+  closeAfterTest,
   createTestMessageReceipts,
   openTestReceiptDatabase,
   planFor,
@@ -21,8 +22,26 @@ async function fixture() {
   return { directory, requests: createTestMessageReceipts(directory) };
 }
 
-test("message retries survive reconstruction without submitting twice", async () => {
-  const { requests, directory } = await fixture();
+/** Receipts in a database file, which `shutDown` closes so the next call reads it from disk. */
+function startDaemon(directory: string) {
+  const database = openTestReceiptDatabase(path.join(directory, "paseo.db"));
+  const requests = closeAfterTest(
+    new MessageReceipts({
+      database,
+      legacyDirectory: path.join(directory, "agent-requests"),
+      logger: createTestLogger(),
+    }),
+  );
+  function shutDown(): void {
+    requests.close();
+    database.close();
+  }
+  return { requests, shutDown };
+}
+
+test("message retries survive a restart without submitting twice", async () => {
+  const directory = await createTempDir("agent-requests-");
+  const daemon = startDaemon(directory);
   let deliveries = 0;
   const input = {
     agentId: "agent",
@@ -33,15 +52,18 @@ test("message retries survive reconstruction without submitting twice", async ()
       deliveries++;
     },
   };
-  await Promise.all([requests.send(input), requests.send(input)]);
-  await createTestMessageReceipts(directory).send(input);
+  await Promise.all([daemon.requests.send(input), daemon.requests.send(input)]);
+  daemon.shutDown();
+  const restarted = startDaemon(directory);
+  await restarted.requests.send(input);
   expect(deliveries).toBe(1);
-  await requests.send({ ...input, agentId: "another" });
+  await restarted.requests.send({ ...input, agentId: "another" });
   expect(deliveries).toBe(2);
 });
 
 test("ambiguous provider delivery is never blindly replayed after restart", async () => {
-  const { requests, directory } = await fixture();
+  const directory = await createTempDir("agent-requests-");
+  const daemon = startDaemon(directory);
   let deliveries = 0;
   const input = {
     agentId: "agent",
@@ -53,8 +75,9 @@ test("ambiguous provider delivery is never blindly replayed after restart", asyn
       throw new Error("connection lost");
     },
   };
-  await expect(requests.send(input)).rejects.toThrow("connection lost");
-  await expect(createTestMessageReceipts(directory).send(input)).rejects.toThrow(
+  await expect(daemon.requests.send(input)).rejects.toThrow("connection lost");
+  daemon.shutDown();
+  await expect(startDaemon(directory).requests.send(input)).rejects.toThrow(
     "agent_request_outcome_unknown",
   );
   expect(deliveries).toBe(1);

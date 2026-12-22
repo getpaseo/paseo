@@ -476,9 +476,21 @@ test("pruning drains more than one batch and stops at close", async () => {
   const f = await fixture();
   f.database.write((sql) => {
     for (let index = 0; index < 4001; index++) {
+      const snapshot: CreationSnapshot = {
+        kind: "agent",
+        idempotencyKey: `old-${index}`,
+        revision: 1,
+        phase: "completed",
+        error: null,
+        workspaceId: null,
+        agentId: null,
+      };
       sql.run(
-        "INSERT INTO creation_receipts VALUES (?, 'agent', 'f', NULL, 'completed', '{}', 0, ?)",
-        `old-${index}`,
+        `INSERT INTO creation_receipts
+          (identity, kind, fingerprint, in_flight, phase, snapshot_json, created_at_ms, updated_at_ms)
+          VALUES (?, 'agent', 'fingerprint', NULL, 'completed', ?, 0, ?)`,
+        snapshot.idempotencyKey,
+        JSON.stringify(snapshot),
         Date.now() - 15 * DAY_MS,
       );
     }
@@ -669,32 +681,29 @@ test("an import interrupted before its claims finishes on the next start", async
   expect(storedRows(f.database)).toEqual({ receipts: [identity], claims: [identity] });
 });
 
-test("a rename interrupted after the import keeps the newer rows and numbers the backup", async () => {
+test("a rename interrupted after the import is finished without importing again", async () => {
   const f = await fixture();
   await mkdir(join(f.directory, "creations.migrated"));
   const identity = await writeLegacyReceipt(f.directory, "one", { phase: "accepted", ageDays: 1 });
-  f.database.write((sql) => {
-    sql.run(
-      "INSERT INTO creation_receipts VALUES (?, 'agent', 'newer', NULL, 'completed', '{}', 0, ?)",
-      identity,
-      Date.now(),
-    );
-    sql.run(
-      "INSERT INTO creation_store_meta VALUES ('legacy_json_import_v1', ?)",
-      JSON.stringify({
-        importedCount: 1,
-        skippedCount: 0,
-        prunedOnImportCount: 0,
-        legacyDir: "pending",
-      }),
-    );
+  let marked = false;
+  const interrupted = interceptDatabase(f.database, {
+    onWriteStatement: ({ params }) => {
+      marked = params.some((param) => String(param).includes('"legacyDir":"pending"'));
+    },
+    afterWrite: () => {
+      if (marked) throw new Error("killed");
+    },
   });
+  await expect(createService(interrupted, { home: f.directory }).initialize()).rejects.toThrow(
+    "killed",
+  );
+  expect(await readdir(f.directory)).toContain("creations");
+  // An older daemon run on this home before the next start.
+  await writeLegacyReceipt(f.directory, "late", { phase: "accepted", ageDays: 0 });
 
   await f.service.initialize();
 
+  expect(storedRows(f.database).receipts).toEqual([identity]);
   expect(await readdir(f.directory)).toContain("creations.migrated-2");
-  const row = f.database.read((sql) =>
-    sql.get<{ fingerprint: string }>("SELECT fingerprint FROM creation_receipts"),
-  );
-  expect(row?.fingerprint).toBe("newer");
+  expect(await readdir(f.directory)).not.toContain("creations");
 });

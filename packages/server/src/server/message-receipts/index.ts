@@ -47,7 +47,6 @@ export interface MessageReceiptsOptions {
   /** The JSON receipts of daemons from before `paseo.db`, imported once. */
   legacyDirectory: string;
   logger: Logger;
-  retentionMs?: number;
 }
 
 /** Owns message delivery receipts; creation is owned by CreationService. */
@@ -57,14 +56,13 @@ export class MessageReceipts {
   private readonly lifecycle: ReceiptLifecycle;
 
   constructor(options: MessageReceiptsOptions) {
-    const { database, legacyDirectory, retentionMs } = options;
+    const { database, legacyDirectory } = options;
     const table = new MessageReceiptsTable(database);
     const logger = options.logger.child({ module: "message-receipts" });
     this.table = table;
     this.lifecycle = new ReceiptLifecycle({
       meta: table,
       legacyDirectory,
-      retentionMs,
       logger,
       pruneBatchSize: PRUNE_BATCH_SIZE,
       prune: (beforeMs, limit) => table.pruneCompleted(beforeMs, limit),
