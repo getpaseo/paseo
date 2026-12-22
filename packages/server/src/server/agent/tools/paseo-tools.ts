@@ -37,6 +37,7 @@ import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
 import {
   AgentActiveTurnBehaviorSchema,
+  AgentMessageDispositionSchema,
   AgentProfileSchema,
   type DaemonPermission,
 } from "@getpaseo/protocol/messages";
@@ -2528,7 +2529,7 @@ function createToolCatalog(
       inputSchema: sendAgentPromptInputSchema,
       outputSchema: {
         success: z.boolean(),
-        disposition: z.enum(["turn_started", "out_of_band", "steered"]).optional(),
+        disposition: AgentMessageDispositionSchema.optional(),
         deliveryStatus: z.literal("queued").optional(),
         messageId: z.string().optional(),
         activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),

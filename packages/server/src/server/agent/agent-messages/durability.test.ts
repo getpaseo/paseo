@@ -107,6 +107,19 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     prompt: AgentPromptInput;
     authors: ReadonlyMap<string, UserMessageAuthor>;
   }> = [];
+  const sentWaiters = new Set<() => void>();
+  function waitForSent(...messageIds: string[]): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const check = () => {
+        const seenIds = new Set(sent.flatMap((dispatch) => dispatch.ids));
+        if (!messageIds.every((id) => seenIds.has(id))) return;
+        sentWaiters.delete(check);
+        resolve();
+      };
+      sentWaiters.add(check);
+      check();
+    });
+  }
   const withdrawn: string[] = [];
   const withdrawnEvents: Array<{ recipientId: string; id: string; reason: string }> = [];
   const purgedClearedIds: Array<{ recipientId: string; ids: readonly string[] }> = [];
@@ -153,6 +166,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         prompt: request.prompt,
         authors: request.authorsByMessageId,
       });
+      for (const notify of sentWaiters) notify();
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
       return "turn_started";
@@ -174,6 +188,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     store,
     errors,
     sent,
+    waitForSent,
     withdrawn,
     withdrawnEvents,
     purgedClearedIds,
@@ -296,12 +311,48 @@ test("a retried admission is the same message, and a reused id for another reque
   await second.delivery.close();
 });
 
+function waitForSentOrEnqueueFailure(
+  ready: Promise<void>,
+  enqueues: readonly Promise<unknown>[],
+): Promise<void> {
+  let done = false;
+  return new Promise<void>((resolve, reject) => {
+    const fail = (error: unknown) => {
+      if (done) return;
+      done = true;
+      reject(error);
+    };
+    for (const enqueue of enqueues) {
+      enqueue.catch(fail);
+    }
+    void (async () => {
+      try {
+        await ready;
+        if (done) return;
+        done = true;
+        resolve();
+      } catch (error) {
+        fail(error);
+      }
+    })();
+  });
+}
+
 test("a dispatch the crash interrupted is removed if the history shows it, and sent again if not", async () => {
   const home = await createHome();
   const crashed = openDaemon(home, { neverAnswers: true });
-  void queue(crashed.delivery, "seen", { recipientId: "received", activeTurnBehavior: "steer" });
-  void queue(crashed.delivery, "unseen", { recipientId: "lost", activeTurnBehavior: "steer" });
-  await crashed.settle();
+  const seenEnqueue = queue(crashed.delivery, "seen", {
+    recipientId: "received",
+    activeTurnBehavior: "steer",
+  });
+  const unseenEnqueue = queue(crashed.delivery, "unseen", {
+    recipientId: "lost",
+    activeTurnBehavior: "steer",
+  });
+  await waitForSentOrEnqueueFailure(crashed.waitForSent("seen", "unseen"), [
+    seenEnqueue,
+    unseenEnqueue,
+  ]);
   expect(await crashed.saved("received")).toMatchObject([{ id: "seen", state: "dispatching" }]);
   expect(await crashed.saved("lost")).toMatchObject([{ id: "unseen", state: "dispatching" }]);
 
@@ -319,6 +370,9 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   expect(await restarted.saved("received")).toEqual([]);
   expect(await restarted.saved("lost")).toEqual([]);
   await restarted.delivery.close();
+  await crashed.tick();
+  await expect(seenEnqueue).resolves.toMatchObject({ status: "queued" });
+  await expect(unseenEnqueue).resolves.toMatchObject({ status: "queued" });
 });
 
 test("a person's lone prompt counts as received when the history ends with its exact text", async () => {
@@ -473,8 +527,8 @@ test("a withdrawn message is never sent, in this daemon or after a restart", asy
 
 test("a message the provider is receiving can no longer be withdrawn or promoted", async () => {
   const daemon = openDaemon(await createHome(), { neverAnswers: true });
-  void queue(daemon.delivery, "going", { activeTurnBehavior: "steer" });
-  await daemon.settle();
+  const goingEnqueue = queue(daemon.delivery, "going", { activeTurnBehavior: "steer" });
+  await waitForSentOrEnqueueFailure(daemon.waitForSent("going"), [goingEnqueue]);
 
   await expect(daemon.delivery.withdraw("parent", "going")).resolves.toEqual({
     status: "already_dispatching",
@@ -483,6 +537,8 @@ test("a message the provider is receiving can no longer be withdrawn or promoted
     status: "already_dispatching",
   });
   expect(daemon.withdrawn).toEqual([]);
+  await daemon.tick();
+  await expect(goingEnqueue).resolves.toMatchObject({ status: "queued" });
 });
 
 test("clearing a recipient drops its queue, rejects waiters with AbortError, and reports the closure reason", async () => {

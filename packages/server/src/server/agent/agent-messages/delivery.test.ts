@@ -1146,6 +1146,22 @@ function createRecipient(
   const sent: Dispatched[] = [];
   /** Message ids in the order the provider received them, whoever sent the prompt. */
   const received: string[] = [];
+  const receivedWaiters = new Set<() => void>();
+  function recordReceived(ids: readonly string[]): void {
+    received.push(...ids);
+    for (const notify of receivedWaiters) notify();
+  }
+  function waitForReceived(...messageIds: string[]): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const check = () => {
+        if (!messageIds.every((id) => received.includes(id))) return;
+        receivedWaiters.delete(check);
+        resolve();
+      };
+      receivedWaiters.add(check);
+      check();
+    });
+  }
   const settleListeners = new Set<(recipientId: string) => void>();
   const stopListeners = new Set<(recipientId: string) => void>();
   let running = options.running ?? true;
@@ -1187,7 +1203,7 @@ function createRecipient(
         throw new AgentTurnBusyError("steer unavailable");
       }
       if (!request.admit()) throw new Error("The prompt was not admitted");
-      received.push(...request.messageIds);
+      recordReceived(request.messageIds);
       sent.push({
         ids: request.messageIds,
         behavior: request.activeTurnBehavior,
@@ -1219,6 +1235,7 @@ function createRecipient(
     clock,
     sent,
     received,
+    waitForReceived,
     delivery,
     settle,
     ids: () => sent.flatMap((dispatch) => dispatch.ids),
@@ -1308,7 +1325,7 @@ function createRecipient(
               typeof joined.prompt === "string"
                 ? parseAgentMessages(joined.prompt)?.map((message) => message.id)
                 : undefined;
-            received.push(...(joinedIds ?? [messageId]));
+            recordReceived(joinedIds ?? [messageId]);
             running = true;
             return {
               disposition: "turn_started" as const,
@@ -4577,7 +4594,25 @@ test("urgent steer blocked by conflicting sessionMode, restoring, or Stop report
     text: "Steer before stop",
     activeTurnBehavior: "steer",
   });
-  await stopRecipient.settle();
+  await new Promise<void>((resolve, reject) => {
+    let done = false;
+    const fail = (error: unknown) => {
+      if (done) return;
+      done = true;
+      reject(error);
+    };
+    stopSteerPromise.catch(fail);
+    void (async () => {
+      try {
+        await stopRecipient.waitForReceived("steer-stopped");
+        if (done) return;
+        done = true;
+        resolve();
+      } catch (error) {
+        fail(error);
+      }
+    })();
+  });
   await stopRecipient.stop();
   await provider.refuse(new Error("canceled by stop"));
   const stoppedReceipt = await stopSteerPromise;
