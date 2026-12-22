@@ -1692,6 +1692,7 @@ export function projectWorkspaceDescriptorRecord(input: {
     }),
     title: workspace.title,
     pinnedAt: workspace.pinnedAt,
+    pinnedSortKey: workspace.pinnedSortKey,
     metadata: workspace.metadata,
     background: workspace.background,
     parentWorkspaceId: workspace.parentWorkspaceId,

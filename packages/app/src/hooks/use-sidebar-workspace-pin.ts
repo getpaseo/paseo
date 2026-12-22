@@ -2,8 +2,10 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation } from "@tanstack/react-query";
 import { useToast } from "@/contexts/toast-context";
+import { planPinnedSidebarReorder, readPinOrder } from "@/hooks/use-sidebar-pins";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 
 // Everything the pin toggle actually needs. Kept narrower than SidebarWorkspaceEntry so the
 // global keyboard handler can build one from the active route selection without a sidebar row.
@@ -56,5 +58,46 @@ export function useSidebarWorkspacePinController(): ToggleSidebarWorkspacePin {
       mutate({ workspace, pinned: workspace.pinnedAt == null });
     },
     [mutate],
+  );
+}
+
+export function usePinnedWorkspaceReorder() {
+  const { t } = useTranslation();
+  const toast = useToast();
+
+  return useCallback(
+    (reordered: string[], movedKey: string) => {
+      const { getPinnedWorkspaceOrder, setPinnedWorkspaceOrder } = useSidebarOrderStore.getState();
+      const localOrder = getPinnedWorkspaceOrder();
+      const current = readPinOrder(localOrder);
+      if (
+        !current.allPinnedChats.some(
+          (row) => current.keys.pinnedSortKeyByKey?.[row.workspaceKey] !== undefined,
+        )
+      )
+        return false;
+      const plan = planPinnedSidebarReorder({
+        current,
+        reordered,
+        localOrder,
+        movedKey,
+        now: new Date().toISOString(),
+      });
+      if (plan.localOrder) setPinnedWorkspaceOrder(plan.localOrder);
+      for (const [serverId, keysByWorkspaceId] of plan.keysByHost) {
+        const client = getHostRuntimeStore().getClient(serverId);
+        if (!client) {
+          toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
+          continue;
+        }
+        void client.setWorkspacePinnedSortKeys(keysByWorkspaceId).catch((error) => {
+          toast.error(
+            error instanceof Error ? error.message : t("sidebar.workspace.toasts.hostDisconnected"),
+          );
+        });
+      }
+      return true;
+    },
+    [t, toast],
   );
 }

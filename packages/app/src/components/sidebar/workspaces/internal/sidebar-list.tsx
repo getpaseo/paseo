@@ -7,7 +7,10 @@ import {
   useSidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
-import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
+import {
+  usePinnedWorkspaceReorder,
+  useSidebarWorkspacePinController,
+} from "@/hooks/use-sidebar-workspace-pin";
 import { registerSidebarVisibleWorkspaceKeysReader } from "@/sidebar-selection";
 import { persistRowReorder, persistSectionReorder, toggleSidebarFold } from "./actions";
 import { useSidebarModelStores, useSidebarVisualSnapshot } from "./model-provider";
@@ -67,9 +70,14 @@ export function SidebarWorkspaceList({
     [stores],
   );
 
-  const onReorderRows = useCallback((order: RowOrder, reorderedVisibleKeys: string[]) => {
-    persistRowReorder(order, reorderedVisibleKeys);
-  }, []);
+  const reorderPins = usePinnedWorkspaceReorder();
+  const onReorderRows = useCallback(
+    (order: RowOrder, reorderedVisibleKeys: string[], movedKey: string) => {
+      if (order.kind === "pins" && reorderPins(reorderedVisibleKeys, movedKey)) return;
+      persistRowReorder(order, reorderedVisibleKeys);
+    },
+    [reorderPins],
+  );
 
   const onReorderSections = useCallback((order: SectionOrder, reorderedVisibleKeys: string[]) => {
     persistSectionReorder(order, reorderedVisibleKeys);

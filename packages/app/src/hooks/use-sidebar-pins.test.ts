@@ -8,14 +8,19 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspacePlacement,
 } from "@/hooks/sidebar-workspaces-view-model";
-import { splitPinnedSidebarGroups, usePinnedSidebarKeys } from "@/hooks/use-sidebar-pins";
+import {
+  orderPinnedChats,
+  planPinnedSidebarReorder,
+  splitPinnedSidebarGroups,
+  usePinnedSidebarKeys,
+} from "@/hooks/use-sidebar-pins";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 
-function placement(workspaceKey: string): SidebarWorkspacePlacement {
+function placement(workspaceKey: string, serverId = "s1"): SidebarWorkspacePlacement {
   return {
     workspaceKey,
-    serverId: "s1",
+    serverId,
     workspaceId: workspaceKey,
     projectViewKey: "p1",
     projectName: "Project 1",
@@ -231,5 +236,111 @@ describe("usePinnedSidebarKeys", () => {
 
     rerender({ enabled: true });
     expect(result.current.pinnedWorkspaceKeys).toEqual([]);
+  });
+});
+
+describe("combined host pin order", () => {
+  const a = placement("a", "s1");
+  const b = placement("b", "s2");
+  const hidden = placement("hidden", "s1");
+  const legacy = placement("legacy", "old");
+  const now = "2026-03-06T00:00:00.000Z";
+  const timestamps = {
+    a: "2026-03-04T00:00:00.000Z",
+    hidden: "2026-03-03T00:00:00.000Z",
+    b: "2026-03-02T00:00:00.000Z",
+    legacy: "2026-03-01T00:00:00.000Z",
+  };
+  const syncedHostIds = new Set(["s1", "s2"]);
+
+  function groups(
+    options: {
+      rows?: SidebarWorkspacePlacement[];
+      visible?: SidebarWorkspacePlacement[];
+      localOrder?: string[];
+      sortKeys?: Record<string, string>;
+    } = {},
+  ) {
+    const rows = options.rows ?? [a, b];
+    const keys = {
+      pinnedWorkspaceKeys: rows.map(({ workspaceKey }) => workspaceKey),
+      pinnedAtByKey: timestamps,
+      pinnedSortKeyByKey: Object.fromEntries(
+        rows
+          .filter((row) => syncedHostIds.has(row.serverId))
+          .map(({ workspaceKey }) => [
+            workspaceKey,
+            options.sortKeys?.[workspaceKey] ?? timestamps[workspaceKey as keyof typeof timestamps],
+          ]),
+      ),
+    };
+    const allPinnedChats = orderPinnedChats([...rows], keys, options.localOrder ?? []);
+    return {
+      keys,
+      allPinnedChats,
+      pinnedChats: allPinnedChats.filter(
+        (row) => !options.visible || options.visible.includes(row),
+      ),
+    };
+  }
+
+  it("moves a one-pin host ahead of a newer pin with one host write", () => {
+    const current = groups({ localOrder: ["b", "a"] });
+    expect(current.pinnedChats).toEqual([a, b]);
+    const plan = planPinnedSidebarReorder({
+      current,
+      reordered: ["b", "a"],
+      localOrder: [],
+      movedKey: "b",
+      now,
+    });
+    expect(plan).toEqual({ keysByHost: new Map([["s2", { b: now }]]), localOrder: null });
+    expect(groups({ sortKeys: { b: now }, localOrder: ["a", "b"] }).pinnedChats).toEqual([b, a]);
+  });
+
+  it("uses code-unit order for keys and deterministic workspace ties", () => {
+    expect(groups({ sortKeys: { a: "Z", b: "a" } }).pinnedChats).toEqual([b, a]);
+    expect(groups({ sortKeys: { a: now, b: now } }).pinnedChats).toEqual([a, b]);
+  });
+
+  it("keeps a filtered-out pin in its slot and sends the visible changes to their owners", () => {
+    const current = groups({ rows: [a, b, hidden], visible: [a, b] });
+    expect(current.allPinnedChats).toEqual([a, hidden, b]);
+    const { keysByHost } = planPinnedSidebarReorder({
+      current,
+      reordered: ["b", "a"],
+      localOrder: [],
+      movedKey: "b",
+      now,
+    });
+    const keyA = keysByHost.get("s1")?.a;
+    const keyB = keysByHost.get("s2")?.b;
+    expect(keyA! < timestamps.hidden).toBe(true);
+    expect(keyB).toBe(now);
+    expect(keysByHost.get("s1")).toEqual({ a: keyA });
+    expect(
+      groups({ rows: [a, b, hidden], sortKeys: { a: keyA!, b: keyB! } }).allPinnedChats,
+    ).toEqual([b, hidden, a]);
+  });
+
+  it("uses device slots for old hosts without letting them reorder the synced pins", () => {
+    const rows = [a, b, legacy];
+    const current = groups({ rows });
+    const plan = planPinnedSidebarReorder({
+      current,
+      reordered: ["legacy", "a", "b"],
+      localOrder: [],
+      movedKey: "legacy",
+      now,
+    });
+    expect(plan.keysByHost.size).toBe(0);
+    expect(plan.localOrder).toEqual(["legacy", "a", "b"]);
+    const sortKeys = { b: now, legacy: "~" };
+    expect(groups({ rows, sortKeys, localOrder: plan.localOrder! }).pinnedChats).toEqual([
+      legacy,
+      b,
+      a,
+    ]);
+    expect(groups({ rows, sortKeys }).pinnedChats).toEqual([b, a, legacy]);
   });
 });

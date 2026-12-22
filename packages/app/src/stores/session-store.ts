@@ -146,6 +146,7 @@ export interface WorkspaceDescriptor {
   title?: string | null;
   branch?: string | null;
   pinnedAt?: string | null;
+  pinnedSortKey?: string;
   labels?: string[];
   metadata?: Record<string, JsonValue>;
   status: WorkspaceDescriptorPayload["status"];
@@ -216,6 +217,7 @@ export function normalizeWorkspaceDescriptor(
     title: payload.title ?? null,
     branch: payload.branch ?? null,
     pinnedAt: payload.pinnedAt ?? null,
+    pinnedSortKey: payload.pinnedSortKey,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
     metadata: payload.metadata ?? {},

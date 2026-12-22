@@ -3749,6 +3749,9 @@ export class Session {
   }
 
   private dispatchWorkspaceLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    if (msg.type === "workspace.pin.sort_keys.set.request") {
+      return this.handleWorkspacePinSortKeysSetRequest(msg);
+    }
     return (
       this.dispatchWorkspaceStateMessage(msg) ??
       this.dispatchWorkspaceLabelMessage(msg) ??
@@ -5831,6 +5834,7 @@ export class Session {
       const updated = await this.workspaceRegistry.update(workspaceId, (existing) => ({
         ...existing,
         pinnedAt: nextPinnedAt,
+        pinnedSortKey: undefined,
         updatedAt,
       }));
       if (!updated) {
@@ -5855,6 +5859,26 @@ export class Session {
       });
       emitResponse(false, null, getErrorMessageOr(error, "Failed to pin workspace"));
     }
+  }
+
+  private async handleWorkspacePinSortKeysSetRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.pin.sort_keys.set.request" }>,
+  ): Promise<void> {
+    const { requestId, keysByWorkspaceId } = request;
+    let error: string | null = null;
+    try {
+      await this.workspaceRegistry.setPinnedSortKeys(keysByWorkspaceId);
+    } catch (cause) {
+      this.sessionLogger.error(
+        { err: cause, requestId },
+        "session: workspace.pin.sort_keys.set.request error",
+      );
+      error = getErrorMessageOr(cause, "Failed to reorder pinned workspaces");
+    }
+    this.emit({
+      type: "workspace.pin.sort_keys.set.response",
+      payload: { requestId, accepted: error === null, error },
+    });
   }
 
   private async handleWorkspaceArchiveListRequest(
@@ -8092,6 +8116,7 @@ export class Session {
       }),
       title: result.workspace.title,
       pinnedAt: result.workspace.pinnedAt,
+      pinnedSortKey: result.workspace.pinnedSortKey,
       ...(result.workspace.labels && result.workspace.labels.length > 0
         ? { labels: result.workspace.labels }
         : {}),

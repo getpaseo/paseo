@@ -8,7 +8,7 @@ export interface SidebarDragSequenceProps<T> {
   items: readonly T[];
   keyExtractor: (item: T) => string;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
-  onReorderKeys: (reorderedVisibleKeys: string[]) => void;
+  onReorderKeys: (reorderedVisibleKeys: string[], movedKey: string) => void;
   testID?: string;
   containerStyle?: ViewStyle;
   extraData?: unknown;
@@ -33,8 +33,8 @@ export function SidebarDragSequence<T>({
   dragGestureHostActive,
 }: SidebarDragSequenceProps<T>) {
   const handleDragEnd = useCallback(
-    (reorderedItems: T[]) => {
-      onReorderKeys(reorderedItems.map(keyExtractor));
+    (reorderedItems: T[], movedKey: string) => {
+      onReorderKeys(reorderedItems.map(keyExtractor), movedKey);
     },
     [keyExtractor, onReorderKeys],
   );

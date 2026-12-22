@@ -365,6 +365,14 @@ describe("filterOutboundScope worktree lists", () => {
     );
     expect(removeShared.allowed).toBe(false);
 
+    const reorderPins = (keysByWorkspaceId: Record<string, string>) =>
+      checkInboundScope(
+        { type: "workspace.pin.sort_keys.set.request", requestId: "pins", keysByWorkspaceId },
+        projectResolver,
+      );
+    expect((await reorderPins({ wsA: "a" })).allowed).toBe(true);
+    expect((await reorderPins({ wsA: "a", wsB: "b" })).allowed).toBe(false);
+
     // Real AgentStorage nativeHandle alias lookup matches unarchiveAgentByHandle semantics.
     const storageRoot = await makeTempRoot("paseo-alias-storage-");
     const storage = new AgentStorage(storageRoot, createTestLogger());
