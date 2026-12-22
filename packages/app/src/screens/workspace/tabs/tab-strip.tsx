@@ -744,6 +744,11 @@ export function TabStrip({
     layout.requiresHorizontalScrollFallback,
     activeTabKey,
   );
+  // A drag names its tab by id; the list names its items by key.
+  const activeDragKey = useMemo(() => {
+    const dragged = tabs.find((item) => item.tab.tabId === activeDragTabId);
+    return dragged ? tabKeyExtractor(dragged) : null;
+  }, [activeDragTabId, tabs]);
 
   const handleDragEnd = useCallback(
     (nextTabs: TabStripItem[]) => {
@@ -846,7 +851,7 @@ export function TabStrip({
       disabled={!externalDndContext && tabs.length < 2}
       onDragEnd={handleDragEnd}
       externalDndContext={externalDndContext}
-      activeId={activeDragTabId}
+      activeId={activeDragKey}
       getItemData={getTabDragData}
       itemStyle={sortableItemStyle}
       renderItem={renderTab}

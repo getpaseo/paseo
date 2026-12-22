@@ -277,4 +277,30 @@ describe("Workspace tab bar Commit 1 rendering (zero blank frames)", () => {
     await assertCommit1TitlesAtWidth(600);
     await assertCommit1TitlesAtWidth(180);
   });
+
+  it("marks the chip being dragged in an external drag context", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    await act(async () => {
+      root?.render(
+        <StripTestProviders queryClient={queryClient}>
+          <TabStrip
+            {...DEFAULT_TEST_TAB_STRIP_PROPS}
+            tabs={[createTestTabStripItem("a", true), createTestTabStripItem("b", false)]}
+            resolvePresentation={createTestTabPresentationResolver()}
+            availableWidth={600}
+            externalDndContext
+            activeDragTabId="b"
+          />
+        </StripTestProviders>,
+      );
+    });
+
+    const cursorOf = (id: string) => {
+      const chip = container?.querySelector(`[data-testid="workspace-tab-${id}"]`);
+      return chip ? getComputedStyle(chip).cursor : null;
+    };
+    expect(cursorOf("b")).toBe("grabbing");
+    expect(cursorOf("a")).not.toBe("grabbing");
+  });
 });

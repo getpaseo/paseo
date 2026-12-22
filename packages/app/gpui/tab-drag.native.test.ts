@@ -58,7 +58,10 @@ function contains(pane: Box, view: Box): boolean {
 
 /** Tab ids per pane, panes read left to right and tabs in rail order. */
 async function tabsByPane(): Promise<string[][]> {
-  const tabs = await boxes((id) => id.startsWith("workspace-tab-") && !/drag|tooltip/.test(id));
+  // Tab chips only: their ghost, tooltip and modified dot share the prefix.
+  const tabs = await boxes(
+    (id) => id.startsWith("workspace-tab-") && !/^workspace-tab-(drag|tooltip|modified)-/.test(id),
+  );
   return (await panes())
     .sort((a, b) => a.left - b.left)
     .map((pane) =>
@@ -111,8 +114,15 @@ async function drag(from: Point, to: Point): Promise<void> {
 /** Opens the first workspace and returns its one pane's tabs, at least two of them. */
 async function openTwoTabs(): Promise<string[]> {
   const rows = () => boxes((id) => id.startsWith("sidebar-workspace-row-"));
-  // A fresh profile opens with the sidebar closed.
-  if ((await rows()).length === 0) await click("menu-button");
+  // A fresh profile opens with the sidebar closed. Rows load after the sidebar opens, so an open
+  // sidebar is recognised by its own controls.
+  const has = async (testID: string) => (await boxes((id) => id === testID)).length > 0;
+  await expect
+    .poll(async () => (await has("sidebar-global-new-workspace")) || (await has("menu-button")), {
+      timeout: 15_000,
+    })
+    .toBe(true);
+  if (!(await has("sidebar-global-new-workspace"))) await click("menu-button");
   await expect.poll(async () => (await rows()).length, { timeout: 15_000 }).toBeGreaterThan(0);
   await click((await rows())[0]!.id);
   await expect.poll(async () => (await panes()).length, { timeout: 15_000 }).toBe(1);
