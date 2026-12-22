@@ -2,6 +2,7 @@ import { constants, promises as fs, type BigIntStats, type Stats } from "fs";
 import type { FileHandle } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
+import pLimit from "p-limit";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
 
@@ -13,6 +14,13 @@ export interface ListDirectoryParams {
   root: string;
   relativePath?: string;
   probeOnly?: boolean;
+  /** Serves the per-entry lookups. Defaults to the real filesystem. */
+  entryFileSystem?: EntryFileSystem;
+}
+
+export interface EntryFileSystem {
+  realpath(path: string): Promise<string>;
+  stat(path: string): Promise<Stats>;
 }
 
 export interface ReadFileParams {
@@ -110,6 +118,7 @@ const DEFAULT_TEXT_MIME_TYPE = "text/plain";
 const FILE_TYPE_SAMPLE_BYTES = 8192;
 export const FILE_EXPLORER_STREAM_CHUNK_BYTES = 256 * 1024;
 export const MAX_EDITABLE_FILE_BYTES = 1024 * 1024;
+const MAX_CONCURRENT_DIRECTORY_ENTRY_STATS = 16;
 const READ_FILE_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
 const ACCESS_OUTSIDE_WORKSPACE_MESSAGE = "Access outside of workspace is not allowed";
@@ -142,6 +151,8 @@ interface ScopedPathParams {
   relativePath?: string;
   /** The realpath of `root`, when this request has already resolved it. */
   canonicalRoot?: string;
+  /** Resolves a path below the root. */
+  fileSystem?: Pick<EntryFileSystem, "realpath">;
 }
 
 interface ScopedPath {
@@ -155,11 +166,13 @@ interface EntryPayloadParams {
   canonicalRoot: string;
   relativeDirectory: string;
   name: string;
+  fileSystem: EntryFileSystem;
 }
 
 export async function listDirectoryEntries({
   root,
   relativePath = ".",
+  entryFileSystem = fs,
   probeOnly,
 }: ListDirectoryParams): Promise<FileExplorerDirectory> {
   const directoryPath = await resolveScopedPath({ root, relativePath });
@@ -180,28 +193,29 @@ export async function listDirectoryEntries({
 
   const names = await fs.readdir(directoryPath.resolvedPath);
 
-  const entriesWithNulls = await Promise.all(
-    names.map(async (name) => {
-      try {
-        return await buildEntryPayload({
-          root,
-          canonicalRoot: directoryPath.canonicalRoot,
-          relativeDirectory,
-          name,
-        });
-      } catch (error) {
-        // One unavailable child must not hide the rest of the directory.
-        if (
-          isMissingEntryError(error) ||
-          isEntryPermissionError(error) ||
-          isOutsideWorkspaceError(error)
-        ) {
-          return null;
-        }
-        throw error;
+  // Bounds one listing, so a large directory cannot fill the libuv queue ahead of unrelated reads.
+  const limit = pLimit(MAX_CONCURRENT_DIRECTORY_ENTRY_STATS);
+  const entriesWithNulls = await limit.map(names, async (name) => {
+    try {
+      return await buildEntryPayload({
+        root,
+        canonicalRoot: directoryPath.canonicalRoot,
+        relativeDirectory,
+        name,
+        fileSystem: entryFileSystem,
+      });
+    } catch (error) {
+      // One unavailable child must not hide the rest of the directory.
+      if (
+        isMissingEntryError(error) ||
+        isEntryPermissionError(error) ||
+        isOutsideWorkspaceError(error)
+      ) {
+        return null;
       }
-    }),
-  );
+      throw error;
+    }
+  });
   const entries = entriesWithNulls.filter((entry): entry is FileExplorerEntry => entry !== null);
 
   entries.sort((a, b) => {
@@ -838,6 +852,7 @@ async function resolveScopedPath({
   root,
   relativePath = ".",
   canonicalRoot: knownRoot,
+  fileSystem = fs,
 }: ScopedPathParams): Promise<ScopedPath> {
   const workspacePath = expandUserPath(root);
   const requestedPath = resolvePathFromBase(workspacePath, relativePath);
@@ -847,7 +862,7 @@ async function resolveScopedPath({
     return { canonicalRoot, requestedPath, resolvedPath: canonicalRoot };
   }
   try {
-    const canonicalPath = await fs.realpath(requestedPath);
+    const canonicalPath = await fileSystem.realpath(requestedPath);
     assertWithinWorkspace(canonicalRoot, canonicalPath);
     return { canonicalRoot, requestedPath, resolvedPath: canonicalPath };
   } catch (error) {
@@ -874,12 +889,18 @@ async function buildEntryPayload({
   canonicalRoot,
   relativeDirectory,
   name,
+  fileSystem,
 }: EntryPayloadParams): Promise<FileExplorerEntry> {
   const listedPath = path.posix.join(relativeDirectory, name);
   // Resolve the listed path the way a later request for it will.
-  const entry = await resolveScopedPath({ root, canonicalRoot, relativePath: listedPath });
+  const entry = await resolveScopedPath({
+    root,
+    canonicalRoot,
+    relativePath: listedPath,
+    fileSystem,
+  });
   // Follow symlinks for metadata, but keep the requested path in the listing.
-  const stats = await fs.stat(entry.resolvedPath);
+  const stats = await fileSystem.stat(entry.resolvedPath);
   const kind: ExplorerEntryKind = stats.isDirectory() ? "directory" : "file";
   return {
     name,
