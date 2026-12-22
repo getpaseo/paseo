@@ -45,3 +45,21 @@ pub(crate) fn present(result: ffi::GhosttyResult) -> bool {
     expect(result);
     true
 }
+
+/// Runs an encoder that reports the size it needs when the buffer is too small.
+/// Almost all sequences fit on the stack; a composed word or a paste does not.
+pub(crate) fn encode(
+    mut call: impl FnMut(*mut u8, usize, *mut usize) -> ffi::GhosttyResult,
+) -> Result<Vec<u8>, Error> {
+    let mut short = [0; 128];
+    let mut written = 0;
+    let result = call(short.as_mut_ptr(), short.len(), &mut written);
+    if result != ffi::GHOSTTY_OUT_OF_SPACE {
+        check(result)?;
+        return Ok(short[..written].to_vec());
+    }
+    let mut long = vec![0; written];
+    check(call(long.as_mut_ptr(), long.len(), &mut written))?;
+    long.truncate(written);
+    Ok(long)
+}

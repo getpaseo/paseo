@@ -1,9 +1,11 @@
 use std::ffi::c_void;
 use std::ptr;
 
-use crate::error::{check, expect, Error};
+use crate::error::{check, expect, present, Error};
 use crate::ffi;
 use crate::render::{Frame, RenderState};
+use crate::search::{Search, SearchHandle};
+use crate::selection::{Gesture, Selection};
 use crate::selectors::{TerminalData, TerminalOption};
 use crate::working_directory::{self, WorkingDirectory};
 
@@ -146,17 +148,29 @@ pub struct Terminal {
     raw: ffi::GhosttyTerminal,
     // Ghostty's change tracking has one consumer, so the terminal owns it.
     render: RenderState,
+    // These are dropped after the terminal is freed. The library allows that:
+    // freeing the terminal releases what they track inside it.
+    pub(crate) search: SearchHandle,
+    pub(crate) gesture: Gesture,
 }
 
 impl Terminal {
     pub fn new(options: TerminalOptions) -> Result<Terminal, Error> {
         let render = RenderState::new()?;
+        let gesture = Gesture::new()?;
         let mut raw = ptr::null_mut();
         // SAFETY: a NULL allocator selects the default one.
         check(unsafe {
             ffi::ghostty_terminal_new(ptr::null(), &mut raw, options.cols, options.rows)
         })?;
-        let mut terminal = Terminal { raw, render };
+        let mut terminal = Terminal {
+            raw,
+            render,
+            search: SearchHandle::empty(),
+            gesture,
+        };
+        // On failure, dropping `terminal` frees it.
+        terminal.search = SearchHandle::new(raw)?;
 
         let line_limit = options.scrollback_lines;
         let byte_limit = if line_limit == 0 {
@@ -190,8 +204,10 @@ impl Terminal {
         check(unsafe { ffi::ghostty_terminal_resize(self.raw, cols, rows, 0, 0) })
     }
 
-    /// Clears the screen, scrollback and modes, keeping size and options.
+    /// Clears the screen, scrollback, modes and selection, keeping size,
+    /// options and the search query.
     pub fn reset(&mut self) {
+        self.selection().clear();
         // SAFETY: the handle is live.
         unsafe { ffi::ghostty_terminal_reset(self.raw) };
     }
@@ -217,6 +233,33 @@ impl Terminal {
     pub fn frame(&mut self) -> Result<Frame<'_>, Error> {
         // SAFETY: the terminal is live and exclusively borrowed.
         unsafe { self.render.update(self.raw) }
+    }
+
+    /// Finding text on the screen and in the scrollback.
+    pub fn search(&mut self) -> Search<'_> {
+        Search { terminal: self }
+    }
+
+    /// Selecting text with the pointer and reading it back.
+    pub fn selection(&mut self) -> Selection<'_> {
+        Selection { terminal: self }
+    }
+
+    pub(crate) fn raw(&self) -> ffi::GhosttyTerminal {
+        self.raw
+    }
+
+    pub(crate) fn selected(&self) -> Option<ffi::GhosttySelection> {
+        let mut selection = ffi::GhosttySelection::default();
+        present(self.get_into(TerminalData::SELECTION, &mut selection)).then_some(selection)
+    }
+
+    /// `selection` must come from the terminal as it is now. `None` clears it.
+    pub(crate) fn select(&mut self, selection: Option<&ffi::GhosttySelection>) {
+        let option = TerminalOption::SELECTION.raw();
+        let value = selection.map_or(ptr::null(), ptr::from_ref).cast();
+        // SAFETY: the selector takes a GhosttySelection, which is copied.
+        expect(unsafe { ffi::ghostty_terminal_set(self.raw, option, value) });
     }
 
     pub fn cols(&self) -> u16 {
@@ -327,9 +370,13 @@ impl Terminal {
     }
 
     fn read<T>(&self, data: TerminalData<T>, out: &mut T) {
+        expect(self.get_into(data, out));
+    }
+
+    fn get_into<T>(&self, data: TerminalData<T>, out: &mut T) -> ffi::GhosttyResult {
         let out = ptr::from_mut(out).cast();
         // SAFETY: the selector fixes `T`.
-        expect(unsafe { ffi::ghostty_terminal_get(self.raw, data.raw(), out) });
+        unsafe { ffi::ghostty_terminal_get(self.raw, data.raw(), out) }
     }
 
     fn get<T: Default>(&self, data: TerminalData<T>) -> T {

@@ -32,6 +32,7 @@ selectors!(TerminalOption(ffi::GhosttyTerminalOption) {
     COLOR_FOREGROUND: ffi::GhosttyColorRgb = GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
     COLOR_BACKGROUND: ffi::GhosttyColorRgb = GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
     COLOR_CURSOR: ffi::GhosttyColorRgb = GHOSTTY_TERMINAL_OPT_COLOR_CURSOR,
+    SELECTION: ffi::GhosttySelection = GHOSTTY_TERMINAL_OPT_SELECTION,
 });
 
 selectors!(TerminalData(ffi::GhosttyTerminalData) {
@@ -44,6 +45,7 @@ selectors!(TerminalData(ffi::GhosttyTerminalData) {
     SCROLLBAR: ffi::GhosttyTerminalScrollbar = GHOSTTY_TERMINAL_DATA_SCROLLBAR,
     TITLE: ffi::GhosttyString = GHOSTTY_TERMINAL_DATA_TITLE,
     PWD: ffi::GhosttyString = GHOSTTY_TERMINAL_DATA_PWD,
+    SELECTION: ffi::GhosttySelection = GHOSTTY_TERMINAL_DATA_SELECTION,
 });
 
 selectors!(FrameData(ffi::GhosttyRenderStateData) {
@@ -58,6 +60,7 @@ selectors!(RowData(ffi::GhosttyRenderStateRowData) {
     DIRTY: bool = GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY,
     ID: ffi::GhosttyRenderStateRowId = GHOSTTY_RENDER_STATE_ROW_DATA_ID,
     CELLS: ffi::GhosttyRenderStateRowCells = GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
+    SELECTION: ffi::GhosttyRenderStateRowSelection = GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
 });
 
 selectors!(RowOption(ffi::GhosttyRenderStateRowOption) {
@@ -75,4 +78,43 @@ selectors!(CellsData(ffi::GhosttyRenderStateRowCellsData) {
     FG_COLOR: ffi::GhosttyColorRgb = GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,
     BG_COLOR: ffi::GhosttyColorRgb = GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
     GRAPHEMES_UTF8: ffi::GhosttyBuffer = GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8,
+});
+
+selectors!(KeyEncoderOption(ffi::GhosttyKeyEncoderOption) {
+    MACOS_OPTION_AS_ALT: ffi::GhosttyOptionAsAlt = GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,
+});
+
+selectors!(MouseEncoderOption(ffi::GhosttyMouseEncoderOption) {
+    SIZE: ffi::GhosttyMouseEncoderSize = GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
+    ANY_BUTTON_PRESSED: bool = GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+    TRACK_LAST_CELL: bool = GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+});
+
+selectors!(SearchOption(ffi::GhosttySearchOption) {
+    NEEDLE: ffi::GhosttyString = GHOSTTY_SEARCH_OPT_NEEDLE,
+});
+
+selectors!(SearchData(ffi::GhosttySearchData) {
+    TOTAL_MATCHES: usize = GHOSTTY_SEARCH_DATA_TOTAL_MATCHES,
+    SELECTED_INDEX: usize = GHOSTTY_SEARCH_DATA_SELECTED_INDEX,
+    SELECTED_MATCH: ffi::GhosttySelection = GHOSTTY_SEARCH_DATA_SELECTED_MATCH,
+    VIEWPORT_MATCHES: ffi::GhosttySelectionBuffer = GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES,
+});
+
+selectors!(GestureData(ffi::GhosttySelectionGestureData) {
+    AUTOSCROLL: ffi::GhosttySelectionGestureAutoscroll = GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL,
+});
+
+selectors!(GestureOption(ffi::GhosttySelectionGestureEventOption) {
+    REF: ffi::GhosttyGridRef = GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF,
+    POSITION: ffi::GhosttySurfacePosition = GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION,
+    BEHAVIORS: ffi::GhosttySelectionGestureBehaviors = GHOSTTY_SELECTION_GESTURE_EVENT_OPT_BEHAVIORS,
+    RECTANGLE: bool = GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE,
+    GEOMETRY: ffi::GhosttySelectionGestureGeometry = GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY,
+    VIEWPORT: ffi::GhosttyPointCoordinate = GHOSTTY_SELECTION_GESTURE_EVENT_OPT_VIEWPORT,
+});
+
+selectors!(FormatterOption(ffi::GhosttyFormatterOption) {
+    UNWRAP: bool = GHOSTTY_FORMATTER_OPT_UNWRAP,
+    SELECTION: ffi::GhosttySelection = GHOSTTY_FORMATTER_OPT_SELECTION,
 });

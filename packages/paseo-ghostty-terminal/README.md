@@ -23,6 +23,19 @@ while let Some(mut row) = rows.next() {
 frame.mark_clean();
 ```
 
+Input goes the other way. Each encoder returns the bytes to write to the pty, shaped by the modes
+the program has set.
+
+| You have        | Call                                                     |
+| --------------- | -------------------------------------------------------- |
+| A key           | `KeyEncoder::encode`                                     |
+| A mouse event   | `MouseEncoder::encode`, one encoder per view             |
+| Pasted text     | `Terminal::encode_paste`                                 |
+| A focus change  | `Terminal::encode_focus`                                 |
+| A find query    | `Terminal::search`, then paint `SearchResults::viewport` |
+| A pointer drag  | `Terminal::selection`, then paint `Row::selection`       |
+| A copy shortcut | `Terminal::selection`, then `Selection::text`            |
+
 ## Test
 
 ```sh
@@ -62,3 +75,8 @@ than reading a wrong offset.
   capped at 16 MiB.
 - A cell keeps at most 64 codepoints after its first.
 - Kitty graphics are disabled.
+- Option is Alt on macOS. When Option typed a symbol, the host lists Alt in
+  `KeyEvent::consumed_mods`.
+- Search ignores the case of ASCII letters only.
+- Selecting a match, or a drag past the top or bottom edge, scrolls the viewport.
+- A highlighted range takes in a cell when the cell's first column is inside it.
