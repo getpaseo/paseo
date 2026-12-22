@@ -29,12 +29,10 @@ test("inherited literal pathspecs preserve checkout, streamed and commit patches
   try {
     vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
     git("init", "-b", "main");
-    git("config", "user.name", "Test");
-    git("config", "user.email", "test@example.com");
     writeFileSync(join(cwd, name), "before\n");
     writeFileSync(join(cwd, "v1.txt"), "sibling\n");
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+    commitChanges(git, "initial");
 
     writeFileSync(join(cwd, name), "after\n");
     expect((await client.getCheckoutDiff(cwd, { mode: "uncommitted" })).files).toMatchObject([
@@ -56,7 +54,7 @@ test("inherited literal pathspecs preserve checkout, streamed and commit patches
     expect(git("diff", "--cached", "--name-status")).toBe(`D\t${name}`);
 
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "edit");
+    commitChanges(git, "edit");
     expect(
       (await client.getCommitFileDiff(cwd, git("rev-parse", "HEAD"), name)).file,
     ).toMatchObject(edit);
@@ -74,9 +72,9 @@ test("a rename-only commit returns zero added or deleted lines through the clien
   try {
     writeFileSync(join(cwd, "old.txt"), "same\n");
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+    commitChanges(git, "initial");
     git("mv", "old.txt", "new.txt");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "rename");
+    commitChanges(git, "rename");
     const sha = git("rev-parse", "HEAD");
 
     await client.connect();
@@ -124,7 +122,7 @@ test.skipIf(process.platform === "win32")(
       git("config", "core.quotepath", "false");
       for (const name of names) writeFileSync(join(cwd, name), "before\n");
       git("add", ".");
-      git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+      commitChanges(git, "initial");
       for (const name of names) writeFileSync(join(cwd, name), "after\n");
 
       await client.connect();
@@ -137,7 +135,7 @@ test.skipIf(process.platform === "win32")(
       }
 
       git("add", ".");
-      git("-c", "commit.gpgsign=false", "commit", "-m", "edit");
+      commitChanges(git, "edit");
       const sha = git("rev-parse", "HEAD");
       for (const name of names) {
         const commit = await client.getCommitFileDiff(cwd, sha, name);
@@ -204,12 +202,10 @@ test("checkout refresh from a subdirectory updates a pinned streamed comparison"
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     git("init", "-b", "main");
-    git("config", "user.name", "Test");
-    git("config", "user.email", "test@example.com");
     mkdirSync(workspace);
     writeFileSync(join(cwd, "file.txt"), "committed content\n");
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "base");
+    commitChanges(git, "base");
     const head = git("rev-parse", "HEAD");
     await client.connect();
     const states: import("@getpaseo/client").DiffState[] = [];
@@ -261,7 +257,7 @@ test("refreshing a non-Git workspace succeeds while a Git comparison is open", a
   try {
     writeFileSync(join(cwd, "file.txt"), "committed content\n");
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "base");
+    commitChanges(git, "base");
     await client.connect();
     const states: import("@getpaseo/client").DiffState[] = [];
     const observation = client.observeDiff({
@@ -287,3 +283,17 @@ test("refreshing a non-Git workspace succeeds while a Git comparison is open", a
     await daemon.close();
   }
 });
+
+function commitChanges(git: (...args: string[]) => string, message: string) {
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-m",
+    message,
+  );
+}
