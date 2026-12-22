@@ -106,6 +106,28 @@ describe("directory listings across Refresh", () => {
     expect(model.state().directories.has("src")).toBe(true);
   });
 
+  it("does not restore a published error after Retry succeeds", async () => {
+    vi.useFakeTimers();
+    try {
+      const model = explorer();
+      const slow = deferred<ExplorerDirectory>();
+      const batch = model.reload(["docs", "src"], (path) =>
+        path === "docs" ? Promise.reject(new Error("Access denied")) : slow.promise,
+      );
+      await vi.advanceTimersByTimeAsync(16);
+      expect(model.state().lastError).toBe("Access denied");
+
+      await model.load(".", Promise.resolve(directory(".", ["docs", "src"])));
+      expect(model.state().lastError).toBeNull();
+      slow.resolve(directory("src", ["index.ts"]));
+      await batch;
+      expect(model.state().directories.has("src")).toBe(true);
+      expect(model.state().lastError).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("publishes ready folders while a slow request is still pending", async () => {
     vi.useFakeTimers();
     try {

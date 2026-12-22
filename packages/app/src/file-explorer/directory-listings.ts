@@ -50,9 +50,7 @@ export async function reloadExplorerDirectoryBatch({
   const generation = initial.listingGeneration;
   const initialDirectories = initial.directories;
   const loaded = new Map<string, ExplorerDirectory>();
-  const published = new Map<string, ExplorerDirectory>();
-  let lastError: string | null = null;
-  let dirty = false;
+  let pendingError: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(REFRESH_CONCURRENCY, paths.length) }, load));
@@ -61,23 +59,23 @@ export async function reloadExplorerDirectoryBatch({
   function publish() {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
-    if (!dirty || getState()?.listingGeneration !== generation) return;
-    dirty = false;
+    if (loaded.size === 0 && pendingError === null) return;
+    if (getState()?.listingGeneration !== generation) return;
     updateState((state) => {
       if (state.listingGeneration !== generation) return state;
       let directories = state.directories;
       for (const [path, listing] of loaded) {
-        const previous = published.get(path) ?? initialDirectories.get(path);
+        const previous = initialDirectories.get(path);
         if (state.directories.get(path) === previous) {
           if (directories === state.directories) directories = new Map(directories);
           const directory = reuseUnchangedEntries(previous, listing);
           directories.set(path, directory);
-          published.set(path, directory);
         }
       }
-      return { ...state, directories, lastError: state.lastError ?? lastError };
+      return { ...state, directories, lastError: state.lastError ?? pendingError };
     });
     loaded.clear();
+    pendingError = null;
   }
 
   async function load() {
@@ -87,10 +85,9 @@ export async function reloadExplorerDirectoryBatch({
         const listing = await listDirectory(path);
         loaded.set(listing.path, listing);
       } catch (error) {
-        lastError ??= error instanceof Error ? error.message : fallbackError;
+        pendingError ??= error instanceof Error ? error.message : fallbackError;
       }
       if (getState()?.listingGeneration !== generation) return;
-      dirty = true;
       timer ??= setTimeout(publish, REFRESH_PUBLISH_INTERVAL_MS);
     }
   }
