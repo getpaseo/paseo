@@ -437,6 +437,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "agent.archive.sync.request": (msg, ctx) => checkTypedLocation(msg.args, ctx, true),
   "agent.queue.withdraw.request": loc,
   "agent.queue.promote.request": loc,
+  "agent.queue.resume.request": loc,
   "agent.provider_subagents.timeline.get.request": loc,
   "agent.provider.switch.request": loc,
   "agent.rewind.request": loc,
@@ -843,6 +844,7 @@ const OUTBOUND_FILTERS: {
     return ctx.allowsAgentIdSync(parentAgentId) ? msg : null;
   },
   "agent.queue.promote.response": "unrestricted",
+  "agent.queue.resume.response": "unrestricted",
   "agent.queue.sync.response": "handled_elsewhere",
   "agent.queue.update": "handled_elsewhere",
   "agent.queue.withdraw.response": "unrestricted",

@@ -1,3 +1,7 @@
+import {
+  readHeldQueueFirstLines,
+  toQueuedAgentMessagePayload,
+} from "./agent/agent-messages/queue-presentation.js";
 import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
@@ -62,11 +66,7 @@ import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { ensureDirectory } from "./ensure-directory.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
-import {
-  createAgentQueueBackend,
-  toQueuedAgentMessagePayload,
-  type AgentQueueBackend,
-} from "./session/agent-queue-source.js";
+import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import { handleSyncRequest } from "./sync/index.js";
 import { legacyWireEpoch, readLegacyWireCursor } from "./session/legacy-rewind-epoch/index.js";
 import { v4 as uuidv4 } from "uuid";
@@ -4264,6 +4264,8 @@ export class Session {
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
         return this.handleAgentQueuePromoteRequest(msg);
+      case "agent.queue.resume.request":
+        return this.handleAgentQueueResumeRequest(msg);
       case "agent.provider_subagents.timeline.get.request":
         return this.handleProviderSubagentTimelineRequest(msg, source);
       case "session.events.set_subscription.request": {
@@ -4374,7 +4376,7 @@ export class Session {
       case "refresh_agent_request":
         return this.handleRefreshAgentRequest(msg);
       case "cancel_agent_request":
-        return this.handleCancelAgentRequest(msg.agentId, msg.requestId);
+        return this.handleCancelAgentRequest(msg.agentId, msg.requestId, msg.includeHeldQueue);
       case "agent_permission_response":
         return this.handleAgentPermissionResponse(msg.agentId, msg.requestId, msg.response);
       case "clear_agent_attention":
@@ -6845,11 +6847,15 @@ export class Session {
     return { snapshot, reconciled };
   }
 
-  private async handleCancelAgentRequest(agentId: string, requestId?: string): Promise<void> {
+  private async handleCancelAgentRequest(
+    agentId: string,
+    requestId?: string,
+    includeHeldQueue?: boolean,
+  ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Cancel request received for agent ${agentId}`);
 
     try {
-      await cancelAgentRunCommand(
+      const { cancelled } = await cancelAgentRunCommand(
         {
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
@@ -6860,6 +6866,10 @@ export class Session {
       if (requestId) {
         const agent = this.agentManager.getAgent(agentId);
         const payload = agent ? await this.buildAgentPayload(agent) : null;
+        const heldQueueFirstLines =
+          cancelled && includeHeldQueue
+            ? await readHeldQueueFirstLines(this.agentMessages, agentId)
+            : [];
         this.emit({
           type: "cancel_agent_response",
           payload: {
@@ -6867,6 +6877,7 @@ export class Session {
             agentId,
             agent: payload,
             error: null,
+            ...(heldQueueFirstLines.length ? { heldQueueFirstLines } : {}),
           },
         });
       }
@@ -11458,6 +11469,27 @@ export class Session {
           reason: null,
           error: error instanceof Error ? error.message : String(error),
         },
+      });
+    }
+  }
+
+  private async handleAgentQueueResumeRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.queue.resume.request" }>,
+  ): Promise<void> {
+    const { requestId, agentId } = msg;
+    try {
+      const target = await this.resolveVisibleAgent(agentId);
+      if ("error" in target) throw new Error(target.error);
+      const resumed = await this.agentMessages.resume(agentId);
+      if (resumed) await this.agentQueue.flush({ agentId });
+      this.emit({
+        type: "agent.queue.resume.response",
+        payload: { requestId, agentId, resumed, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.queue.resume.response",
+        payload: { requestId, agentId, resumed: false, error: errorToFriendlyMessage(error) },
       });
     }
   }

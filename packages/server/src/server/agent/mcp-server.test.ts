@@ -8705,6 +8705,7 @@ describe("agent snapshot MCP serialization", () => {
           backgroundWork: { count: 1 },
           waitingOn: 3,
         }),
+        queue: { held: false, items: [] },
       });
       expect(list.structuredContent).toEqual({
         agents: [

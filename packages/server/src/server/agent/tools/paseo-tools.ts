@@ -10,6 +10,10 @@ import {
   TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
 } from "../agent-messages/guidance.js";
 import {
+  readAgentQueueSummary,
+  readHeldQueueFirstLines,
+} from "../agent-messages/queue-presentation.js";
+import {
   createHostResolver,
   isRemoteSnapshotActive,
   type HostOperation,
@@ -34,6 +38,7 @@ import type { AgentManager, ManagedAgent } from "../agent-manager.js";
 import {
   AgentActiveTurnBehaviorSchema,
   AgentProfileSchema,
+  AgentQueueSummarySchema,
   type DaemonPermission,
 } from "@getpaseo/protocol/messages";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
@@ -2896,13 +2901,15 @@ function createToolCatalog(
     {
       title: "Get agent status",
       description:
-        "Return the latest snapshot for an agent, including lifecycle state, capabilities, and pending permissions.",
+        "Return the latest snapshot and message queue for an agent, including whether the queue is held.",
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
       },
       outputSchema: {
         status: AgentStatusEnum,
         snapshot: AgentSnapshotPayloadSchema,
+        queue: AgentQueueSummarySchema.optional(),
+        queueWarning: z.string().optional(),
       },
     },
     async ({ agentId: requestedAgentId }) => {
@@ -2915,6 +2922,9 @@ function createToolCatalog(
           structuredContent: ensureValidJson({
             status: snapshot.lifecycle,
             snapshot: structuredSnapshot,
+            ...(options.agentMessages
+              ? { queue: await readAgentQueueSummary(agentMessages(), agentId) }
+              : {}),
           }),
         };
       }
@@ -2930,6 +2940,9 @@ function createToolCatalog(
         structuredContent: ensureValidJson({
           status: structuredSnapshot.status,
           snapshot: structuredSnapshot,
+          ...(structuredSnapshot.archivedAt == null && options.agentMessages
+            ? { queue: await readAgentQueueSummary(agentMessages(), agentId) }
+            : {}),
         }),
       };
     },
@@ -3029,6 +3042,7 @@ function createToolCatalog(
       },
       outputSchema: {
         success: z.boolean(),
+        reminder: z.string().optional(),
       },
     },
     async ({ agentId: requestedAgentId }) => {
@@ -3037,9 +3051,48 @@ function createToolCatalog(
         { agentManager, agentStorage, logger: childLogger },
         agentId,
       );
+      const lines =
+        cancelled && options.agentMessages
+          ? await readHeldQueueFirstLines(agentMessages(), agentId)
+          : [];
+      const reminder = lines.length
+        ? [
+            `${lines.length} held ${lines.length === 1 ? "message" : "messages"} for ${agentId}.`,
+            ...lines.map((line) => `- ${line}`),
+            `Call resume_agent_queue with agentId "${agentId}" to resume delivery.`,
+          ].join("\n")
+        : undefined;
+      return {
+        content: reminder ? [{ type: "text", text: reminder }] : [],
+        structuredContent: ensureValidJson({
+          success: cancelled,
+          ...(reminder ? { reminder } : {}),
+        }),
+      };
+    },
+  );
+
+  registerTool(
+    "resume_agent_queue",
+    {
+      title: "Resume an agent's queue",
+      description: "Release a held queue so messages run in order when the agent is idle.",
+      inputSchema: { agentId: z.string() },
+      outputSchema: { resumed: z.boolean(), message: z.string() },
+    },
+    async ({ agentId }) => {
+      const agent = agentManager.getAgent(agentId);
+      const record = agent ? null : await agentStorage.get(agentId);
+      if ((!agent && !record) || agent?.internal || record?.internal) {
+        throw new PaseoToolInputError(`Agent ${agentId} not found`);
+      }
+      const resumed = await agentMessages().resume(agentId);
       return {
         content: [],
-        structuredContent: ensureValidJson({ success: cancelled }),
+        structuredContent: ensureValidJson({
+          resumed,
+          message: resumed ? "Queue resumed." : "Queue is not held.",
+        }),
       };
     },
   );

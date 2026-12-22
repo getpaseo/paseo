@@ -1,4 +1,6 @@
+import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
+import { describeDaemonTarget } from "../../utils/daemon-target.js";
 import {
   type AgentLookupClient,
   compareAgentsByUpdate,
@@ -14,10 +16,18 @@ import type {
   CommandError,
 } from "../../output/index.js";
 
+interface HeldQueueReminder {
+  agentId: string;
+  count: number;
+  firstLines: string[];
+  resumeCommand: string;
+}
+
 /** Result type for agent stop command */
 export interface StopResult {
   stoppedCount: number;
   agentIds: string[];
+  heldQueues?: HeldQueueReminder[];
 }
 
 /** Schema for stop command output */
@@ -42,6 +52,19 @@ export interface AgentStopOptions extends CommandOptions {
 
 export type AgentStopResult = SingleResult<StopResult>;
 
+function formatResumeCommand(agentId: string, options: AgentStopOptions): string {
+  const quote = (arg: string) =>
+    /^[\w./:@-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
+  const base = `paseo agent queue resume ${quote(agentId)}`;
+  if (options.home) return `${base} --home ${quote(options.home)}`;
+  if (!options.host) return base;
+  const host = describeDaemonTarget(options.daemonTarget);
+  if (host !== options.host && (host.includes("REDACTED") || !host.includes("://"))) {
+    return `${base} (use the same --host selector)`;
+  }
+  return `${base} --host ${quote(host)}`;
+}
+
 export async function runStopCommand(
   id: string | undefined,
   options: AgentStopOptions,
@@ -53,10 +76,10 @@ export async function runStopCommand(
 export async function stopAgents(
   id: string | undefined,
   options: AgentStopOptions,
-  connect: (
-    options: Parameters<typeof connectToDaemon>[0],
-  ) => Promise<
-    AgentLookupClient & { cancelAgent(id: string): Promise<void> } & { close(): Promise<void> }
+  connect: (options: Parameters<typeof connectToDaemon>[0]) => Promise<
+    AgentLookupClient & { cancelAgentWithHeldQueue(id: string): Promise<string[]> } & {
+      close(): Promise<void>;
+    }
   >,
 ): Promise<AgentStopResult> {
   const selection = parseAgentSelection("stop", id, options);
@@ -66,13 +89,14 @@ export async function stopAgents(
   try {
     const runningIds = await runningAgentIds(client, selection);
     const stoppedIds: string[] = [];
+    const heldQueues: HeldQueueReminder[] = [];
 
     // Interrupt each running agent. Idle agents are a no-op.
     const stopResults = await Promise.all(
       runningIds.map(async (agentId) => {
         try {
-          await client.cancelAgent(agentId);
-          return { ok: true as const, id: agentId };
+          const firstLines = await client.cancelAgentWithHeldQueue(agentId);
+          return { ok: true as const, id: agentId, firstLines };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           return { ok: false as const, id: agentId, message };
@@ -85,17 +109,41 @@ export async function stopAgents(
         continue;
       }
       stoppedIds.push(result.id);
+      if (result.firstLines.length) {
+        heldQueues.push({
+          agentId: result.id,
+          count: result.firstLines.length,
+          firstLines: result.firstLines,
+          resumeCommand: formatResumeCommand(result.id, options),
+        });
+      }
     }
 
     await client.close();
+
+    let schema = stopSchema;
+    if (heldQueues.length) {
+      const { renderTable } = await import("../../output/table.js");
+      const reminders = heldQueues.flatMap(({ agentId, count, firstLines, resumeCommand }) => [
+        `${count} held ${count === 1 ? "message" : "messages"} for ${agentId}.`,
+        ...firstLines.map((line) => `  ${stripVTControlCharacters(line)}`),
+        `Resume with ${resumeCommand}`,
+      ]);
+      schema = {
+        ...stopSchema,
+        renderHuman: (result, outputOptions) =>
+          [renderTable(result, outputOptions), ...reminders].join("\n"),
+      };
+    }
 
     return {
       type: "single",
       data: {
         stoppedCount: stoppedIds.length,
         agentIds: stoppedIds,
+        ...(heldQueues.length ? { heldQueues } : {}),
       },
-      schema: stopSchema,
+      schema,
     };
   } catch (err) {
     await client.close().catch(() => {});

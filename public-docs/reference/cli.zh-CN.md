@@ -146,6 +146,22 @@ paseo inspect abc123 --json
 
 :::
 
+:::entry[`paseo agent queue <ls|cancel|send-now|resume>` — 管理排队消息 {#paseo-agent-queue}]
+
+```bash
+paseo agent queue ls <id> [--json]
+paseo agent queue cancel <id> <message-id>
+paseo agent queue send-now <id> <message-id> [--behavior steer|interrupt]
+paseo agent queue resume <id>
+```
+
+列表显示每条消息的 ID、位置、状态、发送方和首行内容。`paseo inspect <id>` 还会显示队列是否暂停。Cancel 移除一条消息。
+Send now 会立即发送选中的消息及其之前的消息，默认使用 `steer`。使用 `--behavior interrupt` 可替换当前轮次。
+
+`paseo stop <id>` 会列出因此暂停的消息并打印恢复命令。Resume 解除暂停，队列将在 Agent 空闲时按顺序发送。队列为空或已经处于活动状态时，Resume 不会改变队列。
+
+:::
+
 :::entry[`paseo stop [id]` — 中断运行中的 Agent {#paseo-stop}]
 别名：`paseo agent stop [id]`。中断运行中 Agent 的当前轮次；对空闲 Agent 无操作。必须提供 `[id]`、`--all` 或 `--cwd` 之一。
 

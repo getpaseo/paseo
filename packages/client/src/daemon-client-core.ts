@@ -5066,6 +5066,20 @@ export class DaemonClientCore {
     return { promoted: false, reason: payload.reason };
   }
 
+  async resumeAgentQueue(
+    agentId: string,
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<boolean> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.queue.resume.response">({
+        requestId: options.requestId,
+        timeout: options.timeout,
+        message: { type: "agent.queue.resume.request", agentId },
+      });
+    if (payload.error) throw new Error(payload.error);
+    return payload.resumed;
+  }
+
   private assertAgentMessageQueueSupported(): void {
     // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
     if (this.lastServerInfoMessage?.features?.agentMessageQueue !== true) {
@@ -5367,11 +5381,20 @@ export class DaemonClientCore {
   }
 
   async cancelAgent(agentId: string): Promise<void> {
+    await this.requestCancelAgent(agentId, false);
+  }
+
+  async cancelAgentWithHeldQueue(agentId: string): Promise<string[]> {
+    return this.requestCancelAgent(agentId, true);
+  }
+
+  private async requestCancelAgent(agentId: string, includeHeldQueue: boolean): Promise<string[]> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "cancel_agent_request",
       agentId,
       requestId,
+      ...(includeHeldQueue ? { includeHeldQueue: true } : {}),
     });
     const payload = await this.sendRequest({
       requestId,
@@ -5390,6 +5413,7 @@ export class DaemonClientCore {
     if (payload.error) {
       throw new Error(payload.error);
     }
+    return payload.heldQueueFirstLines ?? [];
   }
 
   private expectedProviderWireField(options?: {

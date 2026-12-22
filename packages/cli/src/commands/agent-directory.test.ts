@@ -80,8 +80,9 @@ function directory() {
     connect: async () => ({
       ...lookup,
       async close() {},
-      async cancelAgent(id: string) {
+      async cancelAgentWithHeldQueue(id: string) {
         cancelled.push(id);
+        return [];
       },
       async getPaseoWorktreeList() {
         return {
