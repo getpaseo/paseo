@@ -1,6 +1,6 @@
 import { queryClient } from "./data/query-client";
 import { pluginAudioOutput } from "./plugins/audio-output";
-import { startPluginCatalogSync, type PluginCatalogSyncDeps } from "./plugins/catalog-sync";
+import { startPluginCatalogSync } from "./plugins/catalog-sync";
 import { pluginExecutionApprovals } from "./plugins/execution-approval";
 import { pluginListQueryKey } from "./plugins/plugin-list";
 import { pluginRegistry } from "./plugins/registry";
@@ -10,7 +10,7 @@ import { useSessionStore } from "./stores/session-store";
 import { sweepOrphanedWorkspaceDrafts } from "./workspace-tabs/sweep-orphaned-drafts";
 
 export interface AppRuntimeDeps {
-  pluginCatalog: PluginCatalogSyncDeps;
+  startPluginCatalogSync: () => () => void;
   sweepOrphanedWorkspaceDrafts: () => Promise<void>;
   hydrateLastWorkspaceSelection: () => Promise<void>;
 }
@@ -27,7 +27,7 @@ export function createAppRuntime(deps: AppRuntimeDeps): { start: () => () => voi
       return stopActiveRuntime;
     }
 
-    const stopPluginCatalogSync = startPluginCatalogSync(deps.pluginCatalog);
+    const stopPluginCatalogSync = deps.startPluginCatalogSync();
     void deps.sweepOrphanedWorkspaceDrafts();
     // Startup routing waits for the remembered workspace; start reading it before the first render.
     void deps.hydrateLastWorkspaceSelection();
@@ -47,19 +47,20 @@ export function createAppRuntime(deps: AppRuntimeDeps): { start: () => () => voi
 }
 
 const defaultRuntime = createAppRuntime({
-  pluginCatalog: {
-    hosts: getHostRuntimeStore(),
-    features: {
-      get: (serverId) => useSessionStore.getState().sessions[serverId]?.serverInfo ?? null,
-      subscribe: (listener) => useSessionStore.subscribe(listener),
-    },
-    audio: pluginAudioOutput,
-    registry: pluginRegistry,
-    approvals: pluginExecutionApprovals,
-    onCatalogChanged: (serverId) => {
-      void queryClient.invalidateQueries({ queryKey: pluginListQueryKey(serverId) });
-    },
-  },
+  startPluginCatalogSync: () =>
+    startPluginCatalogSync({
+      hosts: getHostRuntimeStore(),
+      features: {
+        get: (serverId) => useSessionStore.getState().sessions[serverId]?.serverInfo ?? null,
+        subscribe: (listener) => useSessionStore.subscribe(listener),
+      },
+      audio: pluginAudioOutput,
+      registry: pluginRegistry,
+      approvals: pluginExecutionApprovals,
+      onCatalogChanged: (serverId) => {
+        void queryClient.invalidateQueries({ queryKey: pluginListQueryKey(serverId) });
+      },
+    }),
   sweepOrphanedWorkspaceDrafts,
   hydrateLastWorkspaceSelection,
 });

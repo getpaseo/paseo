@@ -3,10 +3,6 @@ import { createContext, runInContext } from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAppRuntime } from "./bootstrap-app-runtime";
-import { createPluginAudioOutput } from "./plugins/audio-output";
-import type { PluginCatalogSyncDeps } from "./plugins/catalog-sync";
-import { createPluginClientRuntime } from "./plugins/client-runtime";
-import { PluginRegistry } from "./plugins/registry";
 import { buildDraftStoreKey } from "./stores/draft-keys";
 import { useDraftStore } from "./stores/draft-store";
 import { useWorkspaceLayoutStore } from "./stores/workspace-layout-store";
@@ -21,7 +17,8 @@ function executeEntry(
   relativePath: string,
   options: {
     startAppRuntimeImpl: () => void;
-    mountModule: string;
+    expectedModules: Record<string, (events: string[]) => unknown>;
+    bootstrapModule: string;
   },
 ): string[] {
   const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -35,99 +32,74 @@ function executeEntry(
   }).outputText;
 
   const events: string[] = [];
-  const stubs: Record<string, unknown> = {
-    react: { createElement: () => null },
-    "react-native": {
-      AppRegistry: {
-        registerComponent: (name: string) => {
-          events.push(`mount:${name}`);
-        },
-      },
-    },
-    "expo-router/build/renderRootComponent": {
-      renderRootComponent: () => {
-        events.push("mount:RootApp");
-      },
-    },
-    "./src/native-splash": { keepNativeSplash: () => {} },
-    "./src/watchdog": { startWatchdog: () => {} },
-    "./src/root-app": { RootApp: () => null },
-    "../src/root-app": { RootApp: () => null },
-    "./adapters/unistyles": { UnistylesProvider: () => null },
-    "./src/bootstrap-app-runtime": {
-      startAppRuntime: () => {
-        events.push("startAppRuntime");
-        return options.startAppRuntimeImpl();
-      },
-    },
-    "../src/bootstrap-app-runtime": {
+  const modules: Record<string, unknown> = {
+    [options.bootstrapModule]: {
       startAppRuntime: () => {
         events.push("startAppRuntime");
         return options.startAppRuntimeImpl();
       },
     },
   };
-
-  if (!(options.mountModule in stubs)) {
-    throw new Error(`Missing stub for ${options.mountModule}`);
+  for (const [specifier, createModule] of Object.entries(options.expectedModules)) {
+    modules[specifier] = createModule(events);
   }
 
   const context = createContext({
     module: { exports: {} },
     exports: {},
-    require: (specifier: string) => stubs[specifier] ?? {},
+    require: (specifier: string) => {
+      if (!(specifier in modules)) {
+        throw new Error(`Unexpected import "${specifier}" in ${relativePath}`);
+      }
+      return modules[specifier];
+    },
   });
   runInContext(transpiled, context);
   return events;
 }
 
-function createTrackingCatalogDeps(): {
-  deps: PluginCatalogSyncDeps;
-  getActiveSubscriptions: () => number;
-} {
-  let activeSubscriptions = 0;
-  const trackSubscription = () => {
-    activeSubscriptions += 1;
-    let unsubscribed = false;
-    return () => {
-      if (unsubscribed) {
-        return;
-      }
-      unsubscribed = true;
-      activeSubscriptions -= 1;
-    };
-  };
-
-  const registry = new PluginRegistry({
-    localeSource: {
-      getLocale: () => "en",
-      subscribe: () => () => {},
+const ENTRY_CASES = [
+  {
+    label: "Expo entry",
+    path: "../index.ts",
+    bootstrapModule: "./src/bootstrap-app-runtime",
+    expectedMountEvent: "mount:RootApp",
+    expectedModules: {
+      "./src/polyfills/install-early": () => ({}),
+      "./src/native-splash": () => ({ keepNativeSplash: () => {} }),
+      "./src/styles/unistyles": () => ({}),
+      "@expo/metro-runtime": () => ({}),
+      "expo-router/build/fast-refresh": () => ({}),
+      "expo-router/build/renderRootComponent": (events: string[]) => ({
+        renderRootComponent: () => {
+          events.push("mount:RootApp");
+        },
+      }),
+      "./src/watchdog": () => ({ startWatchdog: () => {} }),
+      "./src/root-app": () => ({ RootApp: () => null }),
     },
-    version: "1.0.0",
-    createRuntime: createPluginClientRuntime,
-    isExecutionApproved: () => true,
-  });
-
-  return {
-    getActiveSubscriptions: () => activeSubscriptions,
-    deps: {
-      hosts: {
-        getHosts: () => [],
-        subscribeHostList: trackSubscription,
-        subscribeAll: trackSubscription,
-        getClient: () => null,
-        getSnapshot: () => null,
-      },
-      features: {
-        get: () => null,
-        subscribe: trackSubscription,
-      },
-      audio: createPluginAudioOutput(),
-      registry,
-      onCatalogChanged: () => {},
+  },
+  {
+    label: "GPUI entry",
+    path: "../gpui/index.js",
+    bootstrapModule: "../src/bootstrap-app-runtime",
+    expectedMountEvent: "mount:Paseo",
+    expectedModules: {
+      "./bootstrap": () => ({}),
+      "../src/styles/unistyles": () => ({}),
+      react: () => ({ createElement: () => null }),
+      "react-native": (events: string[]) => ({
+        AppRegistry: {
+          registerComponent: (name: string) => {
+            events.push(`mount:${name}`);
+          },
+        },
+      }),
+      "./adapters/unistyles": () => ({ UnistylesProvider: () => null }),
+      "../src/root-app": () => ({ RootApp: () => null }),
     },
-  };
-}
+  },
+] as const;
 
 beforeEach(() => {
   clearAsyncStorageStub();
@@ -141,34 +113,23 @@ afterEach(() => {
   useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
 });
 
-it.each([
-  {
-    label: "Expo entry",
-    path: "../index.ts",
-    mountModule: "expo-router/build/renderRootComponent",
-    expectedMountEvent: "mount:RootApp",
-  },
-  {
-    label: "GPUI entry",
-    path: "../gpui/index.js",
-    mountModule: "react-native",
-    expectedMountEvent: "mount:Paseo",
-  },
-])(
+it.each(ENTRY_CASES)(
   "$label runs startAppRuntime before mounting and aborts mount when startup throws",
-  ({ path, mountModule, expectedMountEvent }) => {
+  ({ path, bootstrapModule, expectedModules, expectedMountEvent }) => {
     const events = executeEntry(path, {
+      bootstrapModule,
+      expectedModules,
       startAppRuntimeImpl: () => () => {},
-      mountModule,
     });
     expect(events).toEqual(["startAppRuntime", expectedMountEvent]);
 
     expect(() =>
       executeEntry(path, {
+        bootstrapModule,
+        expectedModules,
         startAppRuntimeImpl: () => {
           throw new Error("boom");
         },
-        mountModule,
       }),
     ).toThrow("boom");
   },
@@ -216,10 +177,21 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
     },
   });
 
-  const { deps, getActiveSubscriptions } = createTrackingCatalogDeps();
+  let catalogStarts = 0;
+  let catalogStops = 0;
   let hydrateCalls = 0;
   const runtime = createAppRuntime({
-    pluginCatalog: deps,
+    startPluginCatalogSync: () => {
+      catalogStarts += 1;
+      let stopped = false;
+      return () => {
+        if (stopped) {
+          return;
+        }
+        stopped = true;
+        catalogStops += 1;
+      };
+    },
     sweepOrphanedWorkspaceDrafts,
     hydrateLastWorkspaceSelection: async () => {
       hydrateCalls += 1;
@@ -229,7 +201,8 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
   const stop = runtime.start();
   try {
     expect(runtime.start()).toBe(stop);
-    expect(getActiveSubscriptions()).toBe(3);
+    expect(catalogStarts).toBe(1);
+    expect(catalogStops).toBe(0);
     expect(hydrateCalls).toBe(1);
 
     await vi.waitFor(() => {
@@ -244,17 +217,18 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
     });
 
     stop();
-    expect(getActiveSubscriptions()).toBe(0);
+    stop();
+    expect(catalogStops).toBe(1);
 
     const restartedStop = runtime.start();
     try {
       expect(restartedStop).not.toBe(stop);
-      expect(getActiveSubscriptions()).toBe(3);
+      expect(catalogStarts).toBe(2);
       expect(hydrateCalls).toBe(2);
     } finally {
       restartedStop();
     }
-    expect(getActiveSubscriptions()).toBe(0);
+    expect(catalogStops).toBe(2);
   } finally {
     stop();
   }
