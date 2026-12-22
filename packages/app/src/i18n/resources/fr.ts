@@ -2338,9 +2338,11 @@ export const fr: TranslationResources = {
       setInfo:
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir ce mot de passe. Cet appareil reste connecté.",
       setInfoAccessControl:
-        "Un mot de passe maintient le contrôle d'accès activé. Les autres appareils distants sont immédiatement déconnectés et ont besoin du mot de passe ou d'une invitation. Cet appareil reste connecté.",
+        "Un mot de passe maintient le contrôle d'accès activé. Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le mot de passe ou une invitation. Cet appareil reste connecté.",
       changeInfo:
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir le nouveau mot de passe. Cet appareil reste connecté.",
+      changeInfoAccessControl:
+        "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
       removeWarning:
         "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
       removeWarningKeepsAccessControl:
@@ -2470,17 +2472,27 @@ export const fr: TranslationResources = {
     inviteRequired: {
       title: "Invitation requise",
       description:
-        "{{hostName}} n'accepte que les comptes invités. Demandez une invitation à un propriétaire.",
+        "Seuls les comptes invités peuvent utiliser {{hostName}}. Demandez une invitation à un propriétaire.",
     },
     accessRevoked: {
       title: "Accès révoqué",
       description:
         "Un propriétaire a retiré votre accès à cet hôte. Demandez-lui une nouvelle invitation.",
     },
-    deviceNotRecognized: {
-      title: "Appareil non reconnu",
+    deviceRevoked: {
+      title: "Accès de l'appareil révoqué",
       description:
-        "{{hostName}} ne reconnaît pas cet appareil. Demandez une nouvelle invitation à un propriétaire.",
+        "Cet appareil n'a plus accès à {{hostName}}. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    deviceNotVerified: {
+      title: "Échec de la vérification de l'appareil",
+      description:
+        "Cet appareil n'a pas pu être vérifié par {{hostName}}. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    inviteUsed: {
+      title: "Invitation déjà utilisée",
+      description:
+        "Cette invitation a déjà été utilisée ou annulée. Demandez-en une nouvelle à un propriétaire.",
     },
     inviteExpired: {
       title: "Invitation expirée",
@@ -2522,6 +2534,7 @@ export const fr: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "cet hôte",
     hostPassword: {
       title: "Mot de passe pour {{host}}",
       label: "Mot de passe de l’hôte",

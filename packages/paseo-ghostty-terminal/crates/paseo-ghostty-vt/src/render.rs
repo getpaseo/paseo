@@ -142,6 +142,16 @@ impl RenderState {
     ) -> Result<Frame<'_>, Error> {
         // SAFETY: the caller vouches for the terminal.
         check(unsafe { ffi::ghostty_render_state_update(self.raw, terminal) })?;
+        Ok(self.captured())
+    }
+
+    /// The handle, for capturing from a callback.
+    pub(crate) fn raw(&self) -> ffi::GhosttyRenderState {
+        self.raw
+    }
+
+    /// The frame of the last update.
+    pub(crate) fn captured(&mut self) -> Frame<'_> {
         let mut colors = ffi::GhosttyRenderStateColors {
             size: std::mem::size_of::<ffi::GhosttyRenderStateColors>(),
             ..Default::default()
@@ -153,7 +163,7 @@ impl RenderState {
             cursor: colors.cursor_has_value.then(|| colors.cursor.into()),
             palette: colors.palette.map(Rgb::from),
         };
-        Ok(Frame { state: self })
+        Frame { state: self }
     }
 
     fn read<T>(&self, data: FrameData<T>, out: &mut T) {
@@ -289,6 +299,18 @@ impl Row<'_> {
         RowId(id.bits)
     }
 
+    /// The first and last selected columns, both included. A cell is selected when
+    /// its first column is in the range: a wide character may end it on either of
+    /// its columns.
+    pub fn selection(&self) -> Option<(u16, u16)> {
+        let mut selection = ffi::GhosttyRenderStateRowSelection {
+            size: std::mem::size_of::<ffi::GhosttyRenderStateRowSelection>(),
+            ..Default::default()
+        };
+        present(self.get(RowData::SELECTION, &mut selection))
+            .then_some((selection.start_x, selection.end_x))
+    }
+
     /// The row's cells, left to right.
     pub fn cells(&mut self) -> Cells<'_> {
         let mut cells = self.state.cells;
@@ -307,9 +329,13 @@ impl Row<'_> {
     }
 
     fn read<T>(&self, data: RowData<T>, out: &mut T) {
+        expect(self.get(data, out));
+    }
+
+    fn get<T>(&self, data: RowData<T>, out: &mut T) -> ffi::GhosttyResult {
         let out = ptr::from_mut(out).cast();
         // SAFETY: the selector fixes `T`.
-        expect(unsafe { ffi::ghostty_render_state_row_get(self.state.rows, data.raw(), out) });
+        unsafe { ffi::ghostty_render_state_row_get(self.state.rows, data.raw(), out) }
     }
 }
 

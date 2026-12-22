@@ -2289,9 +2289,11 @@ export const ko: TranslationResources = {
       setInfo:
         "다른 원격 기기는 즉시 연결이 해제되며 이 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
       setInfoAccessControl:
-        "비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 다른 원격 기기는 즉시 연결이 해제되며 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
+        "비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
       changeInfo:
         "다른 원격 기기는 즉시 연결이 해제되며 새 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      changeInfoAccessControl:
+        "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 새 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
       removeWarning:
         "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
       removeWarningKeepsAccessControl:
@@ -2428,10 +2430,19 @@ export const ko: TranslationResources = {
       title: "액세스 취소됨",
       description: "소유자가 이 호스트에 대한 액세스를 제거했습니다. 새 초대를 요청하세요.",
     },
-    deviceNotRecognized: {
-      title: "인식되지 않는 기기",
+    deviceRevoked: {
+      title: "기기 액세스 취소됨",
       description:
-        "{{hostName}}이(가) 이 기기를 인식하지 못합니다. 소유자에게 새 초대를 요청하세요.",
+        "{{hostName}}이(가) 더 이상 이 기기를 허용하지 않습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    deviceNotVerified: {
+      title: "기기 확인 실패",
+      description:
+        "{{hostName}}이(가) 이 기기를 확인하지 못했습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    inviteUsed: {
+      title: "이미 사용된 초대",
+      description: "이 초대는 이미 사용되었거나 취소되었습니다. 소유자에게 새 초대를 요청하세요.",
     },
     inviteExpired: {
       title: "초대 만료됨",
@@ -2471,6 +2482,7 @@ export const ko: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "이 호스트",
     hostPassword: {
       title: "{{host}}의 비밀번호",
       label: "호스트 비밀번호",

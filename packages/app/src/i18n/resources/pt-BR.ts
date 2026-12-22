@@ -2304,9 +2304,11 @@ export const ptBR: TranslationResources = {
       setInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão desta senha. Este dispositivo permanece conectado.",
       setInfoAccessControl:
-        "Uma senha mantém o controle de acesso ativado. Outros dispositivos remotos desconectam imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
+        "Uma senha mantém o controle de acesso ativado. Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
       changeInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão da nova senha. Este dispositivo permanece conectado.",
+      changeInfoAccessControl:
+        "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
       removeWarning:
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
       removeWarningKeepsAccessControl:
@@ -2434,16 +2436,26 @@ export const ptBR: TranslationResources = {
     },
     inviteRequired: {
       title: "Convite necessário",
-      description: "{{hostName}} só aceita contas convidadas. Peça um convite a um proprietário.",
+      description:
+        "Apenas contas convidadas podem usar {{hostName}}. Peça um convite a um proprietário.",
     },
     accessRevoked: {
       title: "Acesso revogado",
       description: "Um proprietário removeu seu acesso a este host. Peça um novo convite.",
     },
-    deviceNotRecognized: {
-      title: "Dispositivo não reconhecido",
+    deviceRevoked: {
+      title: "Acesso do dispositivo revogado",
       description:
-        "{{hostName}} não reconhece este dispositivo. Peça um novo convite a um proprietário.",
+        "Este dispositivo não tem mais acesso a {{hostName}}. Peça um novo convite a um proprietário.",
+    },
+    deviceNotVerified: {
+      title: "Falha na verificação do dispositivo",
+      description:
+        "Não foi possível verificar este dispositivo em {{hostName}}. Peça um novo convite a um proprietário.",
+    },
+    inviteUsed: {
+      title: "Convite já usado",
+      description: "Este convite já foi usado ou cancelado. Peça um novo a um proprietário.",
     },
     inviteExpired: {
       title: "Convite expirado",
@@ -2484,6 +2496,7 @@ export const ptBR: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "este host",
     hostPassword: {
       title: "Senha de {{host}}",
       label: "Senha do host",

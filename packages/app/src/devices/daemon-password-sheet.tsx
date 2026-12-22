@@ -16,7 +16,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   openDaemonPasswordForm,
-  shouldSyncHostProfilePassword,
+  daemonPasswordChange,
   type DaemonPasswordFieldErrorCode,
   type DaemonPasswordOperation,
   type DaemonPasswordFormModel,
@@ -116,6 +116,11 @@ function removeWarningKey(hasAccounts: boolean) {
     : "devices.password.removeWarning";
 }
 
+// On a host with accounts, enrolled devices keep their sessions through a password change.
+function changeInfoKey(hasAccounts: boolean) {
+  return hasAccounts ? "devices.password.changeInfoAccessControl" : "devices.password.changeInfo";
+}
+
 interface DaemonPasswordStepBannerProps {
   serverId: string;
   step: DaemonPasswordFormStep;
@@ -125,7 +130,7 @@ interface DaemonPasswordStepBannerProps {
 function stepBannerKey(input: Omit<DaemonPasswordStepBannerProps, "serverId">) {
   if (input.step === "disableAccessControl") return "devices.access.disableRemovePasswordMessage";
   if (input.step === "remove") return removeWarningKey(input.hasAccounts);
-  if (input.step === "change") return "devices.password.changeInfo";
+  if (input.step === "change") return changeInfoKey(input.hasAccounts);
   return input.hasAccounts ? "devices.password.setInfoAccessControl" : "devices.password.setInfo";
 }
 
@@ -244,21 +249,6 @@ export function DaemonPasswordFormContent({
   const model = externalModel ?? internalModel;
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
 
-  const syncProfilePasswordIfNeeded = useCallback(
-    async (nextPassword: string | null) => {
-      if (
-        !shouldSyncHostProfilePassword({
-          localCredentialAuth: serverInfo?.localCredentialAuth === true,
-          connections: host?.connections ?? [],
-        })
-      ) {
-        return;
-      }
-      await setHostPassword(serverId, nextPassword ?? "");
-    },
-    [host?.connections, serverId, serverInfo?.localCredentialAuth, setHostPassword],
-  );
-
   const executeMutation = useCallback(
     async (
       action: DaemonPasswordFormStep,
@@ -272,19 +262,21 @@ export function DaemonPasswordFormContent({
         return;
       }
       let disconnectedSessionCount = 0;
-      const changeOnHost = async () => {
-        ({ disconnectedSessionCount } = await client.setDaemonPassword(payload));
-      };
-      // Saving it reconnects the host and retires `client`, so it is the last step.
-      const saveOnThisDevice = () => syncProfilePasswordIfNeeded(payload.password);
+      const change = daemonPasswordChange({
+        client,
+        payload,
+        connections: host?.connections ?? [],
+        saveHostPassword: (password) => setHostPassword(serverId, password),
+      });
       try {
         if (operation.mode !== "disableAccessControl") {
-          await changeOnHost();
-          await saveOnThisDevice();
+          ({ disconnectedSessionCount } = await change.apply());
         } else {
           const outcome = await operation.disableAccessControl({
-            remove: changeOnHost,
-            forget: saveOnThisDevice,
+            remove: async () => {
+              ({ disconnectedSessionCount } = await change.changeOnHost());
+            },
+            forget: change.saveOnThisDevice,
           });
           if (outcome.status === "busy") {
             model.finishSubmitError({ message: t("devices.access.changeError") });
@@ -306,7 +298,7 @@ export function DaemonPasswordFormContent({
         model.finishSubmitError(extractRpcError(error, t("errors.unableToSave")));
       }
     },
-    [client, model, onCompleted, operation, syncProfilePasswordIfNeeded, t, toast],
+    [client, host?.connections, model, onCompleted, operation, serverId, setHostPassword, t, toast],
   );
 
   const handleSubmit = useCallback(() => {

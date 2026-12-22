@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../test-utils/test-logger.js";
-import { AgentStorage } from "./agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "./test-utils/agent-storage.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import {
@@ -79,7 +79,6 @@ describe("bootstrapWorkspaceRegistries", () => {
       cwd: missingDirectory,
       createdAt: "2026-03-01T00:00:00.000Z",
       updatedAt: "2026-03-01T00:00:00.000Z",
-      lastActivityAt: null,
       lastUserMessageAt: null,
       title: null,
       labels: {},
@@ -120,7 +119,6 @@ describe("bootstrapWorkspaceRegistries", () => {
       cwd,
       createdAt: "2026-03-01T00:00:00.000Z",
       updatedAt: "2026-03-01T00:00:00.000Z",
-      lastActivityAt: null,
       lastUserMessageAt: null,
       title: null,
       labels: {},
@@ -160,7 +158,6 @@ describe("bootstrapWorkspaceRegistries", () => {
       cwd: NON_GIT_PROJECT,
       createdAt: "2026-03-01T00:00:00.000Z",
       updatedAt: "2026-03-01T00:00:00.000Z",
-      lastActivityAt: null,
       lastUserMessageAt: null,
       title: null,
       labels: {},

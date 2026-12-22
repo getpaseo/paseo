@@ -2254,8 +2254,10 @@ export const zhCN: TranslationResources = {
       hide: "隐藏密码",
       setInfo: "其他远程设备会立即断开连接，并需要输入此密码。当前设备保持连接。",
       setInfoAccessControl:
-        "设置密码后访问控制保持开启。其他远程设备会立即断开连接，需要密码或邀请才能连接。当前设备保持连接。",
+        "设置密码后访问控制保持开启。拥有独立访问权限的设备保持连接。其他远程连接会立即断开，需要密码或邀请才能连接。当前设备保持连接。",
       changeInfo: "其他远程设备会立即断开连接，并需要输入新密码。当前设备保持连接。",
+      changeInfoAccessControl:
+        "拥有独立访问权限的设备保持连接。其他远程连接会立即断开，需要新密码或邀请才能连接。当前设备保持连接。",
       removeWarning: "任何拥有配对链接或网络访问权限的人都可以无需密码连接。",
       removeWarningKeepsAccessControl: "访问控制保持开启。新设备需要邀请。",
       fields: {
@@ -2386,9 +2388,17 @@ export const zhCN: TranslationResources = {
       title: "访问已撤销",
       description: "所有者已移除你对此主机的访问权限。请向其索取新的邀请。",
     },
-    deviceNotRecognized: {
-      title: "无法识别此设备",
-      description: "{{hostName}} 无法识别此设备。请向所有者索取新的邀请。",
+    deviceRevoked: {
+      title: "设备访问权限已撤销",
+      description: "{{hostName}} 不再接受此设备。请向所有者索取新的邀请。",
+    },
+    deviceNotVerified: {
+      title: "设备验证失败",
+      description: "{{hostName}} 无法验证此设备。请向所有者索取新的邀请。",
+    },
+    inviteUsed: {
+      title: "邀请已被使用",
+      description: "此邀请已被使用或取消。请向所有者索取新的邀请。",
     },
     inviteExpired: {
       title: "邀请已过期",
@@ -2428,6 +2438,7 @@ export const zhCN: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "此主机",
     hostPassword: {
       title: "{{host}} 的密码",
       label: "主机密码",

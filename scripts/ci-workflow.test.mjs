@@ -1527,8 +1527,10 @@ test("nightly workflow builds signed GPUI macOS and Linux x64 in parallel with E
     (step) => step.name === "Install Linux GPUI build dependencies",
   );
   assert.ok(linuxDepsStep, "linux deps step exists");
-  assert.match(linuxDepsStep.run, /\blibfontconfig-dev\b/);
-  assert.match(linuxDepsStep.run, /\blibfreetype-dev\b/);
+  assert.equal(linuxDepsStep.run, "bash scripts/install-gpui-linux-deps.sh");
+  const linuxDeps = readFileSync(new URL("scripts/install-gpui-linux-deps.sh", repoRoot), "utf8");
+  assert.match(linuxDeps, /\blibfontconfig-dev\b/);
+  assert.match(linuxDeps, /\blibfreetype-dev\b/);
 
   for (const [jobName, platformDir, buildStepName] of [
     ["gpui-macos", "macos", "Build macOS GPUI app bundle"],

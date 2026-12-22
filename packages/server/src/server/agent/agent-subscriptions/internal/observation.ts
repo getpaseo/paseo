@@ -117,10 +117,7 @@ export function createSubscriptionObservation(input: {
       if (countedBackgroundWork(agentManager.getAgentBackgroundWorkSummary(agentId)) > 0) {
         return true;
       }
-      if (agentManager.hasPendingWakeup(agentId)) {
-        return true;
-      }
-      if (agentManager.hasPendingPermissions(agentId)) {
+      if (agentManager.hasPendingActivity(agentId)) {
         return true;
       }
       if (

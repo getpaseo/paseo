@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
-import { DaemonRpcError } from "@getpaseo/client";
+import { createMemoryDeviceKeyStore, DaemonRpcError, type DeviceKeyStore } from "@getpaseo/client";
+import {
+  DaemonClient as SocketDaemonClient,
+  type WebSocketLike,
+} from "@getpaseo/client/internal/daemon-client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createTestPaseoDaemon, DaemonClient, type TestPaseoDaemon } from "./test-utils/index.js";
+import { gate } from "./test-utils/gate.js";
 import { hashDaemonPassword } from "./auth.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { PasswordAttemptLimiter } from "./auth/password-attempt-limiter.js";
@@ -61,6 +66,35 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Pr
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error("Timed out waiting for condition");
+}
+
+/** A device client whose `hello.proof` stays on this side until the test releases it. */
+function clientHoldingProof(input: {
+  url: string;
+  clientId: string;
+  deviceKeyStore: DeviceKeyStore;
+}) {
+  const proof = gate();
+  const client = new SocketDaemonClient({
+    ...input,
+    reconnect: { enabled: false },
+    webSocketFactory: (url) => {
+      const ws = new WebSocket(url);
+      const forward: WebSocketLike["send"] = ws.send.bind(ws);
+      const holdProof: WebSocketLike["send"] = (data) => {
+        if (typeof data !== "string" || JSON.parse(data).type !== "hello.proof") {
+          forward(data);
+          return;
+        }
+        proof.enter();
+        void proof.released.then(() => forward(data));
+      };
+      const socket = ws as unknown as WebSocketLike;
+      socket.send = holdProof;
+      return socket;
+    },
+  });
+  return { client, proof };
 }
 
 describe("live daemon password management and session eviction", () => {
@@ -601,5 +635,58 @@ describe("live daemon password management and session eviction", () => {
 
     releaseFirst();
     await ws1Close;
+  }, 20_000);
+
+  test("lets a device that is halfway through signing in when a password is set finish with its key", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+    });
+    daemons.push(testDaemon);
+    const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+    const admin = new DaemonClient({ url, clientId: "admin", reconnect: { enabled: false } });
+    await admin.connect();
+    const invite = await admin.createAccessInvitation({
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+    const enrolledKeys = createMemoryDeviceKeyStore();
+    const enrollment = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore: enrolledKeys,
+      invite: invite.token,
+      reconnect: { enabled: false },
+    });
+    await enrollment.connect();
+    await enrollment.close();
+
+    const phone = clientHoldingProof({ url, clientId: "phone", deviceKeyStore: enrolledKeys });
+    const stranger = clientHoldingProof({
+      url,
+      clientId: "stranger",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+    });
+    const phoneSignIn = phone.client.connect().then(
+      () => "connected",
+      (error: unknown) => error,
+    );
+    const strangerSignIn = stranger.client.connect().then(
+      () => "connected",
+      (error: unknown) => error,
+    );
+    await Promise.all([phone.proof.entered, stranger.proof.entered]);
+
+    await admin.setDaemonPassword({ password: "owner-password" });
+    phone.proof.release();
+    stranger.proof.release();
+
+    expect(await phoneSignIn).toBe("connected");
+    expect(await strangerSignIn).toMatchObject({ reason: "password_required" });
+
+    await phone.client.close();
+    await stranger.client.close();
+    await admin.close();
   }, 20_000);
 });

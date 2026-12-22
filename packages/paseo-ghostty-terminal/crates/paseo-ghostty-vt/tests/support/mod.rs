@@ -46,3 +46,10 @@ pub fn write_lines(terminal: &mut Terminal, count: usize) {
     let lines: Vec<String> = (0..count).map(|line| format!("line {line}")).collect();
     terminal.write(lines.join("\r\n").as_bytes());
 }
+
+pub const fn pixels(size: u32) -> std::num::NonZeroU32 {
+    match std::num::NonZeroU32::new(size) {
+        Some(size) => size,
+        None => panic!("a size of zero pixels"),
+    }
+}

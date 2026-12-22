@@ -5,24 +5,9 @@ import {
 } from "@getpaseo/client";
 import { describe, expect, it } from "vitest";
 import { createAppDeviceKeyStore, type DeviceKeyStorage } from "./device-key-store";
+import { inMemoryDeviceKeyStorage } from "@/test-utils/device-key-storage";
 
 const SHARED_KEY = "@paseo:device-keypair-v1";
-
-function inMemoryStorage() {
-  const items = new Map<string, string>();
-  const storage: DeviceKeyStorage = {
-    async getItem(key) {
-      return items.get(key) ?? null;
-    },
-    async setItem(key, value) {
-      items.set(key, value);
-    },
-    async removeItem(key) {
-      items.delete(key);
-    },
-  };
-  return { items, storage };
-}
 
 function storeSharedKey(items: Map<string, string>) {
   const shared = generateDeviceKeypair();
@@ -48,7 +33,7 @@ function storageRefusing(serverId: string, storage: DeviceKeyStorage) {
 
 describe("createAppDeviceKeyStore", () => {
   it("shares one new key between racing connections, and stores it only once saved", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { items, storage } = inMemoryDeviceKeyStorage();
     const store = createAppDeviceKeyStore({ storage });
 
     const [first, second, other] = await Promise.all([
@@ -71,7 +56,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("gives a saved key to a reconnect that starts before the write finishes", async () => {
-    const { storage } = inMemoryStorage();
+    const { storage } = inMemoryDeviceKeyStorage();
     const written = Promise.withResolvers<void>();
     const store = createAppDeviceKeyStore({
       storage: {
@@ -93,7 +78,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("writes a new key once, trying again at the next admission if the write fails", async () => {
-    const { storage } = inMemoryStorage();
+    const { storage } = inMemoryDeviceKeyStorage();
     let attempts = 0;
     const store = createAppDeviceKeyStore({
       storage: {
@@ -118,7 +103,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("does not write back a key another tab removed while this one was signing in", async () => {
-    const { storage } = inMemoryStorage();
+    const { storage } = inMemoryDeviceKeyStorage();
     const thisTab = createAppDeviceKeyStore({ storage });
     const otherTab = createAppDeviceKeyStore({ storage });
     const enrolled = await thisTab.getOrCreateKeypair("srv_a");
@@ -132,7 +117,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("stops using a key that another tab removed", async () => {
-    const { storage } = inMemoryStorage();
+    const { storage } = inMemoryDeviceKeyStorage();
     const thisTab = createAppDeviceKeyStore({ storage });
     const otherTab = createAppDeviceKeyStore({ storage });
     const removed = await thisTab.getOrCreateKeypair("srv_a");
@@ -145,7 +130,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("never stores a key for a connection that has no real serverId", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { items, storage } = inMemoryDeviceKeyStorage();
     const store = createAppDeviceKeyStore({ storage });
 
     const unknown = await store.getOrCreateKeypair();
@@ -157,7 +142,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("does not let a connection still in flight restore a removed host's key", async () => {
-    const { storage } = inMemoryStorage();
+    const { storage } = inMemoryDeviceKeyStorage();
     const store = createAppDeviceKeyStore({ storage });
     const removed = await store.getOrCreateKeypair("srv_a");
 
@@ -169,7 +154,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("treats a corrupted record as no key", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { items, storage } = inMemoryDeviceKeyStorage();
     items.set("@paseo:host-device-keypair-v1:srv_a", "{");
     const store = createAppDeviceKeyStore({ storage });
 
@@ -178,7 +163,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("copies the shared key onto saved hosts once, keeping a key a host already has", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { items, storage } = inMemoryDeviceKeyStorage();
     const shared = storeSharedKey(items);
     const store = createAppDeviceKeyStore({ storage });
     const own = await store.getOrCreateKeypair("srv_own");
@@ -196,7 +181,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("finishes a migration that stopped partway through the saved hosts", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { items, storage } = inMemoryDeviceKeyStorage();
     const shared = storeSharedKey(items);
     const failing = storageRefusing("srv_second", storage);
     const thisLaunch = createAppDeviceKeyStore({ storage: failing.storage });
@@ -217,7 +202,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("retries only the hosts that were saved at the first attempt", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { items, storage } = inMemoryDeviceKeyStorage();
     storeSharedKey(items);
     const failing = storageRefusing("srv_second", storage);
     await expect(
@@ -232,7 +217,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("does not copy the shared key back to a host removed before the migration is retried", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { items, storage } = inMemoryDeviceKeyStorage();
     const shared = storeSharedKey(items);
     const hosts = ["srv_copied", "srv_pending"];
     const failing = storageRefusing("srv_pending", storage);
@@ -254,7 +239,7 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("keeps every saved host signed in for the launch when nothing can be written", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { items, storage } = inMemoryDeviceKeyStorage();
     const shared = storeSharedKey(items);
     const store = createAppDeviceKeyStore({
       storage: {

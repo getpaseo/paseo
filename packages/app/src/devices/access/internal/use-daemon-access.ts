@@ -10,8 +10,11 @@ import type { AccessMode } from "@getpaseo/protocol/access";
 import { useFetchQuery } from "@/data/query";
 import { useAccountDirectory, type Directory } from "@/accounts";
 import { messageOf } from "@/utils/message-of";
-import { getAppDeviceKeyStore } from "@/devices/device-key-store";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import {
+  useHostRuntimeClient,
+  useHostRuntimeSnapshot,
+  useHostRuntimeStore,
+} from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { DeviceKeyState } from "./model";
 
@@ -121,6 +124,7 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
+  const hostRuntime = useHostRuntimeStore();
   const epoch = runtimeSnapshot?.connectionEpoch ?? 0;
   const directory = useAccountDirectory(serverId, enabled);
   const [keyRead, setKeyRead] = useState<{ serverId: string; publicKeyB64: string | null } | null>(
@@ -132,16 +136,14 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
     // A device with no readable key cannot be told apart by key. The live session still names it
     // when the host lists clients, so no key is a state, not a failure.
     void (async () => {
-      const publicKeyB64 = await getAppDeviceKeyStore()
-        .peekPublicKeyB64(serverId)
-        .catch(() => null);
+      const publicKeyB64 = await hostRuntime.peekPublicKeyB64(serverId).catch(() => null);
       if (active) setKeyRead({ serverId, publicKeyB64 });
     })();
     return () => {
       active = false;
     };
     // A host saves a new key when it admits this device, so read again after each connection.
-  }, [serverId, epoch]);
+  }, [hostRuntime, serverId, epoch]);
   const deviceKey = useMemo<DeviceKeyState>(
     () =>
       keyRead?.serverId === serverId
