@@ -6,6 +6,7 @@ import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openCustomModels, removeCustomModel } from "../support/helpers/custom-models";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
+import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -47,6 +48,14 @@ import {
   workspaceSelection,
 } from "../support/helpers/provider-authentication";
 import {
+  chooseProviderSetting,
+  copySignInCommand,
+  duplicateProvider,
+  readConfiguredProvider,
+  readHomeFile,
+  saveProviderText,
+} from "../support/helpers/provider-instances";
+import {
   backToProviderList,
   expectNoUpdateFailure,
   expectRowReadsVersionAndModels,
@@ -57,6 +66,7 @@ import {
   runFailingUpdate,
   updateFailureTest,
 } from "../support/helpers/provider-update-failure";
+import { stripServerFeature } from "../support/helpers/server-features";
 import { getServerId } from "../support/helpers/server-id";
 import {
   expectInstallOpensGuide,
@@ -84,6 +94,8 @@ const PLUGIN_PROVIDER = {
   pluginId: "provider-direct-example",
 } as const;
 
+const INSTANCE_ID = "claude-work";
+const INSTANCE_SECRET = "sk-e2e-instance-secret";
 const IN_FLIGHT_MODEL_ID = "in-flight-model";
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 const MISSING_NOTICE = '[data-testid="provider-detail-missing"]';
@@ -429,6 +441,101 @@ test.describe("Provider settings, catalog, and removal", () => {
       await plugin.cleanup();
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// Provider instances
+// ---------------------------------------------------------------------------
+
+test("duplicates a provider, configures it, renames it and deletes it", async ({ page }) => {
+  test.setTimeout(120_000);
+  const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+    clientIdPrefix: "provider-instances-e2e",
+  });
+  try {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+
+    await test.step("duplicates Claude into its own folder and lands on it", async () => {
+      await duplicateProvider(page, { base: "Claude", name: "Work" });
+      expect(await readConfiguredProvider(INSTANCE_ID)).toEqual({
+        extends: "claude",
+        label: "Work",
+        instanceDir: true,
+      });
+      await expect(page.getByTestId("provider-settings-form")).toBeVisible();
+    });
+
+    await test.step("copies the terminal sign-in command", async () => {
+      await expect(page.getByTestId("provider-sign-in-command")).toContainText("claude auth login");
+      expect(await copySignInCommand(page)).toContain("claude auth login");
+    });
+
+    await test.step("saves a Base URL and a key, keeping the key out of config.json", async () => {
+      await chooseProviderSetting(page, {
+        field: "Sign-in method",
+        current: "Claude subscription",
+        next: "API key / custom endpoint",
+      });
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      await saveProviderText(page, { field: "Base URL", value: "https://llm.example.test" });
+      await saveProviderText(page, { field: "API key", value: INSTANCE_SECRET });
+
+      await expect(page.getByRole("button", { name: "Clear API key", exact: true })).toBeEnabled();
+      await expect(page.getByRole("textbox", { name: "API key", exact: true })).toHaveValue("");
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toMatchObject({
+          instanceSettings: { authMode: "api_key", baseUrl: "https://llm.example.test" },
+        });
+      expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
+      expect(await readHomeFile("provider-secrets.json")).toContain(INSTANCE_SECRET);
+    });
+
+    await test.step("renames it, keeping its settings", async () => {
+      await saveProviderText(page, { field: "Name", value: "Work account" });
+      await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
+      expect(await readConfiguredProvider(INSTANCE_ID)).toMatchObject({
+        label: "Work account",
+        instanceSettings: { authMode: "api_key" },
+      });
+    });
+
+    await test.step("deletes it with its saved key", async () => {
+      page.once("dialog", (dialog) => {
+        expect(dialog.message()).toContain("saved keys");
+        void dialog.accept();
+      });
+      await page.getByTestId("provider-remove").click();
+      await expect(page.getByTestId("provider-list")).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Work account provider details", exact: true }),
+      ).toHaveCount(0);
+      expect(await readConfiguredProvider(INSTANCE_ID)).toBeUndefined();
+      await expect.poll(() => readHomeFile("provider-secrets.json")).not.toContain(INSTANCE_SECRET);
+    });
+  } finally {
+    await client.patchDaemonConfig({ removeProviders: [INSTANCE_ID] }).catch(() => undefined);
+    await client.close().catch(() => undefined);
+  }
+});
+
+test("offers no provider instances on a host without the feature", async ({ page }) => {
+  await stripServerFeature(page, { port: getE2EDaemonPort(), feature: "providerInstances" });
+  await gotoAppShell(page);
+  await openSettings(page);
+  await openSettingsHost(page, getServerId());
+  await openSettingsHostSection(page, getServerId(), "providers");
+
+  await expect(page.getByTestId("provider-row-claude")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Duplicate a provider" })).toHaveCount(0);
+
+  await openProviderDetail(page, "Claude");
+  await expect(page.getByRole("button", { name: "Diagnostic report" })).toBeVisible();
+  await expect(page.getByTestId("provider-duplicate")).toHaveCount(0);
+  await expect(page.getByTestId("provider-advanced")).toHaveCount(0);
 });
 
 // ---------------------------------------------------------------------------

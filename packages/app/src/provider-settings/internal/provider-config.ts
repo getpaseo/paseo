@@ -1,7 +1,10 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-api-context";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
   buildAcpProviderConfigPatch,
@@ -10,8 +13,10 @@ import {
 } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
 
@@ -87,7 +92,10 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
       try {
         const confirmed = await confirmDialog({
           title: t("settings.providers.remove.confirmTitle", { name: providerLabel }),
-          message: t("settings.providers.remove.confirmMessage"),
+          // Removing an instance also deletes what the host keeps for it.
+          message: entry.extends
+            ? t("settings.providers.instance.removeMessage")
+            : t("settings.providers.remove.confirmMessage"),
           confirmLabel: t("settings.providers.remove.confirm"),
           destructive: true,
         });
@@ -148,4 +156,30 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     addingProviderId,
     add,
   };
+}
+
+/** Writes one instance's declared settings: values to config, secrets to the host's secret store. */
+export function useProviderSettingsWriter(
+  serverId: string,
+  providerId: string,
+): ProviderSettingsWriter {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const client = useHostRuntimeClient(serverId);
+  const { patchConfig } = useDaemonConfig(serverId);
+  return useMemo(
+    () =>
+      createProviderSettingsWriter({
+        providerId,
+        readStored: () =>
+          queryClient.getQueryData<MutableDaemonConfig>(daemonConfigQueryKey(serverId))
+            ?.providers?.[providerId]?.instanceSettings,
+        patchConfig,
+        setSecrets: async (provider, secrets) => {
+          if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
+          return client.setProviderInstanceSecrets(provider, secrets);
+        },
+      }),
+    [client, patchConfig, providerId, queryClient, serverId, t],
+  );
 }

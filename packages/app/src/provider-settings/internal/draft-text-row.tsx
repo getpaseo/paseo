@@ -1,0 +1,140 @@
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { SettingsRow } from "@/components/settings";
+import { Button } from "@/components/ui/button";
+import { FormTextInput } from "@/components/ui/form-field";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
+
+interface DraftTextRowProps {
+  label: string;
+  hint?: string;
+  labelAccessory?: ReactNode;
+  /** What the host holds. A secret is never read back, so its value stays empty. */
+  value: string;
+  placeholder?: string;
+  secret?: boolean;
+  /** An empty draft cannot be saved. */
+  required?: boolean;
+  onSave: (value: string) => Promise<void>;
+  /** A secret's Clear, enabled while the host holds one. */
+  clear?: { enabled: boolean; run: () => Promise<void> };
+  testID?: string;
+}
+
+function readMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A text setting that is written when the user saves it, not as they type. It follows the host's
+ * value whenever that changes, and keeps the draft with the reason when a write fails.
+ */
+export function DraftTextRow({
+  label,
+  hint,
+  labelAccessory,
+  value,
+  placeholder,
+  secret = false,
+  required = false,
+  onSave,
+  clear,
+  testID,
+}: DraftTextRowProps) {
+  const { t } = useTranslation();
+  const input = useRef<EditingTextInputHandle>(null);
+  const [draft, setDraft] = useState(value);
+  const [followed, setFollowed] = useState(value);
+  const [busy, setBusy] = useState<"save" | "clear" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (followed !== value) {
+    setFollowed(value);
+    setDraft(value);
+  }
+  const next = draft.trim();
+  const changed = secret ? next !== "" : next !== value;
+  const canSave = changed && !(required && next === "") && busy === null;
+
+  const write = useCallback((kind: "save" | "clear", run: () => Promise<void>) => {
+    setBusy(kind);
+    setError(null);
+    void run()
+      .catch((failure: unknown) => setError(readMessage(failure)))
+      .finally(() => setBusy(null));
+  }, []);
+  const save = useCallback(() => {
+    if (!canSave) return;
+    write("save", async () => {
+      await onSave(next);
+      if (!secret) return;
+      input.current?.replaceText("");
+      setDraft("");
+    });
+  }, [canSave, next, onSave, secret, write]);
+  const clearRun = clear?.run;
+  const clearValue = useCallback(() => {
+    if (clearRun) write("clear", clearRun);
+  }, [clearRun, write]);
+
+  return (
+    <SettingsRow
+      label={label}
+      labelAccessory={labelAccessory}
+      hint={hint}
+      error={error}
+      controlLayout="fill"
+      testID={testID}
+    >
+      <View style={styles.control}>
+        <View style={styles.input}>
+          <FormTextInput
+            ref={input}
+            initialValue={value}
+            resetKey={value}
+            onChangeText={setDraft}
+            onSubmitEditing={save}
+            placeholder={placeholder}
+            secureTextEntry={secret}
+            autoCapitalize="none"
+            autoCorrect={false}
+            accessibilityLabel={label}
+          />
+        </View>
+        <Button
+          variant="outline"
+          onPress={save}
+          disabled={!canSave}
+          loading={busy === "save"}
+          accessibilityLabel={t("settings.providers.instance.saveField", { label })}
+        >
+          {t("settings.providers.instance.save")}
+        </Button>
+        {clear ? (
+          <Button
+            variant="ghost"
+            onPress={clearValue}
+            disabled={!clear.enabled || busy !== null}
+            loading={busy === "clear"}
+            accessibilityLabel={t("settings.providers.instance.clearField", { label })}
+          >
+            {t("settings.providers.instance.clear")}
+          </Button>
+        ) : null}
+      </View>
+    </SettingsRow>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  control: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  input: {
+    flex: 1,
+    minWidth: 0,
+  },
+}));

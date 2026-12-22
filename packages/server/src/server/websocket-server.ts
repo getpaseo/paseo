@@ -3721,6 +3721,8 @@ export class VoiceAssistantWebSocketServer {
         daemonToolsConfig: true,
         providerInstallation: true,
         pluginAuthentication: true,
+        // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
+        providerInstances: true,
         ownedSubscriptions: true,
         providerOptionControls: true,
         entityMetadata: true,
