@@ -13,6 +13,8 @@ The Rust engine in `packages/react-native-enriched-markdown/desktop` owns select
 - A wide table or code block scrolls sideways. The pointer is mapped through the scroll offset the view tracks, so a drag on scrolled text selects the text under it.
 - A press without a drag clears the selection and still fires `onLinkPress`, `onImagePress` and the other press events. A press that turns into a drag does not.
 
+A right click on a link does not open that menu: the view sends `onLinkContextMenu` and the app opens its link menu, also when `selectable={false}`.
+
 The view holds the selection through `InputContext::claim_selection`, so Cmd/Ctrl+C and Cmd/Ctrl+A, the right-click Copy and Select All menu, and a click anywhere else all reach it through the renderer's hooks. Selection state lives in the engine, keyed by node tag and tied to the Markdown's content hash: a relayout keeps it, a change of text drops it.
 
 A press on the Markdown must also take keyboard focus from a text input, or the host sends Cmd/Ctrl+C and Cmd/Ctrl+A to the input. `claim_selection` does not move focus. The view is therefore `accessible` on GPUI (`src/native/hostViewProps.gpui.ts`), which lets the host focus it without adding a tab stop, as it does a `Text`. `focusable_by_default` is not an alternative: paseo-12 reads it only when props update, and it adds a tab stop.

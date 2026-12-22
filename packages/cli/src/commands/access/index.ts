@@ -2,39 +2,45 @@ import { Command } from "commander";
 import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import {
+  runDisableCommand,
+  runEnableCommand,
   runInviteCommand,
   runListCommand,
-  runProtectCommand,
+  runRequireRelayInvitesCommand,
   runRevokeCommand,
   runStatusCommand,
 } from "./commands.js";
 
 export function createAccessCommand(): Command {
   const access = new Command("access").description(
-    "Protect the daemon and manage accounts, devices, and invitations",
+    "Manage access control, accounts, devices, and invitations",
   );
 
   addJsonAndDaemonHostOptions(
     access
       .command("status")
-      .description("Show whether the daemon is protected and which account you are"),
+      .description("Show whether access control is on and which account you are"),
   ).action(withOutput(runStatusCommand));
 
   addJsonAndDaemonHostOptions(
     access
-      .command("protect")
+      .command("enable")
+      .description("Turn access control on: clients must be paired, invited, or know the password"),
+  ).action(withOutput(runEnableCommand));
+
+  addJsonAndDaemonHostOptions(
+    access
+      .command("disable")
       .description(
-        "Admit only paired devices and invitations; a daemon password is separate and keeps working",
-      )
-      .option(
-        "--off",
-        "Turn protection off; clients no longer need to be paired (a daemon password is unaffected)",
-      )
-      .option(
-        "--relay-only",
-        "Leave direct connections open and require pairing only through the relay",
+        "Turn access control off for direct connections; the relay still requires invites",
       ),
-  ).action(withOutput(runProtectCommand));
+  ).action(withOutput(runDisableCommand));
+
+  addJsonAndDaemonHostOptions(
+    access
+      .command("require-relay-invites")
+      .description("Require invites over the relay; direct connections stay as they are. One-way"),
+  ).action(withOutput(runRequireRelayInvitesCommand));
 
   addJsonAndDaemonHostOptions(
     access

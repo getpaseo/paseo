@@ -249,10 +249,34 @@ let leaveScreen = () => {};
 
 /** The app's navigation, showing a workspace of a host, or a screen that is not a workspace. */
 function showScreen(workspaceId: string | null, serverId = SERVER_ID): void {
-  const route = workspaceId
-    ? { name: "workspace/[workspaceId]/index", params: { serverId, workspaceId } }
-    : { name: "settings/[section]", params: {} };
-  const container = { isReady: () => true, getCurrentRoute: () => route };
+  const rootState = workspaceId
+    ? {
+        index: 0,
+        routes: [
+          {
+            name: "h/[serverId]",
+            params: { serverId },
+            state: {
+              index: 0,
+              routes: [
+                {
+                  name: "workspace/[workspaceId]/index",
+                  params: { serverId, workspaceId },
+                },
+              ],
+            },
+          },
+        ],
+      }
+    : {
+        index: 0,
+        routes: [{ name: "settings/[section]", params: {} }],
+      };
+  const container = {
+    isReady: () => true,
+    getRootState: () => rootState,
+    getState: () => rootState,
+  };
   leaveScreen();
   leaveScreen = registerWorkspaceRouteNavigationRef({
     current: container,

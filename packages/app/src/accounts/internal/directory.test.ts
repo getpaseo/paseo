@@ -8,7 +8,7 @@ import {
 } from "./directory";
 
 function account(id: string, label = id): AccessAccountEntry {
-  return { id, kind: "user", label, avatarRevision: null };
+  return { id, service: false, label, avatarRevision: null };
 }
 
 /** A host that records how many streams were opened and closed, and lets the test push answers. */

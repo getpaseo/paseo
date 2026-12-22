@@ -55,6 +55,23 @@ function asObject(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
+function createSessionRpc(options: {
+  prefix: string;
+  send: (message: Record<string, unknown>) => void;
+  awaitReply: (predicate: (env: SessionMessageFrame) => boolean) => Promise<SessionMessageFrame>;
+}): RawWsSession["rpc"] {
+  let reqCounter = 0;
+  return async (message) => {
+    reqCounter += 1;
+    const requestId = `${options.prefix}_${reqCounter}`;
+    const replyPromise = options.awaitReply(
+      (env) => env.payload.requestId === requestId && env.type !== "access.accounts.changed",
+    );
+    options.send({ ...message, requestId });
+    return replyPromise;
+  };
+}
+
 function asSessionEnvelope(frame: Record<string, unknown>): SessionMessageFrame | null {
   if (frame.type !== "session") return null;
   const msg = asObject(frame.message);
@@ -159,24 +176,22 @@ async function openRawWsSession(options: {
   });
   const serverInfoSession = asSessionEnvelope(serverInfoEnvelope)!;
 
-  let reqCounter = 0;
+  const rpc = createSessionRpc({
+    prefix: "req",
+    send: (message) => ws.send(JSON.stringify({ type: "session", message })),
+    awaitReply: async (predicate) => {
+      const frame = await nextFrame("rpc", (msg) => {
+        const env = asSessionEnvelope(msg);
+        return env !== null && predicate(env);
+      });
+      return asSessionEnvelope(frame)!;
+    },
+  });
+
   return {
     ws,
     serverInfo: serverInfoSession.payload as ServerInfoStatusPayload,
-    rpc: async (message) => {
-      reqCounter += 1;
-      const requestId = `req_${reqCounter}`;
-      ws.send(JSON.stringify({ type: "session", message: { ...message, requestId } }));
-      const envelope = await nextFrame(`rpc:${String(message.type)}`, (msg) => {
-        const env = asSessionEnvelope(msg);
-        return (
-          env !== null &&
-          env.payload.requestId === requestId &&
-          env.type !== "access.accounts.changed"
-        );
-      });
-      return asSessionEnvelope(envelope)!;
-    },
+    rpc,
     nextEvent: async (predicate, timeoutMs) => {
       const frame = await nextFrame(
         "event",
@@ -242,7 +257,7 @@ async function expectHelloRejected(options: {
 }
 
 /** The accounts, and the devices on them, that this session is allowed to see. */
-async function directoryOf(session: RawWsSession): Promise<AccessAccountEntry[]> {
+async function directoryOf(session: Pick<RawWsSession, "rpc">): Promise<AccessAccountEntry[]> {
   const list = await session.rpc({ type: "access.accounts.list.request" });
   return list.payload.accounts as AccessAccountEntry[];
 }
@@ -262,17 +277,18 @@ function credentialIdOf(accounts: AccessAccountEntry[], accountId: string, label
   return credential.id;
 }
 
-async function expectRevokeDenied(session: RawWsSession, credentialId: string) {
+async function expectRevokeDenied(session: Pick<RawWsSession, "rpc">, credentialId: string) {
   const denied = await session.rpc({ type: "access.credential.revoke.request", credentialId });
   expect(denied.type).toBe("rpc_error");
   expect(denied.payload.code).toBe("permission_denied");
 }
 
-/** Connects the owner's browser, proving its device key during the handshake. */
-function connectOwnerDevice(options: {
+/** Connects a browser device, proving its device key during the handshake. */
+function connectBrowserDevice(options: {
   wsUrl: string;
   serverId: string;
   clientId: string;
+  label?: string;
   device: ReturnType<typeof makeDeviceKeyPair>;
 }) {
   return openRawWsSession({
@@ -286,7 +302,11 @@ function connectOwnerDevice(options: {
         [CLIENT_CAPS.deviceAuth]: true,
         [CLIENT_CAPS.evolvableHelloRejection]: true,
       },
-      device: { alg: "ed25519", publicKeyB64: options.device.publicKeyB64, label: "Owner Laptop" },
+      device: {
+        alg: "ed25519",
+        publicKeyB64: options.device.publicKeyB64,
+        label: options.label ?? "Owner Laptop",
+      },
     },
     secretKey: options.device.secretKey,
     expectedServerId: options.serverId,
@@ -344,6 +364,20 @@ function inviteNewAccount(owner: RawWsSession, label: string): Promise<string> {
   });
 }
 
+/** Connects to `/ws` with a `tunnel_hello` ticket and asserts the daemon rejects it with 4401. */
+async function expectTunnelRejected(wsUrl: string, ticket: string): Promise<void> {
+  const tunnelWs = new WebSocket(wsUrl);
+  const tunnelReject = new Promise<{ code: number }>((resolve) => {
+    tunnelWs.once("close", (code) => resolve({ code }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    tunnelWs.once("open", () => resolve());
+    tunnelWs.once("error", reject);
+  });
+  tunnelWs.send(JSON.stringify({ type: "tunnel_hello", ticket }));
+  expect((await tunnelReject).code).toBe(4401);
+}
+
 /** Invites another device onto an existing account and returns the token it redeems. */
 function inviteExistingAccount(owner: RawWsSession, accountId: string): Promise<string> {
   return createInvitationToken(owner, {
@@ -375,7 +409,7 @@ describe("daemon accounts & admission integration", () => {
 
     // 1. Connect owner remote device with device_auth in open mode -> verifies challenge/proof,
     // keeps credentials empty before protected mode is enabled.
-    const ownerRemote = await connectOwnerDevice({
+    const ownerRemote = await connectBrowserDevice({
       wsUrl,
       serverId,
       clientId: "cid_owner_laptop",
@@ -416,7 +450,7 @@ describe("daemon accounts & admission integration", () => {
     });
     expect(ipcOwner.serverInfo.localCredentialAuth).toBe(true);
 
-    // 3. Turn protection on from ownerRemote -> enrolls calling device, evicts anonRemote, keeps IPC
+    // 3. Turn access control on from ownerRemote -> enrolls calling device, evicts anonRemote, keeps IPC
     const policyRes = await ownerRemote.rpc({
       type: "access.policy.set.request",
       mode: "protected",
@@ -495,7 +529,7 @@ describe("daemon accounts & admission integration", () => {
     const serverId = daemon.daemon.getServerId();
     const device = makeDeviceKeyPair();
 
-    const owner = await connectOwnerDevice({
+    const owner = await connectBrowserDevice({
       wsUrl,
       serverId,
       clientId: "cid_relay_owner",
@@ -516,6 +550,44 @@ describe("daemon accounts & admission integration", () => {
       ),
     ).toEqual([device.publicKeyB64]);
     owner.ws.close();
+  });
+
+  test("a device that sets a password over TCP keeps its way in after the password is removed", async () => {
+    const daemon = await bootDaemon();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const serverId = daemon.daemon.getServerId();
+    const device = makeDeviceKeyPair();
+    const connectDevice = (clientId: string) =>
+      connectBrowserDevice({ wsUrl, serverId, clientId, device });
+
+    const owner = await connectDevice("cid_password_owner");
+    const set = await owner.rpc({
+      type: "daemon.auth.password.set.request",
+      password: "secret-pass",
+    });
+    expect(set.payload.passwordConfigured).toBe(true);
+
+    const status = await owner.rpc({ type: "access.status.get.request" });
+    expect(status.payload.policy).toMatchObject({ mode: "protected", relayRequiresAuth: true });
+    const accounts = await owner.rpc({ type: "access.accounts.list.request" });
+    expect(
+      (accounts.payload.accounts as AccessAccountEntry[])[0]?.credentials?.map(
+        (credential) => credential.publicKeyB64,
+      ),
+    ).toEqual([device.publicKeyB64]);
+
+    const removed = await owner.rpc({
+      type: "daemon.auth.password.set.request",
+      password: null,
+      currentPassword: "secret-pass",
+    });
+    expect(removed.payload.passwordConfigured).toBe(false);
+    owner.ws.close();
+
+    const reconnected = await connectDevice("cid_password_owner_again");
+    const after = await reconnected.rpc({ type: "access.status.get.request" });
+    expect(after.payload.policy).toMatchObject({ mode: "protected", relayRequiresAuth: true });
+    reconnected.ws.close();
   });
 
   test("handles invite redemption, account redaction, live avatars/labels, and immediate multi-surface revocation", async () => {
@@ -703,16 +775,7 @@ describe("daemon accounts & admission integration", () => {
     ).toBe(false);
 
     // Redeeming the revoked collaborator's tunnel ticket fails
-    const tunnelWs = new WebSocket(wsUrl);
-    await new Promise<void>((resolve, reject) => {
-      tunnelWs.once("open", () => resolve());
-      tunnelWs.once("error", reject);
-    });
-    const tunnelReject = new Promise<{ code: number }>((resolve) => {
-      tunnelWs.once("close", (code) => resolve({ code }));
-    });
-    tunnelWs.send(JSON.stringify({ type: "tunnel_hello", ticket: tunnelTicket }));
-    expect((await tunnelReject).code).toBe(4401);
+    await expectTunnelRejected(wsUrl, tunnelTicket);
 
     // Revoked device cannot reconnect
     const reconnectDenied = await expectHelloRejected({
@@ -1559,4 +1622,207 @@ describe("daemon accounts & admission integration", () => {
       await removeTempDir(root);
     }
   }, 60_000);
+
+  test("access.session.evict disconnects with 4401, closes routed hostLink channels, revokes tunnels, and cancels reconnect grace", async () => {
+    const openRoutedChannel = async (
+      linkSession: RawWsSession,
+      channelId: string,
+      clientId: string,
+      sessionPermissions?: string[],
+    ) => {
+      const linkOpen = await linkSession.rpc({
+        type: "hosts.link.open.request",
+        channelId,
+      });
+      expect(linkOpen.type).toBe("hosts.link.open.response");
+      const routeId = String(linkOpen.payload.routeId);
+
+      const sendRouted = (payload: Record<string, unknown>) =>
+        linkSession.ws.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "hosts.route.frame.request",
+              routeId,
+              binary: false,
+              data: JSON.stringify(payload),
+            },
+          }),
+        );
+
+      const awaitRoutedSessionMessage = async (
+        predicate: (env: SessionMessageFrame) => boolean,
+      ): Promise<SessionMessageFrame> => {
+        let matched: SessionMessageFrame | null = null;
+        await linkSession.nextEvent((msg) => {
+          if (msg.type !== "hosts.route.frame" || msg.payload.subscriptionId !== routeId) {
+            return false;
+          }
+          const inner = asSessionEnvelope(JSON.parse(String(msg.payload.data)));
+          if (!inner || !predicate(inner)) {
+            return false;
+          }
+          matched = inner;
+          return true;
+        });
+        if (!matched) {
+          throw new Error(`Expected routed session message on route ${routeId}`);
+        }
+        return matched;
+      };
+
+      const serverInfoFrame = awaitRoutedSessionMessage(
+        (env) => env.type === "status" && env.payload.status === "server_info",
+      );
+      sendRouted({
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId,
+        clientType: "browser",
+        ...(sessionPermissions ? { sessionPermissions } : {}),
+      });
+      await serverInfoFrame;
+
+      const rpc = createSessionRpc({
+        prefix: `routed_${clientId}`,
+        send: (message) => sendRouted({ type: "session", message }),
+        awaitReply: awaitRoutedSessionMessage,
+      });
+      return { routeId, rpc };
+    };
+
+    const daemon = await bootDaemon();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const serverId = daemon.daemon.getServerId();
+
+    const ownerDevice = makeDeviceKeyPair();
+    const owner = await connectBrowserDevice({
+      wsUrl,
+      serverId,
+      clientId: "cid_owner_evict",
+      device: ownerDevice,
+    });
+    await owner.rpc({ type: "access.policy.set.request", mode: "protected" });
+
+    // Restricted routed session on an owner link cannot list or revoke the owner's credentials
+    const restrictedOwnerRoute = await openRoutedChannel(
+      owner,
+      "ch-owner-restricted",
+      "cid_restricted_routed",
+      ["workspace.read"],
+    );
+    const ownerCredId = credentialIdOf(await directoryOf(owner), "owner", "Owner Laptop");
+    const restrictedAccounts = await directoryOf(restrictedOwnerRoute);
+    const restrictedOwnerEntry = restrictedAccounts.find((entry) => entry.id === "owner");
+    expect(restrictedOwnerEntry).toBeDefined();
+    expect(restrictedOwnerEntry?.credentials).toBeUndefined();
+    await expectRevokeDenied(restrictedOwnerRoute, ownerCredId);
+
+    const extRes = await owner.rpc({
+      type: "access.account.upsert_external.request",
+      provider: "okta",
+      subject: "evict_user",
+      label: "Evictee",
+      permissions: ["workspace.read", "workspace.write", "tunnel.manage"],
+    });
+    const extAccountId = (extRes.payload.account as AccessAccountEntry).id;
+    const inviteToken = await inviteExistingAccount(owner, extAccountId);
+    const extDevice = makeDeviceKeyPair();
+    const ext = await connectInvitedDevice({
+      wsUrl,
+      serverId,
+      clientId: "cid_ext_evict",
+      device: extDevice,
+      token: inviteToken,
+      label: "Invited Device",
+    });
+
+    // Open a routed channel on ext's hostLink and create a network tunnel ticket
+    await openRoutedChannel(ext, "ch-ext-evict", "cid_ext_routed");
+    const ticketRes = await ext.rpc({ type: "network.tunnel.create_ticket.request" });
+    expect(ticketRes.type).toBe("network.tunnel.create_ticket.response");
+    const tunnelTicket = String(ticketRes.payload.ticket);
+
+    const clientsList = await owner.rpc({ type: "daemon.clients.list.request" });
+    const sessionsBefore = clientsList.payload.sessions as DaemonSessionSummary[];
+    const extSessionSummary = sessionsBefore.find((s) => s.accountId === extAccountId);
+    expect(extSessionSummary).toBeDefined();
+    expect(extSessionSummary?.servesHostLink).toBe(true);
+    const routedSessionBefore = sessionsBefore.find(
+      (s) => s.viaSessionId === extSessionSummary!.sessionId,
+    );
+    expect(routedSessionBefore).toBeDefined();
+
+    // Evict live session -> closes WS with 4401, closes routed channel session, and revokes tunnel
+    const closePromise = ext.waitForClose();
+    const evictRes = await owner.rpc({
+      type: "access.session.evict.request",
+      sessionId: extSessionSummary!.sessionId,
+    });
+    expect(evictRes.type).toBe("access.session.evict.response");
+    expect(evictRes.payload.evicted).toBe(1);
+    await expect(closePromise).resolves.toMatchObject({ code: 4401 });
+
+    const hasExtOrRoutedSession = async () => {
+      const list = await owner.rpc({ type: "daemon.clients.list.request" });
+      const sessions = list.payload.sessions as DaemonSessionSummary[];
+      return sessions.some(
+        (s) =>
+          s.sessionId === extSessionSummary!.sessionId ||
+          s.sessionId === routedSessionBefore!.sessionId,
+      );
+    };
+    await expect.poll(hasExtOrRoutedSession, { timeout: 10_000 }).toBe(false);
+
+    // Redeeming the evicted session's network tunnel ticket is rejected
+    await expectTunnelRejected(wsUrl, tunnelTicket);
+
+    // Reconnect ext, disconnect socket to enter 90s reconnect-grace window, then evict by accountId
+    const ext2 = await connectBrowserDevice({
+      wsUrl,
+      serverId,
+      clientId: "cid_ext_evict",
+      label: "Invited Device",
+      device: extDevice,
+    });
+    const clientsList2 = await owner.rpc({ type: "daemon.clients.list.request" });
+    const oldSessionId = (clientsList2.payload.sessions as DaemonSessionSummary[]).find(
+      (s) => s.accountId === extAccountId,
+    )!.sessionId;
+
+    const graceClose = ext2.waitForClose();
+    ext2.ws.close();
+    await graceClose;
+
+    const hasGraceSession = async () => {
+      const list = await owner.rpc({ type: "daemon.clients.list.request" });
+      const sessions = list.payload.sessions as DaemonSessionSummary[];
+      return sessions.some((s) => s.accountId === extAccountId && s.socketCount === 0);
+    };
+    await expect.poll(hasGraceSession, { timeout: 10_000 }).toBe(true);
+
+    // Session is in reconnect grace; evict({ accountId }) cancels the grace timer and removes it
+    const evictGrace = await owner.rpc({
+      type: "access.session.evict.request",
+      accountId: extAccountId,
+    });
+    expect(evictGrace.payload.evicted).toBe(1);
+
+    // Reconnecting with the same clientId gets a fresh sessionId (grace session was purged)
+    const ext3 = await connectBrowserDevice({
+      wsUrl,
+      serverId,
+      clientId: "cid_ext_evict",
+      label: "Invited Device",
+      device: extDevice,
+    });
+    const clientsList3 = await owner.rpc({ type: "daemon.clients.list.request" });
+    const newSessionId = (clientsList3.payload.sessions as DaemonSessionSummary[]).find(
+      (s) => s.accountId === extAccountId,
+    )!.sessionId;
+    expect(newSessionId).not.toBe(oldSessionId);
+
+    ext3.ws.close();
+    owner.ws.close();
+  });
 });

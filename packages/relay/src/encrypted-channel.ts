@@ -17,6 +17,7 @@ import {
   type SharedKey,
 } from "./crypto.js";
 import { arrayBufferToBase64, base64ToArrayBuffer } from "./base64.js";
+import { enqueuePendingSend } from "./pending-sends.js";
 
 export interface Transport {
   send(data: string | ArrayBuffer): void | Promise<void>;
@@ -116,7 +117,6 @@ function buildInvalidHelloError(rawText: string, parsed?: unknown): Error {
 }
 
 const HANDSHAKE_RETRY_MS = 1000;
-const MAX_PENDING_SENDS = 200;
 const REHANDSHAKE_REJECTION_CODE = 1008;
 const ENCRYPTED_PAYLOAD_OVERHEAD_BYTES = 40;
 
@@ -153,6 +153,9 @@ function hasUnref(timeout: unknown): timeout is TimeoutWithUnref {
  * 2. Generates own keypair
  * 3. Sends e2ee_hello with own public key
  * 4. Derives shared key and starts encrypted communication
+ *
+ * Sends queued before open are flushed in order after the handshake; a send
+ * beyond the pre-open cap rejects and is not queued (see pending-sends.ts).
  */
 export async function createClientChannel(
   transport: Transport,
@@ -326,9 +329,7 @@ export class EncryptedChannel {
   private state: ChannelState = "handshaking";
   private events: EncryptedChannelEvents;
   private options: EncryptedChannelOptions;
-  private pendingSends: Array<string | ArrayBuffer | undefined> = [];
-  private pendingSendsHead = 0;
-  private pendingSendsCount = 0;
+  private pendingSends: Array<string | ArrayBuffer> = [];
   private flushingPendingSends = false;
   private onOpenCallbacks: Array<() => void> = [];
   private onCloseCallbacks: Array<() => void> = [];
@@ -470,16 +471,9 @@ export class EncryptedChannel {
   }
 
   async send(data: string | ArrayBuffer): Promise<void> {
-    // Sends issued while the handshake backlog drains must queue behind it;
-    // going straight to the transport would let them overtake earlier sends.
+    // Queue sends behind the handshake backlog until it drains.
     if (this.state === "handshaking" || this.flushingPendingSends) {
-      if (this.pendingSendsCount >= MAX_PENDING_SENDS) {
-        this.pendingSends[this.pendingSendsHead] = data;
-        this.pendingSendsHead = (this.pendingSendsHead + 1) % MAX_PENDING_SENDS;
-      } else {
-        this.pendingSends.push(data);
-        this.pendingSendsCount += 1;
-      }
+      enqueuePendingSend(this.pendingSends, data);
       return;
     }
 
@@ -514,17 +508,12 @@ export class EncryptedChannel {
     if (this.state !== "open") return;
     this.flushingPendingSends = true;
     try {
-      while (this.pendingSendsCount > 0) {
+      while (this.pendingSends.length > 0) {
         const pending = this.pendingSends;
-        const head = this.pendingSendsHead;
-        const count = this.pendingSendsCount;
+
         this.pendingSends = [];
-        this.pendingSendsHead = 0;
-        this.pendingSendsCount = 0;
-        for (let i = 0; i < count; i += 1) {
-          const idx = (head + i) % pending.length;
-          const item = pending[idx]!;
-          pending[idx] = undefined;
+
+        for (const item of pending) {
           await this.sendNow(item);
         }
       }

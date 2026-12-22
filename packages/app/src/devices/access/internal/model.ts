@@ -24,7 +24,7 @@ export interface AccessSnapshot {
   policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">;
   currentAccount: {
     id: string;
-    kind: AccessAccountEntry["kind"];
+    service: boolean;
     label: string;
     avatarRevision: string | null;
     permissions: readonly DaemonPermission[];
@@ -85,7 +85,8 @@ export interface InvitationView {
   canRevoke: boolean;
 }
 
-export interface ProtectionImpact {
+/** Who keeps their connection and who is cut off when the host starts asking for an invite. */
+export interface AccessImpact {
   /** Until `ready`, nobody is promised to stay connected. */
   clientsStatus: "loading" | "ready" | "error";
   staysConnected: DaemonSessionSummary[];
@@ -97,12 +98,16 @@ export type DevicesScreenModel =
   | { mode: "collaborator"; yourAccount: AccountView }
   | {
       mode: "owner_open";
-      relayRequiresAuth: boolean;
       /** Set while relay needs authentication or this account has enrolled devices, so they stay revocable. */
       yourAccount: AccountView | null;
+      /** The other people with access. Service accounts are software, not teammates. */
       sharedAccounts: AccountView[];
       pendingInvitations: InvitationView[];
-      protectionImpact: ProtectionImpact;
+      enableImpact: AccessImpact;
+      /** Set while old relay links still connect without an invite. */
+      relayUpgradeImpact: AccessImpact | null;
+      /** Set once a card lists a device. Null while none does, and every client is listed. */
+      otherConnections: DaemonSessionSummary[] | null;
     }
   | {
       mode: "owner_protected";
@@ -110,7 +115,7 @@ export type DevicesScreenModel =
       yourAccount: AccountView;
       sharedAccounts: AccountView[];
       pendingInvitations: InvitationView[];
-      /** Live sessions no enrolled device credential stands behind: local, hub, password, legacy. */
+      /** Live sessions no account card stands for: local, hub, password, legacy and service. */
       otherConnections: DaemonSessionSummary[];
     };
 
@@ -129,17 +134,22 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
   }
   const { policy, currentAccount, accounts } = context.access;
   const sharedAccounts = accounts
-    .filter((entry) => entry.id !== currentAccount.id)
+    .filter((entry) => entry.id !== currentAccount.id && !entry.service)
     .map((entry) => buildAccountView(entry, roleOfEntry(entry), context));
   const pendingInvitations = buildPendingInvitations(context, [yourAccount, ...sharedAccounts]);
   if (policy.mode === "open") {
+    const impact = buildAccessImpact(input.clients);
+    const cards = [yourAccount, ...sharedAccounts];
     return {
       mode: "owner_open",
-      relayRequiresAuth: policy.relayRequiresAuth,
+      otherConnections: cards.some((card) => card.devices.length > 0)
+        ? buildOtherConnections(context, cards)
+        : null,
       yourAccount: policy.relayRequiresAuth || yourAccount.devices.length > 0 ? yourAccount : null,
       sharedAccounts,
       pendingInvitations,
-      protectionImpact: buildProtectionImpact(input.clients),
+      enableImpact: impact,
+      relayUpgradeImpact: policy.relayRequiresAuth ? null : overRelay(impact),
     };
   }
   return {
@@ -148,7 +158,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     yourAccount,
     sharedAccounts,
     pendingInvitations,
-    otherConnections: buildOtherConnections(context),
+    otherConnections: buildOtherConnections(context, [yourAccount, ...sharedAccounts]),
   };
 }
 
@@ -165,8 +175,8 @@ function holdsAllOf(entry: AccessAccountEntry, context: Context): boolean {
   return (entry.permissions ?? []).every((permission) => held.includes(permission));
 }
 
-function roleOfEntry(entry: Pick<AccessAccountEntry, "kind" | "permissions">): AccountRole {
-  return entry.kind === "owner" || entry.permissions?.includes("access.manage")
+function roleOfEntry(entry: Pick<AccessAccountEntry, "id" | "permissions">): AccountRole {
+  return entry.id === BUILT_IN_OWNER_ID || entry.permissions?.includes("access.manage")
     ? "owner"
     : "collaborator";
 }
@@ -287,25 +297,27 @@ function roleOfInvitation(
   return target?.role ?? "collaborator";
 }
 
-function buildOtherConnections(context: Context): DaemonSessionSummary[] {
+/** Live sessions that none of the account cards on screen stands for. */
+function buildOtherConnections(
+  context: Context,
+  cards: readonly AccountView[],
+): DaemonSessionSummary[] {
   if (context.clients.status !== "ready") return [];
-  const enrolled = new Set(
-    context.access.accounts.flatMap((entry) =>
-      (entry.credentials ?? []).map((credential) => credential.id),
-    ),
+  const onCards = new Set(
+    cards.flatMap((card) => card.devices.map((device) => device.credentialId)),
   );
   return partitionSessions(context.clients.sessions).clients.filter(
-    (session) => session.credentialId == null || !enrolled.has(session.credentialId),
+    (session) => session.credentialId == null || !onCards.has(session.credentialId),
   );
 }
 
 /**
- * Mirrors what the host does when protection turns on: it closes every session admitted without
+ * Mirrors what the host does when access control turns on: it closes every session admitted without
  * credentials, except the one that asked. Sessions admitted by a password, a device key, a local
  * credential or the hub keep their connection. Every live session counts, host links included.
  */
-export function buildProtectionImpact(clients: LiveClients): ProtectionImpact {
-  const impact: ProtectionImpact = {
+export function buildAccessImpact(clients: LiveClients): AccessImpact {
+  const impact: AccessImpact = {
     clientsStatus:
       clients.status === "ready" || clients.status === "loading" ? clients.status : "error",
     staysConnected: [],
@@ -317,6 +329,16 @@ export function buildProtectionImpact(clients: LiveClients): ProtectionImpact {
     (disconnects ? impact.disconnects : impact.staysConnected).push(session);
   }
   return impact;
+}
+
+/** Requiring invites over the relay leaves every other way in as it is. */
+function overRelay(impact: AccessImpact): AccessImpact {
+  const relayed = (session: DaemonSessionSummary) => session.transport === "relay";
+  return {
+    clientsStatus: impact.clientsStatus,
+    staysConnected: impact.staysConnected.filter(relayed),
+    disconnects: impact.disconnects.filter(relayed),
+  };
 }
 
 export interface InviteExpiry {

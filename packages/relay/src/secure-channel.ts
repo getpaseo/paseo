@@ -38,6 +38,7 @@ import {
   type KeyPair,
 } from "./crypto.js";
 import { arrayBufferToBase64, base64ToArrayBuffer } from "./base64.js";
+import { enqueuePendingSend } from "./pending-sends.js";
 import {
   createNoiseInitiator,
   createNoiseResponder,
@@ -136,7 +137,6 @@ const PARAMS_VERSION = 0x01;
 const PARAM_FLAG_BINARY_CIPHERTEXT = 0x01;
 const PARAM_FLAGS_KNOWN = PARAM_FLAG_BINARY_CIPHERTEXT;
 const HANDSHAKE_RETRY_MS = 1000;
-const MAX_PENDING_SENDS = 200;
 
 interface ProtectedEnvelope {
   v: number;
@@ -167,7 +167,8 @@ interface NegotiatedParams {
 /**
  * Secures a transport as the initiator. Resolves once the hello has been sent;
  * `events.onopen` fires when the channel is usable. Sends queued before open
- * are flushed in order after the handshake, capped at {@link MAX_PENDING_SENDS}.
+ * are flushed in order after the handshake; a send beyond the pre-open cap
+ * rejects and is not queued (see pending-sends.ts).
  */
 export async function openClientSecureChannel(
   transport: Transport,
@@ -249,9 +250,7 @@ class ClientSecureChannel implements SecureChannel {
   private state: "handshaking" | "open" | "closed" = "handshaking";
   private closeNotified = false;
   private inner: InnerChannel | null = null;
-  private pendingSends: Array<string | ArrayBuffer | undefined> = [];
-  private pendingSendsHead = 0;
-  private pendingSendsCount = 0;
+  private pendingSends: Array<string | ArrayBuffer> = [];
   private readonly onOpenCallbacks: Array<() => void> = [];
   private readonly onCloseCallbacks: Array<() => void> = [];
   private handshake: ClientHandshakeState | null;
@@ -337,17 +336,12 @@ class ClientSecureChannel implements SecureChannel {
     this.events.onopen?.();
     for (const cb of this.onOpenCallbacks) cb();
     const pending = this.pendingSends;
-    const head = this.pendingSendsHead;
-    const count = this.pendingSendsCount;
+
     this.pendingSends = [];
-    this.pendingSendsHead = 0;
-    this.pendingSendsCount = 0;
+
     void (async () => {
       try {
-        for (let i = 0; i < count; i += 1) {
-          const idx = (head + i) % pending.length;
-          const item = pending[idx]!;
-          pending[idx] = undefined;
+        for (const item of pending) {
           await inner.send(item);
         }
       } catch (error) {
@@ -384,13 +378,7 @@ class ClientSecureChannel implements SecureChannel {
 
   async send(data: string | ArrayBuffer): Promise<void> {
     if (this.state === "handshaking") {
-      if (this.pendingSendsCount >= MAX_PENDING_SENDS) {
-        this.pendingSends[this.pendingSendsHead] = data;
-        this.pendingSendsHead = (this.pendingSendsHead + 1) % MAX_PENDING_SENDS;
-      } else {
-        this.pendingSends.push(data);
-        this.pendingSendsCount += 1;
-      }
+      enqueuePendingSend(this.pendingSends, data);
       return;
     }
     if (this.state !== "open" || !this.inner) throw new Error("Channel not open");
