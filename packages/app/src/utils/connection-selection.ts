@@ -25,6 +25,7 @@ export interface SelectPriorityUpgradeInput {
 
 const LOCAL_IPC_TIER = 0;
 const NETWORK_TIER = 1;
+const ROUTED_TIER = 2;
 
 /**
  * Private local IPC transports (Unix domain sockets and Windows named pipes)
@@ -36,7 +37,8 @@ export function isLocalIpcConnection(connection: HostConnection): boolean {
 }
 
 function transportPriorityTier(connection: HostConnection): number {
-  return isLocalIpcConnection(connection) ? LOCAL_IPC_TIER : NETWORK_TIER;
+  if (isLocalIpcConnection(connection)) return LOCAL_IPC_TIER;
+  return connection.type === "routed" ? ROUTED_TIER : NETWORK_TIER;
 }
 
 function isPreferredConnection(
@@ -56,7 +58,7 @@ function getAvailableLatency(input: {
 
 /**
  * Orders connections for probing by transport tier (private local IPC before
- * network routes), starting with `preferredConnectionId` inside each tier and
+ * network connections, discovered routes last), starting with `preferredConnectionId` inside each tier and
  * preserving the original order otherwise.
  */
 export function orderConnectionsForProbe(
@@ -139,11 +141,21 @@ export function selectBestConnection(input: SelectBestConnectionInput): string |
 /**
  * Returns a freshly probed route that strictly outranks an already-online
  * active connection by transport class (private local IPC over network routes,
- * or a preferred local IPC route over a non-preferred one) without waiting for
+ * a preferred local IPC route over a non-preferred one, or a saved connection over a discovered route) without waiting for
  * network RTT hysteresis.
  */
 export function selectPriorityUpgradeConnection(input: SelectPriorityUpgradeInput): string | null {
   const { activeConnection, candidates, probeByConnectionId, preferredConnectionId } = input;
+  if (activeConnection.type === "routed") {
+    return selectBestConnection({
+      candidates: candidates
+        .filter((connection) => connection.type !== "routed")
+        .map((connection) => ({ connectionId: connection.id, connection })),
+      probeByConnectionId,
+      preferredConnectionId,
+    });
+  }
+
   const localIpcCandidates: ConnectionCandidate[] = candidates
     .filter((connection) => isLocalIpcConnection(connection))
     .map((connection) => ({ connectionId: connection.id, connection }));

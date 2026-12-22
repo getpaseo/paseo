@@ -30,6 +30,23 @@ function probes(input: Record<string, ConnectionProbeState>): Map<string, Connec
 }
 
 describe("selectBestConnection", () => {
+  it("uses a route only when no non-routed connection is available", () => {
+    const candidates: ConnectionCandidate[] = [
+      {
+        connectionId: "via:origin",
+        connection: { id: "via:origin", type: "routed", originServerId: "origin" },
+      },
+      { connectionId: "direct:a", connection: makeDirect("direct:a", "a:6767") },
+    ];
+    const probeByConnectionId = probes({
+      "via:origin": { status: "available", latencyMs: 5 },
+      "direct:a": { status: "available", latencyMs: 80 },
+    });
+    expect(selectBestConnection({ candidates, probeByConnectionId })).toBe("direct:a");
+    probeByConnectionId.set("direct:a", { status: "unavailable", latencyMs: null });
+    expect(selectBestConnection({ candidates, probeByConnectionId })).toBe("via:origin");
+  });
+
   it("picks the available connection with lowest latency regardless of transport", () => {
     const candidates: ConnectionCandidate[] = [
       { connectionId: "direct:a", connection: makeDirect("direct:a", "a:6767") },

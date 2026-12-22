@@ -42,8 +42,11 @@ default; pass `cwd` to filter them.
 The parent’s Subagents track shows qualified children across connected hosts. Opening a child uses
 the ordinary conversation on the destination's session. The runtime selects among that host's
 connection candidates, including direct connections and routes discovered through another daemon.
-Adding a direct connection to a discovered host adds another candidate. If no candidate connects,
-the destination workspace keeps its existing disconnected or reconnecting behavior.
+The app uses a discovered route as a fallback when its own direct, SSH, and relay candidates
+are unavailable. While connected through a route, it probes those alternatives every ten seconds
+and switches as soon as one is available. If the active connection closes or misses two heartbeat
+checks, the app probes the alternatives immediately. If no candidate connects, the destination
+workspace keeps its existing disconnected or reconnecting behavior.
 
 Subscription notifications name the destination server and target agent. The caller's daemon owns
 durable `agent_subscriptions` rows in SQLite and restores observation across reconnects and daemon
