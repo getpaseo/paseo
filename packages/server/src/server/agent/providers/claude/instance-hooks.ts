@@ -64,6 +64,12 @@ const AMBIENT_AUTH_ENV = [
   "ANTHROPIC_AUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_MANTLE",
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
 ];
 
 /** The entries of a Claude config directory that hold no login and no state. */
@@ -80,7 +86,7 @@ async function runSecurityCommand(args: string[]): Promise<void> {
 
 /**
  * The Keychain item Claude Code keeps a login in when `CLAUDE_CONFIG_DIR` is `configDir`. The
- * Claude usage plugin reads the same item.
+ * Claude usage plugin reads the same item; both pin its name in their tests.
  */
 function keychainService(configDir: string): string {
   return `Claude Code-credentials-${hashAccountKey(configDir.normalize("NFC")).slice(0, 8)}`;
@@ -121,8 +127,9 @@ export function createClaudeInstanceHooks(
       return { env, unsetEnv: usesAmbientLogin ? [] : AMBIENT_AUTH_ENV };
     },
 
-    async prepareInstance({ instanceDir, settings }) {
-      if (!instanceDir || !settings.shareStaticConfig) return;
+    async prepareInstance({ instanceDir, settings, env: instanceEnv }) {
+      // A directory the user chose in the instance's own env is theirs to set up.
+      if (!instanceDir || instanceEnv.CLAUDE_CONFIG_DIR || !settings.shareStaticConfig) return;
       await linkStaticEntries({
         sourceDir: claudeConfigDir(userEnv),
         targetDir: instanceDir,
@@ -130,9 +137,11 @@ export function createClaudeInstanceHooks(
       });
     },
 
-    signInCommand({ instanceDir, settings }) {
+    signInCommand({ instanceDir, settings, env: instanceEnv }) {
       if (!instanceDir || settings.authMode !== "subscription") return undefined;
-      return [`CLAUDE_CONFIG_DIR=${instanceDir}`, "claude", "auth", "login"];
+      // The instance's own env wins at launch, so sign in to the directory it names.
+      const configDir = instanceEnv.CLAUDE_CONFIG_DIR || instanceDir;
+      return [`CLAUDE_CONFIG_DIR=${configDir}`, "claude", "auth", "login"];
     },
 
     async cleanupInstance({ instanceDir }) {

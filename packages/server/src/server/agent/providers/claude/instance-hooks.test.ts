@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -13,12 +12,20 @@ import {
 import { createClaudeInstanceHooks, type ClaudeInstanceHookOptions } from "./instance-hooks.js";
 
 const ID = "claude-work";
+// File symlinks need a privilege on Windows that a test host may not have.
+const isWindows = process.platform === "win32";
 const AMBIENT = [
   "CLAUDE_SECURESTORAGE_CONFIG_DIR",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_MANTLE",
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
 ];
 
 describe("Claude instance hooks", () => {
@@ -71,8 +78,28 @@ describe("Claude instance hooks", () => {
       args: [],
     });
     const line = await port.signInCommand();
-    expect(line).toContain(`CLAUDE_CONFIG_DIR=${instanceDir}`);
+    expect(line).toContain("CLAUDE_CONFIG_DIR=");
+    expect(line).toContain(instanceDir);
     expect(line).toContain("claude auth login");
+  });
+
+  test("a config directory in the instance's own env is the one signed in to and left as is", async () => {
+    await writeUserConfig();
+    const chosen = path.join(home, "chosen-claude");
+    const port = instance({
+      instanceDir: true,
+      instanceSettings: { shareStaticConfig: true },
+      env: { CLAUDE_CONFIG_DIR: chosen },
+    });
+
+    const runtime = await port.resolveRuntime();
+    const line = await port.signInCommand();
+
+    expect(runtime.env.CLAUDE_CONFIG_DIR).toBe(chosen);
+    expect(line).toContain(chosen);
+    expect(line).not.toContain(instanceDir);
+    expect(existsSync(chosen)).toBe(false);
+    await expect(readdir(instanceDir)).resolves.toEqual([]);
   });
 
   test("an API key instance sends its key to the configured endpoint", async () => {
@@ -130,20 +157,23 @@ describe("Claude instance hooks", () => {
     }
   }
 
-  test("sharing static config links instructions and skills, never state or credentials", async () => {
-    await writeUserConfig();
+  test.skipIf(isWindows)(
+    "sharing static config links instructions and skills, never state or credentials",
+    async () => {
+      await writeUserConfig();
 
-    await instance({
-      instanceDir: true,
-      instanceSettings: { shareStaticConfig: true },
-    }).resolveRuntime();
+      await instance({
+        instanceDir: true,
+        instanceSettings: { shareStaticConfig: true },
+      }).resolveRuntime();
 
-    const entries = (await readdir(instanceDir)).sort();
-    expect(entries).toEqual(["CLAUDE.md", "agents", "commands", "rules", "skills"]);
-    for (const entry of entries) {
-      expect((await lstat(path.join(instanceDir, entry))).isSymbolicLink()).toBe(true);
-    }
-  });
+      const entries = (await readdir(instanceDir)).sort();
+      expect(entries).toEqual(["CLAUDE.md", "agents", "commands", "rules", "skills"]);
+      for (const entry of entries) {
+        expect((await lstat(path.join(instanceDir, entry))).isSymbolicLink()).toBe(true);
+      }
+    },
+  );
 
   test("nothing is shared until the user asks", async () => {
     await writeUserConfig();
@@ -165,18 +195,24 @@ describe("Claude instance hooks", () => {
   }
 
   test("removing an instance on macOS deletes the Keychain entry Claude keyed to its directory", async () => {
-    // A decomposed "é" in the daemon home: Claude hashes the composed form of the path.
-    storage = createProviderInstanceStorage({ paseoHome: path.join(home, "Jose\u0301") });
-    const directory = path.join(home, "Jose\u0301", "providers", ID);
-    const hash = createHash("sha256").update(directory.normalize("NFC")).digest("hex").slice(0, 8);
     const { calls, runSecurity } = keychain();
-    const port = instance({ instanceDir: true }, { platform: "darwin", runSecurity });
-    await port.resolveRuntime();
+    const hooks = createClaudeInstanceHooks({ platform: "darwin", runSecurity });
 
-    await port.cleanup();
+    // A decomposed "é" in the path: Claude hashes the composed form.
+    await hooks.cleanupInstance?.(
+      {
+        id: ID,
+        baseProvider: "claude",
+        instanceDir: "/Users/Jose\u0301/.paseo/providers/claude-work",
+        settings: { authMode: "subscription", shareStaticConfig: false },
+        secrets: {},
+        env: {},
+      },
+      { env: {}, unsetEnv: [], args: [] },
+    );
 
-    expect(calls).toEqual([["delete-generic-password", "-s", `Claude Code-credentials-${hash}`]]);
-    expect(existsSync(directory)).toBe(false);
+    // The same name the Claude usage plugin's tests expect for this directory.
+    expect(calls).toEqual([["delete-generic-password", "-s", "Claude Code-credentials-4f13ce40"]]);
   });
 
   test("an instance that never signed in is removed without complaint", async () => {

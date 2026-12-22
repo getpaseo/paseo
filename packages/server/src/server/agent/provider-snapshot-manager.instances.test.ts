@@ -706,9 +706,11 @@ describe("built-in Claude and Codex instances", () => {
       .toContain(path.join(home, "providers", "codex-work"));
 
     const { clients } = manager.getAgentManagerProviderState();
-    expect(clients["codex-work"].nativeSessionStoreKey?.()).not.toBe(
-      clients.codex.nativeSessionStoreKey?.(),
-    );
+    const workStore = clients["codex-work"].nativeSessionStoreKey?.();
+    const defaultStore = clients.codex.nativeSessionStoreKey?.();
+    expect(workStore).toEqual(expect.any(String));
+    expect(defaultStore).toEqual(expect.any(String));
+    expect(workStore).not.toBe(defaultStore);
   });
 
   test("a gateway key lives in the secrets file and nowhere a client can read", async () => {

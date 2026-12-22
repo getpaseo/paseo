@@ -1,12 +1,12 @@
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import type { ProviderConfigField, ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 
 import { writeFileAtomic } from "../../../atomic-file.js";
 import { linkStaticEntries } from "../../provider-instances/index.js";
-import { normalizeOpenAICompatibleBaseUrl } from "./base-url.js";
+import { resolveCodexHomeDir } from "./home.js";
+import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./model-provider.js";
 
 const SettingsSchema = z.object({
   authMode: z.enum(["subscription", "api_key"]).default("subscription"),
@@ -68,17 +68,17 @@ const OPENAI_BASE_URL = "https://api.openai.com/v1";
  * select one that does. The key stays in the environment and never reaches argv or disk.
  */
 function apiKeyProviderArgs(instanceId: string, baseUrl: string): string[] {
-  const providerKey = `paseo:${instanceId}`;
-  const provider = `model_providers.${providerKey}`;
-  const overrides: [key: string, value: string | boolean][] = [
-    ["model_provider", providerKey],
-    [`${provider}.name`, "OpenAI API key"],
-    [`${provider}.base_url`, baseUrl],
-    [`${provider}.wire_api`, "responses"],
-    [`${provider}.env_key`, "OPENAI_API_KEY"],
-    [`${provider}.requires_openai_auth`, false],
+  const { key, config } = codexModelProvider({
+    providerId: instanceId,
+    name: "OpenAI API key",
+    baseUrl,
+    usesEnvironmentKey: true,
+  });
+  const overrides = [
+    ["model_provider", key],
+    ...Object.entries(config).map(([name, value]) => [`model_providers.${key}.${name}`, value]),
   ];
-  return overrides.flatMap(([key, value]) => ["-c", `${key}=${JSON.stringify(value)}`]);
+  return overrides.flatMap(([name, value]) => ["-c", `${name}=${JSON.stringify(value)}`]);
 }
 
 async function readIfPresent(file: string): Promise<string> {
@@ -130,20 +130,22 @@ export function createCodexInstanceHooks(
       return { env, unsetEnv: usesAmbientLogin ? [] : AMBIENT_AUTH_ENV, args };
     },
 
-    async prepareInstance({ instanceDir, settings }) {
-      if (!instanceDir) return;
+    async prepareInstance({ instanceDir, settings, env: instanceEnv }) {
+      // A home the user chose in the instance's own env is theirs to set up.
+      if (!instanceDir || instanceEnv.CODEX_HOME) return;
       await keepLoginInFile(instanceDir);
       if (!settings.shareStaticConfig) return;
       await linkStaticEntries({
-        sourceDir: userEnv.CODEX_HOME || path.join(homedir(), ".codex"),
+        sourceDir: resolveCodexHomeDir(userEnv),
         targetDir: instanceDir,
         entries: STATIC_ENTRIES,
       });
     },
 
-    signInCommand({ instanceDir, settings }) {
+    signInCommand({ instanceDir, settings, env: instanceEnv }) {
       if (!instanceDir || settings.authMode !== "subscription") return undefined;
-      return [`CODEX_HOME=${instanceDir}`, "codex", "login"];
+      // The instance's own env wins at launch, so sign in to the home it names.
+      return [`CODEX_HOME=${instanceEnv.CODEX_HOME || instanceDir}`, "codex", "login"];
     },
   };
 }

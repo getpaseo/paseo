@@ -76,7 +76,8 @@ import { z } from "zod";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
-import { normalizeOpenAICompatibleBaseUrl } from "./codex/base-url.js";
+import { resolveCodexHomeDir } from "./codex/home.js";
+import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./codex/model-provider.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
 import {
   commandExitMessage,
@@ -743,10 +744,6 @@ async function checkCodexLaunchAvailable(launch: ResolvedProviderLaunch) {
     command: "codex",
     resolvePath: findDefaultCodexBinary,
   });
-}
-
-function resolveCodexHomeDir(env: NodeJS.ProcessEnv): string {
-  return env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
 }
 
 function decodeEscapedChar(next: string): string {
@@ -3940,19 +3937,12 @@ function buildCodexCustomProviderConfig(
   if (!normalizedBaseUrl) {
     return null;
   }
-  const providerConfig: Record<string, unknown> = {
+  const { key: providerKey, config: providerConfig } = codexModelProvider({
+    providerId: providerInstance.id,
     name: providerInstance.label,
-    base_url: normalizedBaseUrl,
-    wire_api: "responses",
-  };
-  if (runtimeSettings?.env?.OPENAI_API_KEY?.trim()) {
-    providerConfig.env_key = "OPENAI_API_KEY";
-    providerConfig.requires_openai_auth = false;
-  }
-  // Namespace Paseo ids so they cannot override Codex's built-ins. A colon is
-  // forbidden in Paseo ids, keeping these keys distinct from every legacy id
-  // when both generations are listed together.
-  const providerKey = `paseo:${providerInstance.id}`;
+    baseUrl: normalizedBaseUrl,
+    usesEnvironmentKey: Boolean(runtimeSettings?.env?.OPENAI_API_KEY?.trim()),
+  });
   return {
     model_provider: providerKey,
     model_providers: {

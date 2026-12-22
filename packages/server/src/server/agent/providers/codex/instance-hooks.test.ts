@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, test } from "vitest";
@@ -11,20 +12,35 @@ import {
 import { createCodexInstanceHooks } from "./instance-hooks.js";
 
 const ID = "codex-work";
+// File symlinks need a privilege on Windows that a test host may not have.
+const isWindows = process.platform === "win32";
 const AMBIENT = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
 const FILE_STORE = 'cli_auth_credentials_store = "file"\n';
 
-/** What Codex needs to read its key from the environment, as launch arguments. */
-function apiKeyArgs(baseUrl: string): string[] {
+/** The `-c key=value` launch arguments as settings, so their order does not matter. */
+function overrides(args: readonly string[]): Record<string, unknown> {
+  expect(args.filter((_, index) => index % 2 === 0).every((flag) => flag === "-c")).toBe(true);
+  return Object.fromEntries(
+    args
+      .filter((_, index) => index % 2 === 1)
+      .map((override) => {
+        const separator = override.indexOf("=");
+        return [override.slice(0, separator), JSON.parse(override.slice(separator + 1))];
+      }),
+  );
+}
+
+/** What Codex needs to read its key from the environment. */
+function apiKeyProvider(baseUrl: string): Record<string, unknown> {
   const provider = `model_providers.paseo:${ID}`;
-  return [
-    `model_provider="paseo:${ID}"`,
-    `${provider}.name="OpenAI API key"`,
-    `${provider}.base_url="${baseUrl}"`,
-    `${provider}.wire_api="responses"`,
-    `${provider}.env_key="OPENAI_API_KEY"`,
-    `${provider}.requires_openai_auth=false`,
-  ].flatMap((override) => ["-c", override]);
+  return {
+    model_provider: `paseo:${ID}`,
+    [`${provider}.name`]: "OpenAI API key",
+    [`${provider}.base_url`]: baseUrl,
+    [`${provider}.wire_api`]: "responses",
+    [`${provider}.env_key`]: "OPENAI_API_KEY",
+    [`${provider}.requires_openai_auth`]: false,
+  };
 }
 
 describe("Codex instance hooks", () => {
@@ -83,8 +99,28 @@ describe("Codex instance hooks", () => {
       args: [],
     });
     const line = await port.signInCommand();
-    expect(line).toContain(`CODEX_HOME=${instanceDir}`);
+    expect(line).toContain("CODEX_HOME=");
+    expect(line).toContain(instanceDir);
     expect(line).toContain("codex login");
+  });
+
+  test("a Codex home in the instance's own env is the one signed in to and left as is", async () => {
+    await writeUserHome();
+    const chosen = path.join(home, "chosen-codex");
+    const port = instance({
+      instanceDir: true,
+      instanceSettings: { shareStaticConfig: true },
+      env: { CODEX_HOME: chosen },
+    });
+
+    const runtime = await port.resolveRuntime();
+    const line = await port.signInCommand();
+
+    expect(runtime.env.CODEX_HOME).toBe(chosen);
+    expect(line).toContain(chosen);
+    expect(line).not.toContain(instanceDir);
+    expect(existsSync(chosen)).toBe(false);
+    await expect(readdir(instanceDir)).resolves.toEqual([]);
   });
 
   test("its login is kept in a file inside the directory", async () => {
@@ -116,11 +152,11 @@ describe("Codex instance hooks", () => {
     const port = instance({ instanceSettings: { authMode: "api_key" } });
     await port.setSecrets({ apiKey: "sk-openai" });
 
-    await expect(port.resolveRuntime()).resolves.toEqual({
-      env: { OPENAI_API_KEY: "sk-openai" },
-      unsetEnv: AMBIENT,
-      args: apiKeyArgs("https://api.openai.com/v1"),
-    });
+    const runtime = await port.resolveRuntime();
+
+    expect(runtime.env).toEqual({ OPENAI_API_KEY: "sk-openai" });
+    expect(runtime.unsetEnv).toEqual(AMBIENT);
+    expect(overrides(runtime.args)).toEqual(apiKeyProvider("https://api.openai.com/v1"));
     await expect(port.signInCommand()).resolves.toBeUndefined();
   });
 
@@ -138,7 +174,7 @@ describe("Codex instance hooks", () => {
       OPENAI_API_KEY: "sk-gateway",
       OPENAI_BASE_URL: "https://gateway.test/",
     });
-    expect(runtime.args).toEqual(apiKeyArgs("https://gateway.test/v1"));
+    expect(overrides(runtime.args)).toEqual(apiKeyProvider("https://gateway.test/v1"));
     expect(runtime.args.join(" ")).not.toContain("sk-gateway");
     await expect(port.signInCommand()).resolves.toBeUndefined();
   });
@@ -152,7 +188,7 @@ describe("Codex instance hooks", () => {
 
     const runtime = await port.resolveRuntime();
 
-    expect(runtime.args).toEqual(apiKeyArgs("https://env.test/v1"));
+    expect(overrides(runtime.args)).toEqual(apiKeyProvider("https://env.test/v1"));
   });
 
   test("an API key instance without its key does not launch", async () => {
@@ -176,22 +212,25 @@ describe("Codex instance hooks", () => {
     }
   }
 
-  test("sharing static config links instructions and skills, never state or credentials", async () => {
-    await writeUserHome();
+  test.skipIf(isWindows)(
+    "sharing static config links instructions and skills, never state or credentials",
+    async () => {
+      await writeUserHome();
 
-    await instance({
-      instanceDir: true,
-      instanceSettings: { shareStaticConfig: true },
-    }).resolveRuntime();
+      await instance({
+        instanceDir: true,
+        instanceSettings: { shareStaticConfig: true },
+      }).resolveRuntime();
 
-    const entries = (await readdir(instanceDir)).sort();
-    expect(entries).toEqual(["AGENTS.md", "config.toml", "rules", "skills"]);
-    const linked = await Promise.all(
-      entries.map(async (entry) => (await lstat(path.join(instanceDir, entry))).isSymbolicLink()),
-    );
-    expect(linked).toEqual([true, false, true, true]);
-    await expect(config()).resolves.toBe(FILE_STORE);
-  });
+      const entries = (await readdir(instanceDir)).sort();
+      expect(entries).toEqual(["AGENTS.md", "config.toml", "rules", "skills"]);
+      const linked = await Promise.all(
+        entries.map(async (entry) => (await lstat(path.join(instanceDir, entry))).isSymbolicLink()),
+      );
+      expect(linked).toEqual([true, false, true, true]);
+      await expect(config()).resolves.toBe(FILE_STORE);
+    },
+  );
 
   test("nothing is shared until the user asks", async () => {
     await writeUserHome();

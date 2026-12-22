@@ -37,8 +37,6 @@ describe("agent provider runtime", () => {
   });
 
   test("gives the built-in Claude and Codex providers their instance settings", async () => {
-    vi.spyOn(OpenCodeBridge.prototype, "start").mockResolvedValue();
-    vi.spyOn(OpenCodeBridge.prototype, "close").mockResolvedValue();
     const disabled = ["claude", "codex", "copilot", "opencode", "pi", "omp"];
     const runtime = await createAgentProviderRuntime({
       paseoHome: await createTempDir("provider-runtime-"),
@@ -48,11 +46,13 @@ describe("agent provider runtime", () => {
       },
     });
 
-    const listed = await runtime.snapshotManager.listProviders({ wait: true });
-    await runtime.shutdown();
-
-    const configurable = listed.filter((entry) => entry.instanceSettings);
-    expect(configurable.map((entry) => entry.provider).sort()).toEqual(["claude", "codex"]);
+    try {
+      const listed = await runtime.snapshotManager.listProviders({ wait: true });
+      const configurable = listed.filter((entry) => entry.instanceSettings);
+      expect(configurable.map((entry) => entry.provider).sort()).toEqual(["claude", "codex"]);
+    } finally {
+      await runtime.shutdown();
+    }
   });
 
   test("closes the bridge when startup fails", async () => {
