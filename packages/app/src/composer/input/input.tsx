@@ -1,4 +1,5 @@
 import {
+  hasSoftwareKeyboard,
   supportsConfigurableComposerSendKeys,
   useHardwareKeyboardPresent,
   useKeyboardFocusSurface,
@@ -76,7 +77,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useAndroidHardwareKeyboardSubmit } from "@/hooks/use-android-hardware-keyboard-submit";
 import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
+import type { HardwareKeyboardSubmitKeys } from "@/native/android-hardware-keyboard-submit.types";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { getIsElectron, isWeb } from "@/constants/platform";
@@ -85,6 +88,7 @@ import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
+import { HardwareKeyboardSubmitScope } from "./hardware-keyboard-submit-scope";
 import { ComposerInputPresentation } from "./presentation";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { convertLinkedPasteToMarkdown } from "@/composer/pasted-text";
@@ -115,6 +119,7 @@ import {
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
+  resolveHardwareKeyboardSubmitChords,
   resolvePromptResetKey,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
@@ -772,7 +777,9 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
     );
   }
   return (
-    <View style={[styles.textInputScrollWrapper, props.fullscreen && styles.fullscreenTextSurface]}>
+    <HardwareKeyboardSubmitScope
+      style={[styles.textInputScrollWrapper, props.fullscreen && styles.fullscreenTextSurface]}
+    >
       <ThemedPromptEditor
         ref={props.editorRef}
         uniProps={props.monospace ? monoPromptAppearance : uiPromptAppearance}
@@ -808,7 +815,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
           {focusHintLabel}
         </Text>
       ) : null}
-    </View>
+    </HardwareKeyboardSubmitScope>
   );
 }
 
@@ -1859,9 +1866,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const hasHardwareKeyboard = useHardwareKeyboardPresent();
-    const shouldHandleKeyPress = supportsConfigurableComposerSendKeys;
+    // Where a touch keyboard exists, the editor's key presses include its Return, which cannot be
+    // told from a hardware one. Android's hardware key source sends there instead, at any width.
+    const shouldHandleKeyPress = supportsConfigurableComposerSendKeys && !hasSoftwareKeyboard;
     const shouldSubmitOnEnter = resolveShouldSubmitOnEnter({
-      supportsConfigurableComposerSendKeys,
+      supportsConfigurableComposerSendKeys: shouldHandleKeyPress,
       hasHardwareKeyboard,
       isElectron: getIsElectron(),
     });
@@ -1871,11 +1880,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isWeb,
     );
 
-    const handleDesktopKeyPress = useCallback(
-      (event: PromptKeyEvent) => {
+    const runComposerKeyPress = useCallback(
+      (event: PromptKeyEvent, submitOnEnter: boolean) => {
         handleDesktopKeyPressImpl(event, {
           onKeyPressCallback,
-          submitOnEnter: shouldSubmitOnEnter,
+          submitOnEnter,
           sendShortcut,
           isAgentRunning,
           onQueue,
@@ -1888,7 +1897,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       },
       [
         onKeyPressCallback,
-        shouldSubmitOnEnter,
         sendShortcut,
         isAgentRunning,
         onQueue,
@@ -1898,6 +1906,22 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleAlternateSendAction,
         handleDefaultSendAction,
       ],
+    );
+
+    const handleDesktopKeyPress = useCallback(
+      (event: PromptKeyEvent) => runComposerKeyPress(event, shouldSubmitOnEnter),
+      [runComposerKeyPress, shouldSubmitOnEnter],
+    );
+
+    // The Android key source has already taken this press from the text control.
+    const handleHardwareKeyboardSubmit = useCallback(
+      (keys: HardwareKeyboardSubmitKeys) => {
+        runComposerKeyPress(
+          { key: "Enter", ...keys, snapshot: readInputSnapshot(), preventDefault: () => {} },
+          true,
+        );
+      },
+      [runComposerKeyPress, readInputSnapshot],
     );
 
     const primaryActionKind = resolvePrimaryActionKind({
@@ -1923,6 +1947,24 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     useIosHardwareKeyboardSubmit({
       isEnabled: isInputFocused && !isSendButtonDisabled,
       onSubmit: handleDefaultSendAction,
+    });
+    // Return confirms dictation and voice mode owns the composer, so neither takes a send chord.
+    const hardwareKeyboardSubmitChords = useMemo(
+      () =>
+        isInputFocused && !isSendButtonDisabled && !isDictating && !isRealtimeVoiceForCurrentAgent
+          ? resolveHardwareKeyboardSubmitChords(sendShortcut)
+          : [],
+      [
+        isInputFocused,
+        isSendButtonDisabled,
+        isDictating,
+        isRealtimeVoiceForCurrentAgent,
+        sendShortcut,
+      ],
+    );
+    useAndroidHardwareKeyboardSubmit({
+      chords: hardwareKeyboardSubmitChords,
+      onSubmit: handleHardwareKeyboardSubmit,
     });
     const submitAccessibilityLabel = resolveSubmitAccessibilityLabel({
       submitButtonAccessibilityLabel,
@@ -2174,10 +2216,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onRenderedLinesChange={setRenderedLines}
             tokenize={tokenize}
             focusHintVisible={
-              !isFullscreen &&
-              supportsConfigurableComposerSendKeys &&
-              !isInputFocused &&
-              !hasLiveText
+              !isFullscreen && shouldHandleKeyPress && !isInputFocused && !hasLiveText
             }
             focusInputKeys={focusInputKeys}
             focusHintLabel={t("composer.input.focusHint", {
