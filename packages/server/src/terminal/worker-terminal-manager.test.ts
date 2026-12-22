@@ -61,6 +61,8 @@ import {
 } from "../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 import { recordAccessError } from "./test-utils/record-access-error.js";
+import { prepareTerminalWorkerRuntime } from "./terminal-worker-runtime.js";
+import { makeTerminalWorkerSources } from "./test-utils/terminal-worker-sources.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
 import { readUnconfirmedTerminalCleanup, reapTerminalWorkers } from "./terminal-worker-reaper.js";
 import {
@@ -3425,7 +3427,11 @@ it("reaps a stranded worker on startup and launches a fresh worker without leaki
   }
 }, 90000);
 
-async function spawnStrandableWorker(input: { socketPath: string; recordId: string }): Promise<{
+async function spawnStrandableWorker(input: {
+  socketPath: string;
+  recordId: string;
+  protocolVersion: number;
+}): Promise<{
   pid: number;
   child: ReturnType<typeof spawn>;
   strand: () => void;
@@ -3460,7 +3466,7 @@ async function spawnStrandableWorker(input: { socketPath: string; recordId: stri
                 sendFrame(socket, {
                   type: "helloAck",
                   pid: process.pid,
-                  protocolVersion: ${TERMINAL_WORKER_PROTOCOL_VERSION},
+                  protocolVersion: ${input.protocolVersion},
                 });
               } else if (msg.type === "listTerminals") {
                 sendFrame(socket, { type: "response", requestId: msg.requestId, ok: true, result: [] });
@@ -3510,7 +3516,7 @@ async function withRegisteredWorker(
   const socketPath = isPlatform("win32")
     ? `\\\\.\\pipe\\paseo-${recordId}`
     : join(paseoHome, "worker.sock");
-  const worker = await spawnStrandableWorker({ socketPath, recordId });
+  const worker = await spawnStrandableWorker({ socketPath, recordId, protocolVersion });
   try {
     const recordPath = writeTerminalWorkerRecord(paseoHome, {
       recordId,
@@ -3582,13 +3588,21 @@ async function withDrainedWorker(
 
 it("keeps waiting on a drained worker record it cannot access, then prunes once it is gone", async () => {
   const paseoHome = createTemporaryHome();
-  const unusedCopy = join(terminalWorkerDirectory(paseoHome), ".tmp-unused-copy");
+  const sources = makeTerminalWorkerSources({ makeDir: createTrackedTempDir });
+  let unusedCopy = "";
   let locked = true;
   let lockedProbes = 0;
   const checkRecordAccess = async (recordPath: string) => {
     if (!locked) return access(recordPath);
-    // Created after the startup prune, so only the prune that follows the wait removes it.
-    mkdirSync(unusedCopy, { recursive: true });
+    if (lockedProbes === 0) {
+      // Prepared after the startup prune, so only the prune that follows the wait removes it.
+      const { runtime } = prepareTerminalWorkerRuntime({
+        paseoHome,
+        paseoVersion: "0.0.0-test",
+        ...sources,
+      });
+      unusedCopy = join(terminalWorkerDirectory(paseoHome), runtime!);
+    }
     lockedProbes += 1;
     throw recordAccessError("EPERM");
   };
