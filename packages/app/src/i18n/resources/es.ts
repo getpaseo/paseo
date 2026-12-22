@@ -2329,9 +2329,11 @@ export const es: TranslationResources = {
       setInfo:
         "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán esta contraseña. Este dispositivo seguirá conectado.",
       setInfoAccessControl:
-        "Una contraseña mantiene activado el control de acceso. Los demás dispositivos remotos se desconectarán de inmediato y necesitarán la contraseña o una invitación. Este dispositivo seguirá conectado.",
+        "Una contraseña mantiene activado el control de acceso. Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la contraseña o una invitación. Este dispositivo seguirá conectado.",
       changeInfo:
         "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán la nueva contraseña. Este dispositivo seguirá conectado.",
+      changeInfoAccessControl:
+        "Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la nueva contraseña o una invitación. Este dispositivo seguirá conectado.",
       removeWarning:
         "Cualquiera con un enlace de emparejamiento o acceso a la red podrá conectarse sin contraseña.",
       removeWarningKeepsAccessControl:
@@ -4026,6 +4028,46 @@ export const es: TranslationResources = {
       loading: "Cargando...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "No se puede actualizar el proveedor",
+      instance: {
+        saveField: "Guardar {{label}}",
+        clear: "Borrar",
+        clearField: "Borrar {{label}}",
+        secretSaved: "Guardado",
+        notSet: "Sin definir",
+        settings: "Ajustes",
+        name: "Nombre",
+        description: "Descripción",
+        optional: "Opcional",
+        namePlaceholder: "p. ej. Trabajo",
+        signInTitle: "Iniciar sesión desde un terminal",
+        command: "comando",
+        copySignInCommand: "Copiar el comando de inicio de sesión",
+        duplicate: "Duplicar",
+        duplicateHint: "Otra copia con sus propios ajustes e inicio de sesión",
+        duplicateProvider: "Duplicar un proveedor",
+        base: "Proveedor",
+        separateFolder: "Carpeta separada",
+        separateFolderHint: "Inicio de sesión y sesiones propias, si el proveedor lo admite",
+        create: "Crear",
+        advanced: "Avanzado",
+        advancedHint: "Se lee de config.json",
+        on: "Activado",
+        off: "Desactivado",
+        launchCommand: "Comando de inicio",
+        defaultValue: "Predeterminado",
+        environment: "Variables de entorno",
+        none: "Ninguna",
+        removeHint: "Lo elimina junto con su carpeta y sus claves guardadas",
+        removeMessage:
+          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. No se puede deshacer.",
+        copyLabel: "Crear una copia",
+        secretRequiredTitle: "Falta {{field}}",
+        secretRequiredDescription:
+          "Introduce {{field}} en Ajustes, más abajo, para terminar la configuración.",
+        removeHintWithoutFolder: "Lo elimina junto con sus claves guardadas",
+        removeMessageWithoutFolder:
+          "Se eliminarán el proveedor y sus claves guardadas. No se puede deshacer.",
+      },
       actions: {
         menu: "{{name}} actions",
         remove: "Remove provider",

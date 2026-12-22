@@ -241,6 +241,7 @@ function createGitHubServiceStub(): ForgeService {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     getCurrentPullRequestStatus: async () => null,
     createPullRequest: async () => ({

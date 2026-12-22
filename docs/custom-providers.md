@@ -1,6 +1,6 @@
 # Custom Provider Configuration
 
-Paseo supports configuring custom agent providers through `config.json` (located at `$PASEO_HOME/config.json`, typically `~/.paseo/config.json`). You can extend built-in providers with different API backends, add ACP-compatible agents, set custom binaries, disable providers, and create multiple profiles for the same underlying provider.
+Paseo supports configuring custom agent providers through `config.json` (located at `$PASEO_HOME/config.json`, typically `~/.paseo/config.json`). You can extend built-in providers with different API backends, add ACP-compatible agents, set custom binaries, disable providers, and run multiple instances of the same underlying provider.
 
 Provider definitions live under `agents.providers` in config.json:
 
@@ -42,7 +42,7 @@ Providers without option handling ignore the record.
 The daemon deep-merges the agent's options over the provider defaults at each
 session launch or resume. Plain objects merge recursively; arrays, scalars, and
 `null` replace the base value. Only the agent's own options are persisted, so edits
-to provider defaults apply on the next launch or resume. A profile inherits its
+to provider defaults apply on the next launch or resume. A derived provider inherits its
 base provider's options unless it sets its own options record.
 
 ```json
@@ -69,7 +69,7 @@ per-agent examples and provider-specific keys.
 - [Z.AI (Zhipu) coding plan](#zai-zhipu-coding-plan)
 - [Alibaba Cloud (Qwen) coding plan](#alibaba-cloud-qwen-coding-plan)
 - [Codex with a custom OpenAI-compatible endpoint](#codex-with-a-custom-openai-compatible-endpoint)
-- [Multiple profiles for the same provider](#multiple-profiles-for-the-same-provider)
+- [Multiple instances of one provider](#multiple-instances-of-one-provider)
 - [Custom binary for a provider](#custom-binary-for-a-provider)
 - [Disabling a provider](#disabling-a-provider)
 - [ACP providers](#acp-providers)
@@ -316,13 +316,33 @@ requires_openai_auth = false
 
 ---
 
-## Multiple profiles for the same provider
+## Multiple instances of one provider
 
-You can create multiple entries that extend the same built-in provider. Each gets its own entry in the provider list with independent credentials, models, and environment.
+Each entry that extends a provider is a **provider instance**, with its own row, name, models, environment and, where the provider supports it, its own sign-in.
 
-"Profile" here means a provider alias, and it is not an **Agent profile** — that is a named bundle of provider, model, mode, thinking option and features, stored under `daemon.agentProfiles`. See [glossary.md](glossary.md) for all four senses of the word.
+### In Settings
 
-Example: two different Anthropic accounts as separate profiles:
+Open a host's **Providers** page and choose **Duplicate a provider**, or **Duplicate** on a provider's page. Pick the provider and name it. **Separate folder** (on by default) gives the instance its own provider state, so it can sign in as another account. The host has to support provider instances; on an older one these controls are hidden.
+
+The instance's page has:
+
+- **Name** and description. Renaming keeps its models and running agents.
+- The settings the provider declares, such as sign-in method, endpoint and keys.
+- **Sign in from a terminal**, when the instance needs its own login: a command to copy and run on the host. Paseo has no in-app sign-in for built-in providers.
+- **Advanced**: whether it has a separate folder, its launch command and environment variable names. Read-only; edit `config.json` to change them.
+- **Remove**, which deletes the entry, its folder and its saved keys.
+
+| What                                  | Where on the host                                        |
+| ------------------------------------- | -------------------------------------------------------- |
+| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`                 |
+| Secret settings, such as API keys     | `$PASEO_HOME/provider-secrets.json`, never `config.json` |
+| The separate folder (`instanceDir`)   | `$PASEO_HOME/providers/<id>/`                            |
+
+Settings come from the provider's instance hooks, so a provider without them (and without `instanceDir` support) shows only its name and the common controls.
+
+### In config.json
+
+Two Anthropic API accounts as separate instances:
 
 ```json
 {
@@ -349,9 +369,9 @@ Example: two different Anthropic accounts as separate profiles:
 }
 ```
 
-Each profile appears as a separate provider in the Paseo app. You can select which one to use when launching an agent.
+Each instance appears as a separate provider in the Paseo app. You pick one when launching an agent.
 
-You can also combine profiles with model overrides to pin specific models per profile:
+Instances can also pin their own models:
 
 ```json
 {
@@ -704,7 +724,7 @@ Example: relabel a discovered model without replacing the full list:
 }
 ```
 
-When an `additionalModels` entry has the same `id` as a discovered model, it updates that model in place.
+When an `additionalModels` entry has the same `id` as a discovered model, it changes only the fields you set. A `label` equal to the `id` keeps the discovered name, so an entry saved from **Add custom model** leaves the model as it was.
 
 #### Thinking options on static ACP models
 
@@ -759,6 +779,8 @@ Every entry under `agents.providers` accepts these fields:
 | `disallowedTools`  | `string[]`                | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)     |
 | `enabled`          | `boolean`                 | No                | Set to `false` to hide the provider (default: `true`)              |
 | `order`            | `number`                  | No                | Sort order in the provider list                                    |
+| `instanceDir`      | `true`                    | No                | Give this instance its own provider state folder                   |
+| `instanceSettings` | `Record<string, JSON>`    | No                | Values for the settings the provider declares. No secrets.         |
 
 ### Model definition
 
@@ -789,6 +811,33 @@ This lets users who already configured Claude Code for Bedrock, OpenRouter, olla
 
 Paseo's effort selector does not inherit `effortLevel` from Claude's settings.json. Select an effort in Paseo to choose a specific value.
 
+### Thinking options on Claude models
+
+For a Claude model ID it does not know, Paseo offers Off and every effort level, and Claude Code rejects a value the model cannot run.
+
+To choose the list yourself, set `thinkingOptions` on the model. The IDs are `off`, `low`, `medium`, `high`, `xhigh`, and `max`. Listing `xhigh` also gives the model the Ultracode toggle on Claude Code 2.1.284 or later.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "claude": {
+        "additionalModels": [
+          {
+            "id": "my-gateway/coder",
+            "label": "Gateway Coder",
+            "thinkingOptions": [
+              { "id": "high", "label": "High", "isDefault": true },
+              { "id": "xhigh", "label": "Extra High" }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
 ### Gotcha: `extends: "claude"` with third-party endpoints
 
 When a custom provider extends `"claude"` but points `ANTHROPIC_BASE_URL` at a non-Anthropic API (Z.AI, Alibaba/Qwen, proxies), the Claude Agent SDK may try to use Anthropic-only server-side tools like `WebSearch`. Third-party APIs don't support these tools, causing errors.
@@ -814,7 +863,7 @@ Use `disallowedTools` to disable unsupported tools:
 
 ### Valid `extends` values
 
-Any registered provider: the built-ins `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`, or a plugin provider's ID. A profile inherits its base's runtime settings, host services, `options` and icon. An unknown base puts only that profile in an error state.
+Any registered provider: the built-ins `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`, or a plugin provider's ID. A derived provider inherits its base's runtime settings, host services, `options` and icon. An unknown base puts only that entry in an error state.
 
 Special value: `acp` — creates a generic ACP provider (requires `command`)
 

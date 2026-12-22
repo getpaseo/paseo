@@ -186,6 +186,8 @@ interface ClientConfigOptions {
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
   password?: string;
   invite?: string;
+  /** Sign in with a key of this login's own, as an invitation always does. */
+  enrollNewKey?: boolean;
 }
 
 interface BaseClientConfigInput {
@@ -213,8 +215,9 @@ function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientC
     reconnect: { enabled: false },
     password: options.password,
     ...(input.deviceKeyStore ? { deviceKeyStore: input.deviceKeyStore } : {}),
-    // Each invitation enrolls its own key: the saved one belongs to the account it already signs in.
-    ...(options.invite ? { invite: options.invite, deviceAuthMode: "enroll" as const } : {}),
+    ...(options.invite ? { invite: options.invite } : {}),
+    // A new login enrolls its own key: the saved one belongs to the account it already signs in.
+    ...(options.invite || options.enrollNewKey ? { deviceAuthMode: "enroll" as const } : {}),
     ...(input.serverId ? { serverId: input.serverId } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.trace ? { trace: options.trace } : {}),
@@ -287,8 +290,6 @@ export interface DaemonProbeResult<TClient extends DaemonProbeClient> {
   client: TClient;
   serverId: string;
   hostname: string | null;
-  /** The daemon took the invitation. An older one admits the connection and leaves it unused. */
-  redeemedInvite: boolean;
 }
 
 export function connectAndProbe(
@@ -308,75 +309,81 @@ export function connectAndProbe(
     "createClient"
   > = defaultDaemonConnectionDependencies,
 ): Promise<DaemonProbeResult<DaemonProbeClient>> {
-  let redeemedInvite = false;
-  const client = deps.createClient({
-    ...config,
-    onInviteConsumed: () => {
-      redeemedInvite = true;
-    },
-  });
+  const client = deps.createClient(config);
 
-  return new Promise<DaemonProbeResult<DaemonProbeClient>>((resolve, reject) => {
-    const timer = setTimeout(() => {
+  return probeClient(client, timeoutMs).then((host) => ({ client, ...host }));
+}
+
+function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
+  const reason = normalizeNonEmptyString(error instanceof Error ? error.message : String(error));
+  const lastError = normalizeNonEmptyString(client.lastError);
+  const legacyAuthFailure = getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
+  const helloRejection =
+    getDaemonHelloRejection(error) ??
+    client.helloRejection ??
+    (legacyAuthFailure
+      ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
+      : null);
+  const authFailureReason = deriveAuthFailureReason(helloRejection);
+  const message = helloRejection
+    ? createHelloRejectedError(helloRejection).message
+    : pickBestReason(reason, lastError);
+  void client.close().catch(() => undefined);
+  return new DaemonConnectionTestError(message, {
+    reason,
+    lastError,
+    helloRejection,
+    authFailureReason,
+  });
+}
+
+/**
+ * Connects `client`, giving up after `timeoutMs` or once `signal` aborts. A client that fails is
+ * closed, and the error says why.
+ */
+export function probeClient(
+  client: DaemonProbeClient,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ serverId: string; hostname: string | null }> {
+  return new Promise((resolve, reject) => {
+    function giveUp(message: string) {
+      settle();
       void client.close().catch(() => undefined);
       reject(
-        new DaemonConnectionTestError("Connection timed out", {
-          reason: "Connection timed out",
+        new DaemonConnectionTestError(message, {
+          reason: message,
           lastError: client.lastError ?? null,
         }),
       );
-    }, timeoutMs);
+    }
+    const abort = () => giveUp("Connection attempt ended");
+    const timer = setTimeout(() => giveUp("Connection timed out"), timeoutMs);
+    function settle() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    }
+    if (signal?.aborted) {
+      abort();
+      return;
+    }
+    signal?.addEventListener("abort", abort, { once: true });
 
     void client
       .connect()
       .then(() => {
-        clearTimeout(timer);
+        settle();
         const serverInfo = client.getLastServerInfoMessage();
         if (!serverInfo) {
-          void client.close().catch(() => undefined);
-          reject(
-            new DaemonConnectionTestError("Missing server info message", {
-              reason: "Missing server info message",
-              lastError: client.lastError ?? null,
-            }),
-          );
+          giveUp("Missing server info message");
           return;
         }
-        resolve({
-          client,
-          serverId: serverInfo.serverId,
-          hostname: serverInfo.hostname,
-          redeemedInvite,
-        });
+        resolve({ serverId: serverInfo.serverId, hostname: serverInfo.hostname });
         return;
       })
       .catch((error) => {
-        clearTimeout(timer);
-        const reason = normalizeNonEmptyString(
-          error instanceof Error ? error.message : String(error),
-        );
-        const lastError = normalizeNonEmptyString(client.lastError);
-        const legacyAuthFailure =
-          getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
-        const helloRejection =
-          getDaemonHelloRejection(error) ??
-          client.helloRejection ??
-          (legacyAuthFailure
-            ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
-            : null);
-        const authFailureReason = deriveAuthFailureReason(helloRejection);
-        const message = helloRejection
-          ? createHelloRejectedError(helloRejection).message
-          : pickBestReason(reason, lastError);
-        void client.close().catch(() => undefined);
-        reject(
-          new DaemonConnectionTestError(message, {
-            reason,
-            lastError,
-            helloRejection,
-            authFailureReason,
-          }),
-        );
+        settle();
+        reject(closeAndDescribeFailure(client, error));
       });
   });
 }
@@ -386,6 +393,7 @@ interface ProbeOptions {
   timeoutMs?: number;
   password?: string;
   invite?: string;
+  enrollNewKey?: boolean;
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];

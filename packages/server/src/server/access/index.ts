@@ -793,6 +793,9 @@ export class AccessService {
         label: provenDevice.label,
         clientType: provenDevice.clientType,
       });
+      if (enrolled.replaced) {
+        this.emit({ kind: "credential_revoked", ...enrolled.replaced });
+      }
       this.emit({ kind: "accounts_changed" });
       return {
         kind: "admitted",

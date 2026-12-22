@@ -727,6 +727,10 @@ export interface DaemonClientConfig {
   closedMessage?: string;
   hostLink?: boolean;
   runtimeGeneration?: number | null;
+  /**
+   * The daemon password. With `deviceAuthMode: "enroll"` it signs in a new key once: a daemon with
+   * accounts admits that key, and later connections send the key alone.
+   */
   password?: string;
   /** Device key store for Ed25519 challenge/proof device authentication. */
   deviceKeyStore?: DeviceKeyStore;
@@ -735,8 +739,8 @@ export interface DaemonClientConfig {
   /** One-time pairing invitation token, cleared once redeemed. */
   invite?: string;
   /**
-   * Which key goes with `invite`. `reuse` (default) sends the daemon's saved key. `enroll` sends a
-   * new one and saves it over the old key once the daemon redeems the invitation, so a device can
+   * Which key goes with `invite` or `password`. `reuse` (default) sends the daemon's saved key.
+   * `enroll` sends a new one and saves it over the old key once the daemon takes it, so a device can
    * move to another account. A store with one key for every daemon always reuses it: replacing that
    * key would sign the client out everywhere else.
    */
@@ -1973,11 +1977,14 @@ export class DaemonClientCore {
   private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
   private pendingInvite: string | undefined;
+  /** `config.password` until it has enrolled a key that signs in without it. */
+  private pendingPassword: string | undefined;
   /**
    * The key sent in this attempt's hello. `serverId` is the daemon the key belongs to, or null for a
    * key made before the daemon said who it is.
    */
   private helloDeviceKey: HelloDeviceKey | null = null;
+  private tookNewLogin = false;
   /** Kept across attempts, so a retried invitation carries the key it was first sent with. */
   private enrollmentKeypair: DeviceKeypair | null = null;
   /** The serverId the daemon at this URL last named in a challenge. */
@@ -2080,6 +2087,7 @@ export class DaemonClientCore {
     this.readSync = this.syncStores.read.bind(this.syncStores);
     this.logger = config.logger ?? consoleLogger;
     this.pendingInvite = normalizePassword(config.invite) ?? undefined;
+    this.pendingPassword = normalizePassword(config.password) ?? undefined;
     this.relaySecurityFloorValue = config.e2ee?.minimumMode;
     this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
     this.logServerId = resolveLogServerId(this.config.url);
@@ -2158,7 +2166,11 @@ export class DaemonClientCore {
   }
 
   private async openConnectionAttempt(
-    trigger: "CONNECT_REQUEST" | "STALE_CONNECT_ON_FOREGROUND" | "HOST_KEY_RETRY",
+    trigger:
+      | "CONNECT_REQUEST"
+      | "STALE_CONNECT_ON_FOREGROUND"
+      | "HOST_KEY_RETRY"
+      | "OPEN_HOST_RETRY",
   ): Promise<void> {
     if (trigger !== "HOST_KEY_RETRY") this.retriedWithHostKey = false;
     // This attempt supersedes any retry the last disconnect scheduled. Left
@@ -2186,7 +2198,7 @@ export class DaemonClientCore {
     );
 
     try {
-      const selected = chooseConnectionAuth(this.config);
+      const selected = chooseConnectionAuth({ ...this.config, password: this.pendingPassword });
       this.helloAuth = selected.helloAuth;
       const baseTransportFactory =
         this.config.transportFactory ??
@@ -9498,7 +9510,9 @@ export class DaemonClientCore {
     const store = this.resolveDeviceKeyStore();
     if (!store) return null;
     const serverId = this.resolvePinnedServerId() ?? this.endpointServerId;
-    const enrolling = this.config.deviceAuthMode === "enroll" && this.pendingInvite !== undefined;
+    const enrolling =
+      this.config.deviceAuthMode === "enroll" &&
+      (this.pendingInvite !== undefined || this.pendingPassword !== undefined);
     if (enrolling && store.perDaemon) {
       this.enrollmentKeypair ??= store.perDaemon.createKeypair();
       return Promise.resolve({ keypair: this.enrollmentKeypair, serverId, enrolling: true });
@@ -10201,12 +10215,34 @@ export class DaemonClientCore {
     );
   }
 
+  /**
+   * An open host admits without checking the password, and names no credential. A daemon too old to
+   * report one omits the field instead.
+   */
+  private passwordEnrolledNothing(serverInfo: ServerInfoStatusPayload): boolean {
+    return (
+      this.helloDeviceKey?.enrolling === true &&
+      this.pendingPassword !== undefined &&
+      serverInfo.currentCredentialId === null
+    );
+  }
+
+  /** The daemon took a new login from this client: it redeemed the invitation or kept a new key. */
+  get signedInAnew(): boolean {
+    return this.tookNewLogin;
+  }
+
   private saveAdmittedDeviceKey(serverInfo: ServerInfoStatusPayload, proved: boolean): void {
     const { serverId } = serverInfo;
     const deviceKey = this.helloDeviceKey;
     if (deviceKey?.serverId !== serverId) return;
     // A new key replaces the saved one only when the daemon took it: proof, then an account.
     if (deviceKey.enrolling && (!proved || serverInfo.currentAccount === undefined)) return;
+    if (deviceKey.enrolling) this.tookNewLogin = true;
+    // Sending the password again would enroll this device anew after it has been revoked.
+    if (deviceKey.enrolling && serverInfo.features?.daemonAccounts === true) {
+      this.pendingPassword = undefined;
+    }
     void this.resolveDeviceKeyStore()
       ?.perDaemon?.saveKeypair(serverId, deviceKey.keypair)
       .catch((error: unknown) => {
@@ -10222,6 +10258,12 @@ export class DaemonClientCore {
     }
     const proved = this.signedChallengeServerId !== null;
     this.signedChallengeServerId = null;
+    if (this.connectionState.status === "connecting" && this.passwordEnrolledNothing(serverInfo)) {
+      // The session runs on a key nothing will keep, so sign in again with the saved one.
+      this.pendingPassword = undefined;
+      void this.openConnectionAttempt("OPEN_HOST_RETRY");
+      return false;
+    }
     // Only an account in server_info shows the daemon redeemed the invitation; an older daemon
     // ignores the field, and the token must stay usable.
     if (
@@ -10231,6 +10273,7 @@ export class DaemonClientCore {
     ) {
       this.pendingInvite = undefined;
       this.sentInviteInHello = false;
+      this.tookNewLogin = true;
       try {
         this.config.onInviteConsumed?.();
       } catch (error) {

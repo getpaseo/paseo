@@ -4,6 +4,7 @@ import { en } from "@/i18n/resources/en";
 import {
   SUPPORTED_CREDENTIAL_KINDS,
   canRecoverWithPassword,
+  describePasswordRejection,
   getHostRefusalActionLabel,
   isPasswordRefusal,
   resolveHostRefusal,
@@ -640,5 +641,29 @@ describe("resolveHostRefusal", () => {
     expect(getHostRefusalActionLabel({ kind: "scan_qr" }, t)).toBe("Scan QR code");
     expect(getHostRefusalActionLabel({ kind: "update_app" }, t)).toBe("Check for updates");
     expect(getHostRefusalActionLabel({ kind: "retry" }, t)).toBe("Retry");
+  });
+});
+
+describe("describePasswordRejection", () => {
+  const t = createTestT();
+
+  it.each([
+    ["incorrect_password", ["password"], "Incorrect password"],
+    ["auth_required", ["invite"], "Invite required"],
+    ["account_revoked", ["invite"], "Access revoked"],
+  ])("says why a password sign-in was refused with %s", (reason, accepts, expected) => {
+    expect(
+      describePasswordRejection({ rejection: { reason, accepts }, hostName: "Dev Box", t }),
+    ).toBe(expected);
+  });
+
+  it("passes on what the host said for a reason the app does not know", () => {
+    expect(
+      describePasswordRejection({
+        rejection: { reason: "on_holiday", accepts: [], message: "Back on Monday" },
+        hostName: "Dev Box",
+        t,
+      }),
+    ).toBe("Message from Dev Box: “Back on Monday”");
   });
 });

@@ -2306,9 +2306,11 @@ export const ar: TranslationResources = {
       setInfo:
         "سيتم قطع اتصال الأجهزة البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور هذه. سيبقى هذا الجهاز متصلًا.",
       setInfoAccessControl:
-        "تُبقي كلمة المرور التحكم في الوصول مفعّلًا. سيتم قطع اتصال الأجهزة البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور أو دعوة. سيبقى هذا الجهاز متصلًا.",
+        "تُبقي كلمة المرور التحكم في الوصول مفعّلًا. تظل الأجهزة التي لديها وصول خاص بها متصلة. سيتم قطع الاتصالات البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور أو دعوة. سيبقى هذا الجهاز متصلًا.",
       changeInfo:
         "سيتم قطع اتصال الأجهزة البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور الجديدة. سيبقى هذا الجهاز متصلًا.",
+      changeInfoAccessControl:
+        "تظل الأجهزة التي لديها وصول خاص بها متصلة. سيتم قطع الاتصالات البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور الجديدة أو دعوة. سيبقى هذا الجهاز متصلًا.",
       removeWarning: "سيتمكن أي شخص لديه رابط اقتران أو وصول إلى الشبكة من الاتصال دون كلمة مرور.",
       removeWarningKeepsAccessControl:
         "يبقى التحكم في الوصول مفعّلًا. ستحتاج الأجهزة الجديدة إلى دعوة.",
@@ -4015,6 +4017,45 @@ export const ar: TranslationResources = {
       loading: "تحميل...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "غير قادر على تحديث الموفر",
+      instance: {
+        saveField: "حفظ {{label}}",
+        clear: "مسح",
+        clearField: "مسح {{label}}",
+        secretSaved: "محفوظ",
+        notSet: "غير معيّن",
+        settings: "الإعدادات",
+        name: "الاسم",
+        description: "الوصف",
+        optional: "اختياري",
+        namePlaceholder: "مثلاً: العمل",
+        signInTitle: "تسجيل الدخول من الطرفية",
+        command: "الأمر",
+        copySignInCommand: "نسخ أمر تسجيل الدخول",
+        duplicate: "تكرار",
+        duplicateHint: "نسخة أخرى بإعداداتها وتسجيل دخولها",
+        duplicateProvider: "تكرار مزوّد",
+        base: "المزوّد",
+        separateFolder: "مجلد منفصل",
+        separateFolderHint: "تسجيل دخول وجلسات خاصة به، إن كان المزوّد يدعم ذلك",
+        create: "إنشاء",
+        advanced: "خيارات متقدمة",
+        advancedHint: "تُقرأ من config.json",
+        on: "مفعّل",
+        off: "متوقف",
+        launchCommand: "أمر التشغيل",
+        defaultValue: "افتراضي",
+        environment: "متغيرات البيئة",
+        none: "لا شيء",
+        removeHint: "يحذفه مع مجلده ومفاتيحه المحفوظة",
+        removeMessage:
+          "سيؤدي هذا إلى حذف المزوّد ومجلده المنفصل ومفاتيحه المحفوظة. لا يمكن التراجع عن ذلك.",
+        copyLabel: "إنشاء نسخة",
+        secretRequiredTitle: "{{field}} مطلوب",
+        secretRequiredDescription: "أدخل {{field}} في الإعدادات أدناه لإكمال الإعداد.",
+        removeHintWithoutFolder: "يحذفه مع مفاتيحه المحفوظة",
+        removeMessageWithoutFolder:
+          "سيؤدي هذا إلى حذف المزود ومفاتيحه المحفوظة. لا يمكن التراجع عن ذلك.",
+      },
       actions: {
         menu: "{{name}} actions",
         remove: "Remove provider",

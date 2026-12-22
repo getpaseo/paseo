@@ -204,7 +204,6 @@ fn input_modes_follow_the_program() {
             mouse_format: MouseFormat::X10,
             alternate_screen: false,
             kitty_keyboard_flags: 0,
-            synchronized_output: false,
         }
     );
     let tracking = |mouse_tracking| InputModes {
@@ -223,10 +222,6 @@ fn input_modes_follow_the_program() {
         focus_reporting: true,
         ..idle
     };
-    let synchronized = InputModes {
-        synchronized_output: true,
-        ..idle
-    };
     let kitty = InputModes {
         kitty_keyboard_flags: 5,
         ..idle
@@ -234,7 +229,6 @@ fn input_modes_follow_the_program() {
     for (enable, disable, modes) in [
         ("?2004h", "?2004l", paste),
         ("?1004h", "?1004l", focus),
-        ("?2026h", "?2026l", synchronized),
         (">5u", "<u", kitty),
         ("?9h", "?9l", tracking(MouseTracking::X10)),
         ("?1000h", "?1000l", tracking(MouseTracking::Normal)),
@@ -250,14 +244,6 @@ fn input_modes_follow_the_program() {
         terminal.write(format!("\x1b[{disable}").as_bytes());
         assert_eq!(terminal.input_modes(), idle, "{disable}");
     }
-}
-
-#[test]
-fn resizing_ends_synchronized_output() {
-    let mut terminal = terminal(20, 3);
-    terminal.write(b"\x1b[?2026h");
-    terminal.resize(30, 3).unwrap();
-    assert!(!terminal.input_modes().synchronized_output);
 }
 
 /// There is no way to reply: the API has no channel back to the pty. What a test

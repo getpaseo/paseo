@@ -93,6 +93,57 @@ export const ProviderConfigFieldSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
+/**
+ * What each setting stands at: the stored value, else the field's declared default, else absent.
+ * Without a prototype, so a key named like an Object property reads as absent.
+ */
+export function effectiveProviderSettings(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  settings: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  return Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    Object.fromEntries(
+      fields.flatMap((field) =>
+        "default" in field && field.default !== undefined ? [[field.key, field.default]] : [],
+      ),
+    ),
+    settings,
+  );
+}
+
+/**
+ * The fields a form shows for these settings: those whose `visibleWhen` condition holds against the
+ * effective values. The daemon and the app both decide it here.
+ */
+export function visibleProviderConfigFields(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  settings: Readonly<Record<string, unknown>>,
+): z.infer<typeof ProviderConfigFieldSchema>[] {
+  const values = effectiveProviderSettings(fields, settings);
+  return fields.filter((field) => {
+    if (!field.visibleWhen) return true;
+    const expected = field.visibleWhen.equals;
+    const actual = values[field.visibleWhen.key];
+    return Array.isArray(expected)
+      ? expected.some((candidate) => candidate === actual)
+      : expected === actual;
+  });
+}
+
+/**
+ * The visible required secret fields with nothing stored. An instance cannot run while there is one.
+ */
+export function missingRequiredSecretFields(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  settings: Readonly<Record<string, unknown>>,
+  isStored: (key: string) => boolean,
+): z.infer<typeof ProviderConfigFieldSchema>[] {
+  return visibleProviderConfigFields(fields, settings).filter(
+    (field) => field.type === "secret" && field.required && !isStored(field.key),
+  );
+}
+
 /** What a client needs to render an instance's settings form. Carries no secret value. */
 export const ProviderInstanceSettingsSnapshotSchema = z.object({
   fields: z.array(ProviderConfigFieldSchema),

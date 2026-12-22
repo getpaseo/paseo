@@ -1,5 +1,4 @@
-import { expect, type Page, type WebSocket } from "@playwright/test";
-import { parseWsJsonFrame } from "./ws-frames";
+import { expect, type Page } from "@playwright/test";
 
 function accessControlSwitch(page: Page) {
   return page.getByRole("switch", { name: "Enable access control" });
@@ -32,41 +31,12 @@ export async function expectPasswordNamedAsWayIn(page: Page): Promise<void> {
   );
 }
 
-interface ServerInfoFrame {
-  message?: { payload?: { status?: unknown } };
-}
-
-/**
- * The app saves a new password and reconnects with it. What follows belongs on that connection, so
- * this resolves once the host on `port` has greeted a new one.
- */
-function reconnected(page: Page, port: number): Promise<void> {
-  return new Promise((resolve) => {
-    function watch(socket: WebSocket) {
-      if (!socket.url().includes(`:${port}`)) return;
-      socket.on("framereceived", ({ payload }) => {
-        const frame = parseWsJsonFrame<ServerInfoFrame>(payload);
-        if (frame?.message?.payload?.status !== "server_info") return;
-        page.off("websocket", watch);
-        resolve();
-      });
-    }
-    page.on("websocket", watch);
-  });
-}
-
-export async function setHostPassword(
-  page: Page,
-  daemon: { port: number },
-  password: string,
-): Promise<void> {
-  const onNewConnection = reconnected(page, daemon.port);
+export async function setHostPassword(page: Page, password: string): Promise<void> {
   await page.getByTestId("devices-password-row").click();
   await page.getByTestId("daemon-password-new-input").fill(password);
   await page.getByTestId("daemon-password-confirm-input").fill(password);
   await page.getByTestId("daemon-password-submit-button").click();
   await expect(page.getByTestId("daemon-password-sheet")).toHaveCount(0);
-  await onNewConnection;
   await expect(page.getByTestId("devices-password-row")).toContainText("Set");
 }
 

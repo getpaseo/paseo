@@ -1927,6 +1927,7 @@ export class ClaudeAgentClient implements AgentClient {
   /** Set by the first probe with a refresh context. From then on only accepted results commit. */
   private hasSnapshotManager = false;
   private activeCatalog: ResolvedClaudeCatalog | null = null;
+  private configuredModels: readonly AgentModelDefinition[] = [];
   private readonly lookupLatestRelease: LatestReleaseLookup;
   private readonly rewindSdk: ClaudeRewindSdk;
   private readonly scheduleImportDescriptors = createImportDescriptorScheduler(
@@ -1965,13 +1966,21 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   private readonly catalogAccess: ClaudeCatalogAccess = {
-    resolveCapabilities: (modelId) => resolveClaudeModelCapabilities(modelId, this.activeCatalog),
+    resolveCapabilities: (modelId) =>
+      resolveClaudeModelCapabilities(modelId, this.activeCatalog, this.configuredModels),
     resolveRuntimeModelId: (runtimeModelId) =>
       resolveClaudeCatalogRuntimeModelId(runtimeModelId, this.activeCatalog?.models),
   };
 
-  resolveConfiguredModel(model: AgentModelDefinition): AgentModelDefinition {
-    return resolveConfiguredClaudeModel(model);
+  declareConfiguredModels(models: readonly AgentModelDefinition[]): void {
+    this.configuredModels = models;
+  }
+
+  resolveConfiguredModel(
+    model: AgentModelDefinition,
+    catalogModels: readonly AgentModelDefinition[],
+  ): AgentModelDefinition {
+    return resolveConfiguredClaudeModel(model, catalogModels);
   }
 
   async createSession(

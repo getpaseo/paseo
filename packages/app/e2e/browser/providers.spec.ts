@@ -6,6 +6,7 @@ import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openCustomModels, removeCustomModel } from "../support/helpers/custom-models";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
+import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -47,6 +48,14 @@ import {
   workspaceSelection,
 } from "../support/helpers/provider-authentication";
 import {
+  chooseProviderSetting,
+  copySignInCommand,
+  duplicateProvider,
+  readConfiguredProvider,
+  readHomeFile,
+  saveProviderText,
+} from "../support/helpers/provider-instances";
+import {
   backToProviderList,
   expectNoUpdateFailure,
   expectRowReadsVersionAndModels,
@@ -57,6 +66,7 @@ import {
   runFailingUpdate,
   updateFailureTest,
 } from "../support/helpers/provider-update-failure";
+import { stripServerFeature } from "../support/helpers/server-features";
 import { getServerId } from "../support/helpers/server-id";
 import {
   expectInstallOpensGuide,
@@ -84,6 +94,8 @@ const PLUGIN_PROVIDER = {
   pluginId: "provider-direct-example",
 } as const;
 
+const INSTANCE_ID = "claude-work";
+const INSTANCE_SECRET = "sk-e2e-instance-secret";
 const IN_FLIGHT_MODEL_ID = "in-flight-model";
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 const MISSING_NOTICE = '[data-testid="provider-detail-missing"]';
@@ -134,12 +146,15 @@ async function expectProviderSource(
     .toBe(source);
 }
 
-async function clickRemoveProviderAndAcceptWarning(page: Page): Promise<Dialog> {
+async function clickRemoveProviderAndAcceptWarning(
+  page: Page,
+  { name, consequence }: { name: string; consequence: string },
+): Promise<Dialog> {
   let warning: Dialog | undefined;
   page.once("dialog", (dialog) => {
     warning = dialog;
-    expect(dialog.message()).toContain(`Remove ${CUSTOM_PROVIDER.name}?`);
-    expect(dialog.message()).toContain("This deletes the provider entry from config.json.");
+    expect(dialog.message()).toContain(`Remove ${name}?`);
+    expect(dialog.message()).toContain(consequence);
     void dialog.accept();
   });
   await page.getByTestId("provider-remove").click();
@@ -348,7 +363,10 @@ test.describe("Provider settings, catalog, and removal", () => {
         await expect(page.getByTestId("provider-remove")).toBeVisible();
         await watchForMissingNotice(page);
         gate.holdNextServerMessage(CONFIG_RESPONSE);
-        await clickRemoveProviderAndAcceptWarning(page);
+        await clickRemoveProviderAndAcceptWarning(page, {
+          name: CUSTOM_PROVIDER.name,
+          consequence: "This deletes the provider entry from config.json.",
+        });
         await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
         await expectProviderSource(client, undefined);
         // Until the removal is answered, the page keeps the provider and the pressed button says so.
@@ -429,6 +447,111 @@ test.describe("Provider settings, catalog, and removal", () => {
       await plugin.cleanup();
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// Provider instances
+// ---------------------------------------------------------------------------
+
+test("duplicates a provider, configures it, renames it and deletes it", async ({ page }) => {
+  test.setTimeout(120_000);
+  // The cleanup below deletes this ID, so this test must be what creates it.
+  expect(await readConfiguredProvider(INSTANCE_ID)).toBeUndefined();
+  const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+    clientIdPrefix: "provider-instances-e2e",
+  });
+  try {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+
+    await test.step("duplicates Claude into its own folder and lands on it", async () => {
+      await duplicateProvider(page, { base: "Claude", name: "Work" });
+      expect(await readConfiguredProvider(INSTANCE_ID)).toEqual({
+        extends: "claude",
+        label: "Work",
+        instanceDir: true,
+      });
+      await expect(page.getByTestId("provider-settings-form")).toBeVisible();
+    });
+
+    await test.step("copies the terminal sign-in command", async () => {
+      await expect(page.getByTestId("provider-sign-in-command")).toContainText("claude auth login");
+      expect(await copySignInCommand(page)).toContain("claude auth login");
+    });
+
+    await test.step("saves a Base URL and a name without losing the key typed beside them", async () => {
+      await chooseProviderSetting(page, {
+        field: "Sign-in method",
+        current: "Claude subscription",
+        next: "API key / custom endpoint",
+      });
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      // The key is setup left to do, said once and by its field's name.
+      await expect(page.getByTestId("provider-error")).toContainText("API key required", {
+        timeout: 30_000,
+      });
+      await expect(page.getByTestId("provider-error")).not.toContainText("missing required");
+      await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
+      const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
+      await apiKey.fill(INSTANCE_SECRET);
+      await saveProviderText(page, { field: "Base URL", value: "https://llm.example.test" });
+      // The new name shows only after everything the Base URL save published has arrived.
+      await saveProviderText(page, { field: "Name", value: "Work account" });
+      await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
+      await expect(apiKey).toHaveValue(INSTANCE_SECRET);
+    });
+
+    await test.step("saves the key, keeping it out of config.json", async () => {
+      await page.getByRole("button", { name: "Save API key", exact: true }).click();
+
+      await expect(page.getByRole("button", { name: "Clear API key", exact: true })).toBeEnabled();
+      await expect(page.getByRole("textbox", { name: "API key", exact: true })).toHaveValue("");
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toMatchObject({
+          label: "Work account",
+          instanceSettings: { authMode: "api_key", baseUrl: "https://llm.example.test" },
+        });
+      expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
+      expect(await readHomeFile("provider-secrets.json")).toContain(INSTANCE_SECRET);
+    });
+
+    await test.step("deletes it with its saved key", async () => {
+      await clickRemoveProviderAndAcceptWarning(page, {
+        name: "Work account",
+        consequence: "its separate folder and its saved keys",
+      });
+      await expect(page.getByTestId("provider-list")).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Work account provider details", exact: true }),
+      ).toHaveCount(0);
+      expect(await readConfiguredProvider(INSTANCE_ID)).toBeUndefined();
+      await expect.poll(() => readHomeFile("provider-secrets.json")).not.toContain(INSTANCE_SECRET);
+    });
+  } finally {
+    await client.patchDaemonConfig({ removeProviders: [INSTANCE_ID] }).catch(() => undefined);
+    await client.close().catch(() => undefined);
+  }
+});
+
+test("offers no provider instances on a host without the feature", async ({ page }) => {
+  await stripServerFeature(page, { port: getE2EDaemonPort(), feature: "providerInstances" });
+  await gotoAppShell(page);
+  await openSettings(page);
+  await openSettingsHost(page, getServerId());
+  await openSettingsHostSection(page, getServerId(), "providers");
+
+  await expect(page.getByTestId("provider-row-claude")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Duplicate a provider" })).toHaveCount(0);
+
+  await openProviderDetail(page, "Claude");
+  await expect(page.getByRole("button", { name: "Diagnostic report" })).toBeVisible();
+  // The host still publishes Claude's settings in its snapshot.
+  await expect(page.getByTestId("provider-settings-form")).toHaveCount(0);
+  await expect(page.getByTestId("provider-duplicate")).toHaveCount(0);
+  await expect(page.getByTestId("provider-advanced")).toHaveCount(0);
 });
 
 // ---------------------------------------------------------------------------

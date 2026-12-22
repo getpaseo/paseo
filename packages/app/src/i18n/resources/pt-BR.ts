@@ -2313,9 +2313,11 @@ export const ptBR: TranslationResources = {
       setInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão desta senha. Este dispositivo permanece conectado.",
       setInfoAccessControl:
-        "Uma senha mantém o controle de acesso ativado. Outros dispositivos remotos desconectam imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
+        "Uma senha mantém o controle de acesso ativado. Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
       changeInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão da nova senha. Este dispositivo permanece conectado.",
+      changeInfoAccessControl:
+        "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
       removeWarning:
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
       removeWarningKeepsAccessControl:
@@ -4008,6 +4010,45 @@ export const ptBR: TranslationResources = {
       loading: "Carregando...",
       addErrorTitle: "Não foi possível adicionar provedor",
       updateErrorTitle: "Não foi possível atualizar provedor",
+      instance: {
+        saveField: "Salvar {{label}}",
+        clear: "Limpar",
+        clearField: "Limpar {{label}}",
+        secretSaved: "Salvo",
+        notSet: "Não definido",
+        settings: "Configurações",
+        name: "Nome",
+        description: "Descrição",
+        optional: "Opcional",
+        namePlaceholder: "ex.: Trabalho",
+        signInTitle: "Entrar pelo terminal",
+        command: "comando",
+        copySignInCommand: "Copiar comando de login",
+        duplicate: "Duplicar",
+        duplicateHint: "Outra cópia com configurações e login próprios",
+        duplicateProvider: "Duplicar um provedor",
+        base: "Provedor",
+        separateFolder: "Pasta separada",
+        separateFolderHint: "Login e sessões próprios, quando o provedor oferece suporte",
+        create: "Criar",
+        advanced: "Avançado",
+        advancedHint: "Lido do config.json",
+        on: "Ativado",
+        off: "Desativado",
+        launchCommand: "Comando de inicialização",
+        defaultValue: "Padrão",
+        environment: "Variáveis de ambiente",
+        none: "Nenhuma",
+        removeHint: "Exclui junto com a pasta e as chaves salvas",
+        removeMessage:
+          "Isso exclui o provedor, a pasta separada e as chaves salvas. Não é possível desfazer.",
+        copyLabel: "Criar uma cópia",
+        secretRequiredTitle: "{{field}} obrigatório",
+        secretRequiredDescription: "Informe {{field}} nas configurações abaixo para concluir.",
+        removeHintWithoutFolder: "Exclui junto com as chaves salvas",
+        removeMessageWithoutFolder:
+          "Isso exclui o provedor e suas chaves salvas. Não pode ser desfeito.",
+      },
       actions: {
         menu: "{{name}} actions",
         remove: "Remove provider",
