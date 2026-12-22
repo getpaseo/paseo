@@ -1,5 +1,10 @@
 import net from "node:net";
 import { execCommand } from "../utils/spawn.js";
+import { applyLaunchWrap } from "../utils/launch-wrap.js";
+import {
+  prepareLifecycleCommand,
+  type PrepareWorktreeLifecycleCommand,
+} from "../utils/worktree.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
 
 const PORT_SCRIPT_TIMEOUT_MS = 10_000;
@@ -19,6 +24,8 @@ export interface AllocateWorkspaceServicePortOptions {
   workspaceId: string;
   branchName: string | null;
   reservedPorts?: ReadonlySet<number>;
+  /** Lets plugins wrap or refuse the port script before it runs; see `command.run.before`. */
+  prepareCommand?: PrepareWorktreeLifecycleCommand;
 }
 
 export async function allocateWorkspaceServicePort(
@@ -32,6 +39,7 @@ export async function allocateWorkspaceServicePort(
       workspaceId: options.workspaceId,
       branchName: options.branchName,
       reservedPorts: options.reservedPorts,
+      prepareCommand: options.prepareCommand,
     });
   }
   if (options.allocation?.range) {
@@ -50,25 +58,37 @@ async function allocatePortFromScript(options: {
   workspaceId: string;
   branchName: string | null;
   reservedPorts: ReadonlySet<number> | undefined;
+  prepareCommand: PrepareWorktreeLifecycleCommand | undefined;
 }): Promise<number> {
+  const prepared = await prepareLifecycleCommand({
+    prepare: options.prepareCommand,
+    command: {
+      command: options.command,
+      env: {
+        PASEO_SCRIPTNAME: options.scriptName,
+        PASEO_WORKSPACE_ID: options.workspaceId,
+        PASEO_BRANCH_NAME: options.branchName ?? "",
+        PASEO_WORKTREE_PATH: options.cwd,
+      },
+    },
+    fail: (message) => new Error(`Service port script '${options.command}' refused: ${message}`),
+  });
+  const launch = applyLaunchWrap(
+    {
+      command: options.command,
+      args: [options.scriptName, options.workspaceId, options.branchName ?? "", options.cwd],
+    },
+    prepared.wrap,
+  );
   let result: { stdout: string; stderr: string };
   try {
-    result = await execCommand(
-      options.command,
-      [options.scriptName, options.workspaceId, options.branchName ?? "", options.cwd],
-      {
-        cwd: options.cwd,
-        envOverlay: {
-          PASEO_SCRIPTNAME: options.scriptName,
-          PASEO_WORKSPACE_ID: options.workspaceId,
-          PASEO_BRANCH_NAME: options.branchName ?? "",
-          PASEO_WORKTREE_PATH: options.cwd,
-        },
-        timeout: PORT_SCRIPT_TIMEOUT_MS,
-        maxBuffer: PORT_SCRIPT_MAX_OUTPUT_BYTES,
-        shell: false,
-      },
-    );
+    result = await execCommand(launch.command, launch.args, {
+      cwd: options.cwd,
+      envOverlay: prepared.env,
+      timeout: PORT_SCRIPT_TIMEOUT_MS,
+      maxBuffer: PORT_SCRIPT_MAX_OUTPUT_BYTES,
+      shell: false,
+    });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`Service port script '${options.command}' failed: ${detail}`, { cause: error });

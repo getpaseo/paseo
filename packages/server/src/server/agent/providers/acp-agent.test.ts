@@ -40,7 +40,7 @@ import {
 } from "./acp-agent.js";
 import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import type { ProcessTerminator, TreeKillTarget } from "../../../utils/tree-kill.js";
 import {

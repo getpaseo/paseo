@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { execSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { build } from "esbuild";
 import { z } from "zod";
@@ -38,7 +39,7 @@ import {
 import { ResolvedInstanceSchema, WorkerInstanceRequestSchema } from "./worker.js";
 import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
 import { createInstanceDirectories } from "./internal/directories.js";
-import { type InstanceSecrets } from "./internal/secrets.js";
+import { createInstanceSecrets, type InstanceSecrets } from "./internal/secrets.js";
 
 const isPosix = process.platform !== "win32";
 let home: string;
@@ -459,34 +460,107 @@ describe("instance port", () => {
           unsetEnv: ["AMBIENT"],
           env: { CLAUDE_CONFIG_DIR: "/instance" },
           args: ["--home", "x"],
-          credentialBindingKey: "key-1",
         }),
       }),
       override: { env: { EXPLICIT: "user" } },
     });
 
     await expect(port.resolveRuntime()).resolves.toEqual({
-      env: { CLAUDE_CONFIG_DIR: "/instance" },
+      env: { CLAUDE_CONFIG_DIR: "/instance", EXPLICIT: "user" },
       unsetEnv: ["AMBIENT"],
       args: ["--home", "x"],
-      credentialBindingKey: "key-1",
     });
   });
 
-  test("runs the sign-in command hook with the resolved launch", async () => {
+  test("the sign-in command is a line that runs as written in the host's shell", async () => {
     const port = makePort({
       hooks: makeHooks({
-        resolveInstance: () => ({ env: { HOME_DIR: "/instance" } }),
+        resolveInstance: () => ({ env: { HOME_DIR: "/a b's" } }),
         signInCommand: (_ctx, resolved) => [
-          "claude",
-          "auth",
-          "login",
-          resolved.env?.HOME_DIR ?? "",
+          `SIGN_IN_HOME=${resolved.env?.HOME_DIR}`,
+          process.execPath,
+          "-e",
+          "process.stdout.write(process.env.SIGN_IN_HOME + process.argv[1])",
+          " $HOME; x",
         ],
       }),
     });
 
-    await expect(port.signInCommand()).resolves.toEqual(["claude", "auth", "login", "/instance"]);
+    const command = await port.signInCommand();
+    const after = `"${process.execPath}" -e "process.stdout.write('|' + (process.env.SIGN_IN_HOME ?? 'unset'))"`;
+
+    // What the line sets ends with the login: the same terminal keeps its own account afterwards.
+    expect(execSync(`${command} && ${after}`, { encoding: "utf8" })).toBe("/a b's $HOME; x|unset");
+  });
+
+  test.runIf(!isPosix)(
+    "offers no sign-in command whose environment cmd.exe cannot scope",
+    async () => {
+      const port = makePort({
+        hooks: makeHooks({ signInCommand: () => ["TOOL_HOME=C:\\a&b", "tool", "login"] }),
+      });
+
+      await expect(port.signInCommand()).resolves.toBeUndefined();
+    },
+  );
+
+  test("never offers the key a rotation is replacing while it builds the sign-in command", async () => {
+    const written = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const port = createInProcessInstancePort({
+      id: "claude-work",
+      baseProvider: "claude",
+      override: { instanceSettings: { authMode: "api_key" } },
+      // Holds the save of the new key after it reached disk, before the port hears it did.
+      storage: {
+        directoryPath: (id) => storage.directoryPath(id),
+        forInstance(id, baseProvider) {
+          const state = storage.forInstance(id, baseProvider);
+          return {
+            ...state,
+            async setSecrets(updates) {
+              await state.setSecrets(updates);
+              if (updates.apiKey !== "sk-new") return;
+              written.resolve();
+              await finish.promise;
+            },
+          };
+        },
+      },
+      hooks: makeHooks({
+        resolveInstance: (ctx) => ({ env: { KEY: ctx.secrets.apiKey ?? "" } }),
+        signInCommand: (_ctx, resolved) => ["tool", "login", resolved.env?.KEY ?? ""],
+      }),
+    });
+    await port.setSecrets({ apiKey: "sk-old" });
+    await port.resolveRuntime();
+
+    const rotating = port.setSecrets({ apiKey: "sk-new" });
+    await written.promise;
+    const command = await port.signInCommand();
+    finish.resolve();
+    await rotating;
+
+    expect(command).toBeUndefined();
+  });
+
+  test("offers no sign-in command that would only change the user's terminal", async () => {
+    const port = makePort({ hooks: makeHooks({ signInCommand: () => ["TOOL_HOME=/work"] }) });
+
+    await expect(port.signInCommand()).resolves.toBeUndefined();
+  });
+
+  test.each([
+    ["as an argument", (secret: string) => ["tool", "login", secret]],
+    ["inside an environment assignment", (secret: string) => [`KEY=${secret}`, "tool", "login"]],
+  ])("never offers a sign-in command that carries a secret %s", async (_where, argv) => {
+    const port = makePort({
+      hooks: makeHooks({ signInCommand: (ctx) => argv(ctx.secrets.apiKey ?? "") }),
+      override: { instanceSettings: { authMode: "api_key" } },
+    });
+    await port.setSecrets({ apiKey: "sk-secret" });
+
+    await expect(port.signInCommand()).resolves.toBeUndefined();
   });
 
   test("hooks see the directory only when the user turned it on, and only visible secrets", async () => {
@@ -525,7 +599,7 @@ describe("instance port", () => {
     expect(seen[1].settings).not.toHaveProperty("apiKey");
   });
 
-  test("an instance without hooks adds nothing to a launch", async () => {
+  test("an instance without hooks adds only what the user set on it", async () => {
     const port = createInProcessInstancePort({
       id: "proxy",
       baseProvider: "claude",
@@ -533,7 +607,11 @@ describe("instance port", () => {
       storage,
     });
 
-    await expect(port.resolveRuntime()).resolves.toEqual({ env: {}, unsetEnv: [], args: [] });
+    await expect(port.resolveRuntime()).resolves.toEqual({
+      env: { ANTHROPIC_BASE_URL: "https://proxy" },
+      unsetEnv: [],
+      args: [],
+    });
     expect(await port.describeSettings()).toBeUndefined();
   });
 
@@ -764,6 +842,56 @@ describe("removing an instance", () => {
       ProviderInstanceConfigurationError,
     );
     await expect(replacement.resolveRuntime()).rejects.toThrow(/removing the previous instance/);
+  });
+
+  test("a directory that was locked is removed by the next claim of the ID, without a restart", async () => {
+    let locked = true;
+    const directories = createInstanceDirectories(home);
+    const flaky = createProviderInstanceStorage({
+      paseoHome: home,
+      directories: {
+        ...directories,
+        remove: async (id) => {
+          if (locked) throw new Error("EBUSY: resource busy");
+          await directories.remove(id);
+        },
+      },
+    });
+    const removed = flaky.forInstance("work", "claude");
+    await removed.setSecrets({ apiKey: "old" });
+    const directory = await removed.ensureDirectory();
+    writeFileSync(path.join(directory, "login"), "stale-login");
+    await expect(removed.retire(async () => {})).rejects.toThrow(/EBUSY/);
+    const replacement = flaky.forInstance("work", "claude");
+    await expect(replacement.readSecrets()).rejects.toThrow(/removing the previous instance/);
+
+    locked = false;
+
+    await expect(replacement.readSecrets()).resolves.toEqual({});
+    expect(existsSync(path.join(directory, "login"))).toBe(false);
+  });
+
+  test("keys that could not be deleted are deleted before a replacement reads them", async () => {
+    let locked = false;
+    const secrets = createInstanceSecrets(home);
+    const flaky = createProviderInstanceStorage({
+      paseoHome: home,
+      secrets: {
+        ...secrets,
+        deleteInstance: async (id) => {
+          if (locked) throw new Error("EBUSY: resource busy");
+          await secrets.deleteInstance(id);
+        },
+      },
+    });
+    const removed = flaky.forInstance("work", "claude");
+    await removed.setSecrets({ apiKey: "old" });
+    locked = true;
+    await expect(removed.retire(async () => {})).rejects.toThrow(/EBUSY/);
+
+    locked = false;
+
+    await expect(flaky.forInstance("work", "claude").readSecrets()).resolves.toEqual({});
   });
 
   test("an ID that now belongs to another provider starts without the old provider's keys and files", async () => {
@@ -1331,7 +1459,7 @@ describe("an instance port over a worker adapter", () => {
 
     await expect(port.resolveRuntime()).rejects.toThrow(/missing required secrets: apiKey/);
 
-    expect(worker.calls.map((call) => call.operation)).toEqual(["context"]);
+    expect(worker.calls.map((call) => call.operation)).not.toContain("resolve");
   });
 
   test("settings the worker rejects are a configuration error and launch nothing", async () => {
@@ -1446,7 +1574,10 @@ describe("an instance runtime client", () => {
     runtime: ProviderInstanceRuntime | undefined;
   }
 
-  function setup() {
+  function setup(
+    resolving: (key: string) => Promise<void> = async () => {},
+    cataloguing: () => Promise<void> = async () => {},
+  ) {
     const retired: AgentClient[] = [];
     const inspections: (ProviderInstanceRuntime | undefined)[] = [];
     const shutdowns: AgentClient[] = [];
@@ -1467,6 +1598,7 @@ describe("an instance runtime client", () => {
           return available;
         },
         async fetchCatalog() {
+          await cataloguing();
           return { models: [], modes: [] };
         },
         installation: {
@@ -1483,6 +1615,9 @@ describe("an instance runtime client", () => {
         async resumeSession(...args) {
           launches.push({ client, runtime });
           return sessions.resumeSession(...args);
+        },
+        retire() {
+          retired.push(client);
         },
         async shutdown() {
           shutdowns.push(client);
@@ -1501,14 +1636,14 @@ describe("an instance runtime client", () => {
           schema: z.object({}),
           fields: [{ type: "secret", key: "apiKey", label: "Key", required: true }],
         },
-        resolveInstance: (ctx) => ({ env: { KEY: ctx.secrets.apiKey ?? "" } }),
+        async resolveInstance(ctx) {
+          const key = ctx.secrets.apiKey ?? "";
+          await resolving(key);
+          return { env: { KEY: key } };
+        },
       },
     });
-    const client = createInstanceRuntimeClient({
-      port,
-      createClient: fakeClient,
-      retire: (replaced) => retired.push(replaced),
-    });
+    const client = createInstanceRuntimeClient({ port, createClient: fakeClient });
     return {
       port,
       client,
@@ -1606,5 +1741,177 @@ describe("an instance runtime client", () => {
     expect(third).toBe(second);
     expect(retired).toEqual([first]);
     expect(shutdowns).toEqual([]);
+  });
+
+  test("retiring the wrapper releases the clients it built without shutting them down", async () => {
+    const { client, port, retired, shutdowns, launches } = setup();
+    await port.setSecrets({ apiKey: "one" });
+    await client.createSession(config);
+
+    client.retire?.();
+
+    expect(retired).toHaveLength(2);
+    expect(retired).toContain(launches[0].client);
+    expect(shutdowns).toEqual([]);
+  });
+
+  test("a client in use when the wrapper is retired is retired once", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { client, port, retired, launches } = setup(undefined, async () => {
+      started.resolve();
+      await release.promise;
+    });
+    await port.setSecrets({ apiKey: "one" });
+    await client.createSession(config);
+    const catalog = client.fetchCatalog({ scope: "global" });
+    await started.promise;
+
+    client.retire?.();
+    release.resolve();
+    await catalog;
+
+    expect(retired.filter((one) => one === launches[0]?.client)).toHaveLength(1);
+  });
+
+  /** Holds the launch that resolves with `held` until released. */
+  function slowLaunch(held: string) {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const harness = setup(async (key) => {
+      if (key !== held) return;
+      started.resolve();
+      await release.promise;
+    });
+    return { ...harness, started: started.promise, release: release.resolve };
+  }
+
+  test("a launch still resolving a replaced secret never replaces the newer client", async () => {
+    const { client, port, retired, launches, started, release } = slowLaunch("old");
+    await port.setSecrets({ apiKey: "old" });
+    const slow = client.createSession(config);
+    await started;
+
+    await port.setSecrets({ apiKey: "new" });
+    await client.createSession(config);
+    release();
+    await slow;
+    await client.createSession(config);
+
+    expect(launches.map((launch) => launch.runtime?.env)).toEqual([
+      { KEY: "new" },
+      { KEY: "new" },
+      { KEY: "new" },
+    ]);
+    expect(new Set(launches.map((launch) => launch.client)).size).toBe(1);
+    expect(retired).toEqual([]);
+  });
+
+  test("a client that a launch builds after the wrapper was retired is released too", async () => {
+    const { client, port, retired, launches, started, release } = slowLaunch("old");
+    await port.setSecrets({ apiKey: "old" });
+    const slow = client.createSession(config);
+    await started;
+
+    client.retire?.();
+    release();
+    await slow;
+
+    expect(retired).toContain(launches[0]?.client);
+  });
+
+  test("a launch still resolving a cleared secret never installs it", async () => {
+    const { client, port, launches, started, release } = slowLaunch("old");
+    await port.setSecrets({ apiKey: "old" });
+    const slow = client.createSession(config);
+    await started;
+
+    await port.setSecrets({ apiKey: null });
+    release();
+
+    await expect(slow).rejects.toThrow(/apiKey/);
+    expect(launches).toEqual([]);
+  });
+});
+
+describe("preparing an instance while its secret changes", () => {
+  /** A port whose `held` hook call for the "old" key waits, recording what preparing wrote for it. */
+  function preparingPort(held: "resolve" | "prepare") {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const resolvedNew = Promise.withResolvers<void>();
+    const written: string[] = [];
+    async function hold(hook: "resolve" | "prepare", key: string) {
+      if (hook !== held || key !== "old") return;
+      started.resolve();
+      await release.promise;
+    }
+    const instance = (id: string) =>
+      createInProcessInstancePort({
+        id,
+        baseProvider: "claude",
+        override: {},
+        storage,
+        hooks: {
+          ...makeSecretHooks(),
+          async resolveInstance(ctx) {
+            await hold("resolve", ctx.secrets.apiKey);
+            if (ctx.secrets.apiKey === "new") resolvedNew.resolve();
+            return {};
+          },
+          async prepareInstance(ctx) {
+            await hold("prepare", ctx.secrets.apiKey);
+            if (ctx.id === "work") written.push(ctx.secrets.apiKey);
+          },
+        },
+      });
+    const port = instance("work");
+    /** Launches another instance from start to finish, over every step a launch takes. */
+    async function launchAnother() {
+      const other = instance("other");
+      await other.setSecrets({ apiKey: "other" });
+      await other.resolveRuntime();
+    }
+    /** Starts a launch with the "old" key, then replaces the key while it is held. */
+    async function replaceKeyMidLaunch() {
+      await port.setSecrets({ apiKey: "old" });
+      const slow = port.resolveRuntime();
+      await started.promise;
+      await port.setSecrets({ apiKey: "new" });
+      return { slow, next: port.resolveRuntime() };
+    }
+    return {
+      replaceKeyMidLaunch,
+      launchAnother,
+      written,
+      resolvedNew: resolvedNew.promise,
+      release: release.resolve,
+    };
+  }
+
+  test("a launch that reaches preparing with a replaced key writes nothing", async () => {
+    const { replaceKeyMidLaunch, written, release } = preparingPort("resolve");
+    const { slow, next } = await replaceKeyMidLaunch();
+    await next;
+
+    release();
+    await slow;
+
+    expect(written).toEqual(["new"]);
+  });
+
+  test("a new key is written after a preparation that was already writing the old one", async () => {
+    const { replaceKeyMidLaunch, launchAnother, written, resolvedNew, release } =
+      preparingPort("prepare");
+    const { slow, next } = await replaceKeyMidLaunch();
+    // The new launch only has to prepare. A whole launch started now cannot finish before it could.
+    await resolvedNew;
+    await launchAnother();
+    expect(written).toEqual([]);
+
+    release();
+    await Promise.all([slow, next]);
+
+    expect(written).toEqual(["old", "new"]);
   });
 });

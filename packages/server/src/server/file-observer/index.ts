@@ -1,5 +1,5 @@
 import type { CreateObservationBackend } from "./internal/contracts.js";
-import { createLinuxBackend } from "./internal/linux.js";
+import { createLinuxBackends } from "./internal/linux.js";
 import { createNativeChangesBackend } from "./internal/native-changes.js";
 import { createNativeRecursiveBackend } from "./internal/native-recursive.js";
 import { createObserverPaths } from "./internal/paths.js";
@@ -78,6 +78,6 @@ export function createFileObserver(): FileObserver {
           host.precision === "changes"
             ? createNativeChangesBackend(host)
             : createNativeRecursiveBackend(host, paths)
-      : (host) => createLinuxBackend(host, paths);
+      : createLinuxBackends(paths);
   return new FileObserverService(createBackend, paths);
 }

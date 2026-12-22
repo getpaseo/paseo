@@ -7,8 +7,11 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
-import { AgentStorage } from "./agent-storage.js";
 import { toAgentPayload } from "./agent-projections.js";
+import {
+  TestAgentStorage as AgentStorage,
+  withHomeAgentStorage,
+} from "../test-utils/agent-storage.js";
 import { AgentTimeline } from "./timeline/index.js";
 import type {
   AgentClient,
@@ -554,19 +557,19 @@ test.each([
     const agentId = "00000000-0000-4000-8000-000000000602";
     const now = new Date().toISOString();
     try {
-      const storage = new AgentStorage(path.join(root, ".paseo", "agents"), createTestLogger());
-      await storage.upsert({
-        id: agentId,
-        provider: "codex",
-        cwd: root,
-        createdAt: now,
-        updatedAt: now,
-        labels: {},
-        lastStatus: "closed",
-        archivedAt: null,
-        persistence,
-      });
-      await storage.flush();
+      await withHomeAgentStorage(path.join(root, ".paseo"), (storage) =>
+        storage.upsert({
+          id: agentId,
+          provider: "codex",
+          cwd: root,
+          createdAt: now,
+          updatedAt: now,
+          labels: {},
+          lastStatus: "closed",
+          archivedAt: null,
+          persistence,
+        }),
+      );
       const ctx = await createDaemonTestContext({
         paseoHomeRoot: root,
         agentClients: createTestAgentClients({
@@ -730,9 +733,13 @@ test.each(["mode", "thinking", "rewind"])(
         expect(runtime.latestSession().branchRequests).toEqual(["user-1"]);
       }
       if (setting === "thinking") {
-        await manager.setAgentThinkingOption(agentId, "high");
-        expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("high");
-        expect(runtime.latestSession().setThinkingLevelRequests).toContain("high");
+        // Editing config on a history-only session evicts it and saves desired config without waking.
+        await manager.applyAgentConfig(agentId, { thinkingOptionId: "high" });
+        expect(
+          runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
+        ).toHaveLength(0);
+        expect(manager.getAgent(agentId)).toBeNull();
+        expect((await storage.get(agentId))?.config?.thinkingOptionId).toBe("high");
       }
       await sendPreparedPromptToAgent({
         agentManager: manager,
@@ -742,24 +749,34 @@ test.each(["mode", "thinking", "rewind"])(
         prompt: "continue",
         sessionMode: "full",
       });
-      expect(
-        runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
-      ).toHaveLength(1);
+      const resumedLaunches = runtime.recordedLaunches.filter(
+        (launch) => launch.session === sessionFile,
+      );
+      expect(resumedLaunches).toHaveLength(1);
+      if (setting === "thinking") {
+        expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("high");
+        expect(resumedLaunches[0]?.thinkingOptionId).toBe("high");
+      }
       expect(manager.getAgent(agentId)?.currentModeId).toBe("full");
+      const resumedSession = runtime
+        .allSessions()
+        .find((session) => session.state.sessionFile === sessionFile);
+      expect(resumedSession).toBeDefined();
+      if (!resumedSession) throw new Error("Expected resumed OMP session");
       // The run reads its timeline before the provider starts the turn.
       await vi.waitFor(() =>
-        expect(runtime.latestSession().prompts).toEqual([
-          expect.objectContaining({ message: "continue" }),
-        ]),
+        expect(resumedSession.prompts).toEqual([expect.objectContaining({ message: "continue" })]),
       );
-      runtime.latestSession().beginTurn();
-      runtime.latestSession().finishTurn();
+      resumedSession.beginTurn();
+      resumedSession.finishTurn();
       await manager.waitForAgentEvent(agentId);
       await manager.archiveAgent(agentId);
       await manager.closeAgent(agentId);
       await ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger });
       const launchesBeforeModeChange = runtime.recordedLaunches.length;
-      await expect(manager.setAgentMode(agentId, "full")).rejects.toThrow("Agent is archived");
+      await expect(manager.applyAgentConfig(agentId, { modeId: "full" })).rejects.toThrow(
+        "Agent is archived",
+      );
       expect(runtime.recordedLaunches).toHaveLength(launchesBeforeModeChange);
     } finally {
       await manager.closeAgent(agentId).catch(() => undefined);
