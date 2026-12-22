@@ -1,237 +1,260 @@
 import { readFileSync } from "node:fs";
+import { createContext, runInContext } from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { pluginRegistry } from "@/plugins/registry";
-import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
-import { getIsLastWorkspaceSelectionHydrated } from "@/stores/navigation-active-workspace-store";
-import { useSessionStore } from "@/stores/session-store";
+import { createAppRuntime } from "./bootstrap-app-runtime";
+import { createPluginAudioOutput } from "./plugins/audio-output";
+import type { PluginCatalogSyncDeps } from "./plugins/catalog-sync";
+import { createPluginClientRuntime } from "./plugins/client-runtime";
+import { PluginRegistry } from "./plugins/registry";
+import { buildDraftStoreKey } from "./stores/draft-keys";
+import { useDraftStore } from "./stores/draft-store";
+import { useWorkspaceLayoutStore } from "./stores/workspace-layout-store";
+import { buildWorkspaceTabPersistenceKey } from "./workspace-tabs/model";
+import { sweepOrphanedWorkspaceDrafts } from "./workspace-tabs/sweep-orphaned-drafts";
 import { clearAsyncStorageStub } from "../test-stubs/async-storage";
 
 const SERVER_ID = "srv-bootstrap-test";
+const WORKSPACE_ID = "ws-bootstrap-test";
 
-type Catalog = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>;
-type Observation = ReturnType<DaemonClient["observeEvents"]>;
-type Observer = Parameters<Observation["subscribe"]>[0];
-
-function parseSource(relativePath: string) {
-  const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
-  return ts.createSourceFile(relativePath, source, ts.ScriptTarget.Latest, true);
-}
-
-function findNamedImportIndex(
-  sourceFile: ts.SourceFile,
-  expectedSpecifier: string,
-  expectedName: string,
-): number {
-  return sourceFile.statements.findIndex((statement) => {
-    if (!ts.isImportDeclaration(statement)) {
-      return false;
-    }
-    if (
-      !ts.isStringLiteral(statement.moduleSpecifier) ||
-      statement.moduleSpecifier.text !== expectedSpecifier
-    ) {
-      return false;
-    }
-    const namedBindings = statement.importClause?.namedBindings;
-    if (!namedBindings || !ts.isNamedImports(namedBindings)) {
-      return false;
-    }
-    return namedBindings.elements.some((element) => element.name.text === expectedName);
-  });
-}
-
-function findTopLevelCallIndex(
-  sourceFile: ts.SourceFile,
-  predicate: (call: ts.CallExpression) => boolean,
-): number {
-  return sourceFile.statements.findIndex(
-    (statement) =>
-      ts.isExpressionStatement(statement) &&
-      ts.isCallExpression(statement.expression) &&
-      predicate(statement.expression),
-  );
-}
-
-function expectEntryCallsStartAppRuntime(
+function executeEntry(
   relativePath: string,
-  expectedSpecifier: string,
-  expectedMountCallee: string,
-) {
-  const sourceFile = parseSource(relativePath);
-  const importIndex = findNamedImportIndex(sourceFile, expectedSpecifier, "startAppRuntime");
-  expect(
-    importIndex,
-    `${relativePath} must import startAppRuntime from ${expectedSpecifier}`,
-  ).toBeGreaterThanOrEqual(0);
+  options: {
+    startAppRuntimeImpl: () => void;
+    mountModule: string;
+  },
+): string[] {
+  const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
+  const transpiled = ts.transpileModule(source, {
+    fileName: relativePath,
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+  }).outputText;
 
-  const startIndex = findTopLevelCallIndex(
-    sourceFile,
-    (call) =>
-      ts.isIdentifier(call.expression) &&
-      call.expression.text === "startAppRuntime" &&
-      call.arguments.length === 0,
-  );
-  expect(startIndex, `${relativePath} must call startAppRuntime() at top level`).toBeGreaterThan(
-    importIndex,
-  );
+  const events: string[] = [];
+  const stubs: Record<string, unknown> = {
+    react: { createElement: () => null },
+    "react-native": {
+      AppRegistry: {
+        registerComponent: (name: string) => {
+          events.push(`mount:${name}`);
+        },
+      },
+    },
+    "expo-router/build/renderRootComponent": {
+      renderRootComponent: () => {
+        events.push("mount:RootApp");
+      },
+    },
+    "./src/native-splash": { keepNativeSplash: () => {} },
+    "./src/watchdog": { startWatchdog: () => {} },
+    "./src/root-app": { RootApp: () => null },
+    "../src/root-app": { RootApp: () => null },
+    "./adapters/unistyles": { UnistylesProvider: () => null },
+    "./src/bootstrap-app-runtime": {
+      startAppRuntime: () => {
+        events.push("startAppRuntime");
+        return options.startAppRuntimeImpl();
+      },
+    },
+    "../src/bootstrap-app-runtime": {
+      startAppRuntime: () => {
+        events.push("startAppRuntime");
+        return options.startAppRuntimeImpl();
+      },
+    },
+  };
 
-  const mountIndex = findTopLevelCallIndex(
-    sourceFile,
-    (call) => call.expression.getText(sourceFile) === expectedMountCallee,
-  );
-  expect(mountIndex, `${relativePath} must mount via ${expectedMountCallee}`).toBeGreaterThan(
-    startIndex,
-  );
+  if (!(options.mountModule in stubs)) {
+    throw new Error(`Missing stub for ${options.mountModule}`);
+  }
+
+  const context = createContext({
+    module: { exports: {} },
+    exports: {},
+    require: (specifier: string) => stubs[specifier] ?? {},
+  });
+  runInContext(transpiled, context);
+  return events;
 }
 
-class FakeCatalogDaemonClient extends DaemonClient {
-  catalogFetches = 0;
-
-  constructor() {
-    super({ url: "ws://unused.test", clientId: "bootstrap-app-runtime-test" });
-  }
-
-  override async getPluginCatalog(): Promise<Catalog> {
-    this.catalogFetches += 1;
-    return [];
-  }
-
-  override async getDaemonConfig(): ReturnType<DaemonClient["getDaemonConfig"]> {
-    return {
-      requestId: "cfg-bootstrap-test",
-      config: { pluginsEnabled: true } as Awaited<
-        ReturnType<DaemonClient["getDaemonConfig"]>
-      >["config"],
+function createTrackingCatalogDeps(): {
+  deps: PluginCatalogSyncDeps;
+  getActiveSubscriptions: () => number;
+} {
+  let activeSubscriptions = 0;
+  const trackSubscription = () => {
+    activeSubscriptions += 1;
+    let unsubscribed = false;
+    return () => {
+      if (unsubscribed) {
+        return;
+      }
+      unsubscribed = true;
+      activeSubscriptions -= 1;
     };
-  }
+  };
 
-  override observeEvents(): Observation {
-    const snapshot = {
-      requestId: "req-bootstrap-test",
-      subscriptionId: "sub-bootstrap-test",
-    };
-    const subscribers = new Set<Observer>();
-    return {
-      subscriptionId: snapshot.subscriptionId,
-      ready: Promise.resolve(snapshot),
-      subscribe: (observer) => {
-        subscribers.add(observer);
-        observer.snapshot(snapshot);
-        return () => {
-          subscribers.delete(observer);
-        };
+  const registry = new PluginRegistry({
+    localeSource: {
+      getLocale: () => "en",
+      subscribe: () => () => {},
+    },
+    version: "1.0.0",
+    createRuntime: createPluginClientRuntime,
+    isExecutionApproved: () => true,
+  });
+
+  return {
+    getActiveSubscriptions: () => activeSubscriptions,
+    deps: {
+      hosts: {
+        getHosts: () => [],
+        subscribeHostList: trackSubscription,
+        subscribeAll: trackSubscription,
+        getClient: () => null,
+        getSnapshot: () => null,
       },
-      release: async () => {
-        subscribers.clear();
+      features: {
+        get: () => null,
+        subscribe: trackSubscription,
       },
-    };
-  }
+      audio: createPluginAudioOutput(),
+      registry,
+      onCatalogChanged: () => {},
+    },
+  };
 }
 
 beforeEach(() => {
   clearAsyncStorageStub();
-  pluginRegistry.removeHost(SERVER_ID);
-  useSessionStore.setState((state) => {
-    const nextSessions = { ...state.sessions };
-    delete nextSessions[SERVER_ID];
-    return { sessions: nextSessions };
-  });
+  useDraftStore.setState({ drafts: {} });
+  useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
-  pluginRegistry.removeHost(SERVER_ID);
-  const runtime = getHostRuntimeStore() as unknown as {
-    hosts: Array<{ serverId: string }>;
-    controllers: Map<string, HostRuntimeController>;
-  };
-  runtime.hosts = runtime.hosts.filter((host) => host.serverId !== SERVER_ID);
-  runtime.controllers.delete(SERVER_ID);
-  useSessionStore.setState((state) => {
-    const nextSessions = { ...state.sessions };
-    delete nextSessions[SERVER_ID];
-    return { sessions: nextSessions };
-  });
+  clearAsyncStorageStub();
+  useDraftStore.setState({ drafts: {} });
+  useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
 });
 
-it("wires both the Expo entry and the GPUI entry through startAppRuntime before mounting", () => {
-  expectEntryCallsStartAppRuntime(
-    "../index.ts",
-    "./src/bootstrap-app-runtime",
-    "renderRootComponent",
-  );
-  expectEntryCallsStartAppRuntime(
-    "../gpui/index.js",
-    "../src/bootstrap-app-runtime",
-    "AppRegistry.registerComponent",
-  );
-});
-
-it("starts plugin catalog sync, orphaned draft sweep, and workspace selection hydration idempotently", async () => {
-  const { startAppRuntime } = await import("./bootstrap-app-runtime");
-  const getItemSpy = vi.spyOn(AsyncStorage, "getItem");
-
-  const fakeClient = new FakeCatalogDaemonClient();
-  const runtime = getHostRuntimeStore() as unknown as {
-    hosts: Array<{ serverId: string; label: string }>;
-    controllers: Map<string, HostRuntimeController>;
-  };
-  const fakeController = {
-    getClient: () => fakeClient,
-    getSnapshot: () => ({
-      connectionStatus: "online",
-      connectionEpoch: 1,
-      client: fakeClient,
-      serverId: SERVER_ID,
-    }),
-    subscribe: () => () => {},
-  } as unknown as HostRuntimeController;
-  runtime.hosts = [...runtime.hosts, { serverId: SERVER_ID, label: "Test Host" }];
-  runtime.controllers.set(SERVER_ID, fakeController);
-
-  useSessionStore.setState((state) => ({
-    sessions: {
-      ...state.sessions,
-      [SERVER_ID]: {
-        serverInfo: {
-          serverId: SERVER_ID,
-          hostname: "test-host",
-          version: "1.0.0",
-          features: { plugins: true },
-        },
-      } as never,
-    },
-  }));
-
-  const stop = startAppRuntime();
-  try {
-    expect(startAppRuntime()).toBe(stop);
-
-    await vi.waitFor(() => {
-      expect(getIsLastWorkspaceSelectionHydrated()).toBe(true);
+it.each([
+  {
+    label: "Expo entry",
+    path: "../index.ts",
+    mountModule: "expo-router/build/renderRootComponent",
+    expectedMountEvent: "mount:RootApp",
+  },
+  {
+    label: "GPUI entry",
+    path: "../gpui/index.js",
+    mountModule: "react-native",
+    expectedMountEvent: "mount:Paseo",
+  },
+])(
+  "$label runs startAppRuntime before mounting and aborts mount when startup throws",
+  ({ path, mountModule, expectedMountEvent }) => {
+    const events = executeEntry(path, {
+      startAppRuntimeImpl: () => () => {},
+      mountModule,
     });
-    expect(getItemSpy).toHaveBeenCalledWith("paseo:orphaned-workspace-drafts-swept");
-    expect(
-      getItemSpy.mock.calls.filter(([key]) => key === "paseo:orphaned-workspace-drafts-swept"),
-    ).toHaveLength(1);
+    expect(events).toEqual(["startAppRuntime", expectedMountEvent]);
+
+    expect(() =>
+      executeEntry(path, {
+        startAppRuntimeImpl: () => {
+          throw new Error("boom");
+        },
+        mountModule,
+      }),
+    ).toThrow("boom");
+  },
+);
+
+it("starts catalog sync, discards only orphaned drafts, and hydrates workspace selection idempotently", async () => {
+  const workspaceKey = buildWorkspaceTabPersistenceKey({
+    serverId: SERVER_ID,
+    workspaceId: WORKSPACE_ID,
+  });
+  if (!workspaceKey) {
+    throw new Error("Expected workspace persistence key");
+  }
+  useWorkspaceLayoutStore.getState().openTab({
+    workspaceKey,
+    target: { kind: "draft", draftId: "open-1" },
+    intent: "new",
+    asTab: true,
+  });
+
+  const openDraftKey = buildDraftStoreKey({
+    serverId: SERVER_ID,
+    agentId: "",
+    draftId: "open-1",
+  });
+  const orphanDraftKey = buildDraftStoreKey({
+    serverId: SERVER_ID,
+    agentId: "",
+    draftId: "orphan-1",
+  });
+  useDraftStore.setState({
+    drafts: {
+      [openDraftKey]: {
+        input: { text: "keep me", attachments: [] },
+        lifecycle: "active",
+        updatedAt: 100,
+        version: 1,
+      },
+      [orphanDraftKey]: {
+        input: { text: "drop me", attachments: [] },
+        lifecycle: "active",
+        updatedAt: 100,
+        version: 1,
+      },
+    },
+  });
+
+  const { deps, getActiveSubscriptions } = createTrackingCatalogDeps();
+  let hydrateCalls = 0;
+  const runtime = createAppRuntime({
+    pluginCatalog: deps,
+    sweepOrphanedWorkspaceDrafts,
+    hydrateLastWorkspaceSelection: async () => {
+      hydrateCalls += 1;
+    },
+  });
+
+  const stop = runtime.start();
+  try {
+    expect(runtime.start()).toBe(stop);
+    expect(getActiveSubscriptions()).toBe(3);
+    expect(hydrateCalls).toBe(1);
 
     await vi.waitFor(() => {
-      expect(fakeClient.catalogFetches).toBe(1);
+      expect(useDraftStore.getState().drafts[orphanDraftKey]).toMatchObject({
+        lifecycle: "abandoned",
+        input: { text: "", attachments: [] },
+      });
+    });
+    expect(useDraftStore.getState().drafts[openDraftKey]).toMatchObject({
+      lifecycle: "active",
+      input: { text: "keep me", attachments: [] },
     });
 
     stop();
-    const restartedStop = startAppRuntime();
+    expect(getActiveSubscriptions()).toBe(0);
+
+    const restartedStop = runtime.start();
     try {
       expect(restartedStop).not.toBe(stop);
-      await vi.waitFor(() => {
-        expect(fakeClient.catalogFetches).toBe(2);
-      });
+      expect(getActiveSubscriptions()).toBe(3);
+      expect(hydrateCalls).toBe(2);
     } finally {
       restartedStop();
     }
+    expect(getActiveSubscriptions()).toBe(0);
   } finally {
     stop();
   }
