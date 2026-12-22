@@ -123,7 +123,9 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
   const epoch = runtimeSnapshot?.connectionEpoch ?? 0;
   const directory = useAccountDirectory(serverId, enabled);
-  const [deviceKey, setDeviceKey] = useState<DeviceKeyState>({ status: "loading" });
+  const [keyRead, setKeyRead] = useState<{ serverId: string; publicKeyB64: string | null } | null>(
+    null,
+  );
 
   useEffect(() => {
     let active = true;
@@ -131,14 +133,22 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
     // when the host lists clients, so no key is a state, not a failure.
     void (async () => {
       const publicKeyB64 = await getAppDeviceKeyStore()
-        .peekPublicKeyB64()
+        .peekPublicKeyB64(serverId)
         .catch(() => null);
-      if (active) setDeviceKey({ status: "ready", publicKeyB64 });
+      if (active) setKeyRead({ serverId, publicKeyB64 });
     })();
     return () => {
       active = false;
     };
-  }, []);
+    // A host saves a new key when it admits this device, so read again after each connection.
+  }, [serverId, epoch]);
+  const deviceKey = useMemo<DeviceKeyState>(
+    () =>
+      keyRead?.serverId === serverId
+        ? { status: "ready", publicKeyB64: keyRead.publicKeyB64 }
+        : { status: "loading" },
+    [keyRead, serverId],
+  );
 
   const statusQuery = useAccessStatus(serverId, enabled);
 
