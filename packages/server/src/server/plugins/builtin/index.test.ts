@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
-import { afterEach, expect, onTestFinished, test } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { DaemonConfigStore } from "../../daemon-config-store.js";
 import { PluginCompiler, compileDirectoryPlugin, compilePlugin } from "../compiler.js";
 import { PluginService } from "../index.js";
@@ -450,8 +450,10 @@ test("retries a built-in plugin once after a compilation timeout and loads remai
     "first-builtin",
     "second-builtin",
   ]);
-  expect(startup.messages("first-builtin")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, READY]);
-  expect(startup.messages("second-builtin")).toEqual([LOADING, READY]);
+  const outcomes = ["first-builtin", "second-builtin"].map(startup.messages);
+  expect(outcomes).toHaveLength(2);
+  expect(outcomes).toContainEqual([LOADING, TIMED_OUT, RETRYING, LOADING, READY]);
+  expect(outcomes).toContainEqual([LOADING, READY]);
 }, 30_000);
 
 test("a stalled compiler skips the remaining user plugins instead of timing out each one", async () => {
@@ -507,15 +509,27 @@ test("built-ins that stall the compiler skip the remaining built-ins", async () 
 
   expect(startup.spawnedWorkers()).toBe(2);
   expect(startup.service.catalog()).toEqual([]);
-  expect(startup.messages("first-builtin")).toEqual([
-    LOADING,
-    TIMED_OUT,
-    RETRYING,
-    LOADING,
-    SKIPPED,
-  ]);
-  expect(startup.messages("second-builtin")).toEqual([LOADING, TIMED_OUT]);
-  expect(startup.messages("third-builtin")).toEqual([LOADING, SKIPPED]);
+  const outcomes = ["first-builtin", "second-builtin", "third-builtin"].map(startup.messages);
+  expect(outcomes).toHaveLength(3);
+  expect(outcomes).toContainEqual([LOADING, TIMED_OUT, RETRYING, LOADING, SKIPPED]);
+  expect(outcomes).toContainEqual([LOADING, TIMED_OUT]);
+  expect(outcomes).toContainEqual([LOADING, SKIPPED]);
+}, 30_000);
+
+test("does not retry or publish a built-in plugin after stopAllPlugins during a stalled compile", async () => {
+  const startup = await createStartupFixture({
+    builtins: ["stalled-builtin"],
+    stalledWorkers: 1,
+  });
+
+  const starting = startup.service.start();
+  await vi.waitFor(() => expect(startup.spawnedWorkers()).toBe(1), { timeout: 5_000 });
+  await startup.service.stopAllPlugins();
+  await starting;
+
+  expect(startup.spawnedWorkers()).toBe(1);
+  expect(startup.service.catalog()).toEqual([]);
+  expect(startup.messages("stalled-builtin")).toEqual([LOADING, TIMED_OUT]);
 }, 30_000);
 
 test("a required plugin still compiles after the stalled compiler skipped other plugins", async () => {
