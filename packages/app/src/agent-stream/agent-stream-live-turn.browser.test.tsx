@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n as testI18n } from "@/i18n/i18next";
 import { AgentStreamView, type AgentStreamViewProps } from "@/agent-stream/view";
 import { estimateInitialStreamItemHeight } from "@/agent-stream/initial-row-estimate";
+import { useAccountDirectory } from "@/accounts";
 import type { ToastApi } from "@/components/toast-host";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -1277,22 +1278,31 @@ describe("AgentStreamView history row renders", () => {
   const HOST = "host-accounts";
   const OWNER = { id: "owner", label: "Robin", avatarRevision: null, service: false };
   const SECOND = { id: "second", label: "Alex", avatarRevision: null, service: false };
-  let publishAccounts: ((snapshot: AccessAccountsSnapshot) => void) | null = null;
+  let publishAccounts: ((accounts: AccessAccountsSnapshot["accounts"]) => void) | null = null;
   let hostRuntime: HostRuntimeStore;
 
   // A host with accounts, whose account list arrives when the test says so.
   beforeEach(async () => {
-    const observeAccessAccounts = ((listener?: (snapshot: AccessAccountsSnapshot) => void) => {
-      publishAccounts = listener ?? null;
+    const observeAccessAccounts: DaemonClient["observeAccessAccounts"] = (listener) => {
+      const subscriptionId = "accounts";
+      type Ready = Awaited<ReturnType<DaemonClient["observeAccessAccounts"]>["ready"]>;
+      let resolveReady: (first: Ready) => void = () => {};
+      const ready = new Promise<Ready>((resolve) => {
+        resolveReady = resolve;
+      });
+      publishAccounts = (accounts) => {
+        listener?.({ accounts });
+        resolveReady({ requestId: "accounts-request", subscriptionId, accounts });
+      };
       return {
-        subscriptionId: "accounts",
-        ready: Promise.resolve(),
+        subscriptionId,
+        ready,
         subscribe: () => () => {},
         release: async () => {
           publishAccounts = null;
         },
       };
-    }) as unknown as DaemonClient["observeAccessAccounts"];
+    };
     hostRuntime = await connectHostRuntime({
       serverId: HOST,
       client: createConnectedHostClient({
@@ -1302,11 +1312,11 @@ describe("AgentStreamView history row renders", () => {
       }),
     });
     globalThis.__PASEO_RENDER_PROFILE_ENABLED__ = true;
-    globalThis.__PASEO_RENDER_PROFILE__ = [];
+    globalThis.__PASEO_RENDER_PROFILE_REASONS__ = {};
     // Runs after the stream is unmounted.
     return () => {
       globalThis.__PASEO_RENDER_PROFILE_ENABLED__ = false;
-      globalThis.__PASEO_RENDER_PROFILE__ = [];
+      globalThis.__PASEO_RENDER_PROFILE_REASONS__ = {};
       hostRuntime.dispose();
       useSessionStore.getState().clearSession(HOST);
     };
@@ -1314,8 +1324,7 @@ describe("AgentStreamView history row renders", () => {
 
   /** How many times a prompt's row has rendered. */
   function promptRowRenders(): number {
-    const samples = globalThis.__PASEO_RENDER_PROFILE__ ?? [];
-    return samples.filter((sample) => sample.id === "StreamRow:user_message").length;
+    return globalThis.__PASEO_RENDER_PROFILE_REASONS__?.["StreamRow:user_message"]?.render ?? 0;
   }
 
   function thread(history: StreamItem[], head: StreamItem[]): AgentStreamViewProps {
@@ -1323,14 +1332,17 @@ describe("AgentStreamView history row renders", () => {
     return { ...props, serverId: HOST, context: { ...props.context, serverId: HOST } };
   }
 
-  async function settle() {
-    await act(() => nextAnimationFrames());
+  /** Reads the same directory stream as the chat, to show when the chat has it. */
+  function AccountCount() {
+    const directory = useAccountDirectory(HOST, true);
+    return <div data-testid="account-count">{directory?.snapshot?.accounts.length ?? 0}</div>;
   }
 
-  async function show(props: AgentStreamViewProps) {
+  function show(props: AgentStreamViewProps) {
     const view = (
       <HostRuntimeStoreProvider store={hostRuntime}>
         <AgentStreamView {...props} />
+        <AccountCount />
       </HostRuntimeStoreProvider>
     );
     if (container?.isConnected) {
@@ -1338,18 +1350,20 @@ describe("AgentStreamView history row renders", () => {
     } else {
       mountStream(view);
     }
-    await settle();
   }
 
   async function receiveAccounts(accounts: AccessAccountsSnapshot["accounts"]) {
     await expect.poll(() => publishAccounts).not.toBeNull();
-    act(() => publishAccounts?.({ accounts }));
-    await settle();
+    act(() => publishAccounts?.(accounts));
+    await expect
+      .element(page.getByTestId("account-count"))
+      .toHaveTextContent(String(accounts.length));
   }
 
   it("keeps mounted history rows when a solo host's account list arrives", async () => {
     const prompt = userPrompt("u1", "Fix webhook timeout");
-    await show(thread([prompt, assistantReply("a1", "Done.")], []));
+    show(thread([prompt, assistantReply("a1", "Done.")], []));
+    await expect.poll(() => container.textContent).toContain("Done.");
     const rendersOnMount = promptRowRenders();
     expect(rendersOnMount).toBeGreaterThan(0);
 
@@ -1361,13 +1375,14 @@ describe("AgentStreamView history row renders", () => {
   it("keeps mounted history rows while the live turn grows", async () => {
     // The only prompt is in history, so every prompt row render counted here is a history row.
     const history = [userPrompt("u1", "Fix webhook timeout"), assistantReply("a1", "Done.")];
-    await show(thread(history, [assistantReply("a2", "Looking.")]));
+    show(thread(history, [assistantReply("a2", "Looking.")]));
+    await expect.poll(() => container.textContent).toContain("Looking.");
     await receiveAccounts([OWNER]);
     const rendersBeforeGrowth = promptRowRenders();
     expect(rendersBeforeGrowth).toBeGreaterThan(0);
 
-    await show(thread(history, [assistantReply("a2", "Looking. Found")]));
-    await show(thread(history, [assistantReply("a2", "Looking. Found it.")]));
+    show(thread(history, [assistantReply("a2", "Looking. Found")]));
+    show(thread(history, [assistantReply("a2", "Looking. Found it.")]));
 
     await expect.poll(() => container.textContent).toContain("Found it.");
     expect(promptRowRenders()).toBe(rendersBeforeGrowth);
@@ -1375,10 +1390,11 @@ describe("AgentStreamView history row renders", () => {
 
   it("estimates a collapsed long prompt at the height its row draws", async () => {
     const prompt = userPrompt("u1", "Check the retry limit.\n\n".repeat(60));
-    await show(thread([prompt], []));
-    const row = container.querySelector('[data-testid="user-message"]');
-    const gapToNextRow = 16;
-    const drawn = (row?.getBoundingClientRect().height ?? 0) + gapToNextRow;
+    show(thread([prompt, assistantReply("a1", "Done.")], []));
+    await expect.poll(() => container.textContent).toContain("Done.");
+    const rowTop = (testId: string) =>
+      page.getByTestId(testId).element().getBoundingClientRect().top;
+    const drawn = rowTop("assistant-message") - rowTop("user-message");
 
     const estimate = estimateInitialStreamItemHeight(prompt, STREAM_FRAME_STYLE.width) ?? 0;
 
@@ -1390,11 +1406,12 @@ describe("AgentStreamView history row renders", () => {
       ...userPrompt("u1", "Fix webhook timeout"),
       author: { accountId: "second", label: "Alex" },
     };
-    await show(thread([prompt, assistantReply("a1", "Done.")], []));
+    show(thread([prompt, assistantReply("a1", "Done.")], []));
+    await expect.poll(() => container.textContent).toContain("Done.");
     expect(container.textContent).not.toContain("Alex");
 
     await receiveAccounts([OWNER, SECOND]);
 
-    expect(container.textContent).toContain("Alex");
+    await expect.poll(() => container.textContent).toContain("Alex");
   });
 });
