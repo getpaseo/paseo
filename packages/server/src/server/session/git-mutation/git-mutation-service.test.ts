@@ -158,52 +158,6 @@ afterEach(() => {
 });
 
 describe("checkoutExistingBranch", () => {
-  test("rejects an unsafe branch ref before touching git", async () => {
-    const { service } = buildService();
-    await expect(service.checkoutExistingBranch("/tmp/nope", "bad branch")).rejects.toThrow(
-      /Invalid branch/,
-    );
-  });
-
-  test.each(["fix/#123-login", "feat/c++", "user@host", "исправление"])(
-    "switches to the Git-valid branch %s",
-    async (branch) => {
-      const dir = initRepo(branch);
-      const { service } = buildService({ resolution: { kind: "local", name: branch } });
-      await service.checkoutExistingBranch(dir, branch);
-      expect(
-        execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: dir }).toString().trim(),
-      ).toBe(branch);
-    },
-  );
-
-  test.each(["-f", "--orphan", "a..b", "a@{1}", "a~1", "a^", "a:b", "a?", "a*", "a[b", "a\\b"])(
-    "refuses %s, which Git does not accept as a branch name",
-    async (branch) => {
-      const { service } = buildService();
-      await expect(service.checkoutExistingBranch("/tmp/nope", branch)).rejects.toThrow(
-        /Invalid branch/,
-      );
-    },
-  );
-
-  test.each(["a\nb", "a/", "/a", "a//b", ".a", "a/.b", "a.lock", "a.lock/b", "a.", "@", ""])(
-    "refuses the malformed branch name %j",
-    async (branch) => {
-      const { service } = buildService();
-      await expect(service.checkoutExistingBranch("/tmp/nope", branch)).rejects.toThrow(
-        /Invalid branch/,
-      );
-    },
-  );
-
-  test("refuses a branch that resolves to an option-like name", async () => {
-    const { service } = buildService({ resolution: { kind: "local", name: "-f" } });
-    await expect(service.checkoutExistingBranch("/tmp/nope", "origin/-f")).rejects.toThrow(
-      "Invalid branch: -f",
-    );
-  });
-
   test("rejects when the branch does not resolve", async () => {
     const { service } = buildService({ resolution: { kind: "not-found" } });
     await expect(service.checkoutExistingBranch("/tmp/nope", "missing")).rejects.toThrow(
@@ -228,14 +182,22 @@ describe("checkoutExistingBranch", () => {
     );
   });
 
-  test("checks out the branch and invalidates github (real repo)", async () => {
-    const dir = initRepo("feature");
+  test.each([
+    "feature",
+    "fix/#123-login",
+    "feat/c++",
+    "user@host",
+    "исправление",
+    "fix/\u0080x",
+    "release,1",
+  ])("checks out %s and invalidates github", async (branch) => {
+    const dir = initRepo(branch);
     const { service, snapshotCalls, invalidateCalls } = buildService({
-      resolution: { kind: "local", name: "feature" },
+      resolution: { kind: "local", name: branch },
     });
-    const result = await service.checkoutExistingBranch(dir, "feature");
+    const result = await service.checkoutExistingBranch(dir, branch);
     expect(result.source).toBe("local");
-    expect(headBranch(dir)).toBe("feature");
+    expect(headBranch(dir)).toBe(branch);
     expect(invalidateCalls).toEqual([{ cwd: dir }]);
     expect(snapshotCalls).toContainEqual({
       method: "getSnapshot",
@@ -269,11 +231,11 @@ describe("checkoutExistingBranch", () => {
 });
 
 describe("createBranchFromBase", () => {
-  test("rejects an unsafe new-branch ref before touching git", async () => {
+  test("rejects an unsafe new-branch ref before checkout", async () => {
     const { service } = buildService({ resolution: { kind: "local", name: "main" } });
     await expect(
       service.createBranchFromBase({
-        cwd: "/tmp/nope",
+        cwd: initRepo(),
         baseBranch: "main",
         newBranchName: "bad x",
       }),
@@ -283,7 +245,7 @@ describe("createBranchFromBase", () => {
   test("rejects when the base branch does not resolve", async () => {
     const { service } = buildService({ resolution: { kind: "not-found" } });
     await expect(
-      service.createBranchFromBase({ cwd: "/tmp/nope", baseBranch: "main", newBranchName: "feat" }),
+      service.createBranchFromBase({ cwd: initRepo(), baseBranch: "main", newBranchName: "feat" }),
     ).rejects.toThrow(/Base branch not found: main/);
   });
 
@@ -293,7 +255,7 @@ describe("createBranchFromBase", () => {
       branchExists: true,
     });
     await expect(
-      service.createBranchFromBase({ cwd: "/tmp/nope", baseBranch: "main", newBranchName: "feat" }),
+      service.createBranchFromBase({ cwd: initRepo(), baseBranch: "main", newBranchName: "feat" }),
     ).rejects.toThrow(/Branch already exists: feat/);
   });
 
@@ -304,7 +266,7 @@ describe("createBranchFromBase", () => {
       isDirty: true,
     });
     await expect(
-      service.createBranchFromBase({ cwd: "/tmp/nope", baseBranch: "main", newBranchName: "feat" }),
+      service.createBranchFromBase({ cwd: initRepo(), baseBranch: "main", newBranchName: "feat" }),
     ).rejects.toThrow(/uncommitted changes/);
   });
 

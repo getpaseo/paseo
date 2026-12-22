@@ -2,6 +2,7 @@ import type pino from "pino";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import {
   checkoutResolvedBranch,
+  assertCheckoutBranchName,
   type CheckoutExistingBranchResult,
   type GitMutationRefreshReason,
 } from "../../../utils/checkout-git.js";
@@ -11,7 +12,6 @@ import {
   withManagedGitDiscoveryCeiling,
 } from "../../../utils/managed-workspace.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
-import { assertSafeGitBranchName } from "../../worktree-session.js";
 
 /**
  * The git branch / working-tree mutation primitives a client session performs on a
@@ -103,13 +103,10 @@ export function createGitMutationService(deps: {
 
   return {
     async checkoutExistingBranch(cwd, branch) {
-      assertSafeGitBranchName(branch, "branch");
       const resolution = await workspaceGitService.validateBranchRef(cwd, branch);
       if (resolution.kind === "not-found") {
         throw new Error(`Branch not found: ${branch}`);
       }
-      // Resolution strips prefixes, so "origin/-f" arrives here as "-f".
-      assertSafeGitBranchName(resolution.name, "branch");
       await ensureCleanWorkingTree(cwd);
       const context =
         paseoHome && (await resolveManagedWorkspaceScopeAsync(cwd, paseoHome))
@@ -125,8 +122,7 @@ export function createGitMutationService(deps: {
     },
 
     async createBranchFromBase({ cwd, baseBranch, newBranchName }) {
-      assertSafeGitBranchName(baseBranch, "base branch");
-      assertSafeGitBranchName(newBranchName, "new branch");
+      await assertCheckoutBranchName(cwd, newBranchName, "new branch");
 
       const baseResolution = await workspaceGitService.validateBranchRef(cwd, baseBranch);
       if (baseResolution.kind === "not-found") {

@@ -137,20 +137,6 @@ export function assertSafeGitRef(ref: string, label: string): void {
   }
 }
 
-// Follows git check-ref-format, so branches Git accepts can be switched to. A leading "-" is refused
-// because Git would read the name as an option.
-export function assertSafeGitBranchName(name: string, label: string): void {
-  const isValid =
-    name.length > 0 &&
-    name !== "@" &&
-    !/[\p{Cc} ~^:?*[\\]/u.test(name) &&
-    !/^-|\.\.|@\{|\.$/.test(name) &&
-    name.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"));
-  if (!isValid) {
-    throw new Error(`Invalid ${label}: ${name}`);
-  }
-}
-
 export async function handlePaseoWorktreeListRequest(
   dependencies: {
     emit: EmitSessionMessage;
