@@ -6166,7 +6166,6 @@ describe("agent config setters", () => {
     return {
       waitForAgentClose: vi.fn().mockResolvedValue(undefined),
       getAgent: vi.fn(() => ({ id: "agent-1" })),
-      assertSettingsMutationAllowedDuringSwitch: vi.fn(),
       waitForProviderSwitchUnlessAborted: vi.fn(async () => undefined),
       ...overrides,
     };
@@ -6177,7 +6176,7 @@ describe("agent config setters", () => {
     const notice = { type: "info", message: "Switched to plan mode" } as const;
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ setAgentMode: vi.fn().mockResolvedValue(notice) }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(notice) }),
     });
 
     await session.handleMessage({
@@ -6206,7 +6205,7 @@ describe("agent config setters", () => {
     const session = createSessionForTest({
       messages,
       agentManager: liveAgentManager({
-        setAgentMode: vi.fn().mockRejectedValue(new Error("mode boom")),
+        applyAgentConfig: vi.fn().mockRejectedValue(new Error("mode boom")),
       }),
     });
 
@@ -6242,7 +6241,7 @@ describe("agent config setters", () => {
     const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ setAgentModel: vi.fn().mockResolvedValue(undefined) }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(null) }),
     });
 
     await session.handleMessage({
@@ -6265,7 +6264,7 @@ describe("agent config setters", () => {
     const session = createSessionForTest({
       messages,
       agentManager: liveAgentManager({
-        setAgentModel: vi.fn().mockRejectedValue(new Error("model boom")),
+        applyAgentConfig: vi.fn().mockRejectedValue(new Error("model boom")),
       }),
     });
 
@@ -6301,7 +6300,7 @@ describe("agent config setters", () => {
     const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ setAgentOptions: vi.fn().mockResolvedValue(undefined) }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(null) }),
     });
 
     await session.handleMessage({
@@ -6325,7 +6324,7 @@ describe("agent config setters", () => {
     const session = createSessionForTest({
       messages,
       agentManager: liveAgentManager({
-        setAgentOptions: vi.fn().mockRejectedValue(new Error("feature boom")),
+        applyAgentConfig: vi.fn().mockRejectedValue(new Error("feature boom")),
       }),
     });
 
@@ -6363,9 +6362,7 @@ describe("agent config setters", () => {
     const notice = { type: "warning", message: "Thinking budget reduced" } as const;
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({
-        setAgentThinkingOption: vi.fn().mockResolvedValue(notice),
-      }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(notice) }),
     });
 
     await session.handleMessage({
@@ -6394,7 +6391,7 @@ describe("agent config setters", () => {
     const session = createSessionForTest({
       messages,
       agentManager: liveAgentManager({
-        setAgentThinkingOption: vi.fn().mockRejectedValue(new Error("thinking boom")),
+        applyAgentConfig: vi.fn().mockRejectedValue(new Error("thinking boom")),
       }),
     });
 

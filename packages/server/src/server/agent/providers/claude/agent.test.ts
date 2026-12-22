@@ -2751,7 +2751,7 @@ describe("ClaudeAgentSession features", () => {
         agentId,
         { workspaceId: undefined },
       );
-      await manager.setAgentOptions(agentId, { fast_mode: true });
+      await manager.applyAgentConfig(agentId, { options: { fast_mode: true } });
       await manager.closeAgent(agentId);
       await manager.flush();
       await storage.flush();
