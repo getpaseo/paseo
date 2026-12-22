@@ -37,11 +37,11 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function explorer(directories = new Map([[".", directory(".", ["docs"])]])) {
+function explorer() {
   const updates: AgentFileExplorerState[] = [];
   let state: AgentFileExplorerState = {
     listingGeneration: 0,
-    directories,
+    directories: new Map([[".", directory(".", ["docs"])]]),
     isLoading: false,
     lastError: null,
     pendingRequest: null,
@@ -83,23 +83,6 @@ function explorer(directories = new Map([[".", directory(".", ["docs"])]])) {
 }
 
 describe("directory listings across Refresh", () => {
-  it("keeps cached root and expanded listings and skips uncached and collapsed folders", () => {
-    const root = directory(".", ["docs", "assets"]);
-    const docs = directory("docs", ["guide.md"]);
-    const cache = new Map([
-      [".", root],
-      ["docs", docs],
-      ["assets", directory("assets", ["logo.png"])],
-    ]);
-    const model = explorer(cache);
-
-    model.refresh([".", "docs", "uncached"]);
-
-    expect(model.state().directories.size).toBe(2);
-    expect(model.state().directories.get(".")).toBe(root);
-    expect(model.state().directories.get("docs")).toBe(docs);
-  });
-
   it.each(["before", "after"])(
     "reports a failed expansion %s another folder loads",
     async (order) => {
@@ -304,9 +287,13 @@ describe("directory listings across Refresh", () => {
     const docs = directory("docs", ["guide.md"]);
     await model.load("docs", Promise.resolve(docs));
     await model.load("assets", Promise.resolve(directory("assets", ["logo.png"])));
-    model.refresh([".", "docs"]);
+    const root = model.state().directories.get(".");
+    model.refresh([".", "docs", "uncached"]);
 
-    expect(model.state().directories.get("docs")).toEqual(docs);
+    expect(model.state().directories.size).toBe(2);
+    expect(model.state().directories.get(".")).toBe(root);
+    expect(model.state().directories.get("docs")).toBe(docs);
+    expect(model.state().directories.has("uncached")).toBe(false);
     expect(model.state().directories.has("assets")).toBe(false);
     expect(model.state().currentPath).toBe(".");
     expect(model.state().history).toEqual(["."]);
