@@ -1,4 +1,4 @@
-import { type BigIntStats, type Dirent, type FSWatcher, watch } from "node:fs";
+import { type BigIntStats, type Dirent, type FSWatcher, type Stats, watch } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import type {
@@ -83,7 +83,7 @@ const watchDirectory: WatchDirectory = (directory, listener) => watch(directory,
 export interface LinuxBackendFs {
   statDirectory(path: string): Promise<BigIntStats>;
   /** Rejects when the path of a native event no longer exists. */
-  statEntry(path: string): Promise<unknown>;
+  statEntry(path: string): Promise<Stats>;
   readDirectory(path: string): Promise<Dirent[]>;
 }
 
@@ -101,20 +101,14 @@ export interface LinuxBackendOptions {
 /** Creates the backends for the roots of one observer, which share one fs budget. */
 export function createLinuxBackends(
   paths: ObserverPaths,
-  { fsLimits, ...options }: LinuxBackendOptions & { fsLimits?: FsBudgetLimits } = {},
+  {
+    fsLimits,
+    observe = watchDirectory,
+    ...options
+  }: LinuxBackendOptions & { fsLimits?: FsBudgetLimits; observe?: WatchDirectory } = {},
 ): CreateObservationBackend {
   const budget = createFsBudget(fsLimits);
-  return (host) => createLinuxBackend(host, paths, budget, watchDirectory, options);
-}
-
-export function createLinuxBackend(
-  host: ObservationHost,
-  paths: ObserverPaths,
-  budget: FsBudget,
-  observe: WatchDirectory = watchDirectory,
-  options: LinuxBackendOptions = {},
-): ObservationBackend {
-  return new LinuxBackend(host, paths, budget, observe, options);
+  return (host) => new LinuxBackend(host, paths, budget, observe, options);
 }
 
 class LinuxBackend implements ObservationBackend {
