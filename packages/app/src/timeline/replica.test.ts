@@ -1,6 +1,9 @@
 import { createStreamPresentation } from "@/agent-stream/presentation";
 import { DatabaseSync } from "node:sqlite";
-import { createInitDeferred, getInitKey } from "@/utils/agent-initialization";
+import {
+  createSetAgentInitializing,
+  fetchWithAgentInitialization,
+} from "@/hooks/use-agent-initialization";
 import { createDeferred } from "@/test-utils/deferred";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import {
@@ -151,6 +154,44 @@ function createOwner(
   });
 }
 
+function projectedPage(input: {
+  direction: "after" | "tail";
+  epoch: string;
+  startSeq: number;
+  endSeq: number;
+  maxSeq: number;
+  hasNewer: boolean;
+  entries: TimelineResponsePayload["entries"];
+}): TimelineResponsePayload {
+  return {
+    requestId: `${input.direction}-${input.startSeq}-${input.endSeq}`,
+    agentId: AGENT_ID,
+    agent: null,
+    direction: input.direction,
+    projection: "projected",
+    reset: false,
+    epoch: input.epoch,
+    window: { minSeq: 1, maxSeq: input.maxSeq, nextSeq: input.maxSeq + 1 },
+    startCursor: { epoch: input.epoch, seq: input.startSeq },
+    endCursor: { epoch: input.epoch, seq: input.endSeq },
+    entries: input.entries,
+    error: null,
+    hasNewer: input.hasNewer,
+    hasOlder: input.startSeq > 1,
+    staleCursor: false,
+    gap: false,
+  };
+}
+
+/** The replies on screen: restored history followed by the live head. */
+function shownAssistantTexts(): string[] {
+  const session = useSessionStore.getState().sessions[SERVER_ID];
+  return [
+    ...(session?.agentStreamTail.get(AGENT_ID) ?? []),
+    ...(session?.agentStreamHead.get(AGENT_ID) ?? []),
+  ].flatMap((entry) => (entry.kind === "assistant_message" ? [entry.text] : []));
+}
+
 function applySynced(agentId: string, seq: number): void {
   useSessionStore.getState().applyAgentTimelineResponseState(SERVER_ID, agentId, {
     items: [item(`network-${agentId}`, "network", seq)],
@@ -227,16 +268,7 @@ describe("viewed timeline persistence", () => {
         staleCursor: false,
         gap: false,
       });
-      const replyTexts = () => {
-        const session = useSessionStore.getState().sessions[SERVER_ID];
-        return [
-          ...(session?.agentStreamTail.get(AGENT_ID) ?? []),
-          ...(session?.agentStreamHead.get(AGENT_ID) ?? []),
-        ]
-          .filter((entry) => entry.kind === "assistant_message")
-          .map((entry) => entry.text);
-      };
-      expect.soft(replyTexts()).toEqual([complete]);
+      expect.soft(shownAssistantTexts()).toEqual([complete]);
       owner.applyStreamEvent(AGENT_ID, {
         event: { type: "turn_completed", provider: "codex" } as AgentStreamEventPayload,
         seq: 7,
@@ -244,7 +276,7 @@ describe("viewed timeline persistence", () => {
         timestamp: new Date("2026-08-26T10:00:03.000Z"),
       });
       owner.flushStreamAgent(AGENT_ID);
-      expect.soft(replyTexts()).toEqual([complete]);
+      expect.soft(shownAssistantTexts()).toEqual([complete]);
     } finally {
       owner.dispose();
     }
@@ -376,8 +408,8 @@ describe("viewed timeline persistence", () => {
       prepareAgent: async () => undefined,
     });
 
-    const routePreparation = replica.prepare(AGENT_ID);
-    const ownerPreparation = replica.prepare(AGENT_ID);
+    const routePreparation = replica.prepare(AGENT_ID).done;
+    const ownerPreparation = replica.prepare(AGENT_ID).done;
     release(cachedTimeline());
     await Promise.all([routePreparation, ownerPreparation]);
 
@@ -399,7 +431,7 @@ describe("viewed timeline persistence", () => {
     const isRestored = () =>
       hasRestoredCachedTimeline(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID);
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     expect(isRestored()).toBe(false);
     release(undefined);
     await preparation;
@@ -423,7 +455,7 @@ describe("viewed timeline persistence", () => {
       prepareAgent: async () => undefined,
     });
 
-    await expect(replica.prepare(AGENT_ID)).rejects.toThrow("storage unavailable");
+    await expect(replica.prepare(AGENT_ID).done).rejects.toThrow("storage unavailable");
 
     expect(
       hasRestoredCachedTimeline(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
@@ -437,7 +469,7 @@ describe("viewed timeline persistence", () => {
       storage: { readTimeline: async () => cachedTimeline(), commitTimeline: () => undefined },
       prepareAgent: async () => undefined,
     });
-    await replica.prepare(AGENT_ID);
+    await replica.prepare(AGENT_ID).done;
 
     useSessionStore.getState().releaseAgentTimeline(SERVER_ID, AGENT_ID);
 
@@ -612,7 +644,7 @@ describe("viewed timeline persistence", () => {
       prepareAgent: async () => undefined,
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     useSessionStore.getState().setAgentStreamState(SERVER_ID, AGENT_ID, {
       head: [item("live", "live", 5)],
     });
@@ -635,10 +667,10 @@ describe("viewed timeline persistence", () => {
       storage: { readTimeline: async () => cachedTimeline(), commitTimeline: () => undefined },
       prepareAgent: async () => undefined,
     });
-    await replica.prepare(AGENT_ID);
+    await replica.prepare(AGENT_ID).done;
     const painted = useSessionStore.getState().sessions[SERVER_ID]!.agentStreamTail.get(AGENT_ID);
     expect(painted).toEqual(cachedTimeline().items);
-    await replica.prepare(AGENT_ID);
+    await replica.prepare(AGENT_ID).done;
     const session = useSessionStore.getState().sessions[SERVER_ID]!;
     expect(session.agentStreamHead.get(AGENT_ID) ?? []).toEqual([]);
     expect(session.agentStreamTail.get(AGENT_ID)).toBe(painted);
@@ -659,7 +691,7 @@ describe("viewed timeline persistence", () => {
       prepareAgent: async () => undefined,
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     useSessionStore.getState().setAgentStreamState(SERVER_ID, AGENT_ID, {
       head: [item("cached", "cached", 4), item("live", "live", 5)],
     });
@@ -689,7 +721,7 @@ describe("viewed timeline persistence", () => {
       prepareAgent: async () => undefined,
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     useSessionStore.getState().applyAgentTimelineResponseState(SERVER_ID, AGENT_ID, {
       items: [item("live", "live", 5)],
       head: [],
@@ -2380,17 +2412,9 @@ describe("overflow catch-up replacement", () => {
     hasNewer: boolean;
     text: string;
   }): TimelineResponsePayload {
-    return {
-      requestId: `${input.direction}-${input.startSeq}-${input.endSeq}`,
-      agentId: AGENT_ID,
-      agent: null,
-      direction: input.direction,
-      projection: "projected",
-      reset: false,
+    return projectedPage({
+      ...input,
       epoch: EPOCH,
-      window: { minSeq: 1, maxSeq: input.maxSeq, nextSeq: input.maxSeq + 1 },
-      startCursor: { epoch: EPOCH, seq: input.startSeq },
-      endCursor: { epoch: EPOCH, seq: input.endSeq },
       entries: [
         {
           provider: "mock",
@@ -2406,12 +2430,7 @@ describe("overflow catch-up replacement", () => {
           collapsed: [],
         },
       ],
-      error: null,
-      hasNewer: input.hasNewer,
-      hasOlder: input.startSeq > 1,
-      staleCursor: false,
-      gap: false,
-    };
+    });
   }
 
   function tailTexts(): string[] {
@@ -2699,7 +2718,7 @@ describe("SQLite baseline restoration", () => {
         storage: cache,
         prepareAgent: async () => {},
       });
-      await replica.prepare(AGENT_ID);
+      await replica.prepare(AGENT_ID).done;
       const session = useSessionStore.getState().sessions[SERVER_ID];
       const timeline = selectAgentTimelineState(session, AGENT_ID);
       expect(timeline.status).toBe(synced ? "synced" : "painted");
@@ -2735,7 +2754,7 @@ describe("SQLite baseline restoration", () => {
       storage: cache,
       prepareAgent: () => agentReady,
     });
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     try {
       await expect.poll(() => readStarted, { timeout: 500 }).toBe(true);
     } finally {
@@ -3288,7 +3307,7 @@ describe("TimelineReplica synchronous preparation", () => {
       },
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
 
     const session = useSessionStore.getState().sessions[SERVER_ID];
     const timeline = selectAgentTimelineState(session, AGENT_ID);
@@ -3323,7 +3342,7 @@ describe("TimelineReplica synchronous preparation", () => {
       },
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     expect(
       selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
     ).toBe("painted");
@@ -3350,7 +3369,7 @@ describe("TimelineReplica synchronous preparation", () => {
       prepareAgent: async () => undefined,
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     const session = useSessionStore.getState().sessions[SERVER_ID];
     expect(syncReads).toBe(1);
     expect(asyncReads).toBe(0);
@@ -3381,7 +3400,7 @@ describe("TimelineReplica synchronous preparation", () => {
       prepareAgent: async () => undefined,
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     expect(syncReads).toBe(1);
     expect(
       selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
@@ -3415,7 +3434,7 @@ describe("TimelineReplica synchronous preparation", () => {
       prepareAgent: async () => undefined,
     });
 
-    await replica.prepare(AGENT_ID);
+    await replica.prepare(AGENT_ID).done;
     expect(syncReads).toBe(0);
     expect(
       selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
@@ -3439,7 +3458,7 @@ describe("TimelineReplica synchronous preparation", () => {
       prepareAgent: async () => undefined,
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     expect(
       selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
     ).toMatchObject({
@@ -3467,7 +3486,7 @@ describe("TimelineReplica synchronous preparation", () => {
       prepareAgent: async () => undefined,
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     const timeline = selectAgentTimelineState(
       useSessionStore.getState().sessions[SERVER_ID],
       AGENT_ID,
@@ -3494,7 +3513,7 @@ describe("TimelineReplica synchronous preparation", () => {
       prepareAgent: async () => undefined,
     });
 
-    const preparation = replica.prepare(AGENT_ID);
+    const preparation = replica.prepare(AGENT_ID).done;
     expect(
       selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
     ).toBe("cold");
@@ -3504,13 +3523,6 @@ describe("TimelineReplica synchronous preparation", () => {
     ).toBe("painted");
   });
 });
-
-/** What the session's fetch port does before fetching a chat that is not synced yet. */
-function beginTailInitialization(): void {
-  const deferred = createInitDeferred(getInitKey(SERVER_ID, AGENT_ID), "tail");
-  void deferred.promise.catch(() => undefined);
-  useSessionStore.getState().setInitializingAgents(SERVER_ID, new Map([[AGENT_ID, true]]));
-}
 
 describe("tail fetch for a chat with no cached history", () => {
   const reply = (seq: number) => ({
@@ -3527,52 +3539,37 @@ describe("tail fetch for a chat with no cached history", () => {
     });
     owner.flushStreamAgent(AGENT_ID);
   };
-  const page = (
-    direction: "tail" | "after",
-    startSeq: number,
-    endSeq: number,
-  ): TimelineResponsePayload => ({
-    requestId: direction,
-    agentId: AGENT_ID,
-    agent: null,
-    direction,
-    projection: "projected",
-    reset: false,
-    epoch: "epoch-1",
-    window: { minSeq: 1, maxSeq: endSeq, nextSeq: endSeq + 1 },
-    startCursor: { epoch: "epoch-1", seq: startSeq },
-    endCursor: { epoch: "epoch-1", seq: endSeq },
-    entries: Array.from({ length: endSeq - startSeq + 1 }, (_, index) => {
-      const seq = startSeq + index;
-      return {
-        provider: "codex",
-        item: reply(seq),
-        timestamp: "2026-08-26T10:00:00.000Z",
-        seqStart: seq,
-        seqEnd: seq,
-        sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
-        collapsed: [],
-      };
-    }),
-    error: null,
-    hasNewer: false,
-    hasOlder: false,
-    staleCursor: false,
-    gap: false,
-  });
-  const replyTexts = () => {
-    const session = useSessionStore.getState().sessions[SERVER_ID];
-    return [
-      ...(session?.agentStreamTail.get(AGENT_ID) ?? []),
-      ...(session?.agentStreamHead.get(AGENT_ID) ?? []),
-    ].flatMap((entry) => (entry.kind === "assistant_message" ? [entry.text] : []));
-  };
+  const page = (direction: "tail" | "after", startSeq: number, endSeq: number) =>
+    projectedPage({
+      direction,
+      epoch: "epoch-1",
+      startSeq,
+      endSeq,
+      maxSeq: endSeq,
+      hasNewer: false,
+      entries: Array.from({ length: endSeq - startSeq + 1 }, (_, index) => {
+        const seq = startSeq + index;
+        return {
+          provider: "codex",
+          item: reply(seq),
+          timestamp: "2026-08-26T10:00:00.000Z",
+          seqStart: seq,
+          seqEnd: seq,
+          sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+          collapsed: [],
+        };
+      }),
+    });
 
   it("shows each live and fetched row once, in order", async () => {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
     const attach = createDeferred();
     const answer = createDeferred();
     const directions: string[] = [];
+    const setAgentInitializing = createSetAgentInitializing(
+      SERVER_ID,
+      useSessionStore.getState().setInitializingAgents,
+    );
     const owner: ViewedTimelineOwner = createOwner(
       {
         readTimeline: async () => undefined,
@@ -3580,14 +3577,21 @@ describe("tail fetch for a chat with no cached history", () => {
         commitTimeline: () => undefined,
       },
       undefined,
-      async (_agentId, request) => {
-        directions.push(request.direction);
-        beginTailInitialization();
-        await answer.promise;
-        const response = request.direction === "tail" ? page("tail", 1, 3) : page("after", 4, 4);
-        owner.applyTimelineResponse(response);
-        return { hasNewer: false, endCursor: response.endCursor, outcome: "applied" };
-      },
+      (_agentId, request) =>
+        fetchWithAgentInitialization({
+          serverId: SERVER_ID,
+          agentId: AGENT_ID,
+          direction: request.direction,
+          setAgentInitializing,
+          fetch: async () => {
+            directions.push(request.direction);
+            await answer.promise;
+            const response =
+              request.direction === "tail" ? page("tail", 1, 3) : page("after", 4, 4);
+            owner.applyTimelineResponse(response);
+            return { hasNewer: false, endCursor: response.endCursor, outcome: "applied" as const };
+          },
+        }),
       () => ({ ready: attach.promise, release: async () => undefined }),
     );
     try {
@@ -3601,11 +3605,17 @@ describe("tail fetch for a chat with no cached history", () => {
       attach.resolve();
       answer.resolve();
       await expect.poll(() => owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
-      expect(replyTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4"]);
+      expect(shownAssistantTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4"]);
 
       expect(directions).toEqual(["tail", "after"]);
       liveReply(owner, 5);
-      expect(replyTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4", "reply 5"]);
+      expect(shownAssistantTexts()).toEqual([
+        "reply 1",
+        "reply 2",
+        "reply 3",
+        "reply 4",
+        "reply 5",
+      ]);
     } finally {
       owner.dispose();
     }
@@ -3633,10 +3643,8 @@ describe("tail fetch for a chat with no cached history", () => {
     try {
       owner.setConnected(true);
       owner.replaceVisibleAgentIds("test", [AGENT_ID]);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(directions).toEqual([]);
-
       read.resolve();
+      // A fetch that had not waited for the read would be first in this list, asking for a tail.
       await expect.poll(() => directions).toEqual(["after"]);
     } finally {
       owner.dispose();
@@ -3649,7 +3657,7 @@ describe("restart after a tail page larger than the cache item target", () => {
 
   it("catches up after the cached end instead of fetching the tail again", async () => {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
-    const { cache } = createSqliteCache();
+    const { cache, database } = createSqliteCache();
     cache.setHosts([SERVER_ID]);
     cache.commitTimeline(SERVER_ID, AGENT_ID, {
       agentId: AGENT_ID,
@@ -3675,6 +3683,7 @@ describe("restart after a tail page larger than the cache item target", () => {
     } finally {
       owner.dispose();
       await cache.flush();
+      database.close();
     }
   });
 });

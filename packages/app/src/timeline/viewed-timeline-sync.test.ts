@@ -219,12 +219,14 @@ class TimelineWorld {
     hiddenTimelineLimit: Number.POSITIVE_INFINITY,
     residentAgentIds: [],
     onMembershipPublished: () => undefined,
-    prepare: async (agentId) => {
+    prepare: (agentId) => {
       this.cacheRequests.push(agentId);
       this.cacheRequestWaiters.shift()?.(agentId);
-      await this.cacheGate?.promise;
+      return {
+        withoutHistory: this.withoutHistory.has(agentId),
+        done: Promise.resolve(this.cacheGate?.promise),
+      };
     },
-    hasNoHistory: (agentId) => this.withoutHistory.has(agentId),
     canCheckFreshness: () => this.checksFreshness,
     applyCurrentTimeline: (agentId) => {
       this.appliedCurrent.push(agentId);
@@ -1956,6 +1958,11 @@ test("discarded outcome stops without replacing the tail and clears the running 
   world.sync.dispose();
 });
 
+/** Every port here settles through promises, so one macrotask turn runs all queued continuations. */
+function runQueuedContinuations(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 describe.each([false, true])("a chat with no history (checks freshness: %s)", (checksFreshness) => {
   function coldWorld(): TimelineWorld {
     const world = new TimelineWorld(undefined, checksFreshness);
@@ -1978,7 +1985,7 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     fetch.respond({ hasNewer: false });
     await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
     world.cacheGate?.resolve();
-    await Promise.resolve();
+    await runQueuedContinuations();
     world.expectNoPendingFetch();
     world.sync.dispose();
   });
@@ -1992,7 +1999,7 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     world.show("pane", []);
     world.sync.replaceOpenTabAgentIds([]);
     fetch.respond({ hasNewer: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await runQueuedContinuations();
 
     world.expectNoPendingFetch();
     expect(world.sync.getAgentTimelineStatus("agent-a")).not.toBe("ready");
@@ -2008,7 +2015,7 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     membership.fail("attach refused");
     expect(await world.nextError()).toBe("attach refused");
     first.respond({ hasNewer: false });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await runQueuedContinuations();
     expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error");
 
     world.sync.retryVisibleAgentTimeline("agent-a");

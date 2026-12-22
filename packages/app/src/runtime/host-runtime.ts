@@ -3642,7 +3642,7 @@ export class HostRuntimeStore {
   async prepareAgentTimeline(serverId: string, agentId: string): Promise<void> {
     const replica = this.timelineReplicaByServer.get(serverId);
     if (!replica) throw new Error(`Unknown host runtime for serverId ${serverId}`);
-    await replica.prepare(agentId);
+    await replica.prepare(agentId).done;
   }
 
   async fetchAgentTimelinePage(
