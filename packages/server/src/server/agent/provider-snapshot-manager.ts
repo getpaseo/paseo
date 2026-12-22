@@ -1845,7 +1845,7 @@ export class ProviderSnapshotManager {
       this.refreshTimeoutMs,
       `Timed out reading ${client.provider} catalogue fingerprint`,
     ).catch(() => undefined);
-    return fingerprint !== undefined && fingerprint !== catalog.binaryFingerprint;
+    return isFingerprintOutdated(catalog.binaryFingerprint, fingerprint);
   }
 
   private trackProbe(probe: Promise<void>): Promise<void> {
@@ -1959,11 +1959,7 @@ export class ProviderSnapshotManager {
           if (!refresh && refreshMode === "on_demand" && this.catalogCache) {
             const persisted = await this.catalogCache.get(provider, persistedCacheKey);
             if (persisted) {
-              const fingerprintMatches =
-                !persisted.binaryFingerprint ||
-                !binaryFingerprint ||
-                persisted.binaryFingerprint === binaryFingerprint;
-              if (fingerprintMatches) {
+              if (!isFingerprintOutdated(persisted.binaryFingerprint, binaryFingerprint)) {
                 return { kind: "hydrated" as const, persisted };
               }
             }
@@ -2240,6 +2236,14 @@ function decidePublication(input: {
   const worse = previous.entry.status === "ready" && (next.entry.status !== "ready" || incomplete);
   if (worse) return "discarded";
   return previous.contentHash === next.contentHash ? "unchanged" : "published";
+}
+
+/**
+ * Whether rows recorded under one token may not match the files as they read now. Rows recorded
+ * without a token are unverified once one can be read; an unreadable token proves nothing.
+ */
+function isFingerprintOutdated(recorded: string | undefined, current: string | undefined): boolean {
+  return current !== undefined && current !== recorded;
 }
 
 /** A provider that cannot read its fingerprint keeps the catalogue until the next refresh. */

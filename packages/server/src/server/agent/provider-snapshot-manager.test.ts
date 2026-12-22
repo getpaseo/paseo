@@ -1,5 +1,13 @@
 import pino from "pino";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -3778,12 +3786,10 @@ test("result identity covers content, metadata and status while unchanged refres
     manager.destroy();
   }
 });
-const PUBLICATION_PROVIDERS = Object.fromEntries(
-  ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((provider) => [
-    provider,
-    { enabled: provider === "codex" },
-  ]),
+const NO_BUILTINS = Object.fromEntries(
+  ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((id) => [id, { enabled: false }]),
 );
+const PUBLICATION_PROVIDERS = { ...NO_BUILTINS, codex: { enabled: true } };
 
 test("reads retain the target snapshot and cold binding publishes only the resolved transition", async () => {
   const manager = new ProviderSnapshotManager({
@@ -4854,36 +4860,69 @@ test("a plugin registered after a restart hydrates its saved catalog instead of 
   }
 });
 
+/** An on-demand plugin launching a real file, run across daemon lifetimes. */
+function onDemandPluginInstall() {
+  const dir = mkdtempSync(join(tmpdir(), "paseo-plugin-upgrade-catalog-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const executable = join(dir, "harness");
+  writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
+  let catalogRequests = 0;
+  const registration: ProviderRegistration = {
+    ...createOnDemandCatalogPlugin({
+      id: "upgrade-plugin",
+      modelId: "same-model",
+      onCatalogRequest: () => (catalogRequests += 1),
+    }),
+    command: [executable],
+  };
+  return {
+    cachePath: join(dir, "catalog.json"),
+    upgrade: () => writeFileSync(executable, "#!/bin/sh\n# upgraded\n"),
+    catalogRequests: () => catalogRequests,
+    runDaemon: (run: (read: () => Promise<unknown>) => Promise<void>) =>
+      runPluginDaemon({ cacheDir: dir, registration }, (manager) =>
+        run(() => manager.getProvider({ provider: "upgrade-plugin", wait: true })),
+      ),
+  };
+}
+
 test.skipIf(isPlatform("win32"))(
   "an upgrade that leaves an on-demand catalog unchanged is saved, so a restart does not fetch again",
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), "paseo-plugin-upgrade-catalog-"));
-    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-    const executable = join(dir, "harness");
-    writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
-    let catalogRequests = 0;
-    const registration: ProviderRegistration = {
-      ...createOnDemandCatalogPlugin({
-        id: "upgrade-plugin",
-        modelId: "same-model",
-        onCatalogRequest: () => (catalogRequests += 1),
-      }),
-      command: [executable],
-    };
-    const runDaemon = (run: (read: () => Promise<unknown>) => Promise<void>) =>
-      runPluginDaemon({ cacheDir: dir, registration }, (manager) =>
-        run(() => manager.getProvider({ provider: "upgrade-plugin", wait: true })),
-      );
+    const plugin = onDemandPluginInstall();
 
-    await runDaemon(async (read) => {
+    await plugin.runDaemon(async (read) => {
       await read();
-      writeFileSync(executable, "#!/bin/sh\n# upgraded\n");
+      plugin.upgrade();
       await read();
-      expect(catalogRequests).toBe(2);
+      expect(plugin.catalogRequests()).toBe(2);
     });
-    await runDaemon(async (read) => {
+    await plugin.runDaemon(async (read) => {
       await read();
-      expect(catalogRequests).toBe(2);
+      expect(plugin.catalogRequests()).toBe(2);
+    });
+  },
+);
+
+test.skipIf(isPlatform("win32"))(
+  "a saved catalog with no fingerprint is fetched again once one can be read",
+  async () => {
+    const plugin = onDemandPluginInstall();
+    await plugin.runDaemon(async (read) => {
+      await read();
+    });
+    // As saved while the executable could not be read.
+    const saved = readFileSync(plugin.cachePath, "utf8");
+    writeFileSync(
+      plugin.cachePath,
+      JSON.stringify(
+        JSON.parse(saved, (key, value) => (key === "binaryFingerprint" ? undefined : value)),
+      ),
+    );
+
+    await plugin.runDaemon(async (read) => {
+      await read();
+      expect(plugin.catalogRequests()).toBe(2);
     });
   },
 );
@@ -5382,10 +5421,6 @@ describe("peek", () => {
 
 // The fake claude is a shebang script.
 describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
-  const NO_BUILTINS = Object.fromEntries(
-    ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((id) => [id, { enabled: false }]),
-  );
-
   function stopAfterTest(manager: ProviderSnapshotManager): void {
     onTestFinished(async () => {
       await manager.shutdown();
