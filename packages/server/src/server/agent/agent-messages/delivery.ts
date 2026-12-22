@@ -96,22 +96,34 @@ export type AgentMessageReceipt =
       guidance: string;
       dispatched: Promise<PromptDispatchDisposition>;
     };
-export interface ProjectedAgentMessageReceipt {
-  disposition?: PromptDispatchDisposition;
-  deliveryStatus?: "queued";
-  messageId: string;
-  activeTurnBehavior: AgentMessageBehavior;
-  guidance: string;
-}
+export type ProjectedAgentMessageReceipt =
+  | {
+      disposition: PromptDispatchDisposition;
+      messageId: string;
+      activeTurnBehavior: AgentMessageBehavior;
+      guidance: string;
+    }
+  | {
+      deliveryStatus: "queued";
+      messageId: string;
+      activeTurnBehavior: AgentMessageBehavior;
+      guidance: string;
+    };
 
 /** Shared wire/tool projection for an observed agent message receipt. */
 export function projectAgentMessageReceipt(
   receipt: AgentMessageReceipt,
 ): ProjectedAgentMessageReceipt {
+  if (receipt.status === "queued") {
+    return {
+      deliveryStatus: "queued",
+      messageId: receipt.messageId,
+      activeTurnBehavior: receipt.activeTurnBehavior,
+      guidance: receipt.guidance,
+    };
+  }
   return {
-    ...(receipt.status === "queued"
-      ? { deliveryStatus: "queued" as const }
-      : { disposition: receipt.disposition }),
+    disposition: receipt.disposition,
     messageId: receipt.messageId,
     activeTurnBehavior: receipt.activeTurnBehavior,
     guidance: receipt.guidance,
@@ -283,7 +295,11 @@ interface Dependencies {
   awaitStart?(recipientId: string, started: Promise<void>): Promise<void>;
   onError(error: unknown, context: ErrorContext): void;
   /** Return a cancellation function. Production uses the daemon's event loop. */
-  schedule?: (delayMs: number, callback: () => void) => () => void;
+  schedule?: (
+    delayMs: number,
+    callback: () => void,
+    kind?: "quiet" | "collecting" | "dispatch_deadline",
+  ) => () => void;
   /** Bound how long an urgent enqueue awaits its immediate dispatch attempt. */
   immediateDispatchTimeoutMs?: number;
 }
@@ -865,6 +881,34 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
   }
 
+  function describeQueuedMessage(
+    recipientId: string,
+    source: AgentPromptSource | null,
+    options: { reason: QueuedMessageReason; activeTurnBehavior: AgentMessageBehavior },
+  ): Pick<AgentMessageReceipt, "activeTurnBehavior" | "guidance"> {
+    return {
+      activeTurnBehavior: options.activeTurnBehavior,
+      guidance: describeAgentMessage({
+        status: "queued",
+        reason: options.reason,
+        activeTurnBehavior: options.activeTurnBehavior,
+        running: isRunning(recipientId),
+        canSteer: canSteer(recipientId),
+        immediateWhenIdle: !source,
+      }),
+    };
+  }
+
+  function resolveEffectiveBehavior(
+    recipientId: string,
+    requestedBehavior: AgentMessageBehavior,
+  ): AgentMessageBehavior {
+    if (requestedBehavior === "steer" && isRunning(recipientId) && !canSteer(recipientId)) {
+      return "queue";
+    }
+    return requestedBehavior;
+  }
+
   function queuedReceiptFor(
     message: Admitted,
     options: { reason: QueuedMessageReason; activeTurnBehavior: AgentMessageBehavior },
@@ -872,15 +916,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return {
       status: "queued",
       messageId: message.id,
-      activeTurnBehavior: options.activeTurnBehavior,
-      guidance: describeAgentMessage({
-        status: "queued",
-        reason: options.reason,
-        activeTurnBehavior: options.activeTurnBehavior,
-        running: isRunning(message.recipientId),
-        canSteer: canSteer(message.recipientId),
-        immediateWhenIdle: !message.source,
-      }),
+      ...describeQueuedMessage(message.recipientId, message.source, options),
       dispatched: message.receipt.dispatched,
     };
   }
@@ -907,11 +943,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   ): Extract<AgentMessageReceipt, { status: "queued" }> {
     const override = overrideQueuedReceipt(item);
     if (override) return override;
-    if (
-      item.requestedBehavior === "steer" &&
-      isRunning(item.recipientId) &&
-      !canSteer(item.recipientId)
-    ) {
+    if (resolveEffectiveBehavior(item.recipientId, item.requestedBehavior) === "queue") {
       return queuedReceiptFor(item, { reason: "queued", activeTurnBehavior: "queue" });
     }
     if (timedOut) {
@@ -1032,7 +1064,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const inbox = inboxes.get(recipientId);
     if (closed || !inbox || inbox.advancing || inbox.phase !== "waiting") return;
     inbox.cancelTimer();
-    inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
+    inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId), "quiet");
   }
 
   async function clearUrgency(recipientId: string, messages: Admitted[]): Promise<void> {
@@ -1334,7 +1366,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     clearCap(inbox);
     inbox.phase = "waiting";
     const running = isRunning(recipientId);
-    if (running) inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
+    if (running) inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId), "quiet");
     const hasSteerableUrgent = inbox.messages.some(
       (message) =>
         canInterruptOrDirectSteer(message) || (isUrgent(message) && canSteer(recipientId)),
@@ -1393,7 +1425,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       attempt(item.recipientId);
       return { kind: "queued" };
     }
-    inbox.cancelTimer = schedule(QUIET_MS, () => attempt(item.recipientId));
+    inbox.cancelTimer = schedule(QUIET_MS, () => attempt(item.recipientId), "quiet");
     const hasWaitingHuman =
       inbox.phase === "waiting" &&
       inbox.messages.some((entry) => isQueued(entry) && entry.source === null);
@@ -1403,7 +1435,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     // Keep `waiting` intact when a human prompt is waiting so turn end drains immediately, while
     // still capping continuous finish reports at MAX_COLLECTING_MS.
     if (!hasWaitingHuman) inbox.phase = "collecting";
-    inbox.cancelCap = schedule(MAX_COLLECTING_MS, () => attempt(item.recipientId));
+    inbox.cancelCap = schedule(MAX_COLLECTING_MS, () => attempt(item.recipientId), "collecting");
     return { kind: "queued" };
   }
 
@@ -1441,17 +1473,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     activeTurnBehavior: AgentMessageBehavior,
     source: AgentPromptSource | null,
   ): Pick<AgentMessageReceipt, "activeTurnBehavior" | "guidance"> {
-    return {
-      activeTurnBehavior,
-      guidance: describeAgentMessage({
-        status: "queued",
-        reason: "queued",
-        activeTurnBehavior,
-        running: isRunning(recipientId),
-        canSteer: canSteer(recipientId),
-        immediateWhenIdle: !source,
-      }),
-    };
+    return describeQueuedMessage(recipientId, source, { reason: "queued", activeTurnBehavior });
   }
 
   /** The store is called before this first yields. */
@@ -1676,7 +1698,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         cancelPendingWaits.delete(cancel);
         resolve({ kind: "timeout" });
       };
-      const cancelScheduled = schedule(immediateDispatchTimeoutMs, finish);
+      const cancelScheduled = schedule(immediateDispatchTimeoutMs, finish, "dispatch_deadline");
       const cancel = () => {
         cancelScheduled();
         finish();
@@ -1735,16 +1757,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return queued.receipt;
   }
 
-  function resolveInitialBehavior(
-    recipientId: string,
-    requestedBehavior: AgentMessageBehavior,
-  ): AgentMessageBehavior {
-    if (requestedBehavior === "steer" && isRunning(recipientId) && !canSteer(recipientId)) {
-      return "queue";
-    }
-    return requestedBehavior;
-  }
-
   function startImmediateAttempt(item: Admitted, attemptDone: Promise<void>): void {
     const immediateAttempt = awaitImmediateAttempt(item, attemptDone).finally(() => {
       if (item.immediateAttempt === immediateAttempt) item.immediateAttempt = null;
@@ -1759,7 +1771,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     attachments: AgentAttachment[],
   ): Admitted {
     const requestedBehavior = message.activeTurnBehavior ?? "queue";
-    const activeTurnBehavior = resolveInitialBehavior(message.recipientId, requestedBehavior);
+    const activeTurnBehavior = resolveEffectiveBehavior(message.recipientId, requestedBehavior);
     const source = message.source ?? null;
     const urgency: QueuedMessageUrgency | null =
       activeTurnBehavior === "queue" ? null : activeTurnBehavior;

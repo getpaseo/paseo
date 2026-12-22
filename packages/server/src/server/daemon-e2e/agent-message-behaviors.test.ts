@@ -8,14 +8,15 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { OpenCodeBridge } from "../agent/providers/opencode/bridge.js";
 import { OpenCodeV2AgentClient } from "../agent/providers/opencode/v2/agent.js";
 import { V2Harness } from "../agent/providers/opencode/test-utils/v2-harness.js";
-import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import {
+  createTestAgentClients,
+  type TestAgentClientOptions,
+} from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 
 /** A recipient whose first turn keeps running until the test ends it. Its provider can steer. */
-async function createWorkingRecipient(
-  options: { olderClient?: boolean; steerUnavailable?: boolean } = {},
-) {
+async function createWorkingRecipient(options: { olderClient?: boolean } = {}) {
   const artifacts = path.resolve(".artifacts");
   await mkdir(artifacts, { recursive: true });
   const root = await mkdtemp(path.join(artifacts, "agent-message-behaviors-"));
@@ -29,7 +30,7 @@ async function createWorkingRecipient(
   // A steer is admitted to the running execution, rather than starting another one.
   runtime.prompt = async (input) => {
     runtime.prompts.push(input.text);
-    if (runtime.prompts.length === 1 || options.steerUnavailable) runtime.startExecution();
+    if (runtime.prompts.length === 1) runtime.startExecution();
   };
   // The daemon always runs the bridge, which gives OpenCode agents their Paseo tools.
   const bridge = new OpenCodeBridge({
@@ -37,23 +38,14 @@ async function createWorkingRecipient(
     logger: createTestLogger(),
   });
   await bridge.start();
-  const opencodeClient = new OpenCodeV2AgentClient({
-    logger: createTestLogger(),
-    runtime: runtime.runtime,
-    bridge,
-  });
-  if (options.steerUnavailable) {
-    const originalCreateSession = opencodeClient.createSession.bind(opencodeClient);
-    opencodeClient.createSession = async (config) => {
-      const session = await originalCreateSession(config);
-      session.steerActiveTurn = async () => ({ status: "unavailable" });
-      return session;
-    };
-  }
   const daemon = await createTestPaseoDaemon({
     agentClients: {
       ...createTestAgentClients(),
-      opencode: opencodeClient,
+      opencode: new OpenCodeV2AgentClient({
+        logger: createTestLogger(),
+        runtime: runtime.runtime,
+        bridge,
+      }),
     },
     paseoHomeRoot: path.join(root, "daemon"),
     workDir: path.join(root, "static"),
@@ -235,6 +227,7 @@ async function createModeBoundaryRecipient(input: {
   title: string;
   initialPrompt: string;
   heldPrompts: readonly string[];
+  steerActiveTurn?: TestAgentClientOptions["steerActiveTurn"];
 }) {
   const artifacts = path.resolve(".artifacts");
   await mkdir(artifacts, { recursive: true });
@@ -262,6 +255,7 @@ async function createModeBoundaryRecipient(input: {
       beforeTurnComplete: async (prompt) => {
         await gateFor(String(prompt))?.promise;
       },
+      ...(input.steerActiveTurn ? { steerActiveTurn: input.steerActiveTurn } : {}),
     }),
     paseoHomeRoot: path.join(root, "daemon"),
     workDir: path.join(root, "static"),
@@ -517,11 +511,16 @@ test("agent steer falls back to queue on a non-steering provider without interru
 });
 
 test("agent steer refused mid-turn by a steering-capable provider returns queued refusal guidance over WebSocket", async () => {
-  const { client, runtime, recipient, sender, close } = await createWorkingRecipient({
-    steerUnavailable: true,
+  const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
+    initialModeId: "default",
+    title: "Refusing Steer Worker",
+    initialPrompt: "Long initial turn",
+    heldPrompts: [],
+    steerActiveTurn: async () => ({ status: "unavailable" }),
   });
   try {
-    const refused = await client.sendAgentMessage(recipient.id, "Do not push yet", {
+    const sender = await client.createAgent({ provider: "claude", cwd: agent.cwd });
+    const refused = await client.sendAgentMessage(agent.id, "Do not push yet", {
       sourceAgentId: sender.id,
       activeTurnBehavior: "steer",
     });
@@ -532,11 +531,11 @@ test("agent steer refused mid-turn by a steering-capable provider returns queued
     expect(refused).not.toHaveProperty("disposition");
     expect(refused.guidance).toContain("could not be steered mid-turn");
     expect(refused.guidance).not.toContain("Steering the running turn");
-    expect(runtime.prompts).toHaveLength(1);
 
-    runtime.finishExecution();
-    await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(2);
-    expect(runtime.prompts[1]).toContain("Do not push yet");
+    releaseTurn("Long initial turn");
+    expect(await waitForTurn(1)).toMatchObject({
+      prompt: expect.stringContaining("Do not push yet"),
+    });
   } finally {
     await close();
   }

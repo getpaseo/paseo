@@ -1125,6 +1125,7 @@ interface Dispatched {
   ids: readonly string[];
   behavior: string;
   idleOnly: boolean;
+  replaceRunning?: boolean;
   mode?: string;
   /** The provider a queued switch moves the recipient to. */
   switchTo?: string;
@@ -1136,6 +1137,7 @@ function createRecipient(
     running?: boolean;
     canSteer?: boolean;
     steerDisposition?: "steered" | "turn_started";
+    refuseSteer?: boolean;
     outOfBand?: (prompt: AgentPromptInput) => boolean;
     store?: AgentMessageQueueStore;
   } = {},
@@ -1175,16 +1177,25 @@ function createRecipient(
     dispatch: async (request) => {
       // The manager admits the prompt, the provider gets it, and the provider answers.
       await managerReady;
+      const wasRunning = running;
+      if (
+        options.refuseSteer &&
+        wasRunning &&
+        request.activeTurnBehavior === "steer" &&
+        !request.replaceRunning
+      ) {
+        throw new AgentTurnBusyError("steer unavailable");
+      }
       if (!request.admit()) throw new Error("The prompt was not admitted");
       received.push(...request.messageIds);
       sent.push({
         ids: request.messageIds,
         behavior: request.activeTurnBehavior,
         idleOnly: request.idleOnly,
+        ...(options.refuseSteer ? { replaceRunning: request.replaceRunning } : {}),
         mode: request.sessionMode,
         ...(request.providerSwitch ? { switchTo: request.providerSwitch.provider } : {}),
       });
-      const wasRunning = running;
       // An accepted dispatch leaves the recipient with a running turn.
       running = true;
       await providerAnswer;
@@ -4451,59 +4462,25 @@ test("queued synthetic schedule sender preserves account and origin when access 
 });
 
 test("urgent steer refused with AgentTurnBusyError returns queued receipt with refusal guidance and preserves queue invariants", async () => {
-  const clock = createClock();
-  let running = true;
-  const listeners = new Set<(id: string) => void>();
-  const dispatched: Array<{
-    ids: readonly string[];
-    behavior: string;
-    replaceRunning: boolean;
-    idleOnly: boolean;
-  }> = [];
-  const delivery = createAgentMessageDelivery({
-    store: createMemoryAgentMessageQueueStore(),
-    schedule: clock.schedule,
-    isRunning: () => running,
-    canSteer: () => true,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    dispatch: async (request) => {
-      if (running && request.activeTurnBehavior === "steer" && !request.replaceRunning) {
-        throw new AgentTurnBusyError("steer unavailable");
-      }
-      if (!request.admit()) throw new Error("not admitted");
-      dispatched.push({
-        ids: request.messageIds,
-        behavior: request.activeTurnBehavior,
-        replaceRunning: request.replaceRunning,
-        idleOnly: request.idleOnly,
-      });
-      return "turn_started";
-    },
-    onError: (error) => {
-      throw error;
-    },
-  });
+  const recipient = createRecipient({ running: true, canSteer: true, refuseSteer: true });
 
   // Human-queued message stays untouched, while earlier agent-queued message travels ahead of steer.
-  const humanQueued = await delivery.enqueue({
-    recipientId: "agent",
+  const humanQueued = await recipient.delivery.enqueue({
+    recipientId: "recipient",
     messageId: "human-1",
     text: "Human follow-up",
     activeTurnBehavior: "queue",
   });
-  const earlierAgent = await delivery.enqueue({
-    recipientId: "agent",
+  const earlierAgent = await recipient.delivery.enqueue({
+    recipientId: "recipient",
     messageId: "agent-1",
     source: { kind: "agent-message", agentId: "parent" },
     text: "Earlier note",
     activeTurnBehavior: "queue",
   });
 
-  const refused = await delivery.enqueue({
-    recipientId: "agent",
+  const refused = await recipient.delivery.enqueue({
+    recipientId: "recipient",
     messageId: "steer-1",
     source: { kind: "agent-message", agentId: "parent" },
     text: "Stop pushing",
@@ -4515,11 +4492,11 @@ test("urgent steer refused with AgentTurnBusyError returns queued receipt with r
   expect(refused.guidance).toContain("could not be steered mid-turn");
   expect(refused.guidance).toContain('"interrupt"');
   expect(refused.guidance).not.toContain("Steering the running turn");
-  expect(dispatched).toEqual([]);
+  expect(recipient.sent).toEqual([]);
 
   // A follow-up interrupt carries the earlier agent messages ahead of it and leaves human-1 intact.
-  const interrupted = await delivery.enqueue({
-    recipientId: "agent",
+  const interrupted = await recipient.delivery.enqueue({
+    recipientId: "recipient",
     messageId: "interrupt-1",
     source: { kind: "agent-message", agentId: "parent" },
     text: "Interrupt now",
@@ -4531,22 +4508,24 @@ test("urgent steer refused with AgentTurnBusyError returns queued receipt with r
     activeTurnBehavior: "interrupt",
     guidance: "Interrupted the running turn and started a new turn with your message.",
   });
-  expect(dispatched).toEqual([
+  expect(recipient.sent).toEqual([
     {
       ids: ["agent-1", "steer-1", "interrupt-1"],
       behavior: "interrupt",
       replaceRunning: true,
       idleOnly: false,
+      mode: undefined,
     },
   ]);
   await expect(earlierAgent.dispatched).resolves.toBe("turn_started");
   await expect(refused.dispatched).resolves.toBe("turn_started");
-  expect((await delivery.list("agent")).items.map((item) => item.id)).toEqual(["human-1"]);
+  expect((await recipient.delivery.list("recipient")).items.map((item) => item.id)).toEqual([
+    "human-1",
+  ]);
 
-  running = false;
-  for (const listener of listeners) listener("agent");
+  await recipient.endTurn();
   await expect(humanQueued.dispatched).resolves.toBe("turn_started");
-  await delivery.close();
+  await recipient.delivery.close();
 });
 
 test("urgent steer blocked by providerSwitch, conflicting sessionMode, restoring, or Stop reports honest queued guidance", async () => {
@@ -4638,11 +4617,8 @@ test("urgent steer blocked by providerSwitch, conflicting sessionMode, restoring
       throw error;
     },
   });
-  let finishRestore!: () => void;
-  const restoreGate = new Promise<void>((resolve) => {
-    finishRestore = resolve;
-  });
-  await restoringDelivery.start({ waitForResume: () => restoreGate });
+  const restoreGate = Promise.withResolvers<void>();
+  await restoringDelivery.start({ waitForResume: () => restoreGate.promise });
   const duringRestore = await restoringDelivery.enqueue({
     recipientId: "recipient",
     messageId: "steer-restoring",
@@ -4654,7 +4630,7 @@ test("urgent steer blocked by providerSwitch, conflicting sessionMode, restoring
   expect(duringRestore.activeTurnBehavior).toBe("queue");
   expect(duringRestore.guidance).toContain("still restoring");
   expect(dispatchedAfterRestore).toEqual([]);
-  finishRestore();
+  restoreGate.resolve();
   await expect(duringRestore.dispatched).resolves.toBe("steered");
   expect(dispatchedAfterRestore).toEqual([["restored-1", "steer-restoring"]]);
   await restoringDelivery.close();
@@ -4662,22 +4638,18 @@ test("urgent steer blocked by providerSwitch, conflicting sessionMode, restoring
 
 test("bounded wait uses delivery schedule, stays unsettled before deadline, and reports pending queued receipt even after provider admission", async () => {
   const clock = createClock();
-  let releaseDispatch!: () => void;
-  const slowDispatch = new Promise<void>((resolve) => {
-    releaseDispatch = resolve;
-  });
+  const slowDispatch = Promise.withResolvers<void>();
   let admitted = false;
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
     schedule: clock.schedule,
     isRunning: () => false,
     canSteer: () => true,
-    immediateDispatchTimeoutMs: 5_000,
     dispatch: async (request) => {
       // Production agent-prompt calls admit() before awaiting the provider turn start.
       if (!request.admit()) throw new Error("not admitted");
       admitted = true;
-      await slowDispatch;
+      await slowDispatch.promise;
       return "turn_started";
     },
     onError: (error) => {
@@ -4712,78 +4684,55 @@ test("bounded wait uses delivery schedule, stays unsettled before deadline, and 
   expect(pendingReceipt.guidance).not.toContain("Started a new turn");
   expect(pendingReceipt.guidance).not.toContain("Steered");
 
-  releaseDispatch();
+  slowDispatch.resolve();
   await expect(pendingReceipt.dispatched).resolves.toBe("turn_started");
   await delivery.close();
 });
 
 test("retrying a refused steer after Stop reports held guidance instead of turn-end refusal guidance", async () => {
-  const clock = createClock();
-  const stopListeners = new Set<(id: string) => void>();
-  const delivery = createAgentMessageDelivery({
-    store: createMemoryAgentMessageQueueStore(),
-    schedule: clock.schedule,
-    isRunning: () => true,
-    canSteer: () => true,
-    onStop: (listener) => {
-      stopListeners.add(listener);
-      return () => stopListeners.delete(listener);
-    },
-    dispatch: async () => {
-      throw new AgentTurnBusyError("steer unavailable");
-    },
-    onError: (error) => {
-      throw error;
-    },
-  });
+  const recipient = createRecipient({ running: true, canSteer: true, refuseSteer: true });
 
   const payload = {
-    recipientId: "agent",
+    recipientId: "recipient",
     messageId: "refused-then-stopped",
     fingerprint: "fp-refused-stop",
     source: { kind: "agent-message" as const, agentId: "parent" },
     text: "Check status",
     activeTurnBehavior: "steer" as const,
   };
-  const refused = await delivery.enqueue(payload);
+  const refused = await recipient.delivery.enqueue(payload);
   expect(refused).toMatchObject({
     status: "queued",
     activeTurnBehavior: "queue",
     guidance: expect.stringContaining("could not be steered mid-turn"),
   });
 
-  for (const listener of stopListeners) listener("agent");
+  await recipient.stop();
 
-  const retriedAfterStop = await delivery.enqueue(payload);
+  const retriedAfterStop = await recipient.delivery.enqueue(payload);
   expect(retriedAfterStop).toMatchObject({
     status: "queued",
     activeTurnBehavior: "queue",
     guidance: expect.stringContaining("Queued and held"),
   });
   expect(retriedAfterStop.guidance).not.toContain("could not be steered mid-turn");
-  await delivery.close();
+  await recipient.delivery.close();
 });
 
 test("concurrent idempotent retry shares the in-flight urgent attempt and post-claim completion without returning stale queued receipt", async () => {
-  let releaseDispatch!: () => void;
-  const dispatchGate = new Promise<void>((resolve) => {
-    releaseDispatch = resolve;
-  });
-  let releaseDelivered!: () => void;
-  const deliveredGate = new Promise<void>((resolve) => {
-    releaseDelivered = resolve;
-  });
+  const dispatchGate = Promise.withResolvers<void>();
+  const deliveredGate = Promise.withResolvers<void>();
   let dispatchCalls = 0;
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
     isRunning: () => true,
     canSteer: () => true,
     onDelivered: async () => {
-      await deliveredGate;
+      await deliveredGate.promise;
     },
     dispatch: async (request) => {
       dispatchCalls += 1;
-      await dispatchGate;
+      await dispatchGate.promise;
       if (!request.admit()) throw new Error("not admitted");
       return "steered";
     },
@@ -4802,7 +4751,7 @@ test("concurrent idempotent retry shares the in-flight urgent attempt and post-c
   };
   const first = delivery.enqueue(payload);
   const second = delivery.enqueue(payload);
-  releaseDispatch();
+  dispatchGate.resolve();
 
   const [r1, r2] = await Promise.all([first, second]);
   expect(dispatchCalls).toBe(1);
@@ -4829,6 +4778,6 @@ test("concurrent idempotent retry shares the in-flight urgent attempt and post-c
   );
   expect(dispatchCalls).toBe(1);
 
-  releaseDelivered();
+  deliveredGate.resolve();
   await delivery.close();
 });
