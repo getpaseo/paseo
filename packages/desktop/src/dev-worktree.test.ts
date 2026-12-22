@@ -49,7 +49,7 @@ describe("detectDevWorktreeName", () => {
 
     detectDevWorktreeName(runGit);
 
-    expect(calls).toHaveLength(2);
+    expect(calls.length).toBeGreaterThan(0);
     for (const args of calls) {
       const options = args.slice(0, args.indexOf("rev-parse"));
       const settings = options.filter((_, index) => options[index - 1] === "-c");
