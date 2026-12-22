@@ -198,7 +198,7 @@ test("only the Nightly workflow runs on a schedule, and it stays off until enabl
   );
 });
 
-test("a manual Nightly publishes unless dry_run is requested", () => {
+test("a manual Nightly defaults dry_run to false", () => {
   const { inputs } = triggersOf(workflows.get(".github/workflows/nightly.yml")).workflow_dispatch;
   assert.equal(inputs.dry_run.default, false);
 });
