@@ -115,8 +115,13 @@ The author contract is in [runtime translations](../public-docs/reference/plugin
 
 Built-in plugins ship from `plugins/<id>/`, with `paseo-plugin.json`, `index.server.ts`,
 `server/`, and optional client entry and icon. Add the plugin ID to `builtinPlugins` in
-`packages/server/src/server/plugins/builtin/index.ts`; the workspace, build copy, and CI
+`packages/server/src/server/plugins/builtin/index.ts`; the workspace, build, and CI
 checks cover that registry. Unlisted directories do not load.
+
+The server build compiles each listed built-in into `paseo-plugin.bundles.json` beside its
+manifest, and a daemon that finds the file runs it without starting the compiler. A source
+checkout has no such file, so it compiles at startup. An invalid bundle file fails that built-in
+instead of falling back to the source.
 
 The `worktree-include` built-in copies gitignored files selected by
 [`.worktreeinclude`](../public-docs/worktrees.md#copy-local-files-with-worktreeinclude)

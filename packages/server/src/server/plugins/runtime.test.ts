@@ -25,6 +25,7 @@ import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import type { PluginSessionSocket } from "./session-socket.js";
+import { createTestSessionHost } from "./test-fixtures/test-session-host.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -149,34 +150,7 @@ function createTestRuntime(
   return new PluginRuntime(logger, version, {
     dataDirectory,
     ...dependencies,
-    sessionHost: dependencies.sessionHost ?? {
-      describeHost: () => ({ id: "plugin-test", label: "plugin-test" }),
-      sendPluginNotification: () => ({ status: "delivered" }),
-      async attachPluginSocket(_pluginId, socket) {
-        const closed = new Promise<void>((resolve) => socket.once("close", resolve));
-        socket.on("message", (data) => {
-          if (typeof data !== "string") return;
-          const message = JSON.parse(data);
-          if (message.type !== "hello") return;
-          socket.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "status",
-                payload: {
-                  status: "server_info",
-                  serverId: "plugin-test",
-                  hostname: "plugin-test",
-                  version,
-                  features: {},
-                },
-              },
-            }),
-          );
-        });
-        return { closed };
-      },
-    },
+    sessionHost: dependencies.sessionHost ?? createTestSessionHost(version),
   });
 }
 
