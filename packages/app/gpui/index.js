@@ -5,10 +5,9 @@ import React from "react";
 import { AppRegistry } from "react-native";
 import { UnistylesProvider } from "./adapters/unistyles";
 import { RootApp } from "../src/root-app";
-import { hydrateLastWorkspaceSelection } from "../src/stores/navigation-active-workspace-store";
+import { startAppRuntime } from "../src/bootstrap-app-runtime";
 
-// Startup routing waits for the remembered workspace; start reading it before the first render.
-void hydrateLastWorkspaceSelection();
+startAppRuntime();
 
 function GpuiRoot() {
   return React.createElement(UnistylesProvider, null, React.createElement(RootApp));
