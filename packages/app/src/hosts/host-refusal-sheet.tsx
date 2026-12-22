@@ -25,7 +25,7 @@ import {
 } from "@/hosts/host-refusal";
 import { useHostRefusalAction } from "@/hosts/host-refusal-alert";
 import { HostRefusalFollowUps } from "@/hosts/host-refusal-body";
-import { RemoveHostSheet } from "@/hosts/remove-host-sheet";
+import { RemoveHostSheet, useHostRemoval } from "@/hosts/remove-host-sheet";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import {
   clearHostRefusalFailed,
@@ -494,9 +494,7 @@ function RefusalRemoveHost({
   // The desktop's own daemon is not a saved connection to throw away. A refused host has sent no
   // `serverInfo`, so the desktop's own record says which one it is.
   const localServerId = useLocalDaemonServerId();
-  const [isConfirming, setIsConfirming] = useState(false);
-  const handlePress = useCallback(() => setIsConfirming(true), []);
-  const handleClose = useCallback(() => setIsConfirming(false), []);
+  const { removal, isAsking, ask, dismiss } = useHostRemoval(serverId);
   const router = useRouter();
   const pathname = usePathname();
   const handleRemoved = useCallback(() => {
@@ -510,17 +508,22 @@ function RefusalRemoveHost({
   return (
     <>
       <Button
-        variant="ghost"
+        variant="outline"
         size={size}
         textStyle={styles.destructiveText}
-        onPress={handlePress}
+        onPress={ask}
         disabled={disabled}
         testID="host-refusal-sheet-remove-host"
       >
         {t("settings.host.daemon.remove.title")}
       </Button>
-      {isConfirming ? (
-        <RemoveHostSheet host={host} onClose={handleClose} onRemoved={handleRemoved} />
+      {isAsking ? (
+        <RemoveHostSheet
+          host={host}
+          removal={removal}
+          onClose={dismiss}
+          onRemoved={handleRemoved}
+        />
       ) : null}
     </>
   );

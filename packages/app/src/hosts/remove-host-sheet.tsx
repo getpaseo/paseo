@@ -14,7 +14,19 @@ import type { HostProfile } from "@/types/host-connection";
 
 const FLEX_1_STYLE = { flex: 1 };
 
-/** What removing a host does right now, so every entry to it reads the same. */
+interface HostRemoval {
+  isLocalDaemon: boolean;
+  /** It also tries to revoke the credential this device is signed in with. */
+  revokesAccess: boolean;
+  stopsOwnedDaemon: boolean;
+  /** The user reads it as leaving someone else's host. */
+  leaves: boolean;
+}
+
+/**
+ * What removing a host does, and whether the user is being asked about it. From the moment they are
+ * asked the answer holds still: removing drops the connection it is read from.
+ */
 export function useHostRemoval(serverId: string) {
   const isLocalDaemon = useIsLocalDaemon(serverId);
   const { data: daemonStatusData } = useDaemonStatus();
@@ -23,14 +35,20 @@ export function useHostRemoval(serverId: string) {
     (state) => state.sessions[serverId]?.serverInfo?.currentCredentialId ?? null,
   );
   const revokesAccess = isOnline && credentialId !== null;
-  return {
-    isLocalDaemon,
-    /** It also tries to revoke the credential this device is signed in with. */
-    revokesAccess,
-    stopsOwnedDaemon: isLocalDaemon && daemonStatusData?.status?.ownedByDesktop === true,
-    /** The user reads it as leaving someone else's host. */
-    leaves: revokesAccess && !isLocalDaemon,
-  };
+  const stopsOwnedDaemon = isLocalDaemon && daemonStatusData?.status?.ownedByDesktop === true;
+  const current = useMemo<HostRemoval>(
+    () => ({
+      isLocalDaemon,
+      revokesAccess,
+      stopsOwnedDaemon,
+      leaves: revokesAccess && !isLocalDaemon,
+    }),
+    [isLocalDaemon, revokesAccess, stopsOwnedDaemon],
+  );
+  const [asked, setAsked] = useState<HostRemoval | null>(null);
+  const ask = useCallback(() => setAsked(current), [current]);
+  const dismiss = useCallback(() => setAsked(null), []);
+  return { removal: asked ?? current, isAsking: asked !== null, ask, dismiss };
 }
 
 /**
@@ -39,10 +57,12 @@ export function useHostRemoval(serverId: string) {
  */
 export function RemoveHostSheet({
   host,
+  removal,
   onClose,
   onRemoved,
 }: {
   host: HostProfile;
+  removal: HostRemoval;
   onClose: () => void;
   onRemoved?: () => void;
 }) {
@@ -51,7 +71,7 @@ export function RemoveHostSheet({
   const { updateSettings } = useDesktopSettings();
   const { data: daemonStatusData, setStatus } = useDaemonStatus();
   const [isRemoving, setIsRemoving] = useState(false);
-  const { isLocalDaemon, revokesAccess, stopsOwnedDaemon, leaves } = useHostRemoval(host.serverId);
+  const { isLocalDaemon, revokesAccess, stopsOwnedDaemon, leaves } = removal;
   const daemonStatus = daemonStatusData?.status ?? null;
 
   const actionLabel = leaves

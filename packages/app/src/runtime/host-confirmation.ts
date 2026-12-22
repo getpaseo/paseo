@@ -20,11 +20,11 @@ type RelayQuestion = {
 } & (
   | { kind: "newHost" }
   /** The saved host has no relay key yet, or the link uses its key through another relay or TLS setting. */
-  | { kind: "changedConnection"; savedLabel: string; replacesLogin?: true }
+  | { kind: "changedConnection"; savedLabel: string }
   /** The saved host uses a different relay key. Approving replaces it and clears the saved password. */
   | { kind: "keyChanged"; savedLabel: string; savedKeyFingerprint: string; replacesLogin?: true }
-  /** A link from outside signs in again to a saved host over a route it already has. */
-  | { kind: "replaceLogin"; savedLabel: string }
+  /** A link from outside signs in again to a saved host, maybe over a route it does not have yet. */
+  | { kind: "replaceLogin"; savedLabel: string; changesConnection?: true }
 );
 
 /**
@@ -128,23 +128,27 @@ function describeLink(
   };
   const savedHost = savedHosts.find((host) => host.serverId === offer.serverId);
   if (!savedHost) return { ...link, kind: "newHost" };
-  const saved = {
-    savedLabel: savedHost.label,
-    ...(replacesLogin ? { replacesLogin: true as const } : {}),
-  };
+  const savedLabel = savedHost.label;
   const replacedKey = findReplacedRelayKey(savedHost.connections, connection.daemonPublicKeyB64);
   if (replacedKey !== null) {
     return {
       ...link,
-      ...saved,
+      ...(replacesLogin ? { replacesLogin: true as const } : {}),
+      savedLabel,
       kind: "keyChanged",
       savedKeyFingerprint: formatDaemonKeyFingerprint(replacedKey),
     };
   }
-  if (!hostHasConnection(savedHost, connection)) {
-    return { ...link, ...saved, kind: "changedConnection" };
+  const changesConnection = !hostHasConnection(savedHost, connection);
+  if (replacesLogin) {
+    return {
+      ...link,
+      ...(changesConnection ? { changesConnection: true as const } : {}),
+      savedLabel,
+      kind: "replaceLogin",
+    };
   }
-  return replacesLogin ? { ...link, kind: "replaceLogin", savedLabel: savedHost.label } : null;
+  return changesConnection ? { ...link, savedLabel, kind: "changedConnection" } : null;
 }
 
 /**

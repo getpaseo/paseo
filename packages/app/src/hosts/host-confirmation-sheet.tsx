@@ -43,10 +43,13 @@ export function HostConfirmationSheet() {
           {t("pairing.hostConfirmation.keyChanged.passwordNote")}
         </Text>
       ) : null}
-      {"replacesLogin" in pending && pending.replacesLogin ? (
+      {pending.kind === "keyChanged" && pending.replacesLogin ? (
         <Text style={styles.confirmText}>
           {t("pairing.hostConfirmation.replaceLogin.description", { label: pending.savedLabel })}
         </Text>
+      ) : null}
+      {pending.kind === "replaceLogin" && pending.changesConnection ? (
+        <Text style={styles.confirmText}>{t("pairing.hostConfirmation.descriptionChanged")}</Text>
       ) : null}
       <View style={styles.confirmActions}>
         {keyChanged ? (

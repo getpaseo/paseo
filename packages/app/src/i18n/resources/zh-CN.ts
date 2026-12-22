@@ -3921,6 +3921,7 @@ export const zhCN: TranslationResources = {
           title: "移除主机",
           localTitle: "移除 localhost 连接",
           hint: "从此设备移除这个主机及其已保存连接",
+          leaveHint: "从此设备移除这个主机，并尝试撤销此设备的访问权限",
           localHint: "从此设备移除 localhost，并停止内置守护进程",
           localConfirmTitle: "移除 localhost 连接并停止守护进程？",
           confirmMessage: "移除 {{name}}？这会删除其已保存连接。",

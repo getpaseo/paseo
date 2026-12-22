@@ -3974,6 +3974,8 @@ export const ptBR: TranslationResources = {
           title: "Remover host",
           localTitle: "Remover conexão localhost",
           hint: "Remove este host e suas conexões salvas deste dispositivo",
+          leaveHint:
+            "Remove este host deste dispositivo e tenta revogar o acesso deste dispositivo",
           localHint: "Remove localhost deste dispositivo e interrompe o daemon integrado",
           localConfirmTitle: "Remover conexão localhost e parar daemon?",
           confirmMessage: "Remover {{name}}? Isso excluirá suas conexões salvas.",

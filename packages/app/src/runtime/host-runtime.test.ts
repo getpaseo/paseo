@@ -6225,6 +6225,30 @@ describe("HostRuntimeStore", () => {
     });
   });
 
+  it("leads with the replaced login when an outside invite also changes the route", async () => {
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "studio",
+          connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    const store = createPairingStore({ storage });
+    const requests = answerHostConfirmations(store, false);
+
+    await store.importConnectionLink(encodeOfferUrl({ ...makeOffer(), invite: "inv_replace" }));
+    await store.importConnectionLink(encodeOfferUrl(makeOffer()));
+
+    expect(requests).toMatchObject([
+      { kind: "replaceLogin", savedLabel: "studio", changesConnection: true },
+      { kind: "changedConnection", savedLabel: "studio" },
+    ]);
+    store.syncHosts([]);
+  });
+
   it("asks before an outside invite link replaces the login on a saved host", async () => {
     const connectAttempts: string[] = [];
     const store = createPairingStore({ connectAttempts });

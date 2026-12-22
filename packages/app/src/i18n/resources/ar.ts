@@ -3981,6 +3981,7 @@ export const ar: TranslationResources = {
           title: "إزالة المضيف",
           localTitle: "Remove localhost connection",
           hint: "إزالة هذا المضيف واتصالاته المحفوظة من هذا الجهاز",
+          leaveHint: "إزالة هذا المضيف من هذا الجهاز ومحاولة إلغاء وصول هذا الجهاز",
           localHint: "Removes localhost from this device and stops the built-in daemon",
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "إزالة{{name}}؟ سيؤدي هذا إلى حذف اتصالاته المحفوظة.",

@@ -3992,6 +3992,8 @@ export const es: TranslationResources = {
           title: "Eliminar host",
           localTitle: "Remove localhost connection",
           hint: "Elimina este host y sus conexiones guardadas de este dispositivo",
+          leaveHint:
+            "Elimina este host de este dispositivo e intenta revocar el acceso de este dispositivo",
           localHint: "Removes localhost from this device and stops the built-in daemon",
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "¿Quitar{{name}}? Esto eliminará sus conexiones guardadas.",

@@ -2277,6 +2277,15 @@ export class DaemonClientCore {
           // An endpoint security policy close cannot be fixed by retrying.
           const securityFailure = describeEndpointSecurityClose(event);
           if (securityFailure) this.setReconnectEnabled(false);
+          if (this.wasEvicted(event)) {
+            // Only the next hello says why, so ask now instead of reporting how the socket closed.
+            this.scheduleReconnect({
+              event: "TRANSPORT_CLOSE",
+              reasonCode: "transport_closed",
+              immediate: true,
+            });
+            return;
+          }
           // A transport error may already have scheduled this socket's retry before its close.
           if (this.reconnectTimeout && !securityFailure && !this.helloRejectionValue) return;
           const reason = this.helloRejectionValue
@@ -9990,6 +9999,19 @@ export class DaemonClientCore {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = null;
     }
+  }
+
+  /** The daemon closes an admitted session with 4401 once it no longer admits it, as after a revocation. */
+  private wasEvicted(event: unknown): boolean {
+    return (
+      typeof event === "object" &&
+      event !== null &&
+      "code" in event &&
+      event.code === 4401 &&
+      this.connectionState.status === "connected" &&
+      this.shouldReconnect &&
+      this.config.reconnect?.enabled !== false
+    );
   }
 
   private scheduleReconnect(input?: {

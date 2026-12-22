@@ -393,15 +393,16 @@ function RemoveClientHostSection({
   onRemoved?: () => void;
 }) {
   const { t } = useTranslation();
-  const [isConfirming, setIsConfirming] = useState(false);
-  const { isLocalDaemon, stopsOwnedDaemon, leaves } = useHostRemoval(host.serverId);
-
-  const handleOpenConfirm = useCallback(() => setIsConfirming(true), []);
-  const handleCloseConfirm = useCallback(() => setIsConfirming(false), []);
+  const { removal, isAsking, ask, dismiss } = useHostRemoval(host.serverId);
+  const { isLocalDaemon, stopsOwnedDaemon, leaves } = removal;
 
   let label = t("settings.host.daemon.remove.title");
   if (leaves) label = t("settings.host.daemon.remove.leaveTitle");
   if (isLocalDaemon) label = t("settings.host.daemon.remove.localTitle");
+
+  let hint = t("settings.host.daemon.remove.hint");
+  if (leaves) hint = t("settings.host.daemon.remove.leaveHint");
+  if (stopsOwnedDaemon) hint = t("settings.host.daemon.remove.localHint");
 
   return (
     <SettingsSection
@@ -409,19 +410,12 @@ function RemoveClientHostSection({
       testID="host-page-remove-host-card"
     >
       <SettingsCard>
-        <SettingsRow
-          label={label}
-          hint={
-            stopsOwnedDaemon
-              ? t("settings.host.daemon.remove.localHint")
-              : t("settings.host.daemon.remove.hint")
-          }
-        >
+        <SettingsRow label={label} hint={hint}>
           <Button
             variant="outline"
             leftIcon={removeHostIcon}
             textStyle={styles.destructiveText}
-            onPress={handleOpenConfirm}
+            onPress={ask}
             testID="host-page-remove-host-button"
           >
             {leaves ? label : t("settings.host.connections.removeAction")}
@@ -429,8 +423,8 @@ function RemoveClientHostSection({
         </SettingsRow>
       </SettingsCard>
 
-      {isConfirming ? (
-        <RemoveHostSheet host={host} onClose={handleCloseConfirm} onRemoved={onRemoved} />
+      {isAsking ? (
+        <RemoveHostSheet host={host} removal={removal} onClose={dismiss} onRemoved={onRemoved} />
       ) : null}
     </SettingsSection>
   );

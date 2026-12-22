@@ -3956,6 +3956,8 @@ export const ja: TranslationResources = {
           title: "ホストを削除",
           localTitle: "localhost接続を削除",
           hint: "このホストと保存された接続をこのデバイスから削除します",
+          leaveHint:
+            "このホストをこのデバイスから削除し、このデバイスのアクセス権の取り消しを試みます",
           localHint: "このデバイスからlocalhostを削除して組み込みデーモンを停止します",
           localConfirmTitle: "localhost接続を削除してデーモンを停止しますか？",
           confirmMessage: "{{name}}を削除しますか？保存された接続が削除されます。",

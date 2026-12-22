@@ -12,6 +12,36 @@ import { openSettings } from "./app";
 import { expectAppRoute } from "./route-assertions";
 import { openClientHostSettings } from "./settings";
 
+/**
+ * Remembers whether `text` showed up from now on, however briefly. It watches the element with
+ * `testId`, or the whole page. The returned check answers for everything seen so far.
+ */
+export async function watchForText(
+  page: Page,
+  text: string,
+  testId?: string,
+): Promise<() => Promise<boolean>> {
+  const key = `__seen:${testId ?? "page"}:${text}`;
+  await page.evaluate(
+    (watch) => {
+      const check = () => {
+        const root = watch.testId
+          ? document.querySelector(`[data-testid="${watch.testId}"]`)
+          : document.body;
+        if (root?.textContent?.includes(watch.text)) Reflect.set(window, watch.key, true);
+      };
+      new MutationObserver(check).observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      });
+      check();
+    },
+    { text, testId, key },
+  );
+  return () => page.evaluate((name) => Reflect.get(window, name) === true, key);
+}
+
 /** Opens an app invite link the way the browser does when someone taps it in a message. */
 export async function openInviteLink(page: Page, invite: HostInvite): Promise<void> {
   await reopenPairingLinkWithSavedHosts(page, `/settings/general${invite.offerFragment}`);
@@ -181,7 +211,13 @@ export async function expectHostRemovable(page: Page, label: "Leave host"): Prom
   await expect(page.getByTestId("host-page-remove-host-button")).toHaveText(label);
 }
 
+/** The dialog opened from "Leave host" says so until it is gone. */
 export async function leaveHostFromHostPage(page: Page, host: { serverId: string }): Promise<void> {
+  await expect(page.getByTestId("host-page-remove-host-card")).toContainText(
+    "revoke this device's access",
+  );
   await page.getByTestId("host-page-remove-host-button").click();
+  const saidRemove = await watchForText(page, "Remove host", "remove-host-confirm-modal");
   await confirmHostRemoval(page, host);
+  expect(await saidRemove()).toBe(false);
 }

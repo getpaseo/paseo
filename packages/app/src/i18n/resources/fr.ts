@@ -4070,6 +4070,8 @@ export const fr: TranslationResources = {
           title: "Supprimer l’hôte",
           localTitle: "Supprimer la connexion localhost",
           hint: "Supprime cet hôte et ses connexions enregistrées de cet appareil",
+          leaveHint:
+            "Supprime cet hôte de cet appareil et tente de révoquer l’accès de cet appareil",
           localHint: "Supprime localhost de cet appareil et arrête le daemon intégré",
           localConfirmTitle: "Supprimer la connexion localhost et arrêter le daemon ?",
           confirmMessage: "Supprimer {{name}} ? Ses connexions enregistrées seront supprimées.",

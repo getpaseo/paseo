@@ -3999,6 +3999,7 @@ export const ko: TranslationResources = {
           title: "호스트 제거",
           localTitle: "localhost 연결 제거",
           hint: "이 호스트와 저장된 연결을 이 기기에서 제거합니다",
+          leaveHint: "이 기기에서 호스트를 제거하고 이 기기의 액세스 권한 취소를 시도합니다",
           localHint: "이 기기에서 localhost를 제거하고 내장 데몬을 중지합니다",
           localConfirmTitle: "localhost 연결을 제거하고 데몬을 중지할까요?",
           confirmMessage: "{{name}}을(를) 제거할까요? 저장된 연결이 삭제됩니다.",

@@ -4085,6 +4085,7 @@ export const en = {
           title: "Remove host",
           localTitle: "Remove localhost connection",
           hint: "Removes this host and its saved connections from this device",
+          leaveHint: "Removes this host from this device and tries to revoke this device's access",
           localHint: "Removes localhost from this device and stops the built-in daemon",
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "Remove {{name}}? This will delete its saved connections.",

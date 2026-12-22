@@ -29,6 +29,7 @@ import {
   pairWithPasswordFromLink,
   removeHostFromRefusalSheet,
   submitLinkOnRefusalRecovery,
+  watchForText,
 } from "../support/helpers/host-access-recovery";
 import { openPairingLink } from "../support/helpers/host-confirmation";
 import { installDesktopWithLocalDaemon } from "../support/helpers/pair-device";
@@ -78,8 +79,11 @@ test("invite links join, replace a login, recover from revocation and leave the 
     });
 
     await test.step("a device revoked while connected can pair again from the sheet", async () => {
+      const showedCloseReason = await watchForText(page, "Credential revoked");
       await revokeEveryDevice(daemon, "reviewer");
       await expectRefusalSheet(page, "Device access revoked");
+      // The app asks the host why right away instead of showing how the socket closed.
+      test.expect(await showedCloseReason()).toBe(false);
       await openPasteLinkFromRefusal(page);
       await expectLinkForAnotherHostRejected(page);
       const elsewhere = await inviteNewAccount(other.daemon, "elsewhere");
