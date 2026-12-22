@@ -310,6 +310,52 @@ describe("NativeStreamViewport", () => {
     expect(afterPaint.scheduledCount()).toBe(0);
   });
 
+  function renderShortHistoryViewport(options: {
+    strategy: ReturnType<typeof createNativeStreamStrategy>;
+    viewportRef: React.RefObject<StreamViewportHandle | null>;
+    agentId: string;
+    rows: StreamItem[];
+    isInitialHistoryLoading?: boolean;
+    revealInitialHistory: boolean;
+    suppressInitialHide: boolean;
+    probe?: ReactNode;
+  }) {
+    return (
+      <Shell>
+        <View style={FILL}>
+          {options.strategy.render({
+            agentId: options.agentId,
+            ...mountedHistory(options.rows),
+            renderers: {
+              renderHistoryVirtualizedRow: () => null,
+              renderHistoryMountedRow: renderShortRow,
+              renderLiveHeadRow: renderShortRow,
+              renderLiveAuxiliary: () => null,
+            },
+            listEmptyComponent: null,
+            viewportRef: options.viewportRef,
+            routeBottomAnchorRequest: null,
+            isAuthoritativeHistoryReady: !options.isInitialHistoryLoading,
+            isInitialHistoryLoading: options.isInitialHistoryLoading,
+            revealInitialHistory: options.revealInitialHistory,
+            suppressInitialHide: options.suppressInitialHide,
+            onNearBottomChange: () => {},
+            onNearHistoryStart: loadNoHistory,
+            isLoadingOlderHistory: false,
+            hasOlderHistory: false,
+            olderHistoryProgressKey: null,
+            scrollEnabled: true,
+            listStyle: FILL,
+            baseListContentContainerStyle: undefined,
+            forwardListContentContainerStyle: undefined,
+            contentMaxWidth: undefined,
+          })}
+        </View>
+        {options.probe}
+      </Shell>
+    );
+  }
+
   it.each([
     { suppressInitialHide: false, opacityAtFirstRow: 0 },
     { suppressInitialHide: true, opacityAtFirstRow: 1 },
@@ -329,36 +375,14 @@ describe("NativeStreamViewport", () => {
 
       await act(async () => {
         root.render(
-          <Shell>
-            <View style={FILL}>
-              {strategy.render({
-                agentId: "agent-1",
-                ...mountedHistory(makeRows(ROW_COUNT)),
-                renderers: {
-                  renderHistoryVirtualizedRow: () => null,
-                  renderHistoryMountedRow: renderShortRow,
-                  renderLiveHeadRow: renderShortRow,
-                  renderLiveAuxiliary: () => null,
-                },
-                listEmptyComponent: null,
-                viewportRef,
-                routeBottomAnchorRequest: null,
-                isAuthoritativeHistoryReady: true,
-                revealInitialHistory: true,
-                suppressInitialHide,
-                onNearBottomChange: () => {},
-                onNearHistoryStart: loadNoHistory,
-                isLoadingOlderHistory: false,
-                hasOlderHistory: false,
-                olderHistoryProgressKey: null,
-                scrollEnabled: true,
-                listStyle: FILL,
-                baseListContentContainerStyle: undefined,
-                forwardListContentContainerStyle: undefined,
-                contentMaxWidth: undefined,
-              })}
-            </View>
-          </Shell>,
+          renderShortHistoryViewport({
+            strategy,
+            viewportRef,
+            agentId: "agent-1",
+            rows: makeRows(ROW_COUNT),
+            revealInitialHistory: true,
+            suppressInitialHide,
+          }),
         );
       });
 
@@ -381,53 +405,17 @@ describe("NativeStreamViewport", () => {
       return null;
     }
 
-    const renderViewport = (state: {
-      rows: StreamItem[];
-      isInitialHistoryLoading: boolean;
-      revealInitialHistory: boolean;
-      suppressInitialHide: boolean;
-    }) => (
-      <Shell>
-        <View style={FILL}>
-          {strategy.render({
-            agentId: "agent-cold-reveal",
-            ...mountedHistory(state.rows),
-            renderers: {
-              renderHistoryVirtualizedRow: () => null,
-              renderHistoryMountedRow: renderShortRow,
-              renderLiveHeadRow: renderShortRow,
-              renderLiveAuxiliary: () => null,
-            },
-            listEmptyComponent: null,
-            viewportRef,
-            routeBottomAnchorRequest: null,
-            isAuthoritativeHistoryReady: !state.isInitialHistoryLoading,
-            isInitialHistoryLoading: state.isInitialHistoryLoading,
-            revealInitialHistory: state.revealInitialHistory,
-            suppressInitialHide: state.suppressInitialHide,
-            onNearBottomChange: () => {},
-            onNearHistoryStart: loadNoHistory,
-            isLoadingOlderHistory: false,
-            hasOlderHistory: false,
-            olderHistoryProgressKey: null,
-            scrollEnabled: true,
-            listStyle: FILL,
-            baseListContentContainerStyle: undefined,
-            forwardListContentContainerStyle: undefined,
-            contentMaxWidth: undefined,
-          })}
-        </View>
-        <LayoutOpacityProbe active={state.rows.length > 0} />
-      </Shell>
-    );
-
     await act(async () => {
       root.render(
-        renderViewport({
+        renderShortHistoryViewport({
+          strategy,
+          viewportRef,
+          agentId: "agent-cold-reveal",
           rows: [],
           isInitialHistoryLoading: true,
           revealInitialHistory: false,
           suppressInitialHide: false,
+          probe: <LayoutOpacityProbe active={false} />,
         }),
       );
     });
@@ -438,11 +426,15 @@ describe("NativeStreamViewport", () => {
 
     await act(async () => {
       root.render(
-        renderViewport({
+        renderShortHistoryViewport({
+          strategy,
+          viewportRef,
+          agentId: "agent-cold-reveal",
           rows: makeRows(ROW_COUNT),
           isInitialHistoryLoading: false,
           revealInitialHistory: true,
           suppressInitialHide: true,
+          probe: <LayoutOpacityProbe active />,
         }),
       );
     });
