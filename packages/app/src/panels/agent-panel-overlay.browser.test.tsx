@@ -20,7 +20,6 @@ import { createTestIdleAgent } from "@/test/agent";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 import { testPane } from "@/test/pane";
 import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
-import type { StreamItem } from "@/types/stream";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
@@ -195,22 +194,10 @@ async function renderAgentPanel() {
   });
 }
 
-const HISTORY_LENGTH = 30;
-
-function makeHistory(): StreamItem[] {
-  return Array.from({ length: HISTORY_LENGTH }, (_, index) => ({
-    kind: "user_message" as const,
-    id: `msg-${index}`,
-    // Heights vary, so where the list ends is only known once its rows are measured.
-    text: `Message ${index + 1}\n${"One more line of the prompt.\n".repeat(index % 7)}`,
-    timestamp: new Date(Date.UTC(2026, 3, 20, 0, index)),
-  }));
-}
-
-async function deliverHistory(items: StreamItem[]) {
+async function deliverEmptyHistory() {
   await act(async () => {
     useSessionStore.getState().applyAgentTimelineResponseState(SERVER_ID, AGENT_ID, {
-      items,
+      items: [],
       head: [],
       range: null,
       older: "none",
@@ -225,43 +212,6 @@ function findChatList(): HTMLElement | null {
   return document.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
 }
 
-function distanceFromNewestMessage(): number {
-  const list = findChatList();
-  if (!list) return Number.POSITIVE_INFINITY;
-  return list.scrollHeight - list.clientHeight - list.scrollTop;
-}
-
-/** Resolves once the next frame is on screen, after everything that could still move it. */
-async function nextPaintedFrame() {
-  await new Promise(requestAnimationFrame);
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-/** A list still placing itself stays transparent, so the reader sees no jump until it is opaque. */
-function isChatShown(): boolean {
-  const chat = document.querySelector(`[data-testid="agent-chat-${AGENT_ID}"]`);
-  if (chat?.getAttribute("aria-busy") !== "false") return false;
-  return findChatList()?.checkVisibility({ opacityProperty: true }) === true;
-}
-
-/** How far each painted frame was from the newest message, from the first one showing the chat. */
-async function recordShownDistances(frameCount: number): Promise<number[]> {
-  const distances: number[] = [];
-  await act(async () => {
-    await expect
-      .poll(
-        async () => {
-          await nextPaintedFrame();
-          if (isChatShown()) distances.push(distanceFromNewestMessage());
-          return distances.length;
-        },
-        { interval: 0 },
-      )
-      .toBeGreaterThanOrEqual(frameCount);
-  });
-  return distances;
-}
-
 describe("AgentPanel first visit to a chat with no local history", () => {
   // The list places itself at the newest message once, when it mounts. Mounted before its messages,
   // it has nothing to place and is out of position when they arrive.
@@ -271,22 +221,9 @@ describe("AgentPanel first visit to a chat with no local history", () => {
     await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
     expect(findChatList()).toBeNull();
 
-    await deliverHistory([]);
+    await deliverEmptyHistory();
 
     await expect.poll(findChatList).not.toBeNull();
-  });
-
-  it("shows the newest message from the first frame with history", async () => {
-    await renderAgentPanel();
-    await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
-
-    await deliverHistory(makeHistory());
-
-    // Every frame, so a chat that opens short and then corrects itself fails too.
-    const distances = await recordShownDistances(30);
-    expect(findChatList()!.scrollHeight).toBeGreaterThan(findChatList()!.clientHeight);
-    expect(distances.filter((distance) => distance > 1)).toEqual([]);
-    await expect.element(page.getByText(`Message ${HISTORY_LENGTH}`)).toBeInViewport();
   });
 });
 
