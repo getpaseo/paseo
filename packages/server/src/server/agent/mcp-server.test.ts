@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { realpathSync } from "node:fs";
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve as resolvePath } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { z } from "zod";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -7401,6 +7401,41 @@ describe("create_schedule MCP tool", () => {
     });
   });
 
+  it.each([
+    ["packages/api", resolvePath(REPO_CWD, "packages/api")],
+    ["~/notes", join(homedir(), "notes")],
+  ])("stores cwd %s resolved from the caller agent", async (cwd, expected) => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue({
+      id: "parent-agent",
+      provider: "opencode",
+      cwd: REPO_CWD,
+      lifecycle: "idle",
+      currentModeId: "build",
+      availableModes: [],
+      config: { title: "Parent agent", model: "openai/gpt-5.5" },
+    } as ManagedAgent);
+    const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
+      createStoredSchedule(input),
+    );
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: { createOrReplace } as unknown as ScheduleService,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+
+    const response = await registeredTool(server, "create_schedule").handler({
+      prompt: "say hello",
+      cron: "*/5 * * * *",
+      cwd,
+    });
+
+    expect(response.structuredContent.target).toMatchObject({ config: { cwd: expected } });
+  });
+
   it("passes timezone through cron create_schedule input", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const createOrReplace = vi.fn(async (scheduleInput: CreateScheduleInput) =>
@@ -7706,6 +7741,35 @@ describe("update_schedule MCP tool", () => {
       id: "schedule-1",
       cadence: { type: "cron", expression: "*/10 * * * *" },
     });
+  });
+
+  it.each([
+    ["packages/api", resolvePath(REPO_CWD, "packages/api")],
+    ["~/notes", join(homedir(), "notes")],
+  ])("stores cwd %s resolved from the caller agent", async (cwd, expected) => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue({
+      id: "parent-agent",
+      provider: "opencode",
+      cwd: REPO_CWD,
+      lifecycle: "idle",
+      currentModeId: "build",
+      availableModes: [],
+      config: { title: "Parent agent", model: "openai/gpt-5.5" },
+    } as ManagedAgent);
+    const update = vi.fn(async (_input: UpdateScheduleInput) => makeStoredSchedule());
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: scheduleServiceWithUpdate(update),
+      callerAgentId: "parent-agent",
+      logger,
+    });
+
+    await registeredTool(server, "update_schedule").handler({ id: "schedule-1", cwd });
+
+    expect(update).toHaveBeenCalledWith({ id: "schedule-1", newAgentConfig: { cwd: expected } });
   });
 
   it("passes timezone through cron update_schedule input", async () => {
