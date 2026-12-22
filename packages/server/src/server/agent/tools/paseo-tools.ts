@@ -3,6 +3,7 @@ import { changeRequestStatusSchema } from "../../../services/change-request-sour
 import { registerPluginTools } from "./plugin-tools.js";
 import type { AgentSubscriptions, InitialTargetState } from "../agent-subscriptions/index.js";
 import {
+  projectAgentMessageReceipt,
   toQueuedSender,
   type AgentMessageDelivery,
   type AgentMessageReceipt,
@@ -2551,7 +2552,8 @@ function createToolCatalog(
           }) ?? false)
         : false;
       function formatReceiptResponse(receipt: AgentMessageReceipt) {
-        const baseGuidance = callerAgentId ? receipt.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
+        const projected = projectAgentMessageReceipt(receipt);
+        const baseGuidance = callerAgentId ? projected.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
         const guidance = callerAgentId
           ? `${baseGuidance} ${promptSubscriptionGuidance(subscribed, callerAgentId)}`
           : baseGuidance;
@@ -2559,11 +2561,7 @@ function createToolCatalog(
           content: [],
           structuredContent: {
             success: true,
-            ...(receipt.status === "queued"
-              ? { deliveryStatus: "queued" as const }
-              : { disposition: receipt.disposition }),
-            messageId: receipt.messageId,
-            activeTurnBehavior: receipt.activeTurnBehavior,
+            ...projected,
             status: agentManager.getAgent(agentId)?.lifecycle ?? "idle",
             subscribed,
             guidance,

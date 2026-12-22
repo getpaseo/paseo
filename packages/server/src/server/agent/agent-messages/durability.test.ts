@@ -299,8 +299,8 @@ test("a retried admission is the same message, and a reused id for another reque
 test("a dispatch the crash interrupted is removed if the history shows it, and sent again if not", async () => {
   const home = await createHome();
   const crashed = openDaemon(home, { neverAnswers: true });
-  await queue(crashed.delivery, "seen", { recipientId: "received", activeTurnBehavior: "steer" });
-  await queue(crashed.delivery, "unseen", { recipientId: "lost", activeTurnBehavior: "steer" });
+  void queue(crashed.delivery, "seen", { recipientId: "received", activeTurnBehavior: "steer" });
+  void queue(crashed.delivery, "unseen", { recipientId: "lost", activeTurnBehavior: "steer" });
   await crashed.settle();
   expect(await crashed.saved("received")).toMatchObject([{ id: "seen", state: "dispatching" }]);
   expect(await crashed.saved("lost")).toMatchObject([{ id: "unseen", state: "dispatching" }]);
@@ -473,7 +473,7 @@ test("a withdrawn message is never sent, in this daemon or after a restart", asy
 
 test("a message the provider is receiving can no longer be withdrawn or promoted", async () => {
   const daemon = openDaemon(await createHome(), { neverAnswers: true });
-  await queue(daemon.delivery, "going", { activeTurnBehavior: "steer" });
+  void queue(daemon.delivery, "going", { activeTurnBehavior: "steer" });
   await daemon.settle();
 
   await expect(daemon.delivery.withdraw("parent", "going")).resolves.toEqual({

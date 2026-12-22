@@ -8529,6 +8529,7 @@ describe("session agent_update and agent_stream ordering", () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-steer-retry-"));
     const messageReceipts = new MessageReceipts(receiptDir);
     const gate = deferred<void>();
+    const deliveredGate = deferred<void>();
     let dispatchCount = 0;
     const agentMessages = createAgentMessageDelivery({
       store: createMemoryAgentMessageQueueStore(),
@@ -8536,6 +8537,7 @@ describe("session agent_update and agent_stream ordering", () => {
       isRunning: () => true,
       canSteer: () => true,
       onDelivered: async ({ recipientId, id, fingerprint }) => {
+        await deliveredGate.promise;
         if (fingerprint) {
           await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
         }
@@ -8597,19 +8599,22 @@ describe("session agent_update and agent_stream ordering", () => {
           m.type === "send_agent_message_response",
       );
       expect(responses).toHaveLength(2);
-      for (const response of responses) {
-        expect(response.payload).toMatchObject({
+      for (const requestId of ["req-retry-1", "req-retry-2"] as const) {
+        const response = responses.find((r) => r.payload.requestId === requestId);
+        expect(response?.payload).toMatchObject({
+          requestId,
           accepted: true,
+          disposition: "steered",
+          activeTurnBehavior: "steer",
+          messageId: "msg-idem-steer",
+          guidance: expect.stringContaining("Steered the running turn."),
           error: null,
         });
-        expect(response.payload).not.toHaveProperty("deliveryStatus");
+        expect(response?.payload).not.toHaveProperty("deliveryStatus");
       }
-      expect(responses.find((r) => r.payload.requestId === "req-retry-1")?.payload).toMatchObject({
-        disposition: "steered",
-        activeTurnBehavior: "steer",
-      });
       expect(dispatchCount).toBe(1);
     } finally {
+      deliveredGate.resolve();
       await session.cleanup();
       await agentMessages.close();
       rmSync(receiptDir, { recursive: true, force: true });

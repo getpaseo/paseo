@@ -2,10 +2,11 @@ import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/inde
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import type {
-  AgentMessageBehavior,
-  AgentMessageDelivery,
-  AgentMessageReceipt,
+import {
+  projectAgentMessageReceipt,
+  type AgentMessageBehavior,
+  type AgentMessageDelivery,
+  type AgentMessageReceipt,
 } from "./agent/agent-messages/index.js";
 import {
   AgentDirectory,
@@ -12162,16 +12163,7 @@ export class Session {
           requestId: msg.requestId,
           agentId,
           accepted: true,
-          ...(messageReceipt
-            ? {
-                ...(messageReceipt.status === "queued"
-                  ? { deliveryStatus: "queued" as const }
-                  : { disposition: messageReceipt.disposition }),
-                messageId: messageReceipt.messageId,
-                activeTurnBehavior: messageReceipt.activeTurnBehavior,
-                guidance: messageReceipt.guidance,
-              }
-            : {}),
+          ...(messageReceipt ? projectAgentMessageReceipt(messageReceipt) : {}),
           error: null,
         },
       });

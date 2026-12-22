@@ -13,7 +13,9 @@ import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 
 /** A recipient whose first turn keeps running until the test ends it. Its provider can steer. */
-async function createWorkingRecipient(options: { olderClient?: boolean } = {}) {
+async function createWorkingRecipient(
+  options: { olderClient?: boolean; steerUnavailable?: boolean } = {},
+) {
   const artifacts = path.resolve(".artifacts");
   await mkdir(artifacts, { recursive: true });
   const root = await mkdtemp(path.join(artifacts, "agent-message-behaviors-"));
@@ -27,7 +29,7 @@ async function createWorkingRecipient(options: { olderClient?: boolean } = {}) {
   // A steer is admitted to the running execution, rather than starting another one.
   runtime.prompt = async (input) => {
     runtime.prompts.push(input.text);
-    if (runtime.prompts.length === 1) runtime.startExecution();
+    if (runtime.prompts.length === 1 || options.steerUnavailable) runtime.startExecution();
   };
   // The daemon always runs the bridge, which gives OpenCode agents their Paseo tools.
   const bridge = new OpenCodeBridge({
@@ -35,14 +37,23 @@ async function createWorkingRecipient(options: { olderClient?: boolean } = {}) {
     logger: createTestLogger(),
   });
   await bridge.start();
+  const opencodeClient = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: runtime.runtime,
+    bridge,
+  });
+  if (options.steerUnavailable) {
+    const originalCreateSession = opencodeClient.createSession.bind(opencodeClient);
+    opencodeClient.createSession = async (config) => {
+      const session = await originalCreateSession(config);
+      session.steerActiveTurn = async () => ({ status: "unavailable" });
+      return session;
+    };
+  }
   const daemon = await createTestPaseoDaemon({
     agentClients: {
       ...createTestAgentClients(),
-      opencode: new OpenCodeV2AgentClient({
-        logger: createTestLogger(),
-        runtime: runtime.runtime,
-        bridge,
-      }),
+      opencode: opencodeClient,
     },
     paseoHomeRoot: path.join(root, "daemon"),
     workDir: path.join(root, "static"),
@@ -506,58 +517,10 @@ test("agent steer falls back to queue on a non-steering provider without interru
 });
 
 test("agent steer refused mid-turn by a steering-capable provider returns queued refusal guidance over WebSocket", async () => {
-  const artifacts = path.resolve(".artifacts");
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(path.join(artifacts, "agent-steer-refused-behavior-"));
-  const runtime = new V2Harness();
-  runtime.autoComplete = false;
-  runtime.api.model.list = async () => ({ location: runtime.info.location, data: [] });
-  runtime.api.provider.list = async () => ({
-    location: runtime.info.location,
-    data: [{ id: "test", name: "Test", activation: "enabled", package: "test" }],
+  const { client, runtime, recipient, sender, close } = await createWorkingRecipient({
+    steerUnavailable: true,
   });
-  runtime.prompt = async (input) => {
-    runtime.prompts.push(input.text);
-    runtime.startExecution();
-  };
-  const bridge = new OpenCodeBridge({
-    paseoHome: path.join(root, "bridge"),
-    logger: createTestLogger(),
-  });
-  await bridge.start();
-  const opencodeClient = new OpenCodeV2AgentClient({
-    logger: createTestLogger(),
-    runtime: runtime.runtime,
-    bridge,
-  });
-  const originalCreateSession = opencodeClient.createSession.bind(opencodeClient);
-  opencodeClient.createSession = async (config) => {
-    const session = await originalCreateSession(config);
-    session.steerActiveTurn = async () => ({ status: "unavailable" });
-    return session;
-  };
-  const daemon = await createTestPaseoDaemon({
-    agentClients: {
-      ...createTestAgentClients(),
-      opencode: opencodeClient,
-    },
-    paseoHomeRoot: path.join(root, "daemon"),
-    workDir: path.join(root, "static"),
-    cleanup: false,
-  });
-  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
-    await client.connect();
-    await client.fetchAgents({ subscribe: {} });
-    const recipient = await client.createAgent({
-      provider: "opencode",
-      cwd: root,
-      title: "Refusing Steer Worker",
-    });
-    const sender = await client.createAgent({ provider: "claude", cwd: root });
-    await client.sendMessage(recipient.id, "Long initial turn");
-    await client.waitForAgentUpsert(recipient.id, (agent) => agent.status === "running");
-
     const refused = await client.sendAgentMessage(recipient.id, "Do not push yet", {
       sourceAgentId: sender.id,
       activeTurnBehavior: "steer",
@@ -575,9 +538,6 @@ test("agent steer refused mid-turn by a steering-capable provider returns queued
     await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(2);
     expect(runtime.prompts[1]).toContain("Do not push yet");
   } finally {
-    await client.close();
-    await daemon.close();
-    await bridge.close();
-    await rm(root, { recursive: true, force: true });
+    await close();
   }
 });

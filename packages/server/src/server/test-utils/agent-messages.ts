@@ -43,8 +43,9 @@ export function createTestAgentMessages(params: {
     onStop: (notify) => params.agentManager.onStop(notify),
     schedule:
       params.schedule ??
-      ((_delay, callback) => {
-        const timer = setTimeout(callback, 0);
+      ((delayMs, callback) => {
+        // Fast-forward quiet-window and collecting timers; keep the immediate-dispatch deadline real.
+        const timer = setTimeout(callback, delayMs === 2000 || delayMs === 10_000 ? 0 : delayMs);
         return () => clearTimeout(timer);
       }),
     dispatch: async (request) => {
