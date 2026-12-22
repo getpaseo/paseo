@@ -128,3 +128,45 @@ describe("pasted prompt links", () => {
     ).toBe("See [one](https://example.com/a)\n\nand [two](https://example.com/b)");
   });
 });
+
+describe("page-sized clipboard paste", () => {
+  const links = (count: number) =>
+    Array.from(
+      { length: count },
+      (_, index) => `<a href="https://example.com/${index}">link ${index}</a>`,
+    ).join(" ");
+
+  it("pastes plain text for a full-page copy with page navigation links", () => {
+    // A full-page copy from a browser measured 406,715 bytes of HTML with 114 links, and
+    // 3,896 bytes of plain text.
+    const html = `<nav>${links(114)}</nav><main>${"Page text ".repeat(40_000)}</main>`;
+    expect(html.length).toBeGreaterThan(400_000);
+    expect(
+      convertLinkedPasteToMarkdown(html, "Skip to content\nNone selected\nPage text"),
+    ).toBeNull();
+  });
+
+  it("pastes plain text when the HTML carries more than 20 link destinations", () => {
+    expect(convertLinkedPasteToMarkdown(links(21), "link 0")).toBeNull();
+  });
+
+  it("pastes plain text for HTML past the page size limit even with one link", () => {
+    const html = `<a href="https://example.com/run">View run</a> ${"Page text ".repeat(10_000)}`;
+    expect(html.length).toBeGreaterThan(100_000);
+    expect(convertLinkedPasteToMarkdown(html, "View run\nPage text")).toBeNull();
+  });
+
+  it("still converts a fragment within the page limits", () => {
+    expect(convertLinkedPasteToMarkdown(links(20), "link 0")).toBe(
+      Array.from(
+        { length: 20 },
+        (_, index) => `[link ${index}](https://example.com/${index})`,
+      ).join(" "),
+    );
+    const html = `<a href="https://example.com/run">View run</a> ${"Page text ".repeat(9_000)}`;
+    expect(html.length).toBeLessThanOrEqual(100_000);
+    expect(convertLinkedPasteToMarkdown(html, "View run\nPage text")).toContain(
+      "[View run](https://example.com/run)",
+    );
+  });
+});

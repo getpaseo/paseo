@@ -87,6 +87,16 @@ function containsDestinations(plainText: string, destinations: string[]): boolea
   return destinations.every((url) => plainText.includes(url) || links.has(url));
 }
 
+// A full-page copy carries the page chrome: dozens of navigation links and far
+// more markup than a fragment of text. Paste those as plain text, as other apps
+// do, while a copied notice keeps its link conversion.
+const PAGE_HTML_LIMIT = 100_000;
+const PAGE_LINK_LIMIT = 20;
+
+function isPageSizedClipboard(html: string, destinations: string[]): boolean {
+  return html.length > PAGE_HTML_LIMIT || destinations.length > PAGE_LINK_LIMIT;
+}
+
 /**
  * Markdown for a paste whose HTML carries link destinations its plain text omits, or null when the
  * plain text already says everything and should be pasted as is.
@@ -100,6 +110,7 @@ export function convertLinkedPasteToMarkdown(
   // Parse in a detached document. Clipboard markup is never mounted in the app.
   const fragment = new DOMParser().parseFromString(html, "text/html");
   const destinations = linkDestinations(fragment);
+  if (isPageSizedClipboard(html, destinations)) return null;
   // Copy actions already put complete Markdown on the clipboard. Keep that
   // representation, including tables and formatting, whenever it carries the URLs.
   if (containsDestinations(plainText, destinations)) return null;

@@ -232,3 +232,37 @@ describe("MessageInput paste of a headerless email table", () => {
     await expect.poll(composer.draft).toBe("Workflow failed\n[View run](https://example.com/run)");
   });
 });
+
+describe("MessageInput paste of a full page", () => {
+  beforeEach(() => {
+    delete window.paseoDesktop;
+  });
+
+  afterEach(() => {
+    cleanup();
+    delete window.paseoDesktop;
+  });
+
+  it("inserts the plain text of a page-sized clipboard copy", async () => {
+    const composer = renderComposer({ onSubmit: () => {} });
+    const textbox = page.getByRole("textbox", { name: "Message agent..." });
+    await textbox.click();
+    const input = textbox.element();
+    const nav = Array.from(
+      { length: 114 },
+      (_, index) => `<a href="https://example.com/${index}">nav ${index}</a>`,
+    ).join(" ");
+    const plain = "Skip to content\nNone selected\nPage text";
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      "text/html",
+      `<nav>${nav}</nav><main>${"Page text ".repeat(25_000)}</main>`,
+    );
+    clipboardData.setData("text/plain", plain);
+    const pasted = input.dispatchEvent(
+      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }),
+    );
+    expect(pasted).toBe(false);
+    await expect.poll(composer.draft).toBe(plain);
+  });
+});
