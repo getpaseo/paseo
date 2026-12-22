@@ -9,6 +9,7 @@ import { resolveContentMaxWidth, useAppSettings } from "@/hooks/use-settings";
 import {
   KeyboardTranslateView,
   KeyboardViewportClearance,
+  resolveViewportClearance,
   useKeyboardShift,
 } from "@/keyboard/shift";
 import {
@@ -73,7 +74,14 @@ function ComposerViewport({
   const measureClearance = useCallback(() => {
     const rect = viewport.current?.getBoundingClientRect();
     // The window shift already excludes the bottom safe area.
-    if (rect) setClearance(Math.max(0, windowHeight - inset - rect.bottom));
+    if (rect)
+      setClearance(
+        resolveViewportClearance({
+          windowHeight,
+          windowBottomInset: inset,
+          viewportBottom: rect.bottom,
+        }),
+      );
   }, [windowHeight, inset]);
   // Rotation can deliver onLayout before the new window dimensions.
   useLayoutEffect(measureClearance, [measureClearance]);

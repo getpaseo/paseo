@@ -1,7 +1,7 @@
-import { useContext, useMemo, useRef, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import type { View, ViewProps } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
-import { KeyboardViewportClearance, KeyboardTranslationContext, useKeyboardShift } from "./context";
+import { useBottomClearance, KeyboardTranslationContext, useKeyboardShift } from "./context";
 import { useKeyboardTranslationScope } from "./measure";
 import { resolveKeyboardLift } from "./policy";
 
@@ -25,7 +25,7 @@ export function KeyboardTranslateView({
   style,
   ...props
 }: KeyboardTranslateViewProps) {
-  const bottomClearance = useContext(KeyboardViewportClearance) + localClearance;
+  const bottomClearance = useBottomClearance(localClearance);
   const { shift } = useKeyboardShift();
   const frameRef = useRef<View>(null);
   const translation = useMemo(

@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useRef, type ReactNode, type Ref } from
 import { Animated, useAnimatedValue, View, type ViewProps } from "react-native";
 import { useKeyboardAnimation } from "react-native-keyboard-controller";
 import {
-  KeyboardViewportClearance,
+  useBottomClearance,
   useKeyboardShift,
   KeyboardTargetShiftContext,
   KeyboardTranslationContext,
@@ -51,7 +51,7 @@ export function KeyboardTranslateView({
   style,
   ...props
 }: KeyboardTranslateViewProps) {
-  const bottomClearance = useContext(KeyboardViewportClearance) + localClearance;
+  const bottomClearance = useBottomClearance(localClearance);
   const { windowBottomInset } = useKeyboardShift();
   const { height, progress } = useKeyboardAnimation();
   // Mirrors resolveKeyboardLift on the native driver: `overlap` is the negated shift.

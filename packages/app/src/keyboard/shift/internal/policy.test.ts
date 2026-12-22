@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   shouldReconcileHiddenKeyboardEnd,
   resolveKeyboardLift,
+  resolveViewportClearance,
   resolveKeyboardShift,
   reserveKeyboardLayoutShift,
 } from "./policy";
@@ -148,4 +149,21 @@ describe("shouldReconcileHiddenKeyboardEnd", () => {
       }),
     ).toBe(false);
   });
+});
+
+it("measures panes from the window safe edge even inside a host that consumed the inset", () => {
+  const lift = (viewportBottom: number) =>
+    resolveKeyboardLift({
+      enabled: true,
+      shift: 296,
+      keyboardGap: 16,
+      bottomClearance: resolveViewportClearance({
+        windowHeight: 1000,
+        windowBottomInset: 24,
+        viewportBottom,
+      }),
+    });
+  expect(lift(976)).toBe(312);
+  expect(lift(600)).toBe(0);
+  expect(lift(720)).toBe(56);
 });

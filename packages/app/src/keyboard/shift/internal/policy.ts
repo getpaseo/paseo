@@ -57,3 +57,11 @@ export function shouldReconcileHiddenKeyboardEnd(input: {
   "worklet";
   return !(input.height > 0) || !(input.progress > 0);
 }
+
+export function resolveViewportClearance(input: {
+  windowHeight: number;
+  windowBottomInset: number;
+  viewportBottom: number;
+}): number {
+  return Math.max(0, input.windowHeight - input.windowBottomInset - input.viewportBottom);
+}

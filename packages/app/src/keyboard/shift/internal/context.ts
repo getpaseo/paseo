@@ -60,3 +60,7 @@ export function useKeyboardShift(): KeyboardShiftContextValue {
   }
   return context;
 }
+
+export function useBottomClearance(localClearance: number): number {
+  return useContext(KeyboardViewportClearance) + localClearance;
+}

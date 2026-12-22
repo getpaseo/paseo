@@ -63,7 +63,12 @@ describe("composer viewport", () => {
       centered: false,
       keyboardShift: 296,
     };
-    const partial = updateComposerCapacity(undefined, { ...pane, bottomClearance: 256 });
+    expect(resolveComposerCapacity({ ...pane, bottomClearance: 256 })).toBe(515);
+    expect(resolveComposerCapacity({ ...pane, centered: true, bottomClearance: 256 })).toBe(531);
+    const partial = updateComposerCapacity(undefined, {
+      ...pane,
+      bottomClearance: 256,
+    });
     expect(partial.capacity).toBe(515);
     expect(updateComposerCapacity(partial, { ...pane, bottomClearance: 500 }).capacity).toBe(571);
   });
