@@ -127,14 +127,19 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
       const raw = await storage.getItem(SHARED_KEYPAIR_STORAGE_KEY);
       const shared = raw === null ? null : parseDeviceKeypairJson(raw);
       if (shared) {
-        for (const serverId of savedServerIds) {
-          if (isPlaceholderServerId(serverId)) continue;
-          await inOrder(async () => {
-            if (!(await readAdmitted(serverId))) await write(serverId, shared);
-          });
-        }
+        const hosts = savedServerIds.filter((serverId) => !isPlaceholderServerId(serverId));
+        // Every host is tried, so one failed write does not sign the others out until relaunch.
+        const copies = await Promise.allSettled(
+          hosts.map((serverId) =>
+            inOrder(async () => {
+              if (!(await readAdmitted(serverId))) await write(serverId, shared);
+            }),
+          ),
+        );
+        const failed = copies.find((copy) => copy.status === "rejected");
+        if (failed) throw failed.reason;
       }
-      // Written last: an interrupted migration runs again on the next launch.
+      // Written last: a migration that did not finish runs again on the next launch.
       await storage.setItem(MIGRATION_MARKER_STORAGE_KEY, "done");
     },
   };

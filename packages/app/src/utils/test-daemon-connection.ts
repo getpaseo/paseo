@@ -48,7 +48,7 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
   createClient(config: DaemonClientConfig): TClient;
 }
 
-const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
+export const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
   createLogger: createHostLogger,
   getClientId: getOrCreateClientId,
   getDeviceKeyStore: getAppDeviceKeyStore,
@@ -186,8 +186,6 @@ interface ClientConfigOptions {
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
   password?: string;
   invite?: string;
-  /** Overrides the app's own store. */
-  deviceKeyStore?: DeviceKeyStore;
 }
 
 interface BaseClientConfigInput {
@@ -246,9 +244,7 @@ export async function buildClientConfig(
   const desktopTransportFactory = deps.createDesktopTransportFactory();
   const base = buildBaseClientConfig({
     clientId,
-    deviceKeyStore: isLocalIpcConnection(connection)
-      ? undefined
-      : (options?.deviceKeyStore ?? deps.getDeviceKeyStore?.()),
+    deviceKeyStore: isLocalIpcConnection(connection) ? undefined : deps.getDeviceKeyStore?.(),
     appIdentity: (deps.resolveClientIdentity ?? resolveAppClientIdentity)(),
     appVersion: deps.resolveAppVersion(),
     connection,
@@ -379,7 +375,6 @@ interface ProbeOptions {
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
-  deviceKeyStore?: DeviceKeyStore;
 }
 
 function resolveTimeout(connection: HostConnection, options?: ProbeOptions): number {

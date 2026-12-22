@@ -192,13 +192,18 @@ describe("createAppDeviceKeyStore", () => {
       },
     });
 
-    await expect(failing.migrateSharedKeypair(["srv_first", "srv_second"])).rejects.toThrow(
-      "disk full",
-    );
-    const relaunched = createAppDeviceKeyStore({ storage });
-    await relaunched.migrateSharedKeypair(["srv_first", "srv_second"]);
+    const hosts = ["srv_first", "srv_second", "srv_third"];
 
-    expect(await relaunched.peekPublicKeyB64("srv_first")).toBe(shared.publicKeyB64);
-    expect(await relaunched.peekPublicKeyB64("srv_second")).toBe(shared.publicKeyB64);
+    await expect(failing.migrateSharedKeypair(hosts)).rejects.toThrow("disk full");
+    // Every host can sign in this launch, including those after the one that failed.
+    for (const serverId of hosts) {
+      expect(await failing.peekPublicKeyB64(serverId)).toBe(shared.publicKeyB64);
+    }
+    const relaunched = createAppDeviceKeyStore({ storage });
+    await relaunched.migrateSharedKeypair(hosts);
+
+    for (const serverId of hosts) {
+      expect(await relaunched.peekPublicKeyB64(serverId)).toBe(shared.publicKeyB64);
+    }
   });
 });

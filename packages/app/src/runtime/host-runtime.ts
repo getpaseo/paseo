@@ -72,7 +72,11 @@ import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
-import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
+import {
+  connectToDaemon,
+  defaultDaemonConnectionDependencies,
+  getConnectionHelloRejection,
+} from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
 import { RefusedInviteMemory } from "./refused-invite-memory";
 import { getOrCreateClientId } from "@/utils/client-id";
@@ -833,16 +837,19 @@ function createDefaultDeps(
           throw error;
         }
       }
-      return connectToDaemon(connection, {
-        ...(host.serverId ? { serverId: host.serverId } : {}),
-        ...(host.password ? { password: host.password } : {}),
-        ...(invite ? { invite } : {}),
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-        capabilities: appCapabilities,
-        trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
-        createPluginClientBundleStore: createHostPluginClientBundleStore,
-        deviceKeyStore: deviceKeys,
-      });
+      return connectToDaemon(
+        connection,
+        {
+          ...(host.serverId ? { serverId: host.serverId } : {}),
+          ...(host.password ? { password: host.password } : {}),
+          ...(invite ? { invite } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          capabilities: appCapabilities,
+          trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
+          createPluginClientBundleStore: createHostPluginClientBundleStore,
+        },
+        { ...defaultDaemonConnectionDependencies, getDeviceKeyStore: () => deviceKeys },
+      );
     },
     getClientId: () => getOrCreateClientId(),
     mountClientHandlers: ({ client, host }) => {

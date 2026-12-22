@@ -4,6 +4,7 @@
  */
 import { once } from "node:events";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
@@ -26,8 +27,16 @@ import { HostRuntimeStore } from "@/runtime/host-runtime";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { writeHostRegistry, type HostConnection } from "@/types/host-connection";
-import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
-import { createAppDeviceKeyStore, type DeviceKeyStorage } from "./device-key-store";
+import {
+  connectToDaemon,
+  defaultDaemonConnectionDependencies,
+  getConnectionHelloRejection,
+} from "@/utils/test-daemon-connection";
+import {
+  createAppDeviceKeyStore,
+  type AppDeviceKeyStore,
+  type DeviceKeyStorage,
+} from "./device-key-store";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const LEGACY_KEY = "@paseo:device-keypair-v1";
@@ -67,9 +76,11 @@ const noReplica: ReplicaRowStore = {
 };
 
 /** One launch of the app over whatever is in storage, holding nothing from an earlier launch. */
-async function launchApp(keyStorage: DeviceKeyStorage = AsyncStorage): Promise<HostRuntimeStore> {
+async function launchApp(
+  deviceKeys: AppDeviceKeyStore = createAppDeviceKeyStore({ storage: AsyncStorage }),
+): Promise<HostRuntimeStore> {
   const app = new HostRuntimeStore({
-    deviceKeys: createAppDeviceKeyStore({ storage: keyStorage }),
+    deviceKeys,
     replicaRowStore: noReplica,
     revokePushNotifications: async () => {},
   });
@@ -107,11 +118,17 @@ async function bootDaemon(options: DaemonProcessOptions = {}): Promise<TestDaemo
 
 async function stopDaemon(child: ReturnType<typeof spawnTsx>): Promise<void> {
   if (!child.connected) return killProcessTree(child);
-  const exited = once(child, "exit");
-  const force = setTimeout(() => void killProcessTree(child), 10_000);
+  const grace = new AbortController();
+  const exited = once(child, "exit").then(() => grace.abort());
   child.disconnect();
+  try {
+    await sleep(10_000, undefined, { signal: grace.signal });
+  } catch {
+    return exited;
+  }
+  // A failed kill rejects here, so teardown reports it and does not wait for an exit.
+  await killProcessTree(child);
   await exited;
-  clearTimeout(force);
 }
 
 async function connectClient(
@@ -236,7 +253,15 @@ describe("per-host device credentials", () => {
       };
       await saveHost(daemon.serverId, [direct, relayed]);
 
-      const app = await launchApp();
+      const keys = createAppDeviceKeyStore({ storage: AsyncStorage });
+      const app = await launchApp(keys);
+      /** A probe of its own, holding the same keys as the running app. */
+      const probeRelay = () =>
+        connectToDaemon(
+          relayed,
+          { serverId: daemon.serverId },
+          { ...defaultDaemonConnectionDependencies, getDeviceKeyStore: () => keys },
+        );
       const client = await onlineClient(app, daemon.serverId);
       await vi.waitFor(
         () =>
@@ -247,16 +272,14 @@ describe("per-host device credentials", () => {
       );
       const admitted = await persistedPublicKey(daemon.serverId);
       expect(admitted).not.toBeNull();
-      expect(await rejectionReason(connectToDaemon(relayed, { serverId: daemon.serverId }))).toBe(
-        "auth_required",
-      );
+      expect(await rejectionReason(probeRelay())).toBe("auth_required");
       expect(await persistedPublicKey(daemon.serverId)).toBe(admitted);
       expect(await persistedPublicKey("srv_never_seen")).toBeNull();
 
       await client.setAccessPolicy({ mode: "protected" });
 
       expect(await ownerDeviceKeys(client)).toContain(admitted);
-      const overRelay = await connectToDaemon(relayed, { serverId: daemon.serverId });
+      const overRelay = await probeRelay();
       clients.push(overRelay.client);
       expect(overRelay.client.getLastServerInfoMessage()?.currentAccount?.id).toBe("owner");
     },
@@ -297,7 +320,7 @@ describe("per-host device credentials", () => {
         targetPermissions: ["daemon.read", "workspace.read"],
       });
       let rejectedWrites = 0;
-      const app = await launchApp({
+      const failingOnce: DeviceKeyStorage = {
         getItem: (key) => AsyncStorage.getItem(key),
         removeItem: (key) => AsyncStorage.removeItem(key),
         setItem: async (key, value) => {
@@ -307,7 +330,8 @@ describe("per-host device credentials", () => {
           }
           await AsyncStorage.setItem(key, value);
         },
-      });
+      };
+      const app = await launchApp(createAppDeviceKeyStore({ storage: failingOnce }));
 
       await app.probeAndUpsertDirectConnection({
         endpoint: daemon.endpoint,
