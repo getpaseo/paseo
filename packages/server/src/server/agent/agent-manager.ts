@@ -954,6 +954,8 @@ type ActiveTurnTerminalDisposition = "closed_current" | "stale" | "untracked";
  */
 type EmitStatePersist = "changes" | "deferred";
 
+type SnapshotOverrides = NonNullable<Parameters<AgentStorage["applySnapshot"]>[1]>;
+
 interface HandleStreamEventOptions {
   delivery?: TimelineDelivery;
   fromHistory?: boolean;
@@ -1500,7 +1502,7 @@ function buildSwitchTargetSessionConfig(
 function buildInitialRegisterPersistOptions(
   title: string | null,
   previousSessions: AgentPersistenceHandle[] | undefined,
-): { title: string | null; previousSessions?: AgentPersistenceHandle[] } {
+): SnapshotOverrides {
   return previousSessions !== undefined ? { title, previousSessions } : { title };
 }
 
@@ -4124,7 +4126,7 @@ export class AgentManager {
         : registered.then((agent) => ({ agent, rewind: "none" as const }));
     } catch (error) {
       if (closedExisting) {
-        this.emitClosedAgent(closedExisting, { persist: "changes" });
+        this.emitClosedAgent(closedExisting);
       } else if (this.agents.get(agentId) === existing) {
         existing.lifecycle = "error";
         existing.lastError = error instanceof Error ? error.message : String(error);
@@ -4433,7 +4435,6 @@ export class AgentManager {
     });
     if (!closedAgent) return null;
     this.emitClosedAgent(closedAgent, {
-      persist: "changes",
       emitState: persistError !== undefined ? true : options?.emitState,
       caller: options?.caller,
     });
@@ -5285,8 +5286,7 @@ export class AgentManager {
       return;
     }
     this.touchUpdatedAt(agent);
-    await this.persistSnapshot(agent, { title: normalizedTitle });
-    this.emitState(agent, { persist: "changes" });
+    await this.persistAndEmitState(agent, { title: normalizedTitle });
   }
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
@@ -5306,8 +5306,7 @@ export class AgentManager {
       if (liveAgent) {
         liveAgent.metadata = applyRecordPatch<JsonValue>(liveAgent.metadata, patch);
         this.touchUpdatedAt(liveAgent);
-        await this.persistSnapshot(liveAgent);
-        this.emitState(liveAgent, { persist: "changes" });
+        await this.persistAndEmitState(liveAgent);
         return liveAgent.metadata;
       }
       const record = await this.writeStoredMetadata(agentId, { metadata: patch });
@@ -5321,8 +5320,7 @@ export class AgentManager {
     if (liveAgent) {
       liveAgent.labels = applyRecordPatch(liveAgent.labels, patch);
       this.touchUpdatedAt(liveAgent);
-      await this.persistSnapshot(liveAgent);
-      this.emitState(liveAgent, { persist: "changes" });
+      await this.persistAndEmitState(liveAgent);
       const record = this.registry ? await this.registry.get(agentId) : null;
       return { record, live: true };
     }
@@ -5435,8 +5433,7 @@ export class AgentManager {
           return;
         }
         agent.attention = { requiresAttention: false };
-        await this.persistSnapshot(agent);
-        this.emitState(agent, { persist: "changes" });
+        await this.persistAndEmitState(agent);
       }
       return;
     }
@@ -5472,8 +5469,7 @@ export class AgentManager {
         attentionReason,
         attentionTimestamp: new Date(),
       };
-      await this.persistSnapshot(liveAgent);
-      this.emitState(liveAgent, { persist: "changes" });
+      await this.persistAndEmitState(liveAgent);
       return;
     }
 
@@ -7039,8 +7035,7 @@ export class AgentManager {
       agent.pendingPermissions.delete(requestId);
 
       this.touchUpdatedAt(agent);
-      await this.persistSnapshot(agent);
-      this.emitState(agent, { persist: "changes" });
+      await this.persistAndEmitState(agent);
 
       const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
       if (bufferedResolution) {
@@ -7515,8 +7510,7 @@ export class AgentManager {
     // Rewind stages provider events under the run lock; publish its final state directly.
     this.refreshSessionPersistence(agent);
     await this.refreshSessionState(agent, { emit: false });
-    await this.persistSnapshot(agent);
-    this.emitState(agent, { persist: "changes" });
+    await this.persistAndEmitState(agent);
   }
 
   /**
@@ -8375,10 +8369,11 @@ export class AgentManager {
 
   private emitClosedAgent(
     agent: ManagedAgentClosed,
-    options?: { persist?: EmitStatePersist; emitState?: boolean; caller?: DaemonCaller },
+    options?: { emitState?: boolean; caller?: DaemonCaller },
   ): void {
     if (options?.emitState !== false) {
-      this.emitState(agent, options);
+      // The path that closed the agent stores it.
+      this.emitState(agent, { persist: "changes" });
     }
     if (!agent.internal) {
       this.pluginLifecycle?.emit(
@@ -8659,27 +8654,22 @@ export class AgentManager {
     return explicitTitle ?? fallbackTitle;
   }
 
-  private async persistSnapshot(
+  /** Stores the agent, then publishes it without storing it a second time. */
+  private async persistAndEmitState(
     agent: ManagedAgent,
-    options?: {
-      title?: string | null;
-      internal?: boolean;
-      previousSessions?: AgentPersistenceHandle[];
-    },
+    options?: SnapshotOverrides,
   ): Promise<void> {
+    await this.persistSnapshot(agent, options);
+    this.emitState(agent, { persist: "changes" });
+  }
+
+  private async persistSnapshot(agent: ManagedAgent, options?: SnapshotOverrides): Promise<void> {
     this.syncControls(agent);
     await this.writeSnapshot(agent, options);
   }
 
   /** Stores the agent as it is. `persistSnapshot` reads the session's controls first. */
-  private async writeSnapshot(
-    agent: ManagedAgent,
-    options?: {
-      title?: string | null;
-      internal?: boolean;
-      previousSessions?: AgentPersistenceHandle[];
-    },
-  ): Promise<void> {
+  private async writeSnapshot(agent: ManagedAgent, options?: SnapshotOverrides): Promise<void> {
     if (!this.registry) {
       return;
     }
@@ -9902,10 +9892,10 @@ export class AgentManager {
     // Keep attention as an edge-triggered unread signal, not a level signal.
     const raisedAttention = this.checkAndSetAttention(agent, options?.finishedTurnId);
     const controlsChanged = this.syncControls(agent);
-    const persist =
+    const shouldPersist =
       options?.persist === undefined ||
       (options.persist === "changes" && (raisedAttention || controlsChanged));
-    if (persist) {
+    if (shouldPersist) {
       this.enqueueBackgroundPersist(agent);
     }
 
@@ -9918,7 +9908,7 @@ export class AgentManager {
         lifecycle: agent.lifecycle,
         activeForegroundTurnId: agent.activeForegroundTurnId,
         pendingPermissions: agent.pendingPermissions.size,
-        persist,
+        persist: shouldPersist,
       },
       "agent.manager.emit_state",
     );

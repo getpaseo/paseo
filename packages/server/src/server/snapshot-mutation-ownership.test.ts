@@ -41,14 +41,15 @@ describe("snapshot mutation ownership boundary", () => {
     const cwd = mkdtempSync(path.join(os.tmpdir(), "snapshot-owner-live-"));
     const { agentManager, agentStorage } = daemonHandle.daemon;
     const writesDuring = countRecordWrites(agentManager, agentStorage);
-    // The stored title is checked against what was asked for, everything else against the live agent.
-    let expectedTitle: string | null = null;
-
-    // Every field the live agent holds must be on disk, however few writes put it there.
-    async function expectStoredRecordToMatchLiveAgent(agentId: string): Promise<void> {
+    // Every field the live agent holds must be on disk, however few writes put it there. The title
+    // is the one that was asked for.
+    async function expectStoredRecordToMatchLiveAgent(
+      agentId: string,
+      title: string | null,
+    ): Promise<void> {
       const live = agentManager.getAgent(agentId)!;
       expect(await agentStorage.get(agentId)).toEqual({
-        ...toStoredAgentRecord(live, { title: expectedTitle, internal: live.internal }),
+        ...toStoredAgentRecord(live, { title, internal: live.internal }),
         resumeOnStartup: false,
       });
     }
@@ -63,9 +64,13 @@ describe("snapshot mutation ownership boundary", () => {
         );
         agentId = snapshot.id;
       });
-      await expectStoredRecordToMatchLiveAgent(agentId);
+      await expectStoredRecordToMatchLiveAgent(agentId, null);
       // The first turn also stores the session's slash commands, once per session.
       await writesDuring(() => agentManager.runAgent(agentId, "hello"));
+      const titleWrites = await writesDuring(() =>
+        agentManager.updateAgentMetadata(agentId, { title: "Renamed" }),
+      );
+      await expectStoredRecordToMatchLiveAgent(agentId, "Renamed");
 
       const changes: Array<{ name: string; apply: () => Promise<unknown>; stored: object }> = [
         {
@@ -82,11 +87,6 @@ describe("snapshot mutation ownership boundary", () => {
           name: "mark unread",
           apply: () => agentManager.markAgentUnread(agentId),
           stored: { requiresAttention: true, attentionReason: "finished" },
-        },
-        {
-          name: "title",
-          apply: () => agentManager.updateAgentMetadata(agentId, { title: "Renamed" }),
-          stored: { title: "Renamed" },
         },
         {
           name: "labels",
@@ -112,14 +112,11 @@ describe("snapshot mutation ownership boundary", () => {
           },
         },
       ];
-      const writesPerChange: Record<string, number> = { create: createWrites };
+      const writesPerChange: Record<string, number> = { create: createWrites, title: titleWrites };
       for (const change of changes) {
         writesPerChange[change.name] = await writesDuring(change.apply);
-        if (change.name === "title") {
-          expectedTitle = "Renamed";
-        }
         expect(await agentStorage.get(agentId)).toMatchObject(change.stored);
-        await expectStoredRecordToMatchLiveAgent(agentId);
+        await expectStoredRecordToMatchLiveAgent(agentId, "Renamed");
       }
 
       const beforeClose = await agentStorage.get(agentId);

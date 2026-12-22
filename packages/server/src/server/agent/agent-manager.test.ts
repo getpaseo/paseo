@@ -22978,8 +22978,6 @@ describe("AgentManager.applyAgentConfig", () => {
   });
 });
 
-// `persist: false` tells the manager its caller already wrote the agent. These hold the writes the
-// caller could not have covered.
 async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-persistence-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -23011,11 +23009,9 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
       }
     }
   }
-  const sessions: ControlsSession[] = [];
+  const session = new ControlsSession({ provider: "codex", cwd: workdir });
   class ControlsClient extends TestAgentClient {
-    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      const session = new ControlsSession(config);
-      sessions.push(session);
+    override async createSession(): Promise<AgentSession> {
       return session;
     }
   }
@@ -23040,7 +23036,7 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
     manager,
     storage,
     agentId: agent.id,
-    session: sessions[0]!,
+    session,
     writesDuring: countRecordWrites(manager, storage),
   };
 }
