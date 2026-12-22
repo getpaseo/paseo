@@ -18,6 +18,7 @@ import {
 } from "../agent/agent-subscriptions/index.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import {
@@ -584,7 +585,7 @@ class RoutePeer {
   }
 }
 
-import { mkdir, writeFile, readFile, chmod, stat, readdir } from "node:fs/promises";
+import { mkdir, writeFile, readFile, chmod, stat } from "node:fs/promises";
 import { join, dirname, basename } from "node:path";
 import { userInfo } from "node:os";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -2121,19 +2122,16 @@ test(
     });
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(2);
     expect(parentPrompts[1]).toContain("LOCAL_CLI_REPORT");
-    const receiptStates = async () => {
-      const directory = join(a.paseoHome, "agent-requests");
-      const receipts = await Promise.all(
-        (await readdir(directory))
-          .filter((file) => file.endsWith(".json"))
-          .map(async (file) => JSON.parse(await readFile(join(directory, file), "utf8"))),
-      );
-      return receipts
-        .filter(
-          (receipt) => receipt.agentId === parent.id && typeof receipt.fingerprint === "string",
-        )
-        .map((receipt) => receipt.state)
-        .sort();
+    const receiptStates = () => {
+      const database = new DatabaseSync(join(a.paseoHome, "paseo.db"), { readOnly: true });
+      try {
+        return database
+          .prepare("SELECT state FROM message_receipts WHERE agent_id = ? ORDER BY state")
+          .all(parent.id)
+          .map((row) => row.state);
+      } finally {
+        database.close();
+      }
     };
     finishChild.resolve();
     // The child already reported to the parent during turn 1, so finishing that turn does not
