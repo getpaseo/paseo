@@ -26,6 +26,7 @@ import {
   type AgentSessionConfig,
   type FetchCatalogOptions,
   type ProviderSnapshotEntry,
+  type HostUsageProvider,
   type ProviderUsageEnvironment,
 } from "./agent-sdk-types.js";
 import {
@@ -632,6 +633,32 @@ export class ProviderSnapshotManager {
     return environments.filter((entry): entry is ProviderUsageEnvironment => entry !== null);
   }
 
+  /** Enabled providers that launch with nothing of their own, so they run on the host's logins. */
+  async listHostProviders(): Promise<HostUsageProvider[]> {
+    const providers = await Promise.all(
+      this.generation.order.map((provider) => this.describeHostProvider(provider)),
+    );
+    return providers.filter((entry): entry is HostUsageProvider => entry !== null);
+  }
+
+  // Built-in providers carry instance hooks even when nothing configures them, so what the launch
+  // would add decides this, not whether there is a configuration.
+  private async describeHostProvider(provider: AgentProvider): Promise<HostUsageProvider | null> {
+    const definition = this.generation.definitions[provider];
+    if (!definition?.enabled || definition.instancePort?.directory) return null;
+    const settings = await definition.launchRuntimeSettings().catch((error: unknown) => {
+      this.logger.warn({ provider, err: error }, "Cannot tell which login a provider runs on");
+      return null;
+    });
+    if (settings === null) return null;
+    if (settings?.command || Object.keys(settings?.env ?? {}).length > 0) return null;
+    return {
+      id: provider,
+      label: definition.label,
+      provider: definition.derivedFromProviderId ?? provider,
+    };
+  }
+
   /** Whether the user gave this provider its own env, command or instance settings. */
   private configuresLaunch(definition: ProviderDefinition): boolean {
     const settings = definition.configuration?.runtimeSettings;
@@ -685,7 +712,10 @@ export class ProviderSnapshotManager {
     } else if (!client.resolveUsageLaunch) {
       launch = buildProviderUsageLaunch(baseProvider, runtimeSettings, env);
     }
+    const instanceDir = definition.instancePort?.directory;
     return {
+      id: provider,
+      ...(instanceDir ? { instanceDir } : {}),
       provider: baseProvider,
       label: definition.label,
       env,

@@ -1,5 +1,7 @@
 import { expect, test, vi } from "vitest";
-import type { UsageReportEntry } from "@getpaseo/protocol/messages";
+import type { ProviderInstanceRef, UsageReportEntry } from "@getpaseo/protocol/messages";
+import type { UsageScope } from "@getpaseo/plugin/server/usage";
+import type { ProviderUsageEnvironment } from "../../agent/agent-sdk-types.js";
 import { UsageSourceRegistry } from "./index.js";
 import { selectProviderUsageEnv } from "./provider-env.js";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -1268,14 +1270,30 @@ test("Cursor macOS discovery recovers from a stale desktop 401 via Keychain fall
 
 test("#3589: host listings discover configured providers with distinct config dirs after global logins", async () => {
   let providers = [
-    { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/work" } },
     {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (work)",
+      env: { CLAUDE_CONFIG_DIR: "/work" },
+    },
+    {
+      id: "claude-secure",
       provider: "claude",
       label: "Claude (secure)",
       env: { CLAUDE_SECURESTORAGE_CONFIG_DIR: "/secure" },
     },
-    { provider: "claude", label: "Claude (copy)", env: { CLAUDE_CONFIG_DIR: "/default-copy" } },
-    { provider: "codex", label: "Codex (work)", env: { CODEX_HOME: "/codex-work" } },
+    {
+      id: "claude-copy",
+      provider: "claude",
+      label: "Claude (copy)",
+      env: { CLAUDE_CONFIG_DIR: "/default-copy" },
+    },
+    {
+      id: "codex-work",
+      provider: "codex",
+      label: "Codex (work)",
+      env: { CODEX_HOME: "/codex-work" },
+    },
   ];
   const calls: unknown[] = [];
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
@@ -1345,8 +1363,18 @@ test("#3589: configured provider discovery dispatches ONLY to sources whose prov
     hasAgent: () => false,
     usageSession: () => null,
     providerEnvironments: async () => [
-      { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/claude-work" } },
-      { provider: "codex", label: "Codex (work)", env: { CODEX_HOME: "/codex-work" } },
+      {
+        id: "claude-work",
+        provider: "claude",
+        label: "Claude (work)",
+        env: { CLAUDE_CONFIG_DIR: "/claude-work" },
+      },
+      {
+        id: "codex-work",
+        provider: "codex",
+        label: "Codex (work)",
+        env: { CODEX_HOME: "/codex-work" },
+      },
     ],
   });
   registry.register({
@@ -1395,11 +1423,21 @@ test("#3589: configured provider discovery dispatches ONLY to sources whose prov
 
   expect(seenBySource.get("claude")).toEqual([
     { kind: "global" },
-    { kind: "session", provider: "claude", env: { CLAUDE_CONFIG_DIR: "/claude-work" } },
+    {
+      kind: "session",
+      provider: "claude",
+      env: { CLAUDE_CONFIG_DIR: "/claude-work" },
+      instance: { id: "claude-work", label: "Claude (work)" },
+    },
   ]);
   expect(seenBySource.get("codex")).toEqual([
     { kind: "global" },
-    { kind: "session", provider: "codex", env: { CODEX_HOME: "/codex-work" } },
+    {
+      kind: "session",
+      provider: "codex",
+      env: { CODEX_HOME: "/codex-work" },
+      instance: { id: "codex-work", label: "Codex (work)" },
+    },
   ]);
   expect(seenBySource.get("third-party-unscoped")).toEqual([{ kind: "global" }]);
   expect(seenBySource.get("third-party-other")).toEqual([{ kind: "global" }]);
@@ -1416,6 +1454,7 @@ test("#3589: configured provider discovery strips secret, arbitrary, and undecla
     usageSession: () => null,
     providerEnvironments: async () => [
       {
+        id: "claude-mixed",
         provider: "claude",
         label: "Claude (mixed)",
         env: {
@@ -1433,6 +1472,7 @@ test("#3589: configured provider discovery strips secret, arbitrary, and undecla
         launch: { command: "/opt/claude-nightly/claude", args: [] },
       },
       {
+        id: "codex-work-with-openai-api-key-in-shell",
         provider: "codex",
         label: "Codex (work with OPENAI_API_KEY in shell)",
         env: {
@@ -1444,6 +1484,7 @@ test("#3589: configured provider discovery strips secret, arbitrary, and undecla
         launch: { command: "codex", args: [] },
       },
       {
+        id: "claude-secret-only",
         provider: "claude",
         label: "Claude (secret-only)",
         env: {
@@ -1520,10 +1561,20 @@ test("#3589: a failed provider login is named after its provider; one the host a
     hasAgent: () => false,
     usageSession: () => null,
     providerEnvironments: async () => [
-      { provider: "claude", label: "Claude (home)", env: { CLAUDE_CONFIG_DIR: "/default" } },
-      { provider: "claude", label: "Claude (a)", env: { CLAUDE_CONFIG_DIR: "/a" } },
-      { provider: "claude", label: "Claude (b)", env: { CLAUDE_CONFIG_DIR: "/b" } },
-      { provider: "claude", label: "Claude (b again)", env: { CLAUDE_CONFIG_DIR: "/b" } },
+      {
+        id: "claude-home",
+        provider: "claude",
+        label: "Claude (home)",
+        env: { CLAUDE_CONFIG_DIR: "/default" },
+      },
+      { id: "claude-a", provider: "claude", label: "Claude (a)", env: { CLAUDE_CONFIG_DIR: "/a" } },
+      { id: "claude-b", provider: "claude", label: "Claude (b)", env: { CLAUDE_CONFIG_DIR: "/b" } },
+      {
+        id: "claude-b-again",
+        provider: "claude",
+        label: "Claude (b again)",
+        env: { CLAUDE_CONFIG_DIR: "/b" },
+      },
     ],
   });
   registry.register({
@@ -1552,7 +1603,12 @@ test("#3589: a failed provider login is named after its provider; one the host a
 
 test("#3589: a provider's failed discovery keeps only that provider's last logins", async () => {
   let providers = [
-    { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/work" } },
+    {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (work)",
+      env: { CLAUDE_CONFIG_DIR: "/work" },
+    },
   ];
   const failing = new Set<string>();
   const registry = new UsageSourceRegistry(
@@ -1582,16 +1638,35 @@ test("#3589: a provider's failed discovery keeps only that provider's last login
   failing.add("/work");
   expect(await listIds()).toEqual(["claude:default", "claude:work"]);
   // Renaming a provider keeps its launch environment.
-  providers = [{ provider: "claude", label: "Claude (Work)", env: { CLAUDE_CONFIG_DIR: "/work" } }];
+  providers = [
+    {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (Work)",
+      env: { CLAUDE_CONFIG_DIR: "/work" },
+    },
+  ];
   expect(await listIds()).toEqual(["claude:default", "claude:work"]);
   // A changed launch environment has no previous result to keep.
   providers = [
-    { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/other" } },
+    {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (work)",
+      env: { CLAUDE_CONFIG_DIR: "/other" },
+    },
   ];
   failing.add("/other");
   expect(await listIds()).toEqual(["claude:default"]);
   failing.clear();
-  providers = [{ provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/work" } }];
+  providers = [
+    {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (work)",
+      env: { CLAUDE_CONFIG_DIR: "/work" },
+    },
+  ];
   expect(await listIds()).toEqual(["claude:default", "claude:work"]);
   // The host's own failed discovery keeps the host's logins, not a disabled provider's.
   providers = [];
@@ -3681,6 +3756,7 @@ test("declarative locatorEnvKeys and owner provider launch work for any provider
     usageSession: () => null,
     providerEnvironments: async () => [
       {
+        id: "acme-work",
         provider: "acme",
         label: "Acme (Work)",
         env: {
@@ -3693,6 +3769,7 @@ test("declarative locatorEnvKeys and owner provider launch work for any provider
         launch: { command: "/opt/acme/bin/acme-cli", args: ["--acp"] },
       },
       {
+        id: "acme-secret-only",
         provider: "acme",
         label: "Acme (Secret Only)",
         env: {
@@ -3750,6 +3827,7 @@ test("declarative locatorEnvKeys and owner provider launch work for any provider
       kind: "session",
       provider: "acme",
       env: { HOME: "/home/alice", ACME_CONFIG_DIR: "/acme-work" },
+      instance: { id: "acme-work", label: "Acme (Work)" },
       launch: {
         command: "/opt/acme/bin/acme-cli",
         args: ["--acp"],
@@ -3765,6 +3843,7 @@ test("declarative locatorEnvKeys and owner provider launch work for any provider
       kind: "session",
       provider: "acme",
       env: {},
+      instance: { id: "acme-secret-only", label: "Acme (Secret Only)" },
       launch: {
         command: "/opt/acme/bin/acme-cli",
         args: ["--acp"],
@@ -3782,6 +3861,7 @@ test("declarative locatorEnvKeys and owner provider launch work for any provider
       kind: "session",
       provider: "acme",
       env: { HOME: "/home/alice", ACME_CONFIG_DIR: "/acme-work" },
+      instance: { id: "acme-work", label: "Acme (Work)" },
     },
   ]);
 
@@ -3791,6 +3871,7 @@ test("declarative locatorEnvKeys and owner provider launch work for any provider
       kind: "session",
       provider: "acme",
       env: { HOME: "/home/alice", OTHER_LOCATOR: "/other-dir" },
+      instance: { id: "acme-work", label: "Acme (Work)" },
     },
   ]);
 });
@@ -3960,4 +4041,174 @@ test("a targeted refresh after the account changed never fetches with the previo
 
   expect((await registry.listReports())[0]?.report).toMatchObject({ planLabel: "Account b" });
   expect(fetchedInputs).toEqual([{ account: "a" }, { account: "b" }]);
+});
+
+// A source with one login on the host and one per configured home, as CLI usage sources behave.
+function loginsByHome(input: {
+  providerEnvironments: () => ProviderUsageEnvironment[];
+  hostProviders?: () => ProviderInstanceRef[];
+  now?: () => number;
+}) {
+  const scopes: UsageScope[] = [];
+  const fetches: unknown[] = [];
+  const registry = new UsageSourceRegistry(input.now ?? Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    providerEnvironments: async () => input.providerEnvironments(),
+    hostProviders: async () => input.hostProviders?.() ?? [],
+  });
+  registry.register({
+    id: "acme",
+    label: "Acme",
+    provider: "acme",
+    providers: ["acme", "other"],
+    locatorEnvKeys: ["ACME_HOME"],
+    discover: async (scope) => {
+      scopes.push(scope);
+      if (scope.kind === "global") return [{ key: "personal", input: "personal" }];
+      const account = scope.env.ACME_HOME === "/work" ? "work" : "personal";
+      return [{ key: account, input: account }];
+    },
+    fetch: async (login) => {
+      fetches.push(login);
+      return availableReport("Pro");
+    },
+  });
+  return { registry, scopes, fetches };
+}
+
+function acmeInstance(id: string, label: string, home: string): ProviderUsageEnvironment {
+  return { id, provider: "acme", label, env: { ACME_HOME: home } };
+}
+
+const stockAcme = { id: "acme", provider: "acme", label: "Acme" };
+
+function boundInstances(reports: UsageReportEntry[]) {
+  return reports.map((report) => [report.id, report.providerInstances]);
+}
+
+test("instances on different subscriptions get separate reports naming their own instance", async () => {
+  const { registry } = loginsByHome({
+    providerEnvironments: () => [acmeInstance("acme-work", "Acme (Work)", "/work")],
+    hostProviders: () => [stockAcme],
+  });
+
+  expect(boundInstances(await registry.listReports())).toEqual([
+    ["acme:personal", [{ id: "acme", label: "Acme" }]],
+    ["acme:work", [{ id: "acme-work", label: "Acme (Work)" }]],
+  ]);
+});
+
+test("instances sharing a subscription collapse into one report naming each once", async () => {
+  const { registry, fetches } = loginsByHome({
+    providerEnvironments: () => [
+      acmeInstance("acme-zed", "Zed", "/personal"),
+      acmeInstance("acme-api", "Api", "/personal"),
+    ],
+    hostProviders: () => [stockAcme],
+  });
+
+  expect(boundInstances(await registry.listReports())).toEqual([
+    [
+      "acme:personal",
+      [
+        { id: "acme", label: "Acme" },
+        { id: "acme-zed", label: "Zed" },
+        { id: "acme-api", label: "Api" },
+      ],
+    ],
+  ]);
+  expect(fetches).toEqual(["personal"]);
+});
+
+test("a host login is named after the provider whose store holds it", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    hostProviders: async () => [stockAcme, { id: "other", provider: "other", label: "Other" }],
+  });
+  registry.register({
+    id: "acme",
+    label: "Acme",
+    provider: "acme",
+    discover: async () => [
+      { key: "own", input: "own" },
+      { key: "borrowed", provider: "other", input: "borrowed" },
+      { key: "unclaimed", provider: "gone", input: "unclaimed" },
+    ],
+    fetch: async () => availableReport("Pro"),
+  });
+
+  expect(boundInstances(await registry.listReports())).toEqual([
+    ["acme:own", [{ id: "acme", label: "Acme" }]],
+    ["acme:borrowed", [{ id: "other", label: "Other" }]],
+    ["acme:unclaimed", undefined],
+  ]);
+});
+
+test("renaming an instance renames its report without refetching", async () => {
+  let label = "Acme (Work)";
+  const { registry, fetches } = loginsByHome({
+    providerEnvironments: () => [acmeInstance("acme-work", label, "/work")],
+  });
+  await registry.listReports();
+
+  label = "Acme (Client)";
+  const renamed = await registry.listReports();
+
+  expect(boundInstances(renamed)).toEqual([
+    ["acme:personal", undefined],
+    ["acme:work", [{ id: "acme-work", label: "Acme (Client)" }]],
+  ]);
+  expect(fetches).toEqual(["personal", "work"]);
+});
+
+test("usage an agent observes keeps the report's instances", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => true,
+    usageSession: () => ({ sessionKey: "session", provider: "acme", env: {} }),
+    hostProviders: async () => [stockAcme],
+  });
+  registry.register({
+    id: "acme",
+    label: "Acme",
+    provider: "acme",
+    discover: async () => [{ key: "personal", input: "personal" }],
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "weekly", label: "Weekly", usedPct: 10 }],
+    }),
+  });
+  const pushed: UsageReportEntry[] = [];
+  registry.subscribe((entry) => pushed.push(entry));
+  await registry.listReports();
+
+  await registry.observeUsage("agent", {
+    sourceId: "acme",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 40 }],
+  });
+
+  expect(boundInstances(pushed)).toEqual([["acme:personal", [{ id: "acme", label: "Acme" }]]]);
+});
+
+test("a source is told which provider instance a configured scope belongs to", async () => {
+  const { registry, scopes } = loginsByHome({
+    providerEnvironments: () => [
+      { ...acmeInstance("acme-work", "Acme (Work)", "/work"), instanceDir: "/homes/acme-work" },
+      {
+        id: "other-work",
+        provider: "other",
+        label: "Other (Work)",
+        env: { ACME_HOME: "/work" },
+      },
+    ],
+  });
+
+  await registry.listReports();
+
+  expect(scopes.map((scope) => scope.kind === "session" && scope.instance)).toEqual([
+    false,
+    { id: "acme-work", label: "Acme (Work)", dir: "/homes/acme-work" },
+    { id: "other-work", label: "Other (Work)" },
+  ]);
 });

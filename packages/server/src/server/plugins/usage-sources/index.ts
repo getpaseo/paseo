@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import type { AgentUsageSession, ProviderUsageEnvironment } from "../../agent/agent-sdk-types.js";
+import type {
+  AgentUsageSession,
+  HostUsageProvider,
+  ProviderUsageEnvironment,
+} from "../../agent/agent-sdk-types.js";
 import {
   toneFromUsedPct,
   type UsageBalance,
@@ -10,12 +14,21 @@ import { z } from "zod";
 import type { Logger } from "pino";
 import {
   UsageReportSchema,
+  type ProviderInstanceRef,
   type ProviderUsage,
   type UsageReportEntry,
   type UsageProblem,
   type UsageReport,
 } from "@getpaseo/protocol/messages";
 import { selectProviderUsageEnv } from "./provider-env.js";
+
+/** A session scope for a source that may not receive the provider's launch command. */
+export function withoutLaunch({
+  launch: _launch,
+  ...scope
+}: Extract<UsageScope, { kind: "session" }>): Extract<UsageScope, { kind: "session" }> {
+  return scope;
+}
 
 export interface UsageSource {
   id: string;
@@ -64,6 +77,8 @@ export interface AgentUsageLookup {
   usageSession(id: string): AgentUsageSession | null;
   /** Enabled providers configured with usage-locator env vars for scoped host discovery. */
   providerEnvironments?(): Promise<ProviderUsageEnvironment[]>;
+  /** Enabled providers that launch with nothing of their own, which run on the host's logins. */
+  hostProviders?(): Promise<HostUsageProvider[]>;
   resolveLaunch?(
     provider: string,
   ): Promise<import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined>;
@@ -170,6 +185,9 @@ export class UsageSourceRegistry {
   private readonly known = new Map<string, KnownReport>();
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
+  // The providers running on each listed account. Kept apart from the cached reports, so a
+  // renamed provider shows its new name without another fetch.
+  private readonly providerInstances = new Map<string, ProviderInstanceRef[]>();
   private readonly byAgent = new Map<string, AgentScopeReports>();
   private readonly discoveryReportedSources = new Set<string>();
   private readonly byTarget = new Map<string, TargetScope>();
@@ -225,6 +243,7 @@ export class UsageSourceRegistry {
     this.discoveryReportedSources.delete(id);
     this.invalidateDiscovery(id);
     deletePrefixed(this.defaults, prefix);
+    deletePrefixed(this.providerInstances, prefix);
     for (const reports of this.defaultsByScope.values()) deletePrefixed(reports, prefix);
     for (const agent of this.byAgent.values()) deletePrefixed(agent.reports, prefix);
     deletePrefixed(this.known, prefix);
@@ -308,6 +327,7 @@ export class UsageSourceRegistry {
       // The old account's locators and fetch inputs must not serve a targeted refresh; the next
       // listing rediscovers them.
       deletePrefixed(this.defaults, prefix);
+      deletePrefixed(this.providerInstances, prefix);
       for (const reports of this.defaultsByScope.values()) deletePrefixed(reports, prefix);
       for (const agent of this.byAgent.values()) deletePrefixed(agent.reports, prefix);
       deletePrefixed(this.known, prefix);
@@ -505,10 +525,20 @@ export class UsageSourceRegistry {
     this.backoffTimers.set(cacheKey, timer);
   }
 
+  private attribute(entry: UsageReportEntry): UsageReportEntry {
+    const providerInstances = this.providerInstances.get(entry.id);
+    return providerInstances ? { ...entry, providerInstances } : entry;
+  }
+
+  private present(entry: UsageReportEntry, known: KnownReport): UsageReportEntry {
+    return this.attribute(presentReport({ entry, known }));
+  }
+
   private announce(entry: UsageReportEntry): void {
+    const attributed = this.attribute(entry);
     for (const listener of this.listeners) {
       try {
-        listener(entry);
+        listener(attributed);
       } catch (error) {
         this.logger.warn({ err: error }, "Usage report listener failed");
       }
@@ -563,7 +593,7 @@ export class UsageSourceRegistry {
             this.fetchId(id, known, options.forceRefresh, discoveredReports),
             this.resolveDefaultEnabled(known, checkProvider),
           ]).then(([entry, defaultEnabled]) => {
-            const presented = presentReport({ entry, known });
+            const presented = this.present(entry, known);
             const stamped =
               defaultEnabled === false ? { ...presented, defaultEnabled: false } : presented;
             options.onReport?.(stamped);
@@ -632,6 +662,7 @@ export class UsageSourceRegistry {
   ): Promise<UsageReportEntry[]> {
     const sources = [...this.sources.values()];
     const { activeScopeKeys, scopesBySource } = await this.resolveHostScopes(sources);
+    const hostProviders = (await this.agents.hostProviders?.()) ?? [];
     const previousScopes = new Map(this.defaultsByScope);
     const activeAgents: Array<{
       agentId: string;
@@ -732,6 +763,11 @@ export class UsageSourceRegistry {
           if (!sourceScopeKeys.has(key)) deletePrefixed(stored, prefix);
         }
         replacePrefixed(this.defaults, prefix, sourceDefaults);
+        replacePrefixed(
+          this.providerInstances,
+          prefix,
+          bindProviderInstances({ scopes: sourceScopeKeys, scopeResults, hostProviders }),
+        );
 
         for (const { agentId, session, reports } of agentResults) {
           if (!this.sessionMatches(agentId, session)) continue;
@@ -860,7 +896,7 @@ export class UsageSourceRegistry {
           output.push({
             id,
             status: "ready",
-            entry: presentReport({ entry: cached.entry, known }),
+            entry: this.present(cached.entry, known),
             stale: !fresh,
           });
         else if (known.source.refresh === "manual") {
@@ -869,7 +905,7 @@ export class UsageSourceRegistry {
           output.push({
             id,
             status: "ready",
-            entry: presentReport({ entry, known }),
+            entry: this.present(entry, known),
             stale: false,
           });
         } else
@@ -887,7 +923,7 @@ export class UsageSourceRegistry {
               output[position] = {
                 id,
                 status: "ready",
-                entry: presentReport({ entry, known }),
+                entry: this.present(entry, known),
                 stale: false,
               };
               publish(output.slice());
@@ -991,11 +1027,15 @@ export class UsageSourceRegistry {
           locatorEnvKeys: source.locatorEnvKeys,
         });
 
-        let entry: DiscoverOptions | null = null;
-        let key: string | null = null;
+        const instance = {
+          id: providerEnv.id,
+          label: providerEnv.label,
+          ...(providerEnv.instanceDir ? { dir: providerEnv.instanceDir } : {}),
+        };
+        let scope: Extract<UsageScope, { kind: "session" }>;
         if (isOwner) {
           if (!providerEnv.launch && !sanitizedEnv) continue;
-          const scope: UsageScope = providerEnv.launch
+          scope = providerEnv.launch
             ? {
                 kind: "session",
                 provider: providerEnv.provider,
@@ -1011,22 +1051,23 @@ export class UsageSourceRegistry {
                 provider: providerEnv.provider,
                 env: sanitizedEnv!,
               };
-          key = canonicalJson({ scope, ownerProvider: providerEnv.provider });
-          entry = { scope, harness: providerEnv.label };
         } else {
           if (!sanitizedEnv) continue;
-          const scope: UsageScope = {
-            kind: "session",
-            provider: providerEnv.provider,
-            env: sanitizedEnv,
-          };
-          key = canonicalJson({ scope, sourceId: source.id });
-          entry = { scope, harness: providerEnv.label };
+          scope = { kind: "session", provider: providerEnv.provider, env: sanitizedEnv };
         }
 
+        // Keyed by the instance, not its label: a rename keeps what the scope found last time,
+        // and two instances with the same settings are still two providers.
+        const key = canonicalJson({
+          scope,
+          instanceId: providerEnv.id,
+          ...(isOwner ? { ownerProvider: providerEnv.provider } : { sourceId: source.id }),
+        });
         activeScopeKeys.add(key);
-        const sourceScopes = scopesBySource.get(source.id)!;
-        if (!sourceScopes.has(key)) sourceScopes.set(key, entry);
+        scopesBySource.get(source.id)!.set(key, {
+          scope: { ...scope, instance },
+          harness: providerEnv.label,
+        });
       }
     }
 
@@ -1298,13 +1339,7 @@ export class UsageSourceRegistry {
     const sourceReports = new Map<string, UsageReport>();
     const sourceScope =
       scope.kind === "session" && scope.launch && source.provider !== scope.provider
-        ? {
-            kind: "session" as const,
-            provider: scope.provider,
-            model: scope.model,
-            env: scope.env,
-            ...(scope.offline ? { offline: true } : {}),
-          }
+        ? withoutLaunch(scope)
         : scope;
     try {
       const accounts = await this.discoverCurrentAccounts(source, sourceScope, forceRefresh);
@@ -1821,6 +1856,40 @@ function cacheIdentity(id: string, known: KnownReport): string {
   return `${id}:${createHash("sha256")
     .update(canonicalJson(known.logins.map((login) => login.input)))
     .digest("hex")}`;
+}
+
+// A configured scope's logins run its instance. The host's own logins run the unconfigured
+// provider whose store holds them.
+function bindProviderInstances({
+  scopes,
+  scopeResults,
+  hostProviders,
+}: {
+  scopes: ReadonlyMap<string, DiscoverOptions>;
+  scopeResults: ReadonlyArray<readonly [string, ReadonlyMap<string, KnownReport>]>;
+  hostProviders: readonly HostUsageProvider[];
+}): Map<string, ProviderInstanceRef[]> {
+  const bound = new Map<string, ProviderInstanceRef[]>();
+  for (const [key, reports] of scopeResults) {
+    const { scope } = scopes.get(key)!;
+    for (const [id, report] of reports) {
+      const running =
+        scope.kind === "session"
+          ? [scope.instance!]
+          : hostProviders.filter((host) =>
+              report.logins.some(
+                (login) => (login.provider ?? report.source.provider) === host.provider,
+              ),
+            );
+      const instances = bound.get(id) ?? [];
+      for (const { id: instanceId, label } of running) {
+        if (!instances.some((instance) => instance.id === instanceId))
+          instances.push({ id: instanceId, label });
+      }
+      if (instances.length > 0) bound.set(id, instances);
+    }
+  }
+  return bound;
 }
 
 // Labels describe the current discovery, while cached polls and history belong to login inputs.

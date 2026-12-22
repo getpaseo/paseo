@@ -122,6 +122,49 @@ describe("provider snapshot manager instances", () => {
     expect(environment).toMatchObject({ env: { INSTANCE_KEY: "sk-work" } });
   });
 
+  test("usage discovery learns which instance an environment belongs to, and follows a rename", async () => {
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
+
+    const [before] = await manager.listProviderEnvironments();
+    useInstance("inst", "Client");
+    const [renamed] = await manager.listProviderEnvironments();
+
+    expect(before).toMatchObject({
+      id: "work",
+      label: "Work",
+      instanceDir: path.join(home, "providers", "work"),
+    });
+    expect(renamed).toMatchObject({ id: "work", label: "Client" });
+  });
+
+  test("only providers that launch with nothing of their own run on the host's logins", async () => {
+    manager.replacePluginProviders([
+      plugin(
+        "inst",
+        hooks({
+          instanceSettings: { schema: z.object({}), fields: [] },
+          resolveInstance: ({ instanceDir }) => ({
+            env: instanceDir ? { INSTANCE_HOME: instanceDir } : {},
+          }),
+        }),
+      ),
+    ]);
+    manager.applyMutableProviderConfig({
+      preset: { extends: "inst", label: "Preset" },
+      folder: { extends: "inst", label: "Folder", instanceDir: true },
+      keyed: { extends: "inst", label: "Keyed", env: { INSTANCE_KEY: "sk" } },
+    });
+
+    const hostProviders = await manager.listHostProviders();
+
+    expect(hostProviders.filter((entry) => entry.provider === "inst")).toEqual([
+      { id: "inst", label: "inst", provider: "inst" },
+      { id: "preset", label: "Preset", provider: "inst" },
+    ]);
+  });
+
   test("a locator the instance hook sets reaches a usage source that reads that locator", async () => {
     manager.replacePluginProviders([
       plugin("inst", hooks({ resolveInstance: () => ({ env: { HOME: "/instance-home" } }) })),
