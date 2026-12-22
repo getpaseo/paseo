@@ -49,8 +49,8 @@ function SortableItem<T>({
     disabled: !externalDndContext,
     resizeObserverConfig: { updateMeasurementsFor: ids },
   });
-  const { isDragging } = draggable;
-  const setNodeRef = useCombinedRefs(draggable.setNodeRef, droppable.setNodeRef);
+
+  const nodeRef = useCombinedRefs(draggable.setNodeRef, droppable.setNodeRef);
 
   const drag = useCallback(() => {
     // dnd-kit handles drag initiation via listeners
@@ -64,10 +64,10 @@ function SortableItem<T>({
       flexDirection: "row" as const,
       flexGrow: 0,
       ...itemStyle,
-      opacity: isDragging ? 0.3 : 1,
-      zIndex: isDragging ? 1000 : 1,
+      opacity: draggable.isDragging ? 0.3 : 1,
+      zIndex: draggable.isDragging ? 1000 : 1,
     }),
-    [isDragging, itemStyle],
+    [draggable.isDragging, itemStyle],
   );
 
   const info: DraggableRenderItemInfo<T> = {
@@ -79,7 +79,7 @@ function SortableItem<T>({
   };
 
   return (
-    <div ref={setNodeRef} style={style}>
+    <div ref={nodeRef} style={style}>
       {renderItem(info)}
     </div>
   );
