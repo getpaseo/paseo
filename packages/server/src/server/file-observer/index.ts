@@ -1,5 +1,6 @@
 import type { CreateObservationBackend } from "./internal/contracts.js";
-import { createLinuxBackend } from "./internal/linux.js";
+import { createFsBudget, type FsBudgetLimits } from "./internal/fs-budget.js";
+import { createLinuxBackend, type LinuxBackendOptions } from "./internal/linux.js";
 import { createNativeChangesBackend } from "./internal/native-changes.js";
 import { createNativeRecursiveBackend } from "./internal/native-recursive.js";
 import { createObserverPaths } from "./internal/paths.js";
@@ -69,15 +70,23 @@ export interface FileObserver {
 
 export type SubscribeToFileChanges = FileObserver["subscribe"];
 
-export function createFileObserver(): FileObserver {
+/** Test seams. Production callers pass nothing. */
+export interface FileObserverInternals {
+  fsLimits?: FsBudgetLimits;
+  linux?: Pick<LinuxBackendOptions, "stat" | "readdir">;
+}
+
+export function createFileObserver(internals: FileObserverInternals = {}): FileObserver {
   const platform = process.platform;
   const paths = createObserverPaths(platform);
+  // One per observer, shared by all of its Linux roots.
+  const fsBudget = createFsBudget(internals.fsLimits);
   const createBackend: CreateObservationBackend =
     platform === "darwin" || platform === "win32"
       ? (host) =>
           host.precision === "changes"
             ? createNativeChangesBackend(host)
             : createNativeRecursiveBackend(host, paths)
-      : (host) => createLinuxBackend(host, paths);
+      : (host) => createLinuxBackend(host, paths, fsBudget, undefined, internals.linux);
   return new FileObserverService(createBackend, paths);
 }

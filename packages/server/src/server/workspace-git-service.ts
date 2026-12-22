@@ -178,6 +178,9 @@ const WATCH_RECOVERY_BASE_DELAY_MS = 30_000;
 // restart, which kills running agents. Back off, but keep trying.
 const WATCH_RECOVERY_MAX_DELAY_MS = 300_000;
 const WATCH_RECOVERY_MAX_BACKOFF_STEPS = 4;
+// Watchers that fail together would otherwise retry together and contend for the same setup
+// slots. Jitter only lengthens a delay, so no retry comes sooner than the ladder asks.
+const WATCH_RECOVERY_JITTER_RATIO = 0.2;
 // A startup scan that missed the subscribe deadline on a CPU-starved host misses it again on the
 // next attempt, and every attempt repeats the full scan. Consecutive setup timeouts therefore
 // keep doubling the recovery delay past the ladder cap, up to an hour.
@@ -727,6 +730,8 @@ interface WorkspaceGitServiceDependencies {
   workspaceFolderExists: (cwd: string) => Promise<boolean>;
   now: () => Date;
   monotonicNow: () => number;
+  /** Uniform in [0, 1); spreads watcher recovery retries. */
+  random: () => number;
   scheduleRepoFetch: (callback: () => void, delayMs: number) => NodeJS.Timeout;
 }
 
@@ -1018,6 +1023,7 @@ function buildDefaultWorkspaceGitServiceDeps(
     workspaceFolderExists,
     now: () => new Date(),
     monotonicNow: () => performance.now(),
+    random: Math.random,
     scheduleRepoFetch: (callback, delayMs) => setTimeout(callback, delayMs),
   };
 }
@@ -3079,10 +3085,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       WATCH_RECOVERY_MAX_DELAY_MS,
     );
     const timeout = this.getWatchSetupTimeout(recovery);
+    const baseDelayMs = timeout ? Math.max(ladderDelayMs, timeout.delayMs) : ladderDelayMs;
+    const jitterMs = Math.floor(this.deps.random() * baseDelayMs * WATCH_RECOVERY_JITTER_RATIO);
+    const delayMs = baseDelayMs + jitterMs;
     if (!timeout) {
-      return ladderDelayMs;
+      return delayMs;
     }
-    const delayMs = Math.max(ladderDelayMs, timeout.delayMs);
     // Resume the retry that is actually scheduled, even if the ordinary
     // recovery ladder asks for a longer wait than the setup-timeout ladder.
     timeout.retryAtMs = this.deps.now().getTime() + delayMs;
@@ -3134,7 +3142,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const delayMs = retryInMs ?? this.advanceWatchRecoveryLadder(target.recovery);
     target.recovery.timer = setTimeout(() => {
       target.recovery.timer = null;
-      void this.recoverWorkingTreeWatch(target).catch((error) => {
+      // A retry is a setup: it waits for a slot, and only then does its subscribe deadline start.
+      const recovery = this.workspaceObservationSetupLimit(() =>
+        this.recoverWorkingTreeWatch(target),
+      );
+      void recovery.catch((error) => {
         if (this.disposed || target.closed) {
           return;
         }
@@ -3895,7 +3907,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.closed || target.subscription) {
       return;
     }
-    const recovered = await this.startRepoMetadataObservation(target, { replaceFallback: true });
+    // Only the subscribe holds a setup slot; the refreshes after it do not.
+    const recovered = await this.workspaceObservationSetupLimit(async () => {
+      if (target.closed || target.subscription) {
+        return false;
+      }
+      return this.startRepoMetadataObservation(target, { replaceFallback: true });
+    });
     if (!recovered) {
       this.scheduleRepoMetadataWatchRecovery(target);
       return;
