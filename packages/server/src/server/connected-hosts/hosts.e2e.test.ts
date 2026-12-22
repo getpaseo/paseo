@@ -2099,6 +2099,8 @@ test(
     // Exercise each delivery across windows; delivery.test.ts owns batching with a clock.
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
     expect(parentPrompts[0]).toMatch(/^REMOTE_REPORT <ready>\n\n<paseo-message /);
+    // A send to a running recipient is queued; this one is expected to start a turn.
+    expect((await origin.client.waitForFinish(parent.id, 10000)).status).toBe("idle");
 
     const cli = await runCli(
       [
