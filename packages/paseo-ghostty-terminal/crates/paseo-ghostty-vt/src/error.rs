@@ -45,19 +45,3 @@ pub(crate) fn present(result: ffi::GhosttyResult) -> bool {
     expect(result);
     true
 }
-
-/// Runs an encoder that reports the size it needs when the buffer is too small.
-pub(crate) fn encode(
-    mut call: impl FnMut(*mut u8, usize, *mut usize) -> ffi::GhosttyResult,
-) -> Result<Vec<u8>, Error> {
-    let mut buffer = vec![0; 128];
-    let mut written = 0;
-    let mut result = call(buffer.as_mut_ptr(), buffer.len(), &mut written);
-    if result == ffi::GHOSTTY_OUT_OF_SPACE {
-        buffer.resize(written, 0);
-        result = call(buffer.as_mut_ptr(), buffer.len(), &mut written);
-    }
-    check(result)?;
-    buffer.truncate(written);
-    Ok(buffer)
-}

@@ -14,10 +14,9 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
 
     println!("cargo:rerun-if-changed={}", script.display());
-    println!(
-        "cargo:rerun-if-changed={}",
-        package.join("VERSION").display()
-    );
+    for input in ["VERSION", "../../scripts/lib/minisign.mjs"] {
+        println!("cargo:rerun-if-changed={}", package.join(input).display());
+    }
     for name in ["ZIG", "PASEO_GHOSTTY_CACHE_DIR", "XDG_CACHE_HOME", "HOME"] {
         println!("cargo:rerun-if-env-changed={name}");
     }

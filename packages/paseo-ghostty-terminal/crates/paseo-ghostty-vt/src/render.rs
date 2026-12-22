@@ -344,22 +344,41 @@ pub struct Cell<'a> {
 impl Cell<'_> {
     /// Appends the cell's grapheme cluster. A blank cell appends nothing.
     pub fn text(&self, text: &mut String) {
-        let bytes = crate::error::encode(|ptr, cap, written| {
-            let mut buffer = ffi::GhosttyBuffer { ptr, cap, len: 0 };
-            // SAFETY: the data kind takes a GhosttyBuffer of `cap` bytes.
-            let result = unsafe {
-                ffi::ghostty_render_state_row_cells_get(
-                    self.cells,
-                    CellsData::GRAPHEMES_UTF8.raw(),
-                    ptr::from_mut(&mut buffer).cast(),
-                )
-            };
-            // SAFETY: `written` comes from the encode helper.
-            unsafe { *written = buffer.len };
-            result
-        })
-        .expect("reading a cell's text");
-        text.push_str(&String::from_utf8_lossy(&bytes));
+        // Painting reads every cell, so only an unusually long cluster allocates.
+        let mut short = [0; 32];
+        match self.graphemes(&mut short) {
+            Ok(length) => text.push_str(&String::from_utf8_lossy(&short[..length])),
+            Err(needed) => {
+                let mut long = vec![0; needed];
+                let length = self
+                    .graphemes(&mut long)
+                    .expect("the cluster fits the size it reported");
+                text.push_str(&String::from_utf8_lossy(&long[..length]));
+            }
+        }
+    }
+
+    /// Writes the cluster to `out` and returns its length, or `Err` with the
+    /// length it needs.
+    fn graphemes(&self, out: &mut [u8]) -> Result<usize, usize> {
+        let mut buffer = ffi::GhosttyBuffer {
+            ptr: out.as_mut_ptr(),
+            cap: out.len(),
+            len: 0,
+        };
+        // SAFETY: the library writes at most `cap` bytes into `out`.
+        let result = unsafe {
+            ffi::ghostty_render_state_row_cells_get(
+                self.cells,
+                CellsData::GRAPHEMES_UTF8.raw(),
+                ptr::from_mut(&mut buffer).cast(),
+            )
+        };
+        if result == ffi::GHOSTTY_OUT_OF_SPACE {
+            return Err(buffer.len);
+        }
+        expect(result);
+        Ok(buffer.len)
     }
 
     pub fn width(&self) -> CellWidth {

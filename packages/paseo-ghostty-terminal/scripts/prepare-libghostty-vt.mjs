@@ -222,7 +222,12 @@ function recipe() {
 }
 
 const { inputs, build } = recipe();
-const script = readFileSync(fileURLToPath(import.meta.url));
-const key = sha256(JSON.stringify([sha256(versionFile), sha256(script), target, ...inputs]));
+// The pin and the code that fetches and checks what it names.
+const sources = [
+  versionFile,
+  readFileSync(fileURLToPath(import.meta.url)),
+  readFileSync(new URL("../../../scripts/lib/minisign.mjs", import.meta.url)),
+];
+const key = sha256(JSON.stringify([...sources.map(sha256), target, ...inputs]));
 const directory = join(cacheRoot, `${pin.version}-${target}-${key.slice(0, 16)}`);
 process.stdout.write(await cachedDirectory(directory, build));
