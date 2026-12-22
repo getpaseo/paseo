@@ -553,7 +553,8 @@ function createStallingWatchSetup(watchPath: string) {
       if (directory !== watchPath) {
         return createAsyncSubscription();
       }
-      const signal = options?.signal ?? new AbortController().signal;
+      const signal = options?.signal;
+      if (!signal) throw new Error("watcher subscribed without a deadline signal");
       signals.push(signal);
       if (acceptNext) {
         acceptNext = false;
@@ -596,31 +597,23 @@ function createStallingWatchSetup(watchPath: string) {
 // own, so each one holds its setup slot until the subscribe deadline.
 function createSimultaneousWatcherOutage(kind: string, checkoutCount: number) {
   const cwds = Array.from({ length: checkoutCount }, (_, index) => `${REPO_CWD}-${index}`);
-  const watchPaths = new Set(
-    cwds.map((cwd) => (kind === "repository metadata" ? join(cwd, ".git") : cwd)),
+  const setups = new Map(
+    cwds.map((cwd) => {
+      const watchPath = kind === "repository metadata" ? join(cwd, ".git") : cwd;
+      const setup = createStallingWatchSetup(watchPath);
+      setup.acceptNextAttempt();
+      return [watchPath, setup];
+    }),
   );
-  const established = new Map<string, WatchCallback>();
-  const retries: AbortSignal[] = [];
   const subscribe = vi.fn(
     async (directory: string, callback: WatchCallback, options?: { signal?: AbortSignal }) => {
-      if (!watchPaths.has(directory)) {
-        return createAsyncSubscription();
-      }
-      if (!established.has(directory)) {
-        established.set(directory, callback);
-        return createAsyncSubscription();
-      }
-      const signal = options?.signal;
-      if (!signal) throw new Error("watcher recovery subscribed without a deadline signal");
-      retries.push(signal);
-      return new Promise<ReturnType<typeof createAsyncSubscription>>((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
+      const setup = setups.get(directory);
+      return setup ? setup.subscribe(directory, callback, options) : createAsyncSubscription();
     },
   );
   return {
-    cwds,
-    retries,
+    // Every attempt after the accepted one.
+    retries: () => Array.from(setups.values()).flatMap((setup) => setup.signals.slice(1)),
     overrides: {
       subscribe,
       getCheckoutSnapshotFacts: async (cwd: string) => createCheckoutSnapshotFacts(cwd),
@@ -629,8 +622,8 @@ function createSimultaneousWatcherOutage(kind: string, checkoutCount: number) {
     async failEveryWatcher(service: WorkspaceGitServiceImpl) {
       const subscriptions = cwds.map((cwd) => service.registerWorkspace({ cwd }, () => {}));
       await waitForObservationToSettle(service, checkoutCount);
-      for (const callback of established.values()) {
-        callback(new Error("watcher stopped"), []);
+      for (const setup of setups.values()) {
+        setup.failAcceptedWatcher();
       }
       return () => subscriptions.forEach((subscription) => subscription.unsubscribe());
     },
@@ -2283,13 +2276,13 @@ describe("WorkspaceGitServiceImpl", () => {
       const release = await outage.failEveryWatcher(service);
       try {
         await vi.advanceTimersByTimeAsync(30_000);
-        await settle(() => expect(outage.retries).toHaveLength(2));
+        await settle(() => expect(outage.retries()).toHaveLength(2));
         for (const started of [4, 6]) {
           await vi.advanceTimersByTimeAsync(WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS - 1);
-          expect(outage.retries).toHaveLength(started - 2);
-          expect(outage.retries.filter((signal) => !signal.aborted)).toHaveLength(2);
+          expect(outage.retries()).toHaveLength(started - 2);
+          expect(outage.retries().filter((signal) => !signal.aborted)).toHaveLength(2);
           await vi.advanceTimersByTimeAsync(1);
-          await settle(() => expect(outage.retries).toHaveLength(started));
+          await settle(() => expect(outage.retries()).toHaveLength(started));
         }
       } finally {
         release();
@@ -2306,12 +2299,12 @@ describe("WorkspaceGitServiceImpl", () => {
     const release = await outage.failEveryWatcher(service);
     try {
       await vi.advanceTimersByTimeAsync(30_000);
-      await settle(() => expect(outage.retries).toHaveLength(1));
+      await settle(() => expect(outage.retries()).toHaveLength(1));
       // Half of the 20% jitter window on a 30 second delay.
       await vi.advanceTimersByTimeAsync(2_999);
-      expect(outage.retries).toHaveLength(1);
+      expect(outage.retries()).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(1);
-      await settle(() => expect(outage.retries).toHaveLength(2));
+      await settle(() => expect(outage.retries()).toHaveLength(2));
     } finally {
       release();
       await service.dispose();

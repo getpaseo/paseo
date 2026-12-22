@@ -1,8 +1,20 @@
 import { type Dirent, type FSWatcher, watch } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
-import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
-import { FS_CALL_SKIPPED, UNBUDGETED_LANE, type FsBudget, type FsLane } from "./fs-budget.js";
+import type {
+  BackendDiagnostics,
+  CreateObservationBackend,
+  ObservationBackend,
+  ObservationHost,
+} from "./contracts.js";
+import {
+  createFsBudget,
+  FS_CALL_SKIPPED,
+  UNBUDGETED_LANE,
+  type FsBudget,
+  type FsBudgetLimits,
+  type FsLane,
+} from "./fs-budget.js";
 import type { ObserverPaths } from "./paths.js";
 import { isMissingPathError, toError } from "./paths.js";
 import { createScanSliceBudget, type ScanSliceBudget } from "./scan-slice.js";
@@ -71,6 +83,15 @@ export interface LinuxBackendOptions {
   stat?: typeof stat;
   readdir?: typeof readdir;
   maxWatchedDirectories?: number;
+}
+
+/** Creates the backends for the roots of one observer, which share one fs budget. */
+export function createLinuxBackends(
+  paths: ObserverPaths,
+  { fsLimits, ...options }: LinuxBackendOptions & { fsLimits?: FsBudgetLimits } = {},
+): CreateObservationBackend {
+  const budget = createFsBudget(fsLimits);
+  return (host) => createLinuxBackend(host, paths, budget, watchDirectory, options);
 }
 
 export function createLinuxBackend(
