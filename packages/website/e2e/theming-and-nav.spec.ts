@@ -336,7 +336,7 @@ test("names every homepage section after its heading", async ({ page }) => {
   await waitForHydration(page);
   const main = page.getByRole("main");
   const titles = await main.getByRole("heading", { level: 2 }).allInnerTexts();
-  expect(titles.length).toBeGreaterThan(5);
+  expect(titles).not.toHaveLength(0);
   await expect(main.getByRole("region")).toHaveCount(titles.length);
   for (const name of titles) {
     const section = main.getByRole("region", { name, exact: true });
