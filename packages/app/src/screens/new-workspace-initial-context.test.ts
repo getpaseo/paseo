@@ -4,6 +4,7 @@ import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import {
   resolveNewWorkspaceAutomaticServerId,
   resolveNewWorkspaceInitialServerId,
+  resolveRememberedProjectServerId,
 } from "./new-workspace-initial-context";
 
 function projectFor(serverId: string, key = "project"): HostProjectListItem {
@@ -49,48 +50,18 @@ function groupedProject(serverIds: string[], key = "project"): HostProjectListIt
 }
 
 describe("resolveNewWorkspaceInitialServerId", () => {
-  const grouped = groupedProject(["local", "remote"]);
-  const groupedInput = {
-    allServerIds: ["local", "remote"],
-    routeServerId: "local",
-    lastActiveProject: null,
-    projects: [grouped],
-    workspaceMultiplicityByServerId: multiplicity(),
-  };
-
   it("prefers the project's remembered host over the route host", () => {
     expect(
       resolveNewWorkspaceInitialServerId({
-        ...groupedInput,
+        allServerIds: ["local", "remote"],
+        routeServerId: "local",
+        lastActiveProject: null,
+        projects: [],
         hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
-        rememberedHost: { project: grouped, serverId: "remote" },
+        workspaceMultiplicityByServerId: multiplicity(),
+        rememberedServerId: "remote",
       }),
     ).toBe("remote");
-  });
-
-  it("keeps the route host when the remembered host is offline", () => {
-    expect(
-      resolveNewWorkspaceInitialServerId({
-        ...groupedInput,
-        hostConnectionStatusByServerId: statuses({ local: "online", remote: "offline" }),
-        rememberedHost: { project: grouped, serverId: "remote" },
-      }),
-    ).toBe("local");
-  });
-
-  it("keeps the route host when the project has no placement on the remembered host", () => {
-    expect(
-      resolveNewWorkspaceInitialServerId({
-        ...groupedInput,
-        allServerIds: ["local", "remote", "other"],
-        hostConnectionStatusByServerId: statuses({
-          local: "online",
-          remote: "online",
-          other: "online",
-        }),
-        rememberedHost: { project: grouped, serverId: "other" },
-      }),
-    ).toBe("local");
   });
 
   it("prefers explicit route host context over online-host fallback", () => {
@@ -243,6 +214,46 @@ describe("resolveNewWorkspaceInitialServerId", () => {
   });
 });
 
+describe("resolveRememberedProjectServerId", () => {
+  const grouped = groupedProject(["local", "remote"]);
+  const base = {
+    project: grouped,
+    allServerIds: ["local", "remote", "other"],
+    projects: [grouped],
+    workspaceMultiplicityByServerId: multiplicity(),
+  };
+
+  it("returns the remembered host when it is online and holds the project", () => {
+    expect(
+      resolveRememberedProjectServerId({
+        ...base,
+        rememberedServerId: "remote",
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
+      }),
+    ).toBe("remote");
+  });
+
+  it("ignores the remembered host while it is offline", () => {
+    expect(
+      resolveRememberedProjectServerId({
+        ...base,
+        rememberedServerId: "remote",
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "offline" }),
+      }),
+    ).toBeNull();
+  });
+
+  it("ignores a remembered host where the project has no placement", () => {
+    expect(
+      resolveRememberedProjectServerId({
+        ...base,
+        rememberedServerId: "other",
+        hostConnectionStatusByServerId: statuses({ local: "online", other: "online" }),
+      }),
+    ).toBeNull();
+  });
+});
+
 describe("resolveNewWorkspaceAutomaticServerId", () => {
   it("moves to the remembered host once it comes online", () => {
     const grouped = groupedProject(["local", "remote"]);
@@ -254,7 +265,7 @@ describe("resolveNewWorkspaceAutomaticServerId", () => {
         projects: [grouped],
         hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
         workspaceMultiplicityByServerId: multiplicity(),
-        rememberedHost: { project: grouped, serverId: "remote" },
+        rememberedServerId: "remote",
         currentServerId: "local",
         nextServerId: "remote",
       }),

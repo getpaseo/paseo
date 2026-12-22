@@ -329,16 +329,6 @@ describe("create agent preferences", () => {
     expect(next.projectHosts).toEqual({ a: "remote", b: "local" });
   });
 
-  it("ignores a blank project or host when remembering a host", () => {
-    const preferences = { projectHosts: { a: "local" } };
-    expect(
-      mergeProjectHostPreference({ preferences, projectViewKey: " ", serverId: "remote" }),
-    ).toBe(preferences);
-    expect(mergeProjectHostPreference({ preferences, projectViewKey: "a", serverId: "" })).toBe(
-      preferences,
-    );
-  });
-
   it("preserves legacy favourites across preference writes until host migration", async () => {
     const favoriteModels = [{ provider: "claude", modelId: "opus" }];
     const storage = new FakeCreateAgentPreferenceStorage({ stored: { favoriteModels } });

@@ -19,7 +19,7 @@ export interface FormPreferences {
   favoriteModels?: Array<{ provider: string; modelId: string }>;
   isolation?: "local" | "worktree";
   launchTarget?: LaunchTarget;
-  /** The host last used for a project that lives on several hosts, keyed by its view key. */
+  /** Last-used host of each multi-host project, keyed by project view key. */
   projectHosts?: Record<string, string>;
 }
 
@@ -179,13 +179,11 @@ export function mergeProjectHostPreference(args: {
   projectViewKey: string;
   serverId: string;
 }): FormPreferences {
-  const projectViewKey = args.projectViewKey.trim();
-  const serverId = args.serverId.trim();
-  if (!projectViewKey || !serverId) return args.preferences;
-  if (args.preferences.projectHosts?.[projectViewKey] === serverId) return args.preferences;
+  const { preferences, projectViewKey, serverId } = args;
+  if (preferences.projectHosts?.[projectViewKey] === serverId) return preferences;
   return {
-    ...args.preferences,
-    projectHosts: { ...args.preferences.projectHosts, [projectViewKey]: serverId },
+    ...preferences,
+    projectHosts: { ...preferences.projectHosts, [projectViewKey]: serverId },
   };
 }
 

@@ -125,6 +125,7 @@ import { shortenPath } from "@/utils/shorten-path";
 import {
   resolveNewWorkspaceAutomaticServerId,
   resolveNewWorkspaceInitialServerId,
+  resolveRememberedProjectServerId,
 } from "./new-workspace-initial-context";
 import { buildNewWorkspaceProjectIconTargets } from "./new-workspace/project-icon-targets";
 import {
@@ -195,7 +196,6 @@ interface NewWorkspaceScreenProps {
   draftId?: string;
   /** Start with no project, when the host supports it. */
   noProject?: boolean;
-  /** Open on the host the route's project was last used on, when it can. */
   preferLastHost?: boolean;
 }
 
@@ -663,7 +663,7 @@ function useNewWorkspaceHostSelector(input: {
   lastActiveProject: HostProjectListItem | null;
   hostConnectionStatusByServerId: ReadonlyMap<string, HostRuntimeConnectionStatus>;
   workspaceMultiplicityByServerId: ReadonlyMap<string, boolean>;
-  rememberedHost: { project: HostProjectListItem; serverId: string } | null;
+  rememberedServerId: string | null;
 }) {
   const routeServerId = input.initialServerId.trim();
   const defaultServerId = useMemo(
@@ -675,7 +675,7 @@ function useNewWorkspaceHostSelector(input: {
         projects: input.projects,
         hostConnectionStatusByServerId: input.hostConnectionStatusByServerId,
         workspaceMultiplicityByServerId: input.workspaceMultiplicityByServerId,
-        rememberedHost: input.rememberedHost,
+        rememberedServerId: input.rememberedServerId,
       }),
     [
       input.allServerIds,
@@ -683,7 +683,7 @@ function useNewWorkspaceHostSelector(input: {
       input.initialServerId,
       input.lastActiveProject,
       input.projects,
-      input.rememberedHost,
+      input.rememberedServerId,
       input.workspaceMultiplicityByServerId,
     ],
   );
@@ -708,7 +708,7 @@ function useNewWorkspaceHostSelector(input: {
               projects: input.projects,
               hostConnectionStatusByServerId: input.hostConnectionStatusByServerId,
               workspaceMultiplicityByServerId: input.workspaceMultiplicityByServerId,
-              rememberedHost: input.rememberedHost,
+              rememberedServerId: input.rememberedServerId,
               currentServerId: current.serverId,
               nextServerId: defaultServerId,
             })
@@ -727,7 +727,7 @@ function useNewWorkspaceHostSelector(input: {
     input.initialServerId,
     input.lastActiveProject,
     input.projects,
-    input.rememberedHost,
+    input.rememberedServerId,
     input.workspaceMultiplicityByServerId,
     routeServerId,
   ]);
@@ -832,14 +832,28 @@ function useNewWorkspaceInitialContext({
   const hostConnectionStatusByServerId = useHostRuntimeConnectionStatuses(allServerIds);
   const workspaceMultiplicityByServerId = useHostFeatureMap(allServerIds, "workspaceMultiplicity");
   const { preferences } = useFormPreferences();
-  const rememberedServerId =
+  const storedServerId =
     preferLastHost && routeProject ? preferences.projectHosts?.[routeProject.viewKey] : undefined;
-  const rememberedHost = useMemo(
+  const rememberedServerId = useMemo(
     () =>
-      routeProject && rememberedServerId
-        ? { project: routeProject, serverId: rememberedServerId }
+      routeProject && storedServerId
+        ? resolveRememberedProjectServerId({
+            project: routeProject,
+            rememberedServerId: storedServerId,
+            allServerIds,
+            projects,
+            hostConnectionStatusByServerId,
+            workspaceMultiplicityByServerId,
+          })
         : null,
-    [rememberedServerId, routeProject],
+    [
+      allServerIds,
+      hostConnectionStatusByServerId,
+      projects,
+      routeProject,
+      storedServerId,
+      workspaceMultiplicityByServerId,
+    ],
   );
   const {
     selectedServerId,
@@ -854,7 +868,7 @@ function useNewWorkspaceInitialContext({
     lastActiveProject,
     hostConnectionStatusByServerId,
     workspaceMultiplicityByServerId,
-    rememberedHost,
+    rememberedServerId,
   });
 
   return {
@@ -1215,11 +1229,11 @@ export function NewWorkspaceScreen({
     [clearPickerSelectionForTargetChange, selectProjectOption, selectedProjectOptionId],
   );
 
-  // A project on several hosts remembers the host picked or created on, for the next New workspace.
+  // Only a project on several hosts has a host choice worth remembering.
   const withRememberedProjectHost = useCallback(
     (preferences: FormPreferences, hostServerId: string): FormPreferences => {
       if (!selectedProject || selectedProject.hosts.length < 2) return preferences;
-      if (!selectedProject.hosts.some((host) => host.serverId === hostServerId)) return preferences;
+      if (getHostProjectId(selectedProject, hostServerId) === null) return preferences;
       return mergeProjectHostPreference({
         preferences,
         projectViewKey: selectedProject.viewKey,
@@ -1229,10 +1243,19 @@ export function NewWorkspaceScreen({
     [selectedProject],
   );
 
+  const persistLaunchPreferences = useCallback(
+    () =>
+      updateFormPreferences((current) =>
+        withRememberedProjectHost({ ...current, launchTarget }, selectedServerId),
+      ),
+    [launchTarget, selectedServerId, updateFormPreferences, withRememberedProjectHost],
+  );
+
   const handleSelectWorkspaceHost = useCallback(
     (id: string) => {
       handleSelectHost(id);
       clearPickerSelectionForTargetChange(selectedServerId, id);
+      if (withRememberedProjectHost(formPreferences, id) === formPreferences) return;
       void updateFormPreferences((current) => withRememberedProjectHost(current, id)).catch(
         (error) => {
           console.warn("[NewWorkspaceScreen] remember project host failed", error);
@@ -1241,6 +1264,7 @@ export function NewWorkspaceScreen({
     },
     [
       clearPickerSelectionForTargetChange,
+      formPreferences,
       handleSelectHost,
       selectedServerId,
       updateFormPreferences,
@@ -1399,9 +1423,7 @@ export function NewWorkspaceScreen({
       try {
         setErrorMessage(null);
         await composerState?.persistFormPreferences();
-        await updateFormPreferences((current) =>
-          withRememberedProjectHost({ ...current, launchTarget }, selectedServerId),
-        );
+        await persistLaunchPreferences();
         if (isEmptyWorkspaceSubmission(payload)) {
           setPendingAction("empty");
           let outcome: SubmitOutcome = "background";
@@ -1466,14 +1488,12 @@ export function NewWorkspaceScreen({
       ensureWorkspace,
       forkDraftSetup,
       isStillOnCreateScreen,
-      launchTarget,
       leaveFullscreen,
       selectedServerId,
       supportsForgeSearch,
       t,
       toast,
-      updateFormPreferences,
-      withRememberedProjectHost,
+      persistLaunchPreferences,
       withConnectedClient,
     ],
   );
@@ -1481,9 +1501,7 @@ export function NewWorkspaceScreen({
   const handleSubmitTerminalLaunch = useCallback(async () => {
     try {
       setErrorMessage(null);
-      await updateFormPreferences((current) =>
-        withRememberedProjectHost({ ...current, launchTarget }, selectedServerId),
-      );
+      await persistLaunchPreferences();
       setPendingAction("terminal");
       let outcome: SubmitOutcome = "background";
       await runCreateTerminalWorkspace({
@@ -1550,7 +1568,6 @@ export function NewWorkspaceScreen({
   }, [
     ensureWorkspace,
     isStillOnCreateScreen,
-    launchTarget,
     queryClient,
     selectedServerId,
     selectedTerminalProfile,
@@ -1558,8 +1575,7 @@ export function NewWorkspaceScreen({
     terminalPromptText,
     toast,
     leaveFullscreen,
-    updateFormPreferences,
-    withRememberedProjectHost,
+    persistLaunchPreferences,
     withConnectedClient,
     workingDirectory,
   ]);

@@ -1,6 +1,7 @@
 import {
   canCreateWorkspaceForHostProject,
   filterWorkspaceProjectsForHost,
+  getHostProjectId,
   resolveHostProjectCandidate,
   type HostProjectListItem,
 } from "@/projects/host-projects";
@@ -13,8 +14,8 @@ export interface NewWorkspaceInitialServerInput {
   projects: readonly HostProjectListItem[];
   hostConnectionStatusByServerId: ReadonlyMap<string, HostRuntimeConnectionStatus>;
   workspaceMultiplicityByServerId: ReadonlyMap<string, boolean>;
-  /** The route's project and the host it was last used on, when the route defers to that host. */
-  rememberedHost?: { project: HostProjectListItem; serverId: string } | null;
+  /** Already checked online and usable; it wins over the route's host. */
+  rememberedServerId?: string | null;
 }
 
 function knownServerId(serverIds: ReadonlySet<string>, serverId: string | null | undefined) {
@@ -116,17 +117,20 @@ function isKnownUnreachable(
   return status === "offline" || status === "error";
 }
 
-function findRememberedServerId(
-  input: NewWorkspaceInitialServerInput,
-  serverIds: ReadonlySet<string>,
-): string | null {
-  const remembered = input.rememberedHost;
-  if (!remembered) return null;
-  const serverId = knownServerId(serverIds, remembered.serverId);
+/** The host a project was last used on, when it is online and can take a new workspace. */
+export function resolveRememberedProjectServerId(input: {
+  project: HostProjectListItem;
+  rememberedServerId: string;
+  allServerIds: readonly string[];
+  projects: readonly HostProjectListItem[];
+  hostConnectionStatusByServerId: ReadonlyMap<string, HostRuntimeConnectionStatus>;
+  workspaceMultiplicityByServerId: ReadonlyMap<string, boolean>;
+}): string | null {
+  const serverId = knownServerId(new Set(input.allServerIds), input.rememberedServerId);
   if (!serverId || !isOnline(input.hostConnectionStatusByServerId, serverId)) return null;
-  if (!remembered.project.hosts.some((host) => host.serverId === serverId)) return null;
+  if (getHostProjectId(input.project, serverId) === null) return null;
   const usable = canUseProjectForServer({
-    project: remembered.project,
+    project: input.project,
     projects: input.projects,
     serverId,
     workspaceMultiplicityByServerId: input.workspaceMultiplicityByServerId,
@@ -136,7 +140,7 @@ function findRememberedServerId(
 
 export function resolveNewWorkspaceInitialServerId(input: NewWorkspaceInitialServerInput): string {
   const serverIds = new Set(input.allServerIds);
-  const rememberedServerId = findRememberedServerId(input, serverIds);
+  const rememberedServerId = knownServerId(serverIds, input.rememberedServerId);
   if (rememberedServerId) {
     return rememberedServerId;
   }
@@ -218,7 +222,7 @@ export function resolveNewWorkspaceAutomaticServerId(
     return nextServerId;
   }
   // The remembered host can come online, or the project list can load, after the screen opens.
-  if (findRememberedServerId(input, serverIds) === nextServerId) {
+  if (knownServerId(serverIds, input.rememberedServerId) === nextServerId) {
     return nextServerId;
   }
 
