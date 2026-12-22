@@ -8,7 +8,7 @@ export function commandRunHook(
   scope: {
     workspaceId: string | null;
     cwd: string;
-    purpose: "setup" | "teardown";
+    purpose: "setup" | "teardown" | "port";
     caller?: DaemonCaller;
   },
 ): PrepareWorktreeLifecycleCommand | undefined {

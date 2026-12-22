@@ -27,6 +27,7 @@ import {
   ensureWorkspaceServicePortPlan,
   requirePlannedWorkspaceServicePort,
   refreshWorkspaceServicePort,
+  type WorkspaceServicePortAllocationRequest,
 } from "./workspace-service-port-registry.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
 
@@ -422,35 +423,27 @@ async function setupServiceScript(params: {
     serviceDeclarations.map((serviceDeclaration) => serviceDeclaration.scriptName),
   );
 
+  const allocatePort = (request: WorkspaceServicePortAllocationRequest) =>
+    allocateWorkspaceServicePort({
+      allocation: servicePortAllocation,
+      prepareCommand,
+      cwd: repoRoot,
+      scriptName: request.scriptName,
+      workspaceId,
+      branchName,
+      reservedPorts: request.reservedPorts,
+    });
   const plannedPorts = await ensureWorkspaceServicePortPlan({
     workspaceId,
     services: serviceDeclarations,
-    allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
-      allocateWorkspaceServicePort({
-        allocation: servicePortAllocation,
-        prepareCommand,
-        cwd: repoRoot,
-        scriptName: serviceScriptName,
-        workspaceId,
-        branchName,
-        reservedPorts,
-      }),
+    allocatePort,
   });
   const port =
     existingRuntimeEntry?.lifecycle === "stopped"
       ? await refreshWorkspaceServicePort({
           workspaceId,
           service: { scriptName, port: config.port },
-          allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
-            allocateWorkspaceServicePort({
-              allocation: servicePortAllocation,
-              prepareCommand,
-              cwd: repoRoot,
-              scriptName: serviceScriptName,
-              workspaceId,
-              branchName,
-              reservedPorts,
-            }),
+          allocatePort,
         })
       : requirePlannedWorkspaceServicePort(plannedPorts, scriptName);
 

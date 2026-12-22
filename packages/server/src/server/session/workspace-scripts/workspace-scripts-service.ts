@@ -188,8 +188,7 @@ export function createWorkspaceScriptsService(deps: {
       prepareCommand: commandRunHook(lifecycle, {
         workspaceId: workspace.workspaceId,
         cwd: workspace.cwd,
-        // The port script is part of the worktree configuration, so it shares setup's purpose.
-        purpose: "setup",
+        purpose: "port",
         caller: input.caller,
       }),
       logger,

@@ -126,8 +126,8 @@ export interface PluginCommandRunRequest {
   /** Null when a worktree is archived by path and no workspace record remains. */
   readonly workspaceId: string | null;
   readonly cwd: string;
-  /** `setup` also covers the port script, which is part of the worktree configuration. */
-  readonly purpose: "setup" | "teardown";
+  /** `port` is the port script. Later releases can add values, so handle one you do not know. */
+  readonly purpose: "setup" | "teardown" | "port";
   /**
    * The command as configured. Paseo runs setup and teardown through a shell, and `portScript` as
    * an executable without a shell.

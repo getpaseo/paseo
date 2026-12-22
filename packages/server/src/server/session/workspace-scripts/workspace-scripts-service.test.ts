@@ -522,7 +522,7 @@ describe("start", () => {
     });
   });
 
-  test("asks command.run.before about the port script as setup, for the caller that starts the script", async () => {
+  test("asks command.run.before about the port script as port, for the caller that starts the script", async () => {
     const hookCalls: unknown[][] = [];
     const lifecycle = {
       async before(...args: unknown[]) {
@@ -550,7 +550,7 @@ describe("start", () => {
         {
           workspaceId: "ws-1",
           cwd: "/tmp/repo",
-          purpose: "setup",
+          purpose: "port",
           command: "/usr/bin/portmake",
           env: { PASEO_SCRIPTNAME: "app" },
         },

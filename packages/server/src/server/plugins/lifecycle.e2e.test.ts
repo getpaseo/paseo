@@ -855,114 +855,161 @@ export default function contribute(server) {
   }
 }, 120_000);
 
-test("a service's port script runs behind the command.run.before wrap", async () => {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "paseo-port-script-hook-")));
-  const repository = path.join(root, "repository");
-  const pluginDirectory = path.join(root, "plugin");
-  const hookLog = path.join(root, "hooks.jsonl");
-  const launchLog = path.join(root, "launches.jsonl");
-  const launcher = path.join(root, "launcher.cjs");
-  await mkdir(repository);
-  // The sandbox stand-in: records the argv after its own one, runs the rest.
-  await writeFile(
-    launcher,
-    `const { appendFileSync } = require("node:fs");
+// Each row has its own ports because the daemon reserves them for the whole process.
+test.each([
+  { source: "paseo.json", ports: { web: 41_873, api: 41_874 } },
+  { source: "daemon config", ports: { web: 41_875, api: 41_876 } },
+])(
+  "a port script from $source runs behind the command.run.before wrap, and a refusal stops the service",
+  async ({ source, ports }) => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "paseo-port-script-hook-")));
+    const repository = path.join(root, "repository");
+    const pluginDirectory = path.join(root, "plugin");
+    const hookLog = path.join(root, "hooks.jsonl");
+    const launchLog = path.join(root, "launches.jsonl");
+    const refusal = path.join(root, "refuse");
+    const launcher = path.join(root, "launcher.cjs");
+    await mkdir(repository);
+    // The sandbox stand-in: records the argv after its own one, runs the rest.
+    await writeFile(
+      launcher,
+      `const { appendFileSync } = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const [log, command, ...args] = process.argv.slice(2);
 appendFileSync(log, JSON.stringify({ command, args }) + "\\n");
 const child = spawnSync(command, args, { stdio: "inherit", shell: process.platform === "win32" });
 process.exit(child.status ?? 1);
 `,
-  );
-  const port = 41_873;
-  const portScript = path.join(root, process.platform === "win32" ? "portmake.cmd" : "portmake");
-  await writeFile(
-    portScript,
-    process.platform === "win32" ? `@echo ${port}\r\n` : `#!/bin/sh\necho ${port}\n`,
-  );
-  await chmod(portScript, 0o755);
-  const serviceCommand = `node -e "console.log('port:' + process.env.PASEO_PORT); setInterval(() => {}, 1000)"`;
-  await writeFile(
-    path.join(repository, "paseo.json"),
-    JSON.stringify({
-      worktree: { servicePorts: { portScript } },
-      scripts: { web: { type: "service", command: serviceCommand } },
-    }),
-  );
-  await mkdir(pluginDirectory);
-  await writeFile(
-    path.join(pluginDirectory, "paseo-plugin.json"),
-    JSON.stringify({ id: "port-script-hook", requirements: { paseo: ">=0.8.0" } }),
-  );
-  await writeFile(
-    path.join(pluginDirectory, "index.server.ts"),
-    `
+    );
+    const portScript = path.join(root, process.platform === "win32" ? "portmake.cmd" : "portmake");
+    await writeFile(
+      portScript,
+      process.platform === "win32"
+        ? `@if "%~1"=="web" (echo ${ports.web}) else (echo ${ports.api})\r\n`
+        : `#!/bin/sh\nif [ "$1" = web ]; then echo ${ports.web}; else echo ${ports.api}; fi\n`,
+    );
+    await chmod(portScript, 0o755);
+    const serviceCommand = `node -e "console.log('port:' + process.env.PASEO_PORT); setInterval(() => {}, 1000)"`;
+    const servicePorts = { portScript };
+    await writeFile(
+      path.join(repository, "paseo.json"),
+      JSON.stringify({
+        ...(source === "paseo.json" ? { worktree: { servicePorts } } : {}),
+        scripts: {
+          web: { type: "service", command: serviceCommand },
+          api: { type: "service", command: serviceCommand },
+        },
+      }),
+    );
+    await mkdir(pluginDirectory);
+    await writeFile(
+      path.join(pluginDirectory, "paseo-plugin.json"),
+      JSON.stringify({ id: "port-script-hook", requirements: { paseo: ">=0.8.0" } }),
+    );
+    await writeFile(
+      path.join(pluginDirectory, "index.server.ts"),
+      `
+import { existsSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 export default function contribute(server) {
   server.addHook("command.run.before", async ({ request }) => {
+    if (existsSync(${JSON.stringify(refusal)})) throw new Error("port scripts stay closed");
     await appendFile(${JSON.stringify(hookLog)}, JSON.stringify(request) + "\\n");
     return { ...request, wrap: [${JSON.stringify(process.execPath)}, ${JSON.stringify(launcher)}, ${JSON.stringify(launchLog)}] };
   });
   return () => {};
 }
 `,
-  );
-  const daemon = await createTestPaseoDaemon({ daemonVersion: "0.8.0" });
-  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
-  const sdk = createPaseoClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  try {
-    await client.connect();
-    await client.fetchAgents({ subscribe: {} });
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    expect((await client.installDirectoryPlugin(pluginDirectory)).status).toBe("running");
-    await sdk.connect();
-    const created = await client.createWorkspace({
-      source: { kind: "directory", path: repository },
+    );
+    const daemon = await createTestPaseoDaemon({ daemonVersion: "0.8.0" });
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: "0.8.0",
     });
-    expect(created.error).toBeNull();
-    const workspaceId = created.workspace!.id;
+    const sdk = createPaseoClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    try {
+      await client.connect();
+      await client.fetchAgents({ subscribe: {} });
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      expect((await client.installDirectoryPlugin(pluginDirectory)).status).toBe("running");
+      if (source === "daemon config") {
+        const configPath = path.join(daemon.paseoHome, "config.json");
+        const config = JSON.parse(await readFile(configPath, "utf8"));
+        await writeFile(configPath, JSON.stringify({ ...config, worktrees: { servicePorts } }));
+      }
+      await sdk.connect();
+      const created = await client.createWorkspace({
+        source: { kind: "directory", path: repository },
+      });
+      expect(created.error).toBeNull();
+      const workspaceId = created.workspace!.id;
 
-    const started = await client.startWorkspaceScript(workspaceId, "web");
-    expect(started.error).toBeNull();
-    await expect
-      .poll(async () => {
-        const service = (await sdk.terminals.list({ workspaceId })).entries.find(
-          (entry) => entry.name === "web",
-        );
-        if (!service) return "";
-        return (await sdk.terminals.ref(service.id).capture({ stripAnsi: true })).lines.join("\n");
-      })
-      .toContain(`port:${port}`);
-
-    const readJsonLines = async (file: string) =>
-      (await readFile(file, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-    expect(await readJsonLines(hookLog)).toEqual([
-      {
+      const readJsonLines = async (file: string) =>
+        (await readFile(file, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+      const hookRequest = (scriptName: string) => ({
         workspaceId,
         cwd: repository,
-        purpose: "setup",
+        purpose: "port",
         command: portScript,
         env: {
-          PASEO_SCRIPTNAME: "web",
+          PASEO_SCRIPTNAME: scriptName,
           PASEO_WORKSPACE_ID: workspaceId,
           PASEO_BRANCH_NAME: "",
           PASEO_WORKTREE_PATH: repository,
         },
-      },
-    ]);
-    expect(await readJsonLines(launchLog)).toEqual([
-      { command: portScript, args: ["web", workspaceId, "", repository] },
-    ]);
-  } finally {
-    await sdk.close();
-    await client.close();
-    await daemon.close();
-    await rm(root, { recursive: true, force: true });
-  }
-}, 120_000);
+      });
+      const launch = (scriptName: string) => ({
+        command: portScript,
+        args: [scriptName, workspaceId, "", repository],
+      });
+      const webService = async () =>
+        (await client.listWorkspaceScripts(workspaceId)).scripts.find(
+          (script) => script.scriptName === "web",
+        );
+      const startWeb = async () => {
+        const started = await client.startWorkspaceScript(workspaceId, "web");
+        expect(started.error).toBeNull();
+        await expect
+          .poll(async () => {
+            const terminal = sdk.terminals.ref(started.terminalId!);
+            return (await terminal.capture({ stripAnsi: true })).lines.join("\n");
+          })
+          .toContain(`port:${ports.web}`);
+      };
+      const stopWeb = async () => {
+        expect((await client.stopWorkspaceScript(workspaceId, "web")).error).toBeNull();
+        await expect.poll(async () => (await webService())?.lifecycle).toBe("stopped");
+      };
+
+      // Starting one service allocates its peers too.
+      await startWeb();
+      expect(await readJsonLines(hookLog)).toEqual([hookRequest("web"), hookRequest("api")]);
+      expect(await readJsonLines(launchLog)).toEqual([launch("web"), launch("api")]);
+
+      // A restart picks the port again.
+      await stopWeb();
+      await startWeb();
+      expect((await readJsonLines(hookLog)).slice(2)).toEqual([hookRequest("web")]);
+      expect((await readJsonLines(launchLog)).slice(2)).toEqual([launch("web")]);
+
+      await stopWeb();
+      await writeFile(refusal, "");
+      const refused = await client.startWorkspaceScript(workspaceId, "web");
+      expect(refused.error).toContain("port scripts stay closed");
+      expect((await webService())?.lifecycle).toBe("stopped");
+      expect(await readJsonLines(launchLog)).toHaveLength(3);
+    } finally {
+      await sdk.close();
+      await client.close();
+      await daemon.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
 
 test("invalid output from an untyped plugin rejects creation before later callbacks run", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-invalid-hook-"));

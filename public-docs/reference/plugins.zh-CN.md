@@ -1366,17 +1366,24 @@ server.addHook("terminal.create.before", async ({ request }) => {
 Paseo 在运行每条 `paseo.json` worktree `setup` 和 `teardown` 命令之前，以及每次运行 `paseo.json` 或 daemon 配置中的 `servicePorts.portScript` 之前等待此钩子。钩子收到 `{ request }`，返回替换请求，或返回 `undefined` 保持原值。只能修改 `env` 和 `wrap`。抛出错误会拒绝该命令：setup 停止并报告插件的错误，teardown 停止并保留 worktree 目录，与命令失败时相同，服务则不会启动。
 
 ```ts
-server.addHook("command.run.before", async ({ request }) => ({
-  ...request,
-  wrap: ["/usr/local/bin/sandbox-run", "--profile", request.purpose],
-}));
+const profiles: Record<string, string> = { setup: "setup", teardown: "teardown", port: "port" };
+
+server.addHook("command.run.before", async ({ request }) => {
+  // 插件不认识的 purpose 仍在沙箱中运行。
+  const profile = profiles[request.purpose] ?? "restricted";
+  return { ...request, wrap: ["/usr/local/bin/sandbox-run", "--profile", profile] };
+});
 ```
+
+后续 Paseo 版本可能增加新的 `purpose` 值。遇到插件不认识的值时，请包装或拒绝该命令：返回 `undefined` 会让命令在没有你的包装的情况下运行。
+
+**`port` 尚未发布。** Paseo 0.22.3 及更早版本在主机上直接运行端口脚本，不经过此钩子。发布依赖包装端口脚本的插件之前，请把 [`requirements.paseo`](#requirements) 设为增加 `port` 的版本。
 
 | 请求字段      | 含义                                                                                                                                                                         |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workspaceId` | 只读，所属工作区；按路径归档 worktree 且没有工作区记录时为 null                                                                                                              |
 | `cwd`         | 只读，命令的运行目录                                                                                                                                                         |
-| `purpose`     | 只读，`setup` 或 `teardown`。端口脚本属于 worktree 配置，以 `setup` 运行                                                                                                     |
+| `purpose`     | 只读，`setup`、`teardown` 或 `port`。`port` 表示运行 `servicePorts.portScript`                                                                                               |
 | `command`     | 只读，配置中的命令：setup 和 teardown 在 macOS 和 Linux 上用 `bash -c` 运行，在 Windows 上用 PowerShell 或 `cmd.exe` 运行；`portScript` 不经过 shell 直接执行                |
 | `env`         | Paseo 在 daemon 环境之上添加的变量：`PASEO_SOURCE_CHECKOUT_PATH`、`PASEO_WORKTREE_PATH`、`PASEO_BRANCH_NAME` 等，或[端口脚本的变量](/docs/worktrees#dynamic-port-allocation) |
 | `wrap`        | 可选的[启动包装](#launch-wraps)。Paseo 在包装之后启动 shell：在 macOS 和 Linux 上是 `[...wrap, "bash", "-c", command]`。端口脚本以 `[...wrap, command, ...args]` 启动        |
