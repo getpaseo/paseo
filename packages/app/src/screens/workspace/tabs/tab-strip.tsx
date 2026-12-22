@@ -292,7 +292,7 @@ export type TabPresentationResolver = (
   render: (presentation: WorkspaceTabPresentation, name: string) => ReactElement,
 ) => ReactElement;
 
-function tabKeyExtractor(item: TabStripItem) {
+export function tabKeyExtractor(item: TabStripItem) {
   return `${item.tab.key}:${item.tab.kind}`;
 }
 
@@ -846,7 +846,6 @@ export function TabStrip({
     <SortableInlineList
       data={tabs}
       keyExtractor={tabKeyExtractor}
-      useDragHandle
       externalDndContext={externalDndContext}
       activeId={activeDragKey}
       getItemData={getTabDragData}

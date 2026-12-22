@@ -11,7 +11,7 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
-import { resolveTabItemKey, TabStrip } from "@/screens/workspace/tabs/tab-strip";
+import { resolveTabItemKey, tabKeyExtractor, TabStrip } from "@/screens/workspace/tabs/tab-strip";
 import {
   createTestTabPresentationResolver,
   createTestTabStripItem,
@@ -279,9 +279,15 @@ describe("Workspace tab bar Commit 1 rendering (zero blank frames)", () => {
   });
 
   it("names the dragged tab by the key its list item uses", () => {
-    const tabs = [createTestTabStripItem("a", true), createTestTabStripItem("b", false)];
+    const first = createTestTabStripItem("a", true);
+    const second = createTestTabStripItem("b", false);
+    // The fixture names a tab and its key alike; tell them apart.
+    first.tab.tabId = "tab-a";
+    second.tab.tabId = "tab-b";
+    const tabs = [first, second];
 
-    expect(resolveTabItemKey(tabs, "b")).toBe("b:new_tab");
+    expect(resolveTabItemKey(tabs, "tab-b")).toBe(tabKeyExtractor(second));
+    expect(resolveTabItemKey(tabs, "b")).toBeNull();
     expect(resolveTabItemKey(tabs, "closed")).toBeNull();
     expect(resolveTabItemKey(tabs, null)).toBeNull();
   });

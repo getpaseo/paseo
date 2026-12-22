@@ -13,7 +13,6 @@ export interface SortableInlineListProps<T> {
   data: T[];
   keyExtractor: (item: T, index: number) => string;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
-  useDragHandle?: boolean;
   /** An enclosing scope owns the drag, and the list names its items to it. Without one, items stay put. */
   externalDndContext?: boolean;
   activeId?: string | null;

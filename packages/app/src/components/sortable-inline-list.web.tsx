@@ -14,7 +14,6 @@ function SortableItem<T>({
   index,
   renderItem,
   activeId,
-  useDragHandle,
   itemData,
   externalDndContext,
   itemStyle,
@@ -24,7 +23,6 @@ function SortableItem<T>({
   index: number;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   activeId: string | null;
-  useDragHandle: boolean;
   itemData?: Record<string, unknown>;
   externalDndContext: boolean;
   itemStyle?: SortableInlineItemStyle;
@@ -58,21 +56,15 @@ function SortableItem<T>({
     index,
     drag,
     isActive: activeId === id,
-    dragHandleProps: useDragHandle
-      ? {
-          attributes: attributes as unknown as Record<string, unknown>,
-          listeners: listeners as unknown as Record<string, unknown>,
-          setActivatorNodeRef: setActivatorNodeRef as unknown as (node: unknown) => void,
-        }
-      : undefined,
+    dragHandleProps: {
+      attributes: attributes as unknown as Record<string, unknown>,
+      listeners: listeners as unknown as Record<string, unknown>,
+      setActivatorNodeRef: setActivatorNodeRef as unknown as (node: unknown) => void,
+    },
   };
 
-  const wrapperProps = useDragHandle
-    ? { ref: setNodeRef }
-    : { ref: setNodeRef, ...attributes, ...listeners };
-
   return (
-    <div {...wrapperProps} style={style}>
+    <div ref={setNodeRef} style={style}>
       {renderItem(info)}
     </div>
   );
@@ -82,7 +74,6 @@ export function SortableInlineList<T>({
   data,
   keyExtractor,
   renderItem,
-  useDragHandle = false,
   externalDndContext = false,
   activeId = null,
   getItemData,
@@ -105,7 +96,6 @@ export function SortableInlineList<T>({
             index={index}
             renderItem={renderItem}
             activeId={activeId}
-            useDragHandle={useDragHandle}
             itemData={getItemData?.(item, index)}
             externalDndContext={externalDndContext}
             itemStyle={itemStyle}
