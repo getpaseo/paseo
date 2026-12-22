@@ -4834,6 +4834,27 @@ describe("ACPAgentSession", () => {
     expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();
   }, 3_000);
 
+  test("close() settles an active turn before shutting down", async () => {
+    const agent = await connectInMemoryACPAgent(fakeACPAgent(() => new Promise(() => {})));
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    asInternals<ACPSessionInternals>(session).sessionId = agent.sessionId;
+    asInternals<ACPSessionInternals>(session).connection = agent.connection;
+
+    const { turnId } = await session.startTurn("hello");
+    await session.close();
+
+    expect(terminalEvents(events)).toEqual([
+      expect.objectContaining({
+        type: "turn_failed",
+        error: expect.stringContaining("session is closed"),
+        turnId,
+      }),
+    ]);
+    expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();
+  });
+
   test("a turn answered just before its ACP transport closes still completes", async () => {
     const agent = await connectInMemoryACPAgent(
       fakeACPAgent(async () => ({ stopReason: "end_turn" })),
