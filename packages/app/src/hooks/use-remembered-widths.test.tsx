@@ -55,6 +55,18 @@ describe("useRememberedWidths", () => {
     expect(view.result.current.content).toBeUndefined();
   });
 
+  it("measures a remembered key again when it replaces another in place", () => {
+    const memory = createWidthMemory<number>();
+    measure(memory, "seen before", 90);
+    const view = renderHook(({ key }) => useRememberedWidths(memory, key), {
+      initialProps: { key: "first" },
+    });
+
+    view.rerender({ key: "seen before" });
+
+    expect(view.result.current.content).toBeUndefined();
+  });
+
   it("keeps the box width when a hidden tab reports zero", () => {
     const memory = createWidthMemory<number>();
     const view = mount(memory, "in a tab");
