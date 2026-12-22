@@ -15,6 +15,7 @@ import {
   type DeletePaseoWorktreeOptions,
   type WorktreeConfig,
 } from "./worktree";
+import { readPaseoWorktreeMetadata } from "./worktree-metadata.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { execFileSync } from "child_process";
 import {
@@ -216,6 +217,44 @@ describe("paseo worktree manager", () => {
       }
     },
   );
+
+  it("records an untrusted change-request source that has no fork repository", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    const remote = cloneBareRepository();
+    git("remote", "add", "origin", remote);
+    git(`--git-dir=${remote}`, "update-ref", "refs/pull/1/head", git("rev-parse", "main"));
+    const untrustedSource = {
+      kind: "change_request" as const,
+      forge: "gitea",
+      number: 1,
+      headRepository: "example-user/sample-repo",
+    };
+
+    const result = await createWorktreePrimitive({
+      cwd: repoDir,
+      paseoHome,
+      worktreeSlug: "pull-ref-review",
+      source: {
+        kind: "checkout-change-request",
+        forge: "gitea",
+        changeRequestNumber: 1,
+        headRef: "refs/pull/1/head",
+        localBranchName: "pr-1",
+        baseRefName: "main",
+        checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/1/head" }],
+        untrustedSource,
+      },
+    });
+
+    expect(await readPaseoWorktreeMetadata(result.worktreePath)).toMatchObject({
+      untrustedSource,
+    });
+    expect(JSON.parse(git("config", "--get", "branch.pr-1.paseoUntrustedSource"))).toEqual(
+      untrustedSource,
+    );
+    expect(git("remote")).toBe("origin");
+  });
 
   it("treats a worktree as paseo-owned even when its .git admin is missing", async () => {
     const created = await createLegacyWorktreeForTest({

@@ -5,6 +5,7 @@ import pLimit from "p-limit";
 import { parseGitHubRemoteIdentity, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import { createRunGitCommand } from "../utils/run-git-command.js";
 import {
+  describeHeadRepository,
   buildForkLocalBranchName,
   buildPullHeadCheckoutRefs,
 } from "../utils/change-request-checkout.js";
@@ -32,6 +33,7 @@ import {
   resolveForgeRemoteUrlOrLoad,
 } from "./forge-service.js";
 import type {
+  ChangeRequestHeadTrust,
   CheckDetails,
   CreatePullRequestOptions,
   CurrentPullRequestLookup,
@@ -1419,6 +1421,28 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     return isPullRefOnly ? "pull-ref" : "branch";
   }
 
+  // A pull-ref head can report the base repository without being one of its branches.
+  function resolveHeadTrust(
+    pr: z.infer<typeof GiteaPullRequestApiSchema>,
+    headRefKind: "branch" | "pull-ref",
+  ): ChangeRequestHeadTrust {
+    const headRepo = pr.head.repo ?? null;
+    const isBaseRepositoryBranch =
+      headRepo?.id === pr.base.repo.id &&
+      headRefKind === "branch" &&
+      Boolean(pr.head.ref) &&
+      !pr.head.ref?.startsWith("refs/");
+    if (isBaseRepositoryBranch) return { trusted: true };
+    return {
+      trusted: false,
+      headRepository: describeHeadRepository({
+        headOwnerLogin: headRepo?.owner?.login ?? null,
+        headRepositoryUrl: headRepo?.html_url ?? null,
+        headRepositorySshUrl: headRepo?.ssh_url ?? null,
+      }),
+    };
+  }
+
   async function resolveForkCheckoutFacts(
     cwd: string,
     summary: PullRequestSummary,
@@ -1428,6 +1452,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     headOwnerLogin: string | null;
     headRepositorySshUrl: string | null;
     headRepositoryUrl: string | null;
+    headTrust: ChangeRequestHeadTrust;
   }> {
     // `{owner}/{repo}` expand from the same tea repository context `tea pr <n>` used
     // to read the summary, so this targets the same repository on any instance,
@@ -1439,6 +1464,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     );
     const headRepo = pr.head.repo ?? null;
     const headRefKind = resolveHeadRefKind(pr, summary.number);
+    const headTrust = resolveHeadTrust(pr, headRefKind);
     if (headRepo?.id === pr.base.repo.id) {
       return {
         isCrossRepository: false,
@@ -1446,6 +1472,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
         headOwnerLogin: null,
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
+        headTrust,
       };
     }
     // headRepo is null when the fork was deleted
@@ -1455,6 +1482,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       headOwnerLogin: headRepo?.owner?.login ?? null,
       headRepositorySshUrl: headRepo?.ssh_url ?? null,
       headRepositoryUrl: headRepo?.html_url ?? null,
+      headTrust,
     };
   }
 
@@ -2093,6 +2121,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
         headRepositoryUrl: fork.headRepositoryUrl,
         isCrossRepository: fork.isCrossRepository,
         headRefKind: fork.headRefKind,
+        headTrust: fork.headTrust,
       };
     },
 
