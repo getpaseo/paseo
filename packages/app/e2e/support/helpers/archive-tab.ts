@@ -121,7 +121,10 @@ export async function fetchAgentArchivedAt(
   agentId: string,
 ): Promise<string | null> {
   const result = await client.fetchAgent({ agentId });
-  return result?.agent.archivedAt ?? null;
+  if (!result) {
+    throw new Error(`Expected agent ${agentId} to exist when checking archive state.`);
+  }
+  return result.agent.archivedAt ?? null;
 }
 
 export async function primeAdditionalPage(page: Page): Promise<void> {

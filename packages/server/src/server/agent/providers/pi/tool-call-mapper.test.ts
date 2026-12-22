@@ -181,6 +181,53 @@ test("tool-result images remove nested structured image data while preserving me
   });
 });
 
+test("splitPiToolResultImages scrubs top-level structuredContent.image.data on projected browser_screenshot results", () => {
+  const data = Buffer.from("browser screenshot png bytes").toString("base64");
+  const result = parseToolResult({
+    content: [
+      { type: "text", text: "Captured screenshot (640x480)." },
+      { type: "image", data, mimeType: "image/png" },
+    ],
+    structuredContent: {
+      ok: true,
+      result: {
+        command: "screenshot",
+        browserId: "33333333-3333-4333-8333-333333333333",
+        mimeType: "image/png",
+        width: 640,
+        height: 480,
+      },
+      image: { type: "image", data, mimeType: "image/png" },
+      context: { workspaceId: "wks-local-1" },
+    },
+  });
+
+  const split = splitPiToolResultImages(result);
+  const detail = mapToolDetail(parseToolArgs("browser_screenshot", {}), split.result);
+
+  expect(split.images).toEqual([{ data, mimeType: "image/png" }]);
+  expect(split.result).toMatchObject({
+    content: [
+      { type: "text", text: "Captured screenshot (640x480)." },
+      { type: "text", text: "[image]" },
+    ],
+    structuredContent: {
+      ok: true,
+      result: {
+        command: "screenshot",
+        browserId: "33333333-3333-4333-8333-333333333333",
+        mimeType: "image/png",
+        width: 640,
+        height: 480,
+      },
+      image: { type: "image", data: "[image]", mimeType: "image/png" },
+      context: { workspaceId: "wks-local-1" },
+    },
+  });
+  expect(JSON.stringify(split.result)).not.toContain(data);
+  expect(JSON.stringify(detail)).not.toContain(data);
+});
+
 describe("resolvePiToolMcpIdentity", () => {
   test("prefers extension MCP identity and identifies native Paseo tools before results arrive", () => {
     const paseoToolNames = new Set(["list_agents", "speak", "browser_snapshot"]);

@@ -46,6 +46,7 @@ const receipts = new Set();
 let pageHung = false;
 let deferredChildItem;
 const failedChildReads = new Set();
+let wroteFinalFrame = false;
 const lines = createInterface({ input: process.stdin });
 lines.on("line", receive);
 function receive(line) {
@@ -451,6 +452,12 @@ function applyWireVariants(message) {
       source: "replay",
     };
   }
+  if (
+    message.method === "item/completed" &&
+    message.params.item.kind === "agentMessage" &&
+    process.env.MUSE_TEST_AGENT_TEXT
+  )
+    message.params.item.text = process.env.MUSE_TEST_AGENT_TEXT;
 }
 function parityDelivery(message) {
   if (message.method === "session/tokenUsage" && process.env.MUSE_TEST_PRICED_USAGE) {
@@ -483,12 +490,10 @@ function parityDelivery(message) {
       method: "view/gap",
       params: { sessionId: message.params.sessionId, after: "", next: message.params.viewCursor },
     });
-  if (
-    process.env.MUSE_TEST_SILENT &&
-    ["item/started", "item/delta", "item/completed", "turn/completed"].includes(message.method) &&
-    message.params.item?.kind !== "userMessage"
-  )
-    return true;
+  // A silent host answers the command and then replays no recorded notification on the live view.
+  // A late one would restart the plugin's silence timer at an arbitrary point of the test's clock.
+  // Notifications a test injects itself, such as projectChildApproval(), still go out.
+  if (process.env.MUSE_TEST_SILENT && message.method && message.id === undefined) return true;
   if (
     process.env.MUSE_TEST_GAP &&
     message.method === "item/completed" &&
@@ -632,10 +637,20 @@ function replace(value) {
   return value;
 }
 function send(frame) {
+  if (wroteFinalFrame) return;
   if (frame.method === "item/completed" && process.env.MUSE_TEST_HISTORY) {
     appendFileSync(process.env.MUSE_TEST_HISTORY, JSON.stringify(frame.params.item) + "\n");
   }
-  process.stdout.write(JSON.stringify(frame) + "\n");
+  const text = JSON.stringify(frame);
+  if (frame.method === "item/completed" && frame.params.item.kind === "agentMessage") {
+    if (process.env.MUSE_TEST_FRAME_ENDING === "eof") {
+      // Leave stdout open until the session closes stdin and this process exits.
+      wroteFinalFrame = true;
+      process.stdout.write(text);
+      return;
+    }
+  }
+  process.stdout.write(text + "\n");
 }
 function respond(frame, result) {
   send({ jsonrpc: "2.0", id: frame.id, result });

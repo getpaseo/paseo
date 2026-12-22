@@ -148,6 +148,28 @@ export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
   );
 }
 
+function splitOpenUrlFooterAction(
+  presentation: ReturnType<typeof resolveHostRefusal> | null,
+  showPasswordForm: boolean,
+): {
+  footerRetryAction: HostRefusalAction | null;
+  followUpPresentation: ReturnType<typeof resolveHostRefusal> | null;
+} {
+  if (!presentation || showPasswordForm || presentation.primaryAction.kind !== "open_url") {
+    return { footerRetryAction: null, followUpPresentation: presentation };
+  }
+  const footerRetryAction =
+    presentation.secondaryActions.find((action) => action.kind === "retry") ?? null;
+  if (!footerRetryAction) {
+    return { footerRetryAction: null, followUpPresentation: presentation };
+  }
+  const remaining = presentation.secondaryActions.filter((action) => action !== footerRetryAction);
+  return {
+    footerRetryAction,
+    followUpPresentation: { ...presentation, secondaryActions: remaining },
+  };
+}
+
 interface HostRefusalSheetProps {
   serverId: string;
   rejection: DaemonHelloRejection | null;
@@ -311,6 +333,11 @@ function HostRefusalSheet({
         }
         return;
       }
+      if (action.kind === "open_url") {
+        // Keep the refusal sheet open so the user can tap Retry after finishing sign-in.
+        runRefusalAction(action);
+        return;
+      }
       dismissHostRefusalSheet(serverId, episode);
       runRefusalAction(action);
     },
@@ -321,6 +348,16 @@ function HostRefusalSheet({
     if (!presentation) return;
     void executeNonPasswordAction(presentation.primaryAction);
   }, [executeNonPasswordAction, presentation]);
+
+  const { footerRetryAction, followUpPresentation } = useMemo(
+    () => splitOpenUrlFooterAction(presentation, showPasswordForm),
+    [presentation, showPasswordForm],
+  );
+
+  const handleRetryPress = useCallback(() => {
+    if (!footerRetryAction) return;
+    void executeNonPasswordAction(footerRetryAction);
+  }, [executeNonPasswordAction, footerRetryAction]);
 
   const handleFollowUpPress = useCallback(
     (action: HostRefusalAction) => {
@@ -341,40 +378,27 @@ function HostRefusalSheet({
 
   const footer = useMemo(
     () => (
-      <View style={styles.footer}>
-        <Button
-          style={FLEX_ONE_STYLE}
-          variant="secondary"
-          size={controlSize}
-          onPress={handleDismiss}
-          disabled={isSubmitting}
-          testID="host-refusal-sheet-dismiss"
-        >
-          {t("common.actions.dismiss")}
-        </Button>
-        <Button
-          style={FLEX_ONE_STYLE}
-          variant="default"
-          size={controlSize}
-          onPress={showPasswordForm ? handleSubmitPress : handlePrimaryPress}
-          disabled={isSubmitting}
-          testID={
-            showPasswordForm ? "host-refusal-sheet-submit" : "host-refusal-sheet-primary-action"
-          }
-        >
-          {primaryButtonLabel}
-        </Button>
-      </View>
+      <HostRefusalFooter
+        controlSize={controlSize}
+        hasFooterRetry={footerRetryAction !== null}
+        isSubmitting={isSubmitting}
+        showPasswordForm={showPasswordForm}
+        primaryButtonLabel={primaryButtonLabel}
+        onDismiss={handleDismiss}
+        onRetry={handleRetryPress}
+        onPrimary={showPasswordForm ? handleSubmitPress : handlePrimaryPress}
+      />
     ),
     [
       controlSize,
+      footerRetryAction,
       handleDismiss,
       handlePrimaryPress,
+      handleRetryPress,
       handleSubmitPress,
       isSubmitting,
       primaryButtonLabel,
       showPasswordForm,
-      t,
     ],
   );
 
@@ -434,9 +458,9 @@ function HostRefusalSheet({
           />
         ) : null}
 
-        {showPasswordForm ? null : (
+        {showPasswordForm || !followUpPresentation ? null : (
           <HostRefusalFollowUps
-            presentation={presentation}
+            presentation={followUpPresentation}
             size={controlSize}
             disabled={isSubmitting}
             onAction={handleFollowUpPress}
@@ -445,6 +469,55 @@ function HostRefusalSheet({
         )}
       </View>
     </AdaptiveModalSheet>
+  );
+}
+
+function HostRefusalFooter({
+  controlSize,
+  hasFooterRetry,
+  isSubmitting,
+  showPasswordForm,
+  primaryButtonLabel,
+  onDismiss,
+  onRetry,
+  onPrimary,
+}: {
+  controlSize: "sm" | "md";
+  hasFooterRetry: boolean;
+  isSubmitting: boolean;
+  showPasswordForm: boolean;
+  primaryButtonLabel: string;
+  onDismiss: () => void;
+  onRetry: () => void;
+  onPrimary: () => void;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <View style={styles.footer}>
+      <Button
+        style={FLEX_ONE_STYLE}
+        variant="secondary"
+        size={controlSize}
+        onPress={hasFooterRetry ? onRetry : onDismiss}
+        disabled={isSubmitting}
+        testID={hasFooterRetry ? "host-refusal-sheet-retry" : "host-refusal-sheet-dismiss"}
+      >
+        {hasFooterRetry ? t("common.actions.retry") : t("common.actions.dismiss")}
+      </Button>
+      <Button
+        style={FLEX_ONE_STYLE}
+        variant="default"
+        size={controlSize}
+        onPress={onPrimary}
+        disabled={isSubmitting}
+        testID={
+          showPasswordForm ? "host-refusal-sheet-submit" : "host-refusal-sheet-primary-action"
+        }
+      >
+        {primaryButtonLabel}
+      </Button>
+    </View>
   );
 }
 

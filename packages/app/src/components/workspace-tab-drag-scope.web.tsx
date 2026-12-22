@@ -19,7 +19,7 @@ import {
   type DragStartEvent,
 } from "@dnd-kit/core";
 import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { computeTabDropPreview, type TabDropPreview } from "./split-container-tab-drop-preview";
+import { computeTabDropPreview, type TabDropPreview } from "./split-layout-tab-drop-preview";
 import { resolveSplitDropPosition, type SplitDropZoneHover } from "./split-drop-zone";
 import { getWorkspacePaneDescriptors } from "@/screens/workspace/workspace-pane-state";
 import {
@@ -401,6 +401,8 @@ export function WorkspaceTabDragScope({
       onDragEnd={handleDragEnd}
     >
       <WorkspaceTabDragContext value={context}>{children}</WorkspaceTabDragContext>
+      {/* Keep pointer moves and release in the document that owns the drag. */}
+      {isDraggingTab && <style>{"iframe { pointer-events: none !important; }"}</style>}
       {createPortal(
         <DragOverlay dropAnimation={null} style={DRAG_OVERLAY_STYLE}>
           {activeDragTabId ? (

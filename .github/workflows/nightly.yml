@@ -19,7 +19,7 @@ on:
       dry_run:
         description: Plan the Nightly and show its notes without building or publishing.
         type: boolean
-        default: true
+        default: false
 
 concurrency:
   group: nightly
@@ -327,6 +327,7 @@ jobs:
           test -d "$app_path"
 
           node scripts/gpui.mjs apply-macos-icon "$app_path"
+          node scripts/gpui.mjs apply-macos-info-plist "$app_path"
 
           keychain_path="$RUNNER_TEMP/gpui-signing.keychain-db"
           keychain_password="$(openssl rand -hex 24)"
@@ -482,6 +483,7 @@ jobs:
             ninja-build \
             pkg-config \
             libssl-dev \
+            libasound2-dev \
             libfontconfig-dev \
             libfreetype-dev \
             libvulkan-dev \
