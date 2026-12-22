@@ -4962,3 +4962,44 @@ test("sendDirect returns dispatched (not queued) when retrying a message that al
   deliveredGate.resolve();
   await delivery.close();
 });
+
+test("sendDirect retry after Stop refreshes held guidance through the shared duplicate path", async () => {
+  const recipient = createRecipient({ running: true, canSteer: true, refuseSteer: true });
+  const payload = {
+    recipientId: "recipient",
+    messageId: "direct-held-retry",
+    fingerprint: "fp-direct-held",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Refused then stopped",
+    activeTurnBehavior: "steer" as const,
+  };
+  const first = await recipient.delivery.enqueue(payload);
+  expect(first.status).toBe("queued");
+  expect(first.guidance).toContain("could not be steered mid-turn");
+
+  await recipient.stop();
+  let directCalls = 0;
+  const retry = await recipient.delivery.sendDirect(
+    {
+      recipientId: payload.recipientId,
+      prompt: payload.text,
+      messageId: payload.messageId,
+      fingerprint: payload.fingerprint,
+    },
+    async () => {
+      directCalls += 1;
+      return { disposition: "turn_started" as const, started: Promise.resolve() };
+    },
+  );
+  expect(retry).toMatchObject({
+    disposition: "queued",
+    receipt: {
+      status: "queued",
+      messageId: payload.messageId,
+      activeTurnBehavior: "queue",
+      guidance: expect.stringContaining("Queued and held"),
+    },
+  });
+  expect(directCalls).toBe(0);
+  await recipient.delivery.close();
+});

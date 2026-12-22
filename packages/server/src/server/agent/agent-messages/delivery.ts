@@ -135,9 +135,11 @@ export type DirectSendResult<Result extends PromptDispatchResult> =
   | { disposition: "queued"; receipt: QueuedAgentMessageReceipt }
   | { disposition: "dispatched"; receipt: DispatchedAgentMessageReceipt };
 
-function toDirectReceiptResult<Result extends PromptDispatchResult>(
+function toDirectReceiptResult(
   receipt: AgentMessageReceipt,
-): DirectSendResult<Result> {
+):
+  | { disposition: "queued"; receipt: QueuedAgentMessageReceipt }
+  | { disposition: "dispatched"; receipt: DispatchedAgentMessageReceipt } {
   if (receipt.status === "queued") {
     return { disposition: "queued", receipt };
   }
@@ -1766,6 +1768,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return queued.receipt;
   }
 
+  function awaitDuplicate(
+    duplicate: NonNullable<ReturnType<typeof findDuplicate>>,
+  ): Promise<AgentMessageReceipt> {
+    return duplicate.kind === "completing"
+      ? Promise.resolve(duplicate.receipt)
+      : receiptForQueuedDuplicate(duplicate.item);
+  }
+
   function startImmediateAttempt(item: Admitted, attemptDone: Promise<void>): void {
     const immediateAttempt = awaitImmediateAttempt(item, attemptDone).finally(() => {
       if (item.immediateAttempt === immediateAttempt) item.immediateAttempt = null;
@@ -1823,11 +1833,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
     const id = message.messageId ?? randomUUID();
     const duplicate = findDuplicate(recipientId, id, fingerprint);
-    if (duplicate) {
-      return duplicate.kind === "completing"
-        ? duplicate.receipt
-        : await receiptForQueuedDuplicate(duplicate.item);
-    }
+    if (duplicate) return await awaitDuplicate(duplicate);
 
     const item = buildAdmittedItem(message, id, attachments);
     const waitForImmediateAttempt = options.awaitImmediateAttempt !== false;
@@ -1935,12 +1941,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       // rather than duplicating or interrupting the turn ahead of it.
       if (direct.messageId) {
         const duplicate = findDuplicate(recipientId, direct.messageId, direct.fingerprint);
-        if (duplicate?.kind === "completing") {
-          return toDirectReceiptResult(duplicate.receipt);
-        }
-        if (duplicate?.kind === "queued") {
-          await duplicate.item.saved;
-          return toDirectReceiptResult(duplicate.item.receipt);
+        if (duplicate) {
+          return toDirectReceiptResult(await awaitDuplicate(duplicate));
         }
       }
 
