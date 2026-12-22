@@ -367,10 +367,31 @@ describe("terminal key helpers", () => {
   });
 });
 
+const DOM_KEYS: Record<string, string> = {
+  left: "ArrowLeft",
+  right: "ArrowRight",
+  up: "ArrowUp",
+  down: "ArrowDown",
+  backspace: "Backspace",
+};
+
+/** The browser's event for a chord such as `cmd-shift-left`. */
+function keyEvent(chord: string) {
+  const held = chord.split("-");
+  const key = DOM_KEYS[held.pop() ?? ""];
+  if (!key) throw new Error(`No browser key for ${chord}`);
+  return {
+    key,
+    ctrlKey: held.includes("ctrl"),
+    altKey: held.includes("alt"),
+    shiftKey: held.includes("shift"),
+    metaKey: held.includes("cmd"),
+  };
+}
+
 describe("resolveMacTerminalEditingShortcut", () => {
   // The cases the GPUI terminal is held to as well.
-  it.each(macEditingKeys)("$chord", ({ event, sends }) => {
-    const unheld = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
-    expect(resolveMacTerminalEditingShortcut({ ...unheld, ...event })).toBe(sends);
+  it.each(macEditingKeys)("$chord", ({ chord, sends }) => {
+    expect(resolveMacTerminalEditingShortcut(keyEvent(chord))).toBe(sends);
   });
 });

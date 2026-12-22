@@ -70,6 +70,31 @@ function createResolutionContext(
   };
 }
 
+/** The specifier of the default import that `file` assigns to `target`. */
+function importAssignedTo(file: string, target: string): string | undefined {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const imports = new Map<string, string>();
+  for (const statement of source.statements) {
+    if (ts.isImportDeclaration(statement) && statement.importClause?.name) {
+      const specifier = statement.moduleSpecifier as ts.StringLiteral;
+      imports.set(statement.importClause.name.text, specifier.text);
+    }
+    if (
+      ts.isExpressionStatement(statement) &&
+      ts.isBinaryExpression(statement.expression) &&
+      statement.expression.left.getText() === target
+    ) {
+      return imports.get(statement.expression.right.getText());
+    }
+  }
+  return undefined;
+}
+
 function loadAppMetroConfig(webPlatform?: string) {
   const previous = process.env.PASEO_WEB_PLATFORM;
   if (webPlatform === undefined) delete process.env.PASEO_WEB_PLATFORM;
@@ -514,21 +539,17 @@ describe("GPUI Metro platform rule", () => {
     };
   }
 
-  // The Unistyles adapter publishes this module as `TextInput.State`.
-  test("the GPUI focus state is the runtime's desktop one", () => {
+  // Shared code asks `TextInput.State` which input has focus, so the adapter has to
+  // publish the module the runtime's own TextInput reports to, not a copy of it.
+  test("the GPUI Unistyles adapter publishes the runtime's focus state", () => {
     const resolve = createDesktopResolver();
+    const adapter = path.join(GPUI_DIR, "adapters/unistyles-components.js");
+    const textInput = resolve(adapter, "react-native/Libraries/Components/TextInput/TextInput")!;
 
-    expect(
-      resolve(
-        path.join(GPUI_DIR, "adapters/unistyles-components.js"),
-        "react-native/Libraries/Components/TextInput/TextInputState",
-      ),
-    ).toBe(
-      path.join(
-        GPUI_DIR,
-        "node_modules/@react-native-gpui/core/src-gpui/Libraries/Components/TextInput/TextInputState.desktop.js",
-      ),
-    );
+    const published = importAssignedTo(adapter, "TextInput.State");
+
+    expect(published).toBeDefined();
+    expect(resolve(adapter, published!)).toBe(resolve(textInput, "./TextInputState"));
   });
 
   test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
