@@ -23,9 +23,10 @@ function quotePosix(value: string): string {
 }
 
 function formatPosix({ env, argv }: SignInCommandParts): string {
-  return [...env.map(([name, value]) => `${name}=${quotePosix(value)}`), ...argv.map(quotePosix)]
-    .join(" ")
-    .trim();
+  return [
+    ...env.map(([name, value]) => `${name}=${quotePosix(value)}`),
+    ...argv.map(quotePosix),
+  ].join(" ");
 }
 
 function quoteCmd(value: string): string {
@@ -50,12 +51,14 @@ function formatCmd({ env, argv }: SignInCommandParts): string | undefined {
 
 /**
  * The line a user pastes into the host's default terminal to run `command`, or undefined when that
- * shell cannot express it.
+ * shell cannot express it or nothing is left to run.
  */
 export function formatSignInCommand(
   command: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
   const parts = splitEnvironment(command);
+  // Assignments alone would not sign in, only change the terminal they are typed into.
+  if (parts.argv.length === 0) return undefined;
   return platform === "win32" ? formatCmd(parts) : formatPosix(parts);
 }

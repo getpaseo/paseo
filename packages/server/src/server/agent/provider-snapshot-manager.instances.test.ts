@@ -340,8 +340,14 @@ describe("provider snapshot manager instances", () => {
     });
   });
 
-  /** The manager over storage that runs `beforeStatus` ahead of each read of which secrets are set. */
-  function useStorage(beforeStatus: (id: string) => Promise<void>) {
+  /** The manager over storage that reports each read of secrets and of which ones are set. */
+  function useStorage({
+    beforeStatus = async () => {},
+    afterSecrets = () => {},
+  }: {
+    beforeStatus?: (id: string) => Promise<void>;
+    afterSecrets?: (id: string) => void;
+  }) {
     const storage = createProviderInstanceStorage({ paseoHome: home });
     manager.destroy();
     manager = new ProviderSnapshotManager({
@@ -352,6 +358,11 @@ describe("provider snapshot manager instances", () => {
           const state = storage.forInstance(id, baseProvider);
           return {
             ...state,
+            async readSecrets() {
+              const secrets = await state.readSecrets();
+              afterSecrets(id);
+              return secrets;
+            },
             async secretStatus(keys) {
               await beforeStatus(id);
               return state.secretStatus(keys);
@@ -364,36 +375,46 @@ describe("provider snapshot manager instances", () => {
 
   test("an instance that cannot launch carries its settings from the first outcome on", async () => {
     const held = Promise.withResolvers<void>();
-    useStorage(async (id) => {
-      if (id === "work") await held.promise;
+    const statusRequested = Promise.withResolvers<void>();
+    const foundUnlaunchable = Promise.withResolvers<void>();
+    useStorage({
+      beforeStatus: async () => {
+        statusRequested.resolve();
+        await held.promise;
+      },
+      afterSecrets: () => foundUnlaunchable.resolve(),
     });
-    manager.replacePluginProviders([plugin("inst", hooks())]);
+    // The catalogue key and the sign-in command both wait on one attempt to resolve the launch, so
+    // once that attempt has read the secrets, a catalogue that did not wait has its failure too.
+    const signInCommand = () => ["tool", "login"];
+    manager.replacePluginProviders([
+      plugin("inst", hooks({ signInCommand }), { getCatalogCacheKey: async () => "shared" }),
+    ]);
     const outcomes: unknown[] = [];
     manager.on("change", ({ current }) => {
       const entry = publishedWorkEntry(current);
       if (entry?.status === "error") outcomes.push(entry.instanceSettings?.secretStatus);
     });
-    manager.applyMutableProviderConfig({
-      work: { extends: "inst", label: "Work" },
-      peer: { extends: "inst", label: "Peer" },
-    });
+    useInstance();
     const listed = workEntry();
 
-    // The peer is the same instance with nothing held: by the time it has been discovered twice
-    // over, a discovery of `work` that did not wait for its settings would have published.
-    await manager.refreshSettingsSnapshot({ providers: ["peer"] });
-    await manager.refreshSettingsSnapshot({ providers: ["peer"] });
+    await Promise.all([statusRequested.promise, foundUnlaunchable.promise]);
+    // The rest of that attempt does no I/O.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(outcomes).toEqual([]);
     held.resolve();
     await listed;
 
     expect(outcomes[0]).toEqual({ apiKey: false });
   });
 
-  test("a secret save reads the instance's settings and sign-in command once", async () => {
+  test("a secret save publishes what it returns without asking the provider twice", async () => {
     let statusReads = 0;
     let commands = 0;
-    useStorage(async () => {
-      statusReads += 1;
+    useStorage({
+      beforeStatus: async () => {
+        statusReads += 1;
+      },
     });
     const signInCommand = () => {
       commands += 1;
@@ -401,15 +422,24 @@ describe("provider snapshot manager instances", () => {
     };
     manager.replacePluginProviders([plugin("inst", hooks({ signInCommand }))]);
     useInstance();
-    await manager.setInstanceSecrets("work", { apiKey: "sk-first" });
     await workEntry();
+    // Listening, unlike reading the snapshot, starts no reads of its own.
+    let published: ReturnType<typeof publishedWorkEntry>;
+    manager.on("change", ({ current }) => {
+      published = publishedWorkEntry(current);
+    });
     statusReads = 0;
-    commands = 0;
 
-    await manager.setInstanceSecrets("work", { apiKey: "sk-second" });
+    const saved = await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    const reads = statusReads;
 
-    // One read answers the save itself, one describes the instance for the snapshot.
-    expect(statusReads).toBe(2);
+    expect(saved).toEqual({ apiKey: true });
+    expect(published).toMatchObject({
+      instanceSettings: { secretStatus: saved },
+      signInCommand: "tool login",
+    });
+    // At most one read to answer the save and one to describe the instance.
+    expect(reads).toBeLessThanOrEqual(2);
     // Shutting down waits out every hook still running.
     await manager.shutdown();
     expect(commands).toBe(1);

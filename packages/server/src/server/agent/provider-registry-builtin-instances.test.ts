@@ -134,6 +134,10 @@ describe("native session stores", () => {
     resolveInstance: (ctx) => ({ env: { CODEX_HOME: ctx.instanceDir ?? "" } }),
   };
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   test("an instance with its own directory never shares the default Codex session store", async () => {
     const home = await createTempDir("builtin-instances-store-");
     const registry = buildProviderRegistry(createTestLogger(), {
@@ -180,5 +184,22 @@ describe("native session stores", () => {
 
     expect(new Set(["codex-a", "codex-b", "codex-c"].map(storeKey)).size).toBe(1);
     expect(storeKey("codex-keyed")).not.toBe(storeKey("codex"));
+  });
+
+  test("a shared HOME does not merge instances whose own directories are their Codex homes", async () => {
+    const home = await createTempDir("builtin-instances-shared-home-");
+    vi.stubEnv("CODEX_HOME", undefined);
+    const env = { HOME: path.join(home, "user"), USERPROFILE: path.join(home, "user") };
+    const registry = buildProviderRegistry(createTestLogger(), {
+      builtinInstanceHooks: { codex: codexHome },
+      instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+      providerOverrides: {
+        "codex-a": { extends: "codex", label: "A", instanceDir: true, env },
+        "codex-b": { extends: "codex", label: "B", instanceDir: true, env },
+      },
+    });
+    const storeKey = (id: string) => registry[id]!.nativeSessionStoreKey?.();
+
+    expect(storeKey("codex-a")).not.toBe(storeKey("codex-b"));
   });
 });

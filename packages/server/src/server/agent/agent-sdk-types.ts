@@ -1107,9 +1107,19 @@ export async function checkClientAvailability(
   return { status: (await client.isAvailable(signal, options)) ? "available" : "unavailable" };
 }
 
+/** A provider instance that has a directory of its own. */
+export interface NativeSessionStoreInstance {
+  directory: string;
+  /** What the user set in the instance's own `env`. */
+  env: Readonly<Record<string, string>>;
+}
+
 export interface AgentClient {
-  /** Internal identity of a native session store shared across provider profiles. */
-  nativeSessionStoreKey?(): string;
+  /**
+   * Internal identity of a native session store shared across provider profiles. Pass `instance`
+   * for one with its own directory: its launch is not resolved yet, so the settings do not show it.
+   */
+  nativeSessionStoreKey?(instance?: NativeSessionStoreInstance): string;
 
   resolveUsageLaunch?(): Promise<
     import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined

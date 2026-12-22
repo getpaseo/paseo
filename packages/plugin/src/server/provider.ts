@@ -148,7 +148,11 @@ export interface ProviderInstanceHooks<
   resolveInstance?(
     ctx: ProviderInstanceContext<S>,
   ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;
-  /** Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use. */
+  /**
+   * Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use.
+   * Write no secrets here: clearing a key does not run this again, so a written copy would stay.
+   * Hand secrets to the launch through the `env` that `resolveInstance` returns.
+   */
   prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
   /**
    * Remove what the instance left outside `instanceDir`. Paseo then removes the directory and

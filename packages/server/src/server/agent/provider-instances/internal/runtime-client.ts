@@ -194,16 +194,11 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     get installation() {
       return installation();
     },
-    // An instance's own directory is its own store, unless what the user set on the instance points
-    // the provider somewhere else: then those variables, moved into the directory, change its answer.
     get nativeSessionStoreKey() {
       const providerKey = staticClient.nativeSessionStoreKey?.bind(staticClient);
       const { directory, env } = port;
       if (!providerKey || !directory) return providerKey;
-      const moved = Object.fromEntries(Object.keys(env).map((name) => [name, directory]));
-      const probe = createClient({ env: moved, unsetEnv: [], args: [] });
-      if (probe.nativeSessionStoreKey?.() !== providerKey()) return providerKey;
-      return () => `instance:${directory}`;
+      return () => providerKey({ directory, env });
     },
     checkAvailability,
     async isAvailable(...args: Parameters<AgentClient["isAvailable"]>) {

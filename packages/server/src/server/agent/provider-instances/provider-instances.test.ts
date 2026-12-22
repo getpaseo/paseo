@@ -505,21 +505,49 @@ describe("instance port", () => {
   );
 
   test("never offers the key a rotation is replacing while it builds the sign-in command", async () => {
-    const port = makePort({
+    const written = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const port = createInProcessInstancePort({
+      id: "claude-work",
+      baseProvider: "claude",
+      override: { instanceSettings: { authMode: "api_key" } },
+      // Holds the save of the new key after it reached disk, before the port hears it did.
+      storage: {
+        directoryPath: (id) => storage.directoryPath(id),
+        forInstance(id, baseProvider) {
+          const state = storage.forInstance(id, baseProvider);
+          return {
+            ...state,
+            async setSecrets(updates) {
+              await state.setSecrets(updates);
+              if (updates.apiKey !== "sk-new") return;
+              written.resolve();
+              await finish.promise;
+            },
+          };
+        },
+      },
       hooks: makeHooks({
         resolveInstance: (ctx) => ({ env: { KEY: ctx.secrets.apiKey ?? "" } }),
         signInCommand: (_ctx, resolved) => ["tool", "login", resolved.env?.KEY ?? ""],
       }),
-      override: { instanceSettings: { authMode: "api_key" } },
     });
     await port.setSecrets({ apiKey: "sk-old" });
     await port.resolveRuntime();
 
     const rotating = port.setSecrets({ apiKey: "sk-new" });
+    await written.promise;
     const command = await port.signInCommand();
+    finish.resolve();
     await rotating;
 
     expect(command).toBeUndefined();
+  });
+
+  test("offers no sign-in command that would only change the user's terminal", async () => {
+    const port = makePort({ hooks: makeHooks({ signInCommand: () => ["TOOL_HOME=/work"] }) });
+
+    await expect(port.signInCommand()).resolves.toBeUndefined();
   });
 
   test.each([
@@ -1839,7 +1867,9 @@ describe("preparing an instance while its secret changes", () => {
     const { replaceKeyMidLaunch, written, resolvedNew, release } = preparingPort("prepare");
     const { slow, next } = await replaceKeyMidLaunch();
     await resolvedNew.promise;
-    await yieldUntil(() => written.includes("new"));
+    // The new launch goes from resolving to preparing without I/O, so one turn takes it there.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(written).toEqual([]);
 
     release();
     await Promise.all([slow, next]);
