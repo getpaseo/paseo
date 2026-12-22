@@ -2558,7 +2558,7 @@ function extractContextWindowSize(
   // and subagents. Only the active model describes this turn's context capacity.
   const modelUsageEntry = modelId ? usageRecord[modelId] : undefined;
   const contextWindow = toObjectRecord(modelUsageEntry)?.contextWindow;
-  return typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
+  return typeof contextWindow === "number" && Number.isInteger(contextWindow) && contextWindow > 0
     ? contextWindow
     : undefined;
 }

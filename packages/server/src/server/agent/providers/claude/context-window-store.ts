@@ -76,27 +76,24 @@ export class ClaudeContextWindowStore {
   }
 
   /**
-   * Record a runtime-observed context window for a model lacking a fixed limit.
+   * Record a validated positive integer context window for a model lacking a fixed limit.
    * Returns true if the stored value changed.
    */
   learn(modelId: string | null | undefined, contextWindowMaxTokens: number): boolean {
     const trimmed = typeof modelId === "string" ? modelId.trim() : "";
     if (
       !trimmed ||
-      !Number.isFinite(contextWindowMaxTokens) ||
-      contextWindowMaxTokens <= 0 ||
       STANDARD_BUILT_IN_CLAUDE_ALIASES.has(trimmed.toLowerCase()) ||
       resolveFixedClaudeContextWindow(trimmed) !== undefined
     ) {
       return false;
     }
-    const normalizedTokens = Math.round(contextWindowMaxTokens);
-    if (this.windows.get(trimmed) === normalizedTokens) {
+    if (this.windows.get(trimmed) === contextWindowMaxTokens) {
       return false;
     }
     // Refresh insertion order so pruning evicts the least-recently-updated entries.
     this.windows.delete(trimmed);
-    this.windows.set(trimmed, normalizedTokens);
+    this.windows.set(trimmed, contextWindowMaxTokens);
     this.prune();
     this.view = new Map(this.windows);
     if (this.filePath) {

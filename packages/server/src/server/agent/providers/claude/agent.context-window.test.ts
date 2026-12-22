@@ -487,18 +487,14 @@ test("isolates learned context window caches across distinct registered Claude p
         })({ prompt, options }),
     });
 
-  const readInitialLiveLimit = async (client: ClaudeAgentClient, model: string) =>
-    (await runTurnAndCollectEvents(client, model)).find((event) => event.type === "usage_updated")
-      ?.usage.contextWindowMaxTokens;
-
   try {
     const profileA1 = createProfileClient("claude-profile-a", "Claude Profile A", 256_000);
     const profileB1 = createProfileClient("claude-profile-b", "Claude Profile B", 1_000_000);
     try {
-      await readInitialLiveLimit(profileA1, "model-only-a");
-      await readInitialLiveLimit(profileA1, sharedModel);
-      await readInitialLiveLimit(profileB1, "model-only-b");
-      await readInitialLiveLimit(profileB1, sharedModel);
+      await runTurnAndCollectEvents(profileA1, "model-only-a");
+      await runTurnAndCollectEvents(profileA1, sharedModel);
+      await runTurnAndCollectEvents(profileB1, "model-only-b");
+      await runTurnAndCollectEvents(profileB1, sharedModel);
     } finally {
       await Promise.all([profileA1.shutdown(), profileB1.shutdown()]);
     }
@@ -540,10 +536,22 @@ test("isolates learned context window caches across distinct registered Claude p
     const profileA2 = createProfileClient("claude-profile-a", "Claude Profile A", 256_000);
     const profileB2 = createProfileClient("claude-profile-b", "Claude Profile B", 1_000_000);
     try {
-      expect(await readInitialLiveLimit(profileA2, "model-only-a")).toBe(256_000);
-      expect(await readInitialLiveLimit(profileA2, "model-only-b")).toBeUndefined();
-      expect(await readInitialLiveLimit(profileB2, "model-only-b")).toBe(1_000_000);
-      expect(await readInitialLiveLimit(profileB2, "model-only-a")).toBeUndefined();
+      expectLiveContextWindowLimits(
+        await runTurnAndCollectEvents(profileA2, "model-only-a"),
+        256_000,
+      );
+      expectLiveContextWindowLimits(
+        await runTurnAndCollectEvents(profileA2, "model-only-b"),
+        undefined,
+      );
+      expectLiveContextWindowLimits(
+        await runTurnAndCollectEvents(profileB2, "model-only-b"),
+        1_000_000,
+      );
+      expectLiveContextWindowLimits(
+        await runTurnAndCollectEvents(profileB2, "model-only-a"),
+        undefined,
+      );
     } finally {
       await Promise.all([profileA2.shutdown(), profileB2.shutdown()]);
     }
