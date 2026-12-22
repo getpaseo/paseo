@@ -530,12 +530,16 @@ describe("secure channel: protected mode", () => {
     const changed = (hello.data as string).replace('"v":1', '"v":1 ');
     expect(changed).not.toBe(hello.data);
 
+    const closed = deferred();
+    link.daemon.close = vi.fn(() => closed.resolve());
+
     // An exact repeat ahead of the different hello must not mask it.
     link.daemon.onmessage?.(hello);
     link.daemon.onmessage?.({ data: changed, isBinary: false });
     expect(link.daemon.close).not.toHaveBeenCalled();
     settleReadySend();
     const daemon = await daemonPromise;
+    await closed.promise;
     expect(link.daemon.close).toHaveBeenCalledWith(1008, expect.stringContaining("mismatch"));
     expect(daemon.isOpen()).toBe(false);
   });
@@ -746,15 +750,27 @@ describe("secure channel: negotiation and policy", () => {
       await client.send("first");
       await client.send("second");
 
+      const nextReady = () => {
+        const sent = deferred();
+        link.setToClient((frame) => {
+          sent.resolve();
+          return frame;
+        });
+        return sent.promise;
+      };
+
       for (const frame of [hello, hello, records[0], hello, hello, records[1]]) {
         link.daemon.onmessage?.(frame);
       }
+      const bufferedReply = nextReady();
       settleReadySend();
-      await daemonPromise;
+      await Promise.all([daemonPromise, bufferedReply]);
       expect(readyCount()).toBe(2);
       expect(daemonReceived).toEqual(["first", "second"]);
 
+      const liveReply = nextReady();
       link.daemon.onmessage?.(hello);
+      await liveReply;
       expect(readyCount()).toBe(3);
       expect(link.daemon.close).not.toHaveBeenCalled();
     },
