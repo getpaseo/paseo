@@ -472,33 +472,43 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
   });
 
   test("getCheckout starts no Git command once its signal aborts", async () => {
+    const reason = new Error("caller is gone");
+    let commandOutcome: unknown;
     const service = createService({
-      getCheckoutIdentity: async (cwd, context): Promise<CheckoutIdentity> => {
-        await context?.runGitCommand?.(["version"], { cwd });
+      getCheckoutIdentity: async (_cwd, context): Promise<CheckoutIdentity> => {
+        // A directory that exists, so only the signal can keep the command from running.
+        commandOutcome = await context
+          ?.runGitCommand?.(["version"], { cwd: process.cwd() })
+          .catch((error: unknown) => error);
         return { isGit: false };
       },
     });
-    const reason = new Error("caller is gone");
 
     await expect(service.getCheckout(REPO_CWD, { signal: AbortSignal.abort(reason) })).rejects.toBe(
       reason,
     );
 
+    expect(commandOutcome).toBe(reason);
     service.dispose();
   });
 
   test("getCheckout rejects an answer that outlived its signal instead of refreshing", async () => {
     const controller = new AbortController();
     const reason = new Error("caller is gone");
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => createCheckoutFacts(cwd));
     const service = createService({
+      getCheckoutSnapshotFacts,
       getCheckoutIdentity: async (): Promise<CheckoutIdentity> => {
         controller.abort(reason);
         return { isGit: false };
       },
     });
     await service.getSnapshot(REPO_CWD, { includeForge: false });
+    const readsBefore = getCheckoutSnapshotFacts.mock.calls.length;
 
     await expect(service.getCheckout(REPO_CWD, { signal: controller.signal })).rejects.toBe(reason);
+
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(readsBefore);
 
     service.dispose();
   });

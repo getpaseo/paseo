@@ -144,6 +144,15 @@ type DirectoryInspection = DirectoryState | CheckoutDirectory;
 
 export type DirectoryState = "directory" | "missing" | "unreadable";
 
+/** `Promise.all` that lets every task finish before reporting a failure, so none outlives its pass. */
+async function settleAll<T>(tasks: Promise<T>[]): Promise<T[]> {
+  const results = await Promise.allSettled(tasks);
+  return results.map((result) => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
+}
+
 class WorkspaceReconciliationDisposedError extends Error {
   constructor() {
     super("Workspace reconciliation is disposed");
@@ -184,7 +193,6 @@ export class WorkspaceReconciliationService {
   private started = false;
   private activePass: Promise<void> | null = null;
   private readonly disposeController = new AbortController();
-  private readonly pendingCheckoutReads = new Set<Promise<unknown>>();
   // Watched roots whose `.git` changed since the last observed pass. A metadata
   // pass reads only these; the periodic full pass covers everything else.
   private readonly changedRoots = new Set<string>();
@@ -251,8 +259,8 @@ export class WorkspaceReconciliationService {
   }
 
   /**
-   * Stops reconciliation and cancels its queued Git commands. Resolves once the pass and every
-   * checkout read under way have ended, so none of its Git processes holds a directory open.
+   * Stops reconciliation and cancels its queued Git commands. Resolves once the pass under way has
+   * ended, so none of its Git processes holds a directory open.
    */
   async dispose(): Promise<void> {
     this.disposed = true;
@@ -267,8 +275,6 @@ export class WorkspaceReconciliationService {
     for (const { watcher } of this.watchers) watcher.close();
     this.watchers.length = 0;
     await this.activePass;
-    // A pass ends at its first rejected read, which can leave sibling reads running.
-    await Promise.allSettled(this.pendingCheckoutReads);
   }
 
   /**
@@ -502,7 +508,7 @@ export class WorkspaceReconciliationService {
       roots.map(async ({ rootPath, projects }) => {
         try {
           const rootGit = isAffectedDirectory(rootPath) ? await readCheckout(rootPath) : null;
-          await Promise.all(
+          await settleAll(
             projects.map((project) =>
               this.reconcileProject({
                 project,
@@ -578,7 +584,7 @@ export class WorkspaceReconciliationService {
 
   private async reconcileProject(input: ProjectReconciliationInput): Promise<void> {
     const { siblings, currentGit, readCheckout, changes } = input;
-    const workspaceCheckouts = await Promise.all(
+    const workspaceCheckouts = await settleAll(
       siblings.map(async (workspace) => {
         const current = await this.workspaceRegistry.get(workspace.workspaceId);
         if (!current || !isStillReconcilable(current, workspace)) return null;
@@ -832,18 +838,11 @@ export class WorkspaceReconciliationService {
     signal.throwIfAborted();
     // Reconciliation converges in the background; it must not queue ahead of
     // Git work a user is waiting for.
-    const read = this.workspaceGitService.getCheckout(cwd, {
+    return this.workspaceGitService.getCheckout(cwd, {
       priority: "background",
       readSession,
       signal,
     });
-    this.pendingCheckoutReads.add(read);
-    const [result] = await Promise.allSettled([read]);
-    this.pendingCheckoutReads.delete(read);
-    // A read that outlived disposal may have had commands cancelled, so its answer can be partial.
-    signal.throwIfAborted();
-    if (result.status === "rejected") throw result.reason;
-    return result.value;
   }
 
   private wakeInspectionWaiters(): void {

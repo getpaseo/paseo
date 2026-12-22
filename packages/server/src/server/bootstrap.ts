@@ -151,7 +151,6 @@ import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
 import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "./agent/provider-refresh-schedule.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
-import type { getCheckoutIdentity } from "../utils/checkout-git.js";
 import { SqliteWorkspaceRegistry, workspaceRegistrySchema } from "./sqlite-workspace-registry.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
 import { FileBackedProjectRegistry, type WorkspaceArchiveContext } from "./workspace-registry.js";
@@ -506,7 +505,8 @@ export interface PaseoDaemonDependencies {
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
   speechService?: SpeechService;
-  getCheckoutIdentity?: typeof getCheckoutIdentity;
+  /** Where workspace reconciliation reads checkouts. Defaults to the daemon's Git service. */
+  reconciliationCheckouts?: Pick<WorkspaceGitServiceImpl, "getCheckout">;
   getTailscaleNetwork?: () => TailscaleNetwork;
   hubRelationshipRemote?: HubRelationshipRemote;
   hubRelationshipClock?: HubRelationshipClock;
@@ -1211,9 +1211,6 @@ async function assemblePaseoDaemon({
     worktreesRoot: config.worktreesRoot,
     deps: {
       forgeResolver,
-      ...(dependencies.getCheckoutIdentity
-        ? { getCheckoutIdentity: dependencies.getCheckoutIdentity }
-        : {}),
     },
   });
   const workspaceRuntimeStore = createWorkspaceRuntimeStore();
@@ -1402,7 +1399,7 @@ async function assemblePaseoDaemon({
     projectRegistry,
     workspaceRegistry,
     logger,
-    workspaceGitService,
+    workspaceGitService: dependencies.reconciliationCheckouts ?? workspaceGitService,
     onProjectUpdate: (update) => wsServer?.publishProjectUpdate(update),
     onWorkspaceArchived: teardownArchivedWorkspaceRuntime,
     onWorkspacesChanged: async (workspaceIds) => {

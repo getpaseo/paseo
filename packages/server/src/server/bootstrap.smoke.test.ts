@@ -147,6 +147,16 @@ async function leavePendingHubEnrollment(
   };
 }
 
+/** Speech starts last, so this fails a startup that has already done everything else. */
+function speechFailingToStart(): SpeechService {
+  return {
+    ...createSpeechService({ logger: pino({ level: "silent" }) }),
+    start: () => {
+      throw new Error("speech failed to start");
+    },
+  };
+}
+
 describe("paseo daemon bootstrap", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -1200,13 +1210,6 @@ describe("paseo daemon bootstrap", () => {
     });
     // Rollback shuts providers down, which lets the resumes it interrupted finish.
     codex.shutdown = async () => loads.release();
-    const speechService: SpeechService = {
-      ...createSpeechService({ logger: pino({ level: "silent" }) }),
-      // Speech starts last, so this fails a startup that has already begun its resumes.
-      start: () => {
-        throw new Error("speech failed to start");
-      },
-    };
     const daemon = await createPaseoDaemon(
       {
         listen: "127.0.0.1:0",
@@ -1223,7 +1226,7 @@ describe("paseo daemon bootstrap", () => {
       {
         builtinPlugins: new BuiltinPluginLoader(undefined, []),
         lazyTerminalWorker: true,
-        speechService,
+        speechService: speechFailingToStart(),
         // Startup waits for this enrollment, so every resume slot is taken when it goes on.
         hubRelationshipRemote: await leavePendingHubEnrollment(paseoHome, () => loads.entered),
       },
@@ -1260,7 +1263,7 @@ describe("paseo daemon bootstrap", () => {
         ),
       );
       const read = gate();
-      const speech = createSpeechService({ logger: pino({ level: "silent" }) });
+      const disposal = gate();
       const daemon = await createPaseoDaemon(
         {
           listen: "127.0.0.1:0",
@@ -1276,20 +1279,25 @@ describe("paseo daemon bootstrap", () => {
         {
           builtinPlugins: new BuiltinPluginLoader(undefined, []),
           lazyTerminalWorker: true,
-          getCheckoutIdentity: async (_cwd, context) => {
-            // Reconciliation reads carry a session; first-boot materialization does not.
-            if (context?.readSession) await read.pass();
-            return { isGit: false };
+          reconciliationCheckouts: {
+            getCheckout: async (cwd, options) => {
+              options?.signal?.addEventListener("abort", () => disposal.enter());
+              await read.pass();
+              return {
+                cwd,
+                isGit: false,
+                currentBranch: null,
+                remoteUrl: null,
+                worktreeRoot: null,
+                isPaseoOwnedWorktree: false,
+                mainRepoRoot: null,
+              };
+            },
           },
           speechService:
             ending === "stop"
-              ? speech
-              : {
-                  ...speech,
-                  start: () => {
-                    throw new Error("speech failed to start");
-                  },
-                },
+              ? createSpeechService({ logger: pino({ level: "silent" }) })
+              : speechFailingToStart(),
         },
       );
       onTestFinished(async () => {
@@ -1308,7 +1316,8 @@ describe("paseo daemon bootstrap", () => {
         }
         ended = true;
       })();
-      // Longer than this daemon takes to start and stop, so only the held read can delay it.
+      // Teardown has asked for the read to stop. Give it time to finish if it is not waiting.
+      await disposal.entered;
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(ended).toBe(false);
       read.release();

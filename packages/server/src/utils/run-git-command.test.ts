@@ -5,6 +5,8 @@ interface FakeSpawnBehavior {
   closeDelayMs?: number;
   delayMs?: number;
   emitError?: Error;
+  /** Keeps the process running until the test settles it. */
+  finishWhen?: Promise<void>;
   exitDelayMs?: number;
   exitCode?: number | null;
   killCloseDelayMs?: number;
@@ -102,6 +104,11 @@ class FakeChildProcess extends EventEmitter {
   }
 
   private scheduleLifecycle(): void {
+    if (this.behavior.finishWhen) {
+      void this.behavior.finishWhen.then(() => this.finishClose({ exitCode: 0, signal: null }));
+      return;
+    }
+
     const stdoutData = this.behavior.stdoutData;
     if (stdoutData !== undefined) {
       this.schedule(() => {
@@ -256,13 +263,14 @@ describe("runGitCommand", () => {
     const controller = new AbortController();
     const reason = new Error("caller is gone");
 
-    // Long enough that the first command is still running when the abort lands.
-    enqueueSpawnBehaviors({ delayMs: 200 });
+    const first = Promise.withResolvers<void>();
+    enqueueSpawnBehaviors({ finishWhen: first.promise });
 
     const running = runGitCommand(["status"], { cwd: process.cwd(), signal: controller.signal });
     const queued = runGitCommand(["status"], { cwd: process.cwd(), signal: controller.signal });
     await vi.waitFor(() => expect(fakeSpawnController.processes).toHaveLength(1));
     controller.abort(reason);
+    first.resolve();
 
     await expect(queued).rejects.toBe(reason);
     await expect(running).resolves.toMatchObject({ exitCode: 0 });
