@@ -14,6 +14,11 @@ export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";
 export { createSshTunnel, resolveSshFailureDetail } from "./ssh-tunnel.js";
 export { DaemonClientCore };
 export {
+  CLIENT_KEYPAIR_FILENAME,
+  createFileDeviceKeyStore,
+  type FileDeviceKeyStoreInput,
+} from "./device-key-store.js";
+export {
   createTerminalActions,
   type PaseoTerminal,
   type PaseoTerminalActions,
@@ -37,6 +42,16 @@ export function createLeanHostClient(
     protocolCodec: clientConfig.protocolCodec ?? leanProtocolCodec,
     url: "ws://host-connector/ws",
     ...(target.password ? { password: target.password } : {}),
+    ...(target.kind === "socket" && target.invite && clientConfig.invite === undefined
+      ? { invite: target.invite }
+      : {}),
+    ...(target.kind === "socket" && target.offer
+      ? {
+          serverId: clientConfig.serverId ?? target.offer.serverId,
+          pinnedDaemonPublicKeyB64:
+            clientConfig.pinnedDaemonPublicKeyB64 ?? target.offer.daemonPublicKeyB64,
+        }
+      : {}),
     transportFactory:
       transportFactory ??
       createHostTransportFactory(connection, budget, { webSocketAgent, sshEnv }),

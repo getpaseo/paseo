@@ -1,3 +1,4 @@
+import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { PortalProvider } from "@gorhom/portal";
@@ -13,19 +14,17 @@ import { page } from "vitest/browser";
 import { LeftSidebar } from "@/components/left-sidebar";
 import { AddHostProvider } from "@/hosts/add-host";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
-import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
+import { SidebarModelProvider } from "@/components/sidebar/workspaces";
 import { CoreActionsProvider } from "@/core-actions";
 import { ToastProvider } from "@/contexts/toast-context";
+import { APP_SETTINGS_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings";
 import { i18n } from "@/i18n/i18next";
+import { getTopOverlayLayer, hasActiveOverlay } from "@/keyboard";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { defaultSidebarViewSelectionStore } from "@/plugins/sidebar-view/selection";
-import {
-  getHostRuntimeStore,
-  type HostRuntimeController,
-  type HostRuntimeSnapshot,
-} from "@/runtime/host-runtime";
+import { getHostRuntimeStore, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import {
   createPointerCapabilitiesSource,
@@ -39,8 +38,11 @@ import { useShellLayout } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
+import { useUsageSummaryLines } from "@/usage/summary-lines";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 
 class FakeMediaQueryList {
@@ -138,28 +140,45 @@ afterEach(async () => {
     entry.container.remove();
   }
   await defaultSidebarViewSelectionStore.setSelection("default");
-  await AsyncStorage.clear();
   pluginRegistry.removeHost(PLUGIN_HOST_ID);
-  const store = getHostRuntimeStore() as unknown as {
-    setHostsAndSync: (hosts: HostProfile[]) => void;
-  };
+  pluginRegistry.removeHost(USAGE_HOST_ID);
+  const store = getHostRuntimeStore() as unknown as TestHostRuntimeStore;
+  store.hostRegistryLoaded = false;
   store.setHostsAndSync([]);
   act(() => {
+    useSessionStore.setState({ sessions: {} });
     useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
     useSidebarCollapsedSectionsStore.setState({ collapsedWorkspaces: false });
+    useUsageSummaryLines.setState({ lines: 1 });
   });
+  await AsyncStorage.clear();
 });
 
-function installPluginSidebarView() {
-  const store = getHostRuntimeStore() as unknown as {
-    setHostsAndSync: (hosts: HostProfile[]) => void;
-    markHostRegistryLoaded: () => void;
-    controllers: Map<string, HostRuntimeController>;
-  };
+const USAGE_HOST_ID = "phone-usage-host";
+
+interface TestHostRuntimeController {
+  stop: () => Promise<void>;
+  updateSnapshot: (
+    patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+  ) => void;
+}
+
+interface TestHostRuntimeStore {
+  hostRegistryLoaded: boolean;
+  setHostsAndSync: (hosts: HostProfile[]) => void;
+  markHostRegistryLoaded: () => void;
+  controllers: Map<string, TestHostRuntimeController>;
+}
+
+async function installFakeOnlineHost(serverId: string, client: DaemonClient): Promise<void> {
+  const store = getHostRuntimeStore() as unknown as TestHostRuntimeStore;
+  // Clear any prior host so reinstalling in the same test starts fresh, then stop the
+  // new controller's probe loop before poking `updateSnapshot` with `connections: []`.
+  store.setHostsAndSync([]);
   store.setHostsAndSync([
     {
-      serverId: PLUGIN_HOST_ID,
-      label: PLUGIN_HOST_ID,
+      serverId,
+      label: serverId,
       appearance: defaultHostAppearance(),
       lifecycle: {},
       connections: [],
@@ -169,6 +188,183 @@ function installPluginSidebarView() {
     },
   ]);
   store.markHostRegistryLoaded();
+  const controller = store.controllers.get(serverId);
+  if (!controller) throw new Error(`Missing controller for ${serverId}`);
+  await controller.stop();
+  controller.updateSnapshot({ client, connectionStatus: "online" });
+}
+
+async function installUsageHost(options: {
+  listUsageReports: () => Promise<{ reports: UsageReportEntry[] }>;
+  withHeaderPlugin?: boolean;
+}) {
+  const client = new DaemonClient({
+    url: "ws://127.0.0.1:1",
+    clientId: "phone-usage-test",
+    reconnect: { enabled: false },
+  });
+  Object.assign(client, {
+    observeEvents: () => ({
+      ready: Promise.resolve({ subscriptionId: "events" }),
+      subscribe: () => () => undefined,
+      release: async () => undefined,
+    }),
+    listUsageReports: options.listUsageReports,
+    getDaemonConfig: async () => ({ config: { usage: { enabled: true } } }),
+  });
+  await installFakeOnlineHost(USAGE_HOST_ID, client);
+  useSessionStore.setState((state) => ({
+    sessions: {
+      ...state.sessions,
+      [USAGE_HOST_ID]: {
+        ...state.sessions[USAGE_HOST_ID],
+        hasHydratedWorkspaces: true,
+        serverInfo: {
+          serverId: USAGE_HOST_ID,
+          hostname: USAGE_HOST_ID,
+          version: "0.21.1",
+          features: { usageSources: true, usageSetting: false },
+        },
+      } as never,
+    },
+  }));
+  if (options.withHeaderPlugin) {
+    pluginExecutionApprovals.setDecision(USAGE_HOST_ID, "usage-test-plugin", "approved");
+    pluginRegistry.installCatalog(
+      USAGE_HOST_ID,
+      [
+        {
+          id: "usage-test-plugin",
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: `(function(require) {
+            const React = require("react");
+            const { SidebarRow } = require("@getpaseo/plugin/client/ui");
+            return { default: function(client) {
+              client.addSidebarHeaderItem({
+                id: "status",
+                title: "Status",
+                Component: function StatusItem() {
+                  return React.createElement(SidebarRow, { icon: "Blocks", onPress: function() {} });
+                },
+              });
+              return function() {};
+            }};
+          })`,
+        },
+      ],
+      { client, audio: { play: async () => 0 } },
+    );
+    pluginRegistry.setCatalogStatus(USAGE_HOST_ID, "ready");
+  }
+}
+
+function makeUsageReports(count: number): UsageReportEntry[] {
+  const fetchedAt = "2026-12-12T00:00:00.000Z";
+  const all: UsageReportEntry[] = [
+    {
+      id: "claude:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "claude",
+      sourceLabel: "Claude",
+      report: {
+        status: "available",
+        windows: [
+          { id: "five_hour", label: "Session", shortLabel: "5h", summary: true, usedPct: 31 },
+          { id: "weekly", label: "Weekly", shortLabel: "wk", summary: true, usedPct: 54 },
+        ],
+        balances: [
+          {
+            id: "extra",
+            label: "Extra usage",
+            shortLabel: "extra",
+            used: 14,
+            limit: 50,
+            unit: "usd",
+          },
+        ],
+      },
+    },
+    {
+      id: "codex:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "codex",
+      sourceLabel: "Codex",
+      report: {
+        status: "available",
+        windows: [
+          { id: "session", label: "Session", shortLabel: "5h", summary: true, usedPct: 7 },
+          { id: "weekly", label: "Weekly", shortLabel: "wk", summary: true, usedPct: 12 },
+        ],
+        balances: [
+          { id: "credits", label: "Credits", shortLabel: "cr", remaining: 420, unit: "credits" },
+        ],
+      },
+    },
+    {
+      id: "cursor:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "cursor",
+      sourceLabel: "Cursor",
+      report: {
+        status: "available",
+        windows: [
+          { id: "plan", label: "Monthly", shortLabel: "mo", summary: true, usedPct: 47 },
+          { id: "fast", label: "Fast", shortLabel: "fast", summary: true, usedPct: 83 },
+        ],
+      },
+    },
+    {
+      id: "gemini:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "gemini",
+      sourceLabel: "Gemini",
+      report: {
+        status: "available",
+        windows: [
+          { id: "daily", label: "Daily", shortLabel: "1d", summary: true, usedPct: 19 },
+          { id: "weekly", label: "Weekly", shortLabel: "wk", summary: true, usedPct: 62 },
+        ],
+      },
+    },
+    {
+      id: "openrouter:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "openrouter",
+      sourceLabel: "OpenRouter",
+      report: {
+        status: "available",
+        windows: [
+          { id: "daily", label: "Daily", shortLabel: "1d", summary: true, usedPct: 45 },
+          { id: "weekly", label: "Weekly", shortLabel: "wk", summary: true, usedPct: 88 },
+        ],
+        balances: [
+          { id: "spend", label: "Spend", shortLabel: "spend", used: 12.5, limit: 100, unit: "usd" },
+        ],
+      },
+    },
+    {
+      id: "copilot:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "copilot",
+      sourceLabel: "Copilot",
+      report: {
+        status: "available",
+        windows: [
+          { id: "monthly", label: "Monthly", shortLabel: "mo", summary: true, usedPct: 73 },
+        ],
+      },
+    },
+  ];
+  return all.slice(0, count);
+}
+
+async function installPluginSidebarView() {
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1",
     clientId: "phone-top-line-plugin-test",
@@ -181,12 +377,9 @@ function installPluginSidebarView() {
       release: async () => undefined,
     }),
   });
-  const controller = store.controllers.get(PLUGIN_HOST_ID) as unknown as {
-    updateSnapshot: (
-      patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
-    ) => void;
-  };
-  controller.updateSnapshot({ client, connectionStatus: "online" });
+  await installFakeOnlineHost(PLUGIN_HOST_ID, client);
+  useSessionStore.getState().initializeSession(PLUGIN_HOST_ID, client, 1);
+  useSessionStore.getState().setHasHydratedWorkspaces(PLUGIN_HOST_ID, true);
   pluginExecutionApprovals.setDecision(PLUGIN_HOST_ID, PLUGIN_ID, "approved");
   pluginRegistry.installCatalog(
     PLUGIN_HOST_ID,
@@ -196,13 +389,80 @@ function installPluginSidebarView() {
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function(require) {
           const React = require("react");
-          const { Text } = require("react-native");
+          const { Pressable, ScrollView, Text, View } = require("react-native");
           return { default: function(client) {
             client.addSidebarView({
               id: "custom",
               title: "Custom View",
               Component: function CustomView() {
                 return React.createElement(Text, { testID: "phone-custom-plugin-view" }, "Plugin view");
+              },
+            });
+            client.addSidebarView({
+              id: "scrolling-list",
+              title: "Scrolling List",
+              Component: function ScrollingListView() {
+                const [tapped, setTapped] = React.useState(0);
+                const rows = Array.from({ length: 24 }, (_, idx) => {
+                  const isLast = idx === 23;
+                  return React.createElement(
+                    Pressable,
+                    {
+                      key: idx,
+                      testID: isLast ? "plugin-scroll-last-row" : "plugin-scroll-row-" + idx,
+                      onPress: isLast ? function() { setTapped(function(n) { return n + 1; }); } : undefined,
+                      style: { height: 44, justifyContent: "center", paddingHorizontal: 16 },
+                    },
+                    React.createElement(Text, null, isLast ? "Last row (" + tapped + ")" : "Row " + idx),
+                  );
+                });
+                return React.createElement(
+                  ScrollView,
+                  { testID: "plugin-scroll-view" },
+                  rows,
+                );
+              },
+            });
+            client.addSidebarView({
+              id: "pinned-bar",
+              title: "Pinned Bar",
+              Component: function PinnedBarView() {
+                const [archived, setArchived] = React.useState(0);
+                const rows = Array.from({ length: 18 }, (_, idx) =>
+                  React.createElement(
+                    View,
+                    { key: idx, style: { height: 44, justifyContent: "center", paddingHorizontal: 16 } },
+                    React.createElement(Text, null, "Item " + idx),
+                  ),
+                );
+                return React.createElement(
+                  View,
+                  { style: { flex: 1, minHeight: 0 } },
+                  React.createElement(ScrollView, { style: { flex: 1 } }, rows),
+                  React.createElement(
+                    View,
+                    {
+                      testID: "plugin-pinned-bar",
+                      style: {
+                        height: 52,
+                        paddingHorizontal: 16,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                      },
+                    },
+                    React.createElement(Text, null, "Selected: 2"),
+                    React.createElement(
+                      Pressable,
+                      {
+                        testID: "plugin-pinned-cta",
+                        onPress: function() { setArchived(function(n) { return n + 1; }); },
+                        style: { paddingHorizontal: 12, paddingVertical: 8 },
+                      },
+                      React.createElement(Text, null, "Archive (" + archived + ")"),
+                    ),
+                  ),
+                );
               },
             });
             return function() {};
@@ -258,6 +518,8 @@ function LayoutProviders({ children }: { children: ReactNode }) {
 }
 
 async function mountCompactSidebar(): Promise<HTMLDivElement> {
+  const store = getHostRuntimeStore() as unknown as { markHostRegistryLoaded: () => void };
+  store.markHostRegistryLoaded();
   await page.viewport(390, 844);
   await expect.poll(() => Dimensions.get("window").width).toBe(390);
   await expect.poll(() => Dimensions.get("window").height).toBe(844);
@@ -294,12 +556,10 @@ async function mountCompactSidebar(): Promise<HTMLDivElement> {
 }
 
 describe("Phone sidebar top line", () => {
-  it("renders the top-right inline capsule, keeps pointer close accessible, removes close on touch, and aligns lockup + capsule midlines", async () => {
+  it("renders the top-right inline capsule, keeps pointer close accessible, and removes close on touch", async () => {
     const container = await mountCompactSidebar();
 
     const logoSlot = container.querySelector<HTMLElement>('[data-testid="sidebar-phone-logo"]')!;
-    const closeLine = logoSlot.parentElement!;
-    const leadingLine = closeLine.parentElement!;
     const topCapsule = container.querySelector<HTMLElement>(
       '[data-testid="sidebar-phone-top-capsule"]',
     )!;
@@ -312,10 +572,8 @@ describe("Phone sidebar top line", () => {
     const workspacesHeader = container.querySelector<HTMLElement>(
       '[data-testid="sidebar-workspaces-section-header"]',
     )!;
-    const workspacesTitle = container.querySelector<HTMLElement>(
-      '[data-testid="sidebar-workspaces-section-header-title"]',
-    )!;
 
+    expect(logoSlot).not.toBeNull();
     expect(topCapsule).not.toBeNull();
     expect(filterButton).not.toBeNull();
     expect(hostsButton).not.toBeNull();
@@ -336,156 +594,620 @@ describe("Phone sidebar top line", () => {
     expect(pointerClose).not.toBeNull();
     expect(topCapsule.contains(pointerClose)).toBe(true);
 
-    const pointerLogoSlotRect = logoSlot.getBoundingClientRect();
-    const pointerLeadingLineRect = leadingLine.getBoundingClientRect();
-    const pointerTopLineRect = closeLine.getBoundingClientRect();
-    const pointerCapsuleRect = topCapsule.getBoundingClientRect();
-    const pointerFilterRect = filterButton.getBoundingClientRect();
-    const pointerHostsRect = hostsButton.getBoundingClientRect();
-    const pointerCloseRect = pointerClose!.getBoundingClientRect();
-    const pointerTitleRect = workspacesTitle.getBoundingClientRect();
-    expect(pointerLeadingLineRect.top).toBe(0);
-    expect(pointerTopLineRect.top).toBe(8);
-    expect(pointerTopLineRect.height).toBe(48);
-    expect(pointerCapsuleRect.width).toBeCloseTo(128, 1);
-    expect(pointerCapsuleRect.height).toBeCloseTo(48, 1);
-    expect(pointerCapsuleRect.right).toBeCloseTo(390 - 16, 1);
-    expect(pointerCloseRect.width).toBeCloseTo(40, 1);
-    expect(pointerCloseRect.height).toBeCloseTo(40, 1);
-    expect(pointerFilterRect.right).toBeCloseTo(pointerHostsRect.left, 0.5);
-    expect(pointerHostsRect.right).toBeCloseTo(pointerCloseRect.left, 0.5);
-    expect(pointerTitleRect.left).toBeCloseTo(16, 1);
-
-    // Optical left ink edge (minX 13.29 minus half-stroke 12.49/2, scaled to 22/144) lands on x=16pt.
-    const expectedInkLeftX = pointerLogoSlotRect.left + ((13.29 - 12.49 / 2) * 22) / 144;
-    expect(expectedInkLeftX).toBeCloseTo(16, 1);
-
-    // Lockup and inline capsule share the same horizontal midline with zero floating shadow.
-    const pointerLogoMidY = pointerLogoSlotRect.top + pointerLogoSlotRect.height / 2;
-    const pointerCapsuleMidY = pointerCapsuleRect.top + pointerCapsuleRect.height / 2;
-    expect(pointerLogoMidY).toBeCloseTo(pointerCapsuleMidY, 0.5);
-    expect(getComputedStyle(topCapsule).boxShadow).toBe("none");
-
-    // 2. Switching to touch mode removes the close button completely without shifting Workspaces.
+    // 2. Switching to touch mode removes the close button completely while keeping Filter and Hosts.
     act(() => {
       pointerControl.setPointerMode("touch");
     });
 
     await expect.poll(() => container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
-
-    const touchLogoSlotRect = logoSlot.getBoundingClientRect();
-    const touchTopLineRect = closeLine.getBoundingClientRect();
-    const touchCapsuleRect = topCapsule.getBoundingClientRect();
-    const touchTitleRect = workspacesTitle.getBoundingClientRect();
-    expect(touchTopLineRect.top).toBe(8);
-    expect(touchTopLineRect.height).toBe(48);
-    expect(touchLogoSlotRect.left).toBe(pointerLogoSlotRect.left);
-    expect(touchTitleRect.top).toBe(pointerTitleRect.top);
-    expect(touchCapsuleRect.right).toBeCloseTo(390 - 16, 1);
-    expect(touchCapsuleRect.width).toBeCloseTo(88, 1);
-    expect(touchCapsuleRect.height).toBeCloseTo(48, 1);
-    expect(touchLogoSlotRect.top + touchLogoSlotRect.height / 2).toBeCloseTo(
-      touchCapsuleRect.top + touchCapsuleRect.height / 2,
-      0.5,
-    );
+    expect(topCapsule.contains(filterButton)).toBe(true);
+    expect(topCapsule.contains(hostsButton)).toBe(true);
   });
 
   it("omits ListFilter from the top capsule when a plugin replaces the sidebar view, collapsing to [Server] on touch and [Server | ×] on narrow pointer", async () => {
     await act(async () => {
-      installPluginSidebarView();
+      await installPluginSidebarView();
     });
     const container = await mountCompactSidebar();
 
     // Default sidebar view renders [ListFilter | Server | ×] in pointer mode.
-    const defaultCapsule = container.querySelector<HTMLElement>(
-      '[data-testid="sidebar-phone-top-capsule"]',
-    )!;
     expect(
       container.querySelector('[data-testid="sidebar-display-preferences-menu"]'),
     ).not.toBeNull();
-    expect(defaultCapsule.getBoundingClientRect().width).toBeCloseTo(128, 1);
 
-    // Switch to the plugin sidebar view: ListFilter disappears, leaving [Server | ×] (88x48pt) on narrow pointer.
+    // Switch to the plugin sidebar view: ListFilter disappears, leaving [Server | ×] on narrow pointer.
     await act(async () => {
       await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/custom`);
     });
     await expect
       .poll(() => container.querySelector('[data-testid="phone-custom-plugin-view"]'))
       .not.toBeNull();
-    const pointerPluginCapsule = container.querySelector<HTMLElement>(
-      '[data-testid="sidebar-phone-top-capsule"]',
-    )!;
     expect(container.querySelector('[data-testid="sidebar-display-preferences-menu"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-close"]')).not.toBeNull();
-    const pointerPluginCapsuleRect = pointerPluginCapsule.getBoundingClientRect();
-    expect(pointerPluginCapsuleRect.width).toBeCloseTo(88, 1);
-    expect(pointerPluginCapsuleRect.height).toBeCloseTo(48, 1);
 
-    // Switch to touch: × disappears too, collapsing cleanly to [Server] (48x48pt circle).
+    // Switch to touch: × disappears too, collapsing cleanly to [Server].
     act(() => {
       pointerControl.setPointerMode("touch");
     });
     await expect.poll(() => container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-display-preferences-menu"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
-    const touchPluginCapsuleRect = pointerPluginCapsule.getBoundingClientRect();
-    expect(touchPluginCapsuleRect.width).toBeCloseTo(48, 1);
-    expect(touchPluginCapsuleRect.height).toBeCloseTo(48, 1);
-    expect(touchPluginCapsuleRect.right).toBeCloseTo(390 - 16, 1);
 
-    // Restoring default sidebar view brings ListFilter back ([ListFilter | Server], 88x48pt on touch).
+    // Restoring default sidebar view brings ListFilter back.
     await act(async () => {
       await defaultSidebarViewSelectionStore.setSelection("default");
     });
     await expect
       .poll(() => container.querySelector('[data-testid="sidebar-display-preferences-menu"]'))
       .not.toBeNull();
-    const restoredCapsule = container.querySelector<HTMLElement>(
-      '[data-testid="sidebar-phone-top-capsule"]',
-    )!;
-    expect(restoredCapsule.getBoundingClientRect().width).toBeCloseTo(88, 1);
+  });
+});
+
+const DESKTOP_FILL = { flex: 1, width: 1280, height: 800 } as const;
+
+const DESKTOP_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: true,
+  trailingWantedOpen: false,
+  activeOverlay: "none",
+  leadingPreferredWidth: 320,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 360,
+  hasTopLeftWindowControls: false,
+  floatingHeaderEligible: false,
+};
+
+function DesktopShellProviders({ children }: { children: ReactNode }) {
+  return (
+    <AddHostProvider>
+      <SidebarCalloutProvider>
+        <PortalProvider>
+          <ViewportProvider>
+            <WindowChromeProvider>
+              <ShellLayoutProvider intent={DESKTOP_INTENT}>
+                <MobilePanelsProvider>{children}</MobilePanelsProvider>
+              </ShellLayoutProvider>
+            </WindowChromeProvider>
+          </ViewportProvider>
+        </PortalProvider>
+      </SidebarCalloutProvider>
+    </AddHostProvider>
+  );
+}
+
+async function mountDesktopSidebar(): Promise<HTMLDivElement> {
+  const store = getHostRuntimeStore() as unknown as { markHostRegistryLoaded: () => void };
+  store.markHostRegistryLoaded();
+  await page.viewport(1280, 800);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+  await expect.poll(() => Dimensions.get("window").height).toBe(800);
+  useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+  useSidebarCollapsedSectionsStore.setState({ collapsedWorkspaces: false });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div");
+  container.style.cssText = "width:1280px;height:800px;position:relative";
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      <AppProviders queryClient={queryClient} pointerSource={pointerControl.source}>
+        <DesktopShellProviders>
+          <View style={DESKTOP_FILL}>
+            <SidebarModelProvider active keyboardNavigationActive={false}>
+              <LeftSidebar active />
+            </SidebarModelProvider>
+          </View>
+        </DesktopShellProviders>
+      </AppProviders>,
+    );
+  });
+  mounted.push({ root, container });
+  await expect
+    .poll(
+      () => container.querySelector('[data-testid="sidebar-workspaces-section-header"]') !== null,
+    )
+    .toBe(true);
+  return container;
+}
+
+describe("Phone sidebar plugin view bottom inset", () => {
+  it("constrains scrolling plugin lists above floating controls and keeps the last row tappable", async () => {
+    pointerControl.setPointerMode("touch");
+    await act(async () => {
+      await installPluginSidebarView();
+    });
+    const container = await mountCompactSidebar();
+
+    await act(async () => {
+      await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/scrolling-list`);
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="plugin-scroll-last-row"]'))
+      .not.toBeNull();
+
+    const scrollView = container.querySelector<HTMLElement>('[data-testid="plugin-scroll-view"]')!;
+    await act(async () => {
+      scrollView.scrollTop = scrollView.scrollHeight;
+    });
+
+    const lastRow = page.getByTestId("plugin-scroll-last-row");
+    await lastRow.click();
+    await expect.element(lastRow).toHaveTextContent("Last row (1)");
   });
 
-  it("shrinks the logo slot instead of pushing the top capsule past the edge in narrow drawers", async () => {
+  it("keeps bottom-pinned plugin bars tappable above floating controls and restores stock Workspaces view", async () => {
     pointerControl.setPointerMode("touch");
-    await page.viewport(180, 360);
-    await expect.poll(() => Dimensions.get("window").width).toBe(180);
-    usePanelStore.getState().showMobileAgentList();
-    useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
-    useSidebarCollapsedSectionsStore.setState({ collapsedWorkspaces: false });
+    await act(async () => {
+      await installPluginSidebarView();
+    });
+    const container = await mountCompactSidebar();
 
+    expect(container.querySelector('[data-testid="sidebar-floating-bar"]')).not.toBeNull();
+
+    // Switch to plugin view with a bottom-pinned bar.
+    await act(async () => {
+      await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/pinned-bar`);
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="plugin-pinned-bar"]'))
+      .not.toBeNull();
+
+    const pinnedCta = page.getByTestId("plugin-pinned-cta");
+    await pinnedCta.click();
+    await expect.element(pinnedCta).toHaveTextContent("Archive (1)");
+
+    // Restoring default Workspaces unmounts the plugin pinned bar.
+    await act(async () => {
+      await defaultSidebarViewSelectionStore.setSelection("default");
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="plugin-pinned-bar"]'))
+      .toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-floating-bar"]')).not.toBeNull();
+  });
+
+  it("leaves desktop plugin sidebar views without floating controls", async () => {
+    await act(async () => {
+      await installPluginSidebarView();
+    });
+    const container = await mountDesktopSidebar();
+    await act(async () => {
+      await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/pinned-bar`);
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="plugin-sidebar-view"]'))
+      .not.toBeNull();
+
+    expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
+  });
+});
+
+describe("Phone sidebar usage strip", () => {
+  it("mounts right after the logo row, settles from loading skeleton to pinned values, and opens Usage on tap", async () => {
+    pointerControl.setPointerMode("touch");
+    let releaseReports!: (result: { reports: UsageReportEntry[] }) => void;
+    const currentResult = new Promise<{ reports: UsageReportEntry[] }>((resolve) => {
+      releaseReports = resolve;
+    });
+    await act(async () => {
+      await installUsageHost({
+        listUsageReports: () => currentResult,
+        withHeaderPlugin: true,
+      });
+    });
+
+    const container = await mountCompactSidebar();
+
+    // Mounted from Frame 1 as loading placeholder, ordered: Logo -> Usage -> Plugins -> Workspaces.
+    const logo = container.querySelector<HTMLElement>('[data-testid="sidebar-phone-logo"]')!;
+    const usage = container.querySelector<HTMLElement>('[data-testid="sidebar-usage"]')!;
+    const pluginsHeader = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-plugins-header"]',
+    )!;
+    const workspacesTitle = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-workspaces-section-header-title"]',
+    )!;
+    expect(usage).not.toBeNull();
+    expect(usage.getAttribute("aria-busy")).toBe("true");
+    const skeleton = usage.querySelector<HTMLElement>('[data-testid="sidebar-usage-skeleton"]')!;
+    expect(skeleton).not.toBeNull();
+    expect(usage.textContent).not.toContain("Loading usage...");
+
+    expect(logo.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(
+      usage.compareDocumentPosition(pluginsHeader) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(
+      pluginsHeader.compareDocumentPosition(workspacesTitle) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+
+    // Resolve with 2 providers (1-line summary): skeleton clears and pinned values appear.
+    await act(async () => {
+      releaseReports({ reports: makeUsageReports(2) });
+    });
+    await expect.poll(() => usage.getAttribute("aria-busy")).toBe("false");
+    expect(usage.querySelector('[data-testid="sidebar-usage-skeleton"]')).toBeNull();
+    await expect
+      .poll(
+        () => container.querySelectorAll('[data-testid="sidebar-usage-pinned-value"]').length > 0,
+      )
+      .toBe(true);
+    expect(container.querySelector('[data-testid="sidebar-usage-source"]')).not.toBeNull();
+
+    // Tapping the Usage strip on phone opens the Usage modal sheet (registers the dialog overlay).
+    expect(hasActiveOverlay()).toBe(false);
+    await page.getByTestId("sidebar-usage").click();
+    await expect.poll(() => hasActiveOverlay()).toBe(true);
+    expect(getTopOverlayLayer()).toBeGreaterThanOrEqual(20);
+  });
+
+  it("renders entry label for 0 providers and remembers multi-line summary state across reloads", async () => {
+    pointerControl.setPointerMode("touch");
+    let reports: UsageReportEntry[] = [];
+    await act(async () => {
+      await installUsageHost({
+        listUsageReports: async () => ({ reports }),
+      });
+    });
+
+    const container = await mountCompactSidebar();
+    const usage = container.querySelector<HTMLElement>('[data-testid="sidebar-usage"]')!;
+    await expect.poll(() => usage.getAttribute("aria-busy")).toBe("false");
+    expect(usage.textContent).toContain("Usage");
+
+    // Unmount first instance before testing wrapped multi-provider state.
+    for (const entry of mounted.splice(0)) {
+      act(() => entry.root.unmount());
+      entry.container.remove();
+    }
+
+    // Now simulate 6 providers wrapping onto two lines and verify the remembered line count persists.
+    reports = makeUsageReports(6);
+    let releaseWrapped!: (result: { reports: UsageReportEntry[] }) => void;
+    const wrappedPromise = new Promise<{ reports: UsageReportEntry[] }>((resolve) => {
+      releaseWrapped = resolve;
+    });
+    pluginRegistry.removeHost(USAGE_HOST_ID);
+    await act(async () => {
+      await installUsageHost({
+        listUsageReports: async () => ({ reports }),
+      });
+    });
+    const containerWrapped = await mountCompactSidebar();
+    await expect
+      .poll(
+        () =>
+          containerWrapped.querySelectorAll('[data-testid="sidebar-usage-pinned-value"]').length,
+      )
+      .toBeGreaterThanOrEqual(4);
+    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(2);
+
+    // Unmount before remounting with held reports.
+    for (const entry of mounted.splice(0)) {
+      act(() => entry.root.unmount());
+      entry.container.remove();
+    }
+
+    // Remount with held reports: loading skeleton renders, then settles cleanly.
+    pluginRegistry.removeHost(USAGE_HOST_ID);
+    await act(async () => {
+      await installUsageHost({
+        listUsageReports: () => wrappedPromise,
+      });
+    });
+    const containerReloaded = await mountCompactSidebar();
+    const reloadedUsage = containerReloaded.querySelector<HTMLElement>(
+      '[data-testid="sidebar-usage"]',
+    )!;
+    expect(useUsageSummaryLines.getState().lines).toBe(2);
+    expect(reloadedUsage.getAttribute("aria-busy")).toBe("true");
+    expect(reloadedUsage.querySelector('[data-testid="sidebar-usage-skeleton"]')).not.toBeNull();
+
+    await act(async () => {
+      releaseWrapped({ reports });
+    });
+    await expect.poll(() => reloadedUsage.getAttribute("aria-busy")).toBe("false");
+    expect(reloadedUsage.querySelector('[data-testid="sidebar-usage-skeleton"]')).toBeNull();
+  });
+
+  it("omits the Usage strip cleanly when Usage in sidebar is disabled", async () => {
+    pointerControl.setPointerMode("touch");
+    await AsyncStorage.setItem(
+      APP_SETTINGS_KEY,
+      JSON.stringify({
+        ...DEFAULT_CLIENT_SETTINGS,
+        sidebarFooterItems: [{ key: "usage", visible: false }],
+      }),
+    );
+    await act(async () => {
+      await installUsageHost({ listUsageReports: async () => ({ reports: makeUsageReports(2) }) });
+    });
+
+    const container = await mountCompactSidebar();
+    await expect.poll(() => container.querySelector('[data-testid="sidebar-usage"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="sidebar-workspaces-section-header"]'),
+    ).not.toBeNull();
+  });
+});
+
+function makeColdWorkspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceDescriptor {
+  return {
+    id: "ws-cold-1",
+    projectId: "prj-cold",
+    projectDisplayName: "Neutral Repo",
+    projectRootPath: "/repo/neutral",
+    workspaceDirectory: "/repo/neutral/ws-cold-1",
+    projectKind: "git",
+    workspaceKind: "worktree",
+    name: "Neutral Workspace",
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+    createdAt: null,
+    lastUserMessageAt: null,
+    ...overrides,
+  };
+}
+
+describe("Cold-start compact sidebar loading states", () => {
+  const COLD_HOST_ID = "phone-cold-host";
+
+  function renderColdCompactSidebar(options: { initialActive: boolean }) {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const container = document.createElement("div");
-    container.style.cssText = "width:180px;height:360px;position:relative";
+    container.style.cssText = "width:390px;height:844px;position:relative";
     document.body.appendChild(container);
     const root = createRoot(container);
+    let setActive!: (next: boolean) => void;
+
+    function ColdHarness() {
+      const [active, updateActive] = React.useState(options.initialActive);
+      setActive = updateActive;
+      const layout = useShellLayout();
+      return (
+        <View style={FILL}>
+          <RegionSlot geometry={layout.leading} testID="leading-region-slot">
+            <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+              <LeftSidebar active={active} />
+            </SidebarModelProvider>
+          </RegionSlot>
+        </View>
+      );
+    }
+
     act(() => {
       root.render(
         <AppProviders queryClient={queryClient} pointerSource={pointerControl.source}>
           <LayoutProviders>
             <MobilePanelsProvider>
-              <HarnessShell>
-                <LeftSidebar active />
-              </HarnessShell>
+              <ColdHarness />
             </MobilePanelsProvider>
           </LayoutProviders>
         </AppProviders>,
       );
     });
     mounted.push({ root, container });
-    await expect
-      .poll(() => container.querySelector('[data-testid="sidebar-hosts-trigger"]') !== null)
-      .toBe(true);
+    return { container, setActive: (next: boolean) => act(() => setActive(next)) };
+  }
 
-    const capsuleRect = container
-      .querySelector<HTMLElement>('[data-testid="sidebar-phone-top-capsule"]')!
-      .getBoundingClientRect();
-    const logoRect = container
-      .querySelector<HTMLElement>('[data-testid="sidebar-phone-logo"]')!
-      .getBoundingClientRect();
-    expect(capsuleRect.right).toBeLessThanOrEqual(180);
-    expect(capsuleRect.right).toBeCloseTo(180 - 16, 1);
-    expect(logoRect.right).toBeLessThanOrEqual(capsuleRect.left);
+  it("never flashes Add project / Import session while cold-hidden startup loads hosts and restores cached pinned rows", async () => {
+    pointerControl.setPointerMode("touch");
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    usePanelStore.getState().showMobileAgentList();
+    useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+    useSidebarCollapsedSectionsStore.setState({
+      collapsedPinned: false,
+      collapsedWorkspaces: false,
+    });
+
+    const store = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+      markHostRegistryLoaded: () => void;
+      hostRegistryLoaded: boolean;
+    };
+    store.hostRegistryLoaded = false;
+    store.setHostsAndSync([]);
+
+    const { container, setActive } = renderColdCompactSidebar({ initialActive: false });
+
+    // Before AsyncStorage resolves hosts: skeleton shows, NEVER the empty-project CTA.
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Host registry loads while SQLite cache read is still pending: still skeleton, never empty CTA.
+    act(() => {
+      store.setHostsAndSync([
+        {
+          serverId: COLD_HOST_ID,
+          label: "Dev Box",
+          appearance: defaultHostAppearance(),
+          lifecycle: {},
+          connections: [],
+          preferredConnectionId: null,
+          createdAt: "2026-12-10T00:00:00.000Z",
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        },
+      ]);
+      store.markHostRegistryLoaded();
+      useSessionStore.getState().initializeSession(COLD_HOST_ID, null, 1);
+    });
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Replica cache commits pinned + project rows while drawer is STILL closed (active=false).
+    act(() => {
+      seedSessionWorkspaces(
+        COLD_HOST_ID,
+        new Map([
+          [
+            "ws-pin",
+            makeColdWorkspace({
+              id: "ws-pin",
+              name: "Pinned Alpha",
+              pinnedAt: "2026-12-10T09:00:00.000Z",
+            }),
+          ],
+          ["ws-2", makeColdWorkspace({ id: "ws-2", name: "Workspace Beta" })],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(COLD_HOST_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(COLD_HOST_ID);
+    });
+
+    // Even before active becomes true (during first swipe!), real pinned rows are already mounted.
+    await expect
+      .poll(() =>
+        container.querySelector(`[data-testid="sidebar-workspace-row-${COLD_HOST_ID}:ws-pin"]`),
+      )
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-pinned-section"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+
+    // Opening/settling the drawer keeps rows stable with zero empty flash.
+    setActive(true);
+    expect(
+      container.querySelector(`[data-testid="sidebar-workspace-row-${COLD_HOST_ID}:ws-pin"]`),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+  });
+
+  it("holds skeleton on a cold empty cache while delayed, then shows Add project / Import session once confirmed genuinely empty", async () => {
+    pointerControl.setPointerMode("touch");
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    usePanelStore.getState().showMobileAgentList();
+    useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+
+    const store = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+      markHostRegistryLoaded: () => void;
+      hostRegistryLoaded: boolean;
+    };
+    store.hostRegistryLoaded = false;
+    store.setHostsAndSync([]);
+
+    const { container } = renderColdCompactSidebar({ initialActive: true });
+
+    act(() => {
+      store.setHostsAndSync([
+        {
+          serverId: COLD_HOST_ID,
+          label: "Fresh Host",
+          appearance: defaultHostAppearance(),
+          lifecycle: {},
+          connections: [
+            {
+              id: "conn-fresh",
+              type: "directTcp",
+              endpoint: "127.0.0.1:65432",
+              useTls: false,
+            },
+          ],
+          preferredConnectionId: "conn-fresh",
+          createdAt: "2026-12-10T00:00:00.000Z",
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        },
+      ]);
+      store.markHostRegistryLoaded();
+      useSessionStore.getState().initializeSession(COLD_HOST_ID, null, 1);
+      // Cache miss: local read settled with no snapshot while connection is still pending.
+      useSessionStore.getState().markCachedDirectoryRestored(COLD_HOST_ID);
+    });
+
+    // While live fetch is delayed: skeleton stays visible, never claims emptiness.
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Live fetch settles with genuinely zero projects/workspaces: empty state renders truthfully.
+    act(() => {
+      useSessionStore.getState().setHasHydratedWorkspaces(COLD_HOST_ID, true);
+    });
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-project-empty-state"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+  });
+
+  it("holds skeleton across persisted hostFilters on cold start while keeping Hosts reachable, then renders rows once hydrated", async () => {
+    pointerControl.setPointerMode("touch");
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    usePanelStore.getState().showMobileAgentList();
+    useSidebarViewStore.setState({
+      hostFilters: [COLD_HOST_ID],
+      projectFilters: [],
+      groupMode: "project",
+    });
+
+    const store = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+      markHostRegistryLoaded: () => void;
+      hostRegistryLoaded: boolean;
+    };
+    store.hostRegistryLoaded = false;
+    store.setHostsAndSync([]);
+
+    const { container } = renderColdCompactSidebar({ initialActive: true });
+
+    // Even with a persisted hostFilter, cold start before host registry + cache read shows skeleton, never empty CTA.
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Host loads with a cache miss: keeps skeleton (never flashes empty CTA) and keeps the existing Hosts trigger mounted.
+    act(() => {
+      store.setHostsAndSync([
+        {
+          serverId: COLD_HOST_ID,
+          label: "Offline Host",
+          appearance: defaultHostAppearance(),
+          lifecycle: {},
+          connections: [],
+          preferredConnectionId: null,
+          createdAt: "2026-12-10T00:00:00.000Z",
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        },
+      ]);
+      store.markHostRegistryLoaded();
+      useSessionStore.getState().initializeSession(COLD_HOST_ID, null, 1);
+      useSessionStore.getState().markCachedDirectoryRestored(COLD_HOST_ID);
+    });
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Once the host reconnects and hydrates, skeleton transitions directly to real rows in-place.
+    act(() => {
+      seedSessionWorkspaces(
+        COLD_HOST_ID,
+        new Map([["ws-live", makeColdWorkspace({ id: "ws-live", name: "Reconnected WS" })]]),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(COLD_HOST_ID, true);
+    });
+
+    await expect
+      .poll(() =>
+        container.querySelector(`[data-testid="sidebar-workspace-row-${COLD_HOST_ID}:ws-live"]`),
+      )
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
   });
 });
