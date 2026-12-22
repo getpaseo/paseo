@@ -65,3 +65,10 @@ export function resolveViewportClearance(input: {
 }): number {
   return Math.max(0, input.windowHeight - input.windowBottomInset - input.viewportBottom);
 }
+
+export function resolveBottomClearance(
+  viewport: number,
+  input: { localClearance?: number; bottomClearance?: number },
+) {
+  return input.bottomClearance ?? viewport + (input.localClearance ?? 0);
+}

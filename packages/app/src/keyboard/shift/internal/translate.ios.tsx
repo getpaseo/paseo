@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, type ReactNode, type Ref } from "react";
+import { useContext, useEffect, useMemo, useRef, type Ref } from "react";
 import { Animated, useAnimatedValue, View, type ViewProps } from "react-native";
 import { useKeyboardAnimation } from "react-native-keyboard-controller";
 import {
@@ -9,18 +9,7 @@ import {
 } from "./context";
 import { useKeyboardTranslationScope } from "./measure";
 import { resolveKeyboardLift } from "./policy";
-
-interface KeyboardTranslateViewProps extends ViewProps {
-  children: ReactNode;
-  enabled?: boolean;
-  /** Space below the view's resting position that the keyboard may fill before the view moves. */
-  bottomClearance?: number;
-  /**
-   * Distance the view rises beyond the keyboard's overlap of the safe area, so content
-   * resting on the safe-area boundary keeps this gap above the open keyboard.
-   */
-  keyboardGap?: number;
-}
+import type { KeyboardTranslateViewProps } from "./translate-props";
 
 /**
  * The view the native driver moves. Animated renders a driven transform from its JS-side
@@ -46,12 +35,16 @@ const DrivenFrame = Animated.createAnimatedComponent(RestingFrame);
 export function KeyboardTranslateView({
   children,
   enabled = true,
-  bottomClearance: localClearance = 0,
+  localClearance,
+  bottomClearance: resolvedClearance,
   keyboardGap = 0,
   style,
   ...props
 }: KeyboardTranslateViewProps) {
-  const bottomClearance = useBottomClearance(localClearance);
+  const bottomClearance = useBottomClearance({
+    localClearance,
+    bottomClearance: resolvedClearance,
+  });
   const { windowBottomInset } = useKeyboardShift();
   const { height, progress } = useKeyboardAnimation();
   // Mirrors resolveKeyboardLift on the native driver: `overlap` is the negated shift.

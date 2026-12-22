@@ -297,7 +297,7 @@ export function ComposerDock({
             fullscreen ? dockStyles.surface : [dockStyles.centered, { maxWidth: contentMaxWidth }]
           }
           enabled={!fullscreen}
-          bottomClearance={centeredClearance.value}
+          localClearance={centeredClearance.value}
           onLayout={centeredClearance.measureForm}
         >
           <ComposerViewportContent

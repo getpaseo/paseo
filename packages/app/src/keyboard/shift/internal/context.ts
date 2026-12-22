@@ -1,3 +1,4 @@
+import { resolveBottomClearance } from "./policy";
 import { createContext, useContext } from "react";
 import type { View } from "react-native";
 import type { SharedValue } from "react-native-reanimated";
@@ -61,6 +62,9 @@ export function useKeyboardShift(): KeyboardShiftContextValue {
   return context;
 }
 
-export function useBottomClearance(localClearance: number): number {
-  return useContext(KeyboardViewportClearance) + localClearance;
+export function useBottomClearance(input: {
+  localClearance?: number;
+  bottomClearance?: number;
+}): number {
+  return resolveBottomClearance(useContext(KeyboardViewportClearance), input);
 }

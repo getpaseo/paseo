@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   shouldReconcileHiddenKeyboardEnd,
   resolveKeyboardLift,
+  resolveBottomClearance,
   resolveViewportClearance,
   resolveKeyboardShift,
   reserveKeyboardLayoutShift,
@@ -166,4 +167,15 @@ it("measures panes from the window safe edge even inside a host that consumed th
   expect(lift(976)).toBe(312);
   expect(lift(600)).toBe(0);
   expect(lift(720)).toBe(56);
+});
+
+it("replays an anchor's lift without adding the portal viewport clearance", () => {
+  const anchor = {
+    enabled: true,
+    keyboardGap: 16,
+    bottomClearance: resolveBottomClearance(100, { localClearance: 20 }),
+  };
+  expect(anchor.bottomClearance).toBe(120);
+  const replay = resolveBottomClearance(100, anchor);
+  expect(resolveKeyboardLift({ ...anchor, bottomClearance: replay, shift: 296 })).toBe(192);
 });
