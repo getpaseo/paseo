@@ -926,7 +926,6 @@
               "server/connected-hosts/link.test.ts",
               "server/daemon-e2e/acp-child-exit-recovery.e2e.test.ts",
               "server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts",
-              "server/daemon-e2e/agent-message-behaviors.test.ts",
               "server/daemon-e2e/agent-rpc-durability.e2e.test.ts",
               "server/daemon-e2e/agent-unarchive.e2e.test.ts",
               "server/daemon-e2e/checkout-diff-content.e2e.test.ts",

@@ -791,6 +791,7 @@ async function assemblePaseoDaemon({
     }),
     builtinPlugins: resolveBuiltinPluginLoader(dependencies),
     settingsDirectory: path.join(config.paseoHome, "plugin-settings"),
+    dataDirectory: path.join(config.paseoHome, "plugin-data"),
     onRequiredPluginFailure: ({ pluginId, reason }) => {
       const message = `Required plugin "${pluginId}" stopped unexpectedly (${reason}). Stopping daemon to fail closed. Fix the plugin, or clear the required flag with "paseo plugin unrequire ${pluginId} --offline" or in config.json.`;
       logger.fatal({ pluginId, reason }, message);
@@ -1330,11 +1331,18 @@ async function assemblePaseoDaemon({
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),
     );
   };
+  const forgetWhatCredentialsProduced = (providers: readonly AgentProvider[]) => {
+    for (const provider of providers) agentManager.invalidateProviderAvailability(provider);
+    pluginRuntime.invalidateUsageForProviders(providers);
+  };
+  const unsubscribeInstanceSecrets = providerSnapshotManager.onInstanceSecretsChanged(
+    forgetWhatCredentialsProduced,
+  );
   const unsubscribeAuthenticationProviders =
     pluginRuntime.authentication?.subscribe((sourceId) => {
-      const providers = providerSnapshotManager.invalidateAuthenticationSource(sourceId);
-      for (const provider of providers) agentManager.invalidateProviderAvailability(provider);
-      pluginRuntime.invalidateUsageForProviders(providers);
+      forgetWhatCredentialsProduced(
+        providerSnapshotManager.invalidateAuthenticationSource(sourceId),
+      );
     }) ?? (() => {});
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);
@@ -2546,6 +2554,7 @@ async function assemblePaseoDaemon({
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
       unsubscribeAuthenticationProviders();
+      unsubscribeInstanceSecrets();
       unsubscribePluginProviders();
       unsubscribeServiceTunnelStatus();
       await mcpServer.stop().catch(() => undefined);
@@ -2584,6 +2593,7 @@ async function assemblePaseoDaemon({
       // that is still open. Plugins themselves are stopped once every session
       // they serve has been closed, further down.
       unsubscribeAuthenticationProviders();
+      unsubscribeInstanceSecrets();
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
       unsubscribeRunningAgentInvalidation();

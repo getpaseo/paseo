@@ -180,6 +180,7 @@ import {
   toPluginAccount,
 } from "./plugins/access-audit.js";
 import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "./authorization/index.js";
+import type { PluginServerHost } from "@getpaseo/plugin/server";
 import type { PluginScopedSessionIdentity } from "./plugins/runtime.js";
 import type { PluginRpcCaller } from "./plugins/index.js";
 import type { PluginNotificationDelivery } from "./plugins/notifications.js";
@@ -942,6 +943,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly pluginSockets = new WeakMap<WebSocketLike, PluginSocketRegistration>();
   private readonly pluginSocketCleanup = new WeakMap<WebSocketLike, () => void>();
   private readonly serverId: string;
+  private readonly hostLabel: string;
   private readonly daemonVersion: string;
   private readonly daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   private readonly agentManager: AgentManager;
@@ -1298,9 +1300,10 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceAutoName = workspaceAutoName;
     this.downloadTokenStore = downloadTokenStore;
     this.paseoHome = paseoHome;
+    this.hostLabel = getHostName();
     this.connectedHosts = new ConnectedHosts({
       home: paseoHome,
-      self: { serverId, label: getHostName(), version: this.daemonVersion },
+      self: { serverId, label: this.hostLabel, version: this.daemonVersion },
       logger: logger.child({ module: "connected-hosts" }),
     });
     this.passwordStore = this.resolvePasswordStore(auth, daemonConfigStore);
@@ -1687,6 +1690,10 @@ export class VoiceAssistantWebSocketServer {
       this.incrementRuntimeCounter("relayExternalSocketAttached");
     }
     await this.attachSocket(ws, undefined, metadata, false, admission, initialHello);
+  }
+
+  public describeHost(): PluginServerHost {
+    return { id: this.serverId, label: this.hostLabel };
   }
 
   public async attachPluginSocket(

@@ -471,6 +471,41 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     ).toEqual(["fast_mode"]);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "fingerprints the installation a profile would launch, and settings.json, without running it",
+    async () => {
+      const configDir = await createClaudeConfigDir({});
+      const daemonBin = await createClaudeConfigDir({});
+      const profileBin = await createClaudeConfigDir({});
+      const ran = path.join(configDir, "ran");
+      const install = (dir: string, release: string) =>
+        fs.writeFile(path.join(dir, "claude"), `#!/bin/sh\n: > "${ran}" # ${release}\n`, {
+          mode: 0o755,
+        });
+      await install(daemonBin, "1");
+      await install(profileBin, "1");
+      vi.stubEnv("PATH", daemonBin);
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        runtimeSettings: { env: { PATH: profileBin, CLAUDE_CONFIG_DIR: configDir } },
+      });
+      const read = () => client.getCatalogBinaryFingerprint();
+
+      const first = await read();
+      expect(first).toBeDefined();
+      await install(daemonBin, "2 on the daemon PATH");
+      expect(await read()).toBe(first);
+
+      await install(profileBin, "2 on the profile PATH");
+      const upgraded = await read();
+      expect(upgraded).not.toBe(first);
+
+      await fs.writeFile(path.join(configDir, "settings.json"), '{"theme":"dark"}');
+      expect(await read()).not.toBe(upgraded);
+      await expect(fs.stat(ran)).rejects.toThrow("ENOENT");
+    },
+  );
+
   it("ignores stale overlapping discovery probes when resolving version and active catalog", async () => {
     const configDir = await createClaudeConfigDir({});
     let resolveFirst!: (value: Awaited<ReturnType<typeof discoverClaudeModels>>) => void;

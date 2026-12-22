@@ -339,10 +339,11 @@ describe("Session hot-path optimizations", () => {
     };
     const internals = session as unknown as {
       buildProjectPlacementForWorkspace: () => Promise<typeof placement>;
-      listAgentPayloads: () => Promise<AgentSnapshotPayload[]>;
+      agentDirectory: { listCandidates: () => Promise<unknown[]> };
     };
     internals.buildProjectPlacementForWorkspace = async () => placement;
-    internals.listAgentPayloads = async () => snapshots;
+    internals.agentDirectory.listCandidates = async () =>
+      snapshots.map((agent) => ({ ...agent, snapshot: () => agent }));
 
     // Collect all pages with limit=7 sorted by updated_at desc
     const collectedIds: string[] = [];
