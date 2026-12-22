@@ -54,6 +54,15 @@ $env:PASEO_CORS_ORIGINS = "*"
 # dev at real data), we DON'T touch your config.json — only the managed home gets
 # its daemon config seeded below, so we never rewrite a production config.
 $DevStateDir = "$DesktopDir\.dev"
+# PASEO_DEV_HOME picks the dev home in any shell, including an agent shell. Otherwise a Paseo
+# agent's PASEO_HOME is inherited from the daemon running it. Using that home would point dev at
+# live state and can restart the daemon the agent runs on.
+if ($env:PASEO_DEV_HOME) {
+    $env:PASEO_HOME = $env:PASEO_DEV_HOME
+} elseif ($env:PASEO_AGENT_ID -and $env:PASEO_HOME) {
+    [Console]::Error.WriteLine("Ignoring PASEO_HOME inherited from the Paseo agent's daemon. Set PASEO_DEV_HOME to choose a home.")
+    Remove-Item Env:PASEO_HOME -ErrorAction SilentlyContinue
+}
 if (-not $env:PASEO_HOME) {
     $env:PASEO_HOME = "$DevStateDir\paseo-home"
     $PaseoHomeManaged = $true
