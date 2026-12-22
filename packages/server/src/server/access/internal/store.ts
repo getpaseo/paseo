@@ -78,6 +78,17 @@ export interface ResolvedDeviceCredential {
   account: ResolvedAccountRecord;
 }
 
+/** A working credential that another account's enrollment took the key from. */
+interface ReplacedCredential {
+  credentialId: string;
+  accountId: string;
+}
+
+interface UpsertedCredential {
+  credential: AccessCredentialSummary;
+  replaced: ReplacedCredential | null;
+}
+
 export type InviteRedemptionResult =
   | {
       kind: "redeemed";
@@ -404,7 +415,7 @@ export class AccessStore {
         if (!account) {
           throw new AccessError("account_revoked", "Account is revoked or missing");
         }
-        enrolledCredential = this.upsertDeviceCredentialInTx(sql, {
+        ({ credential: enrolledCredential } = this.upsertDeviceCredentialInTx(sql, {
           accountId: account.id,
           alg: input.enrollCallerDevice.alg,
           publicKeyB64: input.enrollCallerDevice.publicKeyB64,
@@ -412,7 +423,7 @@ export class AccessStore {
           clientType: input.enrollCallerDevice.clientType,
           nowIso,
           allowReassignAccount: false,
-        });
+        }));
       }
 
       return {
@@ -896,14 +907,14 @@ export class AccessStore {
     publicKeyB64: string;
     label: string;
     clientType: string;
-  }): { account: ResolvedAccountRecord; credential: AccessCredentialSummary } {
+  }): UpsertedCredential & { account: ResolvedAccountRecord } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
       const ownerRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = 'owner'`);
       if (!ownerRow || ownerRow.revoked_at !== null) {
         throw new AccessError("account_revoked", "Owner account is unavailable");
       }
-      const credential = this.upsertDeviceCredentialInTx(sql, {
+      const { credential, replaced } = this.upsertDeviceCredentialInTx(sql, {
         accountId: "owner",
         alg: input.alg,
         publicKeyB64: input.publicKeyB64,
@@ -912,10 +923,7 @@ export class AccessStore {
         nowIso,
         allowReassignAccount: true,
       });
-      return {
-        account: toResolvedAccount(ownerRow),
-        credential,
-      };
+      return { account: toResolvedAccount(ownerRow), credential, replaced };
     });
   }
 
@@ -1039,7 +1047,7 @@ export class AccessStore {
           createdAccount = true;
         }
 
-        const credential = this.upsertDeviceCredentialInTx(sql, {
+        const { credential } = this.upsertDeviceCredentialInTx(sql, {
           accountId: accountRow.id,
           alg: input.alg,
           publicKeyB64: input.publicKeyB64,
@@ -1093,13 +1101,14 @@ export class AccessStore {
       nowIso: string;
       allowReassignAccount: boolean;
     },
-  ): AccessCredentialSummary {
+  ): UpsertedCredential {
     const existing = sql.get<CredentialRow>(
       "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
         "FROM device_credentials WHERE public_key_b64 = ?",
       input.publicKeyB64,
     );
 
+    let replaced: ReplacedCredential | null = null;
     if (existing) {
       if (existing.revoked_at === null && existing.account_id === input.accountId) {
         sql.run(
@@ -1110,10 +1119,13 @@ export class AccessStore {
           existing.id,
         );
         return {
-          ...toCredentialSummary(existing),
-          label: input.label,
-          clientType: input.clientType,
-          lastUsedAt: input.nowIso,
+          credential: {
+            ...toCredentialSummary(existing),
+            label: input.label,
+            clientType: input.clientType,
+            lastUsedAt: input.nowIso,
+          },
+          replaced: null,
         };
       }
       if (
@@ -1127,6 +1139,9 @@ export class AccessStore {
         );
       }
       // Replace revoked or reassigned credential row cleanly under UNIQUE(public_key_b64).
+      if (existing.revoked_at === null) {
+        replaced = { credentialId: existing.id, accountId: existing.account_id };
+      }
       sql.run("DELETE FROM device_credentials WHERE id = ?", existing.id);
     }
 
@@ -1145,15 +1160,18 @@ export class AccessStore {
     );
 
     return {
-      id,
-      accountId: input.accountId,
-      alg: input.alg,
-      publicKeyB64: input.publicKeyB64,
-      label: input.label,
-      clientType: input.clientType,
-      createdAt: input.nowIso,
-      lastUsedAt: input.nowIso,
-      revokedAt: null,
+      credential: {
+        id,
+        accountId: input.accountId,
+        alg: input.alg,
+        publicKeyB64: input.publicKeyB64,
+        label: input.label,
+        clientType: input.clientType,
+        createdAt: input.nowIso,
+        lastUsedAt: input.nowIso,
+        revokedAt: null,
+      },
+      replaced,
     };
   }
 }

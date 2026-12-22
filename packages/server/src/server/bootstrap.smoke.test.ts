@@ -1171,7 +1171,8 @@ describe("paseo daemon bootstrap", () => {
 
   test("a failed startup keeps the resumes it had not started for the next start", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-resume-rollback-"));
-    onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true }));
+    // The resumed agents start git here, and Windows cannot remove the folder until it exits.
+    onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true, maxRetries: 10 }));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const agentStoragePath = path.join(paseoHome, "agents");
     const createdAt = "2026-07-31T00:00:00.000Z";
