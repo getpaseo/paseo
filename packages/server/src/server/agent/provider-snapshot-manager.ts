@@ -1787,6 +1787,11 @@ export class ProviderSnapshotManager {
         timeoutMs: this.refreshTimeoutMs,
         signal: this.stopped.signal,
         operation: async (context) => {
+          context.onCatalogChanged = async () => {
+            if (!this.destroyed && this.providerClients[provider] === client) {
+              await this.refreshAllTargets([provider], "background");
+            }
+          };
           const availability = await context.runActivity("availability", () =>
             raceProviderRefreshAbort(
               context.signal,

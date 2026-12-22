@@ -4000,3 +4000,34 @@ test.each([
     await session.close();
   }
 });
+
+test("requests one background catalog read when an owned server replaces bundled models", async () => {
+  const harness = new V2Harness();
+  Object.assign(harness.connection, { owned: true });
+  harness.api.model.list = async () => ({ location: harness.info.location, data: [] });
+  harness.api.provider.list = async () => ({
+    location: harness.info.location,
+    data: [{ id: "test", name: "Test", activation: "enabled", package: "test" }],
+  });
+  const client = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: harness.runtime,
+  });
+  const onCatalogChanged = vi.fn(async () => {});
+  const context = {
+    signal: new AbortController().signal,
+    runActivity: <T>(_name: string, run: () => Promise<T>) => run(),
+    onCatalogChanged,
+  };
+  try {
+    await client.fetchCatalog({ scope: "global", force: false }, context);
+    await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/project", force: false }, context);
+    expect(onCatalogChanged).not.toHaveBeenCalled();
+    harness.push({ type: "models-dev.refreshed", created: Date.now(), data: {} } as Parameters<
+      V2Harness["push"]
+    >[0]);
+    await expect.poll(() => onCatalogChanged.mock.calls.length, { timeout: 3500 }).toBe(1);
+  } finally {
+    await client.shutdown();
+  }
+});

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { OpenCodeV2Session } from "./session.js";
 import { V2_CAPABILITIES } from "./capabilities.js";
 import { controls, permissionRules, applyResumeOverrides } from "./configuration.js";
@@ -76,6 +77,7 @@ export class OpenCodeV2AgentClient implements AgentClient {
   readonly provider = "opencode";
   readonly capabilities: AgentCapabilityFlags;
   private readonly runtime: Pick<V2Runtime, "acquire" | "shutdown">;
+  private readonly watchedCatalogs = new WeakSet<V2Connection["client"]>();
   private readonly connections = new Map<string, V2Connection>();
   constructor(private readonly options: V2AgentOptions) {
     const bridge = options.bridge;
@@ -92,11 +94,40 @@ export class OpenCodeV2AgentClient implements AgentClient {
   async shutdown() {
     await this.runtime.shutdown();
   }
+  // A new server can serve its bundled models before the models.dev refresh.
+  // Never block discovery or force a location reload in response to that refresh.
+  private async watchCatalog(connection: V2Connection, refresh: () => Promise<void>) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+    void connection.exited.then(() => controller.abort());
+    try {
+      for await (const event of connection.client.event.subscribe({ signal })) {
+        if (event.type !== "models-dev.refreshed") continue;
+        // Locations apply the new models shortly after the server announces them.
+        await delay(2000, undefined, { signal, ref: false });
+        await refresh();
+        return;
+      }
+    } catch (error) {
+      if (!signal.aborted)
+        this.options.logger.debug({ err: error }, "OpenCode catalog watch ended");
+    } finally {
+      controller.abort();
+    }
+  }
   async fetchCatalog(options: FetchCatalogOptions, context?: ProviderRefreshContext) {
     const connection = await this.runtime.acquire({
       fresh: options.force,
       signal: context?.signal,
     });
+    if (
+      connection.owned &&
+      context?.onCatalogChanged &&
+      !this.watchedCatalogs.has(connection.client)
+    ) {
+      this.watchedCatalogs.add(connection.client);
+      void this.watchCatalog(connection, context.onCatalogChanged);
+    }
     const location = {
       directory: options.scope === "workspace" ? options.cwd : resolveOpenCodeHomeDir(),
     };

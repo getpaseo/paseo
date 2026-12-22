@@ -1030,6 +1030,8 @@ export type FetchCatalogOptions = { providerOptions?: ProviderOptions } & (
 );
 
 export interface ProviderRefreshContext {
+  /** A provider has replaced the catalogue served during discovery. */
+  onCatalogChanged?(): Promise<void>;
   readonly signal: AbortSignal;
   /** Track an upstream operation so timeout errors identify the work still pending. */
   runActivity<T>(name: string, operation: () => Promise<T>): Promise<T>;
