@@ -83,6 +83,9 @@ async function listedIds(includeBackground: BackgroundVisibility): Promise<strin
 
 test("paging candidates only project the selected stored row, once per request", async () => {
   const rows = await directory.listCandidates({ includeBackground: true });
+  expect(rows).toContainEqual(
+    expect.objectContaining({ workspaceId: "open", archivedAt: undefined }),
+  );
   expect(projected).toEqual([]);
   const row = rows.find((candidate) => "stored" in candidate && candidate.stored.id === "visible")!;
   expect(candidateSnapshot(row)).toBe(candidateSnapshot(row));

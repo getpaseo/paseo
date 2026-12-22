@@ -3459,6 +3459,75 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
   ]);
 });
 
+test("fetch_agent_history_request pages tied archives from an unavailable provider", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+
+  const historyCwd = path.resolve("/tmp/history");
+  const project = createPersistedProjectRecord({
+    projectId: "proj-history",
+    rootPath: historyCwd,
+    kind: "non_git",
+    displayName: "history",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-history",
+    projectId: project.projectId,
+    cwd: historyCwd,
+    kind: "directory",
+    displayName: "history",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+    archivedAt: "2026-03-02T12:00:00.000Z",
+  });
+
+  const records = ["c", "b", "a"].map((id) => ({
+    id,
+    provider: "codex",
+    workspaceId: workspace.workspaceId,
+    cwd: historyCwd,
+    createdAt: workspace.createdAt,
+    updatedAt: workspace.updatedAt,
+    archivedAt: workspace.archivedAt,
+    labels: {},
+    lastStatus: "idle" as const,
+  }));
+  const session = createSessionForWorkspaceTests({
+    agentStorage: { listAll: async () => records },
+  });
+  session.updateClientCapabilities({ [CLIENT_CAPS.projectlessWorkspaces]: true });
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  session.projectRegistry.get = async () => project;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    workspace,
+  ];
+  session.workspaceRegistry.get = async () => workspace;
+  async function page(cursor?: string) {
+    await session.handleMessage({
+      type: "fetch_agent_history_request",
+      requestId: cursor ?? "first",
+      page: { limit: 2, cursor },
+      sort: [{ key: "archived_at", direction: "desc" }],
+    });
+    const response = emitted.pop();
+    if (response?.type !== "fetch_agent_history_response") throw Error(JSON.stringify(response));
+    return response.payload;
+  }
+  const first = await page();
+  expect(first.entries.map(({ agent }) => agent.id)).toEqual(["a", "b"]);
+  expect(first.entries.every(({ agent }) => agent.providerUnavailable)).toBe(true);
+  expect(first.pageInfo.hasMore).toBe(true);
+  const cursor = first.pageInfo.nextCursor;
+  if (!cursor) throw Error("missing history cursor");
+  const second = await page(cursor);
+  expect(second.entries.map(({ agent }) => agent.id)).toEqual(["c"]);
+  expect(second.entries[0]?.agent.providerUnavailable).toBe(true);
+  expect(second.pageInfo).toMatchObject({ nextCursor: null, hasMore: false });
+});
+
 test("fetch_agent_history_request pages archived historical rows separately", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests();

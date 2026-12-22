@@ -7628,8 +7628,7 @@ export class Session {
       const batch = candidates.slice(start, start + batchSize);
       const batchEntries = await Promise.all(
         batch.map(async (candidate) => {
-          const row = "stored" in candidate ? candidate.stored : candidate;
-          const resolved = await getPlacement(row.workspaceId);
+          const resolved = await getPlacement(candidate.workspaceId);
           if (!resolved || (!includeProjectless && !resolved.project)) return null;
           const agent = candidateSnapshot(candidate);
           const workspace = search ? await this.workspaceForAgentSearch(agent, resolved) : null;
@@ -7937,19 +7936,15 @@ export class Session {
       includeUnavailablePersisted: request.type === "fetch_agent_history_request",
     });
     if (workspaceIdFilter) {
-      agents = agents.filter(
-        (agent) => ("stored" in agent ? agent.stored : agent).workspaceId === workspaceIdFilter,
-      );
+      agents = agents.filter((agent) => agent.workspaceId === workspaceIdFilter);
     }
     if (activePlacementsByWorkspaceId) {
-      agents = agents.filter((candidate) => {
-        const agent = "stored" in candidate ? candidate.stored : candidate;
-        return (
+      agents = agents.filter(
+        (agent) =>
           !agent.archivedAt &&
           agent.workspaceId != null &&
-          activePlacementsByWorkspaceId.has(agent.workspaceId)
-        );
-      });
+          activePlacementsByWorkspaceId.has(agent.workspaceId),
+      );
     }
     return this.agentsPager.sorted(agents, sort);
   }

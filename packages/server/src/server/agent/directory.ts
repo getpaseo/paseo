@@ -46,6 +46,8 @@ interface AgentDirectoryFilter {
 export type AgentDirectoryCandidate =
   | AgentSnapshotPayload
   | {
+      workspaceId?: string;
+      archivedAt?: string | null;
       stored: StoredAgentRecord;
       snapshot(): AgentSnapshotPayload;
     };
@@ -508,6 +510,8 @@ export class AgentDirectory {
       .map((record) => {
         let snapshot: AgentSnapshotPayload | undefined;
         return {
+          workspaceId: record.workspaceId,
+          archivedAt: record.archivedAt,
           stored: record,
           snapshot: () => (snapshot ??= this.deps.projectStored(record, providers)),
         };
