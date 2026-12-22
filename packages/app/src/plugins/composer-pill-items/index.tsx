@@ -5,13 +5,12 @@ import type {
   PluginOpenScreenInput,
   PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
-import { router } from "expo-router";
 import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
 import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { MenuRoot } from "@/components/ui/menu";
-import { pluginScreensHostKey, rememberPluginContributionHost } from "../contribution-host";
 import { pluginThemeMapping, renderNothing, usePluginItemHost } from "../item-host";
+import { openPluginScreen } from "../navigation";
 import {
   PluginEnvironmentProvider,
   PluginPopoverContent,
@@ -20,8 +19,6 @@ import {
   type PluginEnvironment,
 } from "../popover";
 import { useInstalledPlugins } from "../registry";
-import { buildPluginSurfaceRoute } from "../routes";
-import { parsePluginOpenScreenInput } from "../surface-contribution";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginComposerPillItemContribution } from "../types";
 import { ComposerPillItemFrameContext, type ComposerPillItemFrame } from "./frame";
@@ -159,17 +156,11 @@ function ComposerPillItemContent({
 
   const openScreen = useCallback(
     (input: PluginOpenScreenInput) => {
-      const { screenId, params } = parsePluginOpenScreenInput(plugin, input);
-      rememberPluginContributionHost(pluginScreensHostKey(plugin.id), plugin.serverId);
-      showPopover(null);
-      router.push(
-        buildPluginSurfaceRoute(
-          plugin.serverId,
-          plugin.id,
-          { kind: "surface", id: screenId },
-          params,
-        ),
-      );
+      openPluginScreen({
+        plugin,
+        screen: input,
+        beforeNavigate: () => showPopover(null),
+      });
     },
     [plugin, showPopover],
   );

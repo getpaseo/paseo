@@ -207,7 +207,7 @@ function CategoryNode({
 }) {
   const sectionLabel = useSectionLabel();
   return (
-    <div className="not-first:mt-4">
+    <div className="not-first:mt-3.5">
       <div className="flex h-7 items-center pl-2.5 text-xs font-medium text-foreground max-lg:h-8">
         {sectionLabel(node)}
       </div>
@@ -218,7 +218,7 @@ function CategoryNode({
 
 function NavTree({ nodes, onNavigate }: NavTreeProps) {
   return (
-    <div>
+    <div className="flex flex-col gap-0.5">
       {nodes.map((node) => {
         if (node.type === "category") {
           return (

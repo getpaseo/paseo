@@ -3,19 +3,17 @@ import { describe, expect, test } from "vitest";
 import graphemeRows from "../../../modules/paseo-terminal/android/src/androidTest/assets/grapheme-rows.json";
 import { PASEO_TERMINAL_STYLE_FLAGS } from "../../../modules/paseo-terminal/contract";
 import { encodeTerminalFrame } from "../../../modules/paseo-terminal/frame-encoding";
-import {
-  createTerminalCellStyleResolver,
-  DEFAULT_TERMINAL_THEME,
-  parseTerminalColor,
-} from "./colors";
+import { createTerminalCellStyleResolver, parseTerminalColor } from "./colors";
 import { createNativeHeadlessTerminal } from "./headless-terminal-state";
 import { buildTerminalFrame } from "./terminal-frame";
 import { createNativeTerminalOutputDrain } from "./headless-terminal-output-drain";
 import { resolveMeasuredNativeTerminalSize } from "./terminal-size-measurement";
+import { darkTheme } from "@/styles/theme";
 
-const resolver = createTerminalCellStyleResolver(DEFAULT_TERMINAL_THEME);
-const RED = parseTerminalColor(DEFAULT_TERMINAL_THEME.red, 0);
-const FOREGROUND = parseTerminalColor(DEFAULT_TERMINAL_THEME.foreground, 0);
+const THEME = darkTheme.colors.terminal;
+const resolver = createTerminalCellStyleResolver(THEME);
+const RED = parseTerminalColor(THEME.red, 0);
+const FOREGROUND = parseTerminalColor(THEME.foreground, 0);
 
 async function frameFor(output: string, options: { cols?: number; rows?: number } = {}) {
   const terminal = createNativeHeadlessTerminal({
@@ -130,7 +128,7 @@ describe("native terminal frame", () => {
 
   test("resolves inverse and dim into paint colors", async () => {
     const { frame } = await frameFor("\x1b[7mI\x1b[0m\x1b[2mD\x1b[0m");
-    const background = parseTerminalColor(DEFAULT_TERMINAL_THEME.background, 0);
+    const background = parseTerminalColor(THEME.background, 0);
 
     expect(frame.rows[0].styles.slice(0, 8)).toEqual([
       1,

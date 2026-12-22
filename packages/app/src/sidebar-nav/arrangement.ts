@@ -1,12 +1,11 @@
-import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
+import { isPluginSidebarFooterIcon } from "@/plugins/sidebar-groups";
 import {
   isBuiltinSidebarItemId,
   moveSidebarNavItem,
   resolveSidebarNavItems,
   setSidebarNavItemVisible,
-  type BuiltinSidebarItemId,
-  type BuiltinSidebarNavItem,
   type PluginSidebarNavItem,
+  type SectionPluginGroups,
   type SidebarNavItem,
   type SidebarNavPreference,
   type SidebarSection,
@@ -27,40 +26,34 @@ interface Holding<Held extends SidebarNavItem> {
   ordered: boolean;
 }
 
-type BuiltinItem<
-  Section extends SidebarSection,
-  Id extends BuiltinSidebarItemId<Section>,
-> = BuiltinSidebarNavItem<Section> & { key: Id; id: Id };
-
-function builtinItem<Section extends SidebarSection, Id extends BuiltinSidebarItemId<Section>>(
+function pluginItems<Section extends SidebarSection>(
   section: Section,
-  id: Id,
-): Holding<BuiltinItem<Section, Id>> {
+): Holding<PluginSidebarNavItem<Section>> {
   return {
     section,
-    holds: (item): item is BuiltinItem<Section, Id> => item.kind === "builtin" && item.id === id,
-    ordered: false,
-  };
-}
-
-function pluginItems(section: SidebarSection): Holding<PluginSidebarNavItem> {
-  return {
-    section,
-    holds: (item): item is PluginSidebarNavItem => item.kind === "plugin",
+    holds: (item): item is PluginSidebarNavItem<Section> => item.kind === "plugin",
     ordered: true,
   };
 }
 
-function everyItem<Section extends SidebarSection>(
-  section: Section,
-): Holding<SidebarNavItem<Section>> {
-  return {
-    section,
-    holds: (item): item is SidebarNavItem<Section> =>
-      item.kind === "plugin" || isBuiltinSidebarItemId(section, item.id),
-    ordered: true,
-  };
+function isFooterIcon(item: SidebarNavItem): boolean {
+  return (
+    item.kind === "plugin" && item.group.kind === "footer" && isPluginSidebarFooterIcon(item.group)
+  );
 }
+
+const footerRows: Holding<SidebarNavItem<"footer">> = {
+  section: "footer",
+  holds: (item): item is SidebarNavItem<"footer"> =>
+    !isFooterIcon(item) && (item.kind === "plugin" || isBuiltinSidebarItemId("footer", item.id)),
+  ordered: true,
+};
+
+const footerIcons: Holding<PluginSidebarNavItem<"footer">> = {
+  section: "footer",
+  holds: (item): item is PluginSidebarNavItem<"footer"> => isFooterIcon(item),
+  ordered: true,
+};
 
 interface PlaceDefinition {
   /** Translation keys for the place's name and what it is for. */
@@ -77,11 +70,6 @@ interface PlaceDefinition {
  */
 const ARRANGEMENTS = {
   compact: {
-    listTop: {
-      title: "settings.appearance.sidebar.listTop.title",
-      info: "settings.appearance.sidebar.listTop.description",
-      holdings: [builtinItem("footer", "usage")],
-    },
     plugins: {
       title: "settings.appearance.sidebar.plugins.title",
       holdings: [pluginItems("header")],
@@ -95,12 +83,12 @@ const ARRANGEMENTS = {
     header: {
       title: "settings.appearance.sidebar.header.title",
       info: "settings.appearance.sidebar.header.description",
-      holdings: [everyItem("header")],
+      holdings: [pluginItems("header")],
     },
     footer: {
       title: "settings.appearance.sidebar.footer.title",
       info: "settings.appearance.sidebar.footer.description",
-      holdings: [everyItem("footer")],
+      holdings: [footerRows, footerIcons],
     },
   },
 } as const satisfies Record<SidebarLayout, Record<string, PlaceDefinition>>;
@@ -134,7 +122,7 @@ export type SidebarArrangement<L extends SidebarLayout = SidebarLayout> = L exte
 /** What the arrangement is made from: the user's stored lists and the plugins' items. */
 export interface SidebarItemSources {
   preferences: Record<SidebarSection, readonly SidebarNavPreference[]>;
-  pluginGroups: Record<SidebarSection, readonly PluginSidebarGroup[]>;
+  pluginGroups: { [Section in SidebarSection]: readonly SectionPluginGroups[Section][] };
 }
 
 /** The stored lists a command rewrites. */

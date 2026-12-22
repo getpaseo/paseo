@@ -1,11 +1,17 @@
-import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { Alert, Pressable, ScrollView, View, type PressableStateCallbackType } from "react-native";
+import {
+  Alert,
+  Pressable,
+  ScrollView,
+  View,
+  type PressableStateCallbackType,
+  type ViewStyle,
+} from "react-native";
 import { useNavigation, useRouter } from "expo-router";
 import { useFocusEffect, usePreventRemove } from "expo-router/react-navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -30,16 +36,24 @@ import Mic from "lucide-react-native/icons/mic";
 import Blocks from "lucide-react-native/icons/blocks";
 import PanelLeft from "lucide-react-native/icons/panel-left";
 import MessageSquare from "lucide-react-native/icons/message-square";
-import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Layers from "lucide-react-native/icons/layers";
 import Laptop from "lucide-react-native/icons/laptop";
+import Cable from "lucide-react-native/icons/cable";
+import { McpServerSettings } from "@/mcp-server";
+import { useHostFeature } from "@/runtime/host-features";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
+import {
+  SettingsCard,
+  SettingsDetailRow,
+  SettingsRow,
+  SettingsSection,
+  SettingsSwitch,
+} from "@/components/settings";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
@@ -68,6 +82,7 @@ import { EditorSection } from "@/screens/settings/editor-section";
 import { FilesSection } from "@/screens/settings/files-section";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { ProgressBar } from "@/components/ui/progress-bar";
 import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -81,8 +96,14 @@ import { IntegrationsSection } from "@/desktop/components/integrations-section";
 import { isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
-import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
-import { resolveAppVersion } from "@/utils/app-version";
+import {
+  buildNightlyChangesUrl,
+  formatVersionWithPrefix,
+  resolveReleaseChannelStatus,
+  type ReleaseChannelStatus,
+} from "@/desktop/updates/desktop-updates";
+import { buildBugReportUrl } from "@/utils/bug-report";
+import { formatNightlyBuildDetails, resolveAppVersion } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
@@ -228,6 +249,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "terminals", labelKey: "settings.hostSections.terminals", icon: SquareTerminal },
   { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },
   { id: "devices", labelKey: "devices.title", icon: Smartphone },
+  { id: "mcp-server", labelKey: "mcpServer.title", icon: Cable },
   { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
 ];
 
@@ -254,6 +276,8 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
       return <PluginGalleryPage serverId={view.serverId} />;
     case "devices":
       return <HostDevicesPage serverId={view.serverId} />;
+    case "mcp-server":
+      return <McpServerSettings serverId={view.serverId} />;
     case "daemon":
       return <HostDaemonPage serverId={view.serverId} />;
   }
@@ -333,11 +357,10 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
   return (
     <SettingsSection title={t("settings.general.title")}>
       <SettingsCard>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.general.language.label")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.general.language.description")}</Text>
-          </View>
+        <SettingsRow
+          label={t("settings.general.language.label")}
+          hint={t("settings.general.language.description")}
+        >
           <DropdownMenu>
             <DropdownTrigger accessibilityRole="button" accessibilityLabel={selectedLanguageLabel}>
               {selectedLanguageLabel}
@@ -354,7 +377,7 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-        </View>
+        </SettingsRow>
         {isNative ? null : <ShowSetupAgainRow />}
         <PluginExecutionBypassRow />
         {getExternalProtocolApprovalsHandle() ? <ExternalAppLinksRow /> : null}
@@ -367,15 +390,14 @@ function ShowSetupAgainRow() {
   const { t } = useTranslation();
   const openOnboarding = useOpenOnboarding();
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.general.setup.label")}</Text>
-        <Text style={settingsStyles.rowHint}>{t("settings.general.setup.description")}</Text>
-      </View>
+    <SettingsRow
+      label={t("settings.general.setup.label")}
+      hint={t("settings.general.setup.description")}
+    >
       <Button variant="secondary" onPress={openOnboarding ?? undefined} disabled={!openOnboarding}>
         {t("settings.general.setup.action")}
       </Button>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -527,23 +549,20 @@ function DiagnosticsSection({
   }, [handlePlaybackTest]);
   return (
     <SettingsSection title={t("settings.diagnostics.title")}>
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row} testID="app-diagnostic-row">
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.diagnostics.app.rowTitle")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.diagnostics.app.rowHint")}</Text>
-          </View>
+      <SettingsCard>
+        <SettingsRow
+          label={t("settings.diagnostics.app.rowTitle")}
+          hint={t("settings.diagnostics.app.rowHint")}
+          testID="app-diagnostic-row"
+        >
           <Button variant="secondary" onPress={openAppDiagnostic}>
             {t("settings.diagnostics.app.run")}
           </Button>
-        </View>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.diagnostics.testAudio")}</Text>
-            {playbackTestResult ? (
-              <Text style={settingsStyles.rowHint}>{playbackTestResult}</Text>
-            ) : null}
-          </View>
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.diagnostics.testAudio")}
+          hint={playbackTestResult ?? undefined}
+        >
           <Button
             variant="secondary"
             onPress={handlePlayPress}
@@ -553,34 +572,39 @@ function DiagnosticsSection({
               ? t("settings.diagnostics.playing")
               : t("settings.diagnostics.playTest")}
           </Button>
-        </View>
-      </View>
+        </SettingsRow>
+      </SettingsCard>
     </SettingsSection>
   );
 }
 
 interface AboutSectionProps {
   appVersionText: string;
+  nightlyBuildDetails: string | null;
   isDesktopApp: boolean;
   diagnostics: DiagnosticsSectionProps;
 }
 
-function AboutSection({ appVersionText, isDesktopApp, diagnostics }: AboutSectionProps) {
+function AboutSection({
+  appVersionText,
+  nightlyBuildDetails,
+  isDesktopApp,
+  diagnostics,
+}: AboutSectionProps) {
   const { t } = useTranslation();
+  const appVersionHint = nightlyBuildDetails
+    ? `${t("settings.about.thisDevice")} · ${nightlyBuildDetails}`
+    : t("settings.about.thisDevice");
   return (
     <>
       <SettingsSection title={t("settings.about.title")}>
-        <View style={settingsStyles.card}>
-          <View style={settingsStyles.row}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>{t("settings.about.appVersion")}</Text>
-              <Text style={settingsStyles.rowHint}>{t("settings.about.thisDevice")}</Text>
-            </View>
+        <SettingsCard>
+          <SettingsRow label={t("settings.about.appVersion")} hint={appVersionHint}>
             <Text style={styles.aboutValue}>{appVersionText}</Text>
-          </View>
+          </SettingsRow>
           <WhatsNewRow />
           {isDesktopApp ? <DesktopAppUpdateRow /> : null}
-        </View>
+        </SettingsCard>
       </SettingsSection>
       <DiagnosticsSection {...diagnostics} />
       <View style={styles.aboutCommunity}>
@@ -592,28 +616,13 @@ function AboutSection({ appVersionText, isDesktopApp, diagnostics }: AboutSectio
 
 function WhatsNewRow() {
   const { t } = useTranslation();
-  const { theme } = useUnistyles();
-
   return (
-    <Pressable
-      style={[settingsStyles.row, settingsStyles.rowBorder]}
+    <SettingsDetailRow
+      label={t("changelog.title")}
+      hint={t("settings.about.whatsNewHint")}
       onPress={openChangelog}
-      accessibilityRole="button"
       testID="settings-whats-new"
-    >
-      {({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => (
-        <>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("changelog.title")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.about.whatsNewHint")}</Text>
-          </View>
-          <ChevronRight
-            size={theme.iconSize.sm}
-            color={hovered ? theme.colors.foreground : theme.colors.foregroundMuted}
-          />
-        </>
-      )}
-    </Pressable>
+    />
   );
 }
 
@@ -671,23 +680,19 @@ function getUpdateConfirmDialogCopy(t: TFunction, isUpdateReady: boolean) {
   };
 }
 
-function DesktopUpdateProgressBar({ percent }: { percent: number }) {
-  const accessibilityValue = useMemo(() => ({ min: 0, max: 100, now: percent }), [percent]);
-  const fillStyle = useMemo(
-    () => [styles.aboutUpdateProgressFill, { width: `${percent}%` as const }],
-    [percent],
-  );
+function getReleaseChannelHint(t: TFunction, status: ReleaseChannelStatus): string {
+  if (status === "nightly") return t("settings.about.releaseChannel.nightlyDescription");
+  if (status === "leavingNightly") return t("settings.about.releaseChannel.leavingNightly");
+  return t("settings.about.releaseChannel.description");
+}
 
-  return (
-    <View
-      style={styles.aboutUpdateProgressTrack}
-      accessibilityRole="progressbar"
-      accessibilityValue={accessibilityValue}
-      testID="settings-about-update-progress"
-    >
-      <View style={fillStyle} />
-    </View>
-  );
+function confirmNightly(t: TFunction): Promise<boolean> {
+  return confirmDialog({
+    title: t("settings.about.releaseChannel.confirmTitle"),
+    message: t("settings.about.releaseChannel.confirmMessage"),
+    confirmLabel: t("settings.about.releaseChannel.confirmLabel"),
+    cancelLabel: t("common.actions.cancel"),
+  });
 }
 
 function DesktopAppUpdateRow() {
@@ -731,16 +736,42 @@ function DesktopAppUpdateRow() {
 
   const handleReleaseChannelChange = useCallback(
     (releaseChannel: EffectiveSettings["releaseChannel"]) => {
-      void updateSettings({ releaseChannel });
+      if (releaseChannel === "stable") {
+        void updateSettings({ releaseChannel });
+        return;
+      }
+      void confirmNightly(t).then((confirmed) => {
+        if (!confirmed) {
+          return undefined;
+        }
+        return updateSettings({ releaseChannel });
+      });
     },
-    [updateSettings],
+    [t, updateSettings],
   );
   const releaseChannelOptions = useMemo(
     () => [
       { value: "stable" as const, label: t("settings.about.releaseChannel.stable") },
-      { value: "beta" as const, label: t("settings.about.releaseChannel.beta") },
+      { value: "nightly" as const, label: t("settings.about.releaseChannel.nightly") },
     ],
     [t],
+  );
+  const appVersion = resolveAppVersion();
+  const releaseChannelStatus = resolveReleaseChannelStatus(settings.releaseChannel, appVersion);
+  const nightlyLinks = useMemo(
+    () => [
+      {
+        href: buildBugReportUrl(appVersion),
+        label: t("settings.about.releaseChannel.reportIssue"),
+        testID: "settings-release-channel-report-issue",
+      },
+      {
+        href: buildNightlyChangesUrl(appVersion),
+        label: t("settings.about.releaseChannel.viewChanges"),
+        testID: "settings-release-channel-view-changes",
+      },
+    ],
+    [appVersion, t],
   );
 
   const handleUpdateModeChange = useCallback(
@@ -789,73 +820,92 @@ function DesktopAppUpdateRow() {
       });
   }, [installUpdate, isDesktopApp, isUpdateReady, t]);
 
+  const updatesHint = useMemo(
+    () => (
+      <>
+        <Text style={styles.aboutUpdateHint}>{statusText}</Text>
+        {readyUpdateVersion ? (
+          <Text style={styles.aboutUpdateHint}>
+            {t("settings.about.updates.readyToInstall", {
+              version: formatVersionWithPrefix(readyUpdateVersion),
+            })}
+          </Text>
+        ) : null}
+        {downloadPercent !== null ? (
+          <ProgressBar
+            percent={downloadPercent}
+            style={styles.aboutUpdateProgress}
+            testID="settings-about-update-progress"
+          />
+        ) : null}
+      </>
+    ),
+    [downloadPercent, readyUpdateVersion, statusText, t],
+  );
+
   if (!isDesktopApp) {
     return null;
   }
 
   return (
     <>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.about.releaseChannel.label")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {t("settings.about.releaseChannel.description")}
-          </Text>
-        </View>
+      <SettingsRow
+        label={t("settings.about.releaseChannel.label")}
+        hint={getReleaseChannelHint(t, releaseChannelStatus)}
+        links={releaseChannelStatus === "stable" ? undefined : nightlyLinks}
+        testID="settings-release-channel"
+      >
         <SegmentedControl
           value={settings.releaseChannel}
           onValueChange={handleReleaseChannelChange}
           options={releaseChannelOptions}
+          testID="settings-release-channel-control"
         />
+      </SettingsRow>
+      <View style={settingsStyles.rowBorder}>
+        <SettingsRow
+          label={t("settings.about.autoUpdate.label")}
+          hint={getUpdateModeDescription(t, updateMode)}
+        >
+          <SegmentedControl
+            value={updateMode}
+            onValueChange={handleUpdateModeChange}
+            options={updateModeOptions}
+            testID="settings-about-update-mode"
+          />
+        </SettingsRow>
       </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.about.autoUpdate.label")}</Text>
-          <Text style={settingsStyles.rowHint}>{getUpdateModeDescription(t, updateMode)}</Text>
-        </View>
-        <SegmentedControl
-          value={updateMode}
-          onValueChange={handleUpdateModeChange}
-          options={updateModeOptions}
-          testID="settings-about-update-mode"
-        />
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.about.updates.label")}</Text>
-          <Text style={settingsStyles.rowHint}>{statusText}</Text>
-          {readyUpdateVersion ? (
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.about.updates.readyToInstall", {
-                version: formatVersionWithPrefix(readyUpdateVersion),
+      <View style={settingsStyles.rowBorder}>
+        <SettingsRow
+          label={t("settings.about.updates.label")}
+          hint={updatesHint}
+          error={errorMessage}
+        >
+          <View style={styles.aboutUpdateActions}>
+            <Button
+              variant="outline"
+              onPress={handleCheckForUpdates}
+              disabled={isChecking || isInstalling}
+            >
+              {isChecking
+                ? t("settings.about.updates.checking")
+                : t("settings.about.updates.check")}
+            </Button>
+            <Button
+              variant="default"
+              onPress={handleInstallUpdate}
+              disabled={isChecking || isInstalling || !isUpdateActionable}
+            >
+              {getUpdateButtonLabel(t, {
+                isInstalling,
+                isDownloading: isInstalling && downloadProgress != null,
+                isActionable: isUpdateActionable,
+                readyToInstall: isUpdateReady,
+                latestVersion: actionableVersion,
               })}
-            </Text>
-          ) : null}
-          {downloadPercent !== null ? <DesktopUpdateProgressBar percent={downloadPercent} /> : null}
-          {errorMessage ? <Text style={styles.aboutErrorText}>{errorMessage}</Text> : null}
-        </View>
-        <View style={styles.aboutUpdateActions}>
-          <Button
-            variant="outline"
-            onPress={handleCheckForUpdates}
-            disabled={isChecking || isInstalling}
-          >
-            {isChecking ? t("settings.about.updates.checking") : t("settings.about.updates.check")}
-          </Button>
-          <Button
-            variant="default"
-            onPress={handleInstallUpdate}
-            disabled={isChecking || isInstalling || !isUpdateActionable}
-          >
-            {getUpdateButtonLabel(t, {
-              isInstalling,
-              isDownloading: isInstalling && downloadProgress != null,
-              isActionable: isUpdateActionable,
-              readyToInstall: isUpdateReady,
-              latestVersion: actionableVersion,
-            })}
-          </Button>
-        </View>
+            </Button>
+          </View>
+        </SettingsRow>
       </View>
     </>
   );
@@ -1147,6 +1197,10 @@ function SettingsSidebar({
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
   const isDesktopApp = isElectronRuntime();
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
+  const supportsMcpServer = useHostFeature(activeHostServerId, "mcpServer");
+  const hostItems = HOST_SECTION_ITEMS.filter(
+    (item) => item.id !== "mcp-server" || supportsMcpServer,
+  );
   const items = SIDEBAR_SECTION_ITEMS.filter((item) =>
     isSectionAvailable(item, isDesktopApp, hardwareKeyboardPresent),
   );
@@ -1206,7 +1260,7 @@ function SettingsSidebar({
             enableBuiltInDaemonOption={enableBuiltInDaemonOption}
             layout={layout}
           />
-          {HOST_SECTION_ITEMS.map((item) => (
+          {hostItems.map((item) => (
             <SidebarHostSectionButton
               key={item.id}
               itemId={item.id}
@@ -1424,9 +1478,10 @@ function SettingsDetailPane({
 
 export interface SettingsScreenProps {
   view: SettingsView;
+  onContentLayout: () => void;
 }
 
-export default function SettingsScreen({ view }: SettingsScreenProps) {
+export default function SettingsScreen({ view, onContentLayout }: SettingsScreenProps) {
   const router = useRouter();
   const { t } = useTranslation();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
@@ -1437,8 +1492,8 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
   const appVersion = resolveAppVersion();
   const appVersionText = formatVersionWithPrefix(appVersion);
+  const nightlyBuildDetails = formatNightlyBuildDetails();
   const isCompactLayout = useIsCompactFormFactor();
-  const onContentLayout = useSettingsContentPresented(view.kind === "root");
   const insets = useSafeAreaInsets();
   const insetBottomStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
   const hosts = useHosts();
@@ -1613,8 +1668,9 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   }, [guardNavigation, isCompactLayout, router, view]);
 
   const handleBackToWorkspace = useCallback(() => {
-    guardNavigation(() => returnFromSettings({ kind: "root" }));
-  }, [guardNavigation]);
+    const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
+    guardNavigation(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
+  }, [guardNavigation, isCompactLayout, sortedHosts.length]);
 
   // A plugin's page draws its own header; the compact back header names the plugin.
   const pluginPage = useMemo((): { serverId: string; subject: PluginPageSubject } | null => {
@@ -1751,6 +1807,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
           return (
             <AboutSection
               appVersionText={appVersionText}
+              nightlyBuildDetails={nightlyBuildDetails}
               isDesktopApp={isDesktopApp}
               diagnostics={aboutDiagnostics}
             />
@@ -1773,9 +1830,12 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   // Mobile root: full-screen sidebar-as-list.
   if (isCompactLayout && view.kind === "root") {
     return (
-      <View style={styles.container} onLayout={onContentLayout}>
+      <View style={[styles.container, COMPACT_ROOT_TOUCH_STYLE]} onLayout={onContentLayout}>
         <BackHeader title={t("settings.title")} onBack={handleBackToWorkspace} />
-        <ScrollView style={styles.scrollView} contentContainerStyle={insetBottomStyle}>
+        <ScrollView
+          style={[styles.scrollView, COMPACT_ROOT_TOUCH_STYLE]}
+          contentContainerStyle={insetBottomStyle}
+        >
           <SettingsSidebar
             view={view}
             onSelectSection={handleSelectSection}
@@ -1852,8 +1912,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
-  aboutErrorText: {
-    color: theme.colors.palette.red[300],
+  aboutUpdateHint: {
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     marginTop: theme.spacing[1],
   },
@@ -1865,18 +1925,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  aboutUpdateProgressTrack: {
+  aboutUpdateProgress: {
     marginTop: theme.spacing[2],
-    height: 4,
     maxWidth: 260,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface3,
-    overflow: "hidden",
-  },
-  aboutUpdateProgressFill: {
-    height: "100%",
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accent,
   },
   placeholder: {
     flex: 1,
@@ -1906,6 +1957,11 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const FLEX_1_STYLE = { flex: 1 } as const;
+// Compact /settings root only scrolls vertically, so allow vertical browser
+// panning while leaving horizontal edge swipes to MobileGestureWrapper on web.
+const COMPACT_ROOT_TOUCH_STYLE = isWeb
+  ? ({ touchAction: "pan-y" } as unknown as ViewStyle)
+  : undefined;
 
 const desktopStyles = StyleSheet.create({
   row: {

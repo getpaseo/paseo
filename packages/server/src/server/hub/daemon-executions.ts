@@ -11,7 +11,7 @@ import type { McpServerConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
 import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
-import { buildStoredAgentPayload } from "../agent/agent-projections.js";
+import type { AgentProjector } from "../agent/agent-projections.js";
 import { serializeAgentSnapshot, serializeAgentStreamEvent } from "../messages.js";
 import { daemonExecutionKey, type DaemonAgentOwner } from "../agent/agent-owner.js";
 import { preapprovedMcpTools } from "../agent/tool-policy.js";
@@ -55,9 +55,14 @@ interface DaemonExecutionsOptions {
   daemonId: string;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
+  agentProjector: AgentProjector;
   createAgent: BoundCreateAgentCommand;
   interruptAgent: (agentId: string) => Promise<unknown>;
-  archiveWorkspace: (workspaceId: string, requestId: string) => Promise<unknown>;
+  archiveWorkspace: (
+    workspaceId: string,
+    requestId: string,
+    options?: { actorAgentId?: string },
+  ) => Promise<unknown>;
   cleanupFailedCreate?: (input: {
     createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
     createdAgentId: string | null;
@@ -75,6 +80,7 @@ export class DaemonExecutions implements HubExecutionAgents {
   private readonly daemonId: string;
   private readonly agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
+  private readonly agentProjector: AgentProjector;
   private readonly createAgentCommand: BoundCreateAgentCommand;
   private readonly pendingCreates = new Map<string, Promise<OwnedAgentSnapshot>>();
   private readonly pendingControlActions = new Map<string, Promise<void>>();
@@ -87,6 +93,7 @@ export class DaemonExecutions implements HubExecutionAgents {
     this.daemonId = options.daemonId;
     this.agentManager = options.agentManager;
     this.agentStorage = options.agentStorage;
+    this.agentProjector = options.agentProjector;
     this.createAgentCommand = options.createAgent;
     this.cleanupFailedCreate = options.cleanupFailedCreate ?? (async () => undefined);
   }
@@ -200,7 +207,7 @@ export class DaemonExecutions implements HubExecutionAgents {
           toolPolicy: unattendedToolPolicy(input.toolPolicy),
         },
         worktree: toCreateAgentWorktree(input.worktree),
-        notifyOnFinish: false,
+        subscribe: false,
         owner,
         onWorktreeCreated: (worktree) => {
           createdWorktree = worktree;
@@ -263,7 +270,9 @@ export class DaemonExecutions implements HubExecutionAgents {
 
     const workspaceId = requireExecutionWorkspaceId(record);
     this.requireAuthority(authorityGeneration, "execution control");
-    await this.options.archiveWorkspace(workspaceId, input.requestId);
+    await this.options.archiveWorkspace(workspaceId, input.requestId, {
+      actorAgentId: record.id,
+    });
   }
 
   private resolveRecord(record: StoredAgentRecord): OwnedAgentSnapshot {
@@ -285,11 +294,7 @@ export class DaemonExecutions implements HubExecutionAgents {
       agent: live
         ? serializeAgentSnapshot(live)
         : {
-            ...buildStoredAgentPayload(
-              record,
-              this.agentManager.getRegisteredProviderIds(),
-              (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
-            ),
+            ...this.agentProjector.projectStored(record),
             status: "closed",
           },
     };
@@ -298,6 +303,17 @@ export class DaemonExecutions implements HubExecutionAgents {
   private projectEvent(event: AgentManagerEvent): OwnedAgentEvent | null {
     if (event.type === "agent_state") {
       return this.projectAgentState(event.agent);
+    }
+    if (event.type === "stored_agent_updated") {
+      if (!this.isOwned(event.record)) {
+        return null;
+      }
+      const snapshot = this.projectRecord(event.record);
+      return {
+        type: "update",
+        executionId: snapshot.executionId,
+        agent: snapshot.agent,
+      };
     }
     if (event.type !== "agent_stream") {
       return null;
@@ -329,8 +345,10 @@ export class DaemonExecutions implements HubExecutionAgents {
     };
   }
 
-  private isOwned(agent: ManagedAgent | null): agent is ManagedAgent & { owner: DaemonAgentOwner } {
-    return agent?.owner?.kind === "daemon" && agent.owner.daemonId === this.daemonId;
+  private isOwned<T extends Pick<ManagedAgent, "owner"> | Pick<StoredAgentRecord, "owner">>(
+    entity: T | null,
+  ): entity is T & { owner: DaemonAgentOwner } {
+    return entity?.owner?.kind === "daemon" && entity.owner.daemonId === this.daemonId;
   }
 
   private owner(executionId: string): DaemonAgentOwner {
@@ -338,11 +356,10 @@ export class DaemonExecutions implements HubExecutionAgents {
   }
 
   private requireOwner(record: StoredAgentRecord): DaemonAgentOwner {
-    const owner = record.owner;
-    if (owner?.kind !== "daemon" || owner.daemonId !== this.daemonId) {
+    if (!this.isOwned(record)) {
       throw new Error(`Agent ${record.id} is not owned by daemon ${this.daemonId}`);
     }
-    return owner;
+    return record.owner;
   }
 }
 

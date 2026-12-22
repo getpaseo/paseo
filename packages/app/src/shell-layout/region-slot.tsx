@@ -25,7 +25,7 @@ export function resolveCenterSlotPinnedWidth(input: {
 }
 
 export interface RegionSlotProps {
-  geometry: RegionGeometry & { readonly suspended?: boolean };
+  geometry: RegionGeometry;
   children: ReactNode;
   testID?: string;
 }
@@ -33,13 +33,13 @@ export interface RegionSlotProps {
 /**
  * Primitive 3: Persistent mount host for a shell region (`leading` or `trailing`).
  *
- * Switches `"dock" <-> "overlay" <-> "hidden"` (and compact Settings suspension) strictly in place
+ * Switches `"dock" <-> "overlay" <-> "hidden"` strictly in place
  * via layout style so children never unmount, scroll offsets survive 600pt crossings, and RNGH
  * gesture hosts stay attached across Android in-place size changes.
  */
 export function RegionSlot({ geometry, children, testID }: RegionSlotProps) {
-  const isOverlay = geometry.placement === "overlay" || Boolean(geometry.suspended);
-  const isHidden = geometry.placement === "hidden" && !geometry.suspended;
+  const isOverlay = geometry.placement === "overlay";
+  const isHidden = geometry.placement === "hidden";
   const isVisible = geometry.visible;
   const isInteractive = geometry.interactive;
 

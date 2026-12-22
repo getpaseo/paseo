@@ -1,23 +1,37 @@
 import {
   createContext,
   Fragment,
+  memo,
   useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
-import { Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
+import {
+  Text,
+  useWindowDimensions,
+  View,
+  type LayoutChangeEvent,
+  type PressableStateCallbackType,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SidebarRowLabel } from "@/components/sidebar/sidebar-header-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import {
+  SkeletonPulse,
+  type SkeletonPulseHandle,
+  useSkeletonPulse,
+} from "@/components/ui/skeleton";
 import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useAppVisible } from "@/hooks/use-app-visible";
+import { useAppSettings } from "@/hooks/use-settings";
 import { builtinSidebarNavIcon, builtinSidebarNavLabelKey } from "@/sidebar-nav";
 import { useUsageDisplay } from "./display";
 import { useSidebarUsageHost } from "./hosts";
@@ -46,6 +60,7 @@ const SUMMARY_LINE_HEIGHT = 16;
 const SUMMARY_ROW_GAP = 4;
 const SOURCE_ICON_SIZE = 14;
 const NO_SOURCES: readonly PinnedUsageSource[] = [];
+const ENTRY_ICON_SIZE = { touch: "md", pointer: "sm" } as const;
 const errorIconColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
 
 /** What the sidebar Usage item shows, from its host's reports and the user's pins. */
@@ -75,15 +90,25 @@ function useUsageSidebarItemState(): UsageSidebarItemState {
  * balance's amount under its source's icon, or a plain Usage row when none has data. Every state
  * opens the Usage modal.
  */
+function useTypographyKey(): string {
+  const {
+    settings: { uiBaseFontSize, uiFontFamily },
+  } = useAppSettings();
+  return `${uiBaseFontSize}:${uiFontFamily ?? ""}`;
+}
+
 export function UsageSidebarItem() {
   const { t } = useTranslation();
   const state = useUsageSidebarItemState();
+  const openUsage = useOpenSidebarUsage();
+  const typographyKey = useTypographyKey();
   return (
     <UsageItemButton
       label={t(builtinSidebarNavLabelKey("usage"))}
       state={state}
       errorLabel={t("providerUsage.refreshFailed")}
-      onPress={useOpenSidebarUsage()}
+      onPress={openUsage}
+      typographyKey={typographyKey}
     />
   );
 }
@@ -154,9 +179,88 @@ interface SummaryLine {
   layout: PinnedUsageLayout;
 }
 
+type MeasuredCopy = "labels" | "compact" | "values";
+
+/** What the widths are measured for: they count only while they carry the current `measureKey`. */
+interface MeasuredContent {
+  measureKey: string;
+  meterCount: number;
+}
+
+interface SummaryMeasures {
+  /**
+   * The row's width as of the last time it changed the layout, not its width now: it moves with the
+   * layout, so a resize that stays within one layout (every pixel of a sidebar drag) leaves the
+   * state, and so the render, alone.
+   */
+  available: number | null;
+  labels: MeasuredWidth | null;
+  compact: MeasuredWidth | null;
+  values: MeasuredWidth | null;
+}
+
+type SummaryMeasuresAction =
+  | { type: "available"; width: number; content: MeasuredContent }
+  | { type: "copy"; copy: MeasuredCopy; measured: MeasuredWidth; available: number | null };
+
+const UNMEASURED_SUMMARY: SummaryMeasures = {
+  available: null,
+  labels: null,
+  compact: null,
+  values: null,
+};
+
+function currentWidth(measured: MeasuredWidth | null, measureKey: string): number | null {
+  return measured?.key === measureKey ? measured.width : null;
+}
+
+function isMeasured(measures: SummaryMeasures, measureKey: string): boolean {
+  return [measures.labels, measures.compact, measures.values].every(
+    (measured) => measured?.key === measureKey,
+  );
+}
+
+function chooseMeasuredLayout(
+  measures: SummaryMeasures,
+  { measureKey, meterCount }: MeasuredContent,
+): PinnedUsageLayout | null {
+  return choosePinnedUsageLayout({
+    available: measures.available,
+    labelsWidth: currentWidth(measures.labels, measureKey),
+    compactWidth: currentWidth(measures.compact, measureKey),
+    valuesWidth: currentWidth(measures.values, measureKey),
+    meterCount,
+  });
+}
+
+function reduceSummaryMeasures(
+  state: SummaryMeasures,
+  action: SummaryMeasuresAction,
+): SummaryMeasures {
+  if (action.type === "available") {
+    if (state.available === action.width) return state;
+    const next = { ...state, available: action.width };
+    return chooseMeasuredLayout(next, action.content) ===
+      chooseMeasuredLayout(state, action.content)
+      ? state
+      : next;
+  }
+  const current = state[action.copy];
+  const sameCopy = current?.key === action.measured.key && current.width === action.measured.width;
+  const sameAvailable = action.available === null || action.available === state.available;
+  if (sameCopy && sameAvailable) return state;
+  return {
+    ...state,
+    available: action.available ?? state.available,
+    [action.copy]: action.measured,
+  };
+}
+
 interface MeasuredSummary {
   /** Changes with the content measured; the copies remount on it so each reports again. */
   measureKey: string;
+  /** True once all three off-screen copies have reported their widths for `measureKey`. */
+  measured: boolean;
   /** The richest layout that fits `sources`, or null until every copy has measured them. */
   layout: PinnedUsageLayout | null;
   onAvailableLayout: (event: LayoutChangeEvent) => void;
@@ -169,45 +273,77 @@ interface MeasuredSummary {
  * The summary's layout for `sources`, from the row's available width and the widths of three
  * off-screen copies. Each copy's width is tagged with the content it measured, so a layout is
  * chosen only once all three report for the current content, never from the previous content's.
+ *
+ * The row reports its width at every step of a sidebar resize. Only a width that changes the
+ * layout reaches state; the latest width is kept aside, and a copy's report brings state up to it,
+ * so the layout never rests on a width the row has left.
  */
-function useMeasuredSummary(sources: readonly PinnedUsageSource[]): MeasuredSummary {
-  const measureKey = pinnedUsageMeasureKey(sources);
-  const [available, setAvailable] = useState<number | null>(null);
-  const [labelsWidth, setLabelsWidth] = useState<MeasuredWidth | null>(null);
-  const [compactWidth, setCompactWidth] = useState<MeasuredWidth | null>(null);
-  const [valuesWidth, setValuesWidth] = useState<MeasuredWidth | null>(null);
-  const onAvailableLayout = useCallback((event: LayoutChangeEvent) => {
-    setAvailable(layoutWidth(event));
-  }, []);
-  const onLabelsLayout = useCallback(
-    (event: LayoutChangeEvent) => setLabelsWidth({ key: measureKey, width: layoutWidth(event) }),
+function useMeasuredSummary(
+  sources: readonly PinnedUsageSource[],
+  typographyKey: string,
+): MeasuredSummary {
+  const { fontScale } = useWindowDimensions();
+  const measureKey = `${fontScale}:${typographyKey}:${pinnedUsageMeasureKey(sources)}`;
+  const meterCount = useMemo(
+    () =>
+      sources.reduce(
+        (count, source) => count + source.values.filter((value) => value.meter).length,
+        0,
+      ),
+    [sources],
+  );
+  const [measures, setMeasures] = useState(UNMEASURED_SUMMARY);
+  const latestAvailable = useRef<number | null>(null);
+  const onAvailableLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const width = layoutWidth(event);
+      latestAvailable.current = width;
+      setMeasures((current) =>
+        reduceSummaryMeasures(current, {
+          type: "available",
+          width,
+          content: { measureKey, meterCount },
+        }),
+      );
+    },
+    [measureKey, meterCount],
+  );
+  const onCopyLayout = useCallback(
+    (copy: MeasuredCopy, event: LayoutChangeEvent) => {
+      const measured = { key: measureKey, width: layoutWidth(event) };
+      const available = latestAvailable.current;
+      setMeasures((current) =>
+        reduceSummaryMeasures(current, { type: "copy", copy, measured, available }),
+      );
+    },
     [measureKey],
+  );
+  const onLabelsLayout = useCallback(
+    (event: LayoutChangeEvent) => onCopyLayout("labels", event),
+    [onCopyLayout],
   );
   const onCompactLayout = useCallback(
-    (event: LayoutChangeEvent) => setCompactWidth({ key: measureKey, width: layoutWidth(event) }),
-    [measureKey],
+    (event: LayoutChangeEvent) => onCopyLayout("compact", event),
+    [onCopyLayout],
   );
   const onValuesLayout = useCallback(
-    (event: LayoutChangeEvent) => setValuesWidth({ key: measureKey, width: layoutWidth(event) }),
-    [measureKey],
+    (event: LayoutChangeEvent) => onCopyLayout("values", event),
+    [onCopyLayout],
   );
-  const measured = [labelsWidth, compactWidth, valuesWidth].every(
-    (width) => width?.key === measureKey,
-  );
+  const measured = isMeasured(measures, measureKey);
   const layout =
     sources.length > 0 && measured
-      ? choosePinnedUsageLayout({
-          available,
-          labelsWidth: labelsWidth?.width ?? null,
-          compactWidth: compactWidth?.width ?? null,
-          valuesWidth: valuesWidth?.width ?? null,
-          meterCount: sources.reduce(
-            (count, source) => count + source.values.filter((value) => value.meter).length,
-            0,
-          ),
-        })
+      ? chooseMeasuredLayout(measures, { measureKey, meterCount })
       : null;
-  return { measureKey, layout, onAvailableLayout, onLabelsLayout, onCompactLayout, onValuesLayout };
+  return {
+    measureKey,
+    measured,
+    layout,
+    onAvailableLayout,
+    onLabelsLayout,
+    onCompactLayout,
+    onValuesLayout,
+  };
 }
 
 /**
@@ -245,6 +381,88 @@ function useShownSummary(
   return { line, lines };
 }
 
+function UsageSummaryLine({
+  measure,
+  line,
+  lines,
+}: {
+  measure: MeasuredSummary;
+  line: SummaryLine | null;
+  lines: UsageSummaryLines;
+}) {
+  const wrapped = line?.layout === "wrapped" || (line === null && lines === 2);
+  return (
+    <View
+      style={wrapped ? styles.wrappedLine : styles.line}
+      onLayout={measure.onAvailableLayout}
+      pointerEvents="none"
+    >
+      {line ? <PinnedUsageLine sources={line.sources} layout={line.layout} /> : null}
+      {line ? null : <UsageSummarySkeleton lines={lines} />}
+    </View>
+  );
+}
+
+/**
+ * Stands in for the summary's lines: on each, an account's icon circle and two meter/value pairs.
+ * It overlays the line box, which reserves the lines, so it never sizes the row itself.
+ */
+function UsageSummarySkeleton({ lines }: { lines: UsageSummaryLines }) {
+  const pulse = useSkeletonPulse();
+  return (
+    <View style={styles.skeleton} pointerEvents="none" aria-hidden testID="sidebar-usage-skeleton">
+      <UsageSummarySkeletonLine pulse={pulse} />
+      {lines === 2 ? <UsageSummarySkeletonLine pulse={pulse} /> : null}
+    </View>
+  );
+}
+
+function UsageSummarySkeletonLine({ pulse }: { pulse: SkeletonPulseHandle }) {
+  return (
+    <View style={styles.group}>
+      <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonIcon, styles.sourceGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap]} />
+    </View>
+  );
+}
+
+function UsageSummaryMeasureCopies({
+  sources,
+  measure,
+}: {
+  sources: readonly PinnedUsageSource[];
+  measure: MeasuredSummary;
+}) {
+  if (sources.length === 0 || measure.measured) return null;
+  return (
+    <View
+      // Unmount the three hidden measurement copies once widths settle for the current
+      // content and font scale (container resizes reuse those cached widths).
+      key={measure.measureKey}
+      style={styles.measure}
+      testID="sidebar-usage-measure"
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      aria-hidden
+    >
+      <View style={styles.measured} onLayout={measure.onLabelsLayout}>
+        <PinnedUsageLine sources={sources} layout="labels" measuring />
+      </View>
+      <View style={styles.measured} onLayout={measure.onCompactLayout}>
+        <PinnedUsageLine sources={sources} layout="compact" measuring />
+      </View>
+      <View style={styles.measured} onLayout={measure.onValuesLayout}>
+        <PinnedUsageLine sources={sources} layout="values" measuring />
+      </View>
+    </View>
+  );
+}
+
 /**
  * One button for every state, so a press that starts while the item loads lands on the summary or
  * the Usage row it turns into.
@@ -255,21 +473,22 @@ function useShownSummary(
  * no space at all. When even the values alone overflow, they wrap onto a second line, each account
  * whole. Until a summary is final, the loading line holds the row (see `useShownSummary`).
  */
-function UsageItemButton({
+export const UsageItemButton = memo(function UsageItemButton({
   label,
   state,
   errorLabel,
   onPress,
+  typographyKey = "",
 }: {
   label: string;
   state: UsageSidebarItemState;
   errorLabel: string;
   onPress: () => void;
+  typographyKey?: string;
 }) {
-  const { t } = useTranslation();
   const entry = state.kind === "entry";
   const sources = state.kind === "summary" ? state.sources : NO_SOURCES;
-  const measure = useMeasuredSummary(sources);
+  const measure = useMeasuredSummary(sources, typographyKey);
   const { line, lines } = useShownSummary(state, measure.layout);
   const style = useCallback(
     (pressState: HoverablePressState) => [
@@ -279,69 +498,38 @@ function UsageItemButton({
     ],
     [lines],
   );
-  return (
-    <PressHighlight
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={line ? pinnedUsageLabel(label, line.sources, errorLabel) : label}
-      aria-busy={!entry && line === null}
-      style={style}
-      highlightStyle={styles.triggerPressed}
-      testID="sidebar-usage"
-    >
-      {(pressState: HoverablePressState) => (
-        <>
-          {entry ? (
-            <View style={styles.entry}>
-              <SidebarRowLabel
-                icon={builtinSidebarNavIcon("usage")}
-                label={label}
-                isHighlighted={pressState.hovered === true}
-              />
-            </View>
-          ) : (
-            // Measures the available width from the first frame, so the first final line is
-            // chosen without waiting for a frame of its own.
-            <View
-              style={line?.layout === "wrapped" ? styles.wrappedLine : styles.line}
-              onLayout={measure.onAvailableLayout}
-            >
-              {line ? <PinnedUsageLine sources={line.sources} layout={line.layout} /> : null}
-            </View>
-          )}
-          {line || entry ? null : (
-            <View style={styles.loading} pointerEvents="none" aria-hidden>
-              <Text style={styles.loadingText} numberOfLines={1}>
-                {t("providerUsage.loading")}
-              </Text>
-            </View>
-          )}
-          {sources.length > 0 ? (
-            <View
-              // New content remounts the copies, so each reports its width even when unchanged.
-              key={measure.measureKey}
-              style={styles.measure}
-              pointerEvents="none"
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              aria-hidden
-            >
-              <View style={styles.measured} onLayout={measure.onLabelsLayout}>
-                <PinnedUsageLine sources={sources} layout="labels" measuring />
-              </View>
-              <View style={styles.measured} onLayout={measure.onCompactLayout}>
-                <PinnedUsageLine sources={sources} layout="compact" measuring />
-              </View>
-              <View style={styles.measured} onLayout={measure.onValuesLayout}>
-                <PinnedUsageLine sources={sources} layout="values" measuring />
-              </View>
-            </View>
-          ) : null}
-        </>
-      )}
-    </PressHighlight>
+  const renderEntry = useCallback(
+    (pressState: HoverablePressState) => (
+      // Keep pointer events on PressHighlight itself so a press started during loading
+      // survives the transition to `summary` or `entry` without losing its target node.
+      <View style={styles.entry} pointerEvents="none">
+        <SidebarRowLabel
+          icon={builtinSidebarNavIcon("usage")}
+          label={label}
+          iconSize={ENTRY_ICON_SIZE}
+          isHighlighted={pressState.hovered === true}
+        />
+      </View>
+    ),
+    [label],
   );
-}
+  return (
+    <View style={styles.container}>
+      <PressHighlight
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={line ? pinnedUsageLabel(label, line.sources, errorLabel) : label}
+        aria-busy={!entry && line === null}
+        style={style}
+        highlightStyle={styles.triggerPressed}
+        testID="sidebar-usage"
+      >
+        {entry ? renderEntry : <UsageSummaryLine measure={measure} line={line} lines={lines} />}
+      </PressHighlight>
+      <UsageSummaryMeasureCopies sources={sources} measure={measure} />
+    </View>
+  );
+});
 
 function valueSuffix(value: PinnedUsageValue, layout: PinnedUsageLayout): string {
   if (layout === "labels" || layout === "meters") return value.shortLabel;
@@ -353,7 +541,7 @@ function valueSuffix(value: PinnedUsageValue, layout: PinnedUsageLayout): string
  * On one line the items are direct children of the row, so every meter shares the leftover width
  * equally. Wrapped, each account is one group, so its icon never ends a line apart from its values.
  */
-function PinnedUsageLine({
+const PinnedUsageLine = memo(function PinnedUsageLine({
   sources,
   layout,
   measuring = false,
@@ -363,57 +551,68 @@ function PinnedUsageLine({
   measuring?: boolean;
 }) {
   const wrapped = layout === "wrapped";
-  return sources.map((source, sourceIndex) => {
-    const items = (
-      <>
-        <View
-          style={[styles.source, sourceIndex === 0 || wrapped ? null : styles.sourceGap]}
-          testID={measuring ? undefined : "sidebar-usage-source"}
-        >
-          <UsageSourceIcon svg={source.icon} size={SOURCE_ICON_SIZE} />
-          {source.hasError ? (
-            <ThemedTriangleAlert
-              size={12}
-              uniProps={errorIconColor}
-              testID={measuring ? undefined : "sidebar-usage-error"}
-            />
-          ) : null}
-        </View>
-        {source.values.map((value, valueIndex) => {
-          const leadStyle = valueIndex === 0 ? styles.iconGap : styles.valueGap;
-          const suffix = valueSuffix(value, layout);
-          const meter = layout === "meters" ? value.meter : null;
-          return (
-            <Fragment key={value.key}>
-              {meter ? (
-                <View style={[styles.meterSlot, leadStyle]}>
-                  <UsageMeter percent={meter.percent} tone={meter.tone} quiet />
-                </View>
+  return (
+    <>
+      {sources.map((source, sourceIndex) => {
+        const items = (
+          <>
+            <View
+              style={[styles.source, sourceIndex === 0 || wrapped ? null : styles.sourceGap]}
+              testID={measuring ? undefined : "sidebar-usage-source"}
+            >
+              <UsageSourceIcon svg={source.icon} size={SOURCE_ICON_SIZE} />
+              {source.hasError ? (
+                <ThemedTriangleAlert
+                  size={12}
+                  uniProps={errorIconColor}
+                  testID={measuring ? undefined : "sidebar-usage-error"}
+                />
               ) : null}
-              <Text
-                style={[styles.value, meter ? null : leadStyle]}
-                numberOfLines={1}
-                testID={measuring ? undefined : "sidebar-usage-pinned-value"}
-              >
-                {value.valueText}
-                {suffix === "" ? null : <Text style={styles.valueLabel}>{` ${suffix}`}</Text>}
-              </Text>
-            </Fragment>
-          );
-        })}
-      </>
-    );
-    return wrapped ? (
-      <View key={source.key} style={styles.group}>
-        {items}
-      </View>
-    ) : (
-      <Fragment key={source.key}>{items}</Fragment>
-    );
-  });
-}
+            </View>
+            {source.values.map((value, valueIndex) => {
+              const leadStyle = valueIndex === 0 ? styles.iconGap : styles.valueGap;
+              const suffix = valueSuffix(value, layout);
+              const meter = layout === "meters" ? value.meter : null;
+              return (
+                <Fragment key={value.key}>
+                  {meter ? (
+                    <View
+                      style={[styles.meterSlot, leadStyle]}
+                      testID={measuring ? undefined : "sidebar-usage-meter"}
+                    >
+                      <UsageMeter percent={meter.percent} tone={meter.tone} quiet />
+                    </View>
+                  ) : null}
+                  <Text
+                    style={[styles.value, meter ? null : leadStyle]}
+                    numberOfLines={1}
+                    testID={measuring ? undefined : "sidebar-usage-pinned-value"}
+                  >
+                    {value.valueText}
+                    {suffix === "" ? null : <Text style={styles.valueLabel}>{` ${suffix}`}</Text>}
+                  </Text>
+                </Fragment>
+              );
+            })}
+          </>
+        );
+        return wrapped ? (
+          <View key={source.key} style={styles.group}>
+            {items}
+          </View>
+        ) : (
+          <Fragment key={source.key}>{items}</Fragment>
+        );
+      })}
+    </>
+  );
+});
 
 const styles = StyleSheet.create((theme) => ({
+  container: {
+    width: "100%",
+    overflow: "hidden",
+  },
   trigger: {
     width: "100%",
     flexDirection: "row",
@@ -447,6 +646,7 @@ const styles = StyleSheet.create((theme) => ({
   line: {
     flex: 1,
     minWidth: 0,
+    minHeight: SUMMARY_LINE_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     overflow: "hidden",
@@ -456,6 +656,7 @@ const styles = StyleSheet.create((theme) => ({
   wrappedLine: {
     flex: 1,
     minWidth: 0,
+    minHeight: 2 * SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP,
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
@@ -470,19 +671,36 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
   },
   // Over the row, which reserves the lines, so it never sizes the row itself.
-  loading: {
+  skeleton: {
     position: "absolute",
     top: 0,
     bottom: 0,
     left: 0,
     right: 0,
     justifyContent: "center",
-    paddingHorizontal: theme.spacing[2],
+    rowGap: SUMMARY_ROW_GAP,
   },
-  loadingText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SUMMARY_LINE_HEIGHT,
+  skeletonIcon: {
+    width: SOURCE_ICON_SIZE,
+    height: SOURCE_ICON_SIZE,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+  },
+  skeletonMeter: {
+    width: 18,
+    height: 6,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+  },
+  skeletonMeterGap: {
+    marginLeft: METER_GAP,
+  },
+  // About the width of "31%", at the small text's cap height.
+  skeletonValue: {
+    width: 24,
+    height: 10,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   // Wide enough that nothing inside wraps or shrinks; each child reports its natural width.
   measure: {

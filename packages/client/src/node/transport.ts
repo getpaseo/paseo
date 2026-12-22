@@ -1,10 +1,10 @@
+import { connect } from "node:net";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import type { Agent } from "node:http";
 import { WebSocket } from "ws";
 import {
   isLocalHostTarget,
-  localListenOfHostTarget,
   parseHostTarget,
   type HostTarget,
   type HostTransportSpec,
@@ -23,11 +23,6 @@ export interface HostTransportOptions {
   webSocketAgent?: (url: string) => Agent | undefined;
   /** Environment for the `ssh` child of ssh:// hosts; defaults to this process's environment. */
   sshEnv?: NodeJS.ProcessEnv;
-  /**
-   * Reads the credential of the daemon on this machine listening on `listen`.
-   * A routed spec's origin session authenticates with it when `via` dials that address.
-   */
-  localCredential?: (listen: string) => string | null | Promise<string | null>;
   /** How long a routed spec's origin session may take to connect. */
   connectTimeoutMs?: number;
 }
@@ -40,12 +35,20 @@ interface AttemptScope {
   defer(cleanup: () => void): void;
 }
 
+/** How long a closing connection waits for the peer's close frame before its cleanups run anyway. */
+const PEER_CLOSE_GRACE_MS = 2000;
+
 /**
  * A transport whose inner transport opens asynchronously. Handlers attach before
  * it exists; closing at any point runs the attempt's deferred cleanups once.
+ *
+ * With `drainOnClose`, closing an open connection keeps the cleanups until the peer answers the
+ * close frame. The peer answers only after it read every message sent before the close. A hop
+ * that buffers bytes outside the socket, such as an SSH process, would otherwise lose the
+ * messages still in it.
  */
 function deferredTransport(
-  { local }: { local: boolean },
+  { local, drainOnClose = false }: { local: boolean; drainOnClose?: boolean },
   open: (
     scope: AttemptScope,
   ) => Promise<{ transport: DaemonTransport; describeError?: (error: unknown) => unknown } | null>,
@@ -58,17 +61,29 @@ function deferredTransport(
   let closed = false;
   let closeEvent: unknown;
   let transport: DaemonTransport | undefined;
+  let connected = false;
+  let peerClosed = false;
+  const peerCloseWaiters = new Set<() => void>();
   const runCleanups = () => {
     for (const cleanup of cleanups.splice(0).toReversed()) cleanup();
+  };
+  const runCleanupsAfterPeerCloses = () => {
+    const timer = setTimeout(runCleanups, PEER_CLOSE_GRACE_MS);
+    peerCloseWaiters.add(() => {
+      clearTimeout(timer);
+      runCleanups();
+    });
   };
   const close = (code?: number, reason?: string) => {
     if (closed) return;
     closed = true;
+    const awaitPeerClose = drainOnClose && connected && !peerClosed;
     try {
       transport?.close(code, reason);
     } finally {
       try {
-        runCleanups();
+        if (awaitPeerClose) runCleanupsAfterPeerCloses();
+        else runCleanups();
       } finally {
         for (const handler of closes) handler(closeEvent);
       }
@@ -94,11 +109,14 @@ function deferredTransport(
       const { describeError = (error: unknown) => error } = opened;
       transport = opened.transport;
       transport.onOpen(() => {
+        connected = true;
         if (!closed) for (const handler of opens) handler();
       });
       transport.onClose((event) => {
         closeEvent = event;
+        peerClosed = true;
         close();
+        for (const waiter of peerCloseWaiters) waiter();
       });
       transport.onError((error) => {
         if (closed) return;
@@ -167,7 +185,7 @@ export function createHostTransportFactory(
     target.kind === "socket" ? target.offer?.minimumSecurityMode : undefined;
   const local = isLocalHostTarget(target);
   return (attemptOptions) =>
-    deferredTransport({ local }, async (scope) => {
+    deferredTransport({ local, drainOnClose: target.kind === "ssh" }, async (scope) => {
       let sshTunnel: SshTunnel | null = null;
       let socketTarget: Extract<HostTarget, { kind: "socket" }>;
       if (target.kind === "ssh") {
@@ -181,12 +199,12 @@ export function createHostTransportFactory(
       let assertOutboundCapacity = (bytes: number) => budget.assertCapacity(bytes);
       let factory = createWebSocketTransportFactory((url, socketOptions) => {
         const socket = new WebSocket(
-          socketPath && url.startsWith("ws+unix:") ? `ws+unix://${socketPath}:/ws` : url,
+          socketPath ? "ws://localhost/ws" : url,
           socketOptions?.protocols,
           {
             headers: socketOptions?.headers,
             agent: socketPath ? undefined : options.webSocketAgent?.(url),
-            ...(socketPath ? { socketPath } : {}),
+            ...(socketPath ? { createConnection: () => connect(socketPath) } : {}),
             maxPayload: 100 * 1024 * 1024,
           },
         );
@@ -253,16 +271,20 @@ export function createHostTransportFactory(
         transport: factory({ ...attemptOptions, url: socketTarget.url }),
         describeError: (error) => {
           const detail = sshTunnel?.failureDetail() ?? "";
-          return /permission denied|authentication failed|host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(
-            detail,
-          )
-            ? Object.assign(
-                new Error(
-                  "SSH authentication or host verification failed. Check the SSH configuration on this daemon.",
-                ),
-                { code: "authentication_failed" },
-              )
-            : error;
+          let reason: string;
+          if (/host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(detail)) {
+            reason = "SSH host key verification failed";
+          } else if (/permission denied|authentication failed/i.test(detail)) {
+            reason = "SSH authentication failed";
+          } else {
+            return error;
+          }
+          return Object.assign(
+            new Error(`${reason}. Check the SSH configuration on this daemon.`),
+            {
+              code: "ssh_authentication_failed",
+            },
+          );
         },
       };
     });
@@ -277,8 +299,6 @@ function createRoutedTransportFactory(
   budget: HostTransportBudget,
   options: HostTransportOptions,
 ): DaemonTransportFactory {
-  const listen = localListenOfHostTarget(parseHostTarget(spec.via));
-  const { localCredential } = options;
   return (attemptOptions: DaemonTransportAttempt) =>
     deferredTransport({ local: false }, async (scope) => {
       // The full client loads the AOT protocol validator, so only routed specs import it.
@@ -295,9 +315,6 @@ function createRoutedTransportFactory(
           ...(options.webSocketAgent ? { webSocketAgent: options.webSocketAgent } : {}),
           ...(options.sshEnv ? { sshEnv: options.sshEnv } : {}),
           ...(spec.originPassword ? { password: spec.originPassword } : {}),
-          ...(listen && localCredential
-            ? { localCredential: async () => (await localCredential(listen)) ?? undefined }
-            : {}),
         },
         budget,
       );

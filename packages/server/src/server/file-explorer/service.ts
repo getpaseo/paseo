@@ -1,4 +1,4 @@
-import { constants, promises as fs, type BigIntStats, type Dirent, type Stats } from "fs";
+import { constants, promises as fs, type BigIntStats, type Stats } from "fs";
 import type { FileHandle } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
@@ -143,12 +143,21 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
 interface ScopedPathParams {
   root: string;
   relativePath?: string;
+  /** The realpath of `root`, when this request has already resolved it. */
+  canonicalRoot?: string;
 }
 
 interface ScopedPath {
+  canonicalRoot: string;
   requestedPath: string;
   resolvedPath: string;
+}
+
+interface EntryPayloadParams {
+  root: string;
   canonicalRoot: string;
+  relativeDirectory: string;
+  name: string;
 }
 
 export async function listDirectoryEntries({
@@ -163,43 +172,22 @@ export async function listDirectoryEntries({
     throw new Error("Requested path is not a directory");
   }
 
-  const relativeParent = path.relative(expandUserPath(root), directoryPath.requestedPath);
-  const listedPrefix = relativeParent ? relativeParent + "/" : "";
-  const canonicalPrefix = directoryPath.canonicalRoot.endsWith(path.sep)
-    ? directoryPath.canonicalRoot
-    : directoryPath.canonicalRoot + path.sep;
+  const relativeDirectory = normalizeRelativePath({
+    root,
+    targetPath: directoryPath.requestedPath,
+  });
   const entries: FileExplorerEntry[] = [];
-  const batch: Dirent[] = [];
+  const batch: string[] = [];
   const appendBatch = async () => {
     const results = await Promise.all(
-      batch.map(async (dirent) => {
-        const targetPath = path.join(directoryPath.requestedPath, dirent.name);
-        const listedPath = listedPrefix + dirent.name;
-        const canResolveDirectly =
-          path.sep === "/" &&
-          listedPath.trim() === listedPath &&
-          listedPath !== "~" &&
-          !listedPath.startsWith("~/");
-        // Use the request resolver when the reported path needs normalization.
-        const entryPath = canResolveDirectly
-          ? listedPath
-          : normalizeRelativePath({ root, targetPath });
+      batch.map(async (name) => {
         try {
-          const resolvedPath = canResolveDirectly
-            ? await fs.realpath(targetPath)
-            : (await resolveScopedPath({ root, relativePath: entryPath })).resolvedPath;
-          if (!resolvedPath.startsWith(canonicalPrefix)) {
-            assertWithinWorkspace(directoryPath.canonicalRoot, resolvedPath);
-          }
-          const entryStats = await fs.stat(resolvedPath);
-          const kind: ExplorerEntryKind = entryStats.isDirectory() ? "directory" : "file";
-          return {
-            name: dirent.name,
-            path: entryPath,
-            kind,
-            size: entryStats.size,
-            modifiedAt: entryStats.mtime.toISOString(),
-          };
+          return await buildEntryPayload({
+            root,
+            canonicalRoot: directoryPath.canonicalRoot,
+            relativeDirectory,
+            name,
+          });
         } catch (error) {
           // One unavailable child must not hide the rest of the directory.
           if (
@@ -222,15 +210,12 @@ export async function listDirectoryEntries({
     bufferSize: DIRECTORY_ENTRY_BATCH_SIZE,
   });
   for await (const dirent of directory) {
-    batch.push(dirent);
+    batch.push(dirent.name);
     if (batch.length === DIRECTORY_ENTRY_BATCH_SIZE) await appendBatch();
   }
   if (batch.length > 0) await appendBatch();
 
-  return {
-    path: normalizeRelativePath({ root, targetPath: directoryPath.requestedPath }),
-    entries: await sortDirectoryEntries(entries),
-  };
+  return { path: relativeDirectory, entries: await sortDirectoryEntries(entries) };
 }
 
 function compareDirectoryEntries(left: FileExplorerEntry, right: FileExplorerEntry): number {
@@ -903,18 +888,23 @@ async function isCaseOnlyRename(
 async function resolveScopedPath({
   root,
   relativePath = ".",
+  canonicalRoot: knownRoot,
 }: ScopedPathParams): Promise<ScopedPath> {
   const workspacePath = expandUserPath(root);
   const requestedPath = resolvePathFromBase(workspacePath, relativePath);
   assertWithinWorkspace(workspacePath, requestedPath);
-  const canonicalRoot = await fs.realpath(workspacePath);
+  const canonicalRoot = knownRoot ?? (await fs.realpath(workspacePath));
+  if (requestedPath === workspacePath) {
+    return { canonicalRoot, requestedPath, resolvedPath: canonicalRoot };
+  }
   try {
     const canonicalPath = await fs.realpath(requestedPath);
     assertWithinWorkspace(canonicalRoot, canonicalPath);
-    return { requestedPath, resolvedPath: canonicalPath, canonicalRoot };
+    return { canonicalRoot, requestedPath, resolvedPath: canonicalPath };
   } catch (error) {
-    if (isMissingEntryError(error))
-      return { requestedPath, resolvedPath: requestedPath, canonicalRoot };
+    if (isMissingEntryError(error)) {
+      return { canonicalRoot, requestedPath, resolvedPath: requestedPath };
+    }
     throw error;
   }
 }
@@ -928,6 +918,27 @@ function assertWithinWorkspace(root: string, candidate: string): void {
 
 async function openFileForRead(filePath: string): Promise<FileHandle> {
   return fs.open(filePath, READ_FILE_OPEN_FLAGS);
+}
+
+async function buildEntryPayload({
+  root,
+  canonicalRoot,
+  relativeDirectory,
+  name,
+}: EntryPayloadParams): Promise<FileExplorerEntry> {
+  const listedPath = path.posix.join(relativeDirectory, name);
+  // Resolve the listed path the way a later request for it will.
+  const entry = await resolveScopedPath({ root, canonicalRoot, relativePath: listedPath });
+  // Follow symlinks for metadata, but keep the requested path in the listing.
+  const stats = await fs.stat(entry.resolvedPath);
+  const kind: ExplorerEntryKind = stats.isDirectory() ? "directory" : "file";
+  return {
+    name,
+    path: listedPath,
+    kind,
+    size: stats.size,
+    modifiedAt: stats.mtime.toISOString(),
+  };
 }
 
 function isMissingEntryError(error: unknown): boolean {
@@ -946,8 +957,7 @@ function isOutsideWorkspaceError(error: unknown): boolean {
 
 function normalizeRelativePath({ root, targetPath }: { root: string; targetPath: string }): string {
   const normalizedRoot = expandUserPath(root);
-  const normalizedTarget = expandUserPath(targetPath);
-  const relative = path.relative(normalizedRoot, normalizedTarget);
+  const relative = path.relative(normalizedRoot, targetPath);
   return relative === "" ? "." : relative.split(path.sep).join("/");
 }
 

@@ -35,6 +35,20 @@ const SCOPE_IDLE_MS = Math.max(
 );
 
 const ALLOWED_INPUT_KEYS = new Set(["title", "body", "key", "open", "data"]);
+const ALLOWED_AGENT_OPEN_KEYS = new Set(["type", "agentId"]);
+const ALLOWED_WORKSPACE_OPEN_KEYS = new Set(["type", "workspaceId"]);
+const ALLOWED_SCREEN_OPEN_KEYS = new Set(["type", "screenId", "params"]);
+
+function warnUnknownFields(
+  label: string,
+  value: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+): void {
+  const unknown = Object.keys(value).filter((key) => !allowedKeys.has(key));
+  if (unknown.length > 0) {
+    console.warn(`[Plugins] ${label} ignored unknown fields: ${unknown.join(", ")}`);
+  }
+}
 
 export interface NormalizedPluginNotificationInput {
   title: string;
@@ -114,28 +128,22 @@ function validateOpenTargetId(raw: unknown, field: string): string {
   return trimmed;
 }
 
-function validateOpenTarget(raw: unknown): PluginNotificationOpenTarget {
+function validateOpenTarget(raw: unknown): PluginNotificationOpenTarget | undefined {
   if (!isPlainObject(raw) || typeof raw.type !== "string") {
     throw new Error("Invalid plugin notification open target");
   }
   let target: PluginNotificationOpenTarget;
   if (raw.type === "agent") {
-    if (Object.keys(raw).some((key) => key !== "type" && key !== "agentId")) {
-      throw new Error("Plugin notification open.agentId must be a non-empty string");
-    }
+    warnUnknownFields("Plugin notification open (agent)", raw, ALLOWED_AGENT_OPEN_KEYS);
     target = { type: "agent", agentId: validateOpenTargetId(raw.agentId, "open.agentId") };
   } else if (raw.type === "workspace") {
-    if (Object.keys(raw).some((key) => key !== "type" && key !== "workspaceId")) {
-      throw new Error("Plugin notification open.workspaceId must be a non-empty string");
-    }
+    warnUnknownFields("Plugin notification open (workspace)", raw, ALLOWED_WORKSPACE_OPEN_KEYS);
     target = {
       type: "workspace",
       workspaceId: validateOpenTargetId(raw.workspaceId, "open.workspaceId"),
     };
   } else if (raw.type === "screen") {
-    if (Object.keys(raw).some((key) => key !== "type" && key !== "screenId" && key !== "params")) {
-      throw new Error("Plugin notification open.screenId must be a non-empty string");
-    }
+    warnUnknownFields("Plugin notification open (screen)", raw, ALLOWED_SCREEN_OPEN_KEYS);
     const screenId = validateOpenTargetId(raw.screenId, "open.screenId");
     if (raw.params === undefined) {
       target = { type: "screen", screenId };
@@ -153,7 +161,10 @@ function validateOpenTarget(raw: unknown): PluginNotificationOpenTarget {
       target = { type: "screen", screenId, params };
     }
   } else {
-    throw new Error(`Invalid plugin notification open target type: ${raw.type}`);
+    console.warn(
+      `[Plugins] Plugin notification open ignored unsupported target type "${raw.type}"`,
+    );
+    return undefined;
   }
   if (Buffer.byteLength(JSON.stringify(target), "utf8") > MAX_PLUGIN_NOTIFICATION_OPEN_BYTES) {
     throw new Error(
@@ -201,11 +212,7 @@ export function validatePluginNotificationSendInput(
   if (!isPlainObject(raw)) {
     throw new Error("Plugin notification input must be an object");
   }
-  for (const key of Object.keys(raw)) {
-    if (!ALLOWED_INPUT_KEYS.has(key)) {
-      throw new Error(`Unknown plugin notification field: ${key}`);
-    }
-  }
+  warnUnknownFields("Plugin notification input", raw, ALLOWED_INPUT_KEYS);
   if (typeof raw.title !== "string" || !raw.title.trim()) {
     throw new Error("Plugin notification title is required");
   }

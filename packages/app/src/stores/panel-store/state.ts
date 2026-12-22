@@ -7,6 +7,7 @@ export interface MobilePanelSelection {
   revision: number;
   /** True when motion must snap immediately without animating (e.g. uncoordinated back or layout drop). */
   immediate?: boolean;
+  closingWorkspaceSidebar?: boolean;
 }
 
 export interface DesktopSidebarState {
@@ -28,8 +29,7 @@ export interface PanelLayoutInput {
   isCompact: boolean;
 }
 
-/** Sidebar presentation; suspended retains an overlay while Settings covers it. */
-export type LeftSidebarPresentation = "overlay" | "dock" | "hidden" | "suspended";
+export type LeftSidebarPresentation = "overlay" | "dock" | "hidden";
 
 export interface PanelCoreState {
   mobilePanel: MobilePanelSelection;
@@ -51,8 +51,17 @@ export function clampTreeRailWidth(width: number): number {
   return clampNumber(width, MIN_TREE_RAIL_WIDTH, MAX_TREE_RAIL_WIDTH);
 }
 
+// Keep the old pane inactive until the drawer reaches the center anchor. Reactivating
+// its header and composer during the slide can pause Fabric animation commits.
+export function selectPresentedMobilePanel(
+  state: Pick<PanelCoreState, "mobilePanel">,
+): MobilePanelView {
+  return state.mobilePanel.closingWorkspaceSidebar ? "agent-list" : state.mobilePanel.target;
+}
 export function selectIsAgentListOpen(state: PanelCoreState, input: PanelLayoutInput): boolean {
-  return input.isCompact ? state.mobilePanel.target === "agent-list" : state.desktop.agentListOpen;
+  return input.isCompact
+    ? selectPresentedMobilePanel(state) === "agent-list"
+    : state.desktop.agentListOpen;
 }
 
 /**
@@ -80,7 +89,7 @@ export function setMobilePanelTarget(
 }
 
 /**
- * Only an overlay or suspended sidebar holds `agent-list`. A docked or hidden sidebar drops it, so
+ * Only an overlay sidebar holds `agent-list`. A docked or hidden sidebar drops it, so
  * a stale target cannot resurface the overlay on the next collapse. Always invalidate in-flight
  * gestures, even when an opening swipe has not committed `agent-list` yet.
  */
@@ -94,8 +103,8 @@ export function dropOverlayAgentList(selection: MobilePanelSelection): MobilePan
 
 /**
  * Reconciles transient overlay targets against the solved shell placements in one atomic update.
- * Drops any overlay target whose region no longer presents as an overlay (or suspended behind
- * compact Settings), and bumps revision with `immediate: true` when leading loses overlay
+ * Drops any overlay target whose region no longer presents as an overlay,
+ * and bumps revision with `immediate: true` when leading loses overlay
  * eligibility so in-flight opening gestures are invalidated immediately.
  */
 export function reconcileOverlayTarget(
@@ -157,6 +166,21 @@ export const PanelPersistedStateSchema = z.strictObject({
   treeRailWidth: z.number().optional(),
   fileTreeVisible: z.boolean().optional(),
 });
+
+export function updatePanelPathCatalog(
+  catalog: Record<string, string[]>,
+  workspaceKey: string,
+  paths: string[],
+): Record<string, string[]> | undefined {
+  const previous = catalog[workspaceKey];
+  if (
+    previous === paths ||
+    (previous?.length === paths.length && paths.every((path, index) => path === previous[index]))
+  ) {
+    return undefined;
+  }
+  return { ...catalog, [workspaceKey]: paths };
+}
 
 type MigratablePanelState = z.infer<typeof PanelPersistedStateSchema>;
 
