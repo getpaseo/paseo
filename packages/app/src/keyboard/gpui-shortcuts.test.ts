@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import type { SwitcherWorkspaceCandidate } from "@/workspace-switcher/internal/candidates";
 import { createWorkspaceSwitcherSession } from "@/workspace-switcher/internal/session";
@@ -50,8 +50,8 @@ function attachGpuiShortcuts(isMac: boolean, overrides: ShortcutOverrides = {}) 
     blur: () => {},
     commandCenterOpen: () => false,
     subscribeCommandCenter: () => () => {},
-    activeScopes: () => [],
-    subscribeScopes: () => () => {},
+    activeScopes: () => core.scopes.getActiveScopes(),
+    subscribeScopes: (listener) => core.scopes.subscribe(listener),
   });
   const publishBindings = () =>
     source.publishPolicy({
@@ -64,6 +64,19 @@ function attachGpuiShortcuts(isMac: boolean, overrides: ShortcutOverrides = {}) 
   publishBindings();
   return {
     ranIds: core.ranIds,
+    scopes: core.scopes,
+    bindInScope(scope: string, combo: string) {
+      const actionId = `${scope}.run` as const;
+      core.actions.registerAction({ id: actionId, title: actionId, run() {} });
+      core.keybindings.registerBinding({
+        id: actionId,
+        owner: scope,
+        actionId,
+        combo,
+        when: { scope },
+      });
+      publishBindings();
+    },
     rebind(next: ShortcutOverrides) {
       core.keybindings.setOverrides(next);
       publishBindings();
@@ -199,10 +212,13 @@ describe("GPUI keyboard shortcuts", () => {
 
   it("keeps a subscribed view current as focus and bindings change", () => {
     const shortcuts = attachGpuiShortcuts(false);
+    onTestFinished(shortcuts.dispose);
     const view = watchClaims();
+    onTestFinished(view.unsubscribe);
     expect(view.names()).toContain("Ctrl+KeyK");
 
     const releaseTerminal = focusSurfaces.declare("terminal");
+    onTestFinished(releaseTerminal);
     expect(view.names()).not.toContain("Ctrl+KeyK");
 
     releaseTerminal();
@@ -213,9 +229,29 @@ describe("GPUI keyboard shortcuts", () => {
     expect(view.names()).not.toContain("Ctrl+KeyK");
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("j", "KeyJ", { ctrlKey: true }), "down");
     expect(shortcuts.ranIds()).toEqual(["paseo/command-center.toggle"]);
+  });
 
-    view.unsubscribe();
-    shortcuts.dispose();
+  it("claims a scoped shortcut for a subscribed view only while its scope is visible", () => {
+    const shortcuts = attachGpuiShortcuts(false);
+    onTestFinished(shortcuts.dispose);
+    shortcuts.bindInScope("inbox/list", "Alt+J");
+    const view = watchClaims();
+    onTestFinished(view.unsubscribe);
+    expect(view.names()).not.toContain("Alt+KeyJ");
+
+    const list = shortcuts.scopes.activate("inbox/list");
+    onTestFinished(list.release);
+    expect(view.names()).toContain("Alt+KeyJ");
+
+    const dialog = shortcuts.scopes.activate("inbox/dialog", { covers: true });
+    onTestFinished(dialog.release);
+    expect(view.names()).not.toContain("Alt+KeyJ");
+
+    dialog.release();
+    expect(view.names()).toContain("Alt+KeyJ");
+
+    list.release();
+    expect(view.names()).not.toContain("Alt+KeyJ");
   });
 
   it("stops delivering keys once the shortcut source detaches", () => {
