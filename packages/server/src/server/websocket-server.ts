@@ -15,6 +15,7 @@ import {
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import { createArchiveHeads, type ArchiveHeads } from "./archive/index.js";
 import {
+  agentTakeoverHooks,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
   waitForQueuedRunStart,
@@ -1203,7 +1204,7 @@ export class VoiceAssistantWebSocketServer {
           },
           { replayState: false },
         ),
-      onStop: (notify) => agentManager.onStop(notify),
+      ...agentTakeoverHooks(agentManager),
       onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
       resolveSenderAccount: (sender) => {
         const resolved = this.accessService?.resolveAccount(

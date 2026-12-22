@@ -1,7 +1,7 @@
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
-import { createRestartRecovery } from "./agent/restart-recovery/index.js";
-import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
+import { createRestartRecovery, createResumeDispatch } from "./agent/restart-recovery/index.js";
+import { unarchiveAgentState } from "./agent/agent-prompt.js";
 import { createChangeRequestWatches } from "./agent/change-request-watches/index.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
@@ -1357,27 +1357,21 @@ async function assemblePaseoDaemon({
   await agentStorage.initialize();
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
+    dispatch: createResumeDispatch({
+      agentManager,
+      agentStorage,
+      agentMessages: () => wsServer?.agentMessages,
+      logger,
+    }),
+    report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
     settings: () => ({
       enabled: daemonConfigStore.get().resumeOnStartup === true,
       prompt: daemonConfigStore.get().resumePrompt ?? "Resume working.",
     }),
     eligible: async (record) =>
       !record.workspaceId || !(await workspaceRegistry?.get(record.workspaceId))?.archivedAt,
-    dispatch: (agentId, prompt) => {
-      if (!wsServer) throw new Error("Daemon is not accepting agent messages");
-      return sendPromptToAgent({
-        agentMessages: wsServer.agentMessages,
-        agentId,
-        prompt,
-        agentManager,
-        agentStorage,
-        logger,
-        unarchive: false,
-        resumesTurn: true,
-      });
-    },
-    report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
   });
+  agentManager.setPendingResumes(restartRecovery);
   await restartRecovery.prepareStartup();
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   await bootstrapWorkspaceRegistries({
@@ -2555,6 +2549,8 @@ async function assemblePaseoDaemon({
       speechService.start();
       scriptHealthMonitor.start();
     } catch (error) {
+      // First, as in stop(): the resumes not yet started stay owed to the next start.
+      restartRecovery.close();
       await scheduleService.stop().catch(() => undefined);
       agentMcpTokens.clear();
       await ownerListener?.close().catch(() => undefined);
@@ -2592,6 +2588,8 @@ async function assemblePaseoDaemon({
 
   const stop = async (options?: { keepTerminals?: boolean }) => {
     try {
+      // First, so nothing below starts another resume or releases messages waiting for one.
+      restartRecovery.close();
       const keepTerminals = options?.keepTerminals === true;
       let terminalShutdownError: unknown = null;
       agentMcpTokens.clear();
