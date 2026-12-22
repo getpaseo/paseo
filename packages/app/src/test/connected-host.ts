@@ -3,6 +3,7 @@ import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { expect, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { HostRuntimeStore } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 
 // For component tests that need a host runtime online with a fake client.
 
@@ -108,8 +109,10 @@ export async function connectHostRuntime(input: {
       updatedAt: "2026-11-01T00:00:00.000Z",
     },
   ]);
+  // Restoring the cached directory replaces every agent, so it must finish before a test adds its own.
   await vi.waitFor(() => {
     expect(store.getSnapshot(serverId)?.connectionStatus).toBe("online");
+    expect(useSessionStore.getState().sessions[serverId]?.hasRestoredCachedDirectory).toBe(true);
   });
   return store;
 }
