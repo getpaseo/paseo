@@ -1170,7 +1170,10 @@ function resolveControlledAgentControlsProps(input: {
     onSelectProviderAndModel: input.supportsProviderSwitching
       ? input.handleSelectProviderAndModel
       : undefined,
-    isModelLoading: input.snapshotIsLoading || input.selectedProviderIsLoading,
+    // Keep rendering the agent's known model label while the cwd provider snapshot refreshes.
+    isModelLoading:
+      !input.selectedModelId?.trim() &&
+      (input.snapshotIsLoading || input.selectedProviderIsLoading),
   };
 }
 

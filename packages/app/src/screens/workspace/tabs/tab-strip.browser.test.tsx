@@ -9,6 +9,7 @@ import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
 import {
   TabStrip,
+  type TabPresentationResolver,
   type TabStripItem,
   type TabStripProps,
 } from "@/screens/workspace/tabs/tab-strip";
@@ -16,7 +17,6 @@ import {
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const NOOP = () => {};
-const NO_MEASUREMENTS: TabStripProps["measurements"] = { read: () => new Map(), record: NOOP };
 const NO_MENU = () => null;
 // The strip reads no data; the shortcut hints on its buttons need the app keybindings.
 const queryClient = new QueryClient();
@@ -28,23 +28,27 @@ function EmptyIcon() {
 function item(id: string, activeId: string): TabStripItem {
   return {
     tab: { key: id, tabId: id, kind: "new_tab", target: { kind: "new_tab" } },
-    presentation: {
-      key: id,
-      kind: "new_tab",
-      label: `Tab ${id}`,
+    isActive: id === activeId,
+    isClosing: false,
+  };
+}
+
+const resolveTestPresentation: TabPresentationResolver = (tab, render) =>
+  render(
+    {
+      key: tab.key,
+      kind: tab.kind,
+      label: `Tab ${tab.tabId}`,
       subtitle: "",
-      tooltip: `Tab ${id}`,
+      tooltip: `Tab ${tab.tabId}`,
       modified: false,
       showCloseButton: true,
       titleState: "ready",
       icon: EmptyIcon,
       statusBucket: null,
     },
-    name: `Tab ${id}`,
-    isActive: id === activeId,
-    isClosing: false,
-  };
-}
+    `Tab ${tab.tabId}`,
+  );
 
 const container = document.createElement("div");
 container.style.width = "600px";
@@ -63,7 +67,7 @@ async function renderStrip(ids: string[], overrides: Partial<TabStripProps> = {}
             <PortalProvider>
               <TabStrip
                 tabs={ids.map((id) => item(id, "c"))}
-                measurements={NO_MEASUREMENTS}
+                resolvePresentation={resolveTestPresentation}
                 availableWidth={600}
                 onSelect={NOOP}
                 onClose={NOOP}

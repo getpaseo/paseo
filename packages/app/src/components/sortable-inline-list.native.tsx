@@ -1,6 +1,12 @@
 import type { ReactElement } from "react";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 
+export interface SortableInlineItemStyle {
+  minWidth?: number;
+  maxWidth?: number;
+  flexShrink?: number;
+}
+
 export function SortableInlineList<T>({
   data,
   keyExtractor,
@@ -15,6 +21,7 @@ export function SortableInlineList<T>({
   externalDndContext?: boolean;
   activeId?: string | null;
   getItemData?: (item: T, index: number) => Record<string, unknown>;
+  itemStyle?: SortableInlineItemStyle;
 }): ReactElement {
   return (
     <>
