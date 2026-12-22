@@ -967,7 +967,6 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
   const canPersistCoverage =
     range !== null &&
     range.retainedRanges === undefined &&
-    canonicalItems.length <= MAX_TIMELINE_ITEMS &&
     items.length === canonicalItems.length &&
     canonicalItems.every(
       (item) =>

@@ -144,3 +144,5 @@ Revoking an account (`acc_...`) cascades automatically:
 4. Evicts all active live sessions for that account immediately.
 
 The built-in `owner` account cannot be revoked.
+
+The app also revokes its own device credential when you remove a host while connected to it, or when an invitation signs the app in again on a saved host. If that was your only owner device, sign back in with the daemon password or issue yourself a new invitation from the daemon's machine.
