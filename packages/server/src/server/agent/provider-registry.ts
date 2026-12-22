@@ -876,8 +876,12 @@ function createResolvedProviderClient(
   provider: AgentProvider,
   resolved: ResolvedProvider,
 ): AgentClient {
-  const configuredModels = [...resolved.profileModels, ...resolved.additionalModels].map((model) =>
-    mapModel(provider, model),
+  // One entry per ID, a later one replacing the fields it sets, as in the catalog.
+  const configuredModels = mergeModelAdditions(
+    provider,
+    [],
+    [...resolved.profileModels, ...resolved.additionalModels],
+    (model) => mapModel(provider, model),
   );
   const createBaseClient = (settings: ProviderRuntimeSettings | undefined): AgentClient => {
     const client = resolved.createBaseClient(logger, settings);

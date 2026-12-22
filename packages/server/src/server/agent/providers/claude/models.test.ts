@@ -1054,6 +1054,72 @@ describe("configured Claude models in the provider registry", () => {
   });
 
   it.each([
+    ["effort levels", { supportsEffort: true, supportedEffortLevels: ["high"] as const }, ["high"]],
+    ["Thinking Off", { supportsThinkingOff: false }, undefined],
+  ])(
+    "adds nothing to an unknown discovery row that reports only its %s",
+    async (_reported, capabilities, expected) => {
+      const { discovered } = await buildCatalogs(
+        [],
+        [liveOpus, discoveredRow("day0", "claude-opus-5-7", "Opus 5.7", capabilities)],
+      );
+
+      expect(optionIds(discovered, "claude-opus-5-7")).toEqual(expected);
+    },
+  );
+
+  it("lets a configured model override or disable inferred thinking options", async () => {
+    const thinkingOptions = [{ id: "bespoke", label: "Bespoke", isDefault: true }];
+    const { configured } = await buildCatalogs(
+      [
+        { id: "claude-sonnet-5", label: "Known" },
+        { id: "claude-opus-5", label: "Disabled", thinkingOptions: [] },
+        { id: "custom-explicit", label: "Explicit", thinkingOptions },
+      ],
+      [liveOpus],
+    );
+
+    expect(optionIds(configured, "claude-sonnet-5")).toEqual(ALL_OPTION_IDS);
+    expect(optionIds(configured, "claude-opus-5")).toEqual([]);
+    expect(configured.models.find((model) => model.id === "custom-explicit")).toMatchObject({
+      thinkingOptions,
+      defaultThinkingOptionId: "bespoke",
+    });
+  });
+
+  it("forgets the thinking options a later configured entry replaces", async () => {
+    const configDir = await createClaudeConfigDir({});
+    const fakeClaude = path.join(configDir, "claude.js");
+    await fs.writeFile(fakeClaude, `console.log("2.1.354 (Claude Code)");\n`);
+    // Opus 4.6 has no Extra High in Paseo's manifest.
+    const entry = (effort: string): ProviderProfileModel => ({
+      id: "claude-opus-4-6",
+      label: "Opus 4.6",
+      thinkingOptions: [{ id: effort, label: effort }],
+    });
+    const registry = buildProviderRegistry(createTestLogger(), {
+      providerOverrides: {
+        claude: {
+          command: [process.execPath, fakeClaude],
+          env: { CLAUDE_CONFIG_DIR: configDir },
+          models: [entry("xhigh")],
+          additionalModels: [entry("high")],
+        },
+      },
+    });
+
+    const catalog = registry.claude.applyCatalogConfig!({ models: [], modes: [] });
+    const { controls } = await registry.claude.createClient(createTestLogger()).listControls!({
+      provider: "claude",
+      cwd: configDir,
+      model: "claude-opus-4-6",
+    });
+
+    expect(optionIds(catalog, "claude-opus-4-6")).toEqual(["high"]);
+    expect(controls.some((control) => control.key === "ultracode")).toBe(false);
+  });
+
+  it.each([
     ["2.1.354", "xhigh", true],
     ["2.1.354", "max", false],
     ["2.1.280", "xhigh", false],

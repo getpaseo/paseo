@@ -667,17 +667,24 @@ export function isListedClaudeModel(modelId: string | null | undefined): boolean
   return findClaudeManifestEntry(modelId, { allowProviderPrefix: true }) !== undefined;
 }
 
-/** A model the manifest does not list gets every level; Claude Code rejects what it cannot run. */
-export function getClaudeCustomModelEffortLevels(
-  modelId?: string | null,
-): readonly ClaudeEffortLevel[] {
+/**
+ * Effort levels and Thinking Off for a model ID without an exact manifest entry. A model the
+ * manifest does not know at all gets everything; Claude Code rejects what it cannot run.
+ */
+export function getClaudeCustomModelThinking(modelId: string | null | undefined): {
+  effortLevels: readonly ClaudeEffortLevel[];
+  supportsThinkingDisabled: boolean;
+} {
   const runtimeEntry = findClaudeManifestEntry(modelId, { allowProviderPrefix: true });
   if (!runtimeEntry) {
-    return CLAUDE_ALL_EFFORT_LEVELS;
+    return { effortLevels: CLAUDE_ALL_EFFORT_LEVELS, supportsThinkingDisabled: true };
   }
-  return supportsClaudeUltracodeEffort(runtimeEntry.effortLevels)
-    ? CLAUDE_EFFORT_LEVELS.xhigh
-    : CLAUDE_EFFORT_LEVELS.standard;
+  return {
+    effortLevels: supportsClaudeUltracodeEffort(runtimeEntry.effortLevels)
+      ? CLAUDE_EFFORT_LEVELS.xhigh
+      : CLAUDE_EFFORT_LEVELS.standard,
+    supportsThinkingDisabled: false,
+  };
 }
 
 const CLAUDE_SINGLE_SEGMENT_ID_RE = new RegExp(

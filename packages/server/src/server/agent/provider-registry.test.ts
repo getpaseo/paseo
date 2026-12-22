@@ -10,18 +10,6 @@ import type {
   ProviderCatalog,
 } from "./agent-sdk-types.js";
 
-const CLAUDE_CUSTOM_THINKING_FIELDS = {
-  thinkingOptions: [
-    { id: "off", label: "Off" },
-    { id: "low", label: "Low" },
-    { id: "medium", label: "Medium" },
-    { id: "high", label: "High", isDefault: true },
-    { id: "xhigh", label: "Extra High", metadata: { replacesThinkingOptionId: "ultracode" } },
-    { id: "max", label: "Max" },
-  ],
-  defaultThinkingOptionId: "high",
-} satisfies Partial<AgentModelDefinition>;
-
 const mockState = vi.hoisted(() => {
   interface ConstructorEntry {
     runtimeSettings?: unknown;
@@ -82,7 +70,6 @@ vi.mock("../../executable-resolution/executable-resolution.js", () => ({
 }));
 
 vi.mock("./providers/claude/agent.js", async () => {
-  const { resolveConfiguredClaudeModel } = await import("./providers/claude/models.js");
   return {
     ClaudeAgentClient: class ClaudeAgentClient {
       readonly capabilities = {
@@ -116,13 +103,6 @@ vi.mock("./providers/claude/agent.js", async () => {
           models: mockState.runtimeModels.get(this.provider) ?? [],
           modes: [],
         };
-      }
-
-      resolveConfiguredModel(
-        model: AgentModelDefinition,
-        catalogModels: readonly AgentModelDefinition[],
-      ): AgentModelDefinition {
-        return resolveConfiguredClaudeModel(model, catalogModels);
       }
 
       async isAvailable(): Promise<boolean> {
@@ -1251,7 +1231,6 @@ describe("model merging", () => {
         provider: "claude",
         id: "profile-fast",
         label: "Profile Fast",
-        ...CLAUDE_CUSTOM_THINKING_FIELDS,
       },
     ]);
   });
@@ -1298,13 +1277,11 @@ describe("model merging", () => {
         provider: "claude",
         id: "shared-model",
         label: "Profile Label",
-        ...CLAUDE_CUSTOM_THINKING_FIELDS,
       },
       {
         provider: "claude",
         id: "profile-model",
         label: "Profile Model",
-        ...CLAUDE_CUSTOM_THINKING_FIELDS,
       },
     ]);
   });
@@ -1454,7 +1431,6 @@ describe("model merging", () => {
         id: "profile-default",
         label: "Profile Default",
         isDefault: true,
-        ...CLAUDE_CUSTOM_THINKING_FIELDS,
       },
     ]);
   });
@@ -1484,45 +1460,6 @@ describe("model merging", () => {
         isDefault: true,
       },
     ]);
-  });
-
-  test("Claude configured models can override or disable inferred thinking options", async () => {
-    const registry = buildProviderRegistry(logger, {
-      providerOverrides: {
-        claude: {
-          models: [
-            { id: "custom-defaults", label: "Defaults" },
-            { id: "claude-sonnet-5", label: "Known" },
-            { id: "claude-opus-5", label: "Disabled", thinkingOptions: [] },
-            {
-              id: "custom-explicit",
-              label: "Explicit",
-              thinkingOptions: [{ id: "bespoke", label: "Bespoke", isDefault: true }],
-            },
-          ],
-        },
-      },
-    });
-
-    const { models } = await registry.claude.fetchCatalog({
-      scope: "workspace",
-      cwd: "/tmp/registry-models",
-      force: false,
-    });
-
-    expect(models.find((model) => model.id === "custom-defaults")).toMatchObject(
-      CLAUDE_CUSTOM_THINKING_FIELDS,
-    );
-    expect(
-      models
-        .find((model) => model.id === "claude-sonnet-5")
-        ?.thinkingOptions?.map((option) => option.id),
-    ).toEqual(["off", "low", "medium", "high", "xhigh", "max"]);
-    expect(models.find((model) => model.id === "claude-opus-5")?.thinkingOptions).toEqual([]);
-    expect(models.find((model) => model.id === "custom-explicit")).toMatchObject({
-      thinkingOptions: [{ id: "bespoke", label: "Bespoke", isDefault: true }],
-      defaultThinkingOptionId: "bespoke",
-    });
   });
 
   test("built-in createClient().fetchCatalog() honors profile model replacement (issue #579)", async () => {
@@ -1602,7 +1539,8 @@ describe("model merging", () => {
         id: "claude-fable-5[1m]",
         label: "Fable 5",
         isSelectable: false,
-        ...CLAUDE_CUSTOM_THINKING_FIELDS,
+        thinkingOptions: [{ id: "high", label: "High", isDefault: true }],
+        defaultThinkingOptionId: "high",
       },
     ]);
     const registry = buildProviderRegistry(logger, {

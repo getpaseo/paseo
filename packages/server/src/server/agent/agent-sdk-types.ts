@@ -1191,8 +1191,8 @@ export interface AgentClient {
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog>;
   /**
-   * The models provider configuration declares, handed over when the client is built, so runtime
-   * controls can follow what those entries say.
+   * The models provider configuration declares, one per ID, handed over when the client is built,
+   * so runtime controls can follow what those entries say.
    */
   declareConfiguredModels?(models: readonly AgentModelDefinition[]): void;
   /** Fill in provider defaults for a configured model that `catalogModels` does not list. */
