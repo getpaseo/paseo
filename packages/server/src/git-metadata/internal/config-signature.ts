@@ -38,6 +38,7 @@ export interface ComputeConfigSignatureOptions {
   readonly forceOnBranchHead?: boolean;
   readonly extraPaths?: readonly string[];
   readonly racyAnchorMs?: number;
+  readonly now?: () => number;
 }
 
 export interface ConfigSigner {
@@ -45,7 +46,10 @@ export interface ConfigSigner {
     dirs: ValidatedGitDirs,
     options?: ComputeConfigSignatureOptions,
   ): Promise<ConfigSignatureResult | null>;
-  isWorktreeConfigMissing(gitDir: string): Promise<"missing" | "present" | "unsignable">;
+  isWorktreeConfigMissing(
+    gitDir: string,
+    options?: { readonly now?: () => number },
+  ): Promise<"missing" | "present" | "unsignable">;
   recordDiscoveredSystemConfigFiles(input: {
     readonly parsed: ParsedGitConfigWithOrigin;
     readonly candidateKeys: ReadonlySet<string>;
@@ -217,8 +221,11 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
 
   const isWorktreeConfigMissing = async (
     gitDir: string,
+    stampOptions?: { readonly now?: () => number },
   ): Promise<"missing" | "present" | "unsignable"> => {
-    const stamped = await stampFile(join(gitDir, "config.worktree"), { now });
+    const stamped = await stampFile(join(gitDir, "config.worktree"), {
+      now: stampOptions?.now ?? now,
+    });
     if (stamped.kind === "missing") {
       return "missing";
     }
@@ -234,6 +241,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
     readonly home: string;
     readonly visited: Set<string>;
     readonly entries: string[];
+    readonly now: () => number;
     readonly racyAnchorMs?: number;
   }): Promise<ConfigTreeFlags | null> => {
     if (!input.worktreeConfigPresent) {
@@ -246,6 +254,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
       configPaths: [input.worktreeConfigPath],
       home: input.home,
       visited: input.visited,
+      now: input.now,
       racyAnchorMs: input.racyAnchorMs,
     });
     if (wtTree === null) {
@@ -264,6 +273,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
     readonly home: string;
     readonly visited: Set<string>;
     readonly entries: string[];
+    readonly now: () => number;
     readonly racyAnchorMs?: number;
   }): Promise<ConfigTreeFlags | null> => {
     if (!input.paths || input.paths.length === 0) {
@@ -273,6 +283,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
       configPaths: input.paths,
       home: input.home,
       visited: input.visited,
+      now: input.now,
       racyAnchorMs: input.racyAnchorMs,
     });
     if (tree === null) {
@@ -293,15 +304,20 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
       dirs: ValidatedGitDirs,
       computeOptions: ComputeConfigSignatureOptions = {},
     ): Promise<ConfigSignatureResult | null> {
-      const stampedAtMs = now();
+      const stampedAtMs = (computeOptions.now ?? now)();
+      // Freeze the clock for every nested stamp so all files share `stampedAtMs` as their cutoff.
+      const frozenNow = () => stampedAtMs;
       const racyAnchorMs = computeOptions.racyAnchorMs;
-      const globalResult = await globalConfigSigner.readGlobalAndSystemStamp({ racyAnchorMs });
+      const globalResult = await globalConfigSigner.readGlobalAndSystemStamp({
+        racyAnchorMs,
+        now: frozenNow,
+      });
       if (globalResult === null) {
         return null;
       }
 
       const worktreeConfigPath = join(dirs.gitDir, "config.worktree");
-      const worktreeConfigStatus = await isWorktreeConfigMissing(dirs.gitDir);
+      const worktreeConfigStatus = await isWorktreeConfigMissing(dirs.gitDir, { now: frozenNow });
       if (worktreeConfigStatus === "unsignable") {
         return null;
       }
@@ -314,6 +330,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
         home: globalResult.home,
         visited,
         entries,
+        now: frozenNow,
         racyAnchorMs,
       });
       if (repoResult === null) {
@@ -339,6 +356,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
           home: globalResult.home,
           visited,
           entries,
+          now: frozenNow,
           racyAnchorMs,
         });
         if (wtResult === null) {
@@ -352,6 +370,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
         home: globalResult.home,
         visited,
         entries,
+        now: frozenNow,
         racyAnchorMs,
       });
       if (extraResult === null) {

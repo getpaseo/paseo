@@ -354,8 +354,11 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
   }): Promise<TopologyStamp | null> => {
     const { normalizedCwd, dirs, racyAnchorMs } = input;
     const stampedAtMs = options.now();
+    // Freeze the clock for every nested stamp so all files share `stampedAtMs` as their cutoff.
+    const frozenNow = () => stampedAtMs;
     const globalResult = await options.globalConfigSigner.readGlobalAndSystemStamp({
       racyAnchorMs,
+      now: frozenNow,
     });
     if (globalResult === null) {
       return null;
@@ -373,14 +376,14 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       readDotGitTopologyStamp({
         worktreeRoot: dirs.worktreeRoot,
         dotGitPath,
-        now: options.now,
+        now: frozenNow,
         racyAnchorMs,
       }),
       readGitDirPresenceStamp(dirs.gitDir),
-      stampFile(join(dirs.gitDir, "commondir"), { now: options.now, racyAnchorMs }),
-      stampFile(join(dirs.commonDir, "config"), { now: options.now, racyAnchorMs }),
+      stampFile(join(dirs.gitDir, "commondir"), { now: frozenNow, racyAnchorMs }),
+      stampFile(join(dirs.commonDir, "config"), { now: frozenNow, racyAnchorMs }),
       dirs.gitDir !== dirs.commonDir
-        ? stampFile(join(dirs.gitDir, "config.worktree"), { now: options.now, racyAnchorMs })
+        ? stampFile(join(dirs.gitDir, "config.worktree"), { now: frozenNow, racyAnchorMs })
         : Promise.resolve({ kind: "missing" as const, stamp: "missing" as const }),
       readInterveningDirsStamp(normalizedCwd, dirs.worktreeRoot),
     ]);

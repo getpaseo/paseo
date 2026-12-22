@@ -276,16 +276,22 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
       }
 
       const stampedAtMs = now();
+      // Freeze the clock for every nested stamp so all files share `stampedAtMs` as their cutoff.
+      const frozenNow = () => stampedAtMs;
       const racyAnchorMs = computeOptions?.racyAnchorMs;
-      const configSig = await configSigner.computeSignature(
-        dirs,
-        racyAnchorMs !== undefined ? { racyAnchorMs } : undefined,
-      );
+      const configSig = await configSigner.computeSignature(dirs, {
+        now: frozenNow,
+        ...(racyAnchorMs !== undefined ? { racyAnchorMs } : {}),
+      });
       if (configSig === null) {
         return { kind: "unsigned", reason: "other", scope: "worktree" };
       }
 
-      const metadataResult = await stampRepoRefsMetadataFiles({ dirs, now, racyAnchorMs });
+      const metadataResult = await stampRepoRefsMetadataFiles({
+        dirs,
+        now: frozenNow,
+        racyAnchorMs,
+      });
       if (metadataResult.kind === "unsignable") {
         const scope: ConfigSignatureScope =
           configSig.scope === "worktree" || metadataResult.hasWorktreeReftable
@@ -305,7 +311,7 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
         dirPath: join(dirs.commonDir, "refs", "heads"),
         relPrefix: "refs/heads",
         depth: 0,
-        now,
+        now: frozenNow,
         racyAnchorMs,
         state: walkState,
       });
@@ -315,7 +321,7 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
               dirPath: join(dirs.commonDir, "refs", "remotes"),
               relPrefix: "refs/remotes",
               depth: 0,
-              now,
+              now: frozenNow,
               racyAnchorMs,
               state: walkState,
             })
