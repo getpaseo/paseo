@@ -407,7 +407,9 @@ test("stopping a queued agent twice waits for one write that keeps a change in f
   await recovery.prepareStartup();
   // Queue the real write at once, then report it stored only when the test says so.
   const clearResume = storage.clearResumeOnStartup.bind(storage);
+  let clears = 0;
   storage.clearResumeOnStartup = async (agentId) => {
+    clears += 1;
     await Promise.all([clearResume(agentId), clear.pass()]);
   };
   const renamed = storage.setTitle("agent", "Renamed");
@@ -423,6 +425,7 @@ test("stopping a queued agent twice waits for one write that keeps a change in f
   await renamed;
 
   expect([first?.dropped, again?.dropped]).toEqual([true, false]);
+  expect(clears).toBe(1);
   expect(stored).toBe(false);
   clear.release();
   await Promise.all([renamed, first?.persisted, again?.persisted]);
