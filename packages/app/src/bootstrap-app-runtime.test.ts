@@ -17,10 +17,9 @@ function executeEntry(
   relativePath: string,
   options: {
     startAppRuntimeImpl: () => void;
-    expectedModules: Record<string, (events: string[]) => unknown>;
     bootstrapModule: string;
   },
-): string[] {
+): { events: string[]; error: unknown } {
   const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
   const transpiled = ts.transpileModule(source, {
     fileName: relativePath,
@@ -33,6 +32,24 @@ function executeEntry(
 
   const events: string[] = [];
   const modules: Record<string, unknown> = {
+    react: { createElement: () => null },
+    "react-native": {
+      AppRegistry: {
+        registerComponent: (name: string) => {
+          events.push(`mount:${name}`);
+        },
+      },
+    },
+    "expo-router/build/renderRootComponent": {
+      renderRootComponent: () => {
+        events.push("mount:RootApp");
+      },
+    },
+    "./src/native-splash": { keepNativeSplash: () => {} },
+    "./src/watchdog": { startWatchdog: () => {} },
+    "./src/root-app": { RootApp: () => null },
+    "../src/root-app": { RootApp: () => null },
+    "./adapters/unistyles": { UnistylesProvider: () => null },
     [options.bootstrapModule]: {
       startAppRuntime: () => {
         events.push("startAppRuntime");
@@ -40,22 +57,22 @@ function executeEntry(
       },
     },
   };
-  for (const [specifier, createModule] of Object.entries(options.expectedModules)) {
-    modules[specifier] = createModule(events);
-  }
 
   const context = createContext({
     module: { exports: {} },
     exports: {},
-    require: (specifier: string) => {
-      if (!(specifier in modules)) {
-        throw new Error(`Unexpected import "${specifier}" in ${relativePath}`);
-      }
-      return modules[specifier];
-    },
+    // Benign side-effect imports (polyfills, styles, diagnostics) evaluate as empty modules;
+    // moving startAppRuntime behind one still fails because "startAppRuntime" is missing from events.
+    require: (specifier: string) => modules[specifier] ?? {},
   });
-  runInContext(transpiled, context);
-  return events;
+
+  let error: unknown;
+  try {
+    runInContext(transpiled, context);
+  } catch (caught) {
+    error = caught;
+  }
+  return { events, error };
 }
 
 const ENTRY_CASES = [
@@ -64,40 +81,12 @@ const ENTRY_CASES = [
     path: "../index.ts",
     bootstrapModule: "./src/bootstrap-app-runtime",
     expectedMountEvent: "mount:RootApp",
-    expectedModules: {
-      "./src/polyfills/install-early": () => ({}),
-      "./src/native-splash": () => ({ keepNativeSplash: () => {} }),
-      "./src/styles/unistyles": () => ({}),
-      "@expo/metro-runtime": () => ({}),
-      "expo-router/build/fast-refresh": () => ({}),
-      "expo-router/build/renderRootComponent": (events: string[]) => ({
-        renderRootComponent: () => {
-          events.push("mount:RootApp");
-        },
-      }),
-      "./src/watchdog": () => ({ startWatchdog: () => {} }),
-      "./src/root-app": () => ({ RootApp: () => null }),
-    },
   },
   {
     label: "GPUI entry",
     path: "../gpui/index.js",
     bootstrapModule: "../src/bootstrap-app-runtime",
     expectedMountEvent: "mount:Paseo",
-    expectedModules: {
-      "./bootstrap": () => ({}),
-      "../src/styles/unistyles": () => ({}),
-      react: () => ({ createElement: () => null }),
-      "react-native": (events: string[]) => ({
-        AppRegistry: {
-          registerComponent: (name: string) => {
-            events.push(`mount:${name}`);
-          },
-        },
-      }),
-      "./adapters/unistyles": () => ({ UnistylesProvider: () => null }),
-      "../src/root-app": () => ({ RootApp: () => null }),
-    },
   },
 ] as const;
 
@@ -115,23 +104,23 @@ afterEach(() => {
 
 it.each(ENTRY_CASES)(
   "$label runs startAppRuntime before mounting and aborts mount when startup throws",
-  ({ path, bootstrapModule, expectedModules, expectedMountEvent }) => {
-    const events = executeEntry(path, {
+  ({ path, bootstrapModule, expectedMountEvent }) => {
+    const ok = executeEntry(path, {
       bootstrapModule,
-      expectedModules,
       startAppRuntimeImpl: () => () => {},
     });
-    expect(events).toEqual(["startAppRuntime", expectedMountEvent]);
+    expect(ok.error).toBeUndefined();
+    expect(ok.events).toEqual(["startAppRuntime", expectedMountEvent]);
 
-    expect(() =>
-      executeEntry(path, {
-        bootstrapModule,
-        expectedModules,
-        startAppRuntimeImpl: () => {
-          throw new Error("boom");
-        },
-      }),
-    ).toThrow("boom");
+    const boom = new Error("boom");
+    const failed = executeEntry(path, {
+      bootstrapModule,
+      startAppRuntimeImpl: () => {
+        throw boom;
+      },
+    });
+    expect(failed.error).toBe(boom);
+    expect(failed.events).toEqual(["startAppRuntime"]);
   },
 );
 
@@ -183,12 +172,7 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
   const runtime = createAppRuntime({
     startPluginCatalogSync: () => {
       catalogStarts += 1;
-      let stopped = false;
       return () => {
-        if (stopped) {
-          return;
-        }
-        stopped = true;
         catalogStops += 1;
       };
     },
@@ -199,8 +183,10 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
   });
 
   const stop = runtime.start();
+  let restartedStop: (() => void) | null = null;
   try {
-    expect(runtime.start()).toBe(stop);
+    // Repeat start while active must not re-run startup services.
+    runtime.start();
     expect(catalogStarts).toBe(1);
     expect(catalogStops).toBe(0);
     expect(hydrateCalls).toBe(1);
@@ -216,20 +202,28 @@ it("starts catalog sync, discards only orphaned drafts, and hydrates workspace s
       input: { text: "keep me", attachments: [] },
     });
 
+    // Stopping twice invokes the underlying disposer exactly once.
     stop();
     stop();
     expect(catalogStops).toBe(1);
 
-    const restartedStop = runtime.start();
-    try {
-      expect(restartedStop).not.toBe(stop);
-      expect(catalogStarts).toBe(2);
-      expect(hydrateCalls).toBe(2);
-    } finally {
-      restartedStop();
-    }
+    restartedStop = runtime.start();
+    expect(catalogStarts).toBe(2);
+    expect(catalogStops).toBe(1);
+    expect(hydrateCalls).toBe(2);
+
+    // Calling the stale handle while the restarted runtime is active must not tear it down.
+    stop();
+    expect(catalogStops).toBe(1);
+    runtime.start();
+    expect(catalogStarts).toBe(2);
+    expect(hydrateCalls).toBe(2);
+
+    restartedStop();
+    restartedStop();
     expect(catalogStops).toBe(2);
   } finally {
     stop();
+    restartedStop?.();
   }
 });
