@@ -494,7 +494,6 @@ function RefusalRemoveHost({
   // The desktop's own daemon is not a saved connection to throw away. A refused host has sent no
   // `serverInfo`, so the desktop's own record says which one it is.
   const localServerId = useLocalDaemonServerId();
-  const { removal, isAsking, ask, dismiss } = useHostRemoval(serverId);
   const router = useRouter();
   const pathname = usePathname();
   const handleRemoved = useCallback(() => {
@@ -502,6 +501,7 @@ function RefusalRemoveHost({
     if (pathname !== buildClientHostSettingsRoute(serverId)) return;
     router.replace(buildSettingsSectionRoute("hosts"));
   }, [pathname, router, serverId]);
+  const removal = useHostRemoval(serverId, handleRemoved);
 
   if (!host || serverId === localServerId) return null;
 
@@ -511,20 +511,13 @@ function RefusalRemoveHost({
         variant="outline"
         size={size}
         textStyle={styles.destructiveText}
-        onPress={ask}
+        onPress={removal.ask}
         disabled={disabled}
         testID="host-refusal-sheet-remove-host"
       >
         {t("settings.host.daemon.remove.title")}
       </Button>
-      {isAsking ? (
-        <RemoveHostSheet
-          host={host}
-          removal={removal}
-          onClose={dismiss}
-          onRemoved={handleRemoved}
-        />
-      ) : null}
+      <RemoveHostSheet host={host} removal={removal} />
     </>
   );
 }

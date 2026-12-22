@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { formatDaemonKeyFingerprint } from "@/utils/daemon-key-fingerprint";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { test, expect } from "../support/fixtures";
 import { openSettings } from "../support/helpers/app";
@@ -7,7 +8,6 @@ import { pairingLinkWithoutInvite } from "../support/helpers/host-access-cli";
 import {
   cancelHostConfirmation,
   connectToConfirmedHost,
-  daemonKeyFingerprint,
   expectHostConfirmationFor,
   expectHostIdentityChangedWarning,
   expectHostInHostPicker,
@@ -65,8 +65,8 @@ test("a pairing link with a different key for a saved host warns before replacin
     const warning = {
       // A connected host is saved under the name it reports, which these daemons suffix with their id.
       savedHost: `${hostname()} (link-identity)`,
-      savedKey: daemonKeyFingerprint(saved.host.daemonPublicKeyB64),
-      newKey: daemonKeyFingerprint(rotated.host.daemonPublicKeyB64),
+      savedKey: formatDaemonKeyFingerprint(saved.host.daemonPublicKeyB64),
+      newKey: formatDaemonKeyFingerprint(rotated.host.daemonPublicKeyB64),
       relayEndpoint: rotated.host.relayEndpoint,
     };
     const expectedHomeRoute = buildNewWorkspaceRoute({ serverId: saved.host.serverId });

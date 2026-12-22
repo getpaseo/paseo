@@ -8,13 +8,14 @@ import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { removeHostFromDevice } from "@/hosts/remove-host";
 import { useHostMutations, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
 
 const FLEX_1_STYLE = { flex: 1 };
 
-interface HostRemoval {
+interface HostRemovalFacts {
   isLocalDaemon: boolean;
   /** It also tries to revoke the credential this device is signed in with. */
   revokesAccess: boolean;
@@ -23,20 +24,32 @@ interface HostRemoval {
   leaves: boolean;
 }
 
+interface HostRemoval extends HostRemovalFacts {
+  isAsking: boolean;
+  isRemoving: boolean;
+  ask(): void;
+  dismiss(): void;
+  confirm(): void;
+}
+
 /**
- * What removing a host does, and whether the user is being asked about it. From the moment they are
- * asked the answer holds still: removing drops the connection it is read from.
+ * Removing one host: what it does, whether the user is being asked, and doing it. From the moment
+ * they are asked the facts hold still, because removing drops the connection they are read from.
  */
-export function useHostRemoval(serverId: string) {
+export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRemoval {
+  const { t } = useTranslation();
+  const { removeHost } = useHostMutations();
+  const { updateSettings } = useDesktopSettings();
+  const { data: daemonStatusData, setStatus } = useDaemonStatus();
+  const daemonStatus = daemonStatusData?.status ?? null;
   const isLocalDaemon = useIsLocalDaemon(serverId);
-  const { data: daemonStatusData } = useDaemonStatus();
   const isOnline = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
   const credentialId = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.currentCredentialId ?? null,
   );
   const revokesAccess = isOnline && credentialId !== null;
-  const stopsOwnedDaemon = isLocalDaemon && daemonStatusData?.status?.ownedByDesktop === true;
-  const current = useMemo<HostRemoval>(
+  const stopsOwnedDaemon = isLocalDaemon && daemonStatus?.ownedByDesktop === true;
+  const current = useMemo<HostRemovalFacts>(
     () => ({
       isLocalDaemon,
       revokesAccess,
@@ -45,34 +58,64 @@ export function useHostRemoval(serverId: string) {
     }),
     [isLocalDaemon, revokesAccess, stopsOwnedDaemon],
   );
-  const [asked, setAsked] = useState<HostRemoval | null>(null);
+  const [asked, setAsked] = useState<HostRemovalFacts | null>(null);
+  const [isRemoving, setIsRemoving] = useState(false);
+  const facts = asked ?? current;
+
   const ask = useCallback(() => setAsked(current), [current]);
-  const dismiss = useCallback(() => setAsked(null), []);
-  return { removal: asked ?? current, isAsking: asked !== null, ask, dismiss };
+  const dismiss = useCallback(() => {
+    if (isRemoving) return;
+    setAsked(null);
+  }, [isRemoving]);
+
+  const confirm = useCallback(() => {
+    setIsRemoving(true);
+    const host = {
+      serverId,
+      isLocalDaemon: facts.isLocalDaemon,
+      runsOwnedDaemon: daemonStatus?.status === "running" && daemonStatus.ownedByDesktop,
+    };
+    void removeHostFromDevice(host, {
+      removeHost,
+      setDaemonManagement: (enabled) =>
+        updateSettings({ daemon: { manageBuiltInDaemon: enabled } }),
+      startDaemon: async () => setStatus(await startDesktopDaemon()),
+      stopDaemon: async () => setStatus(await stopDesktopDaemon("host_remove")),
+    })
+      .then(() => {
+        setAsked(null);
+        onRemoved?.();
+        return;
+      })
+      .catch((error) => {
+        console.error("[RemoveHost] Failed to remove host", error);
+        Alert.alert(
+          t("settings.host.daemon.remove.errorTitle"),
+          facts.isLocalDaemon
+            ? t("settings.host.daemon.remove.localErrorMessage")
+            : t("settings.host.daemon.remove.errorMessage"),
+        );
+      })
+      .finally(() => setIsRemoving(false));
+  }, [
+    daemonStatus,
+    facts.isLocalDaemon,
+    onRemoved,
+    removeHost,
+    serverId,
+    setStatus,
+    t,
+    updateSettings,
+  ]);
+
+  return { ...facts, isAsking: asked !== null, isRemoving, ask, dismiss, confirm };
 }
 
-/**
- * Confirms and performs removing a host from this device. Removing the desktop's own host also
- * stops the daemon it manages.
- */
-export function RemoveHostSheet({
-  host,
-  removal,
-  onClose,
-  onRemoved,
-}: {
-  host: HostProfile;
-  removal: HostRemoval;
-  onClose: () => void;
-  onRemoved?: () => void;
-}) {
+/** Asks the user to confirm a removal, once they have asked for it. */
+export function RemoveHostSheet({ host, removal }: { host: HostProfile; removal: HostRemoval }) {
   const { t } = useTranslation();
-  const { removeHost } = useHostMutations();
-  const { updateSettings } = useDesktopSettings();
-  const { data: daemonStatusData, setStatus } = useDaemonStatus();
-  const [isRemoving, setIsRemoving] = useState(false);
-  const { isLocalDaemon, revokesAccess, stopsOwnedDaemon, leaves } = removal;
-  const daemonStatus = daemonStatusData?.status ?? null;
+  const { isAsking, isRemoving, revokesAccess, stopsOwnedDaemon, leaves, dismiss, confirm } =
+    removal;
 
   const actionLabel = leaves
     ? t("settings.host.daemon.remove.leaveAction")
@@ -87,100 +130,31 @@ export function RemoveHostSheet({
     };
   }, [leaves, stopsOwnedDaemon, t]);
 
+  if (!isAsking) return null;
+
   let message = t("settings.host.daemon.remove.confirmMessage", { name: host.label });
   if (revokesAccess) {
     message = t("settings.host.daemon.remove.confirmRevokeMessage", { name: host.label });
   }
   if (stopsOwnedDaemon) message = t("settings.host.daemon.remove.localConfirmMessage");
 
-  const handleClose = useCallback(() => {
-    if (isRemoving) return;
-    onClose();
-  }, [isRemoving, onClose]);
-
-  const rollbackLocalhostRemoval = useCallback(
-    async (shouldRestartDaemon: boolean) => {
-      await updateSettings({ daemon: { manageBuiltInDaemon: true } });
-      if (!shouldRestartDaemon) return;
-      setStatus(await startDesktopDaemon());
-    },
-    [setStatus, updateSettings],
-  );
-
-  const handleConfirmRemove = useCallback(() => {
-    setIsRemoving(true);
-    const remove = async () => {
-      let didDisableDaemonManagement = false;
-      let didStopDaemon = false;
-      if (isLocalDaemon) {
-        try {
-          await updateSettings({ daemon: { manageBuiltInDaemon: false } });
-          didDisableDaemonManagement = true;
-          if (daemonStatus?.status === "running" && daemonStatus.ownedByDesktop) {
-            setStatus(await stopDesktopDaemon("host_remove"));
-            didStopDaemon = true;
-          }
-          await removeHost(host.serverId);
-        } catch (error) {
-          if (didDisableDaemonManagement) {
-            try {
-              await rollbackLocalhostRemoval(didStopDaemon);
-            } catch (rollbackError) {
-              console.error("[RemoveHost] Failed to roll back localhost removal", rollbackError);
-            }
-          }
-          throw error;
-        }
-        return;
-      }
-      await removeHost(host.serverId);
-    };
-    void remove()
-      .then(() => {
-        onClose();
-        onRemoved?.();
-        return;
-      })
-      .catch((error) => {
-        console.error("[RemoveHost] Failed to remove host", error);
-        Alert.alert(
-          t("settings.host.daemon.remove.errorTitle"),
-          isLocalDaemon
-            ? t("settings.host.daemon.remove.localErrorMessage")
-            : t("settings.host.daemon.remove.errorMessage"),
-        );
-      })
-      .finally(() => setIsRemoving(false));
-  }, [
-    daemonStatus,
-    host.serverId,
-    isLocalDaemon,
-    onClose,
-    onRemoved,
-    removeHost,
-    rollbackLocalhostRemoval,
-    setStatus,
-    t,
-    updateSettings,
-  ]);
-
   return (
     <AdaptiveModalSheet
       header={header}
       visible
       presentation="push"
-      onClose={handleClose}
+      onClose={dismiss}
       testID="remove-host-confirm-modal"
     >
       <Text style={styles.message}>{message}</Text>
       <View style={styles.actions}>
-        <Button variant="secondary" style={FLEX_1_STYLE} onPress={onClose} disabled={isRemoving}>
+        <Button variant="secondary" style={FLEX_1_STYLE} onPress={dismiss} disabled={isRemoving}>
           {t("common.actions.cancel")}
         </Button>
         <Button
           variant="destructive"
           style={FLEX_1_STYLE}
-          onPress={handleConfirmRemove}
+          onPress={confirm}
           disabled={isRemoving}
           testID="remove-host-confirm"
         >

@@ -1,6 +1,7 @@
 import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
+  activeDeviceCount,
   directInviteLink,
   inviteAnotherDevice,
   inviteNewAccount,
@@ -107,7 +108,9 @@ test("invite links join, replace a login, recover from revocation and leave the 
       await joinFromInviteLink(page, daemon);
       await openHostPage(page, daemon);
       await expectHostRemovable(page, "Leave host");
+      await test.expect.poll(() => activeDeviceCount(daemon, "guest")).toBe(1);
       await leaveHostFromHostPage(page, daemon);
+      await test.expect.poll(() => activeDeviceCount(daemon, "guest")).toBe(0);
     });
   } finally {
     await hosts.close();

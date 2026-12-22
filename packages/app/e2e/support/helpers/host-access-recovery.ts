@@ -13,33 +13,41 @@ import { expectAppRoute } from "./route-assertions";
 import { openClientHostSettings } from "./settings";
 
 /**
- * Remembers whether `text` showed up from now on, however briefly. It watches the element with
- * `testId`, or the whole page. The returned check answers for everything seen so far.
+ * Watches for `text` showing up, however briefly, in the element with `testId` or anywhere on the
+ * page. The returned function stops watching and says whether it did.
  */
 export async function watchForText(
   page: Page,
   text: string,
   testId?: string,
 ): Promise<() => Promise<boolean>> {
-  const key = `__seen:${testId ?? "page"}:${text}`;
-  await page.evaluate(
-    (watch) => {
-      const check = () => {
-        const root = watch.testId
-          ? document.querySelector(`[data-testid="${watch.testId}"]`)
+  const watch = await page.evaluateHandle(
+    (target) => {
+      const state = { seen: false, observer: new MutationObserver(() => check()) };
+      function check() {
+        const root = target.testId
+          ? document.querySelector(`[data-testid="${target.testId}"]`)
           : document.body;
-        if (root?.textContent?.includes(watch.text)) Reflect.set(window, watch.key, true);
-      };
-      new MutationObserver(check).observe(document.body, {
+        if (root?.textContent?.includes(target.text)) state.seen = true;
+      }
+      state.observer.observe(document.body, {
         subtree: true,
         childList: true,
         characterData: true,
       });
       check();
+      return state;
     },
-    { text, testId, key },
+    { text, testId },
   );
-  return () => page.evaluate((name) => Reflect.get(window, name) === true, key);
+  return async () => {
+    const seen = await watch.evaluate((state) => {
+      state.observer.disconnect();
+      return state.seen;
+    });
+    await watch.dispose();
+    return seen;
+  };
 }
 
 /** Opens an app invite link the way the browser does when someone taps it in a message. */
@@ -216,8 +224,8 @@ export async function leaveHostFromHostPage(page: Page, host: { serverId: string
   await expect(page.getByTestId("host-page-remove-host-card")).toContainText(
     "revoke this device's access",
   );
-  await page.getByTestId("host-page-remove-host-button").click();
   const saidRemove = await watchForText(page, "Remove host", "remove-host-confirm-modal");
+  await page.getByTestId("host-page-remove-host-button").click();
   await confirmHostRemoval(page, host);
   expect(await saidRemove()).toBe(false);
 }

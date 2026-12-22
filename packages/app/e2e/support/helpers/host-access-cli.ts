@@ -106,6 +106,11 @@ async function findAccount(daemon: Daemon, name: string): Promise<AccessList["ac
   return account;
 }
 
+/** Devices that can still sign in as the account. */
+export async function activeDeviceCount(daemon: Daemon, name: string): Promise<number> {
+  return (await findAccount(daemon, name)).devices.length;
+}
+
 export async function pendingInvitationIds(daemon: Daemon): Promise<string[]> {
   const list = await paseoAccess<AccessList>(daemon, ["ls"]);
   return list.invitations.map((invitation) => invitation.id);

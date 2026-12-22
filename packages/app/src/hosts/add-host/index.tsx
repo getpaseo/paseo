@@ -26,12 +26,12 @@ export function AddHostFlowHost() {
 
 export type { PairingHostScope } from "./internal/model";
 
-export function useAddHost({ method, onAdded, onDismiss }: AddHostOptions = {}) {
+export function useAddHost({ method, scope, resume, onAdded, onDismiss }: AddHostOptions = {}) {
   const flow = useContext(Context);
   if (!flow) throw new Error("useAddHost requires AddHostProvider");
   return useCallback(
-    () => flow.open({ method, onAdded, onDismiss }),
-    [flow, method, onAdded, onDismiss],
+    () => flow.open({ method, scope, resume, onAdded, onDismiss }),
+    [flow, method, scope, resume, onAdded, onDismiss],
   );
 }
 

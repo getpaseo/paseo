@@ -39,13 +39,6 @@ export async function expectHostConfirmationFor(page: Page, host: LinkedHost): P
   await expect(sheet.getByTestId("host-confirmation-relay")).toHaveText(host.relayEndpoint);
 }
 
-/** A daemon key as the confirmation sheet shortens it. */
-export function daemonKeyFingerprint(daemonPublicKeyB64: string): string {
-  const key = daemonPublicKeyB64.replace(/[^A-Za-z0-9]/g, "");
-  const group = (value: string) => value.replace(/(.{4})/g, "$1 ").trim();
-  return `${group(key.slice(0, 8))} … ${group(key.slice(-8))}`;
-}
-
 /** The warning shown when a link names a saved host but carries a different daemon key. */
 export async function expectHostIdentityChangedWarning(
   page: Page,
