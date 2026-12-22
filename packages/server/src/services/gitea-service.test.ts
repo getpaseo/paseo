@@ -2728,9 +2728,9 @@ describe("createGiteaService", () => {
   });
 
   it.each([
-    ["no flow", undefined],
-    ["flow 1", 1],
-  ])("does not trust a pull-ref head of the base repository with %s", async (_name, flow) => {
+    ["only a pull ref", { ref: "refs/pull/5/head" }],
+    ["flow 1", { flow: 1, ref: "feat/sample-change" }],
+  ])("does not trust a pull-ref head reported with %s", async (_name, { flow, ref }) => {
     const repo = {
       id: 1,
       owner: { login: "example-user" },
@@ -2742,7 +2742,7 @@ describe("createGiteaService", () => {
         ? ok(
             JSON.stringify({
               ...(flow === undefined ? {} : { flow }),
-              head: { ref: "refs/pull/5/head", label: "", repo },
+              head: { ref, label: "", repo },
               base: { repo },
             }),
           )

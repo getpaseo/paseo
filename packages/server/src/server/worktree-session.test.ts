@@ -284,6 +284,54 @@ function createWorkspaceDescriptor(input: {
   };
 }
 
+// The session workflow over an in-memory workspace registry, capturing what it emits and starts.
+function createWorktreeWorkflowForTest(options: { paseoHome: string; github: ForgeService }) {
+  const { paseoHome, github } = options;
+  const workspaces = new Map<string, PersistedWorkspaceRecord>();
+  const workspaceRegistry = { get: async (id: string) => workspaces.get(id) ?? null };
+  const assertAutomationAllowed = (workspaceId: string) =>
+    assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, workspaceId);
+  const createPaseoWorktree = createPaseoWorktreeForTest({ paseoHome, github, workspaces });
+  const emitted: SessionOutboundMessage[] = [];
+  const setupPromises: Promise<void>[] = [];
+  const terminals = createTerminalManagerStub();
+
+  const runWorkflow = (input: Parameters<typeof createPaseoWorktreeWorkflow>[1]) =>
+    createPaseoWorktreeWorkflow(
+      {
+        paseoHome,
+        createPaseoWorktree,
+        warmWorkspaceGitData: async () => {},
+        autoNameWorkspaceBranchForFirstAgent: () => {},
+        assertWorkspaceAutomationAllowed: assertAutomationAllowed,
+        startWorkspaceSetup: (_workspaceId, operation) => {
+          setupPromises.push(operation(new AbortController().signal));
+        },
+        emitWorkspaceUpdateForWorkspaceId: async () => {},
+        cacheWorkspaceSetupSnapshot: () => {},
+        emit: (message) => emitted.push(message),
+        sessionLogger: createLogger(),
+        terminalManager: terminals.manager,
+        scriptRuntimeStore: null,
+        projectConfigStore: createTestProjectConfigStore(),
+        getDaemonTcpPort: null,
+        getDaemonTcpHost: null,
+        onScriptsChanged: null,
+        lifecycle: null,
+      },
+      input,
+    );
+
+  return {
+    runWorkflow,
+    workspaceRegistry,
+    assertAutomationAllowed,
+    emitted,
+    setupPromises,
+    terminals,
+  };
+}
+
 function createPaseoWorktreeForTest(options: {
   paseoHome: string;
   events?: string[];
@@ -497,39 +545,21 @@ describe("create-agent worktree setup boundary", () => {
     });
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir, stdio: "pipe" });
     const github = withUntrustedPullRefHead(createGitHubServiceStub());
-    const workspaces = new Map<string, PersistedWorkspaceRecord>();
-    const assertAutomationAllowed = (workspaceId: string) =>
-      assertWorkspaceAutomationAllowedForWorkspace(
-        { get: async (id) => workspaces.get(id) ?? null },
-        workspaceId,
-      );
-    const setupPromises: Promise<void>[] = [];
-    const emitted: SessionOutboundMessage[] = [];
-    const terminals = createTerminalManagerStub();
+    const {
+      runWorkflow,
+      workspaceRegistry,
+      assertAutomationAllowed,
+      emitted,
+      setupPromises,
+      terminals,
+    } = createWorktreeWorkflowForTest({ paseoHome, github });
 
-    const checkout = await createPaseoWorktreeWorkflow(
-      {
-        paseoHome,
-        createPaseoWorktree: createPaseoWorktreeForTest({ paseoHome, github, workspaces }),
-        warmWorkspaceGitData: async () => {},
-        autoNameWorkspaceBranchForFirstAgent: () => {},
-        assertWorkspaceAutomationAllowed: assertAutomationAllowed,
-        startWorkspaceSetup: (_workspaceId, operation) => {
-          setupPromises.push(operation(new AbortController().signal));
-        },
-        emitWorkspaceUpdateForWorkspaceId: async () => {},
-        cacheWorkspaceSetupSnapshot: () => {},
-        emit: (message) => emitted.push(message),
-        sessionLogger: createLogger(),
-        terminalManager: terminals.manager,
-        scriptRuntimeStore: null,
-        projectConfigStore: createTestProjectConfigStore(),
-        getDaemonTcpPort: null,
-        getDaemonTcpHost: null,
-        onScriptsChanged: null,
-      },
-      { cwd: repoDir, action: "checkout", githubPrNumber: 123, paseoHome },
-    );
+    const checkout = await runWorkflow({
+      cwd: repoDir,
+      action: "checkout",
+      githubPrNumber: 123,
+      paseoHome,
+    });
     expect(emitted).toContainEqual(
       expect.objectContaining({
         type: "workspace_setup_progress",
@@ -551,7 +581,7 @@ describe("create-agent worktree setup boundary", () => {
       scriptRuntimeStore: new WorkspaceScriptRuntimeStore(),
       terminalManager: terminals.manager,
       projectConfigStore: createTestProjectConfigStore(),
-      workspaceRegistry: { get: async (id) => workspaces.get(id) ?? null },
+      workspaceRegistry,
       workspaceRuntimeStore: { get: () => null },
       getDaemonTcpHost: null,
       resolveScriptHealth: null,
@@ -666,8 +696,6 @@ describe("create-agent worktree setup boundary", () => {
     });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir, stdio: "pipe" });
 
-    const workspaces = new Map<string, PersistedWorkspaceRecord>();
-    const projects = new Map<string, PersistedProjectRecord>();
     const github: ForgeService = {
       ...createGitHubServiceStub(),
       getPullRequestCheckoutTarget: async () => ({
@@ -682,105 +710,10 @@ describe("create-agent worktree setup boundary", () => {
         checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/526/head" }],
       }),
     };
-    const workspaceGitService = new WorkspaceGitServiceImpl({
-      logger: createLogger(),
+    const { runWorkflow, emitted, setupPromises } = createWorktreeWorkflowForTest({
       paseoHome,
-      deps: { forgeOverrides: { github } },
+      github,
     });
-    const workspaceRegistry: WorkspaceRegistry = {
-      initialize: async () => {},
-      hasPersistedState: async () => true,
-      ...workspaceReadsFromListAll,
-      listAll: async () => Array.from(workspaces.values()),
-      listActive: async () => Array.from(workspaces.values()).filter((w) => !w.archivedAt),
-      get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
-      update: async (workspaceId, updater) => {
-        const current = workspaces.get(workspaceId);
-        if (!current) return null;
-        const next = updater(current);
-        workspaces.set(workspaceId, next);
-        return next;
-      },
-      upsert: async (record) => {
-        workspaces.set(record.workspaceId, record);
-      },
-      archive: async (workspaceId, archivedAt) => {
-        const current = workspaces.get(workspaceId);
-        if (current) workspaces.set(workspaceId, { ...current, archivedAt });
-      },
-      remove: async (workspaceId) => {
-        workspaces.delete(workspaceId);
-      },
-    };
-    const projectRegistry: ProjectRegistry = {
-      initialize: async () => {},
-      existsOnDisk: async () => true,
-      list: async () => Array.from(projects.values()),
-      get: async (projectId) => projects.get(projectId) ?? null,
-      getOrCreateActiveByRoot: async (allocation) => {
-        const existing = Array.from(projects.values()).find((p) =>
-          areEquivalentPaths(p.rootPath, allocation.rootPath),
-        );
-        if (existing) return existing;
-        const created = createPersistedProjectRecord({
-          projectId: `prj_${projects.size + 1}`,
-          rootPath: allocation.rootPath,
-          kind: allocation.kind,
-          displayName: allocation.displayName,
-          createdAt: allocation.timestamp,
-          updatedAt: allocation.timestamp,
-        });
-        projects.set(created.projectId, created);
-        return created;
-      },
-      upsert: async (record) => {
-        projects.set(record.projectId, record);
-      },
-      archive: async () => {},
-      remove: async () => {},
-    };
-    const workspaceProvisioning = createWorkspaceProvisioningService({
-      unarchiveWorkspaceAgents: async () => {},
-      projectRegistry,
-      workspaceRegistry,
-      workspaceGitService,
-      isDirectory: async () => true,
-      logger: createLogger(),
-    });
-    const emitted: SessionOutboundMessage[] = [];
-    const setupPromises: Promise<void>[] = [];
-
-    const runWorkflow = (input: Parameters<typeof createPaseoWorktreeWorkflow>[1]) =>
-      createPaseoWorktreeWorkflow(
-        {
-          paseoHome,
-          createPaseoWorktree: (workflowInput) =>
-            createPaseoWorktreeService(workflowInput, {
-              github,
-              workspaceGitService,
-              workspaceProvisioning,
-            }),
-          warmWorkspaceGitData: async () => {},
-          autoNameWorkspaceBranchForFirstAgent: () => {},
-          assertWorkspaceAutomationAllowed: (workspaceId) =>
-            assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, workspaceId),
-          startWorkspaceSetup: (_workspaceId, operation) => {
-            setupPromises.push(operation(new AbortController().signal));
-          },
-          emitWorkspaceUpdateForWorkspaceId: async () => {},
-          cacheWorkspaceSetupSnapshot: () => {},
-          emit: (message) => emitted.push(message),
-          sessionLogger: createLogger(),
-          terminalManager: createTerminalManagerStub().manager,
-          scriptRuntimeStore: null,
-          projectConfigStore: createTestProjectConfigStore(),
-          getDaemonTcpPort: null,
-          getDaemonTcpHost: null,
-          onScriptsChanged: null,
-          lifecycle: null,
-        },
-        input,
-      );
 
     const prCheckout = await runWorkflow({
       cwd: repoDir,
