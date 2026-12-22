@@ -14,7 +14,6 @@ import type { TerminalEmulatorHandle, TerminalEmulatorProps } from "./terminal-e
 import { TerminalEmulatorRuntime } from "../terminal/runtime/terminal-emulator-runtime";
 import { encodeTerminalPaste } from "../terminal/runtime/terminal-paste";
 import { openExternalUrl } from "../utils/open-external-url";
-import { toXtermTheme } from "../utils/to-xterm-theme";
 import { focusWithRetries } from "../utils/web-focus";
 
 const HOST_DIV_STYLE: CSSProperties = {
@@ -35,35 +34,6 @@ interface TerminalTouchFocus {
   pointerId: number;
   x: number;
   y: number;
-}
-
-function buildXtermThemeKey(theme: ITheme): string {
-  const values: Array<string> = [
-    theme.background,
-    theme.foreground,
-    theme.cursor,
-    theme.cursorAccent,
-    theme.selectionBackground,
-    theme.selectionForeground,
-    theme.black,
-    theme.red,
-    theme.green,
-    theme.yellow,
-    theme.blue,
-    theme.magenta,
-    theme.cyan,
-    theme.white,
-    theme.brightBlack,
-    theme.brightRed,
-    theme.brightGreen,
-    theme.brightYellow,
-    theme.brightBlue,
-    theme.brightMagenta,
-    theme.brightCyan,
-    theme.brightWhite,
-  ].map((value) => (typeof value === "string" ? value : ""));
-
-  return values.join("|");
 }
 
 declare global {
@@ -103,11 +73,10 @@ export default function TerminalEmulator({
     (data: string) => onDataInput?.({ data, source: "terminal" }),
     [onDataInput],
   );
-  const xtermTheme = useMemo(() => toXtermTheme(terminalTheme), [terminalTheme]);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const runtimeRef = useRef<TerminalEmulatorRuntime | null>(null);
-  const mountedThemeRef = useRef<ITheme>(xtermTheme);
+  const mountedThemeRef = useRef<ITheme>(terminalTheme);
   const fontFamilyRef = useRef(fontFamily);
   const fontSizeRef = useRef(fontSize);
   const scrollbackLinesRef = useRef(scrollbackLines);
@@ -116,9 +85,9 @@ export default function TerminalEmulator({
   characterWidthsRef.current = characterWidths;
   fontFamilyRef.current = fontFamily;
   fontSizeRef.current = fontSize;
-  const themeKey = useMemo(() => buildXtermThemeKey(xtermTheme), [xtermTheme]);
-  const xtermThemeRef = useRef(xtermTheme);
-  xtermThemeRef.current = xtermTheme;
+  const themeKey = useMemo(() => Object.values(terminalTheme).join("|"), [terminalTheme]);
+  const terminalThemeRef = useRef(terminalTheme);
+  terminalThemeRef.current = terminalTheme;
   const onRendererReadyChangeRef = useRef(onRendererReadyChange);
   onRendererReadyChangeRef.current = onRendererReadyChange;
   const mountCallbacksRef = useRef({
@@ -196,7 +165,7 @@ export default function TerminalEmulator({
   );
 
   useEffect(() => {
-    const nextTheme = xtermThemeRef.current;
+    const nextTheme = terminalThemeRef.current;
     mountedThemeRef.current = nextTheme;
     runtimeRef.current?.setTheme({ theme: nextTheme });
   }, [themeKey]);

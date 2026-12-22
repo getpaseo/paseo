@@ -3,6 +3,8 @@ import ts from "typescript";
 import { expect, test } from "vitest";
 
 const APP = path.resolve(import.meta.dirname, "../..");
+const XTERM_PACKAGES = `${path.sep}@xterm${path.sep}`;
+const XTERM_RUNTIME = path.join(APP, "src/terminal/runtime/terminal-emulator-runtime.ts");
 
 // Every file TypeScript needs to check `entry`, resolved with the app's own compiler options.
 // Type imports count: a type borrowed from an emulator library couples every target to it.
@@ -20,12 +22,20 @@ function typeDependencies(entry: string): string[] {
     .map((file) => path.resolve(file.fileName));
 }
 
-test("the terminal emulator contract never reaches xterm or the xterm runtime", () => {
-  const files = typeDependencies("src/components/terminal-emulator-contract.ts");
+function xtermDependencies(entry: string): string[] {
+  return typeDependencies(entry).filter(
+    (file) => file.includes(XTERM_PACKAGES) || file === XTERM_RUNTIME,
+  );
+}
 
-  // Proves relative and aliased imports resolved, so the checks below are not vacuous.
-  expect(files).toContain(path.join(APP, "src/utils/terminal-keys.ts"));
-  expect(files).toContain(path.join(APP, "src/assistant-file-links/index.ts"));
-  expect(files.filter((file) => file.includes(`${path.sep}@xterm${path.sep}`))).toEqual([]);
-  expect(files).not.toContain(path.join(APP, "src/terminal/runtime/terminal-emulator-runtime.ts"));
+test("the terminal emulator contract never reaches xterm or the xterm runtime", () => {
+  expect(xtermDependencies("src/components/terminal-emulator-contract.ts")).toEqual([]);
+}, 60_000);
+
+// Positive control: an empty result above only counts if the same check can find xterm.
+test("the same check finds xterm behind the web emulator", () => {
+  const found = xtermDependencies("src/components/terminal-emulator.tsx");
+
+  expect(found).toContain(XTERM_RUNTIME);
+  expect(found.some((file) => file.includes(XTERM_PACKAGES))).toBe(true);
 }, 60_000);
