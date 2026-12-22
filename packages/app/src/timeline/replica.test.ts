@@ -3715,19 +3715,30 @@ describe("tail fetch for a chat with no cached history", () => {
     const { owner, attach, answer, outcomes, paint, commits } = openUncachedChat({
       appendedRows: 0,
     });
+    const syncState = () => {
+      const session = useSessionStore.getState().sessions[SERVER_ID];
+      return {
+        generationCurrent:
+          session?.agentHistorySyncGeneration.get(AGENT_ID) === session?.historySyncGeneration,
+        newer: session?.agentTimelineHasNewer.get(AGENT_ID),
+        unsettled: session?.agentTimelineUnsettledTurn.has(AGENT_ID),
+      };
+    };
+    const settled = { generationCurrent: true, newer: false, unsettled: false };
     try {
       attach.resolve();
       answer.resolve();
       await expect.poll(() => paint.scheduledCount()).toBe(1);
       leaveBehind();
-      const held = useSessionStore.getState();
+      expect(syncState()).not.toEqual(settled);
       const persisted = commits.length;
 
       paint.run();
       await expect.poll(() => outcomes).toEqual(["applied", "applied"]);
 
-      expect(useSessionStore.getState()).not.toBe(held);
+      expect(syncState()).toEqual(settled);
       expect(commits).toHaveLength(persisted + 1);
+      expect(commits.at(-1)?.unsettledTurn).toBeUndefined();
     } finally {
       owner.dispose();
     }

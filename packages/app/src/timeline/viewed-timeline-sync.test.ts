@@ -10,6 +10,7 @@ import {
   consumeForcedTimelineTailReplacement,
   createViewedTimelineSync,
   FRESHNESS_CHECK_QUIET_MS,
+  type TimelineResponseApplyOptions,
   type TimelineResponsePayload,
   type TimelineSettledOutcome,
   type ViewedTimelineStatus,
@@ -49,6 +50,7 @@ interface TimelineFetch {
   request: ProjectedTimelineForwardFetchPlan;
   respond(input: { hasNewer: boolean; seq?: number; outcome?: TimelineSettledOutcome }): void;
   fail(message: string): void;
+  options?: TimelineResponseApplyOptions;
 }
 
 test("split panes catch up together before hidden open chats start fetching", async () => {
@@ -253,7 +255,7 @@ class TimelineWorld {
       };
     },
     readCursor: (agentId) => this.cursors.get(agentId),
-    fetchPage: async (agentId, request) => {
+    fetchPage: async (agentId, request, options) => {
       const result = deferred<{
         hasNewer: boolean;
         endCursor: { epoch: string; seq: number } | null;
@@ -262,6 +264,7 @@ class TimelineWorld {
       this.fetches.push({
         agentId,
         request,
+        options,
         respond: ({ hasNewer, seq = 1, outcome = "applied" }) =>
           result.resolve({
             hasNewer,
@@ -2052,9 +2055,17 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     world.expectNoPendingFetch();
 
     world.paint.run();
-    const afterPaint = await world.nextFetch("agent-a");
-    expect(afterPaint.request).toMatchObject({ direction: "after", cursor: { seq: 1 } });
+    const gap = await world.nextFetch("agent-a");
+    expect(gap.request).toMatchObject({ direction: "after", cursor: { seq: 1 } });
+    // Unlike the resume it replaced, a gap read never gives way to the latest tail.
+    expect(gap.options).toBeUndefined();
     world.expectNoPendingFetch();
+
+    gap.respond({ hasNewer: true, seq: 9 });
+    expect((await world.nextFetch("agent-a")).request).toMatchObject({
+      direction: "after",
+      cursor: { seq: 9 },
+    });
     world.sync.dispose();
   });
 

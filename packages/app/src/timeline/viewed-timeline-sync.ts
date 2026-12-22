@@ -329,7 +329,7 @@ function commitProcessedTimeline(input: {
   timeline: AgentTimelineState;
   currentCursor: AgentTimelineCursorState | undefined;
   synchronized: boolean;
-}): void {
+}): boolean {
   const { serverId, payload, result, timeline, currentCursor, synchronized } = input;
   const agentId = payload.agentId;
   const store = useSessionStore.getState();
@@ -341,7 +341,7 @@ function commitProcessedTimeline(input: {
         seq: latestRewindSeq,
       });
     }
-    store.applyAgentTimelineResponseState(serverId, agentId, {
+    return store.applyAgentTimelineResponseState(serverId, agentId, {
       items: result.tail,
       head: result.head,
       range: result.cursorChanged ? (result.cursor ?? null) : (currentCursor ?? null),
@@ -353,7 +353,6 @@ function commitProcessedTimeline(input: {
       synchronized,
       acknowledgedClientMessageIds: result.acknowledgedClientMessageIds,
     });
-    return;
   }
   if (result.acknowledgedClientMessageIds.length > 0) {
     store.setAgentStreamState(serverId, agentId, {
@@ -369,6 +368,8 @@ function commitProcessedTimeline(input: {
   }
   store.markAgentHistorySynchronized(serverId, agentId);
   if (synchronized) store.setAgentTimelineUnsettledTurn(serverId, agentId, null);
+  // A discarded page still moves the flags above, so it is persisted.
+  return true;
 }
 
 function finalizeProcessedTimeline(input: {
@@ -466,8 +467,7 @@ function applyAuthoritativeTimelineResponse(input: {
     error: payload.error,
   });
   const settledResult = settleRecoveredTurn({ session, payload, result, synchronized });
-  const held = useSessionStore.getState();
-  commitProcessedTimeline({
+  const changed = commitProcessedTimeline({
     serverId,
     payload,
     result: settledResult,
@@ -475,7 +475,6 @@ function applyAuthoritativeTimelineResponse(input: {
     currentCursor,
     synchronized,
   });
-  const changed = useSessionStore.getState() !== held;
   finalizeProcessedTimeline({
     serverId,
     agentId,
@@ -1055,6 +1054,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     connected &&
     isDesired(agentId) &&
     (isAcknowledged(agentId) || fetchedAhead.has(agentId));
+  /** The early tail has landed and the read that follows it has not started. */
+  const owesReadAgain = (agentId: string) =>
+    fetchedAhead.has(agentId) && catchUps.get(agentId)?.status === "complete";
   const ownsCatchUp = (agentId: string, generation: number) =>
     canCatchUp(agentId) && catchUps.get(agentId)?.generation === generation;
 
@@ -1321,7 +1323,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   const startCatchUp = (agentId: string, options: Parameters<typeof runCatchUp>[1] = {}) => {
     // Whatever asks for the read after an early fetch, a live gap included, it follows the paint.
-    if (fetchedAhead.has(agentId) && catchUps.get(agentId)?.status === "complete") {
+    if (owesReadAgain(agentId)) {
       if (options.request) pendingCatchUps.set(agentId, options.request);
       readAfterPaint(agentId);
       return;
@@ -1338,7 +1340,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     for (const agentId of ordered) {
       const pendingCatchUp = pendingCatchUps.get(agentId);
       const current = catchUps.get(agentId);
-      const readAgain = current?.status === "complete" && fetchedAhead.has(agentId);
+      const readAgain = owesReadAgain(agentId);
       // A running tail owns its parked gap. A failed catch-up can only have a queued retry.
       if (current?.status === "running" || (current && !pendingCatchUp && !readAgain)) continue;
       startCatchUp(agentId, {

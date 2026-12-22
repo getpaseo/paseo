@@ -900,7 +900,8 @@ interface SessionStoreActions {
       acknowledgedClientMessageIds: string[];
       unsettledTurn?: UnsettledTurn;
     },
-  ) => void;
+    /** Whether the response changed anything held. */
+  ) => boolean;
   setAgentTimelineUnsettledTurn: (
     serverId: string,
     agentId: string,
@@ -1938,6 +1939,7 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       applyAgentTimelineResponseState: (serverId, agentId, state) => {
+        let changed = false;
         set((prev) => {
           const session = prev.sessions[serverId];
           if (!session) return prev;
@@ -2004,6 +2006,7 @@ export const useSessionStore = create<SessionStore>()(
           // A page that repeats what is held publishes nothing, so no subscriber runs for it.
           const fields = Object.keys(next) as (keyof typeof next)[];
           if (fields.every((field) => next[field] === session[field])) return prev;
+          changed = true;
 
           return {
             ...prev,
@@ -2013,6 +2016,7 @@ export const useSessionStore = create<SessionStore>()(
             },
           };
         });
+        return changed;
       },
 
       setAgentTimelineUnsettledTurn: (serverId, agentId, turn) => {
