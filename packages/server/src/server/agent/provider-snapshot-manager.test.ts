@@ -4860,8 +4860,7 @@ test("a plugin registered after a restart hydrates its saved catalog instead of 
 test.skipIf(isPlatform("win32"))(
   "an upgrade that leaves an on-demand catalog unchanged is saved, so a restart does not fetch again",
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), "paseo-plugin-upgrade-catalog-"));
-    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const dir = await createTempDir("paseo-plugin-upgrade-catalog-");
     const executable = join(dir, "harness");
     writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
     let catalogRequests = 0;
@@ -4892,8 +4891,7 @@ test.skipIf(isPlatform("win32"))(
 );
 
 test("a saved catalog with no fingerprint is fetched again once one can be read", async () => {
-  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-unstamped-catalog-"));
-  onTestFinished(() => rmSync(cacheDir, { recursive: true, force: true }));
+  const cacheDir = await createTempDir("paseo-unstamped-catalog-");
   let fingerprint: string | undefined;
   let catalogRequests = 0;
   const client = createExtraClient("codex", {
