@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -10,6 +9,7 @@ import {
   resolveSherpaLoaderEnv,
   sherpaLoaderEnvKey,
 } from "../src/server/speech/providers/local/sherpa/sherpa-runtime-env.js";
+import { spawnIsolatedSupervisor } from "../src/test-utils/isolated-supervisor.js";
 import { createTempDir } from "../src/test-utils/temp-dir.js";
 
 const loaderKey = sherpaLoaderEnvKey();
@@ -29,7 +29,6 @@ async function reportFromDaemonWorker({
   const reportPath = path.join(root, "worker-report.json");
   const preloadPath = path.join(root, "worker-preload.mjs");
   const readyPath = path.join(root, "daemon-ready");
-  const paseoHome = path.join(root, "home");
   await writeFile(
     preloadPath,
     `
@@ -54,38 +53,11 @@ async function reportFromDaemonWorker({
     }
   `,
   );
-  const child = spawn(
-    process.execPath,
-    [
-      "--import",
-      "tsx",
-      fileURLToPath(new URL("./supervisor-entrypoint.ts", import.meta.url)),
-      "--dev",
-    ],
-    {
-      cwd: fileURLToPath(new URL("../../../", import.meta.url)),
-      env: {
-        ...env,
-        HOME: root,
-        USERPROFILE: root,
-        PASEO_HOME: paseoHome,
-        PASEO_LISTEN: "127.0.0.1:0",
-        PASEO_RELAY_ENABLED: "0",
-        PASEO_DICTATION_ENABLED: "0",
-        PASEO_VOICE_MODE_ENABLED: "0",
-        PASEO_NODE_INSPECT: "0",
-        NODE_OPTIONS: `--import=${pathToFileURL(preloadPath).href}`,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  let output = "";
-  child.stdout.on("data", (chunk) => {
-    output += chunk;
+  const supervisor = spawnIsolatedSupervisor({
+    home: root,
+    env: { ...env, NODE_OPTIONS: `--import=${pathToFileURL(preloadPath).href}` },
   });
-  child.stderr.on("data", (chunk) => {
-    output += chunk;
-  });
+  const child = supervisor.process;
   let hasClosed = false;
   const closed = new Promise<void>((resolve) =>
     child.once("close", () => {
@@ -100,7 +72,7 @@ async function reportFromDaemonWorker({
           // Sampled first, so a report written just before the exit is still found.
           const exited = hasClosed;
           // The PID record gains a listen address once the supervisor sees the worker ready.
-          if ((await getPidLockInfo(paseoHome))?.listen) await writeFile(readyPath, "");
+          if ((await getPidLockInfo(root))?.listen) await writeFile(readyPath, "");
           return exited || existsSync(reportPath);
         },
         { timeout: 45_000 },
@@ -108,7 +80,9 @@ async function reportFromDaemonWorker({
       .toBe(true);
     return JSON.parse(await readFile(reportPath, "utf8"));
   } catch (error) {
-    throw new Error(`The daemon worker did not report:\n${output}`, { cause: error });
+    throw new Error(`The daemon worker did not report. ${supervisor.diagnostics()}`, {
+      cause: error,
+    });
   } finally {
     child.kill("SIGTERM");
     await closed;
@@ -117,9 +91,7 @@ async function reportFromDaemonWorker({
 
 function parentEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key]) => !key.startsWith("PASEO_") && key.toUpperCase() !== "UV_THREADPOOL_SIZE",
-    ),
+    Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "UV_THREADPOOL_SIZE"),
   );
 }
 
