@@ -47,6 +47,7 @@ export function ZoomableViewport({
   onPressOutsideContent,
   style,
   testID,
+  toolbarAlwaysVisible = false,
   wheelActivation = "modifier",
 }: ZoomableViewportProps) {
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -220,7 +221,7 @@ export function ZoomableViewport({
     }),
     [fittedContent, transform],
   );
-  const controlsVisible = isHovered || isFocusWithin || hasTouchInput;
+  const controlsVisible = toolbarAlwaysVisible || isHovered || isFocusWithin || hasTouchInput;
   const handleFocus = useCallback(() => setIsFocusWithin(true), []);
   const handleBlur = useCallback(() => setIsFocusWithin(false), []);
   const handleMouseEnter = useCallback(() => setIsHovered(true), []);

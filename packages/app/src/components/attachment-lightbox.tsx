@@ -18,6 +18,7 @@ import { ToolbarChrome, ToolbarPill } from "@/components/ui/toolbar-chrome";
 import { isWeb } from "@/constants/platform";
 import { SPACING } from "@/styles/theme";
 import { WindowChromeRootRegion } from "@/utils/desktop-window";
+import { ImageStepButton } from "@/components/image-step-button";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
 import type { ViewportSize } from "@/components/zoomable-viewport/geometry";
 import { useGlobalOverlayLayer } from "@/lib/overlay-root";
@@ -30,6 +31,8 @@ export type ImageLightboxSource =
 interface AttachmentLightboxProps {
   source: ImageLightboxSource | null;
   onClose: () => void;
+  onPrevious?: () => void;
+  onNext?: () => void;
 }
 
 function LightboxTopRow({ label, onClose }: { label: string; onClose: () => void }) {
@@ -44,6 +47,8 @@ function LightboxTopRow({ label, onClose }: { label: string; onClose: () => void
   );
 }
 
+const CLOSE_KEYS = ["Escape"];
+const STEP_KEYS = ["Escape", "ArrowLeft", "ArrowRight"];
 const LIGHTBOX_FIT = { padding: SPACING[4], maxWidth: 960, maxHeight: 640 };
 
 function LightboxCloseButton({ label, onClose }: { label: string; onClose: () => void }) {
@@ -54,7 +59,12 @@ function LightboxCloseButton({ label, onClose }: { label: string; onClose: () =>
   );
 }
 
-export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps) {
+export function AttachmentLightbox({
+  source,
+  onClose,
+  onPrevious,
+  onNext,
+}: AttachmentLightboxProps) {
   const { t } = useTranslation();
   const metadata = source?.type === "attachment" ? source.metadata : null;
   const attachmentPreview = useAttachmentPreviewUrl(metadata);
@@ -65,6 +75,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
   const [errored, setErrored] = useState(false);
   const failed = errored || image.status === "failed";
   const panelActive = useRetainedPanelActive();
+  const steps = Boolean(onPrevious || onNext);
   const open = source !== null && panelActive;
   const modalLayer = useGlobalOverlayLayer("modal", open);
 
@@ -81,16 +92,23 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
 
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
-      if (event.key !== "Escape") return false;
+      if (event.altKey || event.ctrlKey || event.metaKey) return false;
+      const handlers: Record<string, (() => void) | undefined> = {
+        Escape: onClose,
+        ArrowLeft: onPrevious,
+        ArrowRight: onNext,
+      };
+      const handler = handlers[event.key];
+      if (!handler) return false;
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      handler();
       return true;
     },
-    [onClose],
+    [onClose, onNext, onPrevious],
   );
   const overlayHandle = useOverlayRegistration({
-    keys: ["Escape"],
+    keys: steps ? STEP_KEYS : CLOSE_KEYS,
     active: open,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
@@ -118,7 +136,12 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
                 onPress={onClose}
                 style={styles.backdrop}
               />
-              <LightboxImageArea closeLabel={t("message.attachments.closeImage")} onClose={onClose}>
+              <LightboxImageArea
+                closeLabel={t("message.attachments.closeImage")}
+                onClose={onClose}
+                onPrevious={onPrevious}
+                onNext={onNext}
+              >
                 {failed ? (
                   <Text style={styles.errorText}>{t("message.attachments.imageLoadFailed")}</Text>
                 ) : null}
@@ -131,6 +154,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
                     onPressOutsideContent={onClose}
                     style={styles.imageViewport}
                     testID="attachment-lightbox"
+                    toolbarAlwaysVisible={steps}
                     uri={url}
                   />
                 ) : null}
@@ -147,9 +171,10 @@ function LightboxImageArea({
   closeLabel,
   onClose,
   children,
-}: {
+  onPrevious,
+  onNext,
+}: Pick<AttachmentLightboxProps, "onClose" | "onPrevious" | "onNext"> & {
   closeLabel: string;
-  onClose: () => void;
   children: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
@@ -170,6 +195,16 @@ function LightboxImageArea({
       <LightboxTopRow label={closeLabel} onClose={onClose} />
       <View pointerEvents="box-none" style={styles.imageArea}>
         {children}
+        {onPrevious ? (
+          <ImageStepButton
+            direction="previous"
+            onPress={onPrevious}
+            testID="attachment-lightbox-previous"
+          />
+        ) : null}
+        {onNext ? (
+          <ImageStepButton direction="next" onPress={onNext} testID="attachment-lightbox-next" />
+        ) : null}
       </View>
     </View>
   );
