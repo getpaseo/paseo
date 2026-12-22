@@ -309,6 +309,8 @@ export type WorktreeSource =
       localBranchName?: string;
       pushRemoteUrl?: string;
       trackOriginHead?: boolean;
+      /** Set for a head the forge does not trust; marks the push remote added for it. */
+      untrustedSource?: PaseoWorktreeUntrustedSource;
     }
   | {
       kind: "checkout-github-pr";
@@ -2876,15 +2878,8 @@ async function resolveChangeRequestRemotePlan(
     const destination = createHash("sha256")
       .update(JSON.stringify([pushRemoteUrl, source.headRef, track]))
       .digest("hex");
-    const untrustedSource: PaseoWorktreeUntrustedSource | undefined =
-      track && source.kind === "checkout-change-request" && source.headRepository
-        ? {
-            kind: "change_request",
-            forge: source.forge,
-            number: source.changeRequestNumber,
-            headRepository: source.headRepository,
-          }
-        : undefined;
+    const untrustedSource =
+      track && source.kind === "checkout-change-request" ? source.untrustedSource : undefined;
     remotePlan.pushRemote = {
       name: `paseo-pr-${changeRequestNumber}-${destination}`,
       url: pushRemoteUrl,
