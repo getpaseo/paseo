@@ -148,7 +148,7 @@ async function keyringAccount(
     ...(login.label ? { label: login.label } : {}),
     harness: "Codex",
     provider: "codex",
-    input: { route: { store: "codex-app-server", path: codexHome, accountKey: login.key } },
+    input: { route: { store: "codex-app-server", launch: login.launch, accountKey: login.key } },
     ...("usage" in login || "error" in login ? { report: keyringReport(login) } : {}),
   };
 }
@@ -389,7 +389,7 @@ export async function fetchUsage(
 ): Promise<UsageReport> {
   if (input.route.store === "codex-app-server") {
     if (!lookup.keyring) throw new Error("Codex login store cannot be read");
-    const login = await lookup.keyring.read(input.route.path);
+    const login = await lookup.keyring.read(input.route.launch);
     if (login.key !== input.route.accountKey)
       throw new Error("Codex is signed in to another account");
     return keyringReport(login);

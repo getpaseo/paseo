@@ -61,6 +61,8 @@ describe("provider snapshot manager instances", () => {
   const workEntry = async () =>
     (await manager.listProviders({ wait: true })).find((entry) => entry.provider === "work");
 
+  const environments = async () => (await manager.listUsageProviders()).environments;
+
   function publishedEntry(provider: string, snapshot = manager.getSnapshot()) {
     return snapshot.records.find((record) => record.entry.provider === provider)?.entry;
   }
@@ -102,11 +104,11 @@ describe("provider snapshot manager instances", () => {
     manager.replacePluginProviders([plugin("inst", hooks())]);
     useInstance();
 
-    expect(await manager.listProviderEnvironments()).toEqual([]);
+    expect(await environments()).toEqual([]);
     expect(await manager.resolveTargetUsageScope({ provider: "work" })).toBeNull();
 
     await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
-    const [environment] = await manager.listProviderEnvironments();
+    const [environment] = await environments();
 
     expect(environment).toMatchObject({ provider: "inst", env: { INSTANCE_KEY: "sk-work" } });
     expect(environment.env).not.toHaveProperty("INSTANCE_AMBIENT");
@@ -117,7 +119,7 @@ describe("provider snapshot manager instances", () => {
     manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work" } });
     await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
 
-    const [environment] = await manager.listProviderEnvironments();
+    const [environment] = await environments();
 
     expect(environment).toMatchObject({ env: { INSTANCE_KEY: "sk-work" } });
   });
@@ -127,9 +129,9 @@ describe("provider snapshot manager instances", () => {
     useInstance();
     await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
 
-    const [before] = await manager.listProviderEnvironments();
+    const [before] = await environments();
     useInstance("inst", "Client");
-    const [renamed] = await manager.listProviderEnvironments();
+    const [renamed] = await environments();
 
     expect(before).toMatchObject({
       id: "work",
@@ -157,7 +159,7 @@ describe("provider snapshot manager instances", () => {
       keyed: { extends: "inst", label: "Keyed", env: { INSTANCE_KEY: "sk" } },
     });
 
-    const hostProviders = await manager.listHostProviders();
+    const { hostProviders } = await manager.listUsageProviders();
 
     expect(hostProviders.filter((entry) => entry.provider === "inst")).toEqual([
       { id: "inst", label: "inst", provider: "inst" },
@@ -172,7 +174,7 @@ describe("provider snapshot manager instances", () => {
     manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work" } });
     await manager.setInstanceSecrets("work", { apiKey: "sk" });
 
-    const [environment] = await manager.listProviderEnvironments();
+    const [environment] = await environments();
 
     expect(selectProviderUsageEnv(environment)).toMatchObject({ HOME: "/instance-home" });
   });
@@ -190,6 +192,8 @@ describe("provider snapshot manager instances", () => {
     expect(await manager.resolveTargetUsageScope({ provider: "work" })).toBeNull();
   });
 
+  type MutableProviders = Parameters<ProviderSnapshotManager["applyMutableProviderConfig"]>[0];
+
   /** An instance whose first launch waits in its prepare hook; `edit` swaps its env key mid-wait. */
   async function instanceWaitingToPrepare() {
     const preparing = Promise.withResolvers<void>();
@@ -205,14 +209,17 @@ describe("provider snapshot manager instances", () => {
         }),
       ),
     ]);
-    const configure = (env: Record<string, string>) =>
-      manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work", env } });
+    const configure = (env: Record<string, string>, added: MutableProviders = {}) =>
+      manager.applyMutableProviderConfig({
+        work: { extends: "inst", label: "Work", env },
+        ...added,
+      });
     configure({ OLD_KEY: "1" });
     await manager.setInstanceSecrets("work", { apiKey: "sk" });
     return {
       started: preparing.promise,
-      editAndResume: (env: Record<string, string>) => {
-        configure(env);
+      editAndResume: (env: Record<string, string>, added?: MutableProviders) => {
+        configure(env, added);
         finishPreparing.resolve();
       },
     };
@@ -234,15 +241,28 @@ describe("provider snapshot manager instances", () => {
 
   test("usage discovery across a config change skips the superseded entry, and the next call uses the new keys", async () => {
     const instance = await instanceWaitingToPrepare();
-    const discovery = manager.listProviderEnvironments();
+    const discovery = environments();
     await instance.started;
     instance.editAndResume({ NEW_KEY: "1" });
 
     await expect(discovery).resolves.toEqual([]);
-    const [next] = await manager.listProviderEnvironments();
+    const [next] = await environments();
     expect(next.configuredEnvKeys).toContain("NEW_KEY");
     expect(next.configuredEnvKeys).not.toContain("OLD_KEY");
     expect(next.env).toMatchObject({ NEW_KEY: "1" });
+  });
+
+  test("one usage read describes one configuration, even when it changes mid-read", async () => {
+    const instance = await instanceWaitingToPrepare();
+    const discovery = manager.listUsageProviders();
+    await instance.started;
+    instance.editAndResume({ NEW_KEY: "1" }, { later: { extends: "claude", label: "Later" } });
+
+    const { hostProviders } = await discovery;
+    const next = await manager.listUsageProviders();
+
+    expect(hostProviders.map((entry) => entry.id)).not.toContain("later");
+    expect(next.hostProviders.map((entry) => entry.id)).toContain("later");
   });
 
   test.skipIf(isPlatform("win32"))(

@@ -66,15 +66,7 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "usage-codex-keyring-"));
   codexHome = join(root, "home");
   await mkdir(codexHome);
-  const script = join(root, "codex");
-  await writeFile(script, FAKE_CODEX);
-  await chmod(script, 0o755);
-  codex = script;
-  if (process.platform === "win32") {
-    codex = join(root, "codex.cmd");
-    await writeFile(codex, '@node "%~dp0codex" %*\r\n');
-  }
-  await answer(SIGNED_IN);
+  codex = await installCodex(root, SIGNED_IN);
   time = 0;
 });
 
@@ -82,12 +74,29 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-function answer(scenario: object) {
-  return writeFile(join(root, "scenario.json"), JSON.stringify(scenario));
+/** A `codex` in `folder`, with its own answers and log of starts. */
+async function installCodex(folder: string, scenario: object): Promise<string> {
+  await mkdir(folder, { recursive: true });
+  const script = join(folder, "codex");
+  await writeFile(script, FAKE_CODEX);
+  await chmod(script, 0o755);
+  await answer(scenario, folder);
+  if (process.platform !== "win32") return script;
+  await writeFile(`${script}.cmd`, '@node "%~dp0codex" %*\r\n');
+  return `${script}.cmd`;
 }
 
-async function starts(): Promise<Array<{ pid: number; args: string[]; home: string }>> {
-  const log = await readFile(join(root, "starts.log"), "utf8").catch(() => "");
+function answer(scenario: object, folder = root) {
+  return writeFile(join(folder, "scenario.json"), JSON.stringify(scenario));
+}
+
+async function starts(
+  folder = root,
+): Promise<Array<{ pid: number; args: string[]; home: string }>> {
+  const log = await readFile(join(folder, "starts.log"), "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
   return log
     .split("\n")
     .filter(Boolean)
@@ -103,21 +112,24 @@ function isRunning(pid: number): boolean {
   }
 }
 
-function session(overrides: { offline?: boolean } = {}): UsageScope {
+function session({
+  command = codex,
+  offline,
+}: { command?: string; offline?: boolean } = {}): UsageScope {
   return {
     kind: "session",
     provider: "codex",
     env: { CODEX_HOME: codexHome, HOME: root },
     launch: {
-      command: codex,
+      command,
       args: [],
       env: { CODEX_HOME: codexHome, HOME: root, PATH: process.env.PATH ?? "" },
     },
-    ...overrides,
+    offline,
   };
 }
 
-function lookup(options: { timeoutMs?: number } = {}): CodexLookup {
+function lookup(options: { deadline?: () => AbortSignal } = {}): CodexLookup {
   return { keyring: createCodexKeyringLogins({ now: () => time, ...options }) };
 }
 
@@ -220,11 +232,62 @@ test("another account is never reported under the previous one", async () => {
   expect(await discover(session(), codexLookup)).toMatchObject([{ key: "acct-other" }]);
 });
 
+test("a limits error does not change which account a login is", async () => {
+  const codexLookup = lookup();
+  const [first] = await discover(session(), codexLookup);
+  const input = inputSchema.parse(first!.input);
+
+  await answer({
+    ...SIGNED_IN,
+    "account/rateLimits/read": { error: { message: "rate limits unavailable" } },
+  });
+  expect(await fetchUsage(input, fetch, codexLookup)).toEqual({
+    status: "error",
+    error: "rate limits unavailable",
+  });
+
+  await answer(SIGNED_IN);
+  expect(await fetchUsage(input, fetch, codexLookup)).toMatchObject({ status: "available" });
+});
+
+test("each Codex launch reports and fetches its own login", async () => {
+  const otherFolder = join(root, "other");
+  const other = await installCodex(otherFolder, {
+    ...SIGNED_IN,
+    "account/rateLimits/read": {
+      result: { ...SIGNED_IN["account/rateLimits/read"].result, accountId: "acct-other" },
+    },
+  });
+  const codexLookup = lookup();
+  const [first] = await discover(session(), codexLookup);
+
+  const [second] = await discover(session({ command: other }), codexLookup);
+  const report = await fetchUsage(inputSchema.parse(first!.input), fetch, codexLookup);
+
+  expect(second).toMatchObject({ key: "acct-other" });
+  expect(report).toMatchObject({ status: "available" });
+  expect(await starts()).toHaveLength(2);
+  expect(await starts(otherFolder)).toHaveLength(1);
+});
+
+test("a login whose launch is forgotten has to be discovered again", async () => {
+  const [account] = await discover(session(), lookup());
+
+  await expect(fetchUsage(inputSchema.parse(account!.input), fetch, lookup())).rejects.toThrow(
+    "launch no longer exists",
+  );
+  expect(await starts()).toHaveLength(1);
+});
+
 test("an app-server that never answers is stopped", async () => {
   await answer({ hang: true });
+  const deadline = new AbortController();
 
-  expect(await discover(session(), lookup({ timeoutMs: 1_000 }))).toEqual([]);
+  const discovery = discover(session(), lookup({ deadline: () => deadline.signal }));
+  await expect.poll(starts, { timeout: 10_000 }).toHaveLength(1);
+  deadline.abort();
 
+  expect(await discovery).toEqual([]);
   const [started] = await starts();
   await expect.poll(() => isRunning(started!.pid), { timeout: 5_000 }).toBe(false);
 });

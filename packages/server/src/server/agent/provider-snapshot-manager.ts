@@ -28,6 +28,7 @@ import {
   type ProviderSnapshotEntry,
   type HostUsageProvider,
   type ProviderUsageEnvironment,
+  type UsageProviders,
 } from "./agent-sdk-types.js";
 import {
   classifyModePrivilege,
@@ -50,6 +51,7 @@ import {
   createProviderEnv,
   type AgentProviderRuntimeSettingsMap,
   type ProviderOverride,
+  type ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
 import {
   applyPresentationEdit,
@@ -625,32 +627,51 @@ export class ProviderSnapshotManager {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }
 
-  /** Enabled providers that configure their own env or command, for host usage discovery. */
-  async listProviderEnvironments(): Promise<ProviderUsageEnvironment[]> {
-    const environments = await Promise.all(
-      this.generation.order.map((provider) => this.describeUsageEnvironment(provider)),
+  /** The enabled providers of one configuration, for host usage discovery. */
+  async listUsageProviders(): Promise<UsageProviders> {
+    const { order, definitions } = this.generation;
+    const described = await Promise.all(
+      order.map((provider) => this.describeUsageProvider(provider, definitions[provider])),
     );
-    return environments.filter((entry): entry is ProviderUsageEnvironment => entry !== null);
+    return {
+      environments: described.flatMap((entry) => entry.environment ?? []),
+      hostProviders: described.flatMap((entry) => entry.hostProvider ?? []),
+    };
   }
 
-  /** Enabled providers that launch with nothing of their own, so they run on the host's logins. */
-  async listHostProviders(): Promise<HostUsageProvider[]> {
-    const providers = await Promise.all(
-      this.generation.order.map((provider) => this.describeHostProvider(provider)),
+  // Built-in providers carry instance hooks even when nothing configures them, so one provider can
+  // be configured and still launch with nothing of its own.
+  private async describeUsageProvider(
+    provider: AgentProvider,
+    definition: ProviderDefinition | undefined,
+  ): Promise<{
+    environment?: ProviderUsageEnvironment | null;
+    hostProvider?: HostUsageProvider | null;
+  }> {
+    if (!definition?.enabled) return {};
+    const usage = await this.resolveUsageConfiguration(provider, definition).catch(
+      (error: unknown) => {
+        // An instance that cannot resolve must not be discovered under the ambient environment.
+        this.logger.warn({ provider, err: error }, "Skipping provider for usage discovery");
+        return null;
+      },
     );
-    return providers.filter((entry): entry is HostUsageProvider => entry !== null);
+    if (!usage) return {};
+    return {
+      hostProvider: this.describeHostProvider(provider, definition, usage.runtimeSettings),
+      environment: this.configuresLaunch(definition)
+        ? await this.describeUsageEnvironment(provider, definition, usage)
+        : null,
+    };
   }
 
-  // Built-in providers carry instance hooks even when nothing configures them, so what the launch
-  // would add decides this, not whether there is a configuration.
-  private async describeHostProvider(provider: AgentProvider): Promise<HostUsageProvider | null> {
-    const definition = this.generation.definitions[provider];
-    if (!definition?.enabled || definition.instancePort?.directory) return null;
-    const settings = await definition.launchRuntimeSettings().catch((error: unknown) => {
-      this.logger.warn({ provider, err: error }, "Cannot tell which login a provider runs on");
-      return null;
-    });
-    if (settings === null) return null;
+  /** A provider that launches with nothing of its own runs on the host's logins. */
+  private describeHostProvider(
+    provider: AgentProvider,
+    definition: ProviderDefinition,
+    settings: ProviderRuntimeSettings | undefined,
+  ): HostUsageProvider | null {
+    if (definition.instancePort?.directory) return null;
     if (settings?.command || Object.keys(settings?.env ?? {}).length > 0) return null;
     return {
       id: provider,
@@ -678,21 +699,10 @@ export class ProviderSnapshotManager {
 
   private async describeUsageEnvironment(
     provider: AgentProvider,
+    definition: ProviderDefinition,
+    usage: Awaited<ReturnType<ProviderSnapshotManager["resolveUsageConfiguration"]>>,
   ): Promise<ProviderUsageEnvironment | null> {
-    const definition = this.generation.definitions[provider];
-    if (!definition?.enabled || !this.configuresLaunch(definition)) return null;
     const baseProvider = definition.derivedFromProviderId ?? provider;
-    const usage = await this.resolveUsageConfiguration(provider, definition).catch(
-      (error: unknown) => {
-        // An instance that cannot resolve must not be discovered under the ambient environment.
-        this.logger.warn(
-          { provider, err: error },
-          "Skipping provider instance for usage discovery",
-        );
-        return null;
-      },
-    );
-    if (!usage) return null;
     const { client, runtimeSettings } = usage;
     let resolvedLaunch: Awaited<ReturnType<typeof usage.resolveLaunch>>;
     try {

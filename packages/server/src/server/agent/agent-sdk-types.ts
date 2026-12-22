@@ -923,6 +923,14 @@ export interface HostUsageProvider {
   provider: string;
 }
 
+/** One configuration's enabled providers, as host usage discovery needs them. */
+export interface UsageProviders {
+  /** Providers configured with their own env, command or instance settings. */
+  environments: ProviderUsageEnvironment[];
+  /** Providers that launch with nothing of their own, so they run on the host's logins. */
+  hostProviders: HostUsageProvider[];
+}
+
 /** An enabled provider configured with its own env, supplied to host usage discovery. */
 export interface ProviderUsageEnvironment {
   /** The configured provider's own ID. */

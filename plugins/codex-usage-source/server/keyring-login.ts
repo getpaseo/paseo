@@ -18,6 +18,9 @@ export interface KeyringAccount {
   label?: string;
 }
 
+/** An account, and the launch that reported it. */
+export type KeyringLogin = KeyringAccount & { launch: string };
+
 /** The limits Codex reported, in the shape of its usage API, or why it could not read them. */
 export type KeyringUsage = { usage: unknown } | { error: string };
 
@@ -25,17 +28,20 @@ export type KeyringReading = KeyringAccount & KeyringUsage;
 
 export interface CodexKeyringLogins {
   /**
-   * The account signed in under `codexHome`, or null. A recent answer is reused and carries no
-   * limits; `offline` never starts Codex.
+   * The account `launch` is signed in to under `codexHome`, or null. A recent answer is reused and
+   * carries no limits; `offline` never starts Codex.
    */
   find(
     codexHome: string,
     launch: CodexLaunch,
     options: { offline: boolean },
-  ): Promise<KeyringAccount | KeyringReading | null>;
-  /** Reads the account and its limits now. */
-  read(codexHome: string): Promise<KeyringReading>;
+  ): Promise<KeyringLogin | (KeyringLogin & KeyringUsage) | null>;
+  /** Reads the account and its limits now, from the launch `find` named. */
+  read(launch: string): Promise<KeyringReading>;
 }
+
+/** What `codex app-server` said; it may not name the account when it cannot read its limits. */
+type AppServerReading = { accountId?: string; label?: string } & KeyringUsage;
 
 const ACCOUNT_TTL_MS = 5 * 60_000;
 // Short, so signing in shows up on the next look.
@@ -43,65 +49,82 @@ const SIGNED_OUT_TTL_MS = 60_000;
 const TIMEOUT_MS = 15_000;
 const KILL_AFTER_MS = 2_000;
 
+interface KnownLaunch {
+  codexHome: string;
+  launch: CodexLaunch;
+  account?: KeyringAccount | null;
+  at: number;
+  reading?: Promise<KeyringReading | null>;
+}
+
+// What selects the Codex that answers. The rest of its environment differs from agent to agent.
+function launchId(codexHome: string, { command, args }: CodexLaunch): string {
+  return hashAccountKey(JSON.stringify([codexHome, command, args]));
+}
+
+function accountKey(
+  { accountId, label }: AppServerReading,
+  previous: KeyringAccount | null | undefined,
+  codexHome: string,
+): string {
+  if (accountId) return accountId;
+  // An unnamed account with the same email is the one already known, not another one.
+  if (previous && previous.label === label) return previous.key;
+  return hashAccountKey(label ?? codexHome);
+}
+
 export function createCodexKeyringLogins({
   now = Date.now,
-  timeoutMs = TIMEOUT_MS,
-}: { now?: () => number; timeoutMs?: number } = {}): CodexKeyringLogins {
-  const homes = new Map<
-    string,
-    {
-      launch: CodexLaunch;
-      account?: KeyringAccount | null;
-      at: number;
-      reading?: Promise<KeyringReading | null>;
-    }
-  >();
+  deadline = () => AbortSignal.timeout(TIMEOUT_MS),
+}: { now?: () => number; deadline?: () => AbortSignal } = {}): CodexKeyringLogins {
+  const launches = new Map<string, KnownLaunch>();
 
-  function read(codexHome: string, launch: CodexLaunch): Promise<KeyringReading | null> {
-    const home = homes.get(codexHome) ?? { launch, at: 0 };
-    home.launch = launch;
-    homes.set(codexHome, home);
-    home.reading ??= readFromAppServer(codexHome, launch, timeoutMs)
-      .then((reading) => {
-        home.account = reading && {
-          key: reading.key,
-          ...(reading.label ? { label: reading.label } : {}),
-        };
-        return reading;
+  function read(known: KnownLaunch): Promise<KeyringReading | null> {
+    known.reading ??= readFromAppServer(known.launch, deadline())
+      .then((answer) => {
+        if (!answer) {
+          known.account = null;
+          return null;
+        }
+        const { accountId: _accountId, ...reading } = answer;
+        const key = accountKey(answer, known.account, known.codexHome);
+        known.account = { key, ...(reading.label ? { label: reading.label } : {}) };
+        return { ...reading, key };
       })
       .finally(() => {
-        home.at = now();
-        home.reading = undefined;
+        known.at = now();
+        known.reading = undefined;
       });
-    return home.reading;
+    return known.reading;
   }
 
   return {
     async find(codexHome, launch, { offline }) {
-      const home = homes.get(codexHome);
-      if (offline) return home?.account ?? null;
-      if (home?.account !== undefined && !home.reading) {
-        const ttl = home.account ? ACCOUNT_TTL_MS : SIGNED_OUT_TTL_MS;
-        if (now() - home.at < ttl) return home.account;
+      const id = launchId(codexHome, launch);
+      const known = launches.get(id) ?? { codexHome, launch, at: 0 };
+      known.launch = launch;
+      launches.set(id, known);
+      const named = (account: KeyringAccount | null) => account && { ...account, launch: id };
+      if (offline) return named(known.account ?? null);
+      if (known.account !== undefined && !known.reading) {
+        const ttl = known.account ? ACCOUNT_TTL_MS : SIGNED_OUT_TTL_MS;
+        if (now() - known.at < ttl) return named(known.account);
       }
       try {
-        return await read(codexHome, launch);
+        const reading = await read(known);
+        return reading && { ...reading, launch: id };
       } catch (error) {
         console.warn("Could not ask Codex for its login:", (error as Error).message);
         // A failed read is not a sign-out: keep the account, and leave its limits to `fetch`.
-        const failed = homes.get(codexHome)!;
-        failed.account ??= null;
-        return failed.account;
+        known.account ??= null;
+        return named(known.account);
       }
     },
 
-    async read(codexHome) {
-      const launch = homes.get(codexHome)?.launch ?? {
-        command: "codex",
-        args: [],
-        env: { ...process.env, CODEX_HOME: codexHome },
-      };
-      const reading = await read(codexHome, launch);
+    async read(id) {
+      const known = launches.get(id);
+      if (!known) throw new Error("Codex launch no longer exists");
+      const reading = await read(known);
       if (!reading) throw new Error("Codex is no longer signed in with ChatGPT");
       return reading;
     },
@@ -192,38 +215,36 @@ function toApiUsage({ rateLimits, rateLimitsByLimitId }: z.infer<typeof RateLimi
 type Request = (method: string, params?: unknown) => Promise<unknown>;
 
 async function readFromAppServer(
-  codexHome: string,
   launch: CodexLaunch,
-  timeoutMs: number,
-): Promise<KeyringReading | null> {
-  return withAppServer(launch, timeoutMs, async (request) => {
+  deadline: AbortSignal,
+): Promise<AppServerReading | null> {
+  return withAppServer(launch, deadline, async (request) => {
     const { account, workspaceRouting } = AccountSchema.parse(
       await request("account/read", { refreshToken: false }),
     );
     // An API key or cloud provider has no subscription limits.
     if (account?.type !== "chatgpt") return null;
-    let accountId = workspaceRouting?.chatgptAccountId;
-    let result: KeyringUsage;
+    const identity = {
+      accountId: workspaceRouting?.chatgptAccountId ?? undefined,
+      label: account.email ?? undefined,
+    };
     try {
       const limits = RateLimitsSchema.parse(await request("account/rateLimits/read"));
-      accountId = limits.accountId ?? accountId;
-      result = { usage: toApiUsage(limits) };
+      return {
+        ...identity,
+        accountId: limits.accountId ?? identity.accountId,
+        usage: toApiUsage(limits),
+      };
     } catch (error) {
-      result = { error: (error as Error).message };
+      return { ...identity, error: (error as Error).message };
     }
-    const label = account.email ?? undefined;
-    return {
-      key: accountId ?? hashAccountKey(label ?? codexHome),
-      ...(label ? { label } : {}),
-      ...result,
-    };
   });
 }
 
 /** One conversation with `codex app-server`, which is stopped however the conversation ends. */
 async function withAppServer<T>(
   launch: CodexLaunch,
-  timeoutMs: number,
+  deadline: AbortSignal,
   converse: (request: Request) => Promise<T>,
 ): Promise<T> {
   const child = spawnProcess(launch.command, [...launch.args, "app-server"], {
@@ -271,10 +292,8 @@ async function withAppServer<T>(
     if (message.error) waiting?.reject(new Error(message.error.message));
     else waiting?.resolve(message.result);
   });
-  const timer = setTimeout(
-    () => fail(new Error("Codex app-server did not answer in time")),
-    timeoutMs,
-  );
+  const giveUp = () => fail(new Error("Codex app-server did not answer in time"));
+  deadline.addEventListener("abort", giveUp, { once: true });
 
   try {
     await request("initialize", {
@@ -288,7 +307,7 @@ async function withAppServer<T>(
     send({ method: "initialized" });
     return await converse(request);
   } finally {
-    clearTimeout(timer);
+    deadline.removeEventListener("abort", giveUp);
     child.stdin.end();
     await terminateProcess(child, "SIGTERM").catch(() => {});
     const kill = setTimeout(() => void terminateProcess(child).catch(() => {}), KILL_AFTER_MS);

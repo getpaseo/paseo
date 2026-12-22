@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import type { ProviderInstanceRef, UsageReportEntry } from "@getpaseo/protocol/messages";
+import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import type { ProviderUsageEnvironment } from "../../agent/agent-sdk-types.js";
 import { UsageSourceRegistry } from "./index.js";
@@ -1299,7 +1299,7 @@ test("#3589: host listings discover configured providers with distinct config di
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: async () => providers,
+    usageProviders: async () => ({ environments: providers, hostProviders: [] }),
   });
   registry.register({
     id: "claude",
@@ -1362,20 +1362,23 @@ test("#3589: configured provider discovery dispatches ONLY to sources whose prov
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: async () => [
-      {
-        id: "claude-work",
-        provider: "claude",
-        label: "Claude (work)",
-        env: { CLAUDE_CONFIG_DIR: "/claude-work" },
-      },
-      {
-        id: "codex-work",
-        provider: "codex",
-        label: "Codex (work)",
-        env: { CODEX_HOME: "/codex-work" },
-      },
-    ],
+    usageProviders: async () => ({
+      environments: [
+        {
+          id: "claude-work",
+          provider: "claude",
+          label: "Claude (work)",
+          env: { CLAUDE_CONFIG_DIR: "/claude-work" },
+        },
+        {
+          id: "codex-work",
+          provider: "codex",
+          label: "Codex (work)",
+          env: { CODEX_HOME: "/codex-work" },
+        },
+      ],
+      hostProviders: [],
+    }),
   });
   registry.register({
     id: "claude",
@@ -1452,49 +1455,52 @@ test("#3589: configured provider discovery strips secret, arbitrary, and undecla
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: async () => [
-      {
-        id: "claude-mixed",
-        provider: "claude",
-        label: "Claude (mixed)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-work",
-          CLAUDE_SECURESTORAGE_CONFIG_DIR: "/claude-secure",
-          XDG_CONFIG_HOME: "/home/alice/.config",
-          XDG_DATA_HOME: "/home/alice/.local/share",
-          OPENCODE_CONFIG_DIR: "/opencode-cfg",
-          OPENCODE_DB: "/opencode-data/opencode.db",
-          OPENAI_API_KEY: "sk-openai-secret",
-          GITHUB_TOKEN: "ghp-secret",
-          MY_SECRET: "arbitrary-secret",
+    usageProviders: async () => ({
+      environments: [
+        {
+          id: "claude-mixed",
+          provider: "claude",
+          label: "Claude (mixed)",
+          env: {
+            HOME: "/home/alice",
+            CLAUDE_CONFIG_DIR: "/claude-work",
+            CLAUDE_SECURESTORAGE_CONFIG_DIR: "/claude-secure",
+            XDG_CONFIG_HOME: "/home/alice/.config",
+            XDG_DATA_HOME: "/home/alice/.local/share",
+            OPENCODE_CONFIG_DIR: "/opencode-cfg",
+            OPENCODE_DB: "/opencode-data/opencode.db",
+            OPENAI_API_KEY: "sk-openai-secret",
+            GITHUB_TOKEN: "ghp-secret",
+            MY_SECRET: "arbitrary-secret",
+          },
+          launch: { command: "/opt/claude-nightly/claude", args: [] },
         },
-        launch: { command: "/opt/claude-nightly/claude", args: [] },
-      },
-      {
-        id: "codex-work-with-openai-api-key-in-shell",
-        provider: "codex",
-        label: "Codex (work with OPENAI_API_KEY in shell)",
-        env: {
-          HOME: "/home/alice",
-          CODEX_HOME: "/codex-work",
-          OPENAI_API_KEY: "sk-openai-secret",
-          MY_SECRET: "arbitrary-secret",
+        {
+          id: "codex-work-with-openai-api-key-in-shell",
+          provider: "codex",
+          label: "Codex (work with OPENAI_API_KEY in shell)",
+          env: {
+            HOME: "/home/alice",
+            CODEX_HOME: "/codex-work",
+            OPENAI_API_KEY: "sk-openai-secret",
+            MY_SECRET: "arbitrary-secret",
+          },
+          launch: { command: "codex", args: [] },
         },
-        launch: { command: "codex", args: [] },
-      },
-      {
-        id: "claude-secret-only",
-        provider: "claude",
-        label: "Claude (secret-only)",
-        env: {
-          HOME: "/home/alice",
-          ANTHROPIC_API_KEY: "sk-ant-only",
-          MY_SECRET: "only-secret",
+        {
+          id: "claude-secret-only",
+          provider: "claude",
+          label: "Claude (secret-only)",
+          env: {
+            HOME: "/home/alice",
+            ANTHROPIC_API_KEY: "sk-ant-only",
+            MY_SECRET: "only-secret",
+          },
+          configuredEnvKeys: ["ANTHROPIC_API_KEY", "MY_SECRET"],
         },
-        configuredEnvKeys: ["ANTHROPIC_API_KEY", "MY_SECRET"],
-      },
-    ],
+      ],
+      hostProviders: [],
+    }),
   });
   registry.register({
     id: "claude",
@@ -1560,22 +1566,35 @@ test("#3589: a failed provider login is named after its provider; one the host a
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: async () => [
-      {
-        id: "claude-home",
-        provider: "claude",
-        label: "Claude (home)",
-        env: { CLAUDE_CONFIG_DIR: "/default" },
-      },
-      { id: "claude-a", provider: "claude", label: "Claude (a)", env: { CLAUDE_CONFIG_DIR: "/a" } },
-      { id: "claude-b", provider: "claude", label: "Claude (b)", env: { CLAUDE_CONFIG_DIR: "/b" } },
-      {
-        id: "claude-b-again",
-        provider: "claude",
-        label: "Claude (b again)",
-        env: { CLAUDE_CONFIG_DIR: "/b" },
-      },
-    ],
+    usageProviders: async () => ({
+      environments: [
+        {
+          id: "claude-home",
+          provider: "claude",
+          label: "Claude (home)",
+          env: { CLAUDE_CONFIG_DIR: "/default" },
+        },
+        {
+          id: "claude-a",
+          provider: "claude",
+          label: "Claude (a)",
+          env: { CLAUDE_CONFIG_DIR: "/a" },
+        },
+        {
+          id: "claude-b",
+          provider: "claude",
+          label: "Claude (b)",
+          env: { CLAUDE_CONFIG_DIR: "/b" },
+        },
+        {
+          id: "claude-b-again",
+          provider: "claude",
+          label: "Claude (b again)",
+          env: { CLAUDE_CONFIG_DIR: "/b" },
+        },
+      ],
+      hostProviders: [],
+    }),
   });
   registry.register({
     id: "claude",
@@ -1618,7 +1637,7 @@ test("#3589: a provider's failed discovery keeps only that provider's last login
     {
       hasAgent: () => false,
       usageSession: () => null,
-      providerEnvironments: async () => providers,
+      usageProviders: async () => ({ environments: providers, hostProviders: [] }),
     },
   );
   registry.register({
@@ -1681,9 +1700,10 @@ test("#3589: renaming a provider preserves cached usage and recovery history whi
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: async () => [
-      { provider: "claude", label, env: { CLAUDE_CONFIG_DIR: "/work" } },
-    ],
+    usageProviders: async () => ({
+      environments: [{ provider: "claude", label, env: { CLAUDE_CONFIG_DIR: "/work" } }],
+      hostProviders: [],
+    }),
   });
   registry.register({
     id: "claude",
@@ -3754,32 +3774,35 @@ test("declarative locatorEnvKeys and owner provider launch work for any provider
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: async () => [
-      {
-        id: "acme-work",
-        provider: "acme",
-        label: "Acme (Work)",
-        env: {
-          HOME: "/home/alice",
-          ACME_CONFIG_DIR: "/acme-work",
-          OTHER_LOCATOR: "/other-dir",
-          ACME_API_KEY: "secret-acme-key",
+    usageProviders: async () => ({
+      environments: [
+        {
+          id: "acme-work",
+          provider: "acme",
+          label: "Acme (Work)",
+          env: {
+            HOME: "/home/alice",
+            ACME_CONFIG_DIR: "/acme-work",
+            OTHER_LOCATOR: "/other-dir",
+            ACME_API_KEY: "secret-acme-key",
+          },
+          configuredEnvKeys: ["ACME_CONFIG_DIR", "OTHER_LOCATOR", "ACME_API_KEY"],
+          launch: { command: "/opt/acme/bin/acme-cli", args: ["--acp"] },
         },
-        configuredEnvKeys: ["ACME_CONFIG_DIR", "OTHER_LOCATOR", "ACME_API_KEY"],
-        launch: { command: "/opt/acme/bin/acme-cli", args: ["--acp"] },
-      },
-      {
-        id: "acme-secret-only",
-        provider: "acme",
-        label: "Acme (Secret Only)",
-        env: {
-          HOME: "/home/alice",
-          ACME_API_KEY: "secret-only",
+        {
+          id: "acme-secret-only",
+          provider: "acme",
+          label: "Acme (Secret Only)",
+          env: {
+            HOME: "/home/alice",
+            ACME_API_KEY: "secret-only",
+          },
+          configuredEnvKeys: ["ACME_API_KEY"],
+          launch: { command: "/opt/acme/bin/acme-cli", args: ["--acp"] },
         },
-        configuredEnvKeys: ["ACME_API_KEY"],
-        launch: { command: "/opt/acme/bin/acme-cli", args: ["--acp"] },
-      },
-    ],
+      ],
+      hostProviders: [],
+    }),
   });
 
   registry.register({
@@ -4046,7 +4069,7 @@ test("a targeted refresh after the account changed never fetches with the previo
 // A source with one login on the host and one per configured home, as CLI usage sources behave.
 function loginsByHome(input: {
   providerEnvironments: () => ProviderUsageEnvironment[];
-  hostProviders?: () => ProviderInstanceRef[];
+  hostProviders?: () => HostUsageProvider[];
   now?: () => number;
 }) {
   const scopes: UsageScope[] = [];
@@ -4054,8 +4077,10 @@ function loginsByHome(input: {
   const registry = new UsageSourceRegistry(input.now ?? Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: async () => input.providerEnvironments(),
-    hostProviders: async () => input.hostProviders?.() ?? [],
+    usageProviders: async () => ({
+      environments: input.providerEnvironments(),
+      hostProviders: input.hostProviders?.() ?? [],
+    }),
   });
   registry.register({
     id: "acme",
@@ -4125,7 +4150,10 @@ test("a host login is named after the provider whose store holds it", async () =
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    hostProviders: async () => [stockAcme, { id: "other", provider: "other", label: "Other" }],
+    usageProviders: async () => ({
+      environments: [],
+      hostProviders: [stockAcme, { id: "other", provider: "other", label: "Other" }],
+    }),
   });
   registry.register({
     id: "acme",
@@ -4167,7 +4195,7 @@ test("usage an agent observes keeps the report's instances", async () => {
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => true,
     usageSession: () => ({ sessionKey: "session", provider: "acme", env: {} }),
-    hostProviders: async () => [stockAcme],
+    usageProviders: async () => ({ environments: [], hostProviders: [stockAcme] }),
   });
   registry.register({
     id: "acme",
