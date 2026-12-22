@@ -60,6 +60,14 @@ selectors!(RowData(ffi::GhosttyRenderStateRowData) {
     CELLS: ffi::GhosttyRenderStateRowCells = GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
 });
 
+selectors!(RowOption(ffi::GhosttyRenderStateRowOption) {
+    DIRTY: bool = GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY,
+});
+
+selectors!(CellData(ffi::GhosttyCellData) {
+    WIDE: ffi::GhosttyCellWide = GHOSTTY_CELL_DATA_WIDE,
+});
+
 selectors!(CellsData(ffi::GhosttyRenderStateRowCellsData) {
     RAW: ffi::GhosttyCell = GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,
     STYLE: ffi::GhosttyStyle = GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,

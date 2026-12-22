@@ -7,7 +7,7 @@ use std::ptr;
 
 use crate::error::{check, expect, present, Error};
 use crate::ffi;
-use crate::selectors::{CellsData, FrameData, RowData};
+use crate::selectors::{CellData, CellsData, FrameData, RowData, RowOption};
 use crate::terminal::Rgb;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,15 +280,7 @@ impl Row<'_> {
     }
 
     pub fn clear_dirty(&mut self) {
-        let dirty = false;
-        // SAFETY: the option takes a bool.
-        expect(unsafe {
-            ffi::ghostty_render_state_row_set(
-                self.state.rows,
-                ffi::GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY,
-                ptr::from_ref(&dirty).cast(),
-            )
-        });
+        self.set(RowOption::DIRTY, &false);
     }
 
     pub fn id(&self) -> RowId {
@@ -306,6 +298,12 @@ impl Row<'_> {
             colors: &self.state.colors,
             row: PhantomData,
         }
+    }
+
+    fn set<T>(&mut self, option: RowOption<T>, value: &T) {
+        let value = ptr::from_ref(value).cast();
+        // SAFETY: the selector fixes `T`.
+        expect(unsafe { ffi::ghostty_render_state_row_set(self.state.rows, option.raw(), value) });
     }
 
     fn read<T>(&self, data: RowData<T>, out: &mut T) {
@@ -366,14 +364,8 @@ impl Cell<'_> {
             cap: out.len(),
             len: 0,
         };
-        // SAFETY: the library writes at most `cap` bytes into `out`.
-        let result = unsafe {
-            ffi::ghostty_render_state_row_cells_get(
-                self.cells,
-                CellsData::GRAPHEMES_UTF8.raw(),
-                ptr::from_mut(&mut buffer).cast(),
-            )
-        };
+        // The library writes at most `cap` bytes into `out`.
+        let result = self.get(CellsData::GRAPHEMES_UTF8, &mut buffer);
         if result == ffi::GHOSTTY_OUT_OF_SPACE {
             return Err(buffer.len);
         }
@@ -385,14 +377,7 @@ impl Cell<'_> {
         let mut cell: ffi::GhosttyCell = 0;
         self.read(CellsData::RAW, &mut cell);
         let mut wide: ffi::GhosttyCellWide = 0;
-        // SAFETY: the data kind takes a GhosttyCellWide.
-        expect(unsafe {
-            ffi::ghostty_cell_get(
-                cell,
-                ffi::GHOSTTY_CELL_DATA_WIDE,
-                ptr::from_mut(&mut wide).cast(),
-            )
-        });
+        read_cell(cell, CellData::WIDE, &mut wide);
         match wide {
             ffi::GHOSTTY_CELL_WIDE_WIDE => CellWidth::Wide,
             ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL => CellWidth::SpacerTail,
@@ -458,16 +443,23 @@ impl Cell<'_> {
 
     fn color(&self, data: CellsData<ffi::GhosttyColorRgb>) -> Option<Rgb> {
         let mut color = ffi::GhosttyColorRgb::default();
-        let out = ptr::from_mut(&mut color).cast();
-        // SAFETY: the selector fixes the output type.
-        let result =
-            unsafe { ffi::ghostty_render_state_row_cells_get(self.cells, data.raw(), out) };
+        let result = self.get(data, &mut color);
         present(result).then(|| color.into())
     }
 
     fn read<T>(&self, data: CellsData<T>, out: &mut T) {
+        expect(self.get(data, out));
+    }
+
+    fn get<T>(&self, data: CellsData<T>, out: &mut T) -> ffi::GhosttyResult {
         let out = ptr::from_mut(out).cast();
         // SAFETY: the selector fixes `T`.
-        expect(unsafe { ffi::ghostty_render_state_row_cells_get(self.cells, data.raw(), out) });
+        unsafe { ffi::ghostty_render_state_row_cells_get(self.cells, data.raw(), out) }
     }
+}
+
+fn read_cell<T>(cell: ffi::GhosttyCell, data: CellData<T>, out: &mut T) {
+    let out = ptr::from_mut(out).cast();
+    // SAFETY: the selector fixes `T`.
+    expect(unsafe { ffi::ghostty_cell_get(cell, data.raw(), out) });
 }
