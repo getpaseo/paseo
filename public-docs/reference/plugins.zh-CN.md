@@ -31,7 +31,7 @@ nav: 插件 API
 
 客户端界面中的 `usePaseo().hosts` 与服务端处理函数或生命周期钩子中的 `context.paseo.hosts`
 使用相同的 [SDK 主机 API](/docs/reference/sdk#clienthosts)。它们描述所选 daemon 保存的连接。
-现有的 `useHosts()` 和 `getPaseoClient(serverId)` 仍描述应用已知的主机。
+使用 [`addHost()`](#pair-this-app-with-a-host) 将当前应用与主机配对。使用 `useHosts()` 和 `getPaseoClient(serverId)` 访问应用已知的主机。
 
 ```ts
 const remote = await context.paseo.hosts.client("srv_build_box");
@@ -4141,6 +4141,26 @@ function PullRequestAction({ theme }: PluginSurfaceProps) {
 如果要运行用户不需要看到的辅助任务，例如分类或摘要，请在已有工作区中把它创建为[后台 Agent](/docs/sdk/agents-and-workspaces#run-a-helper-as-a-background-agent)。
 
 如需唤醒 Agent 或发送后续消息而不中断正在运行的轮次，请调用 `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`。省略 `activeTurnBehavior` 时，插件等非 Agent 调用方默认使用 `"interrupt"`。不支持非 Agent 排队的旧版主机即使在 Agent 空闲时也会拒绝 `{ activeTurnBehavior: "queue" }` 并返回更新主机错误。
+
+### 将当前应用与主机配对 {#pair-this-app-with-a-host}
+
+部署插件可以请求用户将当前应用与新建的 daemon 配对。为此设备获取新的中继邀请后，在客户端操作中调用 `addHost`。
+
+```ts
+import { addHost } from "@getpaseo/plugin/client";
+
+export async function pairDeployment(connection: string, serverId: string) {
+  const result = await addHost({ connection, expectedServerId: serverId });
+  if (result.status === "cancelled") return;
+  return result.host;
+}
+```
+
+传入 `relay://` 邀请或相应的 `#offer` 或 `#connect` 应用链接。请勿将邀请写入日志、持久化插件状态或导航 URL。如果部署时已知服务器 ID，可使用 `expectedServerId` 让应用在显示提示前拒绝不匹配的邀请。
+
+即使连接已存在，Paseo 也会在联系主机前请求确认。在提示打开期间取消操作或卸载插件不会消耗邀请。用户批准后，应用会注册自己的设备密钥并保存主机。`saved` 结果中包含 `PluginHostSummary`。请等到 `useHosts()` 显示 `online` 后再借用客户端。无效链接、含密码的链接、注册失败和存储错误都会导致 Promise 被拒绝。
+
+此操作只会配对当前应用。若部署所用的 daemon 也需要访问权限，请为其另行签发邀请。每台设备各需一份邀请。
 
 ### 发现主机并指定另一台主机 {#discover-hosts-and-target-another-host}
 

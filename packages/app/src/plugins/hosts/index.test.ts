@@ -125,6 +125,27 @@ function connection(id: string) {
 }
 
 describe("plugin host access", () => {
+  it("passes the installation lifetime to pairing and returns only the app's host summary", async () => {
+    const h = registry();
+    const request = {
+      connection: "relay://example:443/a?key=public&invite=secret",
+      expectedServerId: "a",
+    };
+    h.source.addInvitedHost = async (input, signal) => {
+      expect(input).toEqual(request);
+      expect(signal).toBe(h.lifetime.signal);
+      return "a";
+    };
+    await expect(h.runtime.addHost(request)).resolves.toEqual({
+      status: "saved",
+      host: { serverId: "a", label: "Alpha", status: "offline" },
+    });
+    h.source.addInvitedHost = async () => null;
+    await expect(h.runtime.addHost(request)).resolves.toEqual({ status: "cancelled" });
+    h.lifetime.abort();
+    await expect(h.runtime.addHost(request)).rejects.toThrow("Plugin has stopped");
+  });
+
   it("publishes credential-free configured hosts and only changes snapshots when summaries change", () => {
     const h = registry();
     expect(h.runtime.getSnapshot()).toEqual([

@@ -2708,6 +2708,35 @@ export class HostRuntimeStore {
     return this.hostConfirmations.confirmLink(offer, this.hosts);
   }
 
+  /** The app owns pairing once the user approves. Unloading a plugin cancels its pending question. */
+  async addInvitedHost(
+    input: { connection: string; expectedServerId?: string },
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    // Never pass a plugin-supplied URL into a flow that can dial without confirmation.
+    let parsed: ReturnType<typeof parseOfferConnectionUrl>;
+    try {
+      parsed = parseOfferConnectionUrl(input.connection);
+    } catch {
+      throw new Error("Invalid relay invitation");
+    }
+    const { offer, password } = parsed;
+    if (!offer.invite?.trim() || password) {
+      throw new Error("A relay invitation without a password is required");
+    }
+    if (input.expectedServerId !== undefined && input.expectedServerId !== offer.serverId) {
+      throw new Error("Invitation is for a different host");
+    }
+    await this.loadRegistry();
+    const approved = await this.hostConfirmations.confirmLink(offer, this.hosts, {
+      alwaysAsk: true,
+      signal,
+    });
+    if (!approved || signal.aborted) return null;
+    const result = await this.probeAndUpsertOffer(offer, undefined, { requireEnrollment: true });
+    return result.serverId;
+  }
+
   getPendingHostConfirmation(): HostConfirmationRequest | null {
     return this.hostConfirmations.getPending();
   }
@@ -2791,7 +2820,7 @@ export class HostRuntimeStore {
     offer: ConnectionOffer,
     label?: string,
     password?: string,
-    options?: { clearPassword?: boolean; enrolled?: boolean },
+    options?: { clearPassword?: boolean; enrolled?: boolean; waitForSave?: boolean },
   ): Promise<HostProfile> {
     const connection = relayConnectionFromOffer(offer);
     if (!connection.daemonPublicKeyB64) {
@@ -2802,6 +2831,7 @@ export class HostRuntimeStore {
       label,
       clearPassword: options?.clearPassword,
       enrolled: options?.enrolled,
+      waitForSave: options?.waitForSave,
       connection,
     });
     if (password) {
@@ -2811,10 +2841,7 @@ export class HostRuntimeStore {
     return profile;
   }
 
-  private async probeAndUpsertOffer(
-    offer: ConnectionOffer,
-    password: string | undefined,
-  ): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
+  private probeOffer(offer: ConnectionOffer, password: string | undefined) {
     const baseConnection = relayConnectionFromOffer(offer);
     const savedHost = this.hosts.find((host) => host.serverId === offer.serverId);
     const matchingSavedRelay = savedHost?.connections.filter(
@@ -2848,15 +2875,30 @@ export class HostRuntimeStore {
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
     };
-    const { client, hostname } = await this.deps.connectToDaemon({
+    return this.deps.connectToDaemon({
       host: probeHost,
       connection,
       ...(offer.invite ? { invite: offer.invite } : {}),
     });
+  }
+
+  private async probeAndUpsertOffer(
+    offer: ConnectionOffer,
+    password: string | undefined,
+    options?: { requireEnrollment: boolean },
+  ): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
+    const { client, hostname, serverId } = await this.probeOffer(offer, password);
+    const enrolled = options?.requireEnrollment
+      ? client.getLastServerInfoMessage()?.currentAccount
+      : undefined;
     await client.close().catch(() => undefined);
+    if (options?.requireEnrollment && (serverId !== offer.serverId || !enrolled)) {
+      throw new Error("The invited host did not confirm device enrollment");
+    }
     const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password, {
       clearPassword: Boolean(offer.invite && !password),
       enrolled: Boolean(offer.invite),
+      waitForSave: options?.requireEnrollment,
     });
     return { profile, serverId: offer.serverId, hostname };
   }
@@ -3047,6 +3089,7 @@ export class HostRuntimeStore {
     password?: string;
     clearPassword?: boolean;
     enrolled?: boolean;
+    waitForSave?: boolean;
     connection: HostConnection;
     preferConnection?: boolean;
     existingClient?: DaemonClient;
@@ -3079,9 +3122,12 @@ export class HostRuntimeStore {
           ])
         : undefined,
     });
-    void this.persistHosts().catch((error) =>
-      console.error("[HostRuntime] Failed to persist host registry", error),
-    );
+    const save = this.persistHosts();
+    if (input.waitForSave) await save;
+    else
+      void save.catch((error) =>
+        console.error("[HostRuntime] Failed to persist host registry", error),
+      );
     const profile = next.find((daemon) => daemon.serverId === input.serverId);
     if (!profile) {
       throw new Error(`Host ${input.serverId} was not inserted`);

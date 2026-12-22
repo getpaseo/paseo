@@ -65,11 +65,24 @@ export class HostConfirmations {
     current.resolve(approved);
   }
 
-  /** Resolves true without asking when the link matches a saved host exactly. */
-  confirmLink(offer: ConnectionOffer, savedHosts: HostProfile[]): Promise<boolean> {
-    const question = describeLink(offer, savedHosts);
-    if (!question) return Promise.resolve(true);
-    return this.ask({ ...question, id: this.nextRequestId++ });
+  /** Plugin invitations can change the account even on an unchanged route. */
+  async confirmLink(
+    offer: ConnectionOffer,
+    savedHosts: HostProfile[],
+    options?: { alwaysAsk: boolean; signal: AbortSignal },
+  ): Promise<boolean> {
+    const signal = options?.signal;
+    if (signal?.aborted) return false;
+    const question = describeLink(offer, savedHosts, options?.alwaysAsk);
+    if (!question) return true;
+    const id = this.nextRequestId++;
+    const cancel = () => this.answer(id, false);
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await this.ask({ ...question, id });
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   private ask(request: HostConfirmationRequest): Promise<boolean> {
@@ -92,6 +105,7 @@ export class HostConfirmations {
 function describeLink(
   offer: ConnectionOffer,
   savedHosts: HostProfile[],
+  alwaysAsk = false,
 ): HostConfirmationQuestion | null {
   const connection = relayConnectionFromOffer(offer);
   const link = {
@@ -110,7 +124,7 @@ function describeLink(
       savedKeyFingerprint: formatDaemonKeyFingerprint(replacedKey),
     };
   }
-  if (hostHasConnection(savedHost, connection)) return null;
+  if (!alwaysAsk && hostHasConnection(savedHost, connection)) return null;
   return { ...link, kind: "changedConnection", savedLabel: savedHost.label };
 }
 

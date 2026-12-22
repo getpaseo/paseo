@@ -985,6 +985,8 @@ export function runPluginClientBundle(
         useActionScope: shortcutRuntime.useActionScope,
         useActionHandler: shortcutRuntime.useActionHandler,
         openExternalUrl,
+        addHost: (input: import("@getpaseo/plugin/client").PluginAddHostInput) =>
+          runtime.hosts.addHost(input),
         getPaseoClient: (serverId: string) => runtime.hosts.getPaseoClient(serverId),
         useHosts: () =>
           React.useSyncExternalStore(

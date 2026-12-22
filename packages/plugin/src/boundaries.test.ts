@@ -196,6 +196,26 @@ describe("plugin SDK import boundaries", () => {
     ).toEqual([]);
   }, 30_000);
 
+  it("exposes invitation pairing only to client code and returns a credential-free summary", () => {
+    expect(
+      typeErrors(`
+      import { addHost } from "@getpaseo/plugin/client";
+      // @ts-expect-error only the app can request pairing
+      import { addHost as shared } from "@getpaseo/plugin";
+      // @ts-expect-error server handlers use context.paseo.hosts instead
+      import { addHost as server } from "@getpaseo/plugin/server";
+      async function pair(connection: string, expectedServerId: string) {
+        const result = await addHost({ connection, expectedServerId });
+        if (result.status === "cancelled") return;
+        const id: string = result.host.serverId;
+        // @ts-expect-error no connection secrets
+        void result.host.password;
+        return id;
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+
   it("classifies every published entry", () => {
     expect(Object.keys(manifest.exports).sort()).toEqual(
       [...Object.keys(entries), ...compatibilityEntries].sort(),

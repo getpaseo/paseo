@@ -1,9 +1,14 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { PluginHostSummary } from "@getpaseo/plugin/client";
+import type {
+  PluginAddHostInput,
+  PluginAddHostResult,
+  PluginHostSummary,
+} from "@getpaseo/plugin/client";
 import { createHostServerChannel, createServerPaseoApi } from "../server-channel";
 
 export interface PluginHostsSource {
+  addInvitedHost?(input: PluginAddHostInput, signal: AbortSignal): Promise<string | null>;
   getHosts(): readonly { serverId: string; label: string }[];
   getSnapshot(serverId: string): {
     connectionStatus: PluginHostSummary["status"];
@@ -75,6 +80,15 @@ export function createPluginHosts(source: PluginHostsSource, signal: AbortSignal
       return () => {
         listeners.delete(listener);
       };
+    },
+    async addHost(input: PluginAddHostInput): Promise<PluginAddHostResult> {
+      if (signal.aborted) throw new Error("Plugin has stopped");
+      if (!source.addInvitedHost) throw new Error("Host pairing is unavailable");
+      const serverId = await source.addInvitedHost(input, signal);
+      if (serverId === null) return { status: "cancelled" };
+      const host = readHosts().find((entry) => entry.serverId === serverId);
+      if (!host) throw new Error("The paired host is no longer saved");
+      return { status: "saved", host };
     },
     getPaseoClient(serverId: string): PaseoApi {
       assertOnlineHost(serverId);
