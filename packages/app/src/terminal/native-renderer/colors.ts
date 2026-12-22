@@ -1,7 +1,7 @@
 import type { TerminalCell } from "@getpaseo/protocol/messages";
 import { PASEO_TERMINAL_STYLE_FLAGS } from "../../../modules/paseo-terminal/contract";
 import type { TerminalTheme } from "../../components/terminal-emulator-contract";
-import { ANSI_THEME_KEYS, parseTerminalColor } from "../terminal-colors";
+import { resolveTerminalThemeColors } from "../terminal-colors";
 
 const CUBE_LEVELS = [0, 0x5f, 0x87, 0xaf, 0xd7, 0xff] as const;
 const DEFAULT_COLOR_MODE = 0;
@@ -28,13 +28,8 @@ export const NATIVE_TERMINAL_SELECTION_COLORS = {
   background: 0x472684ff,
 } as const;
 
-function build256Palette(theme: TerminalTheme): number[] {
-  const palette = Array.from({ length: 256 }, () => OPAQUE_BLACK);
-
-  for (let index = 0; index < ANSI_THEME_KEYS.length; index += 1) {
-    const key = ANSI_THEME_KEYS[index];
-    palette[index] = parseTerminalColor(theme[key], OPAQUE_BLACK);
-  }
+function build256Palette(ansi: readonly number[]): number[] {
+  const palette = Array.from({ length: 256 }, (_, index) => ansi[index] ?? OPAQUE_BLACK);
 
   for (let red = 0; red < CUBE_LEVELS.length; red += 1) {
     for (let green = 0; green < CUBE_LEVELS.length; green += 1) {
@@ -93,10 +88,9 @@ function cellFlags(cell: TerminalCell): number {
 }
 
 export function createTerminalCellStyleResolver(theme: TerminalTheme): TerminalCellStyleResolver {
-  const palette = build256Palette(theme);
-  const foregroundColor = parseTerminalColor(theme.foreground, 0xfffafafa);
-  const backgroundColor = parseTerminalColor(theme.background, 0xff181b1a);
-  const cursorColor = parseTerminalColor(theme.cursor, foregroundColor);
+  const colors = resolveTerminalThemeColors(theme);
+  const palette = build256Palette(colors.ansi);
+  const { foreground: foregroundColor, background: backgroundColor, cursor: cursorColor } = colors;
 
   return {
     backgroundColor,

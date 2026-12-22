@@ -1,5 +1,7 @@
+import type { TerminalTheme } from "../components/terminal-emulator-contract";
+
 /** The theme colors of ANSI indices 0 to 15, in order. */
-export const ANSI_THEME_KEYS = [
+const ANSI_THEME_KEYS = [
   "black",
   "red",
   "green",
@@ -60,4 +62,16 @@ export function parseTerminalColor(value: string | undefined, fallback: number):
     }
   }
   return fallback;
+}
+
+/** A theme's colors as ARGB, with a default for each one it cannot give. */
+export function resolveTerminalThemeColors(theme: TerminalTheme) {
+  const foreground = parseTerminalColor(theme.foreground, 0xfffafafa);
+  return {
+    foreground,
+    background: parseTerminalColor(theme.background, 0xff181b1a),
+    cursor: parseTerminalColor(theme.cursor, foreground),
+    /** ANSI indices 0 to 15. */
+    ansi: ANSI_THEME_KEYS.map((key) => parseTerminalColor(theme[key], 0xff000000)),
+  };
 }

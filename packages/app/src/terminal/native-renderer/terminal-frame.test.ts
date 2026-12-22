@@ -56,6 +56,18 @@ function clusterStartCells(row: { text: string; cells: number[] }, segmenter: In
 }
 
 describe("native terminal frame", () => {
+  test("fills in the colors a theme leaves out", () => {
+    const bare = createTerminalCellStyleResolver({
+      ...THEME,
+      foreground: "",
+      background: "",
+      cursor: "",
+    });
+
+    expect(bare.backgroundColor).toBe(0xff181b1a);
+    expect(bare.cursorColor).toBe(0xfffafafa);
+  });
+
   test("keeps each Hangul syllable on xterm's two-column allocation", async () => {
     const { frame } = await frameFor("> 안녕하세요");
 

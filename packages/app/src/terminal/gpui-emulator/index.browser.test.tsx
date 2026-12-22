@@ -341,6 +341,7 @@ describe("GPUI terminal emulator", () => {
       terminal.host.select("picked");
       expect(await terminal.handle().copySelection(clipboard)).toBe("picked");
     });
+    expect(terminal.host.named("focus")).toHaveLength(1);
     await terminal.update({ terminalTheme: { ...THEME, background: "#ffffff" } });
     await terminal.update({ focusRequestToken: 1 });
 
