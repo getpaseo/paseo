@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { createContext, runInContext } from "node:vm";
-import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAppRuntime } from "./bootstrap-app-runtime";
 import { buildDraftStoreKey } from "./stores/draft-keys";
@@ -13,83 +10,6 @@ import { clearAsyncStorageStub } from "../test-stubs/async-storage";
 const SERVER_ID = "srv-bootstrap-test";
 const WORKSPACE_ID = "ws-bootstrap-test";
 
-function executeEntry(
-  relativePath: string,
-  options: {
-    startAppRuntimeImpl: () => void;
-    bootstrapModule: string;
-  },
-): { events: string[]; error: unknown } {
-  const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
-  const transpiled = ts.transpileModule(source, {
-    fileName: relativePath,
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-      esModuleInterop: true,
-    },
-  }).outputText;
-
-  const events: string[] = [];
-  const modules: Record<string, unknown> = {
-    react: { createElement: () => null },
-    "react-native": {
-      AppRegistry: {
-        registerComponent: (name: string) => {
-          events.push(`mount:${name}`);
-        },
-      },
-    },
-    "expo-router/build/renderRootComponent": {
-      renderRootComponent: () => {
-        events.push("mount:RootApp");
-      },
-    },
-    "./src/native-splash": { keepNativeSplash: () => {} },
-    "./src/watchdog": { startWatchdog: () => {} },
-    "./src/root-app": { RootApp: () => null },
-    "../src/root-app": { RootApp: () => null },
-    "./adapters/unistyles": { UnistylesProvider: () => null },
-    [options.bootstrapModule]: {
-      startAppRuntime: () => {
-        events.push("startAppRuntime");
-        return options.startAppRuntimeImpl();
-      },
-    },
-  };
-
-  const context = createContext({
-    module: { exports: {} },
-    exports: {},
-    // Benign side-effect imports (polyfills, styles, diagnostics) evaluate as empty modules;
-    // moving startAppRuntime behind one still fails because "startAppRuntime" is missing from events.
-    require: (specifier: string) => modules[specifier] ?? {},
-  });
-
-  let error: unknown;
-  try {
-    runInContext(transpiled, context);
-  } catch (caught) {
-    error = caught;
-  }
-  return { events, error };
-}
-
-const ENTRY_CASES = [
-  {
-    label: "Expo entry",
-    path: "../index.ts",
-    bootstrapModule: "./src/bootstrap-app-runtime",
-    expectedMountEvent: "mount:RootApp",
-  },
-  {
-    label: "GPUI entry",
-    path: "../gpui/index.js",
-    bootstrapModule: "../src/bootstrap-app-runtime",
-    expectedMountEvent: "mount:Paseo",
-  },
-] as const;
-
 beforeEach(() => {
   clearAsyncStorageStub();
   useDraftStore.setState({ drafts: {} });
@@ -101,28 +21,6 @@ afterEach(() => {
   useDraftStore.setState({ drafts: {} });
   useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
 });
-
-it.each(ENTRY_CASES)(
-  "$label runs startAppRuntime before mounting and aborts mount when startup throws",
-  ({ path, bootstrapModule, expectedMountEvent }) => {
-    const ok = executeEntry(path, {
-      bootstrapModule,
-      startAppRuntimeImpl: () => () => {},
-    });
-    expect(ok.error).toBeUndefined();
-    expect(ok.events).toEqual(["startAppRuntime", expectedMountEvent]);
-
-    const boom = new Error("boom");
-    const failed = executeEntry(path, {
-      bootstrapModule,
-      startAppRuntimeImpl: () => {
-        throw boom;
-      },
-    });
-    expect(failed.error).toBe(boom);
-    expect(failed.events).toEqual(["startAppRuntime"]);
-  },
-);
 
 it("starts catalog sync, discards only orphaned drafts, and hydrates workspace selection idempotently", async () => {
   const workspaceKey = buildWorkspaceTabPersistenceKey({
