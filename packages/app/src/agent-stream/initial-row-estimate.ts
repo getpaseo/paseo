@@ -1,3 +1,4 @@
+import { USER_MESSAGE_PREVIEW_HEIGHT } from "@/components/user-message/preview-height";
 import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
 import type { StreamItem } from "@/types/stream";
 
@@ -13,6 +14,8 @@ const CODE_BLOCK_PADDING = 24;
 // The bubble's vertical padding, the copy and time row, and the gap to the next row.
 const USER_CHROME_HEIGHT = 80;
 const USER_BUBBLE_PADDING = 32;
+// The "Show more" control under a cut prompt: one line of small text.
+const USER_SHOW_MORE_HEIGHT = 18;
 // Bounds the scan of a very long message.
 const MAX_TEXT_HEIGHT = 4000;
 const PLUGIN_CHARS_PER_DP = 4;
@@ -56,6 +59,13 @@ function estimateTextHeight(text: string, width: number): number {
   return Math.min(MAX_TEXT_HEIGHT, Math.max(LINE_HEIGHT, height));
 }
 
+/** A long prompt mounts collapsed, so its row is no taller than the preview and its control. */
+function estimateUserBodyHeight(text: string, width: number): number {
+  const height = estimateTextHeight(text, width);
+  if (height <= USER_MESSAGE_PREVIEW_HEIGHT) return height;
+  return USER_MESSAGE_PREVIEW_HEIGHT + USER_SHOW_MORE_HEIGHT;
+}
+
 /**
  * Provides a content-aware initial height estimate for unmeasured stream rows before LegendList
  * lays them out. An estimate far below the real height leaves the native content too short to
@@ -70,7 +80,9 @@ export function estimateInitialStreamItemHeight(
     case "assistant_message":
       return ASSISTANT_PADDING + estimateTextHeight(item.text, textWidth);
     case "user_message":
-      return USER_CHROME_HEIGHT + estimateTextHeight(item.text, textWidth - USER_BUBBLE_PADDING);
+      return (
+        USER_CHROME_HEIGHT + estimateUserBodyHeight(item.text, textWidth - USER_BUBBLE_PADDING)
+      );
     case "turn_summary":
     case "tool_call":
     case "thought":

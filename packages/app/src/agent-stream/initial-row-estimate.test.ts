@@ -32,6 +32,12 @@ describe("estimateInitialStreamItemHeight", () => {
     expect(estimate(assistant(text), 800)).toBe(24 + 25 * 21);
   });
 
+  it("clamps a long prompt to the preview and its control, and leaves a shorter one linear", () => {
+    expect(estimate(user("line\n".repeat(10) + "line"))).toBe(80 + 11 * 21);
+    expect(estimate(user("line\n".repeat(11) + "line"))).toBe(80 + 240 + 18);
+    expect(estimate(user("line\n".repeat(10_000)))).toBe(80 + 240 + 18);
+  });
+
   it("counts short lines and the gaps between markdown blocks", () => {
     const text = "## Summary\n\n- one\n- two\n- three\n\n\nDone.";
 

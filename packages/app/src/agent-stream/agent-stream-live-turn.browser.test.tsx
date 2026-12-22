@@ -8,6 +8,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n as testI18n } from "@/i18n/i18next";
 import { AgentStreamView, type AgentStreamViewProps } from "@/agent-stream/view";
+import { estimateInitialStreamItemHeight } from "@/agent-stream/initial-row-estimate";
 import type { ToastApi } from "@/components/toast-host";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -29,6 +30,8 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS, type ChatDisplay } from "@/hooks/use-settings";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { defaultHostAppearance } from "@/hosts/appearance";
 
 void testI18n;
 
@@ -1281,5 +1284,180 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     } finally {
       useSessionStore.getState().clearSession("host-a");
     }
+  });
+});
+
+describe("AgentStreamView history row renders", () => {
+  const HOST = "host-accounts";
+  const OWNER = { id: "owner", label: "Robin", avatarRevision: null, service: false };
+  const SECOND = { id: "second", label: "Alex", avatarRevision: null, service: false };
+  let publishAccounts: (accounts: unknown[]) => void = () => {};
+
+  interface TestRuntime {
+    setHostsAndSync(hosts: unknown[]): void;
+    controllers: Map<string, { updateSnapshot(patch: Record<string, unknown>): void }>;
+  }
+  const runtime = () => getHostRuntimeStore() as unknown as TestRuntime;
+
+  // A host with accounts, whose account list arrives when the test says so.
+  beforeEach(() => {
+    const client = {
+      isConnected: true,
+      getLastServerInfoMessage: () => null,
+      supportsBackgroundWorkspaces: () => false,
+      on: () => () => {},
+      subscribeRawMessages: () => () => {},
+      observeEvents: () => ({ subscribe: () => () => {}, release: async () => {} }),
+      listLabels: async () => ({ labels: [] }),
+      listProjects: async () => ({ projects: [] }),
+      listWorkspaces: async () => ({ workspaces: [] }),
+      fetchWorkspaces: async () => ({ workspaces: [] }),
+      observeAccessAccounts(listener: (snapshot: { accounts: unknown[] }) => void) {
+        publishAccounts = (accounts) => listener({ accounts });
+        return { subscribe: () => () => {}, ready: Promise.resolve(), release() {} };
+      },
+    } as unknown as DaemonClient;
+    const now = "2026-04-20T00:00:00.000Z";
+    act(() => {
+      runtime().setHostsAndSync([
+        {
+          serverId: HOST,
+          label: HOST,
+          appearance: defaultHostAppearance(),
+          lifecycle: {},
+          connections: [],
+          preferredConnectionId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]);
+      runtime().controllers.get(HOST)?.updateSnapshot({ connectionStatus: "online", client });
+      useSessionStore.getState().initializeSession(HOST, client, 1);
+      useSessionStore.getState().updateSessionServerInfo(HOST, {
+        serverId: HOST,
+        hostname: HOST,
+        version: "1.0.0",
+        features: { daemonAccounts: true },
+      });
+    });
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+      runtime().setHostsAndSync([]);
+      useSessionStore.getState().clearSession(HOST);
+    });
+  });
+
+  // The row renderer asks the prompt's date for its time each time it draws the row. The date is
+  // watched because the stream may hand a row a copy of the prompt, and every copy shares it. The
+  // stream's turn timing reads the same date, so only calls from the view count.
+  function watchRowRenders(prompt: UserMessageItem): () => number {
+    let renders = 0;
+    const time = prompt.timestamp.getTime();
+    prompt.timestamp.getTime = () => {
+      const caller = new Error().stack?.split("\n")[2];
+      if (caller?.includes("/agent-stream/view.tsx")) {
+        renders += 1;
+      }
+      return time;
+    };
+    return () => renders;
+  }
+
+  function element(props: AgentStreamViewProps) {
+    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
+    return (
+      <QueryClientProvider client={queryClient}>
+        <PortalProvider>
+          <CoreRegistriesProvider>
+            <ToastApiProvider api={noopToast}>
+              <PaneFocusProvider value={focus}>
+                <View style={STREAM_FRAME_STYLE}>
+                  <AgentStreamView {...props} />
+                </View>
+                <FloatingPanelPortalHost />
+              </PaneFocusProvider>
+            </ToastApiProvider>
+          </CoreRegistriesProvider>
+        </PortalProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  function thread(history: StreamItem[], head: StreamItem[]): AgentStreamViewProps {
+    const props = baseProps("agent-rows", history, head, head.length > 0);
+    return { ...props, serverId: HOST, context: { ...props.context, serverId: HOST } };
+  }
+
+  async function settle() {
+    await act(() => nextAnimationFrames());
+  }
+
+  async function show(props: AgentStreamViewProps) {
+    if (!container?.isConnected) {
+      mountStream(null);
+    }
+    act(() => root.render(element(props)));
+    await settle();
+  }
+
+  async function receiveAccounts(accounts: unknown[]) {
+    act(() => publishAccounts(accounts));
+    await settle();
+  }
+
+  it("keeps mounted history rows when a solo host's account list arrives", async () => {
+    const prompt = userPrompt("u1", "Fix webhook timeout");
+    const rowRenders = watchRowRenders(prompt);
+    await show(thread([prompt, assistantReply("a1", "Done.")], []));
+    const rendersOnMount = rowRenders();
+    expect(rendersOnMount).toBeGreaterThan(0);
+
+    await receiveAccounts([OWNER]);
+
+    expect(rowRenders()).toBe(rendersOnMount);
+  });
+
+  it("keeps mounted history rows while the live turn grows", async () => {
+    const prompt = userPrompt("u1", "Fix webhook timeout");
+    const history = [prompt, assistantReply("a1", "Done.")];
+    const next = userPrompt("u2", "Now the retries");
+    const rowRenders = watchRowRenders(prompt);
+    await show(thread(history, [next]));
+    await receiveAccounts([OWNER]);
+    const rendersBeforeGrowth = rowRenders();
+
+    await show(thread(history, [next, assistantReply("a2", "Looking.")]));
+    await show(thread(history, [next, assistantReply("a2", "Looking. Found it.")]));
+
+    await expect.poll(() => container.textContent).toContain("Found it.");
+    expect(rowRenders()).toBe(rendersBeforeGrowth);
+  });
+
+  it("estimates a collapsed long prompt at the height its row draws", async () => {
+    const prompt = userPrompt("u1", "Check the retry limit.\n\n".repeat(60));
+    await show(thread([prompt], []));
+    const row = container.querySelector('[data-testid="user-message"]');
+    const gapToNextRow = 16;
+    const drawn = (row?.getBoundingClientRect().height ?? 0) + gapToNextRow;
+
+    const estimate = estimateInitialStreamItemHeight(prompt, STREAM_FRAME_STYLE.width) ?? 0;
+
+    expect(Math.abs(estimate - drawn)).toBeLessThanOrEqual(8);
+  });
+
+  it("redraws history rows with authors once the account list shows a shared host", async () => {
+    const prompt: UserMessageItem = {
+      ...userPrompt("u1", "Fix webhook timeout"),
+      author: { accountId: "second", label: "Alex" },
+    };
+    await show(thread([prompt, assistantReply("a1", "Done.")], []));
+    expect(container.textContent).not.toContain("Alex");
+
+    await receiveAccounts([OWNER, SECOND]);
+
+    expect(container.textContent).toContain("Alex");
   });
 });
