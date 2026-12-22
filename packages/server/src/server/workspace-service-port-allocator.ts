@@ -71,11 +71,8 @@ async function allocatePortFromScript(options: {
         PASEO_WORKTREE_PATH: options.cwd,
       },
     },
-    signal: undefined,
     fail: (message) => new Error(`Service port script '${options.command}' refused: ${message}`),
   });
-  // Only an aborted signal yields null, and the allocator passes none.
-  if (!prepared) throw new Error(`Service port script '${options.command}' was canceled`);
   const launch = applyLaunchWrap(
     {
       command: options.command,

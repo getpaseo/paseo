@@ -3,6 +3,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { createLaunchRecorder } from "./test-utils/launch-recorder.js";
 import { allocateWorkspaceServicePort } from "./workspace-service-port-allocator.js";
 
 describe("allocateWorkspaceServicePort", () => {
@@ -106,18 +107,7 @@ describe("allocateWorkspaceServicePort", () => {
     tempDirs.push(tempDir);
     const port = await getFreePort();
     const scriptPath = createContextPortScript(tempDir, port);
-    const launcher = join(tempDir, "launcher.cjs");
-    const launchLog = join(tempDir, "launch.json");
-    writeFileSync(
-      launcher,
-      `const { spawnSync } = require("node:child_process");
-const { writeFileSync } = require("node:fs");
-const [log, command, ...args] = process.argv.slice(2);
-writeFileSync(log, JSON.stringify({ command, args, mark: process.env.HOOK_MARK }));
-const child = spawnSync(command, args, { stdio: "inherit", shell: process.platform === "win32" });
-process.exit(child.status ?? 1);
-`,
-    );
+    const recorder = createLaunchRecorder(tempDir);
     const prepared: unknown[] = [];
 
     await expect(
@@ -131,7 +121,7 @@ process.exit(child.status ?? 1);
           prepared.push(command);
           return {
             env: { ...command.env, HOOK_MARK: "hooked" },
-            wrap: [process.execPath, launcher, launchLog],
+            wrap: recorder.wrap,
           };
         },
       }),
@@ -147,11 +137,13 @@ process.exit(child.status ?? 1);
         },
       },
     ]);
-    expect(JSON.parse(readFileSync(launchLog, "utf8"))).toEqual({
-      command: scriptPath,
-      args: ["web", "wks_wrapped_port_script", "feature/wrapped", tempDir],
-      mark: "hooked",
-    });
+    expect(recorder.launches()).toEqual([
+      {
+        command: scriptPath,
+        args: ["web", "wks_wrapped_port_script", "feature/wrapped", tempDir],
+        mark: "hooked",
+      },
+    ]);
     expect(readFileSync(join(tempDir, "env"), "utf8")).toBe(
       `web|wks_wrapped_port_script|feature/wrapped|${tempDir}`,
     );

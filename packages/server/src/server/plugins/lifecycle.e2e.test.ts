@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
 import { createPaseoClient } from "@getpaseo/client";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { createLaunchRecorder, readJsonLines } from "../test-utils/launch-recorder.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
@@ -779,12 +780,7 @@ export default function contribute(server) {
       })
       .toBe("teardown:teardown-hooked:teardown");
 
-    const readJsonLines = async (file: string) =>
-      (await readFile(file, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-    const entries = await readJsonLines(hookLog);
+    const entries = readJsonLines(hookLog);
     expect(entries.filter((entry) => entry.hook === "command")).toEqual([
       {
         hook: "command",
@@ -866,21 +862,9 @@ test.each([
     const repository = path.join(root, "repository");
     const pluginDirectory = path.join(root, "plugin");
     const hookLog = path.join(root, "hooks.jsonl");
-    const launchLog = path.join(root, "launches.jsonl");
     const refusal = path.join(root, "refuse");
-    const launcher = path.join(root, "launcher.cjs");
     await mkdir(repository);
-    // The sandbox stand-in: records the argv after its own one, runs the rest.
-    await writeFile(
-      launcher,
-      `const { appendFileSync } = require("node:fs");
-const { spawnSync } = require("node:child_process");
-const [log, command, ...args] = process.argv.slice(2);
-appendFileSync(log, JSON.stringify({ command, args }) + "\\n");
-const child = spawnSync(command, args, { stdio: "inherit", shell: process.platform === "win32" });
-process.exit(child.status ?? 1);
-`,
-    );
+    const recorder = createLaunchRecorder(root);
     const portScript = path.join(root, process.platform === "win32" ? "portmake.cmd" : "portmake");
     await writeFile(
       portScript,
@@ -915,7 +899,7 @@ export default function contribute(server) {
   server.addHook("command.run.before", async ({ request }) => {
     if (existsSync(${JSON.stringify(refusal)})) throw new Error("port scripts stay closed");
     await appendFile(${JSON.stringify(hookLog)}, JSON.stringify(request) + "\\n");
-    return { ...request, wrap: [${JSON.stringify(process.execPath)}, ${JSON.stringify(launcher)}, ${JSON.stringify(launchLog)}] };
+    return { ...request, wrap: ${JSON.stringify(recorder.wrap)} };
   });
   return () => {};
 }
@@ -944,11 +928,6 @@ export default function contribute(server) {
       expect(created.error).toBeNull();
       const workspaceId = created.workspace!.id;
 
-      const readJsonLines = async (file: string) =>
-        (await readFile(file, "utf8"))
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line));
       const hookRequest = (scriptName: string) => ({
         workspaceId,
         cwd: repository,
@@ -986,21 +965,21 @@ export default function contribute(server) {
 
       // Starting one service allocates its peers too.
       await startWeb();
-      expect(await readJsonLines(hookLog)).toEqual([hookRequest("web"), hookRequest("api")]);
-      expect(await readJsonLines(launchLog)).toEqual([launch("web"), launch("api")]);
+      expect(readJsonLines(hookLog)).toEqual([hookRequest("web"), hookRequest("api")]);
+      expect(recorder.launches()).toEqual([launch("web"), launch("api")]);
 
       // A restart picks the port again.
       await stopWeb();
       await startWeb();
-      expect((await readJsonLines(hookLog)).slice(2)).toEqual([hookRequest("web")]);
-      expect((await readJsonLines(launchLog)).slice(2)).toEqual([launch("web")]);
+      expect(readJsonLines(hookLog).slice(2)).toEqual([hookRequest("web")]);
+      expect(recorder.launches().slice(2)).toEqual([launch("web")]);
 
       await stopWeb();
       await writeFile(refusal, "");
       const refused = await client.startWorkspaceScript(workspaceId, "web");
       expect(refused.error).toContain("port scripts stay closed");
       expect((await webService())?.lifecycle).toBe("stopped");
-      expect(await readJsonLines(launchLog)).toHaveLength(3);
+      expect(recorder.launches()).toHaveLength(3);
     } finally {
       await sdk.close();
       await client.close();

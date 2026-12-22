@@ -522,41 +522,23 @@ describe("start", () => {
     });
   });
 
-  test("asks command.run.before about the port script as port, for the caller that starts the script", async () => {
-    const hookCalls: unknown[][] = [];
-    const lifecycle = {
-      async before(...args: unknown[]) {
-        hookCalls.push(args);
-        return { ...(args[1] as object), wrap: ["/usr/bin/sandbox-run"] };
+  test("hands command.run.before the caller that starts the script", async () => {
+    const hookCallers: Array<DaemonCaller | undefined> = [];
+    const lifecycle: Pick<PluginLifecycle, "before"> = {
+      async before(_name, hookRequest, caller) {
+        hookCallers.push(caller);
+        return hookRequest;
       },
-    } as unknown as Pick<PluginLifecycle, "before">;
+    };
     const caller: DaemonCaller = {
       account: { id: "acct-1", service: false, label: "Phone", permissions: [], metadata: {} },
       origin: { sessionId: "session-1", transport: "direct" },
     };
     const { service, spawnCalls } = buildService({ lifecycle });
     await service.start(request, caller);
+    await spawnCalls[0].prepareCommand?.({ command: "/usr/bin/portmake", env: {} });
 
-    expect(spawnCalls).toHaveLength(1);
-    await expect(
-      spawnCalls[0].prepareCommand?.({
-        command: "/usr/bin/portmake",
-        env: { PASEO_SCRIPTNAME: "app" },
-      }),
-    ).resolves.toEqual({ env: { PASEO_SCRIPTNAME: "app" }, wrap: ["/usr/bin/sandbox-run"] });
-    expect(hookCalls).toEqual([
-      [
-        "command.run.before",
-        {
-          workspaceId: "ws-1",
-          cwd: "/tmp/repo",
-          purpose: "port",
-          command: "/usr/bin/portmake",
-          env: { PASEO_SCRIPTNAME: "app" },
-        },
-        caller,
-      ],
-    ]);
+    expect(hookCallers).toEqual([caller]);
   });
 
   test("reports the launcher error when spawning fails", async () => {
