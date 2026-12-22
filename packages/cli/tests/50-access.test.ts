@@ -61,6 +61,7 @@ interface RevokeView {
 }
 
 const teammateHome = await mkdtemp(join(tmpdir(), "paseo-access-teammate-"));
+const caseyHome = await mkdtemp(join(tmpdir(), "paseo-access-casey-"));
 const offlineDirs = await createTempDirs();
 const offlineHome = offlineDirs.paseoHome;
 const daemon = await startTestDaemon();
@@ -239,7 +240,6 @@ try {
     const casey = parseJson<InviteView>(
       await owner("invite", "--account", "Casey", "--role", "collaborator", "--json"),
     );
-    const caseyHome = await mkdtemp(join(tmpdir(), "paseo-access-casey-"));
     const paired = await remote(caseyHome, `${tcp}?invite=${casey.token}`, "ls", "--json");
     assert.strictEqual(paired.exitCode, 0, paired.stderr);
     const device = parseJson<ListView>(await owner("ls", "--json")).accounts.find(
@@ -252,7 +252,6 @@ try {
     );
     const reconnect = await remote(caseyHome, tcp, "ls", "--json");
     assert.strictEqual(parseError(reconnect).code, "PAIRING_REQUIRED");
-    await rm(caseyHome, { recursive: true, force: true });
     console.log("✓ revoked device\n");
   }
 
@@ -402,6 +401,7 @@ try {
   await restartedDaemon?.stop();
   await daemon.stop();
   await rm(teammateHome, { recursive: true, force: true });
+  await rm(caseyHome, { recursive: true, force: true });
   await rm(offlineHome, { recursive: true, force: true });
   await rm(offlineDirs.workDir, { recursive: true, force: true });
 }

@@ -568,7 +568,7 @@ describe("typing in Host", () => {
     const pasted = editHost(openDirectConnection(), invitedTcp);
     expect(canSwitchToForm(pasted)).toBe(false);
     expect(switchMode(pasted, "form")).toBe(pasted);
-    expect(resolveConnection(pasted, LABELS)).toMatchObject({
+    expect(resolveConnection(pasted, LABELS)).toEqual({
       kind: "direct",
       uri: "tcp://192.168.1.20:6767?ssl=true",
       endpoint: "192.168.1.20:6767",
@@ -577,7 +577,7 @@ describe("typing in Host", () => {
     });
 
     const typed = typeHost(openDirectConnection(), invitedTcp);
-    expect(resolveConnection(typed, LABELS)).toMatchObject({
+    expect(resolveConnection(typed, LABELS)).toEqual({
       kind: "direct",
       uri: "tcp://192.168.1.20:6767?ssl=true",
       endpoint: "192.168.1.20:6767",

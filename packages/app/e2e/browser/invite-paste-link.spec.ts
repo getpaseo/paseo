@@ -26,6 +26,9 @@ test("an already paired device switches accounts by pasting invite links", async
   const daemon = await startIsolatedHostDaemon("invite-paste-link", {
     environment: { ...process.env, PASEO_PASSWORD: password },
     mutableRelay: { enabled: true, endpoint: `127.0.0.1:${relay.port}` },
+  }).catch(async (error: unknown) => {
+    await relay.close();
+    throw error;
   });
   const address = { host: "127.0.0.1", port: daemon.port, password };
   let demoLink = "";
@@ -76,7 +79,10 @@ test("an already paired device switches accounts by pasting invite links", async
       ).toHaveCount(1);
     });
   } finally {
-    await daemon.close();
-    await relay.close();
+    try {
+      await daemon.close();
+    } finally {
+      await relay.close();
+    }
   }
 });

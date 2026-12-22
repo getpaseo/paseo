@@ -76,6 +76,7 @@ import {
   connectToDaemon,
   defaultDaemonConnectionDependencies,
   getConnectionHelloRejection,
+  type DaemonProbeResult,
 } from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
 import { revokeCredentialAndClose } from "./revoke-credential";
@@ -275,12 +276,7 @@ export interface HostRuntimeControllerDeps {
     timeoutMs?: number;
     invite?: string;
     deviceKeys: DeviceKeyStore;
-  }) => Promise<{
-    client: DaemonClient;
-    serverId: string;
-    hostname: string | null;
-    redeemedInvite?: boolean;
-  }>;
+  }) => Promise<DaemonProbeResult<DaemonClient>>;
   getClientId: () => Promise<string>;
   readInitialConnectionHint?: () => InitialDaemonConnectionHint | null;
   mountClientHandlers?: (input: {
@@ -300,13 +296,13 @@ export interface HostRuntimeStorage {
 export interface AdoptedConnection {
   connectionId: string;
   existingClient: DaemonClient;
-  /** The client redeemed an invitation, so it replaces the connection of a host already running. */
-  redeemedInvite?: boolean;
+  /** The client redeemed an invitation, so it replaces the login of a host already running. */
+  redeemedInvite: boolean;
 }
 
 export interface HostRuntimeStartOptions {
   autoProbe?: boolean;
-  initialConnection?: AdoptedConnection;
+  initialConnection?: Omit<AdoptedConnection, "redeemedInvite">;
 }
 
 const PROBE_TICK_MS = 2_000;
@@ -837,7 +833,7 @@ function createDefaultDeps(
         );
         try {
           await client.connect();
-          return { client, serverId: host.serverId, hostname: null };
+          return { client, serverId: host.serverId, hostname: null, redeemedInvite: false };
         } catch (error) {
           await client.close();
           throw error;
@@ -2678,33 +2674,63 @@ export class HostRuntimeStore {
     if (input.connection.type === "relay") {
       throw new Error("Cannot probe a relay connection without a server id.");
     }
-    const probeHost: HostProfile = {
+    return this.probeAndAdopt({
       serverId: "",
-      ...(input.password ? { password: input.password } : {}),
-      label: input.label ?? input.connection.id,
+      connection: input.connection,
+      invite: input.invite,
+      probePassword: input.password,
+      password: input.password,
+      label: input.label,
+      timeoutMs: input.timeoutMs,
+    });
+  }
+
+  /**
+   * Signs in over one connection and keeps that client as the host's: after it redeems an
+   * invitation it is the only client signed in to the new account. Without that, a host that is
+   * already running keeps the login it has.
+   */
+  private async probeAndAdopt(input: {
+    /** Empty for an address that has not named its host yet. */
+    serverId: string;
+    connection: HostConnection;
+    invite?: string;
+    /** What this sign-in sends. */
+    probePassword?: string;
+    /** What the host keeps. */
+    password?: string;
+    label?: string;
+    timeoutMs?: number;
+  }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
+    const { connection, invite, password } = input;
+    const probeHost: HostProfile = {
+      serverId: input.serverId,
+      ...(input.probePassword ? { password: input.probePassword } : {}),
+      label: input.label ?? (input.serverId || connection.id),
       appearance: defaultHostAppearance(),
       lifecycle: {},
-      connections: [input.connection],
-      preferredConnectionId: input.connection.id,
+      connections: [connection],
+      preferredConnectionId: connection.id,
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
     };
-    const { client, serverId, hostname, redeemedInvite } = await this.deps.connectToDaemon({
+    const probe = await this.deps.connectToDaemon({
       host: probeHost,
-      connection: input.connection,
-      ...(input.invite ? { invite: input.invite } : {}),
+      connection,
+      ...(invite ? { invite } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       deviceKeys: this.deviceKeys,
     });
+    const serverId = input.serverId || probe.serverId;
     const profile = await this.upsertHostConnection({
       serverId,
-      label: input.label ?? hostname ?? undefined,
-      password: input.password,
-      clearPassword: Boolean(input.invite && !input.password),
-      connection: input.connection,
-      adopt: { client, redeemedInvite },
+      label: input.label ?? probe.hostname ?? undefined,
+      password,
+      clearPassword: Boolean(invite && !password),
+      connection,
+      adopt: { client: probe.client, redeemedInvite: probe.redeemedInvite },
     });
-    return { profile, serverId, hostname };
+    return { profile, serverId, hostname: probe.hostname };
   }
 
   async probeAndUpsertDirectConnection(input: {
@@ -2874,34 +2900,13 @@ export class HostRuntimeStore {
     const probePassword = offer.invite
       ? password
       : (password ?? (hasMatchingRelayKey ? savedHost?.password : undefined));
-    const probeHost: HostProfile = {
+    return this.probeAndAdopt({
       serverId: offer.serverId,
-      ...(probePassword ? { password: probePassword } : {}),
-      label: offer.serverId,
-      appearance: defaultHostAppearance(),
-      lifecycle: {},
-      connections: [connection],
-      preferredConnectionId: connection.id,
-      createdAt: new Date(0).toISOString(),
-      updatedAt: new Date(0).toISOString(),
-    };
-    const { client, hostname, redeemedInvite } = await this.deps.connectToDaemon({
-      host: probeHost,
       connection,
-      ...(offer.invite ? { invite: offer.invite } : {}),
-      deviceKeys: this.deviceKeys,
-    });
-    // The probe is already signed in, so it becomes the host's connection. After it redeems an
-    // invitation it is the only client signed in to the new account.
-    const profile = await this.upsertHostConnection({
-      serverId: offer.serverId,
-      label: hostname ?? undefined,
+      invite: offer.invite,
+      probePassword,
       password,
-      clearPassword: Boolean(offer.invite && !password),
-      connection,
-      adopt: { client, redeemedInvite },
     });
-    return { profile, serverId: offer.serverId, hostname };
   }
 
   async upsertConnectionFromListen(input: {
@@ -3100,7 +3105,7 @@ export class HostRuntimeStore {
     connection: HostConnection;
     preferConnection?: boolean;
     /** A signed-in probe to keep as this connection's client. */
-    adopt?: { client: DaemonClient; redeemedInvite?: boolean };
+    adopt?: { client: DaemonClient; redeemedInvite: boolean };
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
     const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({
