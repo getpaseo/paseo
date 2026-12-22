@@ -20,6 +20,7 @@ import {
   getClaudeContextWindowMaxTokens,
   getClaudeModels,
   normalizeClaudeRuntimeModelId,
+  resolveConfiguredClaudeModel,
 } from "./models.js";
 
 describe("getClaudeContextWindowMaxTokens", () => {
@@ -302,6 +303,24 @@ describe("getClaudeModels", () => {
   });
 });
 
+const customModelThinkingOptions = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High", isDefault: true },
+  { id: "max", label: "Max" },
+];
+const xhighThinkingOptions = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High", isDefault: true },
+  {
+    id: "xhigh",
+    label: "Extra High",
+    metadata: { replacesThinkingOptionId: "ultracode" },
+  },
+  { id: "max", label: "Max" },
+];
+
 describe("ClaudeAgentClient.fetchCatalog", () => {
   it.each([
     { value: "mythos", resolvedModel: "claude-mythos-5-1", expected: true },
@@ -443,23 +462,6 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
   });
 
   it("appends concrete models from Claude settings.json with thinking options", async () => {
-    const customModelThinkingOptions = [
-      { id: "low", label: "Low" },
-      { id: "medium", label: "Medium" },
-      { id: "high", label: "High", isDefault: true },
-      { id: "max", label: "Max" },
-    ];
-    const fableThinkingOptions = [
-      { id: "low", label: "Low" },
-      { id: "medium", label: "Medium" },
-      { id: "high", label: "High", isDefault: true },
-      {
-        id: "xhigh",
-        label: "Extra High",
-        metadata: { replacesThinkingOptionId: "ultracode" },
-      },
-      { id: "max", label: "Max" },
-    ];
     const configDir = await createClaudeConfigDir({
       model: "us.anthropic.claude-opus-4-7[1m]",
       env: {
@@ -487,7 +489,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         id: "us.anthropic.claude-opus-4-7[1m]",
         label: "us.anthropic.claude-opus-4-7[1m]",
         description: "From Claude settings.json model",
-        thinkingOptions: customModelThinkingOptions,
+        thinkingOptions: xhighThinkingOptions,
       },
       {
         provider: "claude",
@@ -508,7 +510,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         id: "claude-fable-5-1[1M]",
         label: "claude-fable-5-1[1M]",
         description: "From Claude settings.json env.ANTHROPIC_DEFAULT_FABLE_MODEL",
-        thinkingOptions: fableThinkingOptions,
+        thinkingOptions: xhighThinkingOptions,
       },
       {
         provider: "claude",
@@ -687,6 +689,21 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       await fs.rm(wrapperDir, { recursive: true, force: true });
     }
   });
+});
+
+describe("resolveConfiguredClaudeModel", () => {
+  it.each([
+    ["gateway/claude-opus-5-5[1m]", xhighThinkingOptions],
+    ["proxy/claude-opus-5-5", xhighThinkingOptions],
+    ["gateway/claude-haiku-4-5", customModelThinkingOptions],
+  ] as const)(
+    "keeps High as the default and offers supported effort levels for %s",
+    (id, expected) => {
+      expect(
+        resolveConfiguredClaudeModel({ provider: "claude", id, label: id }).thinkingOptions,
+      ).toEqual(expected);
+    },
+  );
 });
 
 describe("normalizeClaudeRuntimeModelId", () => {
