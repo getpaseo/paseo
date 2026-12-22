@@ -70,6 +70,7 @@ describe("switching from Form to URI", () => {
     expect(switchMode(openDirectConnection(), "uri")).toEqual({
       mode: "uri",
       uri: "",
+      target: null,
       prompt: null,
     });
   });
@@ -534,12 +535,12 @@ describe("typing in Host", () => {
     expect(editHost(openDirectConnection(), "https://app.paseo.sh/#connect=abc")).toMatchObject({
       mode: "uri",
     });
-    expect(editHost(openDirectConnection(), OFFER_LINK)).toEqual({
+    expect(editHost(openDirectConnection(), OFFER_LINK)).toMatchObject({
       mode: "uri",
       uri: OFFER_LINK,
       prompt: null,
     });
-    expect(pasteDirectConnection(openDirectConnection(), OFFER_LINK)).toEqual({
+    expect(pasteDirectConnection(openDirectConnection(), OFFER_LINK)).toMatchObject({
       mode: "uri",
       uri: OFFER_LINK,
       prompt: null,
@@ -548,17 +549,17 @@ describe("typing in Host", () => {
 
   it("keeps a pasted or typed invited tcp:// link in URI mode and preserves invite", () => {
     const invitedTcp = "tcp://192.168.1.20:6767?ssl=true&invite=inv_direct_abc";
-    expect(pasteDirectConnection(openDirectConnection(), invitedTcp)).toEqual({
+    expect(pasteDirectConnection(openDirectConnection(), invitedTcp)).toMatchObject({
       mode: "uri",
       uri: invitedTcp,
       prompt: null,
     });
-    expect(editHost(openDirectConnection(), invitedTcp)).toEqual({
+    expect(editHost(openDirectConnection(), invitedTcp)).toMatchObject({
       mode: "uri",
       uri: invitedTcp,
       prompt: null,
     });
-    expect(editPort(openDirectConnection(), invitedTcp)).toEqual({
+    expect(editPort(openDirectConnection(), invitedTcp)).toMatchObject({
       mode: "uri",
       uri: invitedTcp,
       prompt: null,
@@ -567,7 +568,7 @@ describe("typing in Host", () => {
     const pasted = editHost(openDirectConnection(), invitedTcp);
     expect(canSwitchToForm(pasted)).toBe(false);
     expect(switchMode(pasted, "form")).toBe(pasted);
-    expect(resolveConnection(pasted, LABELS)).toEqual({
+    expect(resolveConnection(pasted, LABELS)).toMatchObject({
       kind: "direct",
       uri: "tcp://192.168.1.20:6767?ssl=true",
       endpoint: "192.168.1.20:6767",
@@ -576,7 +577,7 @@ describe("typing in Host", () => {
     });
 
     const typed = typeHost(openDirectConnection(), invitedTcp);
-    expect(resolveConnection(typed, LABELS)).toEqual({
+    expect(resolveConnection(typed, LABELS)).toMatchObject({
       kind: "direct",
       uri: "tcp://192.168.1.20:6767?ssl=true",
       endpoint: "192.168.1.20:6767",
@@ -599,7 +600,7 @@ describe("invited tcp:// links that cannot be redeemed", () => {
     ["has an empty invite", "tcp://100.87.114.102:6767?invite="],
   ])("keeps a pasted link that %s in URI mode and refuses to connect", (_name, link) => {
     const pasted = pasteDirectConnection(openDirectConnection(), link);
-    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(pasted).toMatchObject({ mode: "uri", uri: link, prompt: null });
     expect(() => resolveConnection(pasted ?? openDirectConnection(), LABELS)).toThrow();
   });
 });
@@ -608,7 +609,7 @@ describe("invited tcp:// links with an encoded query key", () => {
   it("keeps the invite instead of converting the link to host and port fields", () => {
     const link = "tcp://100.87.114.102:6767?%69nvite=paseo_inv_test";
     const pasted = pasteDirectConnection(openDirectConnection(), link);
-    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(pasted).toMatchObject({ mode: "uri", uri: link, prompt: null });
     expect(resolveConnection(pasted ?? openDirectConnection(), LABELS)).toMatchObject({
       kind: "direct",
       invite: "paseo_inv_test",
@@ -672,7 +673,7 @@ describe("password prompt", () => {
   it("keeps the prompt while the URI is incomplete", () => {
     const prompted = promptForPassword(uri("tcp://h:7000"));
     expect(editUri(prompted, "tcp://")).toMatchObject({
-      prompt: { target: "direct:h:7000:plain:" },
+      target: "direct:h:7000:plain:",
     });
   });
 

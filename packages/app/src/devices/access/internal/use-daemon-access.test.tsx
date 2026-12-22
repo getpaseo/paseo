@@ -4,8 +4,8 @@
 import { type PropsWithChildren } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { createAppDeviceKeyStore, getAppDeviceKeyStore } from "@/devices/device-key-store";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { createAppDeviceKeyStore } from "@/devices/device-key-store";
 import { HostRuntimeStore, HostRuntimeStoreProvider } from "@/runtime/host-runtime";
 import { resolveAccessState, useDaemonAccess, type AccessSources } from "./use-daemon-access";
 
@@ -116,8 +116,8 @@ describe("useDaemonAccess", () => {
   it("reads this device's key from the runtime it is rendered under", async () => {
     const deviceKeys = memoryDeviceKeys();
     const ownKey = await savedKey(deviceKeys, "srv_injected");
-    await savedKey(getAppDeviceKeyStore(), "srv_injected");
     const store = new HostRuntimeStore({ deviceKeys });
+    onTestFinished(() => store.dispose());
     const queryClient = new QueryClient();
     function Providers({ children }: PropsWithChildren) {
       return (
@@ -135,6 +135,5 @@ describe("useDaemonAccess", () => {
       expect(result.current.deviceKey).toEqual({ status: "ready", publicKeyB64: ownKey }),
     );
     unmount();
-    store.dispose();
   });
 });

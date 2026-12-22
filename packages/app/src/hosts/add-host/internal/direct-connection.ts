@@ -38,8 +38,10 @@ export interface DirectConnectionForm {
 export interface DirectConnectionUri {
   mode: "uri";
   uri: string;
+  /** What the last complete URI connects to; see `connectionLinkTarget`. */
+  target: string | null;
   /** The password a host asked for after Connect. Null until a host rejects the connection. */
-  prompt: { target: string | null; password: string } | null;
+  prompt: { password: string } | null;
 }
 
 export type ResolvedDirectConnection =
@@ -64,6 +66,22 @@ export function openDirectConnection(): DirectConnectionForm {
   return { mode: "form", host: "", port: DEFAULT_PORT, useTls: false, password: "" };
 }
 
+function openUri(uri: string): DirectConnectionUri {
+  return { mode: "uri", uri, target: connectionLinkTarget(uri), prompt: null };
+}
+
+/**
+ * Whether an edit pointed the URI somewhere else: another host, TLS setting or invitation. Nothing
+ * typed or said about the previous link applies to the new one.
+ */
+export function changesTarget(
+  previous: DirectConnectionInput,
+  next: DirectConnectionInput,
+): boolean {
+  if (previous.mode !== "uri" || next.mode !== "uri") return false;
+  return previous.target !== null && previous.target !== next.target;
+}
+
 function isUriOnlyConnection(input: string): boolean {
   return isPairingLink(input) || readDirectInviteLink(input).status !== "none";
 }
@@ -74,7 +92,7 @@ export function switchMode(
   mode: DirectConnectionMode,
 ): DirectConnectionInput {
   if (input.mode === mode) return input;
-  if (input.mode === "form") return { mode: "uri", uri: formToUri(input), prompt: null };
+  if (input.mode === "form") return openUri(formToUri(input));
   if (!canSwitchToForm(input)) return input;
   return uriToForm(input.uri);
 }
@@ -114,7 +132,7 @@ export function pasteDirectConnection(
   text: string,
 ): DirectConnectionInput | null {
   if (input.mode !== "form") return null;
-  if (isUriOnlyConnection(text)) return { mode: "uri", uri: text.trim(), prompt: null };
+  if (isUriOnlyConnection(text)) return openUri(text.trim());
   const parsed = parseDirectConnectionPaste(text);
   if (!parsed) return null;
   return {
@@ -175,26 +193,19 @@ export function editPort(
 }
 
 /**
- * Editing the URI to point at another host, or to change its TLS setting, drops the password typed
- * for the previous one. Paste uses the same rule, so both editors keep or clear a password together.
+ * Changing the URI's target drops the password typed for the previous one. An incomplete URI keeps
+ * the last target.
  */
 export function editUri(input: DirectConnectionInput, text: string): DirectConnectionInput {
   if (input.mode !== "uri") return input;
-  const target = connectionLinkTarget(text);
-  const retargeted = input.prompt && target && target !== input.prompt.target;
-  const prompt = retargeted ? null : input.prompt;
-  return { mode: "uri", uri: text, prompt };
+  const target = connectionLinkTarget(text) ?? input.target;
+  const next: DirectConnectionUri = { ...input, uri: text, target };
+  return changesTarget(input, next) ? { ...next, prompt: null } : next;
 }
 
 export function promptForPassword(input: DirectConnectionInput): DirectConnectionInput {
   if (input.mode !== "uri" || input.prompt) return input;
-  return {
-    ...input,
-    prompt: {
-      target: connectionLinkTarget(input.uri),
-      password: "",
-    },
-  };
+  return { ...input, prompt: { password: "" } };
 }
 
 export function editPromptPassword(

@@ -47,6 +47,7 @@ import {
   resolveConnection,
   switchMode,
   resolveFriendlyHostName,
+  changesTarget,
   type DirectConnectionForm,
   type DirectConnectionInput,
   type DirectConnectionLabels,
@@ -55,7 +56,6 @@ import {
   type ResolvedDirectConnection,
   type TextSelection,
 } from "./direct-connection";
-import { PairingTargetTracker } from "@/components/pair-link-credentials";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 // The sheet's default first stop (65%) cuts off Password on phones about 690dp tall or shorter.
@@ -220,8 +220,6 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     (onCancel ?? onClose)();
   }, [isSaving, onCancel, onClose]);
 
-  // What was said about the last link does not apply to another one.
-  const targetTracker = useRef(new PairingTargetTracker());
   const hostName = useCallback(
     (link: string) => resolveFriendlyHostName(link, daemons) ?? t("pairing.unknownHost"),
     [daemons, t],
@@ -229,18 +227,16 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
 
   const commitInput = useCallback(
     (next: DirectConnectionInput) => {
-      if (next.mode === "uri" && targetTracker.current.changeUrl(next.uri)) {
-        setErrorMessage("");
-        setRefusalPresentation(null);
-      }
-      if (next.mode !== input.mode) {
-        setFocusModeBody(keyboardPresent || fieldFocused.current);
+      const switchedMode = next.mode !== input.mode;
+      if (switchedMode) setFocusModeBody(keyboardPresent || fieldFocused.current);
+      // What was said about the last mode or link does not apply to another one.
+      if (switchedMode || changesTarget(input, next)) {
         setErrorMessage("");
         setRefusalPresentation(null);
       }
       setInput(next);
     },
-    [input.mode, keyboardPresent],
+    [input, keyboardPresent],
   );
 
   const connect = useCallback(

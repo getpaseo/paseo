@@ -855,9 +855,6 @@ describe("daemon accounts & admission integration", () => {
 
   test("a device that revokes its own credential is answered before it is disconnected", async () => {
     const daemon = await bootDaemon();
-    const serverId = daemon.daemon.getServerId();
-    const device = makeDeviceKeyPair();
-
     const ownerIpc = await openRawWsSession({
       url: "ws://localhost/ws",
       createConnection: () => connect(daemon.ownerEndpoint!),
@@ -868,28 +865,12 @@ describe("daemon accounts & admission integration", () => {
         clientType: "browser",
       },
     });
-    const invite = await ownerIpc.rpc({
-      type: "access.invitation.create.request",
-      targetKind: "new_account",
-      targetLabel: "Guest",
-      targetPermissions: ["daemon.read"],
-    });
-    const session = await openRawWsSession({
-      url: `ws://127.0.0.1:${daemon.port}/ws`,
-      hello: {
-        type: "hello",
-        protocolVersion: DAEMON_PROTOCOL_VERSION,
-        clientId: "cid_guest_self_revoke",
-        clientType: "mobile",
-        capabilities: {
-          [CLIENT_CAPS.deviceAuth]: true,
-          [CLIENT_CAPS.evolvableHelloRejection]: true,
-        },
-        invite: invite.payload.token,
-        device: { alg: "ed25519", publicKeyB64: device.publicKeyB64, label: "Guest phone" },
-      },
-      secretKey: device.secretKey,
-      expectedServerId: serverId,
+    const session = await connectInvitedDevice({
+      wsUrl: `ws://127.0.0.1:${daemon.port}/ws`,
+      serverId: daemon.daemon.getServerId(),
+      clientId: "cid_guest_self_revoke",
+      token: await inviteNewAccount(ownerIpc, "Guest"),
+      label: "Guest phone",
     });
     const credentialId = session.serverInfo.currentCredentialId;
     expect(credentialId).toMatch(/^cred_/);

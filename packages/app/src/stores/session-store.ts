@@ -1302,6 +1302,7 @@ export const useSessionStore = create<SessionStore>()(
             return prev;
           }
 
+          const { machineKind: _untrimmed, ...converted } = info;
           return {
             ...prev,
             sessions: {
@@ -1309,29 +1310,10 @@ export const useSessionStore = create<SessionStore>()(
               [serverId]: {
                 ...session,
                 serverInfo: {
-                  serverId: info.serverId,
+                  ...converted,
                   hostname: nextHostname,
                   version: nextVersion,
                   ...(nextMachineKind !== null ? { machineKind: nextMachineKind } : {}),
-                  ...(nextDesktopManaged !== undefined
-                    ? { desktopManaged: nextDesktopManaged }
-                    : {}),
-                  ...(nextPasswordConfigured !== undefined
-                    ? { passwordConfigured: nextPasswordConfigured }
-                    : {}),
-                  ...(nextPasswordManagedByEnv !== undefined
-                    ? { passwordManagedByEnv: nextPasswordManagedByEnv }
-                    : {}),
-                  ...(nextLocalCredentialAuth !== undefined
-                    ? { localCredentialAuth: nextLocalCredentialAuth }
-                    : {}),
-                  ...(nextPermissions ? { permissions: nextPermissions } : {}),
-                  ...(nextCurrentAccount ? { currentAccount: nextCurrentAccount } : {}),
-                  ...(nextCurrentCredentialId
-                    ? { currentCredentialId: nextCurrentCredentialId }
-                    : {}),
-                  ...(nextCapabilities ? { capabilities: nextCapabilities } : {}),
-                  ...(nextFeatures ? { features: nextFeatures } : {}),
                 },
               },
             },

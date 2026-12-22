@@ -23,6 +23,8 @@ function createFakeDeviceAuthTransport(options: {
   omitChallengeServerId?: boolean;
   /** An older (or open-mode) daemon: ignores device/invite and sends server_info directly. */
   legacyDaemon?: { omitCurrentAccount?: boolean };
+  /** Accepts the proof but names no account in server_info. */
+  omitAccountAfterProof?: boolean;
   features?: Record<string, boolean>;
   failProofSend?: "throw" | "reject";
   rejectWith?: { reason: string; accepts?: string[]; message?: string; closeCode?: number };
@@ -161,7 +163,7 @@ function createFakeDeviceAuthTransport(options: {
             transport.close(4401, "Invalid signature");
             return;
           }
-          emit(serverInfoFrame(true));
+          emit(serverInfoFrame(options.omitAccountAfterProof !== true));
           return;
         }
 
@@ -621,7 +623,7 @@ describe("DaemonClient device authentication and access SDK", () => {
 
   it.each([
     ["admits it without asking for proof", { legacyDaemon: {} }],
-    ["names no account", { legacyDaemon: { omitCurrentAccount: true } }],
+    ["takes the proof but names no account", { omitAccountAfterProof: true }],
   ])("keeps the saved key when the daemon %s", async (_case, daemon) => {
     const { previous, saved } = await redeemInvite(daemon);
 

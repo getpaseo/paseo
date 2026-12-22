@@ -299,6 +299,8 @@ export interface HostRuntimeStorage {
 export interface AdoptedConnection {
   connectionId: string;
   existingClient: DaemonClient;
+  /** The client redeemed an invitation, so it replaces the connection of a host already running. */
+  redeemedInvite?: boolean;
 }
 
 export interface HostRuntimeStartOptions {
@@ -2659,7 +2661,9 @@ export class HostRuntimeStore {
         endpoint,
         useTls: input.useTls ?? false,
       },
-      existingClient: input.existingClient,
+      ...(input.existingClient
+        ? { adopt: { client: input.existingClient, redeemedInvite: false } }
+        : {}),
     });
   }
 
@@ -2696,9 +2700,8 @@ export class HostRuntimeStore {
       label: input.label ?? hostname ?? undefined,
       password: input.password,
       clearPassword: Boolean(input.invite && !input.password),
-      enrolled: Boolean(input.invite),
       connection: input.connection,
-      existingClient: client,
+      adopt: { client, redeemedInvite: Boolean(input.invite) },
     });
     return { profile, serverId, hostname };
   }
@@ -2894,9 +2897,8 @@ export class HostRuntimeStore {
       label: hostname ?? undefined,
       password,
       clearPassword: Boolean(offer.invite && !password),
-      enrolled: Boolean(offer.invite),
       connection,
-      existingClient: client,
+      adopt: { client, redeemedInvite: Boolean(offer.invite) },
     });
     return { profile, serverId: offer.serverId, hostname };
   }
@@ -3094,10 +3096,10 @@ export class HostRuntimeStore {
     label?: string;
     password?: string;
     clearPassword?: boolean;
-    enrolled?: boolean;
     connection: HostConnection;
     preferConnection?: boolean;
-    existingClient?: DaemonClient;
+    /** A signed-in probe to keep as this connection's client. */
+    adopt?: { client: DaemonClient; redeemedInvite: boolean };
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
     const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({
@@ -3114,14 +3116,14 @@ export class HostRuntimeStore {
       this.onHostTrustReset(input.serverId);
     }
     this.setHostsAndSync(next, {
-      ...(input.enrolled ? { enrolledServerIds: new Set([input.serverId]) } : {}),
-      initialConnectionByServerId: input.existingClient
+      initialConnectionByServerId: input.adopt
         ? new Map([
             [
               input.serverId,
               {
                 connectionId: input.connection.id,
-                existingClient: input.existingClient,
+                existingClient: input.adopt.client,
+                redeemedInvite: input.adopt.redeemedInvite,
               },
             ],
           ])
@@ -3140,7 +3142,6 @@ export class HostRuntimeStore {
   private setHostsAndSync(
     hosts: HostProfile[],
     options?: {
-      enrolledServerIds?: ReadonlySet<string>;
       initialConnectionByServerId?: Map<string, AdoptedConnection>;
     },
   ): void {
@@ -3183,7 +3184,6 @@ export class HostRuntimeStore {
   syncHosts(
     hosts: HostProfile[],
     options?: {
-      enrolledServerIds?: ReadonlySet<string>;
       initialConnectionByServerId?: Map<string, AdoptedConnection>;
     },
   ): void {
@@ -3216,7 +3216,7 @@ export class HostRuntimeStore {
       const initialConnection = options?.initialConnectionByServerId?.get(host.serverId);
       const existing = this.controllers.get(host.serverId);
       if (existing) {
-        if (initialConnection && options?.enrolledServerIds?.has(host.serverId)) {
+        if (initialConnection?.redeemedInvite) {
           void existing.onEnrolled(host, initialConnection);
           continue;
         }
