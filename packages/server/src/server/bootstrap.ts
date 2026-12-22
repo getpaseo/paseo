@@ -149,13 +149,9 @@ import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
 import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "./agent/provider-refresh-schedule.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
+import { SqliteWorkspaceRegistry, workspaceRegistrySchema } from "./sqlite-workspace-registry.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
-import {
-  FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
-  type WorkspaceArchiveContext,
-} from "./workspace-registry.js";
-import { workspaceRegistryFiles } from "./workspace-registry-storage.js";
+import { FileBackedProjectRegistry, type WorkspaceArchiveContext } from "./workspace-registry.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import { ScheduleService } from "./schedule/service.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
@@ -175,7 +171,7 @@ import { isPaseoToolPolicyEnabled, resolvePaseoToolPolicy } from "./agent/paseo-
 import { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { DaemonConfigBrowserToolsPolicy } from "./browser-tools/policy.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
-import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
+import { findWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
   archivePersistedWorkspaceRecord,
   killTerminalsForWorkspace,
@@ -683,6 +679,7 @@ export async function createPaseoDaemon(
         agentSubscriptionsSchema,
         mcpServerSchema,
         accessSchema,
+        workspaceRegistrySchema,
       ],
       logger: rootLogger.child({ module: "database" }),
     });
@@ -842,7 +839,7 @@ async function assemblePaseoDaemon({
   });
   let boundListenTarget: ListenTarget | null = null;
   let loopbackAgentEndpoint: LoopbackAgentEndpoint | null = null;
-  let workspaceRegistry: FileBackedWorkspaceRegistry | null = null;
+  let workspaceRegistry: SqliteWorkspaceRegistry | null = null;
   const terminalManager = withTerminalCreateHook(
     await startWorkerTerminalManager({
       paseoHome: config.paseoHome,
@@ -1187,9 +1184,10 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     worktreesRoot: config.worktreesRoot,
   });
-  const workspaceRegistryFile = workspaceRegistryFiles(config.paseoHome);
-  workspaceRegistry = new FileBackedWorkspaceRegistry(workspaceRegistryFile.filePath, logger, {
-    legacyFilePath: workspaceRegistryFile.legacyFilePath,
+  workspaceRegistry = new SqliteWorkspaceRegistry({
+    database,
+    paseoHome: config.paseoHome,
+    logger,
   });
   const workspaceLabelService = createWorkspaceLabelService({
     paseoHome: config.paseoHome,
@@ -1431,7 +1429,7 @@ async function assemblePaseoDaemon({
   // arrive with a worktree path and no workspaceId (old clients / CLI).
   const findWorkspaceIdForCwdExternal = async (cwd: string): Promise<string | null> => {
     // Explicit archive administration must prefer an archived exact match to an active ancestor.
-    return resolveWorkspaceIdForPath(cwd, await workspaceRegistry.listAll());
+    return findWorkspaceIdForPath(workspaceRegistry, cwd);
   };
   const ensureWorkspaceForCreateExternal = async (
     cwd: string,
@@ -2035,6 +2033,7 @@ async function assemblePaseoDaemon({
       assertAutomationAllowed: (workspaceId) =>
         assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, workspaceId),
       getGlobalServicePorts: () => daemonConfigStore.readServicePorts(),
+      lifecycle: pluginRuntime,
     }),
     markWorkspaceArchiving,
     clearWorkspaceArchiving,

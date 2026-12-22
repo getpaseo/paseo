@@ -91,6 +91,7 @@ export {
   type AccessSessionEvictTarget,
   type DeviceKeypair,
   type DeviceKeyStore,
+  type PerDaemonDeviceKeys,
 } from "./daemon-client.js";
 export type {
   AccessAccountAvatarGetResponse,

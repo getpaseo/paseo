@@ -352,6 +352,11 @@ not report a node's cursor, so also launch the binary with `RUST_LOG=react_nativ
 its output to a file, and pass that path as `PASEO_GPUI_TEST_APP_LOG`. The renderer prints each cursor it
 resolves there, and the scene gives a cursor to the resize handle alone. No daemon is needed.
 
+For tab drag and drop, run the full app against an isolated daemon with a disposable workspace listed
+first in the sidebar, then set `PASEO_GPUI_TEST_SCENE=tab-drag` for `tab-drag.native.test.ts`. It
+rearranges tabs and expects a single pane to start with. Run it after upgrading the renderer: it checks
+that a drop still arrives before the dragged tab's drag end. CI does not run it.
+
 On macOS, test WebSocket cleanup against a compiled native executable:
 
 ```sh

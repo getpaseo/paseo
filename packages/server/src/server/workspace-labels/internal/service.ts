@@ -9,7 +9,11 @@ import {
   type WorkspaceLabelChange,
   type WorkspaceLabelCursor,
 } from "./sequence.js";
-import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
+import type {
+  PersistedWorkspaceRecord,
+  WorkspaceLabelRecords,
+  WorkspaceLabelUpdate,
+} from "../../workspace-registry.js";
 
 interface AssignmentCommit {
   definition: WorkspaceLabelDefinition;
@@ -111,7 +115,7 @@ export class WorkspaceLabelService {
           workspaceUpdates: workspaceChanged
             ? [
                 {
-                  ...workspace,
+                  workspaceId: workspace.workspaceId,
                   labels: workspaceLabels.length > 0 ? workspaceLabels : undefined,
                   updatedAt: new Date().toISOString(),
                 },
@@ -239,7 +243,7 @@ export class WorkspaceLabelService {
       return this.catalog.commit((catalog, workspaces) => ({
         labels: [...catalog],
         workspaceUpdates: [],
-        result: [...workspaces.values()].filter((workspace) => workspaceHasLabel(workspace, key))
+        result: workspaces.labeled().filter((workspace) => workspaceHasLabel(workspace, key))
           .length,
       }));
     });
@@ -276,12 +280,12 @@ function workspaceHasLabel(workspace: PersistedWorkspaceRecord, key: string): bo
 }
 
 function rewriteAssignments(
-  workspaces: ReadonlyMap<string, PersistedWorkspaceRecord>,
+  workspaces: WorkspaceLabelRecords,
   fromKey: string,
   to?: string,
-): PersistedWorkspaceRecord[] {
+): WorkspaceLabelUpdate[] {
   const now = new Date().toISOString();
-  return [...workspaces.values()].flatMap((workspace) => {
+  return workspaces.labeled().flatMap((workspace) => {
     const labels = workspace.labels ?? [];
     if (!labels.some((label) => workspaceLabelKey(label) === fromKey)) return [];
     const next = labels.flatMap((label) => {
@@ -290,7 +294,7 @@ function rewriteAssignments(
     });
     return [
       {
-        ...workspace,
+        workspaceId: workspace.workspaceId,
         labels: next.length > 0 ? next : undefined,
         updatedAt: now,
       },

@@ -63,6 +63,7 @@ import type {
 } from "../relationship-remote.js";
 import type { DaemonPermission } from "../../authorization/index.js";
 import { HubEnrollmentRejectedError } from "../relationship-remote.js";
+import { readStoredWorkspaces } from "../../test-utils/workspace-registry.js";
 
 const execFileAsync = promisify(execFile);
 const HUB_ORIGIN = "https://hub.test";
@@ -1075,9 +1076,7 @@ export class HubRelationshipHarness {
   }
 
   private workspaceArchivedAt(workspaceId: string): string | null {
-    const records = JSON.parse(
-      readFileSync(path.join(this.paseoHome, "projects", "workspaces.v2.json"), "utf8"),
-    ) as Array<{ workspaceId: string; archivedAt?: string | null }>;
+    const records = readStoredWorkspaces(this.paseoHome);
     return records.find((workspace) => workspace.workspaceId === workspaceId)?.archivedAt ?? null;
   }
 
