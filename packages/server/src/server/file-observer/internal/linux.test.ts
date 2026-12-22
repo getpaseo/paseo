@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { renameSync, writeFileSync } from "node:fs";
+import { renameSync, writeFileSync, type Stats } from "node:fs";
 import { mkdir, mkdtemp, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, sep } from "node:path";
@@ -559,43 +559,36 @@ test("classification queue drains large bursts in exact FIFO order across compac
   let active = true;
   const startedPaths: string[] = [];
   const createdPaths: string[] = [];
-  const backend = createLinuxBackend(
-    {
-      root,
-      metrics: observer.getDiagnostics(),
-      isActive: () => active,
-      isIgnored: () => false,
-      isIgnoredRoot: () => false,
-      isPathInside: paths.isInside,
-      queueEvent: (type, path) => {
-        if (type === "create") createdPaths.push(path);
-      },
-      fail: (error) => {
-        throw error;
-      },
-    },
-    paths,
-    (_directory, listener) => {
+  const backend = createLinuxBackends(paths, {
+    fsLimits: { walks: 32, events: 32 },
+    observe: (_directory, listener) => {
       notifications.on("change", listener);
       return {
         close: () => notifications.removeAllListeners(),
         on: (event: string, onError: (error: Error) => void) => notifications.on(event, onError),
       } as never;
     },
-    {
-      stat: (async (...args: Parameters<typeof stat>) => {
-        const target = String(args[0]);
-        const options = args[1] as { bigint?: boolean } | undefined;
-        if (target === root) return stat(...args);
-        if (options?.bigint) {
-          return { isDirectory: () => false, dev: 0n, ino: 0n } as Awaited<ReturnType<typeof stat>>;
-        }
+    fs: {
+      statEntry: async (target) => {
         startedPaths.push(target);
         await Promise.resolve();
-        return { isDirectory: () => false } as Awaited<ReturnType<typeof stat>>;
-      }) as typeof stat,
+        return { isDirectory: () => false } as Stats;
+      },
     },
-  );
+  })({
+    root,
+    metrics: observer.getDiagnostics(),
+    isActive: () => active,
+    isIgnored: () => false,
+    isIgnoredRoot: () => false,
+    isPathInside: paths.isInside,
+    queueEvent: (type, path) => {
+      if (type === "create") createdPaths.push(path);
+    },
+    fail: (error) => {
+      throw error;
+    },
+  });
   try {
     await backend.start();
     const total = 2_500;
@@ -625,43 +618,36 @@ test("discardIgnoredClassifications preserves FIFO order and skips consumed head
   let ignoreGenerated = false;
   const startedPaths: string[] = [];
   const pendingResolvers: Array<() => void> = [];
-  const backend = createLinuxBackend(
-    {
-      root,
-      metrics: observer.getDiagnostics(),
-      isActive: () => active,
-      isIgnored: (path) => ignoreGenerated && paths.isInside(ignored, path),
-      isIgnoredRoot: (path) => ignoreGenerated && path === ignored,
-      isPathInside: paths.isInside,
-      queueEvent: () => {},
-      fail: (error) => {
-        throw error;
-      },
-    },
-    paths,
-    (_directory, listener) => {
+  const backend = createLinuxBackends(paths, {
+    fsLimits: { walks: 32, events: 32 },
+    observe: (_directory, listener) => {
       notifications.on("change", listener);
       return {
         close: () => notifications.removeAllListeners(),
         on: (event: string, onError: (error: Error) => void) => notifications.on(event, onError),
       } as never;
     },
-    {
-      stat: (async (...args: Parameters<typeof stat>) => {
-        const target = String(args[0]);
-        const options = args[1] as { bigint?: boolean } | undefined;
-        if (target === root) return stat(...args);
-        if (options?.bigint) {
-          return { isDirectory: () => false, dev: 0n, ino: 0n } as Awaited<ReturnType<typeof stat>>;
-        }
+    fs: {
+      statEntry: async (target) => {
         startedPaths.push(target);
         await new Promise<void>((resolve) => {
           pendingResolvers.push(resolve);
         });
-        return { isDirectory: () => false } as Awaited<ReturnType<typeof stat>>;
-      }) as typeof stat,
+        return { isDirectory: () => false } as Stats;
+      },
     },
-  );
+  })({
+    root,
+    metrics: observer.getDiagnostics(),
+    isActive: () => active,
+    isIgnored: (path) => ignoreGenerated && paths.isInside(ignored, path),
+    isIgnoredRoot: (path) => ignoreGenerated && path === ignored,
+    isPathInside: paths.isInside,
+    queueEvent: () => {},
+    fail: (error) => {
+      throw error;
+    },
+  });
   const flushNext = async (count: number) => {
     let remaining = count;
     while (remaining > 0) {
@@ -684,6 +670,8 @@ test("discardIgnoredClassifications preserves FIFO order and skips consumed head
       notifications.emit("change", "rename", `generated/ignored-${i}.js`);
       notifications.emit("change", "rename", `kept-${i}.js`);
     }
+    // The fs budget admits each call a microtask after its event.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     // Drain 40 items so classificationQueueHead advances to 40 (< 64 compaction threshold).
     await flushNext(40);
     expect(startedPaths).toHaveLength(72);
@@ -723,49 +711,44 @@ test("linux classification queue enforces exact MAX_QUEUED_CLASSIFICATIONS bound
   let active = true;
   let failure: Error | null = null;
   const pendingResolvers: Array<() => void> = [];
-  const backend = createLinuxBackend(
-    {
-      root,
-      metrics: observer.getDiagnostics(),
-      isActive: () => active,
-      isIgnored: () => false,
-      isIgnoredRoot: () => false,
-      isPathInside: paths.isInside,
-      queueEvent: () => {},
-      fail: (error) => {
-        active = false;
-        failure = error;
-      },
-    },
-    paths,
-    (_directory, listener) => {
+  const backend = createLinuxBackends(paths, {
+    fsLimits: { walks: 32, events: 32 },
+    observe: (_directory, listener) => {
       notifications.on("change", listener);
       return {
         close: () => notifications.removeAllListeners(),
         on: (event: string, onError: (error: Error) => void) => notifications.on(event, onError),
       } as never;
     },
-    {
-      stat: (async (...args: Parameters<typeof stat>) => {
-        const target = String(args[0]);
-        const options = args[1] as { bigint?: boolean } | undefined;
-        if (target === root) return stat(...args);
-        if (options?.bigint) {
-          return { isDirectory: () => false, dev: 0n, ino: 0n } as Awaited<ReturnType<typeof stat>>;
-        }
+    fs: {
+      statEntry: async () => {
         await new Promise<void>((resolve) => {
           pendingResolvers.push(resolve);
         });
-        return { isDirectory: () => false } as Awaited<ReturnType<typeof stat>>;
-      }) as typeof stat,
+        return { isDirectory: () => false } as Stats;
+      },
     },
-  );
+  })({
+    root,
+    metrics: observer.getDiagnostics(),
+    isActive: () => active,
+    isIgnored: () => false,
+    isIgnoredRoot: () => false,
+    isPathInside: paths.isInside,
+    queueEvent: () => {},
+    fail: (error) => {
+      active = false;
+      failure = error;
+    },
+  });
   try {
     await backend.start();
     // 32 in-flight + 50 queued.
     for (let i = 0; i < 82; i += 1) {
       notifications.emit("change", "rename", `warmup-${i}.js`);
     }
+    // The fs budget admits each call a microtask after its event.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     // Drain 40 (32 + 8) so head = 40 (< 64 compaction threshold), leaving 32 in-flight and 10 queued.
     for (let i = 0; i < 32; i += 1) {
       pendingResolvers.shift()?.();
