@@ -209,7 +209,7 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
     const textbox = composerRoot.getByRole("textbox");
     await userEvent.click(textbox);
     await userEvent.type(textbox, "Follow-up prompt");
-    await expect.element(textbox).toHaveValue("Follow-up prompt");
+    await expect.element(textbox).toHaveTextContent("Follow-up prompt");
     await expect.element(overlay).toBeVisible();
   });
 });

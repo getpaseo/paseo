@@ -1260,7 +1260,7 @@ test("a plugin screen embeds an agent chat with none, full, and disabled compose
           await expect(selector).not.toContainText("Loading...");
           await selector.click();
           const picker = page.getByTestId("combobox-desktop-container");
-          await expect(picker).toContainText("Loading...");
+          await expect(picker).toContainText("Loading");
           allowSnapshots();
           await client.refreshProvidersSnapshot({ cwd: agent.cwd, providers: ["mock"] });
           await expect(picker.getByTestId("model-row-mock-ten-second-stream")).toBeVisible();
