@@ -1,3 +1,16 @@
+import type { LocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
+
+/**
+ * The desktop's own daemon is not a saved connection to throw away, and a refused host cannot say
+ * whether it is that daemon. So hold back until the desktop's own record has.
+ */
+export function canOfferHostRemoval(
+  serverId: string,
+  localDaemon: LocalDaemonServerIdState,
+): boolean {
+  return localDaemon.status === "resolved" && serverId.trim() !== localDaemon.serverId;
+}
+
 export interface HostRemovalEffects {
   removeHost(serverId: string): Promise<void>;
   /** Whether the desktop app keeps its own daemon running. */

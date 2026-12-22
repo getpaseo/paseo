@@ -41,9 +41,11 @@ async function createInvite(daemon: Daemon, args: string[]): Promise<HostInvite>
   ]);
   const link = invite.links.app;
   if (!link) throw new Error("The daemon offered no relay app link for the invitation");
+  const offerStart = link.indexOf("#offer=");
+  if (offerStart < 0) throw new Error("The invitation link carries no offer");
   return {
     invitationId: invite.invitationId,
-    offerFragment: link.slice(link.indexOf("#offer=")),
+    offerFragment: link.slice(offerStart),
     link,
   };
 }

@@ -86,6 +86,7 @@ import {
   useIsCompactFormFactor,
 } from "@/constants/layout";
 import { resolveSidebarActivity } from "@/components/desktop-sidebar-layout";
+import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
@@ -726,16 +727,17 @@ function OfferLinkListener() {
 
   useEffect(() => {
     let cancelled = false;
+    // Only the newest link gets to move the app, however long an older one takes to answer.
+    let latestRequest = 0;
     const openHost = (serverId: string) => router.replace(buildNewWorkspaceRoute({ serverId }));
     // A link that could not pair stays in the pairing sheet, with what went wrong and a way on.
     const openPairingSheet = (resume: PairingResume) =>
       openAddHost({ method: "link", resume, onAdded: openHost });
     const handleUrl = async (url: string | null) => {
-      if (!url) return;
-      if (!url.includes("#offer=") && !url.includes("#connect=") && !url.startsWith("relay://"))
-        return;
+      if (!url || !isImportableConnectionLink(url)) return;
+      const request = ++latestRequest;
       const result = await getHostRuntimeStore().importConnectionLink(url);
-      if (cancelled) return;
+      if (cancelled || request !== latestRequest) return;
       if (result.status === "connected") openHost(result.serverId);
       if (result.status === "unpaired") openPairingSheet(result.resume);
     };

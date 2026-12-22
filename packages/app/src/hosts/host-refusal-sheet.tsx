@@ -25,8 +25,9 @@ import {
 } from "@/hosts/host-refusal";
 import { useHostRefusalAction } from "@/hosts/host-refusal-alert";
 import { HostRefusalFollowUps } from "@/hosts/host-refusal-body";
+import { canOfferHostRemoval } from "@/hosts/remove-host";
 import { RemoveHostSheet, useHostRemoval } from "@/hosts/remove-host-sheet";
-import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import {
   clearHostRefusalFailed,
   clearManualHostRefusalOpen,
@@ -36,6 +37,7 @@ import {
   resolveHostRefusalSheetTarget,
   setHostRefusalFailed,
   setHostRefusalSubmitting,
+  toRefusalSnapshotSummary,
   useHostRefusalSheetStore,
 } from "@/hosts/host-refusal-sheet-state";
 import {
@@ -46,6 +48,7 @@ import {
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
+import type { HostProfile } from "@/types/host-connection";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { buildClientHostSettingsRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
 
@@ -54,20 +57,6 @@ const NO_SHORTCUT: ShortcutKey[] = [];
 const ThemedAlertTriangle = withUnistyles(AlertTriangle, (theme) => ({
   color: theme.colors.destructive,
 }));
-
-function toRefusalSnapshotSummary(snapshot: ReturnType<typeof useHostRuntimeSnapshot>): {
-  rejection: DaemonHelloRejection | null;
-  episode: number;
-  connectionEpoch: number;
-  isOnline: boolean;
-} {
-  return {
-    rejection: snapshot?.helloRejection ?? null,
-    episode: snapshot?.helloRejectionEpisode ?? 0,
-    connectionEpoch: snapshot?.connectionEpoch ?? 0,
-    isOnline: snapshot?.connectionStatus === "online",
-  };
-}
 
 /**
  * Mount once at the app root. Auto-pops for the active host when refused, stays quiet for
@@ -479,31 +468,37 @@ function HostRefusalSheet({
   );
 }
 
-/** Lets the user drop a host that no longer admits this device. */
-function RefusalRemoveHost({
-  serverId,
-  size,
-  disabled,
-}: {
+interface RefusalRemoveHostProps {
   serverId: string;
   size: "sm" | "md";
   disabled: boolean;
-}) {
-  const { t } = useTranslation();
+}
+
+/** Lets the user drop a host that no longer admits this device. */
+function RefusalRemoveHost({ serverId, size, disabled }: RefusalRemoveHostProps) {
   const host = useHosts().find((entry) => entry.serverId === serverId);
-  // The desktop's own daemon is not a saved connection to throw away. A refused host has sent no
-  // `serverInfo`, so the desktop's own record says which one it is.
-  const localServerId = useLocalDaemonServerId();
+  const localDaemon = useLocalDaemonServerIdState();
+
+  if (!host || !canOfferHostRemoval(serverId, localDaemon)) return null;
+
+  return <RefusalRemoveHostButton host={host} size={size} disabled={disabled} />;
+}
+
+function RefusalRemoveHostButton({
+  host,
+  size,
+  disabled,
+}: Omit<RefusalRemoveHostProps, "serverId"> & { host: HostProfile }) {
+  const { t } = useTranslation();
   const router = useRouter();
   const pathname = usePathname();
+  const { serverId } = host;
   const handleRemoved = useCallback(() => {
     // The removed host's own settings page has nothing left to show.
     if (pathname !== buildClientHostSettingsRoute(serverId)) return;
     router.replace(buildSettingsSectionRoute("hosts"));
   }, [pathname, router, serverId]);
   const removal = useHostRemoval(serverId, handleRemoved);
-
-  if (!host || serverId === localServerId) return null;
 
   return (
     <>

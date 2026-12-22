@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import {
   dismissHostRefusalSheet,
+  forgetHostRefusal,
   getActiveRefusalHostServerId,
   openHostRefusalSheet,
   registerActiveRefusalHost,
@@ -9,6 +10,7 @@ import {
   resolveHostRefusalSheetTarget,
   setHostRefusalFailed,
   setHostRefusalSubmitting,
+  toRefusalSnapshotSummary,
   useHostRefusalSheetStore,
   type HostRefusalSnapshotSummary,
 } from "./host-refusal-sheet-state";
@@ -260,6 +262,43 @@ describe("host-refusal-sheet-state", () => {
     // Explicitly opening another host's sheet also clears any prior failedAction immediately.
     openHostRefusalSheet("srv_other", { episode: 1 });
     expect(useHostRefusalSheetStore.getState().failedAction).toBeNull();
+  });
+
+  it("closes when a host that failed to reconnect is removed, and stays closed once re-paired", () => {
+    // What the sheet reads for the failed host, given what the runtime has for it.
+    const resolveFailed = (snapshot: HostRefusalSnapshotSummary) => {
+      const { failedAction, manualOpen, dismissedEpisodes } = useHostRefusalSheetStore.getState();
+      return resolveHostRefusalSheetTarget({
+        activeServerId: null,
+        activeSnapshot: EMPTY_SNAPSHOT,
+        manualOpen,
+        manualSnapshot: snapshot,
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction,
+        failedSnapshot: snapshot,
+        dismissedEpisodes,
+        hasPendingConfirmation: false,
+      });
+    };
+
+    // Refused before it ever connected, then Retry failed.
+    openHostRefusalSheet("srv_gone", { episode: 1 });
+    setHostRefusalFailed({
+      serverId: "srv_gone",
+      message: "Unable to connect to host",
+      rejection: PASSWORD_REJECTION,
+      connectionEpoch: 0,
+    });
+
+    // Removed: the runtime no longer has a snapshot for it.
+    expect(resolveFailed(toRefusalSnapshotSummary(undefined))).toBeNull();
+
+    // Paired again: a new host starts offline, and the old failure must not come back.
+    forgetHostRefusal("srv_gone");
+    expect(
+      resolveFailed({ rejection: null, episode: 0, connectionEpoch: 0, isOnline: false }),
+    ).toBeNull();
   });
 
   it("defers when a HostConfirmationSheet is active and stacks active scopes cleanly", () => {

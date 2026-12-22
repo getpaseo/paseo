@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { create } from "zustand";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
 
 export interface ActiveRefusalHostScope {
   id: number;
@@ -60,6 +60,18 @@ export interface HostRefusalSheetTarget {
   actionErrorMessage: string | null;
 }
 
+/** What the sheet reads of one host. A removed host has no snapshot, so no connection epoch. */
+export function toRefusalSnapshotSummary(
+  snapshot: HostRuntimeSnapshot | null | undefined,
+): HostRefusalSnapshotSummary {
+  return {
+    rejection: snapshot?.helloRejection ?? null,
+    episode: snapshot?.helloRejectionEpisode ?? 0,
+    connectionEpoch: snapshot?.connectionEpoch,
+    isOnline: snapshot?.connectionStatus === "online",
+  };
+}
+
 let nextScopeId = 1;
 
 function createInitialState(): HostRefusalSheetState {
@@ -99,7 +111,7 @@ export function resolveHostRefusalSheetTarget(
   if (
     input.failedAction &&
     !input.failedSnapshot.isOnline &&
-    (input.failedSnapshot.connectionEpoch ?? 0) === input.failedAction.connectionEpoch
+    input.failedSnapshot.connectionEpoch === input.failedAction.connectionEpoch
   ) {
     return {
       serverId: input.failedAction.serverId,
@@ -252,6 +264,20 @@ export function clearManualHostRefusalOpen(serverId: string): void {
   useHostRefusalSheetStore.setState((state) =>
     state.manualOpen?.serverId === serverId ? { manualOpen: null } : state,
   );
+}
+
+/** Drops everything remembered about a removed host, so pairing it again starts clean. */
+export function forgetHostRefusal(serverId: string): void {
+  useHostRefusalSheetStore.setState((state) => {
+    const dismissedEpisodes = { ...state.dismissedEpisodes };
+    delete dismissedEpisodes[serverId];
+    return {
+      manualOpen: state.manualOpen?.serverId === serverId ? null : state.manualOpen,
+      submittingServerId: state.submittingServerId === serverId ? null : state.submittingServerId,
+      failedAction: state.failedAction?.serverId === serverId ? null : state.failedAction,
+      dismissedEpisodes,
+    };
+  });
 }
 
 export function resetHostRefusalSheetState(): void {

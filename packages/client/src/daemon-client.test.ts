@@ -12,6 +12,7 @@ import {
   normalizeHelloRejection,
   supportsUsageReports,
   type DaemonClientTrace,
+  type ConnectionState,
   type CreateAgentRequestOptions,
   type DaemonTransport,
   type Logger,
@@ -1676,6 +1677,105 @@ test("asks the host why at once when it evicts a connected session", async () =>
     expect(client.getConnectionState().status).toBe("connecting");
     expect(transportIndex).toBe(2);
     expect(client.lastError).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function createEvictionClient(reconnectEnabled: boolean) {
+  const transports = [createMockTransport(), createMockTransport()] as const;
+  let opened = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_eviction",
+    reconnect: { enabled: reconnectEnabled, baseDelayMs: 1_500, maxDelayMs: 1_500 },
+    transportFactory: () => {
+      const transport = transports[opened];
+      if (!transport) throw new Error("unexpected extra reconnect");
+      opened += 1;
+      return transport.transport;
+    },
+  });
+  clients.push(client);
+  const states: ConnectionState[] = [];
+  client.subscribeConnectionStatus((state) => states.push(state));
+  return { client, first: transports[0], states, transportsOpened: () => opened };
+}
+
+test.each(["Password required", "Incorrect password"])(
+  "keeps why a connected session was evicted with %s",
+  async (reason) => {
+    useHeartbeatClock();
+    try {
+      const { client, first, states, transportsOpened } = createEvictionClient(true);
+      const initialConnect = client.connect();
+      first.triggerOpen();
+      await initialConnect;
+      const inFlight = client.getCheckoutStatus("/tmp/project");
+      const failure = expect(inFlight).rejects.toThrow(reason);
+
+      first.triggerClose({ code: 4401, reason });
+      await failure;
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(states.at(-1)).toEqual({ status: "disconnected", reason });
+      expect(client.lastError).toBe(reason);
+      expect(transportsOpened()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("announces no scheduled retry when it redials an evicted session at once", async () => {
+  useHeartbeatClock();
+  try {
+    const { client, first, states } = createEvictionClient(true);
+    const initialConnect = client.connect();
+    first.triggerOpen();
+    await initialConnect;
+    states.length = 0;
+
+    first.triggerClose({ code: 4401, reason: "Credential revoked" });
+
+    expect(states).toEqual([{ status: "disconnected" }, { status: "connecting", attempt: 0 }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("waits its usual delay when 4401 arrives before the session is admitted", async () => {
+  useHeartbeatClock();
+  try {
+    const { client, first, transportsOpened } = createEvictionClient(true);
+    void client.connect().catch(() => {});
+    first.triggerOpen({ skipServerInfo: true });
+
+    first.triggerClose({ code: 4401, reason: "Credential revoked" });
+
+    expect(client.getConnectionState().status).toBe("disconnected");
+    expect(transportsOpened()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(transportsOpened()).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("stays disconnected after eviction when reconnecting is off", async () => {
+  useHeartbeatClock();
+  try {
+    const { client, first, states, transportsOpened } = createEvictionClient(false);
+    const initialConnect = client.connect();
+    first.triggerOpen();
+    await initialConnect;
+
+    first.triggerClose({ code: 4401, reason: "Credential revoked" });
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(states.at(-1)).toEqual({ status: "disconnected", reason: "Credential revoked" });
+    expect(client.lastError).toBe("Credential revoked");
+    expect(transportsOpened()).toBe(1);
   } finally {
     vi.useRealTimers();
   }

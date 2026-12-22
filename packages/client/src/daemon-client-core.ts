@@ -2277,7 +2277,7 @@ export class DaemonClientCore {
           // An endpoint security policy close cannot be fixed by retrying.
           const securityFailure = describeEndpointSecurityClose(event);
           if (securityFailure) this.setReconnectEnabled(false);
-          if (this.wasEvicted(event) && this.willReconnect()) {
+          if (!this.helloRejectionValue && this.wasEvicted(event) && this.willReconnect()) {
             // Only the next hello says why, so ask now instead of reporting how the socket closed.
             this.scheduleReconnect({
               event: "TRANSPORT_CLOSE",
@@ -10084,7 +10084,15 @@ export class DaemonClientCore {
 
   private emitDisconnectedStateForReconnect(
     reason: string | undefined,
-    input: { reason?: string; event?: string; reasonCode?: string; failure?: Error } | undefined,
+    input:
+      | {
+          reason?: string;
+          event?: string;
+          reasonCode?: string;
+          failure?: Error;
+          immediate?: boolean;
+        }
+      | undefined,
   ): void {
     this.updateConnectionState(
       {
@@ -10092,7 +10100,7 @@ export class DaemonClientCore {
         ...(input?.failure && "code" in input.failure && typeof input.failure.code === "string"
           ? { failureCode: input.failure.code }
           : {}),
-        ...(this.willReconnect()
+        ...(this.willReconnect() && !input?.immediate
           ? {
               nextRetryAt: new Date(
                 Date.now() +

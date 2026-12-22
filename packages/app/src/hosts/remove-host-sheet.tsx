@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -8,6 +8,7 @@ import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { forgetHostRefusal } from "@/hosts/host-refusal-sheet-state";
 import { removeHostFromDevice } from "@/hosts/remove-host";
 import { useHostMutations, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -60,6 +61,8 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
   );
   const [asked, setAsked] = useState<HostRemovalFacts | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
+  // A second tap can land before the disabled button has rendered.
+  const removingRef = useRef(false);
   const facts = asked ?? current;
 
   const ask = useCallback(() => setAsked(current), [current]);
@@ -69,6 +72,8 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
   }, [isRemoving]);
 
   const confirm = useCallback(() => {
+    if (removingRef.current) return;
+    removingRef.current = true;
     setIsRemoving(true);
     const host = {
       serverId,
@@ -83,6 +88,7 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
       stopDaemon: async () => setStatus(await stopDesktopDaemon("host_remove")),
     })
       .then(() => {
+        forgetHostRefusal(serverId);
         setAsked(null);
         onRemoved?.();
         return;
@@ -96,7 +102,10 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
             : t("settings.host.daemon.remove.errorMessage"),
         );
       })
-      .finally(() => setIsRemoving(false));
+      .finally(() => {
+        removingRef.current = false;
+        setIsRemoving(false);
+      });
   }, [
     daemonStatus,
     facts.isLocalDaemon,

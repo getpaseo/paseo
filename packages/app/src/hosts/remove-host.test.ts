@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { removeHostFromDevice, type HostRemovalEffects } from "./remove-host";
+import { canOfferHostRemoval, removeHostFromDevice, type HostRemovalEffects } from "./remove-host";
 
 type Step = keyof HostRemovalEffects | "manage" | "unmanage";
 
@@ -29,6 +29,14 @@ describe("removeHostFromDevice", () => {
     await removeHostFromDevice(remoteHost, desktop.effects);
 
     expect(desktop.done).toEqual(["removeHost"]);
+  });
+
+  it("stops managing its own daemon even when that daemon is not running", async () => {
+    const desktop = createDesktop();
+
+    await removeHostFromDevice({ ...ownDaemon, runsOwnedDaemon: false }, desktop.effects);
+
+    expect(desktop.done).toEqual(["unmanage", "removeHost"]);
   });
 
   it("stops managing and stops the desktop's own daemon before removing it", async () => {
@@ -77,5 +85,20 @@ describe("removeHostFromDevice", () => {
     );
 
     expect(desktop.done).toEqual(["unmanage", "stopDaemon", "manage"]);
+  });
+});
+
+describe("canOfferHostRemoval", () => {
+  it("offers to remove a host that is not the desktop's own daemon", () => {
+    const localDaemon = { status: "resolved", serverId: "srv_mine" } as const;
+
+    expect(canOfferHostRemoval("srv_studio", localDaemon)).toBe(true);
+    expect(canOfferHostRemoval("srv_studio", { status: "resolved", serverId: null })).toBe(true);
+    expect(canOfferHostRemoval(" srv_mine ", localDaemon)).toBe(false);
+  });
+
+  it("holds back until the desktop has said which host is its own", () => {
+    expect(canOfferHostRemoval("srv_studio", { status: "loading" })).toBe(false);
+    expect(canOfferHostRemoval("srv_studio", { status: "error" })).toBe(false);
   });
 });
