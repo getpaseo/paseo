@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use gpui::{div, AnyElement, App, AppContext, Entity, IntoElement, Window};
 
+use crate::session::SessionRegistry;
+use crate::surface::TerminalSurface;
 use crate::{
     shared_registry, PaseoGhosttyTerminalViewChanged, PaseoGhosttyTerminalViewContext,
-    PaseoGhosttyTerminalViewProps, PaseoGhosttyTerminalViewSpec, SessionRegistry, TerminalSurface,
+    PaseoGhosttyTerminalViewProps, PaseoGhosttyTerminalViewSpec,
 };
 
 /// Keeps a [`TerminalSurface`] matching the node's props. Unmounting drops it,

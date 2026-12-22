@@ -11,15 +11,15 @@ mod view;
 
 use std::sync::{Arc, LazyLock};
 
-pub use module::GhosttyTerminalModule;
-pub use session::{ReportedModes, SessionRegistry, TerminalSession, Viewer};
-pub use surface::{TerminalSurface, WAKE_INTERVAL};
-pub use view::TerminalView;
+use module::GhosttyTerminalModule;
+use session::SessionRegistry;
+use view::TerminalView;
 
 rn_gpui_module::include_specs!();
 
-/// The sessions that the registered module and views share.
-pub fn shared_registry() -> &'static Arc<SessionRegistry> {
+/// The sessions that the registered module and views share. JS is the only way
+/// to change them, so that it hears about every input mode change.
+fn shared_registry() -> &'static Arc<SessionRegistry> {
     static REGISTRY: LazyLock<Arc<SessionRegistry>> = LazyLock::new(Arc::default);
     &REGISTRY
 }

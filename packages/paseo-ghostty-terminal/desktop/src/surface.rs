@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{div, rgb, Context, IntoElement, Render, Styled, Task, Window};
 
-use crate::{SessionRegistry, Viewer};
+use crate::session::{SessionRegistry, Viewer};
 
 /// The shortest time between two repaints of a view, however fast output arrives.
 pub const WAKE_INTERVAL: Duration = Duration::from_millis(4);
@@ -29,7 +29,12 @@ impl TerminalSurface {
                 cx.background_executor().timer(WAKE_INTERVAL).await;
                 // The repaint below covers anything that arrived meanwhile.
                 let _ = wakeups.try_recv();
-                if surface.update(cx, |_, cx| cx.notify()).is_err() {
+                let updated = surface.update(cx, |surface: &mut TerminalSurface, cx| {
+                    if surface.viewer.claim_repaint() {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
                     break;
                 }
             }
@@ -122,12 +127,27 @@ mod tests {
             settle(cx);
         }
         assert_eq!(repaints.get(), 0);
-        assert!(session.snapshot_stale());
+        assert!(cx.update(|cx| surface.read(cx).viewer().snapshot_stale()));
 
         cx.update(|cx| surface.read(cx).viewer().set_presented(true));
         settle(cx);
 
         assert_eq!(repaints.get(), 1);
-        assert!(!session.snapshot_stale());
+        assert!(!cx.update(|cx| surface.read(cx).viewer().snapshot_stale()));
+    }
+
+    #[gpui::test]
+    fn a_wakeup_still_pending_when_the_view_hides_does_not_repaint_it(cx: &mut TestAppContext) {
+        let (registry, surface, repaints) = surface(true, cx);
+
+        registry.get("a").unwrap().write(b"x");
+        cx.run_until_parked();
+        cx.update(|cx| surface.read(cx).viewer().set_presented(false));
+        settle(cx);
+        assert_eq!(repaints.get(), 0);
+
+        cx.update(|cx| surface.read(cx).viewer().set_presented(true));
+        settle(cx);
+        assert_eq!(repaints.get(), 1);
     }
 }

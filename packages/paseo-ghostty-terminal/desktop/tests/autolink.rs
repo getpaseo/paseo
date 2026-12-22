@@ -10,7 +10,6 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 use react_native_gpui::host_component;
-use rn_gpui_ghostty_terminal::shared_registry;
 use rn_gpui_module::{
     sink_calls, ArrayBuffer, EventEmitter, IntoValue, MethodKind, ModuleInstance, ModuleQueue,
     ModuleThread, SinkCall, Value,
@@ -60,29 +59,33 @@ fn one_package_registers_a_view_and_a_binary_module() {
 
     let paste = call("writeOutput", vec![session("a"), bytes(b"\x1b[?2004h")]);
     assert_eq!(paste.len(), 1);
-    assert!(paste[0].contains(r#"("sessionId", String("a"))"#));
-    assert!(paste[0].contains(r#"("bracketedPaste", Bool(true))"#));
+    assert!(matches!(field(&paste[0], "sessionId"), Value::String(id) if id == "a"));
+    assert!(matches!(
+        field(&paste[0], "bracketedPaste"),
+        Value::Bool(true)
+    ));
 
     assert!(call("replayBegin", vec![session("a")]).is_empty());
     assert!(call("replayData", vec![session("a"), bytes(b"\x1b[?1049h")]).is_empty());
     let replayed = call("replayEnd", vec![session("a")]);
     assert_eq!(replayed.len(), 1);
-    assert!(replayed[0].contains(r#"("alternateScreen", Bool(true))"#));
-    assert!(replayed[0].contains(r#"("bracketedPaste", Bool(false))"#));
+    assert!(matches!(
+        field(&replayed[0], "alternateScreen"),
+        Value::Bool(true)
+    ));
+    assert!(matches!(
+        field(&replayed[0], "bracketedPaste"),
+        Value::Bool(false)
+    ));
 
     call(
         "resize",
         vec![session("a"), Value::Number(100.0), Value::Number(30.0)],
     );
     call("setTheme", vec![session("a"), theme(0x10_2030)]);
-    let background = shared_registry().get("a").unwrap().background().unwrap();
-    assert_eq!(
-        (background.r, background.g, background.b),
-        (0x10, 0x20, 0x30)
-    );
+    call("clear", vec![session("a")]);
 
     call("destroySession", vec![session("a")]);
-    assert!(shared_registry().is_empty());
     // Output still in flight for a destroyed session is dropped.
     assert!(call("writeOutput", vec![session("a"), bytes(b"late")]).is_empty());
 }
@@ -118,7 +121,7 @@ fn config() -> Value {
 }
 
 /// The `onInputModeChange` payloads emitted since the last call, and no errors.
-fn mode_changes() -> Vec<String> {
+fn mode_changes() -> Vec<Value> {
     sink_calls()
         .into_iter()
         .map(|call| match call {
@@ -126,8 +129,16 @@ fn mode_changes() -> Vec<String> {
                 module: MODULE,
                 event,
                 value: Some(value),
-            } if event == "onInputModeChange" => format!("{value:?}"),
+            } if event == "onInputModeChange" => value,
             other => panic!("unexpected {other:?}"),
         })
         .collect()
+}
+
+fn field<'a>(payload: &'a Value, key: &str) -> &'a Value {
+    let Value::Object(entries) = payload else {
+        panic!("not an object: {payload:?}");
+    };
+    let entry = entries.iter().find(|(name, _)| name == key);
+    &entry.unwrap_or_else(|| panic!("no {key} in {payload:?}")).1
 }

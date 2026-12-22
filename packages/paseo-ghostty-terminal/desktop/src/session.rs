@@ -80,6 +80,7 @@ impl SessionRegistry {
         lock(&session.state).viewers.push(ViewerSlot {
             id: viewer,
             presented: false,
+            stale: true,
             wake,
         });
         drop(sessions);
@@ -94,10 +95,12 @@ impl SessionRegistry {
     }
 
     /// How many ids have a terminal or a viewer.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         lock(&self.sessions).len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -134,6 +137,21 @@ impl Viewer {
     pub fn set_presented(&self, presented: bool) {
         self.session.set_presented(self.id, presented);
     }
+
+    /// Whether a wakeup that has arrived should still repaint. The view may
+    /// have been hidden, or a replay started, since it was sent.
+    pub fn claim_repaint(&self) -> bool {
+        self.session.claim_repaint(self.id)
+    }
+
+    /// Whether the view was hidden when the terminal last changed.
+    #[cfg(test)]
+    pub fn snapshot_stale(&self) -> bool {
+        lock(&self.session.state)
+            .viewers
+            .iter()
+            .any(|viewer| viewer.id == self.id && viewer.stale)
+    }
 }
 
 impl Drop for Viewer {
@@ -150,37 +168,52 @@ pub struct TerminalSession {
 #[derive(Default)]
 struct State {
     terminal: Option<Terminal>,
-    replaying: bool,
-    snapshot_stale: bool,
+    replay: Option<Replay>,
     modes: ReportedModes,
     viewers: Vec<ViewerSlot>,
+}
+
+/// A replay that is rebuilding the terminal.
+#[derive(Clone, Copy)]
+struct Replay {
+    /// What views keep painting until it ends.
+    background: Option<Rgb>,
 }
 
 struct ViewerSlot {
     id: u64,
     presented: bool,
+    /// The view has a change to paint once it is shown.
+    stale: bool,
     wake: Sender<()>,
 }
 
-impl State {
-    /// Wakes the views the user can see, or remembers that nobody saw the change.
-    fn repaint(&mut self) {
-        let mut presented = self
-            .viewers
-            .iter()
-            .filter(|viewer| viewer.presented)
-            .peekable();
-        self.snapshot_stale = presented.peek().is_none();
-        for viewer in presented {
+impl ViewerSlot {
+    /// Wakes the view if the user can see it, or remembers that it missed a
+    /// change.
+    fn wake(&mut self) {
+        self.stale = !self.presented;
+        if self.presented {
             // Full means a wakeup is already on its way.
-            let _ = viewer.wake.try_send(());
+            let _ = self.wake.try_send(());
         }
+    }
+}
+
+impl State {
+    fn repaint(&mut self) {
+        self.viewers.iter_mut().for_each(ViewerSlot::wake);
+    }
+
+    fn live_background(&mut self) -> Option<Rgb> {
+        let frame = self.terminal.as_mut()?.frame().ok()?;
+        Some(frame.colors().background)
     }
 
     /// Shows a change, unless a replay is still building it up. Returns the
     /// input modes if the change moved them.
     fn publish(&mut self) -> Option<ReportedModes> {
-        if self.replaying {
+        if self.replay.is_some() {
             return None;
         }
         self.repaint();
@@ -201,16 +234,18 @@ impl TerminalSession {
     /// Resets the terminal and holds repaints until [`Self::replay_end`].
     pub fn replay_begin(&self) {
         let mut state = lock(&self.state);
-        let Some(terminal) = state.terminal.as_mut() else {
-            return;
-        };
-        terminal.reset();
-        state.replaying = true;
+        if state.replay.is_none() {
+            let background = state.live_background();
+            state.replay = Some(Replay { background });
+        }
+        if let Some(terminal) = state.terminal.as_mut() {
+            terminal.reset();
+        }
     }
 
     pub fn replay_end(&self) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
-        state.replaying = false;
+        state.replay = None;
         state.publish()
     }
 
@@ -231,13 +266,10 @@ impl TerminalSession {
     /// The color behind the text, or `None` without a terminal.
     pub fn background(&self) -> Option<Rgb> {
         let mut state = lock(&self.state);
-        let frame = state.terminal.as_mut()?.frame().ok()?;
-        Some(frame.colors().background)
-    }
-
-    /// Whether the latest change reached no view the user can see.
-    pub fn snapshot_stale(&self) -> bool {
-        lock(&self.state).snapshot_stale
+        match state.replay {
+            Some(replay) => replay.background,
+            None => state.live_background(),
+        }
     }
 
     #[cfg(test)]
@@ -260,7 +292,7 @@ impl TerminalSession {
     fn install(&self, terminal: Terminal) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
         state.terminal = Some(terminal);
-        state.replaying = false;
+        state.replay = None;
         state.publish()
     }
 
@@ -268,7 +300,7 @@ impl TerminalSession {
     fn close(&self) -> bool {
         let mut state = lock(&self.state);
         state.terminal = None;
-        state.replaying = false;
+        state.replay = None;
         state.modes = ReportedModes::default();
         state.repaint();
         state.viewers.is_empty()
@@ -283,13 +315,27 @@ impl TerminalSession {
 
     fn set_presented(&self, id: u64, presented: bool) {
         let mut state = lock(&self.state);
+        let replaying = state.replay.is_some();
         let Some(viewer) = state.viewers.iter_mut().find(|viewer| viewer.id == id) else {
             return;
         };
         viewer.presented = presented;
-        if presented && state.snapshot_stale && !state.replaying {
-            state.repaint();
+        if presented && viewer.stale && !replaying {
+            viewer.wake();
         }
+    }
+
+    fn claim_repaint(&self, id: u64) -> bool {
+        let mut state = lock(&self.state);
+        // The end of the replay wakes every view again.
+        if state.replay.is_some() {
+            return false;
+        }
+        let Some(viewer) = state.viewers.iter_mut().find(|viewer| viewer.id == id) else {
+            return false;
+        };
+        viewer.stale = !viewer.presented;
+        viewer.presented
     }
 }
 
@@ -352,14 +398,14 @@ pub(crate) mod tests {
         session.clear();
 
         assert!(wakeups.try_recv().is_err());
-        assert!(session.snapshot_stale());
+        assert!(viewer.snapshot_stale());
         session.write(b"\x1b]2;latest\x07");
         assert_eq!(title(&session), "latest");
 
         viewer.set_presented(true);
 
         assert!(wakeups.try_recv().is_ok());
-        assert!(!session.snapshot_stale());
+        assert!(!viewer.snapshot_stale());
     }
 
     #[test]
@@ -392,6 +438,24 @@ pub(crate) mod tests {
         assert_eq!(title(&session), "replayed");
         assert!(modes.alternate_screen);
         assert!(!modes.bracketed_paste);
+    }
+
+    #[test]
+    fn views_keep_their_background_until_a_replay_ends() {
+        let (_registry, session) = session();
+        let themed = |red| Palette {
+            background: Rgb { r: red, g: 0, b: 0 },
+            ..Palette::default()
+        };
+        session.set_palette(&themed(10)).unwrap();
+
+        session.replay_begin();
+        session.set_palette(&themed(20)).unwrap();
+        session.replay_begin();
+        assert_eq!(session.background(), Some(Rgb { r: 10, g: 0, b: 0 }));
+
+        session.replay_end();
+        assert_eq!(session.background(), Some(Rgb { r: 20, g: 0, b: 0 }));
     }
 
     #[test]

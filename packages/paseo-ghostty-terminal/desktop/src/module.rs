@@ -6,10 +6,10 @@ use std::sync::Arc;
 use paseo_ghostty_vt::{CharacterWidths, Palette, Rgb, TerminalOptions};
 use rn_gpui_module::{log_error, ArrayBuffer, ModuleError};
 
+use crate::session::{ReportedModes, SessionRegistry, TerminalSession};
 use crate::{
     shared_registry, InputModeChange, NativeGhosttyTerminalEvents, NativeGhosttyTerminalSpec,
-    ReportedModes, SessionConfig, SessionConfigCharacterWidths, SessionRegistry, TerminalPalette,
-    TerminalSession,
+    SessionConfig, SessionConfigCharacterWidths, TerminalPalette,
 };
 
 pub struct GhosttyTerminalModule {
@@ -145,4 +145,28 @@ fn palette(theme: &TerminalPalette) -> Result<Palette, ModuleError> {
 fn color(rgb: f64) -> Rgb {
     let [_, r, g, b] = (rgb as u32).to_be_bytes();
     Rgb { r, g, b }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_colors_are_read_as_rgb() {
+        let theme = TerminalPalette {
+            foreground: f64::from(0xff_ffff),
+            background: f64::from(0x10_2030),
+            cursor: f64::from(0xff_ffff),
+            ansi: vec![0.0; 16],
+        };
+
+        assert_eq!(
+            palette(&theme).unwrap().background,
+            Rgb {
+                r: 0x10,
+                g: 0x20,
+                b: 0x30
+            }
+        );
+    }
 }

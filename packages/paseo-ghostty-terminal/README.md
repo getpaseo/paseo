@@ -53,7 +53,8 @@ the program has set.
 - Pass output through `toExactArrayBuffer`. The module rejects a `Uint8Array`.
 - A view can mount before its session is created, and stays attached across a destroy and create.
 - A view with `presented` false is never repainted. Its terminal keeps taking output.
-- Nothing repaints between `replayBegin` and `replayEnd`.
+- Nothing repaints between `replayBegin` and `replayEnd`, and a view drawn meanwhile keeps its old
+  background.
 - The view paints only the terminal's background color.
 
 ## Test
