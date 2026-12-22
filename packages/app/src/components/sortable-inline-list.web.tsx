@@ -101,7 +101,7 @@ export function SortableInlineList<T>({
 
   const containerId = useId();
   return data.map((item, index) => {
-    const id = keyExtractor(item, index);
+    const id = ids[index]!;
     return (
       <SortableItem
         key={id}
