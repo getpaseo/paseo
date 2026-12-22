@@ -47,6 +47,7 @@ function createTerminalHost() {
   let surface: GhosttySurfaceProps | null = null;
   let selection = "";
   let creation = Promise.resolve();
+  let nextCreationError: Error | null = null;
 
   const record =
     (name: string) =>
@@ -75,6 +76,11 @@ function createTerminalHost() {
     native: {
       createSession: async (sessionId: string, config: SessionConfig) => {
         calls.push(["createSession", sessionId, config]);
+        if (nextCreationError) {
+          const error = nextCreationError;
+          nextCreationError = null;
+          throw error;
+        }
         const pending = creation;
         creation = Promise.resolve();
         await pending;
@@ -116,6 +122,9 @@ function createTerminalHost() {
         finish = resolve;
       });
       return () => finish();
+    },
+    failNextCreation(error: Error): void {
+      nextCreationError = error;
     },
     select(text: string) {
       selection = text;
@@ -277,6 +286,26 @@ describe("GPUI terminal emulator", () => {
       { cols: 90, rows: 30, shouldClaim: false, forceClaim: false },
     ]);
     expect(terminal.named("ready")).toEqual([{ streamKey: "two", isReady: true }]);
+  });
+
+  it("retries creating the terminal on the next size after a failure", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const terminal = mount();
+      terminal.host.failNextCreation(new Error("boom"));
+      await terminal.render();
+      await terminal.measure(80, 24);
+
+      expect(terminal.host.named("createSession")).toHaveLength(1);
+      expect(terminal.named("ready")).toEqual([]);
+
+      await terminal.measure(90, 30);
+
+      expect(terminal.host.named("createSession")).toHaveLength(2);
+      expect(terminal.named("ready")).toEqual([{ streamKey: "one", isReady: true }]);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it("resizes the terminal and claims the size only when asked", async () => {

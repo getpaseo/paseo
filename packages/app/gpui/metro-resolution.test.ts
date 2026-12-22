@@ -70,31 +70,6 @@ function createResolutionContext(
   };
 }
 
-/** The specifier of the default import that `file` assigns to `target`. */
-function importAssignedTo(file: string, target: string): string | undefined {
-  const source = ts.createSourceFile(
-    file,
-    readFileSync(file, "utf8"),
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  const imports = new Map<string, string>();
-  for (const statement of source.statements) {
-    if (ts.isImportDeclaration(statement) && statement.importClause?.name) {
-      const specifier = statement.moduleSpecifier as ts.StringLiteral;
-      imports.set(statement.importClause.name.text, specifier.text);
-    }
-    if (
-      ts.isExpressionStatement(statement) &&
-      ts.isBinaryExpression(statement.expression) &&
-      statement.expression.left.getText() === target
-    ) {
-      return imports.get(statement.expression.right.getText());
-    }
-  }
-  return undefined;
-}
-
 function loadAppMetroConfig(webPlatform?: string) {
   const previous = process.env.PASEO_WEB_PLATFORM;
   if (webPlatform === undefined) delete process.env.PASEO_WEB_PLATFORM;
@@ -212,6 +187,14 @@ const CASES = [
     gpui: path.join(APP_DIR, "src/keyboard/internal/conventions.gpui.ts"),
     native: path.join(APP_DIR, "src/keyboard/internal/conventions.ts"),
     web: path.join(APP_DIR, "src/keyboard/internal/conventions.web.ts"),
+  },
+  {
+    label: "focused text input",
+    origin: path.join(APP_DIR, "src/keyboard/index.ts"),
+    specifier: "./internal/focused-text-input",
+    gpui: path.join(APP_DIR, "src/keyboard/internal/focused-text-input.gpui.ts"),
+    native: path.join(APP_DIR, "src/keyboard/internal/focused-text-input.ts"),
+    web: path.join(APP_DIR, "src/keyboard/internal/focused-text-input.web.ts"),
   },
   {
     label: "shortcut platform",
@@ -538,19 +521,6 @@ describe("GPUI Metro platform rule", () => {
       resolve,
     };
   }
-
-  // Shared code asks `TextInput.State` which input has focus, so the adapter has to
-  // publish the module the runtime's own TextInput reports to, not a copy of it.
-  test("the GPUI Unistyles adapter publishes the runtime's focus state", () => {
-    const resolve = createDesktopResolver();
-    const adapter = path.join(GPUI_DIR, "adapters/unistyles-components.js");
-    const textInput = resolve(adapter, "react-native/Libraries/Components/TextInput/TextInput")!;
-
-    const published = importAssignedTo(adapter, "TextInput.State");
-
-    expect(published).toBeDefined();
-    expect(resolve(adapter, published!)).toBe(resolve(textInput, "./TextInputState"));
-  });
 
   test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
     const { visited, bareImports } = walkGpuiImportGraph(

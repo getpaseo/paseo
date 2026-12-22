@@ -145,10 +145,10 @@ pub fn is_app_shortcut(keystroke: &Keystroke, shortcuts: &[AppShortcut]) -> bool
 }
 
 macro_rules! typing_keys {
-    ($(($plain:literal, $shifted:literal, $code:literal, $key:ident),)*) => {
+    ($(($plain:literal $(| $shifted:literal)?, $code:literal, $key:ident),)*) => {
         fn typing_key(name: char) -> Option<PhysicalKey> {
             let (key, code, plain) = match name {
-                $($plain | $shifted => (Key::$key, $code, $plain),)*
+                $($plain $(| $shifted)? => (Key::$key, $code, $plain),)*
                 _ => return None,
             };
             Some(PhysicalKey {
@@ -162,25 +162,25 @@ macro_rules! typing_keys {
 }
 
 typing_keys! {
-    ('a', 'A', "KeyA", A), ('b', 'B', "KeyB", B), ('c', 'C', "KeyC", C),
-    ('d', 'D', "KeyD", D), ('e', 'E', "KeyE", E), ('f', 'F', "KeyF", F),
-    ('g', 'G', "KeyG", G), ('h', 'H', "KeyH", H), ('i', 'I', "KeyI", I),
-    ('j', 'J', "KeyJ", J), ('k', 'K', "KeyK", K), ('l', 'L', "KeyL", L),
-    ('m', 'M', "KeyM", M), ('n', 'N', "KeyN", N), ('o', 'O', "KeyO", O),
-    ('p', 'P', "KeyP", P), ('q', 'Q', "KeyQ", Q), ('r', 'R', "KeyR", R),
-    ('s', 'S', "KeyS", S), ('t', 'T', "KeyT", T), ('u', 'U', "KeyU", U),
-    ('v', 'V', "KeyV", V), ('w', 'W', "KeyW", W), ('x', 'X', "KeyX", X),
-    ('y', 'Y', "KeyY", Y), ('z', 'Z', "KeyZ", Z),
-    ('0', ')', "Digit0", DIGIT_0), ('1', '!', "Digit1", DIGIT_1),
-    ('2', '@', "Digit2", DIGIT_2), ('3', '#', "Digit3", DIGIT_3),
-    ('4', '$', "Digit4", DIGIT_4), ('5', '%', "Digit5", DIGIT_5),
-    ('6', '^', "Digit6", DIGIT_6), ('7', '&', "Digit7", DIGIT_7),
-    ('8', '*', "Digit8", DIGIT_8), ('9', '(', "Digit9", DIGIT_9),
-    ('`', '~', "Backquote", BACKQUOTE), ('-', '_', "Minus", MINUS),
-    ('=', '+', "Equal", EQUAL), ('[', '{', "BracketLeft", BRACKET_LEFT),
-    (']', '}', "BracketRight", BRACKET_RIGHT), ('\\', '|', "Backslash", BACKSLASH),
-    (';', ':', "Semicolon", SEMICOLON), ('\'', '"', "Quote", QUOTE),
-    (',', '<', "Comma", COMMA), ('.', '>', "Period", PERIOD), ('/', '?', "Slash", SLASH),
+    ('a', "KeyA", A), ('b', "KeyB", B), ('c', "KeyC", C),
+    ('d', "KeyD", D), ('e', "KeyE", E), ('f', "KeyF", F),
+    ('g', "KeyG", G), ('h', "KeyH", H), ('i', "KeyI", I),
+    ('j', "KeyJ", J), ('k', "KeyK", K), ('l', "KeyL", L),
+    ('m', "KeyM", M), ('n', "KeyN", N), ('o', "KeyO", O),
+    ('p', "KeyP", P), ('q', "KeyQ", Q), ('r', "KeyR", R),
+    ('s', "KeyS", S), ('t', "KeyT", T), ('u', "KeyU", U),
+    ('v', "KeyV", V), ('w', "KeyW", W), ('x', "KeyX", X),
+    ('y', "KeyY", Y), ('z', "KeyZ", Z),
+    ('0' | ')', "Digit0", DIGIT_0), ('1' | '!', "Digit1", DIGIT_1),
+    ('2' | '@', "Digit2", DIGIT_2), ('3' | '#', "Digit3", DIGIT_3),
+    ('4' | '$', "Digit4", DIGIT_4), ('5' | '%', "Digit5", DIGIT_5),
+    ('6' | '^', "Digit6", DIGIT_6), ('7' | '&', "Digit7", DIGIT_7),
+    ('8' | '*', "Digit8", DIGIT_8), ('9' | '(', "Digit9", DIGIT_9),
+    ('`' | '~', "Backquote", BACKQUOTE), ('-' | '_', "Minus", MINUS),
+    ('=' | '+', "Equal", EQUAL), ('[' | '{', "BracketLeft", BRACKET_LEFT),
+    (']' | '}', "BracketRight", BRACKET_RIGHT), ('\\' | '|', "Backslash", BACKSLASH),
+    (';' | ':', "Semicolon", SEMICOLON), ('\'' | '"', "Quote", QUOTE),
+    (',' | '<', "Comma", COMMA), ('.' | '>', "Period", PERIOD), ('/' | '?', "Slash", SLASH),
 }
 
 pub fn physical_key(name: &str) -> Option<PhysicalKey> {

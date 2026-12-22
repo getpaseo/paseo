@@ -171,6 +171,7 @@ export class TerminalSession {
         theme: this.options.currentTheme(),
       });
     } catch (error) {
+      if (attempt === this.attempt) this.status = "none";
       console.error("[terminal] could not create a native terminal", error);
       return;
     }
