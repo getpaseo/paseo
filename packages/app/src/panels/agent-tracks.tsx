@@ -14,6 +14,7 @@ import { AgentHeartbeatsTrack } from "@/schedules/agent-heartbeats-track";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
   useArchiveFinishedSubagents,
+  useArchiveProviderSubagent,
   useArchiveSubagent,
   useDetachSubagent,
   useSubagentSheetTab,
@@ -21,9 +22,10 @@ import {
 } from "@/subagents";
 import { ParentAgentPill } from "@/subagents/parent";
 import { SubagentsTrack } from "@/subagents/track";
+import { isInOtherWorkspace } from "@/subagents/workspace-meta";
 import type { TodoEntry } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openPreferredWorkspaceTarget } from "@/workspace-tabs/open-beside";
 import { openComposerChanges } from "@/workspace-tabs/open-supporting-view";
 
@@ -35,16 +37,14 @@ import { openComposerChanges } from "@/workspace-tabs/open-supporting-view";
  * transcript. Each pill owns its action while tab placement stays behind the workspace boundary.
  */
 export const AgentTracks = memo(function AgentTracks({
-  serverId,
-  workspaceId,
   agentId,
   parentAgentId,
 }: {
-  serverId: string;
-  workspaceId: string;
   agentId: string;
   parentAgentId: string | null;
 }): ReactElement {
+  const { workspace, tabId } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
   const tasks = useSessionStore((state): TodoEntry[] | undefined =>
     state.sessions[serverId]?.agentTasks.get(agentId),
@@ -54,7 +54,6 @@ export const AgentTracks = memo(function AgentTracks({
     parentAgentId: agentId,
     rows: subagentRows,
   });
-  const { tabId } = usePaneContext();
   const backgroundWorkSummary = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
@@ -76,23 +75,23 @@ export const AgentTracks = memo(function AgentTracks({
   );
   const isCompact = useIsCompactFormFactor();
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
-  const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
   const canDetachSubagents = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentDetach === true,
   );
   const archiveSubagent = useArchiveSubagent();
+  const archiveProviderSubagent = useArchiveProviderSubagent(serverId);
   const detachSubagent = useDetachSubagent();
   const openSubagentTarget = useCallback(
     (target: WorkspaceTabTarget) => {
       openPreferredWorkspaceTarget({
-        workspaceKey,
+        workspaceKey: workspace.key,
         target,
         source: "subagents",
         preferences: openInSidePane,
         parentTabId: tabId,
       });
     },
-    [openInSidePane, tabId, workspaceKey],
+    [openInSidePane, tabId, workspace.key],
   );
   const handleOpenSubagent = useCallback(
     ({ serverId: targetServerId, agentId: subagentId }: AgentAddress) => {
@@ -100,8 +99,12 @@ export const AgentTracks = memo(function AgentTracks({
       const agent = session?.agents.get(subagentId) ?? session?.agentDetails.get(subagentId);
       // A subagent in another workspace lives in that workspace's tabs.
       if (
-        targetServerId !== serverId ||
-        (agent?.workspaceId && agent.workspaceId !== workspaceId)
+        isInOtherWorkspace({
+          serverId,
+          workspaceId,
+          rowServerId: targetServerId,
+          rowWorkspaceId: agent?.workspaceId,
+        })
       ) {
         navigateToAgent({ serverId: targetServerId, agentId: subagentId });
         return;
@@ -120,18 +123,15 @@ export const AgentTracks = memo(function AgentTracks({
     },
     [openSubagentTarget],
   );
-  const sheetTabFor = useSubagentSheetTab(workspaceKey, tabId);
+  const sheetTabFor = useSubagentSheetTab(workspace.key, tabId);
   const trackViewportRef = useRef<View | null>(null);
   const handleOpenChanges = useCallback(() => {
-    if (!workspaceKey) {
-      return;
-    }
     openComposerChanges({
       isCompact,
-      workspaceKey,
+      workspaceKey: workspace.key,
       preferences: openInSidePane,
     });
-  }, [isCompact, openInSidePane, workspaceKey]);
+  }, [isCompact, openInSidePane, workspace.key]);
 
   return (
     <ComposerTrackBar trackViewportRef={trackViewportRef}>
@@ -145,11 +145,13 @@ export const AgentTracks = memo(function AgentTracks({
       <AgentTaskList tasks={tasks} />
       <SubagentsTrack
         serverId={serverId}
+        workspaceId={workspaceId}
         rows={subagentRows}
         onOpenSubagent={handleOpenSubagent}
         onOpenProviderSubagent={handleOpenProviderSubagent}
         sheetTabFor={sheetTabFor}
         onArchiveSubagent={archiveSubagent}
+        onArchiveProviderSubagent={archiveProviderSubagent}
         onArchiveFinished={archiveFinishedSubagents.archiveFinished}
         archiveFinishedStatus={archiveFinishedSubagents.status}
         onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}

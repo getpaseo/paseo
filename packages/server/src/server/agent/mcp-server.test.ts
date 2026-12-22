@@ -1,15 +1,14 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { AgentRunState, ForegroundPromptStart } from "./agent-run-state.js";
 import {
-  createFinishSubscriptions,
-  createFinishObservation,
-  createJsonFinishSubscriptionStore,
-  type FinishSubscriptionStore,
-  type FinishSubscriptions,
-  type FinishSubscription,
-} from "./finish-subscriptions/index.js";
+  createAgentSubscriptions,
+  createMemoryAgentSubscriptionStore,
+  createSubscriptionObservation,
+  type AgentSubscriptionStore,
+  type AgentSubscriptions,
+} from "./agent-subscriptions/index.js";
 import type { AgentMessageDelivery } from "./agent-messages/index.js";
 import { createTestAgentMessages } from "../test-utils/agent-messages.js";
-import { type PromptDispatchDisposition } from "./agent-prompt.js";
 import { parseAgentMessage, parseAgentMessages } from "./agent-messages/index.js";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -19,7 +18,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { realpathSync } from "node:fs";
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve as resolvePath } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { z } from "zod";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -28,7 +27,9 @@ import { WorkspaceInspectPayloadSchema } from "./discovery-projections.js";
 import { PaseoToolInputError } from "./tools/types.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { ensureAgentLoaded } from "./agent-loading.js";
+import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
+import { AgentProjector } from "./agent-projections.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
@@ -74,7 +75,10 @@ import {
   createPaseoWorktreeWorkflow,
   type CreatePaseoWorktreeWorkflowFn,
 } from "../worktree-session.js";
+import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import { createTestRegistries } from "../test-fixtures/reconciliation-registries.js";
 import { WorkspaceGitServiceImpl } from "../workspace-git-service.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import { WorkspaceAutoName } from "../workspace-auto-name.js";
 import { createGitMutationService } from "../session/git-mutation/git-mutation-service.js";
 import type { GeneratedWorkspaceName } from "../worktree-branch-name-generator.js";
@@ -88,7 +92,6 @@ import { MutableDaemonConfigSchema, type AgentProfile } from "@getpaseo/protocol
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "../browser-tools/broker.js";
 import type { BrowserToolsResponsePayload } from "../browser-tools/errors.js";
-import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 
 const REPO_CWD = resolvePath("/tmp/repo");
 const TARGET_CWD = resolvePath("/tmp/target");
@@ -139,12 +142,12 @@ interface RegisteredMcpToolWithHandler extends RegisteredMcpTool {
   }>;
 }
 
-const subscriptionServices: FinishSubscriptions[] = [];
+const subscriptionServices: AgentSubscriptions[] = [];
 afterEach(async () => {
   for (const service of subscriptionServices.splice(0)) await service.close();
 });
-const serverSubscriptionRecords = new WeakMap<object, Map<string, FinishSubscription>>();
-const serverSubscriptions = new WeakMap<object, FinishSubscriptions>();
+const serverSubscriptionStores = new WeakMap<object, AgentSubscriptionStore>();
+const serverSubscriptions = new WeakMap<object, AgentSubscriptions>();
 const serverDeliveries = new WeakMap<object, AgentMessageDelivery>();
 const toolDeliveries = new WeakMap<object, AgentMessageDelivery>();
 
@@ -253,6 +256,7 @@ interface TestDeps {
 }
 
 function buildAgentManagerSpies() {
+  const getAgent = vi.fn();
   return {
     createAgent: vi.fn(),
     waitForAgentEvent: vi.fn().mockResolvedValue({
@@ -260,30 +264,37 @@ function buildAgentManagerSpies() {
       permission: null,
       lastMessage: null,
     }),
-    setAgentMode: vi.fn().mockResolvedValue(undefined),
-    setAgentModel: vi.fn().mockResolvedValue(undefined),
-    setAgentThinkingOption: vi.fn().mockResolvedValue(undefined),
-    setAgentOptions: vi.fn().mockResolvedValue(undefined),
+    applyAgentConfig: vi.fn().mockResolvedValue(null),
     setLabels: vi.fn().mockResolvedValue(undefined),
     setTitle: vi.fn().mockResolvedValue(undefined),
     updateAgentMetadata: vi.fn().mockResolvedValue(undefined),
     archiveAgent: vi.fn().mockResolvedValue({ archivedAt: new Date().toISOString() }),
     notifyAgentState: vi.fn(),
-    getAgent: vi.fn(),
+    getAgent,
+    getActiveCaller: vi.fn().mockReturnValue(null),
     getAgentBackgroundWorkSummary: vi.fn().mockReturnValue(undefined),
+    listAgentBackgroundWork: vi.fn().mockReturnValue([]),
     getAgentWaitingOn: vi.fn().mockReturnValue(0),
+    getAgentLocalWaitingOn: vi.fn().mockReturnValue(0),
+    getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
-    resumeAgentFromPersistence: vi.fn(),
+    loadAgentFromRecord: vi.fn(),
     hasStoredHistory: vi.fn().mockResolvedValue(false),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
     getPluginTools: () => [],
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
+    resolveCapabilitiesFor: () => null,
+    ensureAgentInitialized: createTestEnsureAgentInitialized(getAgent),
+    ensureInteractiveSession: vi.fn(async (agentId: string) => getAgent(agentId)),
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
     hasPendingTurnWork: vi.fn().mockReturnValue(false),
+    hasPendingWakeup: vi.fn().mockReturnValue(false),
     wasTurnNotificationOnly: vi.fn().mockReturnValue(false),
+    isRunTriggeredOnlyByNotificationFrom: vi.fn().mockReturnValue(false),
+    wasTurnTriggeredOnlyByNotificationFrom: vi.fn().mockReturnValue(false),
     canSteer: vi.fn().mockReturnValue(false),
     hasPendingPermissions: () => false,
     steerOrReplaceActiveTurn: async () => ({ status: "inactive" as const }),
@@ -697,6 +708,10 @@ class BoundaryProviderSnapshotManagerFake {
     return [];
   }
 
+  public peek(): { modes: [] } {
+    return { modes: [] };
+  }
+
   public hasProvider(): boolean {
     return false;
   }
@@ -848,10 +863,12 @@ function createPaseoWorktreeForMcpTest(options: {
     isDirectory: async () => true,
     logger: createTestLogger(),
   });
+  const projectConfigStore = createTestProjectConfigStore();
   const workspaceAutoName = new WorkspaceAutoName({
     agentManager: buildAgentManagerSpies() as unknown as AgentManager,
     workspaceRegistry,
     workspaceGitService,
+    projectConfigStore,
     providerSnapshotManager: createOpenCodeManager().manager,
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: createGitMutationService({
@@ -891,6 +908,7 @@ function createPaseoWorktreeForMcpTest(options: {
         sessionLogger: createTestLogger(),
         terminalManager: null,
         scriptRuntimeStore: null,
+        projectConfigStore,
         getDaemonTcpPort: null,
         getDaemonTcpHost: null,
         onScriptsChanged: null,
@@ -905,8 +923,15 @@ function createPaseoWorktreeForMcpTest(options: {
 
 // Typed in-memory workspace port for catalogue tests without workspace setup.
 async function createAgentMcpServer(
-  options: Parameters<typeof createAgentMcpServerWithDependencies>[0],
-  subscriptionStore?: FinishSubscriptionStore,
+  options: Omit<
+    Parameters<typeof createAgentMcpServerWithDependencies>[0],
+    "projectConfigStore"
+  > & {
+    projectConfigStore?: Parameters<
+      typeof createAgentMcpServerWithDependencies
+    >[0]["projectConfigStore"];
+  },
+  subscriptionStore?: AgentSubscriptionStore,
   schedule?: (delayMs: number, callback: () => void) => () => void,
   /** Another caller's server on the same daemon: shares its message delivery and subscriptions. */
   daemonOf?: object,
@@ -914,26 +939,25 @@ async function createAgentMcpServer(
   const messages =
     (daemonOf && serverDeliveries.get(daemonOf)) ||
     createTestAgentMessages({ ...options, schedule });
-  const records = new Map<string, FinishSubscription>();
+  const store =
+    (daemonOf && serverSubscriptionStores.get(daemonOf)) ||
+    subscriptionStore ||
+    createMemoryAgentSubscriptionStore();
   const existingSubscriptions = daemonOf && serverSubscriptions.get(daemonOf);
   const subscriptions =
     existingSubscriptions ||
-    createFinishSubscriptions({
-      store: subscriptionStore ?? {
-        list: async () => [...records.values()],
-        put: async (record) => {
-          records.set(record.id, record);
-        },
-        remove: async (id) => {
-          records.delete(id);
-        },
-      },
+    createAgentSubscriptions({
+      store,
       messages: () => messages,
       callerIsActive: async (id) => !(await options.agentStorage.get(id))?.archivedAt,
       serverId: options.serverId ?? "self",
       logger: options.logger,
-      ...createFinishObservation({
+      ...createSubscriptionObservation({
         ...options,
+        agentProjector: new AgentProjector({
+          agentManager: options.agentManager,
+          providerSnapshotManager: options.providerSnapshotManager,
+        }),
         waitForResume: async () => {},
         messages: () => messages,
         serverId: options.serverId ?? "self",
@@ -943,10 +967,22 @@ async function createAgentMcpServer(
         },
       }),
     });
-  if (!existingSubscriptions) subscriptionServices.push(subscriptions);
+  if (!existingSubscriptions) {
+    subscriptionServices.push(subscriptions);
+    await subscriptions.start();
+    if (typeof options.agentManager.setAwaitedAgents === "function") {
+      options.agentManager.setAwaitedAgents(subscriptions);
+    }
+    if (typeof options.agentManager.setAgentDetachedCallback === "function") {
+      options.agentManager.setAgentDetachedCallback((agentId) =>
+        subscriptions.onAgentDetached(agentId),
+      );
+    }
+  }
   const server = await createAgentMcpServerWithDependencies({
     agentMessages: () => messages,
-    finishSubscriptions: () => subscriptions,
+    agentSubscriptions: () => subscriptions,
+    projectConfigStore: createTestProjectConfigStore(),
     workspaceRegistry: {
       get: async () => null,
       listActive: async () => [],
@@ -954,13 +990,42 @@ async function createAgentMcpServer(
     },
     ...options,
   });
-  serverSubscriptionRecords.set(server, records);
+  serverSubscriptionStores.set(server, store);
   serverSubscriptions.set(server, subscriptions);
   serverDeliveries.set(server, messages);
   return server;
 }
 
 describe("bundled Paseo skill", () => {
+  it("keeps agent launch examples independent of provider models and modes", async () => {
+    const skill = await readFile(
+      new URL("../../../../../skills/paseo/SKILL.md", import.meta.url),
+      "utf8",
+    );
+    const lines = skill.split("\n");
+    const createAgent = lines.find((line) => line.startsWith("**`create_agent`**"));
+    expect(createAgent).toContain("<provider>/<model>");
+    expect(createAgent).not.toMatch(/[\w.-]+\/[\w.-]+/);
+    const commands = lines.filter((line) => line.startsWith("paseo run "));
+    const launches = commands.map((command) => {
+      expect(command).not.toMatch(/--(?:mode|model)(?:=|\s)/);
+      const providers = [...command.matchAll(/--provider(?:=|\s+)(\S+)/g)];
+      expect(providers).toHaveLength(1);
+      const provider = providers[0]?.[1];
+      expect(provider).toBeOneOf(["<provider>", "<provider>/<model>"]);
+      return { provider, command };
+    });
+    const existing = expect.stringContaining("--workspace <workspace-id>");
+    const worktree = expect.stringContaining("--new-workspace worktree");
+    expect(launches).toEqual(
+      expect.arrayContaining([
+        { provider: "<provider>/<model>", command: existing },
+        { provider: "<provider>/<model>", command: worktree },
+        { provider: "<provider>", command: existing },
+      ]),
+    );
+  });
+
   it("documents only advertised create_workspace input names", async () => {
     const server = await createAgentMcpServer({
       agentManager: new BoundaryAgentManagerFake() as AgentManager,
@@ -996,6 +1061,59 @@ describe("bundled Paseo skill", () => {
         ),
       ]);
       expect(documentedInputs.filter((name) => !advertisedNamesAndValues.has(name))).toEqual([]);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("materializes the same profile fields that list_profiles advertises", async () => {
+    const server = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake() as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      logger: createTestLogger(),
+    });
+    const client = await connectInMemoryMcpClient(server);
+
+    try {
+      const skill = await readFile(
+        new URL("../../../../../skills/paseo/SKILL.md", import.meta.url),
+        "utf8",
+      );
+      const section = skill.split("Materialize the selected profile into the call:")[1]!;
+      const bullets = section.split(/\r?\n\r?\n/)[1]!;
+      const { tools } = await client.listTools();
+      const tool = tools.find((entry) => entry.name === "list_profiles")!;
+      const expected = [
+        ["provider", "model", "provider/model", "provider"],
+        ["modeId", "settings.modeId"],
+        ["thinkingOptionId", "settings.thinkingOptionId"],
+        ["systemPrompt", "settings.systemPrompt"],
+        ["options", "settings.features"],
+      ];
+      const instructions = tool.description!.split("create_agent")[1]!.split(/\.\s/)[0]!;
+      const mappingFields = (clause: string) =>
+        [...clause.matchAll(/`([^`]+)`/g)]
+          .map((match) => match[1]!.replace(/^create_agent\./, ""))
+          .filter((field) => field !== "profile");
+      for (const clauses of [instructions.split(","), bullets.split(/\r?\n/)]) {
+        const mappings = clauses.map(mappingFields);
+        expect(mappings).toHaveLength(expected.length);
+        expect(mappings).toEqual(expect.arrayContaining(expected));
+      }
+      // Every `settings.X` destination must be a setting create_agent accepts.
+      const createAgent = tools.find((entry) => entry.name === "create_agent")!;
+      const settingsSchema = (
+        createAgent.inputSchema.properties as Record<
+          string,
+          { properties?: Record<string, unknown> }
+        >
+      ).settings;
+      const accepted = Object.keys(settingsSchema?.properties ?? {});
+      const destinations = [...bullets.matchAll(/`settings\.([a-zA-Z]+)`/g)].map((m) => m[1]!);
+      for (const destination of destinations) expect(accepted).toContain(destination);
     } finally {
       await client.close();
       await server.close();
@@ -1637,6 +1755,54 @@ describe("create_agent MCP tool", () => {
   });
   const ensureWorkspaceForCreate = async () => "workspace-created";
 
+  it("advertises the provider/model format without recommending a fixed model", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      ensureWorkspaceForCreate,
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+
+    try {
+      const { tools } = await client.listTools();
+      const createAgent = tools.find((tool) => tool.name === "create_agent");
+      expect(createAgent).toMatchObject({
+        description: expect.stringContaining("<provider>/<model>"),
+        inputSchema: {
+          properties: {
+            provider: { description: expect.stringContaining("<provider>/<model>") },
+          },
+          required: expect.arrayContaining(["provider"]),
+        },
+      });
+      expect(createAgent?.description).not.toContain("gpt-5.4");
+      expect(JSON.stringify(createAgent?.inputSchema.properties?.provider)).not.toContain(
+        "list_models",
+      );
+      expect(JSON.stringify(createAgent?.inputSchema.properties?.provider)).not.toContain(
+        "gpt-5.4",
+      );
+
+      for (const provider of ["codex", "codex/"]) {
+        const result = await client.callTool({
+          name: "create_agent",
+          arguments: { title: "Test worker", provider, initialPrompt: "Reply OK." },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.content).toEqual([
+          { type: "text", text: expect.stringContaining("<provider>/<model>") },
+        ]);
+        expect(JSON.stringify(result.content)).not.toContain("gpt-5.4");
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("requires a concise title no longer than 60 characters", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const server = await createAgentMcpServer({
@@ -1737,7 +1903,7 @@ describe("create_agent MCP tool", () => {
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
       expect.objectContaining({ cwd: existingCwd }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      expect.objectContaining({ workspaceId: "workspace-created", background: false }),
     );
   });
 
@@ -1880,7 +2046,7 @@ describe("create_agent MCP tool", () => {
         cwd: existingCwd,
       }),
       undefined,
-      { workspaceId: "wks_existing", background: false },
+      expect.objectContaining({ workspaceId: "wks_existing", background: false }),
     );
   });
 
@@ -1924,7 +2090,7 @@ describe("create_agent MCP tool", () => {
         providerOptions: { fast_mode: true },
       }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      expect.objectContaining({ workspaceId: "workspace-created", background: false }),
     );
   });
 
@@ -2120,7 +2286,7 @@ describe("create_agent MCP tool", () => {
         title: "Fix auth bug",
       }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      expect.objectContaining({ workspaceId: "workspace-created", background: false }),
     );
   });
 
@@ -2155,7 +2321,7 @@ describe("create_agent MCP tool", () => {
         title: "Fix auth",
       }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      expect.objectContaining({ workspaceId: "workspace-created", background: false }),
     );
   });
 
@@ -2196,11 +2362,11 @@ describe("create_agent MCP tool", () => {
         thinkingOptionId: "think-hard",
       }),
       undefined,
-      {
+      expect.objectContaining({
         labels: { source: "mcp" },
         workspaceId: "workspace-created",
         background: false,
-      },
+      }),
     );
   });
 
@@ -2227,6 +2393,7 @@ describe("create_agent MCP tool", () => {
         },
       },
       workspaceGitService,
+      projectConfigStore: createTestProjectConfigStore(),
       providerSnapshotManager: createOpenCodeManager().manager,
       readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
       gitMutation: createGitMutationService({
@@ -2302,7 +2469,10 @@ describe("create_agent MCP tool", () => {
           title: "Directory agent",
         }),
         undefined,
-        { workspaceId: "workspace-directory-auto-title", background: false },
+        expect.objectContaining({
+          workspaceId: "workspace-directory-auto-title",
+          background: false,
+        }),
       );
       expect(workspaceRecords.get("workspace-directory-auto-title")).toMatchObject({
         title: "Directory Workspace Title",
@@ -2340,6 +2510,8 @@ describe("create_agent MCP tool", () => {
         getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
+        invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
 
       const server = await createAgentMcpServer({
@@ -2353,7 +2525,7 @@ describe("create_agent MCP tool", () => {
         }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
         logger,
       });
@@ -2548,6 +2720,8 @@ describe("create_agent MCP tool", () => {
         getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
+        invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
       const archiveWorkspaceRecord = vi.fn(async () => undefined);
       const emitWorkspaceUpdatesForWorkspaceIds = vi.fn(async () => undefined);
@@ -2562,8 +2736,9 @@ describe("create_agent MCP tool", () => {
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
+        projectConfigStore: createTestProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-tool-worktree"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2591,18 +2766,22 @@ describe("create_agent MCP tool", () => {
         listActiveWorkspaces.mockResolvedValueOnce([]);
       });
       workspaceGitService.getSnapshot.mockClear();
+      workspaceGitService.invalidateWorktrees.mockClear();
+      workspaceGitService.scheduleRefreshForCwd.mockClear();
 
       await archiveTool.handler({
         workspaceId: "ws-archive-tool-worktree",
       });
 
-      expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(repoDir, {
-        force: true,
-        reason: "archive-worktree",
-      });
+      expect(workspaceGitService.getSnapshot).not.toHaveBeenCalled();
+      expect(workspaceGitService.invalidateWorktrees).toHaveBeenCalledTimes(1);
+      expect(workspaceGitService.scheduleRefreshForCwd).toHaveBeenCalledWith(repoDir);
       expect(archiveWorkspaceRecord).toHaveBeenCalledWith(
         "ws-archive-tool-worktree",
         expect.any(String),
+        expect.objectContaining({
+          caller: expect.objectContaining({ account: expect.objectContaining({ id: "system" }) }),
+        }),
       );
       expect(markWorkspaceArchiving).toHaveBeenCalledWith(
         ["ws-archive-tool-worktree"],
@@ -2657,9 +2836,10 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
       const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
+        invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
       const archivedWorkspaceIds: string[] = [];
       let activeWorkspaces: Array<{
@@ -2680,8 +2860,9 @@ describe("create_agent MCP tool", () => {
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
+        projectConfigStore: createTestProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-A"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2758,10 +2939,10 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
       const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
         invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
       const archivedWorkspaceIds: string[] = [];
       const activeWorkspaces: Array<{
@@ -2783,8 +2964,9 @@ describe("create_agent MCP tool", () => {
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
+        projectConfigStore: createTestProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-blocked"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2858,9 +3040,10 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
       const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
+        invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
       const server = await createAgentMcpServer({
         agentManager,
@@ -2870,8 +3053,9 @@ describe("create_agent MCP tool", () => {
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
+        projectConfigStore: createTestProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-mcp"),
         listActiveWorkspaces: vi.fn(async () => []),
         archiveWorkspaceRecord: vi.fn(async () => undefined),
@@ -3314,10 +3498,153 @@ describe("create_agent MCP tool", () => {
       background: true,
     });
     expect(created.structuredContent.workspaceId).toBe("ws-background");
-    expect(createCalls).toEqual([{ cwd: process.cwd(), context: { background: true } }]);
+    expect(createCalls).toEqual([
+      {
+        cwd: process.cwd(),
+        context: expect.objectContaining({ background: true }),
+      },
+    ]);
 
     const listed = await registeredTool(server, "list_workspaces").handler({});
     expect(listed.structuredContent.workspaces).toEqual([]);
+  });
+
+  it("creates a projectless managed workspace with isolation managed and validates forbidden flags", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const managedCalls: Array<{ title?: string | null; metadata?: Record<string, unknown> }> = [];
+    const managedWorkspace = createPersistedWorkspaceRecord({
+      workspaceId: "wks_managed12345678",
+      projectId: null,
+      cwd: "/tmp/paseo-home/workspaces/wks_managed12345678",
+      kind: "directory",
+      isPaseoOwnedDirectory: true,
+      displayName: "Standalone task",
+      title: "Standalone task",
+      createdAt: "2026-07-17T00:00:00.000Z",
+      updatedAt: "2026-07-17T00:00:00.000Z",
+    });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      workspaceRegistry: {
+        get: vi.fn(async () => managedWorkspace),
+        listActive: vi.fn(async () => [managedWorkspace]),
+        upsert: vi.fn(async () => undefined),
+      },
+      createManagedDirectoryWorkspace: async (input) => {
+        managedCalls.push({ title: input.title, metadata: input.metadata });
+        return {
+          ...managedWorkspace,
+          metadata: input.metadata ?? {},
+        };
+      },
+      logger,
+    });
+
+    await expect(
+      invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+        isolation: "managed",
+        path: process.cwd(),
+      }),
+    ).rejects.toThrow("path cannot be set when isolation is managed");
+
+    await expect(
+      invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+        isolation: "managed",
+        projectId: "proj-1",
+      }),
+    ).rejects.toThrow("projectId cannot be set when isolation is managed");
+
+    await expect(
+      invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+        isolation: "managed",
+        mode: "branch-off",
+      }),
+    ).rejects.toThrow("Worktree options require isolation worktree");
+
+    const created = await invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+      isolation: "managed",
+      title: "Standalone work",
+      metadata: { notes: "kept" },
+    });
+    expect(managedCalls).toEqual([{ title: "Standalone work", metadata: { notes: "kept" } }]);
+    expect(created.structuredContent).toMatchObject({
+      workspaceId: "wks_managed12345678",
+      projectId: null,
+      cwd: "/tmp/paseo-home/workspaces/wks_managed12345678",
+      isolation: "managed",
+      kind: "directory",
+      metadata: { notes: "kept" },
+    });
+  });
+
+  it("does not fabricate a PersistedProjectRecord when create_workspace isolation local runs inside a projectless managed directory", async () => {
+    const tempHome = realpathSync(await mkdtemp(join(tmpdir(), "mcp-projectless-local-")));
+    try {
+      const { agentManager, agentStorage } = createTestDeps();
+      const { projects, projectRegistry, workspaceRegistry } = createTestRegistries();
+      const provisioning = createWorkspaceProvisioningService({
+        paseoHome: tempHome,
+        unarchiveWorkspaceAgents: async () => {},
+        workspaceRegistry,
+        projectRegistry,
+        workspaceGitService: {
+          getCheckout: async (cwd) => ({
+            cwd,
+            isGit: false,
+            currentBranch: null,
+            remoteUrl: null,
+            worktreeRoot: null,
+            isPaseoOwnedWorktree: false,
+            mainRepoRoot: null,
+          }),
+          getSnapshot: vi.fn(),
+        } as unknown as Pick<WorkspaceGitService, "getCheckout" | "getSnapshot">,
+        isDirectory: async () => true,
+        logger,
+      });
+      const managed = await provisioning.createWorkspaceForManagedDirectory({
+        title: "Projectless caller",
+      });
+      const baseGetAgent = agentManager.getAgent.bind(agentManager);
+      vi.spyOn(agentManager, "getAgent").mockImplementation((id) =>
+        id === "agent-caller"
+          ? ({
+              id: "agent-caller",
+              cwd: managed.cwd,
+              workspaceId: managed.workspaceId,
+            } as ManagedAgent)
+          : baseGetAgent(id),
+      );
+
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        workspaceRegistry,
+        projectRegistry,
+        callerAgentId: "agent-caller",
+        createDirectoryWorkspace: (cwd, title, projectId, context) =>
+          provisioning.createWorkspaceForDirectory(cwd, title, projectId, context),
+        logger,
+      });
+
+      const created = await invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+        isolation: "local",
+        title: "Sibling inside managed dir",
+      });
+      expect(created.structuredContent).toMatchObject({
+        projectId: null,
+        cwd: managed.cwd,
+        isolation: "managed",
+        kind: "directory",
+      });
+      expect(projects.size).toBe(0);
+      expect(await projectRegistry.list()).toEqual([]);
+    } finally {
+      await rm(tempHome, { recursive: true, force: true });
+    }
   });
 
   it("accepts custom provider IDs in create_agent input validation", async () => {
@@ -3388,14 +3715,14 @@ describe("create_agent MCP tool", () => {
         cwd: subdir,
       }),
       undefined,
-      {
+      expect.objectContaining({
         labels: {
           [PARENT_AGENT_ID_LABEL]: "voice-agent",
           source: "voice",
         },
         workspaceId: "wks_voice",
         background: false,
-      },
+      }),
     );
     await rm(baseDir, { recursive: true, force: true });
   });
@@ -3433,11 +3760,11 @@ describe("create_agent MCP tool", () => {
     expect(parsed.data).toMatchObject({
       relationship: { kind: "subagent" },
       workspace: { kind: "current" },
-      notifyOnFinish: true,
     });
+    expect(parsed.data).not.toHaveProperty("notifyOnFinish");
   });
 
-  it("returns notify-on-finish guidance for caller-created agents", async () => {
+  it("returns durable subscription guidance for caller-created attached agents", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const parentAgent = {
       id: "parent-agent",
@@ -3478,10 +3805,140 @@ describe("create_agent MCP tool", () => {
       initialPrompt: "Do work",
     });
 
-    expect(response.structuredContent.guidance).toBe(
-      "You will get notified when the created agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.",
-    );
+    expect(response.structuredContent).toMatchObject({
+      detached: false,
+      subscribed: true,
+      guidance: expect.stringContaining("durable subscription"),
+    });
   });
+
+  const subscribedCallerCases = [
+    { callerCanSteer: true, expected: "Do not poll for status", forbidden: "current turn ends" },
+    { callerCanSteer: false, expected: "current turn ends", forbidden: "Do not poll for status" },
+  ];
+
+  async function createSubscribedCallerServer(callerCanSteer: boolean) {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.canSteer.mockReturnValue(callerCanSteer);
+    const parentAgent = {
+      id: "parent-agent",
+      config: {},
+      cwd: existingCwd,
+      workspaceId: "wks_parent",
+      provider: "codex",
+      currentModeId: "full-access",
+    } as ManagedAgent;
+    const childAgent = {
+      id: "child-agent",
+      cwd: existingCwd,
+      lifecycle: "running",
+      currentModeId: null,
+      availableModes: [],
+      config: { title: "Child" },
+    } as ManagedAgent;
+    spies.agentManager.getAgent.mockImplementation((agentId: string) => {
+      if (agentId === "parent-agent") return parentAgent;
+      if (agentId === "child-agent") return childAgent;
+      return null;
+    });
+    spies.agentManager.createAgent.mockResolvedValue(childAgent);
+    return createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+  }
+
+  it.each(subscribedCallerCases)(
+    "create_agent tells a subscribed caller who can steer: $callerCanSteer how to wait",
+    async ({ callerCanSteer, expected, forbidden }) => {
+      const server = await createSubscribedCallerServer(callerCanSteer);
+
+      const response = await registeredTool(server, "create_agent").handler({
+        ...subagentCurrentWorkspace(),
+        title: "Child",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+      });
+
+      const guidance = (response.structuredContent as { guidance: string }).guidance;
+      expect(guidance).toContain(expected);
+      expect(guidance).not.toContain(forbidden);
+    },
+  );
+
+  it.each(subscribedCallerCases)(
+    "send_agent_prompt tells a subscribed caller who can steer: $callerCanSteer how to wait",
+    async ({ callerCanSteer, expected, forbidden }) => {
+      const server = await createSubscribedCallerServer(callerCanSteer);
+      await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+        agentId: "child-agent",
+      });
+
+      const response = await invokeToolWithParsedInput(
+        registeredTool(server, "send_agent_prompt"),
+        { agentId: "child-agent", prompt: "Follow up" },
+      );
+
+      const guidance = (response.structuredContent as { guidance: string }).guidance;
+      expect(guidance).toContain(expected);
+      expect(guidance).not.toContain(forbidden);
+    },
+  );
+
+  it.each(subscribedCallerCases)(
+    "send_agent_prompt to a connected host tells a subscribed caller who can steer: $callerCanSteer how to wait",
+    async ({ callerCanSteer, expected, forbidden }) => {
+      const { agentManager, agentStorage, spies } = createTestDeps();
+      spies.agentManager.canSteer.mockReturnValue(callerCanSteer);
+      spies.agentManager.getAgent.mockImplementation((agentId: string) =>
+        agentId === "parent-agent"
+          ? ({
+              id: "parent-agent",
+              config: {},
+              cwd: existingCwd,
+              workspaceId: "wks_parent",
+              provider: "codex",
+              currentModeId: "full-access",
+            } as ManagedAgent)
+          : null,
+      );
+      const hostClient = {
+        fetchAgent: async () => ({ agent: { id: "remote-agent", status: "running" } }),
+        sendMessage: async () => ({ deliveryStatus: "queued", guidance: "Queued." }),
+      } as unknown as DaemonClient;
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: "parent-agent",
+        serverId: "self",
+        hosts: () => ({
+          directory: async () => ({ self: { serverId: "self", label: "Self" }, hosts: [] }),
+          use: (_serverId, action) => action(hostClient),
+        }),
+        logger,
+      });
+      await serverSubscriptions.get(server)!.subscribe({
+        subscriberAgentId: "parent-agent",
+        targetAgentId: "remote-agent",
+        targetServerId: "srv_remote",
+        boundToParent: false,
+        initialState: { kind: "created" },
+      });
+
+      const response = await invokeToolWithParsedInput(
+        registeredTool(server, "send_agent_prompt"),
+        { agentId: "remote-agent", prompt: "Follow up", serverId: "srv_remote" },
+      );
+
+      const guidance = (response.structuredContent as { guidance: string }).guidance;
+      expect(guidance).toContain(expected);
+      expect(guidance).not.toContain(forbidden);
+    },
+  );
 
   it("notifies the caller when a created child finishes its initial turn before the turn start returns", async () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-create-fast-child-"));
@@ -3583,13 +4040,13 @@ describe("create_agent MCP tool", () => {
         cwd: existingCwd,
       }),
       undefined,
-      {
+      expect.objectContaining({
         labels: {
           source: "handoff",
         },
         workspaceId: "wks_parent",
         background: false,
-      },
+      }),
     );
   });
 
@@ -3645,13 +4102,13 @@ describe("create_agent MCP tool", () => {
         providerOptions: { fast_mode: true },
       }),
       undefined,
-      {
+      expect.objectContaining({
         labels: {
           [PARENT_AGENT_ID_LABEL]: "parent-agent",
         },
         workspaceId: "wks_parent",
         background: false,
-      },
+      }),
     );
   });
 
@@ -3787,10 +4244,12 @@ describe("create_agent MCP tool", () => {
     });
     expect(configArg.mcpServers).toBeUndefined();
     expect(agentIdArg).toBeUndefined();
-    expect(optionsArg).toEqual({
-      workspaceId: "workspace-created",
-      background: false,
-    });
+    expect(optionsArg).toEqual(
+      expect.objectContaining({
+        workspaceId: "workspace-created",
+        background: false,
+      }),
+    );
   });
 
   it("rejects an explicit mode that is not valid for the target provider", async () => {
@@ -3867,7 +4326,7 @@ describe("create_agent MCP tool", () => {
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
       expect.objectContaining({ modeId: "dynamic" }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      expect.objectContaining({ workspaceId: "workspace-created", background: false }),
     );
   });
 
@@ -3906,7 +4365,7 @@ describe("create_agent MCP tool", () => {
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
       expect.objectContaining({ modeId: "build", providerOptions: { auto_accept: true } }),
       undefined,
-      { workspaceId: "workspace-created", background: false },
+      expect.objectContaining({ workspaceId: "workspace-created", background: false }),
     );
   });
 
@@ -4389,6 +4848,14 @@ describe("send_agent_prompt MCP tool", () => {
     },
     { agentScoped: false, behavior: undefined, steering: "accepted", outcome: "replaced" },
     { agentScoped: false, behavior: "steer", steering: "accepted", outcome: "steered" },
+    {
+      agentScoped: false,
+      behavior: "queue",
+      steering: "accepted",
+      applied: "queue",
+      outcome: "queued",
+      guidance: "A separate steer or interrupt sends its own prompt and leaves this prompt queued.",
+    },
   ] as const)(
     "$behavior from agent-scoped=$agentScoped to a working agent (steering: $steering) is $outcome",
     async (scenario) => {
@@ -4422,7 +4889,6 @@ describe("send_agent_prompt MCP tool", () => {
         await invokeToolWithParsedInput(tool, {
           agentId: child.id,
           prompt: "Original work",
-          notifyOnFinish: false,
         });
         const session = client.sessions[1]!;
         const originalTurn = manager.getAgent(child.id)!.activeTurnId;
@@ -4431,12 +4897,11 @@ describe("send_agent_prompt MCP tool", () => {
           {
             agentId: child.id,
             prompt: "New message",
-            notifyOnFinish: false,
             ...(behavior ? { activeTurnBehavior: behavior } : {}),
           },
           outcome !== "queued",
         );
-        if (agentScoped) {
+        if ("applied" in scenario) {
           expect(response.structuredContent).toMatchObject({
             success: true,
             deliveryStatus: "queued",
@@ -4519,7 +4984,6 @@ describe("send_agent_prompt MCP tool", () => {
           arguments: {
             agentId: recipient.id,
             prompt: "Start work",
-            notifyOnFinish: false,
             activeTurnBehavior,
           },
         });
@@ -4572,7 +5036,6 @@ describe("send_agent_prompt MCP tool", () => {
         {
           agentId: child.id,
           prompt: "Start work",
-          notifyOnFinish: false,
         },
       );
       expect(response.structuredContent).toMatchObject({
@@ -4588,14 +5051,9 @@ describe("send_agent_prompt MCP tool", () => {
     }
   });
 
-  it.each([
-    { rejected: false, priorNotification: false },
-    { rejected: false, priorNotification: true },
-    { rejected: true, priorNotification: false },
-    { rejected: true, priorNotification: true },
-  ])(
-    "keeps completion tied to queued dispatch acknowledgement (rejected: $rejected, prior notification: $priorNotification)",
-    async ({ rejected, priorNotification }) => {
+  it.each([{ rejected: false }, { rejected: true }])(
+    "keeps subscribed completion tied to queued dispatch acknowledgement (rejected: $rejected)",
+    async ({ rejected }) => {
       const workdir = await mkdtemp(join(tmpdir(), "mcp-queued-ack-"));
       const storage = new AgentStorage(join(workdir, "agents"), logger);
       const options: HeldTurnOptions = {};
@@ -4624,7 +5082,10 @@ describe("send_agent_prompt MCP tool", () => {
         await sendMcpAndAwaitDispatch(mcpClient, server, {
           agentId: child.id,
           prompt: "Original work",
-          notifyOnFinish: priorNotification,
+        });
+        await mcpClient.callTool({
+          name: "subscribe_agent",
+          arguments: { agentId: child.id },
         });
         const session = client.sessions[1]!;
         const release = session.holdTurnStart();
@@ -4636,12 +5097,12 @@ describe("send_agent_prompt MCP tool", () => {
             agentId: child.id,
             prompt: "New message",
             activeTurnBehavior: "queue",
-            notifyOnFinish: true,
           },
         });
         expect(response.structuredContent).toMatchObject({
           success: true,
           deliveryStatus: "queued",
+          subscribed: true,
         });
         const dispatch = serverDeliveries
           .get(server)!
@@ -4659,20 +5120,33 @@ describe("send_agent_prompt MCP tool", () => {
             : { items: [] },
         );
         if (rejected) {
-          // The sender's report waits until the held message reaches the child.
-          expect(client.sessions[0]!.prompts).toHaveLength(0);
+          // A durable subscriber receives the start error once while the message stays held,
+          // and receives finished once the recovery turn completes.
+          await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(1), {
+            timeout: 5000,
+          });
+          expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
+            source: { kind: "agent-notification", agentId: child.id, event: "errored" },
+          });
+          expect(client.sessions[0]!.prompts[0]).toContain("Error: Start rejected");
           await sendMcpAndAwaitDispatch(mcpClient, server, {
             agentId: child.id,
             prompt: "Recovery",
-            notifyOnFinish: false,
+          });
+          await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(2), {
+            timeout: 5000,
+          });
+          expect(parseAgentMessage(client.sessions[0]!.prompts[1])).toMatchObject({
+            source: { kind: "agent-notification", agentId: child.id, event: "finished" },
+          });
+        } else {
+          await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(1), {
+            timeout: 5000,
+          });
+          expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
+            source: { kind: "agent-notification", agentId: child.id, event: "finished" },
           });
         }
-        await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(1), {
-          timeout: 5000,
-        });
-        expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
-          source: { kind: "agent-notification", agentId: child.id, event: "finished" },
-        });
       } finally {
         await mcpClient?.close();
         await removeAgentStateDir(manager, storage, workdir);
@@ -4680,93 +5154,58 @@ describe("send_agent_prompt MCP tool", () => {
     },
   );
 
-  it.each([
-    [false, true],
-    [true, false],
-    [false, false],
-    [true, true],
-  ])(
-    "overlapping follow-ups notify once (first accepted: %s, second accepted: %s)",
-    async (firstAccepted, secondAccepted) => {
-      const workdir = await mkdtemp(join(tmpdir(), "mcp-send-behavior-"));
-      const storage = new AgentStorage(join(workdir, "agents"), logger);
-      const client = new HeldTurnAgentClient("codex", true, {
-        steerResult: "accepted",
-        finishDuringSteer: false,
-        rejectSteer: true,
+  it("overlapping subscribe_agent calls and follow-up prompts notify once", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-send-behavior-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new HeldTurnAgentClient("codex", true, {
+      steerResult: "accepted",
+      finishDuringSteer: false,
+      rejectSteer: true,
+    });
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    let mcpClient: Client | undefined;
+    try {
+      const parent = await manager.createAgent({ provider: "codex", cwd: existingCwd }, undefined, {
+        workspaceId: "wks_parent",
       });
-      const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
-      let mcpClient: Client | undefined;
-      try {
-        const parent = await manager.createAgent(
-          { provider: "codex", cwd: existingCwd },
-          undefined,
-          {
-            workspaceId: "wks_parent",
-          },
-        );
-        const child = await manager.createAgent(
-          { provider: "codex", cwd: existingCwd },
-          undefined,
-          {
-            workspaceId: "wks_parent",
-          },
-        );
-        const server = await createAgentMcpServer({
-          agentManager: manager,
-          agentStorage: storage,
-          callerAgentId: parent.id,
-          providerSnapshotManager: createOpenCodeManager().manager,
-          logger,
-        });
-        mcpClient = await connectInMemoryMcpClient(server);
-        const send = (input: Record<string, unknown>) =>
-          sendMcpAndAwaitDispatch(mcpClient!, server, input);
-        await send({
-          agentId: child.id,
-          prompt: "Original work",
-          notifyOnFinish: true,
-        });
-        let firstResolve!: (result: PromptDispatchDisposition | false) => void;
-        let secondResolve!: (result: PromptDispatchDisposition | false) => void;
-        const first = new Promise<PromptDispatchDisposition | false>((resolve) => {
-          firstResolve = resolve;
-        });
-        const second = new Promise<PromptDispatchDisposition | false>((resolve) => {
-          secondResolve = resolve;
-        });
-        for (const dispatchResult of [first, second]) {
-          const registration = await serverSubscriptions
-            .get(server)!
-            .register({ childAgentId: child.id, callerAgentId: parent.id }, true);
-          void dispatchResult.then((result) => {
-            if (result) registration.accept();
-            else void registration.reject();
-            return undefined;
-          });
-        }
-        firstResolve(firstAccepted ? "steered" : false);
-        await first;
-        secondResolve(secondAccepted ? "steered" : false);
-        await second;
-        client.sessions[1]!.finishTurn();
-        await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(1));
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        expect(client.sessions[0]!.prompts).toHaveLength(1);
-        expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
-          source: { kind: "agent-notification", agentId: child.id, event: "finished" },
-        });
-      } finally {
-        await mcpClient?.close();
-        await removeAgentStateDir(manager, storage, workdir);
-      }
-    },
-  );
+      const child = await manager.createAgent({ provider: "codex", cwd: existingCwd }, undefined, {
+        workspaceId: "wks_parent",
+      });
+      const server = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        callerAgentId: parent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+      mcpClient = await connectInMemoryMcpClient(server);
+      const send = (input: Record<string, unknown>) =>
+        sendMcpAndAwaitDispatch(mcpClient!, server, input);
+      await send({
+        agentId: child.id,
+        prompt: "Original work",
+      });
+      await Promise.all([
+        mcpClient.callTool({ name: "subscribe_agent", arguments: { agentId: child.id } }),
+        mcpClient.callTool({ name: "subscribe_agent", arguments: { agentId: child.id } }),
+      ]);
+      client.sessions[1]!.finishTurn();
+      await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(client.sessions[0]!.prompts).toHaveLength(1);
+      expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
+        source: { kind: "agent-notification", agentId: child.id, event: "finished" },
+      });
+    } finally {
+      await mcpClient?.close();
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
 
   const logger = createTestLogger();
   const existingCwd = process.cwd();
 
-  it("defaults agent-scoped prompts to background finish notifications", async () => {
+  it("leaves subscriptions untouched on send_agent_prompt and reports accurate subscribed status", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const parentAgent = {
       id: "parent-agent",
@@ -4807,22 +5246,32 @@ describe("send_agent_prompt MCP tool", () => {
     if (!parsed.success) {
       throw new Error("Expected caller send_agent_prompt input to parse");
     }
-    expect(parsed.data).toMatchObject({
-      notifyOnFinish: true,
+    expect(parsed.data).not.toHaveProperty("notifyOnFinish");
+    expect(parsed.data).not.toHaveProperty("subscribe");
+
+    const unsubscribedResponse = await tool.handler(parsed.data as Record<string, unknown>);
+    expect(unsubscribedResponse.structuredContent).toMatchObject({
+      deliveryStatus: "queued",
+      subscribed: false,
     });
+    expect(unsubscribedResponse.structuredContent.guidance).toContain("subscribe_agent");
+    expect(await serverSubscriptionStores.get(server)!.list()).toHaveLength(0);
 
-    const response = await tool.handler(parsed.data as Record<string, unknown>);
-
-    expect(response.structuredContent).toMatchObject({ deliveryStatus: "queued" });
-    expect(serverSubscriptionRecords.get(server)!.size).toBe(1);
-    await serverDeliveries
-      .get(server)!
-      .waitForDispatch("child-agent", new AbortController().signal);
-    expect(serverSubscriptionRecords.get(server)!.size).toBe(1);
-    expect(response.structuredContent.guidance).toContain("You will get notified");
+    await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+      agentId: "child-agent",
+    });
+    const subscribedResponse = await tool.handler(parsed.data as Record<string, unknown>);
+    expect(subscribedResponse.structuredContent).toMatchObject({
+      deliveryStatus: "queued",
+      subscribed: true,
+    });
+    expect(subscribedResponse.structuredContent.guidance).toContain(
+      "You are subscribed to this agent",
+    );
+    expect(await serverSubscriptionStores.get(server)!.list()).toHaveLength(1);
   });
 
-  it("acknowledges top-level prompts without a completion wait", async () => {
+  it("acknowledges top-level prompts without creating a subscription", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockReturnValue({
       id: "child-agent",
@@ -4849,56 +5298,11 @@ describe("send_agent_prompt MCP tool", () => {
     if (!parsed.success) {
       throw new Error("Expected top-level send_agent_prompt input to parse");
     }
-    expect(parsed.data).toMatchObject({
-      notifyOnFinish: false,
-    });
+    expect(parsed.data).not.toHaveProperty("notifyOnFinish");
 
     await tool.handler(parsed.data as Record<string, unknown>);
 
-    expect(serverSubscriptionRecords.get(server)!.size).toBe(0);
-    expect(spies.agentManager.waitForAgentEvent).not.toHaveBeenCalled();
-  });
-
-  it("allows agent-scoped callers to opt out of finish notifications", async () => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    const parentAgent = {
-      id: "parent-agent",
-      config: {},
-      cwd: existingCwd,
-      workspaceId: "wks_parent",
-      provider: "codex",
-      currentModeId: "full-access",
-    } as ManagedAgent;
-    const childAgent = {
-      id: "child-agent",
-      cwd: existingCwd,
-      lifecycle: "idle",
-      currentModeId: null,
-      availableModes: [],
-      config: { title: "Child" },
-    } as ManagedAgent;
-    spies.agentManager.getAgent.mockImplementation((agentId: string) => {
-      if (agentId === "parent-agent") return parentAgent;
-      if (agentId === "child-agent") return childAgent;
-      return null;
-    });
-
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      providerSnapshotManager: createOpenCodeManager().manager,
-      callerAgentId: "parent-agent",
-      logger,
-    });
-
-    const tool = registeredTool(server, "send_agent_prompt");
-    await invokeToolWithParsedInput(tool, {
-      agentId: "child-agent",
-      prompt: "Follow up",
-      notifyOnFinish: false,
-    });
-
-    expect(serverSubscriptionRecords.get(server)!.size).toBe(0);
+    expect(await serverSubscriptionStores.get(server)!.list()).toHaveLength(0);
     expect(spies.agentManager.waitForAgentEvent).not.toHaveBeenCalled();
   });
 
@@ -4940,10 +5344,12 @@ describe("send_agent_prompt MCP tool", () => {
         await invokeToolWithParsedInput(tool, {
           agentId: child.id,
           prompt: "Old task",
-          notifyOnFinish: false,
         });
         childClient.sessions[0]!.failTurn("Old task failed");
         await vi.waitFor(() => expect(agentManager.getAgent(child.id)?.lifecycle).toBe("error"));
+        await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+          agentId: child.id,
+        });
         const unsubscribe = agentManager.subscribe(
           (event) => {
             if (
@@ -5019,7 +5425,9 @@ describe("send_agent_prompt MCP tool", () => {
         await invokeToolWithParsedInput(tool, {
           agentId: child.id,
           prompt: "Ongoing task",
-          notifyOnFinish: false,
+        });
+        await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+          agentId: child.id,
         });
         if (scenario !== "startup_failure") {
           const response = await invokeToolWithParsedInput(
@@ -5060,17 +5468,25 @@ describe("send_agent_prompt MCP tool", () => {
             held: true,
             items: [{ text: "Replacement task", state: "queued" }],
           });
-          expect(parentClient.sessions[0]!.prompts).toHaveLength(0);
-          // The next message carries the held one, so its sender hears about that turn.
+          // Durable subscriber is notified of the start failure without losing the subscription.
+          await vi.waitFor(() => {
+            expect(parentClient.sessions[0]!.prompts.join("\n")).toContain(
+              "Error: Requested turn could not start",
+            );
+          });
+          // The next message carries the held one, and the durable subscription reports its completion.
           await invokeToolWithParsedInput(tool, {
             agentId: child.id,
             prompt: "Recovery",
-            notifyOnFinish: false,
           });
           expect(String(childClient.sessions[0]!.prompts.at(-1))).toContain("Replacement task");
           expect(String(childClient.sessions[0]!.prompts.at(-1))).toContain("Recovery");
           childClient.sessions[0]!.finishTurn("Recovered");
-          await vi.waitFor(() => expect(parentClient.sessions[0]!.prompts).toHaveLength(1));
+          await vi.waitFor(() => {
+            const combined = parentClient.sessions[0]!.prompts.join("\n");
+            expect(combined).toContain("finished.");
+            expect(combined).toContain("Recovered");
+          });
         }
       } finally {
         await removeAgentStateDir(agentManager, storage, workdir);
@@ -5108,6 +5524,9 @@ describe("send_agent_prompt MCP tool", () => {
         logger,
       });
       const tool = registeredTool(server, "send_agent_prompt");
+      await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+        agentId: child.id,
+      });
 
       const pending = invokeToolWithParsedInput(tool, {
         agentId: child.id,
@@ -5116,7 +5535,8 @@ describe("send_agent_prompt MCP tool", () => {
       const response = await pending;
       expect(response.structuredContent).toMatchObject({
         deliveryStatus: "queued",
-        guidance: expect.stringContaining("You will get notified"),
+        subscribed: true,
+        guidance: expect.stringContaining("You are subscribed to this agent"),
       });
       expect(response.structuredContent).not.toHaveProperty("lastMessage");
 
@@ -5230,6 +5650,9 @@ describe("send_agent_prompt MCP tool", () => {
         logger,
       });
       const tool = registeredTool(server, "send_agent_prompt");
+      await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+        agentId: child.id,
+      });
       const childSession = childClient.sessions[0]!;
       const acknowledgeTurnStart = childSession.holdTurnStart();
 
@@ -5291,6 +5714,9 @@ describe("send_agent_prompt MCP tool", () => {
         callerAgentId: parent.id,
         providerSnapshotManager: createOpenCodeManager().manager,
         logger,
+      });
+      await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+        agentId: child.id,
       });
       let finished = false;
       const unsubscribe = agentManager.subscribe(
@@ -5422,7 +5848,7 @@ describe("message order for one recipient", () => {
     ) {
       return invokeToolWithParsedInput(
         agentSend,
-        { agentId: recipient.id, prompt, notifyOnFinish: false, activeTurnBehavior },
+        { agentId: recipient.id, prompt, activeTurnBehavior },
         awaitDispatch,
       );
     }
@@ -5775,19 +6201,18 @@ describe("finish notifications for a child that ends its turn with work pending"
     };
   }
 
-  it("reports the turn end now with its background task, and again when the task wakes the child", async () => {
+  it("holds settled finish while a background task is active, notifies when settled, and stays durable for later turns", async () => {
     const context = await setup();
-    const { workdir, storage, agentManager, server, createChild, parentPrompts } = context;
+    const { workdir, storage, agentManager, parent, server, createChild, parentPrompts } = context;
     try {
       const child = await createChild(server, "Builder");
       child.session.pendingWakeup = true;
       child.session.publishBackgroundWork([{ id: "build", description: "npm run build" }]);
       child.session.finishTurn("WAITING for the build");
-      // The task can run for as long as the child lives, so the parent hears this turn now.
-      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
-      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (Builder) finished.`);
-      expect(parentPrompts()[0]).toContain("WAITING for the build");
-      expect(parentPrompts()[0]).toContain("It still has background work that will wake it.");
+      // Child still has active background work: stays waiting, parent is NOT prematurely notified.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(parentPrompts()).toHaveLength(0);
+      expect(agentManager.getAgentWaitingOn(parent.id)).toBe(1);
 
       // Claude publishes the empty roster before the turn its task notification starts.
       child.session.publishBackgroundWork([]);
@@ -5796,26 +6221,26 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.pendingWakeup = false;
       child.session.finishTurn("FINAL: done");
 
-      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
-      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) finished.`);
-      expect(parentPrompts()[1]).toContain("FINAL: done");
-      expect(parentPrompts()[1]).not.toContain("It still has");
-      expect(parseAgentMessage(parentPrompts()[1]!)).toMatchObject({
+      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
+      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (Builder) finished.`);
+      expect(parentPrompts()[0]).toContain("FINAL: done");
+      expect(parseAgentMessage(parentPrompts()[0]!)).toMatchObject({
         source: { kind: "agent-notification", agentId: child.id, event: "finished" },
       });
+      expect(agentManager.getAgentWaitingOn(parent.id)).toBe(0);
 
-      // A turn after the child settled, as a person starts in the app, reports nothing.
+      // Durable subscription remains active for later autonomous turns.
       child.session.startAutonomousTurn();
-      child.session.finishTurn("Unrelated later work");
-      await vi.waitFor(() => expect(agentManager.getAgent(child.id)?.lifecycle).toBe("idle"));
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(parentPrompts()).toHaveLength(2);
+      child.session.finishTurn("Follow-up work");
+      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
+      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) finished.`);
+      expect(parentPrompts()[1]).toContain("Follow-up work");
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
   });
 
-  it("sends the final finish when the background task stops without another turn", async () => {
+  it("sends settled finish when the background task stops without another turn and stays durable", async () => {
     const context = await setup();
     const { workdir, storage, agentManager, server, createChild, parentPrompts } = context;
     try {
@@ -5823,23 +6248,20 @@ describe("finish notifications for a child that ends its turn with work pending"
       child.session.pendingWakeup = true;
       child.session.publishBackgroundWork([{ id: "server", description: "dev server" }]);
       child.session.finishTurn("Started the dev server");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(parentPrompts()).toHaveLength(0);
+
+      child.session.pendingWakeup = false;
+      child.session.publishBackgroundWork([]);
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
       expect(parentPrompts()[0]).toContain(`Agent ${child.id} (Builder) finished.`);
       expect(parentPrompts()[0]).toContain("Started the dev server");
 
-      child.session.pendingWakeup = false;
-      child.session.publishBackgroundWork([]);
-      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
-      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Builder) finished.`);
-      expect(parentPrompts()[1]).toContain("Started the dev server");
-      expect(parentPrompts()[1]).not.toContain("It still has");
-
-      // The subscription ended there: a later turn reports nothing.
+      // Durable subscription stays active for subsequent turns.
       child.session.startAutonomousTurn();
-      child.session.finishTurn("Unrelated later work");
-      await vi.waitFor(() => expect(agentManager.getAgent(child.id)?.lifecycle).toBe("idle"));
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(parentPrompts()).toHaveLength(2);
+      child.session.finishTurn("Later turn");
+      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
+      expect(parentPrompts()[1]).toContain("Later turn");
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
@@ -5867,8 +6289,9 @@ describe("finish notifications for a child that ends its turn with work pending"
     }
   });
 
-  it("a change-request watch does not hold the child's finish notification", async () => {
-    const { workdir, storage, agentManager, server, createChild, parentPrompts } = await setup();
+  it("a change-request watch holds the child's finish notification until the watch clears", async () => {
+    const { workdir, storage, agentManager, parent, server, createChild, parentPrompts } =
+      await setup();
     try {
       const child = await createChild(server, "PR Watcher");
       agentManager.setDaemonBackgroundWork({
@@ -5883,16 +6306,26 @@ describe("finish notifications for a child that ends its turn with work pending"
       });
       expect(agentManager.getAgentWaitingOn(child.id)).toBe(1);
       child.session.finishTurn("Done; watching the PR");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(parentPrompts()).toHaveLength(0);
+      expect(agentManager.getAgentWaitingOn(parent.id)).toBe(1);
+
+      agentManager.removeDaemonBackgroundWork({
+        agentId: child.id,
+        namespace: "change-request-watch",
+        id: "https://github.com/owner/repo/pull/42",
+      });
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
       expect(parentPrompts()[0]).toContain(`Agent ${child.id} (PR Watcher) finished.`);
+      expect(agentManager.getAgentWaitingOn(parent.id)).toBe(0);
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
   });
 
-  it("reports a helper's turn end while it waits on its own child, then its final reply", async () => {
+  it("holds a helper's settled finish while it waits on its own child, then notifies once settled", async () => {
     const context = await setup();
-    const { workdir, storage, agentManager, server, createChild, parentPrompts } = context;
+    const { workdir, storage, agentManager, parent, server, createChild, parentPrompts } = context;
     try {
       const helper = await createChild(server, "Helper");
       const helperServer = await createAgentMcpServer(
@@ -5909,9 +6342,10 @@ describe("finish notifications for a child that ends its turn with work pending"
       );
       const sub = await createChild(helperServer, "Sub helper");
       helper.session.finishTurn("Waiting for my helper");
-      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
-      expect(parentPrompts()[0]).toContain(`Agent ${helper.id} (Helper) finished.`);
-      expect(parentPrompts()[0]).toContain("It still has agents it is waiting on.");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(parentPrompts()).toHaveLength(0);
+      expect(agentManager.getAgentWaitingOn(helper.id)).toBe(1);
+      expect(agentManager.getAgentWaitingOn(parent.id)).toBe(1);
 
       sub.session.finishTurn("SUB RESULT");
       // The sub helper's finish starts the helper's next turn.
@@ -5920,10 +6354,10 @@ describe("finish notifications for a child that ends its turn with work pending"
       await vi.waitFor(() => expect(agentManager.getAgent(helper.id)?.lifecycle).toBe("running"));
       helper.session.finishTurn("HELPER FINAL");
 
-      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
-      expect(parentPrompts()[1]).toContain(`Agent ${helper.id} (Helper) finished.`);
-      expect(parentPrompts()[1]).toContain("HELPER FINAL");
-      expect(parentPrompts()[1]).not.toContain("It still has");
+      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
+      expect(parentPrompts()[0]).toContain(`Agent ${helper.id} (Helper) finished.`);
+      expect(parentPrompts()[0]).toContain("HELPER FINAL");
+      expect(agentManager.getAgentWaitingOn(parent.id)).toBe(0);
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
@@ -5936,15 +6370,15 @@ describe("finish notifications for a child that ends its turn with work pending"
       const child = await createChild(server, "Planner");
       child.session.pendingWakeup = true;
       child.session.finishTurn("Waiting for research");
-      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
-      expect(parentPrompts()[0]).toContain("Waiting for research");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(parentPrompts()).toHaveLength(0);
 
       child.session.startAutonomousTurn();
       child.session.pendingWakeup = false;
       child.session.requestPermission("plan-approval");
-      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
-      expect(parentPrompts()[1]).toContain("needs permission");
-      expect(parentPrompts()[1]).toContain("plan-approval");
+      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
+      expect(parentPrompts()[0]).toContain("needs permission");
+      expect(parentPrompts()[0]).toContain("plan-approval");
 
       await invokeToolWithParsedInput(registeredTool(server, "respond_to_permission"), {
         agentId: child.id,
@@ -5952,15 +6386,15 @@ describe("finish notifications for a child that ends its turn with work pending"
         response: { behavior: "allow" },
       });
       child.session.finishTurn("Plan executed");
-      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(3));
-      expect(parentPrompts()[2]).toContain(`Agent ${child.id} (Planner) finished.`);
-      expect(parentPrompts()[2]).toContain("Plan executed");
+      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
+      expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Planner) finished.`);
+      expect(parentPrompts()[1]).toContain("Plan executed");
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
   });
 
-  it("does not wake the parent again with a redundant finished notice after the child reports via send_agent_prompt", async () => {
+  it("does not wake the parent again with a redundant finished notice after the child reports via send_agent_prompt, while keeping subscription durable", async () => {
     const context = await setup();
     const { workdir, storage, agentManager, parent, server, createChild, parentPrompts } = context;
     try {
@@ -5983,7 +6417,6 @@ describe("finish notifications for a child that ends its turn with work pending"
       await invokeToolWithParsedInput(registeredTool(childServer, "send_agent_prompt"), {
         agentId: parent.id,
         prompt: "Full research report",
-        notifyOnFinish: false,
       });
       child.session.emitToolCall("send-1", "mcp__paseo__send_agent_prompt", "completed");
 
@@ -5992,10 +6425,11 @@ describe("finish notifications for a child that ends its turn with work pending"
       expect(parentPrompts()[0]).toContain("Full research report");
 
       child.session.finishTurn("Sent the full research report to parent agent.");
-      await expect.poll(() => serverSubscriptionRecords.get(server)?.size ?? 0).toBe(0);
       await new Promise((resolve) => setTimeout(resolve, 100));
 
       expect(parentPrompts()).toHaveLength(1);
+      // Durable subscription remains active after report dedup.
+      expect(await serverSubscriptionStores.get(server)!.list()).toHaveLength(1);
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
@@ -6023,7 +6457,6 @@ describe("finish notifications for a child that ends its turn with work pending"
       await invokeToolWithParsedInput(registeredTool(childServer, "send_agent_prompt"), {
         agentId: parent.id,
         prompt: "Starting phase 2 now",
-        notifyOnFinish: false,
       });
       child.session.emitToolCall("send-1", "mcp__paseo__send_agent_prompt", "completed");
 
@@ -6065,7 +6498,6 @@ describe("finish notifications for a child that ends its turn with work pending"
       await invokeToolWithParsedInput(registeredTool(childServer, "send_agent_prompt"), {
         agentId: parent.id,
         prompt: "Partial progress",
-        notifyOnFinish: false,
       });
       child.session.emitToolCall("send-1", "mcp__paseo__send_agent_prompt", "completed");
 
@@ -6074,6 +6506,7 @@ describe("finish notifications for a child that ends its turn with work pending"
 
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(2));
       expect(parentPrompts()[1]).toContain(`Agent ${child.id} (Worker) errored.`);
+      expect(parentPrompts()[1]).toContain("Unexpected provider crash");
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
@@ -6102,7 +6535,6 @@ describe("finish notifications for a child that ends its turn with work pending"
       await invokeToolWithParsedInput(registeredTool(childServer, "send_agent_prompt"), {
         agentId: parent.id,
         prompt: "Build started in background",
-        notifyOnFinish: false,
       });
       child.session.emitToolCall("send-1", "mcp__paseo__send_agent_prompt", "completed");
 
@@ -6169,6 +6601,9 @@ describe("send_agent_prompt MCP tool to an OMP child", () => {
       undefined,
       schedule,
     );
+    await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+      agentId: child.id,
+    });
     return {
       agentManager,
       storage,
@@ -6347,6 +6782,7 @@ describe("update_agent MCP tool", () => {
 
   it("updates runtime settings before metadata", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue(createManagedAgent({ id: "agent-1" }));
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,
@@ -6371,10 +6807,13 @@ describe("update_agent MCP tool", () => {
 
     const response = await tool.handler(input);
 
-    expect(spies.agentManager.setAgentMode).toHaveBeenCalledWith("agent-1", "full-access");
-    expect(spies.agentManager.setAgentModel).toHaveBeenCalledWith("agent-1", "gpt-5.4");
-    expect(spies.agentManager.setAgentThinkingOption).toHaveBeenCalledWith("agent-1", "high");
-    expect(spies.agentManager.setAgentOptions).toHaveBeenCalledWith("agent-1", { fast_mode: true });
+    expect(spies.agentManager.applyAgentConfig).toHaveBeenCalledTimes(1);
+    expect(spies.agentManager.applyAgentConfig).toHaveBeenCalledWith("agent-1", {
+      modelId: "gpt-5.4",
+      modeId: "full-access",
+      thinkingOptionId: "high",
+      options: { fast_mode: true },
+    });
     expect(spies.agentManager.updateAgentMetadata).toHaveBeenCalledWith("agent-1", {
       title: "Updated agent",
       labels: { role: "worker" },
@@ -6396,15 +6835,13 @@ describe("update_agent MCP tool", () => {
 
     expect(response.structuredContent).toEqual({ success: true });
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentModel).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentThinkingOption).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentOptions).not.toHaveBeenCalled();
+    expect(spies.agentManager.applyAgentConfig).not.toHaveBeenCalled();
   });
 
   it("does not update metadata when runtime settings fail", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.setAgentOptions.mockRejectedValue(new Error("unsupported feature"));
+    spies.agentManager.getAgent.mockReturnValue(createManagedAgent({ id: "agent-1" }));
+    spies.agentManager.applyAgentConfig.mockRejectedValue(new Error("unsupported feature"));
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,
@@ -6422,7 +6859,6 @@ describe("update_agent MCP tool", () => {
       }),
     ).rejects.toThrow("unsupported feature");
 
-    expect(spies.agentStorage.get).not.toHaveBeenCalled();
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
   });
 });
@@ -6695,7 +7131,6 @@ describe("update_workspace MCP tool", () => {
       kind: "local_checkout",
       title: null,
       background: false,
-      parentWorkspaceId: null,
       metadata: {
         existing: "keep",
         issues: [
@@ -6819,6 +7254,65 @@ describe("update_workspace MCP tool", () => {
 
     expect(stub.updatedRecords).toEqual([]);
     expect(emittedWorkspaceIds).toEqual([]);
+  });
+});
+
+describe("schedule working directories", () => {
+  const cases = [
+    ["packages/api", resolvePath(REPO_CWD, "packages/api")],
+    ["~/notes", join(homedir(), "notes")],
+    ["~", homedir()],
+    [REPO_CWD, REPO_CWD],
+  ];
+
+  async function setup() {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const caller = createManagedAgent({
+      provider: "opencode",
+      cwd: REPO_CWD,
+      currentModeId: "build",
+      config: { title: "Parent agent", model: "openai/gpt-5.5" },
+    });
+    spies.agentManager.getAgent.mockReturnValue(caller);
+    const stored = createStoredSchedule({
+      prompt: "say hello",
+      cadence: { type: "every", everyMs: 300000 },
+      target: { type: "new-agent", config: { provider: "opencode", cwd: REPO_CWD } },
+    });
+    let patch: UpdateScheduleInput | undefined;
+    const service: Pick<ScheduleService, "createOrReplace" | "inspect" | "update"> = {
+      createOrReplace: async (input) => createStoredSchedule(input),
+      inspect: async () => stored,
+      update: async (input) => {
+        patch = input;
+        return stored;
+      },
+    };
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: service as ScheduleService,
+      callerAgentId: caller.id,
+      logger: createTestLogger(),
+    });
+    return { server, getPatch: () => patch };
+  }
+
+  it.each(cases)("creates a schedule with cwd %s", async (cwd, expected) => {
+    const { server } = await setup();
+    const response = await registeredTool(server, "create_schedule").handler({
+      prompt: "say hello",
+      cron: "*/5 * * * *",
+      cwd,
+    });
+    expect(response.structuredContent.target).toMatchObject({ config: { cwd: expected } });
+  });
+
+  it.each(cases)("updates a schedule with cwd %s", async (cwd, expected) => {
+    const { server, getPatch } = await setup();
+    await registeredTool(server, "update_schedule").handler({ id: "schedule-1", cwd });
+    expect(getPatch()).toEqual({ id: "schedule-1", newAgentConfig: { cwd: expected } });
   });
 });
 
@@ -7448,7 +7942,7 @@ describe("update_schedule MCP tool", () => {
       id: "schedule-1",
       provider: "codex/gpt-5.4",
       mode: "full-access",
-      cwd: "/home/user/project",
+      cwd: REPO_CWD,
       expiresIn: "1h",
     });
 
@@ -7459,7 +7953,7 @@ describe("update_schedule MCP tool", () => {
         provider: "codex",
         model: "gpt-5.4",
         modeId: "full-access",
-        cwd: "/home/user/project",
+        cwd: REPO_CWD,
       },
     });
     expect(updateInput?.expiresAt).toEqual(expect.any(String));
@@ -8030,6 +8524,49 @@ describe("speak MCP tool", () => {
         callerAgentId: "voice-agent-1",
       }),
     );
+  });
+
+  it("keeps a client with a 60 s tool timeout waiting while playback blocks the call", async () => {
+    vi.useFakeTimers();
+    try {
+      const { agentManager, agentStorage } = createTestDeps();
+      let finishPlayback!: () => void;
+      const playback = new Promise<void>((resolve) => {
+        finishPlayback = resolve;
+      });
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: "voice-agent-long",
+        enableVoiceTools: true,
+        resolveSpeakHandler: () => () => playback,
+        logger,
+      });
+      const client = await connectInMemoryMcpClient(server);
+
+      const outcome = client
+        .callTool({ name: "speak", arguments: { text: "A long reply." } }, undefined, {
+          timeout: 60_000,
+          resetTimeoutOnProgress: true,
+          onprogress: () => {},
+        })
+        .then(
+          (result) => ({ result }),
+          (error: unknown) => ({ error }),
+        );
+
+      await vi.advanceTimersByTimeAsync(150_000);
+      finishPlayback();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const settled = await outcome;
+      expect(settled).toEqual({
+        result: expect.objectContaining({ structuredContent: { ok: true } }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails when no speak handler exists", async () => {
@@ -8795,7 +9332,7 @@ describe("agent snapshot MCP serialization", () => {
     let resumed = false;
     spies.agentManager.getAgent.mockImplementation(() => (resumed ? snapshot : null));
     spies.agentStorage.get.mockResolvedValue(record);
-    spies.agentManager.resumeAgentFromPersistence.mockImplementation(async () => {
+    spies.agentManager.loadAgentFromRecord.mockImplementation(async () => {
       resumed = true;
       return snapshot;
     });
@@ -8823,7 +9360,7 @@ describe("agent snapshot MCP serialization", () => {
         currentModeId: "default",
       }),
     );
-    expect(spies.agentManager.resumeAgentFromPersistence).toHaveBeenCalled();
+    expect(spies.agentManager.loadAgentFromRecord).toHaveBeenCalled();
   });
 
   it("reads get_agent_activity from stored history without resuming the provider", async () => {
@@ -8852,7 +9389,7 @@ describe("agent snapshot MCP serialization", () => {
         currentModeId: "plan",
       }),
     );
-    expect(spies.agentManager.resumeAgentFromPersistence).not.toHaveBeenCalled();
+    expect(spies.agentManager.loadAgentFromRecord).not.toHaveBeenCalled();
   });
 
   it("get_agent_activity limit counts projected messages, not raw deltas", async () => {
@@ -8988,6 +9525,10 @@ describe("local durable finish subscription MCP wiring", () => {
           logger,
         });
         mcp = await connectInMemoryMcpClient(server);
+        await mcp.callTool({
+          name: "subscribe_agent",
+          arguments: { agentId: child.id },
+        });
         await sendMcpAndAwaitDispatch(mcp, server, {
           agentId: child.id,
           prompt: "Permission work",
@@ -9020,13 +9561,14 @@ describe("local durable finish subscription MCP wiring", () => {
           await vi.waitFor(() => expect(permissionIds()).toEqual(["first", "second"]));
           await respond("second");
         }
-        expect(serverSubscriptionRecords.get(server)!.size).toBe(1);
+        expect(await serverSubscriptionStores.get(server)!.list()).toHaveLength(1);
         expect(prompts()).not.toContain("finished.");
         childClient.sessions[0]!.finishTurn("Permission work complete");
         await vi.waitFor(() => expect(prompts()).toContain("finished."));
         expect(prompts()).toContain("Permission work complete");
         expect(permissionIds()).toEqual(["first", "second"]);
-        await vi.waitFor(() => expect(serverSubscriptionRecords.get(server)!.size).toBe(0));
+        // Subscription stays durable after the turn finishes.
+        expect(await serverSubscriptionStores.get(server)!.list()).toHaveLength(1);
       } finally {
         await mcp?.close();
         await removeAgentStateDir(manager, storage, workdir);
@@ -9034,12 +9576,18 @@ describe("local durable finish subscription MCP wiring", () => {
     },
   );
 
-  it("returns a tool error before sending a prompt when subscription storage cannot commit", async () => {
+  it("returns a tool error when subscription storage cannot commit during subscribe_agent", async () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-registration-failure-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const client = new HeldTurnAgentClient("codex", true);
     const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
-    const subscriptions = createJsonFinishSubscriptionStore(workdir);
+    const baseStore = createMemoryAgentSubscriptionStore();
+    const failingStore: AgentSubscriptionStore = {
+      ...baseStore,
+      upsert: async () => {
+        throw new Error("SQLite write failed");
+      },
+    };
     let mcp: Client | undefined;
     try {
       const parent = await manager.createAgent({ provider: "codex", cwd: existingCwd }, undefined, {
@@ -9048,8 +9596,6 @@ describe("local durable finish subscription MCP wiring", () => {
       const child = await manager.createAgent({ provider: "codex", cwd: existingCwd }, undefined, {
         workspaceId: "wks_parent",
       });
-      expect(await subscriptions.list()).toEqual([]);
-      await mkdir(join(workdir, "finish-subscriptions.json"));
       const server = await createAgentMcpServer(
         {
           agentManager: manager,
@@ -9058,16 +9604,142 @@ describe("local durable finish subscription MCP wiring", () => {
           providerSnapshotManager: createOpenCodeManager().manager,
           logger,
         },
-        subscriptions,
+        failingStore,
       );
       mcp = await connectInMemoryMcpClient(server);
       const result = await mcp.callTool({
-        name: "send_agent_prompt",
-        arguments: { agentId: child.id, prompt: "Must not dispatch" },
+        name: "subscribe_agent",
+        arguments: { agentId: child.id },
       });
       expect(result.isError).toBe(true);
-      expect(client.sessions[1]!.prompts).toEqual([]);
-      expect(await subscriptions.list()).toEqual([]);
+      expect(await baseStore.list()).toEqual([]);
+    } finally {
+      await mcp?.close();
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
+
+  it("supports subscribe_agent, unsubscribe_agent, list_agent_subscriptions, and create_agent detached/subscribe options", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-subscriptions-api-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new HeldTurnAgentClient("codex", true);
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    let mcp: Client | undefined;
+    try {
+      const parent = await manager.createAgent(
+        { provider: "codex", cwd: existingCwd, modeId: "bypassPermissions" },
+        undefined,
+        { workspaceId: "wks_parent" },
+      );
+      const peer = await manager.createAgent(
+        { provider: "codex", cwd: existingCwd, title: "Peer" },
+        undefined,
+        { workspaceId: "wks_parent" },
+      );
+      const archivedPeer = await manager.createAgent(
+        { provider: "codex", cwd: existingCwd, title: "Archived Peer" },
+        undefined,
+        { workspaceId: "wks_parent" },
+      );
+      await manager.archiveAgent(archivedPeer.id);
+
+      const server = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        callerAgentId: parent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+      mcp = await connectInMemoryMcpClient(server);
+
+      // Self-subscribe and archived target are rejected.
+      const selfSub = await mcp.callTool({
+        name: "subscribe_agent",
+        arguments: { agentId: parent.id },
+      });
+      expect(selfSub.isError).toBe(true);
+      const archivedSub = await mcp.callTool({
+        name: "subscribe_agent",
+        arguments: { agentId: archivedPeer.id },
+      });
+      expect(archivedSub.isError).toBe(true);
+
+      // Prefix resolution + idempotent subscribe.
+      const sub1 = await mcp.callTool({
+        name: "subscribe_agent",
+        arguments: { agentId: peer.id.slice(0, 8) },
+      });
+      expect(sub1.isError).not.toBe(true);
+      expect(sub1.structuredContent).toMatchObject({
+        subscription: { agentId: peer.id, boundToParent: false },
+        targetStatus: "idle",
+        targetWaitingOn: 0,
+      });
+      const sub2 = await mcp.callTool({
+        name: "subscribe_agent",
+        arguments: { agentId: peer.id },
+      });
+      expect(sub2.structuredContent).toMatchObject({
+        subscription: { agentId: peer.id, boundToParent: false },
+        targetStatus: "idle",
+        targetWaitingOn: 0,
+      });
+
+      // Detached create defaults to subscribe: false and omits parent labels.
+      const detachedDefault = await mcp.callTool({
+        name: "create_agent",
+        arguments: {
+          title: "Detached Silent",
+          provider: "codex/gpt-5.4",
+          initialPrompt: "Independent silent work",
+          detached: true,
+        },
+      });
+      expect(detachedDefault.isError).not.toBe(true);
+      const detachedSilentId = z
+        .object({ agentId: z.string(), detached: z.literal(true), subscribed: z.literal(false) })
+        .parse(detachedDefault.structuredContent).agentId;
+      expect(manager.getAgent(detachedSilentId)?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+
+      // Detached create with explicit subscribe: true subscribes with boundToParent: false.
+      const detachedSub = await mcp.callTool({
+        name: "create_agent",
+        arguments: {
+          title: "Detached Watched",
+          provider: "codex/gpt-5.4",
+          initialPrompt: "Independent watched work",
+          detached: true,
+          subscribe: true,
+        },
+      });
+      expect(detachedSub.isError).not.toBe(true);
+      const detachedWatchedId = z
+        .object({ agentId: z.string(), detached: z.literal(true), subscribed: z.literal(true) })
+        .parse(detachedSub.structuredContent).agentId;
+      expect(manager.getAgent(detachedWatchedId)?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+
+      const listed = await mcp.callTool({ name: "list_agent_subscriptions", arguments: {} });
+      expect(listed.structuredContent).toMatchObject({
+        subscriptions: expect.arrayContaining([
+          expect.objectContaining({ agentId: peer.id, boundToParent: false }),
+          expect.objectContaining({ agentId: detachedWatchedId, boundToParent: false }),
+        ]),
+      });
+      expect(
+        (listed.structuredContent as { subscriptions: Array<{ agentId: string }> }).subscriptions,
+      ).toHaveLength(2);
+
+      // Idempotent unsubscribe.
+      const unsub1 = await mcp.callTool({
+        name: "unsubscribe_agent",
+        arguments: { agentId: peer.id },
+      });
+      expect(unsub1.structuredContent).toMatchObject({ unsubscribed: true });
+      const unsub2 = await mcp.callTool({
+        name: "unsubscribe_agent",
+        arguments: { agentId: peer.id },
+      });
+      expect(unsub2.structuredContent).toMatchObject({ unsubscribed: false });
     } finally {
       await mcp?.close();
       await removeAgentStateDir(manager, storage, workdir);
@@ -9081,7 +9753,7 @@ describe("modern MCP protocol (2026-07-28)", () => {
   // covers the modern path: widening the accepted version list alone would
   // keep the legacy tests green without serving it.
   const modernRequest = (id: number, method: string): Request =>
-    new Request("http://localhost/mcp/agents", {
+    new Request("http://localhost/_internal/mcp/agents", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -9110,6 +9782,7 @@ describe("modern MCP protocol (2026-07-28)", () => {
       agentStorage: new BoundaryAgentStorageFake() as unknown as AgentStorage,
       providerSnapshotManager:
         new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      projectConfigStore: createTestProjectConfigStore(),
       logger: createTestLogger(),
     });
     const handler = createMcpHandler(() => server, { legacy: "stateless" });
@@ -9196,6 +9869,15 @@ describe("agent tool shortId prefix resolution (#8556)", () => {
       expect(storedStatus.structuredContent.snapshot).toMatchObject({
         id: storedOnlyId,
         title: "Stored worker",
+      });
+
+      const subscribeResult = await mcp.callTool({
+        name: "subscribe_agent",
+        arguments: { agentId: childShortId },
+      });
+      expect(subscribeResult.isError).not.toBe(true);
+      expect(subscribeResult.structuredContent).toMatchObject({
+        subscription: { agentId: childId },
       });
 
       const sendResult = await mcp.callTool({

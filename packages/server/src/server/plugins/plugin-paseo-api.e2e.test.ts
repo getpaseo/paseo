@@ -11,20 +11,14 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { EventEmitter, once } from "node:events";
 import { resolveDaemonVersion } from "../daemon-version.js";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import { z } from "zod";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
-
-const roots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
 
 test.each(["React Native", "native"])(
   "provider readiness works with %s AbortController",
@@ -60,10 +54,10 @@ test.each(["React Native", "native"])(
     const api = sdk.createPaseoApi(client);
     try {
       await client.connect();
-      const snapshot = await api.providers.waitForReady({ cwd: daemon.staticDir });
+      const snapshot = await api.providers.waitForReady({ cwd: daemon.workDir });
       expect(snapshot.entries.length).toBeGreaterThan(0);
       expect(snapshot.entries.every((entry) => entry.status !== "loading")).toBe(true);
-      const waiting = api.providers.waitForReady({ cwd: daemon.staticDir });
+      const waiting = api.providers.waitForReady({ cwd: daemon.workDir });
       const canceled = expect(waiting).rejects.toThrow(/disposed|released/);
       await api.dispose();
       await canceled;
@@ -80,9 +74,8 @@ test.each(["React Native", "native"])(
 );
 
 test("plugin handlers create workspaces and agents through their Paseo API", async () => {
-  const pluginDirectory = await mkdtemp(path.join(tmpdir(), "paseo-api-plugin-"));
-  const workspaceDirectory = await mkdtemp(path.join(tmpdir(), "paseo-api-workspace-"));
-  roots.push(pluginDirectory, workspaceDirectory);
+  const pluginDirectory = await createTempDir("paseo-api-plugin-");
+  const workspaceDirectory = await createTempDir("paseo-api-workspace-");
   await writeFile(
     path.join(pluginDirectory, "paseo-plugin.json"),
     JSON.stringify({
@@ -258,8 +251,7 @@ export default function contribute(server: PluginServerContext) {
 }, 60_000);
 
 test("password-protected config reload preserves startup auth and session construction does not read config", async () => {
-  const home = await mkdtemp(path.join(tmpdir(), "paseo-protected-config-reload-"));
-  roots.push(home);
+  const home = await createTempDir("paseo-protected-config-reload-");
   const password = "synthetic-audit-password";
   const config = loadConfig(home, { env: { PASEO_PASSWORD: password, PASEO_RELAY_ENABLED: "0" } });
   const daemon = await createPaseoDaemon(
@@ -268,7 +260,6 @@ test("password-protected config reload preserves startup auth and session constr
       listen: "127.0.0.1:0",
       mcpEnabled: false,
       agentClients: createTestAgentClients(),
-      staticDir: home,
     },
     pino({ level: "silent" }),
     {
@@ -307,10 +298,9 @@ test("password-protected config reload preserves startup auth and session constr
 }, 60_000);
 
 test("daemon config reload enables and disables configured plugins without restarting", async () => {
-  const pluginDirectory = await mkdtemp(path.join(tmpdir(), "paseo-reload-plugin-"));
-  const paseoHomeRoot = await mkdtemp(path.join(tmpdir(), "paseo-reload-home-"));
+  const pluginDirectory = await createTempDir("paseo-reload-plugin-");
+  const paseoHomeRoot = await createTempDir("paseo-reload-home-");
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
-  roots.push(pluginDirectory, paseoHomeRoot);
   await writeFile(
     path.join(pluginDirectory, "paseo-plugin.json"),
     JSON.stringify({
@@ -420,9 +410,8 @@ async function readReconnectingPluginState(client: DaemonClient) {
 }
 
 test("plugin host APIs and observations recover after repeated daemon-side socket closes", async () => {
-  const pluginDirectory = await mkdtemp(path.join(tmpdir(), "paseo-reconnecting-plugin-"));
-  const workspaceDirectory = await mkdtemp(path.join(tmpdir(), "paseo-reconnecting-workspace-"));
-  roots.push(pluginDirectory, workspaceDirectory);
+  const pluginDirectory = await createTempDir("paseo-reconnecting-plugin-");
+  const workspaceDirectory = await createTempDir("paseo-reconnecting-workspace-");
   await writeFile(
     path.join(pluginDirectory, "paseo-plugin.json"),
     JSON.stringify({ id: "reconnecting", requirements: { paseo: ">=0.8.0" } }),
@@ -441,8 +430,8 @@ export default function contribute(server: PluginServerContext) {
   const nameWaiters = new Map<string, (name: string) => void>();
   let reconnected = Promise.resolve();
   let release: (() => Promise<void>) | undefined;
-  server.handle(defineRpc({ name: "observe", input: z.object({}), output: z.string() }), async (_, { paseo }) => {
-    const { subscription } = await paseo.workspaces.list({ subscribe: {} });
+  server.handle(defineRpc({ name: "observe", input: z.object({}), output: z.string() }), async () => {
+    const { subscription } = await server.paseo.workspaces.list({ subscribe: {} });
     subscription.subscribe({
       snapshot: (snapshot) => {
         const id = snapshot.subscriptionId!;
@@ -470,9 +459,9 @@ export default function contribute(server: PluginServerContext) {
     return names.includes(name) ? name : new Promise<string>((resolve) => nameWaiters.set(name, resolve));
   });
   server.handle(defineRpc({ name: "state", input: z.object({}), output: z.object({ snapshots: z.array(z.string()), names: z.array(z.string()) }) }), () => ({ snapshots, names }));
-  server.handle(defineRpc({ name: "probe", input: z.object({}), output: z.object({ pid: z.number(), projectIds: z.array(z.string()) }) }), async (_, { paseo }) => {
+  server.handle(defineRpc({ name: "probe", input: z.object({}), output: z.object({ pid: z.number(), projectIds: z.array(z.string()) }) }), async () => {
     await reconnected;
-    return { pid: process.pid, projectIds: (await paseo.projects.list()).projects.map((project) => project.projectId) };
+    return { pid: process.pid, projectIds: (await server.paseo.projects.list()).projects.map((project) => project.projectId) };
   });
   server.handle(defineRpc({ name: "release", input: z.object({}), output: z.null() }), async () => {
     await release?.();
@@ -481,15 +470,15 @@ export default function contribute(server: PluginServerContext) {
   server.handle(defineRpc({ name: "disconnect", input: z.object({}), output: z.null() }), () => new Promise((resolve) => {
     // Inject a protocol violation through real IPC. The real daemon closes the
     // active socket, and the worker's normal transport must observe that close.
-    function closed(message: { type: string }) {
-      if (message.type !== "paseo_close") return;
+    function closed(message: { type: string; callScopeId?: string }) {
+      if (message.type !== "paseo_close" || message.callScopeId !== undefined) return;
       process.off("message", closed);
       resolve(null);
     }
     process.on("message", closed);
     reconnected = new Promise<void>((connected) => {
-      function ready(message: { type: string; data?: unknown }) {
-        if (message.type !== "paseo_frame" || typeof message.data !== "string") return;
+      function ready(message: { type: string; data?: unknown; callScopeId?: string }) {
+        if (message.type !== "paseo_frame" || message.callScopeId !== undefined || typeof message.data !== "string") return;
         const frame = JSON.parse(message.data);
         if (frame.type !== "session" || frame.message.type !== "status" || frame.message.payload.status !== "server_info") return;
         process.off("message", ready);
@@ -575,8 +564,7 @@ export default function contribute(server: PluginServerContext) {
 }, 60_000);
 
 test("keeps reload and enable responsive while compiling a real plugin", async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-responsive-plugin-"));
-  roots.push(directory);
+  const directory = await createTempDir("paseo-responsive-plugin-");
   const { stdout, stderr } = await promisify(execFile)(
     process.execPath,
     [

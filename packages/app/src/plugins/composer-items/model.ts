@@ -21,11 +21,36 @@ function isPluginAttachment(
   );
 }
 
+const handles = new WeakMap<InstalledPlugin, WeakMap<ComposerState, PluginComposer>>();
+
 /**
  * What a plugin sees of a composer. Reads are `state`; every command goes to the model, so the
  * mounted composer, a panel's handle and a Command Center item all reach the same one.
+ *
+ * A plugin gets one handle for each state of a composer, wherever it reads it from: the item
+ * mounted in the composer and `useComposers` by reference hand out the same object, and it
+ * changes only when the composer does.
  */
 export function toPluginComposer(input: {
+  plugin: InstalledPlugin;
+  model: ComposerModel;
+  state: ComposerState;
+}): PluginComposer {
+  const { plugin, state } = input;
+  let ofPlugin = handles.get(plugin);
+  if (!ofPlugin) {
+    ofPlugin = new WeakMap();
+    handles.set(plugin, ofPlugin);
+  }
+  let handle = ofPlugin.get(state);
+  if (!handle) {
+    handle = createPluginComposer(input);
+    ofPlugin.set(state, handle);
+  }
+  return handle;
+}
+
+function createPluginComposer(input: {
   plugin: InstalledPlugin;
   model: ComposerModel;
   state: ComposerState;

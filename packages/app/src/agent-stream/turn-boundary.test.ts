@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StreamItem } from "@/types/stream";
+import { reduceStreamUpdate, type StreamItem } from "@/types/stream";
 import { resolveAssistantTurnForkBoundary } from "./turn-boundary";
 
 function timestamp(seed: number): Date {
@@ -93,7 +93,7 @@ describe("resolveAssistantTurnForkBoundary", () => {
     ).toBeUndefined();
   });
 
-  it("requires the selected item to be an assistant message", () => {
+  it("cannot use a user message as a legacy boundary", () => {
     expect(
       resolveAssistantTurnForkBoundary({
         items: [userMessage("user-1", 1), assistantMessage("assistant-1", 2, "msg-assistant-1")],
@@ -150,7 +150,41 @@ describe("resolveAssistantTurnForkBoundary", () => {
     ).toEqual({ boundaryMessageId: "msg-assistant-1" });
   });
 
-  it("ignores plugin cards that did not replace a reply", () => {
+  it("withholds a plugin cursor that advanced beyond the next prompt", () => {
+    const card = {
+      type: "plugin",
+      id: "status",
+      pluginId: "test",
+      kind: "status",
+      version: 1,
+      data: {},
+    } as const;
+    const items = [
+      { type: "user_message", text: "A" } as const,
+      card,
+      { type: "user_message", text: "B" } as const,
+      card,
+    ].reduce<StreamItem[]>(
+      (state, item, index) =>
+        reduceStreamUpdate(
+          state,
+          { type: "timeline", provider: "codex", item },
+          timestamp(index + 1),
+          { timelineCursor: { epoch: "e", seq: index + 1, anchorSeq: index + 1 } },
+        ),
+      [],
+    );
+    expect(items.map((item) => item.timelineCursor?.seq)).toEqual([1, 4, 3]);
+    const input = {
+      items,
+      startIndex: 1,
+      supportsTimelineCursor: true,
+      nextTurnCursor: items[2].timelineCursor,
+    };
+    expect(resolveAssistantTurnForkBoundary(input)).toBeUndefined();
+  });
+
+  it("forks from an appended plugin card by cursor", () => {
     const appended: StreamItem = {
       kind: "plugin",
       id: "plugin/card-1",
@@ -169,6 +203,6 @@ describe("resolveAssistantTurnForkBoundary", () => {
         startIndex: 1,
         supportsTimelineCursor: true,
       }),
-    ).toBeUndefined();
+    ).toEqual({ boundaryCursor: { epoch: "timeline-1", seq: 42 } });
   });
 });

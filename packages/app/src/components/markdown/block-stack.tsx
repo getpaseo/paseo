@@ -2,8 +2,9 @@ import type { ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { markdownCopyImageSourcesDataSet } from "@/assistant-selection-copy/markup";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import { density } from "@/styles/density";
+import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
 
 /** Stacks Markdown blocks rendered as separate views with the same gap the text puts between its blocks. */
 export function MarkdownBlockStack({
@@ -13,9 +14,10 @@ export function MarkdownBlockStack({
   imageSources?: Record<string, string>;
   children: ReactNode;
 }) {
+  const isCompact = useIsCompactFormFactor();
   return (
     <View
-      style={styles.stack}
+      style={isCompact ? styles.stackCompact : styles.stackWide}
       dataSet={isWeb && imageSources ? markdownCopyImageSourcesDataSet(imageSources) : undefined}
     >
       {children}
@@ -24,5 +26,6 @@ export function MarkdownBlockStack({
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: density.blockGap },
+  stackCompact: { gap: MARKDOWN_BLOCK_GAP.compact },
+  stackWide: { gap: MARKDOWN_BLOCK_GAP.wide },
 });

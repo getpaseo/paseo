@@ -2,15 +2,20 @@ import { z } from "zod";
 import { parseDurationMs, type DurationInput } from "./internal/duration.js";
 import {
   collectExprPaths,
+  evaluateExpression,
+  evaluateStringExpression,
   isJsonObject,
   isJsonValue,
   type BinaryOperator,
   type ExprNode,
   type ExprPath,
+  type ExpressionContext,
+  type GateEvalState,
   type JsonObject,
   type JsonPrimitive,
   type JsonSchema,
   type JsonValue,
+  type StepEvalState,
 } from "./internal/expression.js";
 import { compileJsonSchema } from "./internal/json-schema.js";
 import { validateStateGraph } from "./internal/machine.js";
@@ -20,12 +25,15 @@ export type {
   DurationInput,
   ExprNode,
   ExprPath,
+  ExpressionContext,
+  GateEvalState,
   JsonObject,
   JsonPrimitive,
   JsonSchema,
   JsonValue,
+  StepEvalState,
 };
-export { parseDurationMs };
+export { evaluateExpression, evaluateStringExpression, parseDurationMs };
 
 export type TerminalStatus = "done" | "failed" | "cancelled";
 export type SubjectConflictPolicy = "signal" | "queue" | "ignore" | "cancel_previous";

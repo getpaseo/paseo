@@ -4,9 +4,8 @@ import {
   isPacedRelease,
   rolloutManifestSchema,
   shouldAdmitAppUpdate,
-  type AppReleaseChannel,
-  type AppUpdateCheckIntent,
 } from "./app-update-rollout.js";
+import type { AppReleaseChannel, AppUpdateCheckIntent } from "./app-update-types.js";
 import { isNextPatchRelease } from "./app-update-version.js";
 
 export interface AppUpdateDownloadProgress {
@@ -179,6 +178,22 @@ function getErrorMessage(error: unknown): string {
     return error.message;
   }
   return String(error);
+}
+
+function getCheckErrorMessage(error: unknown): string {
+  // electron-updater can wrap an HttpError, including response data and headers.
+  const message = getErrorMessage(error);
+  const status =
+    error &&
+    typeof error === "object" &&
+    "statusCode" in error &&
+    typeof error.statusCode === "number"
+      ? error.statusCode
+      : Number(message.match(/\bHttpError: ([45]\d\d)\b/)?.[1]);
+  if (Number.isInteger(status) && status >= 400 && status < 600) {
+    return `Update check failed (HTTP ${status}). Try again later.`;
+  }
+  return message;
 }
 
 function buildDeferredInstallResult(currentVersion: string): AppUpdateInstallResult {
@@ -584,7 +599,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
           currentVersion,
           hasUpdate: false,
           readyToInstall: false,
-          errorMessage: getErrorMessage(error),
+          errorMessage: getCheckErrorMessage(error),
         });
       }
     });

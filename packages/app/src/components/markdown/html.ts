@@ -1,9 +1,9 @@
 import { Parser } from "htmlparser2";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import { fromMarkdown, type Options } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { decodeString } from "micromark-util-decode-string";
-import type { Nodes } from "mdast";
+import type { Nodes, Root } from "mdast";
 import { scanMarkdownMath, type MathRange } from "./math";
 
 const ATTRIBUTE = String.raw`\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>\x60]+|'[^']*'|"[^"]*"))?`;
@@ -12,6 +12,11 @@ const HTML = new RegExp(
   String.raw`(?<!\\)(?:<!--[\s\S]*?-->|<code\b[^>]*>[\s\S]*?<\/code\s*>|<summary\b[^>]*>[\s\S]*?<\/summary\s*>|${TAG})`,
   "gi",
 );
+// Every rewrite below is a match of `HTML`, so a source without one of these openers is unchanged.
+const MAY_CONTAIN_HTML = /<(?:!--|\/?[A-Za-z])/;
+/** A named, decimal or hexadecimal character reference, as regex source. */
+export const CHARACTER_REFERENCE = String.raw`&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);`;
+const CHARACTER_REFERENCES = new RegExp(CHARACTER_REFERENCE, "g");
 const PAIRED_TAG = /<(code|summary)\b[^>]*>[\s\S]*?<\/\1\s*>/iy;
 const SUMMARY_TAG_RE = /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>$/i;
 const CODE_TAG_RE = /^<code\b[^>]*>([\s\S]*?)<\/code\s*>$/i;
@@ -21,7 +26,6 @@ const CLOSING_TAG_NAME_STICKY = /([\w-]+)/y;
 const NEXT_TD_TH = /<t[dh]\b/iy;
 const BR_TAG_RE = /<br/i;
 const CODE_OPEN_RE = /^<code\b/i;
-const HTML_ENTITY_RE = /&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);/g;
 const ALT_ESCAPE_RE = /[[\]\\]/g;
 const URL_ESCAPE_RE = /[<>\r\n]/g;
 const NON_NEWLINE_RE = /[^\n]/g;
@@ -47,6 +51,8 @@ const BLOCK_TAGS = new Set([
 ]);
 const EMPHASIS: Readonly<Record<string, string>> = { b: "**", strong: "**", i: "*", em: "*" };
 
+export type ParseMarkdown = (source: string, options?: Options) => Root;
+
 function isWhitespaceCode(source: string, index: number): boolean {
   const code = source.charCodeAt(index);
   if (code < 128) {
@@ -69,15 +75,15 @@ function isWhitespaceRange(source: string, start: number, end: number): boolean 
   return true;
 }
 
-function convertSpecialTag(raw: string, second: number): string | null {
+function convertSpecialTag(raw: string, second: number, parse: ParseMarkdown): string | null {
   if (second === 33 && raw.startsWith("<!--")) return "";
   if (second === 115 || second === 83) {
     const summary = SUMMARY_TAG_RE.exec(raw);
     if (summary) {
-      const title = normalizeMarkdownHtml(summary[1]).trim();
+      const title = normalizeMarkdownHtml(summary[1], parse).trim();
       // A summary is one bold paragraph, even when its HTML title uses headings
       // or several block wrappers. Slice AST blocks so inline code stays literal.
-      const inline = fromMarkdown(title)
+      const inline = parse(title)
         .children.map(({ position }) => title.slice(position!.start.offset!, position!.end.offset!))
         .join(" ");
       return `**${inline}**\n\n`;
@@ -86,7 +92,7 @@ function convertSpecialTag(raw: string, second: number): string | null {
   if (second === 99 || second === 67) {
     const code = CODE_TAG_RE.exec(raw);
     if (code) {
-      return inlineCode(code[1].replace(HTML_ENTITY_RE, (entity) => decodeString(entity)));
+      return inlineCode(code[1].replace(CHARACTER_REFERENCES, (entity) => decodeString(entity)));
     }
   }
   return null;
@@ -116,19 +122,19 @@ function resolvePairedEnd(source: string, rangeStart: number, rangeEnd: number):
 }
 
 /** Convert comment HTML to Markdown while preserving the original spelling of code. */
-export function normalizeMarkdownHtml(source: string): string {
-  if (!source.includes("<")) return source;
+export function normalizeMarkdownHtml(source: string, parse: ParseMarkdown = fromMarkdown): string {
+  if (!MAY_CONTAIN_HTML.test(source)) return source;
   const htmlRanges: { start: number; end: number }[] = [];
   function findHtml(node: Nodes) {
     if (node.type === "html" && node.position) {
       htmlRanges.push({ start: node.position.start.offset!, end: node.position.end.offset! });
     } else if ("children" in node) node.children.forEach(findHtml);
   }
-  findHtml(fromMarkdown(source));
+  findHtml(parse(source));
   if (htmlRanges.length === 0) return source;
   const codeRanges: { start: number; end: number }[] = [];
   // Disable HTML parsing so code inside <details> remains visible to the Markdown parser.
-  const tree = fromMarkdown(source, {
+  const tree = parse(source, {
     extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }],
   });
   function protectCode(node: Nodes) {
@@ -142,7 +148,9 @@ export function normalizeMarkdownHtml(source: string): string {
   const mathRanges = scanMarkdownMath(source);
   const protectedRanges = mergeRanges(codeRanges, mathRanges);
   // Only `<br>` reads these, so a source without one skips the extra parse.
-  const tableRanges = BR_TAG_RE.test(source) ? collectTableRanges(source, protectedRanges) : [];
+  const tableRanges = BR_TAG_RE.test(source)
+    ? collectTableRanges(source, protectedRanges, parse)
+    : [];
   const links: (string | undefined)[] = [];
   let previousTag: { name: string; end: number } | null = null;
   let protectedIndex = 0;
@@ -161,7 +169,7 @@ export function normalizeMarkdownHtml(source: string): string {
       return raw;
     }
     const second = raw.charCodeAt(1);
-    const special = convertSpecialTag(raw, second);
+    const special = convertSpecialTag(raw, second, parse);
     if (special !== null) return special;
     const closing = second === 47;
     const name = TAG_NAME_RE.exec(raw)?.[1].toLowerCase() ?? "";
@@ -280,6 +288,8 @@ function blockBoundary(
   return "\n\n";
 }
 
+export const CELL_LINE_BREAK = " \u2028 ";
+
 function layoutBoundary(
   name: string,
   source: string,
@@ -294,7 +304,7 @@ function layoutBoundary(
   // the cell-scoped parser turns ` \u2028 ` back into a `LineBreak` node.
   if (name === "br") {
     if (closing) return "";
-    return inTable ? " \u2028 " : "  \n";
+    return inTable ? CELL_LINE_BREAK : "  \n";
   }
   if (name === "summary") return closing ? "**\n\n" : "**";
   if (name === "details")
@@ -322,6 +332,7 @@ function isTableWrapperTag(raw: string, inCode: boolean): boolean {
 function collectTableRanges(
   source: string,
   codeRanges: readonly { start: number; end: number }[],
+  parse: ParseMarkdown,
 ): { start: number; end: number }[] {
   let cursor = 0;
   let codeIndex = 0;
@@ -363,7 +374,7 @@ function collectTableRanges(
     } else if ("children" in node) node.children.forEach(findTables);
   }
   findTables(
-    fromMarkdown(tableSource, {
+    parse(tableSource, {
       extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }, gfmTable()],
       mdastExtensions: [gfmTableFromMarkdown()],
     }),

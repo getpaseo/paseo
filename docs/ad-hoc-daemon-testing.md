@@ -20,7 +20,7 @@ const logger = pino({ level: "warn" });
 const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-test-"));
 const paseoHome = path.join(paseoHomeRoot, ".paseo");
 await mkdir(paseoHome, { recursive: true });
-const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
+const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-work-"));
 
 const daemon = await createPaseoDaemon(
   {
@@ -29,7 +29,7 @@ const daemon = await createPaseoDaemon(
     corsAllowedOrigins: [],
     hostnames: true,
     mcpEnabled: false,
-    staticDir,
+    workDir,
     mcpDebug: false,
     agentClients: {},
     agentStoragePath: path.join(paseoHome, "agents"),
@@ -58,7 +58,7 @@ await client.fetchAgents({ subscribe: {} });
 await client.close();
 await daemon.stop();
 await rm(paseoHomeRoot, { recursive: true, force: true });
-await rm(staticDir, { recursive: true, force: true });
+await rm(workDir, { recursive: true, force: true });
 ```
 
 Run with:

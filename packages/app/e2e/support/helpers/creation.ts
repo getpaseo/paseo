@@ -11,7 +11,7 @@ import {
   selectWorkspaceIsolation,
   loadSessionMessageReaders,
 } from "./new-workspace";
-import { seedWorkspace } from "./seed-client";
+import { seedWorkspace, type SeededWorkspace } from "./seed-client";
 import {
   waitForSidebarHydration,
   switchWorkspaceViaSidebar,
@@ -346,4 +346,24 @@ export function createPromptRetryScenario(
       await expect(page.getByTestId("user-message").filter({ visible: true })).toHaveCount(1);
     },
   };
+}
+
+/** Settles on exactly one new workspace holding exactly one agent, beside the seeded workspace. */
+export async function expectOneWorkspaceWithOneAgentCreated(project: SeededWorkspace) {
+  await expect
+    .poll(
+      async () => {
+        const workspaces = (await project.client.fetchWorkspaces()).entries.filter(
+          (workspace) =>
+            workspace.projectId === project.projectId && workspace.id !== project.workspaceId,
+        );
+        const ids = new Set(workspaces.map((workspace) => workspace.id));
+        const agents = (await project.client.fetchAgents()).entries.filter(({ agent }) =>
+          ids.has(agent.workspaceId ?? ""),
+        );
+        return { workspaces: workspaces.length, agents: agents.length };
+      },
+      { timeout: 15_000 },
+    )
+    .toEqual({ workspaces: 1, agents: 1 });
 }
