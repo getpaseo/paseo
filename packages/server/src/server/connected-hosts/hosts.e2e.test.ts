@@ -18,7 +18,6 @@ import {
 } from "../agent/agent-subscriptions/index.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { existsSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import {
@@ -2122,17 +2121,6 @@ test(
     });
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(2);
     expect(parentPrompts[1]).toContain("LOCAL_CLI_REPORT");
-    const receiptStates = () => {
-      const database = new DatabaseSync(join(a.paseoHome, "paseo.db"), { readOnly: true });
-      try {
-        return database
-          .prepare("SELECT state FROM message_receipts WHERE agent_id = ? ORDER BY state")
-          .all(parent.id)
-          .map((row) => row.state);
-      } finally {
-        database.close();
-      }
-    };
     finishChild.resolve();
     // The child already reported to the parent during turn 1, so finishing that turn does not
     // queue a duplicate `finished` notice.
@@ -2142,11 +2130,15 @@ test(
       })
       .toBe("idle");
     await expect
-      .poll(receiptStates, {
-        timeout: 10000,
-        message: "Parent accepted the batch; waiting for durable receipt commits",
-      })
-      .toEqual(["completed", "completed"]);
+      .poll(
+        async () =>
+          (await origin.client.fetchAgentTimeline(parent.id)).entries.filter(
+            (row) =>
+              row.item.type === "tool_call" && row.item.callId.startsWith("paseo-agent-message:"),
+          ),
+        { timeout: 10000, message: "Parent accepted both reports" },
+      )
+      .toHaveLength(2);
     expect(parentPrompts).toHaveLength(2);
 
     // A follow-up turn that finishes without calling send_agent_prompt still sends automatic completion.

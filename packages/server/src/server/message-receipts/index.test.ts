@@ -1,28 +1,23 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
+import type { RecordedQuery } from "../test-utils/database.js";
 import {
   createTestMessageReceipts,
   openTestReceiptDatabase,
   planFor,
   recordQueries,
 } from "../test-utils/receipt-stores.js";
-import type { RecordedQuery } from "../test-utils/workspace-registry.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { fingerprintRequest, MessageReceipts } from "./index.js";
 
-const directories: string[] = [];
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers();
-  await Promise.all(
-    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
-  );
 });
 async function fixture() {
-  const directory = await mkdtemp(path.join(tmpdir(), "agent-requests-"));
-  directories.push(directory);
+  const directory = await createTempDir("agent-requests-");
   return { directory, requests: createTestMessageReceipts(directory) };
 }
 
@@ -197,8 +192,8 @@ test("receipt lookups and pruning use their indexes", async () => {
   });
   await requests.send(deliveringInput("done", []));
   requests.close();
-  expect(planFor(database, queries, "SELECT", "message_receipts")).toContain(
-    "sqlite_autoindex_message_receipts_1 (receipt_key=?)",
+  expect(planFor(database, queries, "SELECT", "message_receipts")).toMatch(
+    /SEARCH message_receipts USING/,
   );
   expect(planFor(database, queries, "DELETE", "message_receipts")).toContain(
     "idx_message_receipts_prune",

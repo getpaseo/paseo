@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { DaemonDatabase } from "../database/index.js";
 import type { SqliteWorkspaceRegistry } from "../sqlite-workspace-registry.js";
+import { interceptDatabase } from "../test-utils/database.js";
 import {
   createTestWorkspaceRegistry,
-  interceptDatabase,
   openTestWorkspaceDatabase,
 } from "../test-utils/workspace-registry.js";
 import { createPersistedWorkspaceRecord } from "../workspace-registry.js";

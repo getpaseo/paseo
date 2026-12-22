@@ -5,13 +5,14 @@ import { creationStoreSchema } from "../creation/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import { MessageReceipts, messageReceiptsSchema } from "../message-receipts/index.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { explainQuery, interceptDatabase, type RecordedQuery } from "./workspace-registry.js";
+import { interceptDatabase, queryPlan, type RecordedQuery } from "./database.js";
 
 const homes = new Map<string, DaemonDatabase>();
 const opened: DaemonDatabase[] = [];
 const stores: { close(): void }[] = [];
 afterEach(() => {
-  // Stores first: each one prunes its database on a timer until it is closed.
+  // Stores first: each one prunes its database on a timer until it is closed. Temporary
+  // directories go later, in `onTestFinished`, so Windows never deletes an open database.
   for (const store of stores.splice(0)) store.close();
   homes.clear();
   for (const database of opened.splice(0)) database.close();
@@ -62,5 +63,5 @@ export function planFor(
   const onTable = new RegExp(`\\bFROM ${table}\\b`);
   const query = queries.find(({ sql }) => sql.startsWith(operation) && onTable.test(sql));
   if (!query) throw new Error(`No ${operation} on ${table}`);
-  return explainQuery(database, query).steps.join("\n");
+  return queryPlan(database, query).join("\n");
 }

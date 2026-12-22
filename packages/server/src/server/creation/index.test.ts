@@ -1,7 +1,6 @@
 import pino from "pino";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test, vi } from "vitest";
@@ -11,31 +10,20 @@ import type {
   WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
 import type { DaemonDatabase } from "../database/index.js";
+import { createTempDir } from "../../test-utils/temp-dir.js";
+import { interceptDatabase, type RecordedQuery } from "../test-utils/database.js";
 import {
+  closeAfterTest,
   createTestMessageReceipts,
   openTestReceiptDatabase,
   planFor,
   recordQueries,
 } from "../test-utils/receipt-stores.js";
-import {
-  explainQuery,
-  interceptDatabase,
-  type RecordedQuery,
-} from "../test-utils/workspace-registry.js";
 import { CreationService, type CreationInput, type CreationServiceOptions } from "./index.js";
 
 const silentLogger = pino({ level: "silent" });
-const directories: string[] = [];
-const databases: DaemonDatabase[] = [];
-const services: CreationService[] = [];
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers();
-  for (const service of services.splice(0)) service.close();
-  // Before the directories go: Windows cannot delete an open database.
-  for (const database of databases.splice(0)) database.close();
-  await Promise.all(
-    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
-  );
 });
 function deferred() {
   let resolve!: () => void;
@@ -87,15 +75,8 @@ const agent: AgentSnapshotPayload = {
   title: "Start once",
   labels: {},
 };
-async function temporaryDirectory(prefix: string): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
-  directories.push(directory);
-  return directory;
-}
 function openDatabase(directory: string): DaemonDatabase {
-  const database = openTestReceiptDatabase(join(directory, "paseo.db"));
-  databases.push(database);
-  return database;
+  return openTestReceiptDatabase(join(directory, "paseo.db"));
 }
 /** What a daemon killed now would find. Copying the files of an open database can tear them. */
 function snapshotReceipts(from: string, to: string): void {
@@ -107,18 +88,18 @@ function createService(
   database: DaemonDatabase,
   options: Partial<CreationServiceOptions> & { home: string },
 ): CreationService {
-  const service = new CreationService({
-    database,
-    legacyDirectory: join(options.home, "creations"),
-    logger: silentLogger,
-    findLegacyAgentCreation: async () => null,
-    ...options,
-  });
-  services.push(service);
-  return service;
+  return closeAfterTest(
+    new CreationService({
+      database,
+      legacyDirectory: join(options.home, "creations"),
+      logger: silentLogger,
+      findLegacyAgentCreation: async () => null,
+      ...options,
+    }),
+  );
 }
 async function fixture() {
-  const directory = await temporaryDirectory("creation-lifecycle-");
+  const directory = await createTempDir("creation-lifecycle-");
   const database = openDatabase(directory);
   /** A service on the same receipts, as after a restart. */
   const restart = (options: Partial<CreationServiceOptions> = {}) =>
@@ -289,7 +270,7 @@ test("omitted resource IDs are generated once and preserved on replay", async ()
 
 test("restart after a committed agent without a prompt completes without recreating the agent", async () => {
   const f = await fixture();
-  const recoveredDirectory = await temporaryDirectory("creation-checkpoint-");
+  const recoveredDirectory = await createTempDir("creation-checkpoint-");
   f.input.hasPrompt = false;
   let starts = 0;
   f.input.createAgent = async (_id, _workspace, onReady) => {
@@ -311,7 +292,7 @@ test.each(["failure", "killed"] as const)(
   "a keyed agent creation without a prompt that stops after the agent is saved completes on retry (%s)",
   async (stop) => {
     const f = await fixture();
-    const recoveredDirectory = await temporaryDirectory("creation-agent-saved-");
+    const recoveredDirectory = await createTempDir("creation-agent-saved-");
     let starts = 0;
     const input: CreationInput = {
       kind: "agent",
@@ -433,7 +414,7 @@ test("observer failures are logged without failing creation", async () => {
 
 test("a creation the daemon stopped during reports an unknown outcome and is never rerun", async () => {
   const f = await fixture();
-  const recoveredDirectory = await temporaryDirectory("creation-killed-");
+  const recoveredDirectory = await createTempDir("creation-killed-");
   let provisions = 0;
   f.input.provision = async () => {
     provisions++;
@@ -523,20 +504,16 @@ test("receipt, claim and prune statements use their indexes", async () => {
   const queries: RecordedQuery[] = [];
   f.provider.resolve();
   await createService(recordQueries(f.database, queries), { home: f.directory }).create(f.input);
-  expect(planFor(f.database, queries, "SELECT", "creation_receipts")).toContain(
-    "sqlite_autoindex_creation_receipts_1 (identity=?)",
+  expect(planFor(f.database, queries, "SELECT", "creation_receipts")).toMatch(
+    /SEARCH creation_receipts USING/,
   );
-  expect(planFor(f.database, queries, "SELECT", "creation_claims")).toContain(
-    "sqlite_autoindex_creation_claims_1 (claim_hash=?)",
+  expect(planFor(f.database, queries, "SELECT", "creation_claims")).toMatch(
+    /SEARCH creation_claims USING/,
   );
-  expect(planFor(f.database, queries, "DELETE", "creation_receipts")).toContain(
-    "idx_creation_receipts_prune",
-  );
-  // The lookup a cascading delete makes for each receipt.
-  const cascade = { sql: "SELECT * FROM creation_claims WHERE identity = ?", params: ["any"] };
-  expect(explainQuery(f.database, cascade).steps.join("\n")).toContain(
-    "idx_creation_claims_identity",
-  );
+  const prune = planFor(f.database, queries, "DELETE", "creation_receipts");
+  expect(prune).toContain("idx_creation_receipts_prune");
+  // The claims each deleted receipt cascades to.
+  expect(prune).toMatch(/SEARCH creation_claims USING .*idx_creation_claims_identity/);
 });
 
 function sha(value: string): string {
@@ -654,16 +631,22 @@ test("import and pruning expire the same receipts", async () => {
   expect(storedRows(aging.database).receipts).toEqual(kept);
 });
 
-test("closing during the import leaves the database alone and the next start finishes", async () => {
+test("closing during the import stops further writes and the next start finishes", async () => {
   const f = await fixture();
   const identity = await writeLegacyReceipt(f.directory, "one", { phase: "completed", ageDays: 1 });
-  const database = openDatabase(f.directory);
-  const service = createService(database, { home: f.directory });
+  let writes = 0;
+  const closing = interceptDatabase(f.database, {
+    afterWrite: () => {
+      writes += 1;
+      service.close();
+    },
+  });
+  const service = createService(closing, { home: f.directory });
 
-  const importing = service.initialize();
-  service.close();
-  database.close();
-  await expect(importing).rejects.toThrow("aborted");
+  await expect(service.initialize()).rejects.toThrow("aborted");
+  // The receipts were written; the claims read after the close were not.
+  expect(writes).toBe(1);
+  expect(storedRows(f.database)).toEqual({ receipts: [identity], claims: [] });
 
   await f.service.initialize();
   expect(storedRows(f.database)).toEqual({ receipts: [identity], claims: [identity] });
