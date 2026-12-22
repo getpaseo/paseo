@@ -1206,6 +1206,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
           { ...prompt("b", "t1"), providerMessageId: "batch" },
           reply("AB", "t1"),
           prompt("after", "t2"),
+          prompt("later", "t3"),
         ],
       });
       const intent = await timeline.beginRewind(scope, "after");
@@ -1214,7 +1215,10 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
         kind: "applied",
         cut,
       });
-      expect(await timeline.judgeRewind(scope, intent.id, ["before", "batch", "after"])).toEqual({
+      const partial = await timeline.judgeRewind(scope, intent.id, ["before", "batch", "after"]);
+      expect(partial.kind).toBe("unknown");
+      const intact = ["before", "batch", "after", "later"];
+      expect(await timeline.judgeRewind(scope, intent.id, intact)).toEqual({
         kind: "unchanged",
       });
       await timeline.recordRewindCut(scope, intent.id, cut);
