@@ -10,26 +10,9 @@ import {
   openTestWorkspaceDatabase,
 } from "../test-utils/workspace-registry.js";
 import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
-import { createWorkspaceLabelService, type WorkspaceLabelService } from "./index.js";
+import { createWorkspaceLabelService, WorkspaceLabelService } from "./index.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
-import { WorkspaceLabelSequence } from "./internal/sequence.js";
-
-test("reads the label catalog only when the cursor requires a snapshot", async () => {
-  const sequence = new WorkspaceLabelSequence();
-  const initial = await sequence.synchronize(async () => []);
-  sequence.publish({ kind: "upsert", label: { name: "Urgent", color: "red" } });
-  const delta = await sequence.synchronize(
-    async () => {
-      throw new Error("Retained cursor read the catalog");
-    },
-    {
-      generation: initial.sync.generation,
-      afterSeq: initial.sync.headSeq,
-    },
-  );
-  expect(delta.sync.mode).toBe("changes");
-  expect(delta.labels).toEqual([{ name: "Urgent", color: "red" }]);
-});
+import { WorkspaceLabelCatalogStore } from "./internal/catalog-store.js";
 
 function transactionPhase(transaction: unknown): string | undefined {
   return typeof transaction === "object" && transaction !== null && "phase" in transaction
@@ -63,6 +46,37 @@ describe("workspace labels", () => {
 
   afterEach(async () => {
     await rm(paseoHome, { recursive: true, force: true });
+  });
+
+  test("list and subscribe use the journal without reading a retained cursor's catalog", async () => {
+    class GuardedCatalog extends WorkspaceLabelCatalogStore {
+      allowSnapshot = true;
+
+      override async list() {
+        if (!this.allowSnapshot) {
+          throw new Error("Retained cursor read the catalog");
+        }
+        return super.list();
+      }
+    }
+
+    const catalog = new GuardedCatalog(
+      join(paseoHome, "catalog.json"),
+      join(paseoHome, "transaction.json"),
+      registry,
+    );
+    const service = new WorkspaceLabelService(catalog);
+    const { sync } = await service.list();
+    const cursor = { generation: sync.generation, afterSeq: sync.headSeq };
+    const label = { name: "Urgent", color: "red" } as const;
+    await service.setAssignment({ workspaceId: "wks_one", label, assigned: true });
+
+    catalog.allowSnapshot = false;
+    const delta = { labels: [label], sync: { mode: "changes", headSeq: 1 } };
+    expect(await service.list(cursor)).toMatchObject(delta);
+    const subscription = await service.subscribe({ cursor, onChange: () => undefined });
+    subscription.unsubscribe();
+    expect(subscription.snapshot).toMatchObject(delta);
   });
 
   test("starts with an unsupported saved color and keeps the label editable", async () => {
