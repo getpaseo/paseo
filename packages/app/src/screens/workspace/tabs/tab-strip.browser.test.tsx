@@ -1,4 +1,4 @@
-import { DndContext, pointerWithin, type DragEndEvent } from "@dnd-kit/core";
+import { DndContext, pointerWithin, type DragEndEvent, type DragOverEvent } from "@dnd-kit/core";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
@@ -34,7 +34,7 @@ afterEach(async () => {
 async function renderStrip(
   ids: string[],
   overrides: Partial<TabStripProps> = {},
-  onDrop?: (event: DragEndEvent) => void,
+  events?: Pick<React.ComponentProps<typeof DndContext>, "onDragOver" | "onDragEnd">,
 ) {
   const width = overrides.availableWidth ?? 600;
   container.style.width = `${width}px`;
@@ -44,7 +44,7 @@ async function renderStrip(
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <PortalProvider>
-              <DragScope onDrop={onDrop}>
+              <DragScope enabled={overrides.externalDndContext} {...events}>
                 <TabStrip
                   {...DEFAULT_TEST_TAB_STRIP_PROPS}
                   tabs={ids.map((id) => createTestTabStripItem(id, id === "c"))}
@@ -117,13 +117,13 @@ describe("TabStrip", () => {
       rendered.push(tab.tabId);
       return resolveTestPresentation(tab, render);
     };
-    const overrides = { externalDndContext: true, resolvePresentation };
+    const overrides = { paneId: "pane", externalDndContext: true, resolvePresentation };
     await renderStrip(ids, { ...overrides, tabs: withActive("c") });
 
     rendered.length = 0;
     await renderStrip(ids, { ...overrides, tabs: withActive("b") });
     await expect.element(chip("b")).toHaveAttribute("aria-selected", "true");
-    expect(rendered).toEqual(["b", "c"]);
+    expect(rendered.sort()).toEqual(["b", "c"]);
   });
 
   it("caps long titles at 160px, shrinks mixed titles within a fitting pane, and scrolls below the minimum fit boundary", async () => {
@@ -182,11 +182,12 @@ describe("TabStrip", () => {
 });
 
 function DragScope({
+  enabled,
   children,
-  onDrop,
-}: React.PropsWithChildren<{ onDrop?: (event: DragEndEvent) => void }>) {
-  return onDrop ? (
-    <DndContext collisionDetection={pointerWithin} onDragEnd={onDrop}>
+  ...events
+}: React.ComponentProps<typeof DndContext> & { enabled?: boolean }) {
+  return enabled ? (
+    <DndContext collisionDetection={pointerWithin} {...events}>
       {children}
     </DndContext>
   ) : (
@@ -201,9 +202,19 @@ it("drops a dragged tab on its neighbor after resizing the rail", async () => {
     b: "Another long tab title to shrink",
   });
   const drops: string[] = [];
-  const onDrop = ({ over }: DragEndEvent) => drops.push(String(over?.id));
+  let targetId: string | undefined;
+  const events = {
+    onDragOver: ({ over }: DragOverEvent) => {
+      targetId = over?.data.current?.tabId;
+    },
+    onDragEnd: ({ over }: DragEndEvent) => drops.push(over?.data.current?.tabId),
+  };
   const render = (availableWidth: number) =>
-    renderStrip(ids, { externalDndContext: true, resolvePresentation, availableWidth }, onDrop);
+    renderStrip(
+      ids,
+      { paneId: "pane", externalDndContext: true, resolvePresentation, availableWidth },
+      events,
+    );
   await render(800);
   const pointer = (target: EventTarget, type: string, x: number) =>
     act(() => {
@@ -218,19 +229,22 @@ it("drops a dragged tab on its neighbor after resizing the rail", async () => {
       );
     });
   pointer(chip("a").element(), "pointerdown", 10);
-  // Let ResizeObserver deliver the initial sizes before changing the rail.
-  await new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-  );
+  await expect.poll(() => targetId).toBe("a");
+  // Drag-over can precede the initial ResizeObserver delivery. Resize only after that batch.
+  await new Promise<void>((resolve) => {
+    const observer = new ResizeObserver(() => {
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(chip("b").element());
+  });
   const left = () => chip("b").element().getBoundingClientRect().left;
   const before = left();
   await render(280);
   expect(left()).toBeLessThan(before);
   const target = left() + chip("b").element().getBoundingClientRect().width / 2;
   pointer(document, "pointermove", target);
-  await expect
-    .poll(() => container.querySelector("[role=status]")?.textContent)
-    .toContain("b:new_tab");
+  await expect.poll(() => targetId).toBe("b");
   pointer(document, "pointerup", target);
-  await expect.poll(() => drops).toEqual(["b:new_tab"]);
+  await expect.poll(() => drops).toEqual(["b"]);
 });

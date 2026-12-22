@@ -1,3 +1,4 @@
+import { useDragHandleProps } from "./use-drag-handle.web";
 import { useCallback, useId, useMemo, type ReactElement } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { useCombinedRefs } from "@dnd-kit/utilities";
@@ -48,7 +49,7 @@ function SortableItem<T>({
     disabled: !externalDndContext,
     resizeObserverConfig: { updateMeasurementsFor: ids },
   });
-  const { attributes, listeners, setActivatorNodeRef, isDragging } = draggable;
+  const { isDragging } = draggable;
   const setNodeRef = useCombinedRefs(draggable.setNodeRef, droppable.setNodeRef);
 
   const drag = useCallback(() => {
@@ -74,11 +75,7 @@ function SortableItem<T>({
     index,
     drag,
     isActive: activeId === id,
-    dragHandleProps: {
-      attributes: attributes as unknown as Record<string, unknown>,
-      listeners: listeners as unknown as Record<string, unknown>,
-      setActivatorNodeRef: setActivatorNodeRef as unknown as (node: unknown) => void,
-    },
+    dragHandleProps: useDragHandleProps(true, draggable),
   };
 
   return (
