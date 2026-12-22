@@ -28,7 +28,7 @@ import {
 } from "./detail-sections";
 import { AdvancedSection } from "./advanced-section";
 import { DiagnosticSheet } from "./diagnostic-sheet";
-import { readBaseProviderId } from "./instance";
+import { readBaseProviderId, readRemovalCopy } from "./instance";
 import { InstanceIdentity } from "./instance-identity";
 import { readMissingSecret } from "./instance-settings";
 import { InstanceSheet } from "./instance-sheet";
@@ -388,7 +388,7 @@ function DangerZone({
 }) {
   const { t } = useTranslation();
   const { config } = useDaemonConfig(serverId);
-  const hint = readRemoveHint(entry, config?.providers?.[entry.provider]?.instanceDir === true);
+  const { hint } = readRemovalCopy(entry, config?.providers?.[entry.provider]);
   return (
     <SettingsSection title={t("settings.providers.detail.dangerZone")}>
       <SettingsCard>
@@ -402,11 +402,4 @@ function DangerZone({
       </SettingsCard>
     </SettingsSection>
   );
-}
-
-function readRemoveHint(entry: ProviderEntry, ownsFolder: boolean) {
-  if (!entry.extends) return "settings.providers.detail.removeHint";
-  return ownsFolder
-    ? "settings.providers.instance.removeHint"
-    : "settings.providers.instance.removeHintWithoutFolder";
 }

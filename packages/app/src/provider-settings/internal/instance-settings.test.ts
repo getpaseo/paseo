@@ -1,4 +1,8 @@
-import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
+import {
+  MutableDaemonConfigSchema,
+  type MutableDaemonConfig,
+  type MutableDaemonConfigPatch,
+} from "@getpaseo/protocol/messages";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
@@ -10,8 +14,11 @@ type Stored = Record<string, string | boolean>;
 function hostWith(stored: Stored) {
   const queryClient = new QueryClient();
   const key = daemonConfigQueryKey("host");
-  const config = (instanceSettings: unknown) =>
-    ({ providers: { "claude-work": { instanceSettings } } }) as unknown as MutableDaemonConfig;
+  const config = (instanceSettings: Record<string, unknown> | undefined) =>
+    MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: false },
+      providers: { "claude-work": { instanceSettings } },
+    });
   queryClient.setQueryData(key, config(stored));
   const sent: unknown[] = [];
   const answers: (() => void)[] = [];
@@ -90,30 +97,18 @@ describe("createProviderSettingsWriter", () => {
 });
 
 describe("readMissingSecret", () => {
-  const settings = (values: Record<string, string>, stored: boolean) => ({
-    fields: [
-      {
-        type: "select" as const,
-        key: "mode",
-        label: "Sign-in",
-        default: "account",
-        options: [],
-      },
-      {
-        type: "secret" as const,
-        key: "apiKey",
-        label: "API key",
-        required: true,
-        visibleWhen: { key: "mode", equals: "key" },
-      },
-    ],
-    values,
-    secretStatus: { apiKey: stored },
-  });
+  const visibleWhen = { key: "mode", equals: "key" };
+  const field = { type: "secret" as const, key: "apiKey", label: "API key", required: true };
+  const read = (mode: string, stored: boolean) =>
+    readMissingSecret({
+      fields: [{ ...field, visibleWhen }],
+      values: { mode },
+      secretStatus: { apiKey: stored },
+    });
 
   it("names a required secret only while its field is shown and unset", () => {
-    expect(readMissingSecret(settings({ mode: "key" }, false))).toBe("API key");
-    expect(readMissingSecret(settings({ mode: "key" }, true))).toBeNull();
-    expect(readMissingSecret(settings({}, false))).toBeNull();
+    expect(read("key", false)).toBe("API key");
+    expect(read("key", true)).toBeNull();
+    expect(read("account", false)).toBeNull();
   });
 });

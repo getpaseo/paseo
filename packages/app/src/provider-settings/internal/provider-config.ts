@@ -5,11 +5,17 @@ import { Alert } from "react-native";
 import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { getAcpProviderCatalog } from "@/hooks/use-acp-provider-catalog";
+import {
+  buildAcpProviderConfigPatch,
+  getAcpProviderCatalog,
+  type AcpProviderCatalogItem,
+} from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { useHostFeature } from "@/runtime/host-features";
+import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { createInstanceId, newInstanceConfig, readRemovalCopy, type NewInstance } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
@@ -31,7 +37,9 @@ export interface ProviderConfigActions {
   /** The catalog provider being written to config. */
   addingProviderId: string | null;
   /** Writes a catalog provider to config and probes it; resolves true once it is listed. */
-  add: (providerId: string, buildPatch: () => MutableDaemonConfigPatch) => Promise<boolean>;
+  addFromCatalog: (entry: AcpProviderCatalogItem) => Promise<boolean>;
+  /** Adds another instance of a registered provider under an ID no provider holds. */
+  addInstance: (instance: NewInstance) => { providerId: string; added: Promise<boolean> };
 }
 
 /** Writes a provider's Enabled flag, adds catalog providers and removes config-owned ones. */
@@ -84,14 +92,10 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
       if (removingRef.current) return false;
       removingRef.current = entry.provider;
       try {
-        const ownsFolder = config?.providers?.[entry.provider]?.instanceDir === true;
-        const instanceMessage = ownsFolder
-          ? t("settings.providers.instance.removeMessage")
-          : t("settings.providers.instance.removeMessageWithoutFolder");
+        const copy = readRemovalCopy(entry, config?.providers?.[entry.provider]);
         const confirmed = await confirmDialog({
           title: t("settings.providers.remove.confirmTitle", { name: providerLabel }),
-          // Removing an instance also deletes what the host keeps for it.
-          message: entry.extends ? instanceMessage : t("settings.providers.remove.confirmMessage"),
+          message: t(copy.message),
           confirmLabel: t("settings.providers.remove.confirm"),
           destructive: true,
         });
@@ -139,6 +143,31 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     [patchConfig, refresh, toast],
   );
 
+  const addFromCatalog = useCallback(
+    (entry: AcpProviderCatalogItem) =>
+      add(entry.id, () =>
+        buildAcpProviderConfigPatch(entry, (feature) =>
+          selectHostFeature(useSessionStore.getState(), serverId, feature),
+        ),
+      ),
+    [add, serverId],
+  );
+
+  const addInstance = useCallback(
+    (instance: NewInstance) => {
+      const taken = new Set([
+        ...(entries ?? []).map((entry) => entry.provider),
+        ...Object.keys(config?.providers ?? {}),
+      ]);
+      const providerId = createInstanceId(instance.baseId, instance.name, taken);
+      const added = add(providerId, () => ({
+        providers: { [providerId]: newInstanceConfig(instance) },
+      }));
+      return { providerId, added };
+    },
+    [add, config, entries],
+  );
+
   return {
     togglingProviderId,
     setEnabled,
@@ -146,7 +175,8 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     removing: removal?.entry ?? null,
     remove,
     addingProviderId,
-    add,
+    addFromCatalog,
+    addInstance,
   };
 }
 

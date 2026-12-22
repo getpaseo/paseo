@@ -9,7 +9,7 @@ import { ComboboxItem } from "@/components/ui/combobox";
 import { SelectField, type SelectFieldRenderOptionInput } from "@/components/ui/select-field";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { createInstanceId, newInstanceConfig, readBaseProviderId } from "./instance";
+import { readBaseProviderId } from "./instance";
 import { useProviderConfigActions } from "./provider-config";
 import { ProviderGlyph } from "./provider-glyph";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
@@ -40,7 +40,7 @@ export function InstanceSheet({
   const { t } = useTranslation();
   const { entries } = useProvidersSnapshot(serverId);
   const { config } = useDaemonConfig(serverId);
-  const { add, addingProviderId } = useProviderConfigActions(serverId);
+  const { addInstance, addingProviderId } = useProviderConfigActions(serverId);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const reset = useCallback(() => setDraft(EMPTY_DRAFT), []);
   const { session, close, finish } = useSheetSession({ onClose, reset });
@@ -70,17 +70,10 @@ export function InstanceSheet({
   const canCreate = Boolean(base) && name.trim() !== "" && !creating;
 
   const handleCreate = useCallback(() => {
-    if (!canCreate || !base || !config) return;
-    const taken = new Set([
-      ...(entries ?? []).map((entry) => entry.provider),
-      ...Object.keys(config.providers),
-    ]);
-    const id = createInstanceId(base.provider, name, taken);
-    const added = add(id, () => ({
-      providers: { [id]: newInstanceConfig({ baseId: base.provider, name, instanceDir }) },
-    }));
-    finish(added, () => onCreated(id));
-  }, [add, base, canCreate, config, entries, finish, instanceDir, name, onCreated]);
+    if (!canCreate || !base) return;
+    const { providerId, added } = addInstance({ baseId: base.provider, name, instanceDir });
+    finish(added, () => onCreated(providerId));
+  }, [addInstance, base, canCreate, finish, instanceDir, name, onCreated]);
 
   const header = useMemo<SheetHeader>(
     () => ({

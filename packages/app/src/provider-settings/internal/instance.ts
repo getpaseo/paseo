@@ -32,19 +32,44 @@ export function createInstanceId(baseId: string, name: string, taken: ReadonlySe
   return id;
 }
 
-/** The config entry that adds an instance of `baseId`. */
-export function newInstanceConfig({
-  baseId,
-  name,
-  instanceDir,
-}: {
+export interface NewInstance {
   baseId: string;
   name: string;
   instanceDir: boolean;
-}): { extends: string; label: string; instanceDir?: true } {
+}
+
+/** The config entry that adds an instance of `baseId`. */
+export function newInstanceConfig({ baseId, name, instanceDir }: NewInstance): {
+  extends: string;
+  label: string;
+  instanceDir?: true;
+} {
   return {
     extends: baseId,
     label: name.trim(),
     ...(instanceDir ? { instanceDir: true as const } : {}),
   };
+}
+
+/** What removing a provider deletes, as the words shown beside Remove and in its confirmation. */
+export function readRemovalCopy(
+  entry: { extends?: string },
+  configured: { instanceDir?: boolean } | undefined,
+) {
+  if (!entry.extends) {
+    return {
+      hint: "settings.providers.detail.removeHint",
+      message: "settings.providers.remove.confirmMessage",
+    } as const;
+  }
+  if (configured?.instanceDir) {
+    return {
+      hint: "settings.providers.instance.removeHint",
+      message: "settings.providers.instance.removeMessage",
+    } as const;
+  }
+  return {
+    hint: "settings.providers.instance.removeHintWithoutFolder",
+    message: "settings.providers.instance.removeMessageWithoutFolder",
+  } as const;
 }

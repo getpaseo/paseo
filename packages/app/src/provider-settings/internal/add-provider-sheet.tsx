@@ -8,13 +8,10 @@ import { rankProviderCatalog } from "@/components/provider-catalog-search";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import {
-  buildAcpProviderConfigPatch,
   useAcpProviderCatalog,
   type AcpProviderCatalogItem,
 } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { selectHostFeature } from "@/runtime/host-features";
-import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useProviderConfigActions } from "./provider-config";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
@@ -44,7 +41,7 @@ export function AddProviderSheet({
   const { t } = useTranslation();
   const { entries: catalog } = useAcpProviderCatalog();
   const { entries: providers } = useProvidersSnapshot(serverId);
-  const { add, addingProviderId } = useProviderConfigActions(serverId);
+  const { addFromCatalog, addingProviderId } = useProviderConfigActions(serverId);
   const [search, setSearch] = useState("");
   const reset = useCallback(() => setSearch(""), []);
   const { session, close, finish } = useSheetSession({ onClose, reset });
@@ -59,14 +56,10 @@ export function AddProviderSheet({
 
   const handleAdd = useCallback(
     (entry: AcpProviderCatalogItem) => {
-      const added = add(entry.id, () =>
-        buildAcpProviderConfigPatch(entry, (feature) =>
-          selectHostFeature(useSessionStore.getState(), serverId, feature),
-        ),
-      );
+      const added = addFromCatalog(entry);
       finish(added, () => onAdded(entry.id));
     },
-    [add, finish, onAdded, serverId],
+    [addFromCatalog, finish, onAdded],
   );
 
   const header = useMemo<SheetHeader>(

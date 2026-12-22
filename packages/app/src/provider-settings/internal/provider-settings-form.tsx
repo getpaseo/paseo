@@ -1,4 +1,5 @@
 import {
+  effectiveProviderSettings,
   visibleProviderConfigFields,
   type ProviderConfigField,
   type ProviderInstanceSettingsSnapshot,
@@ -12,12 +13,9 @@ import {
   SettingsSwitch,
 } from "@/components/settings";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { toErrorMessage } from "@/utils/error-messages";
 import { DraftTextRow } from "./draft-text-row";
-import {
-  readSettingValue,
-  type ProviderSettingsWriter,
-  type SettingValue,
-} from "./instance-settings";
+import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 
 /** The settings a provider declares, drawn from the snapshot alone. */
 export function ProviderSettingsForm({
@@ -30,6 +28,7 @@ export function ProviderSettingsForm({
   const { t } = useTranslation();
   const { fields, values, secretStatus } = settings;
   const shown = visibleProviderConfigFields(fields, values);
+  const effective = effectiveProviderSettings(fields, values);
   if (shown.length === 0) return null;
   return (
     <SettingsSection title={t("settings.providers.instance.settings")}>
@@ -38,7 +37,7 @@ export function ProviderSettingsForm({
           <SettingField
             key={field.key}
             field={field}
-            value={readSettingValue(field, values)}
+            value={effective[field.key]}
             secretStored={secretStatus[field.key] === true}
             writer={writer}
           />
@@ -83,7 +82,7 @@ function useValueWrite(key: string, writer: ProviderSettingsWriter) {
     (value: SettingValue) => {
       setError(null);
       void writer.saveValue(key, value).catch((failure: unknown) => {
-        setError(failure instanceof Error ? failure.message : String(failure));
+        setError(toErrorMessage(failure));
       });
     },
     [key, writer],
@@ -102,7 +101,7 @@ function SelectSetting({
 }) {
   const { t } = useTranslation();
   const { error, write } = useValueWrite(field.key, writer);
-  const selected = typeof value === "string" ? value : "";
+  const selected = typeof value === "string" ? value : undefined;
   const hint = field.options.find((option) => option.value === selected)?.description;
   return (
     <SettingsSelect

@@ -1,24 +1,14 @@
-// Where an edit to a provider's declared settings goes, and the value a field stands at.
+// Where an edit to a provider's declared settings goes, and which secret it still needs.
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import {
   missingRequiredSecretFields,
-  type ProviderConfigField,
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
 
 export type SettingValue = string | boolean;
-
-/** The value a field stands at: what is stored, else its declared default, else unset. */
-export function readSettingValue(
-  field: ProviderConfigField,
-  values: Record<string, unknown>,
-): unknown {
-  if (Object.hasOwn(values, field.key)) return values[field.key];
-  return "default" in field ? field.default : undefined;
-}
 
 /** The label of a required secret the instance still needs, or null. */
 export function readMissingSecret(

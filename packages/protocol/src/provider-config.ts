@@ -94,15 +94,14 @@ export const ProviderConfigFieldSchema = z.discriminatedUnion("type", [
 ]);
 
 /**
- * The fields a form shows for these settings: those whose `visibleWhen` condition holds against the
- * stored value, else the field's declared default. The daemon and the app both decide it here.
+ * What each setting stands at: the stored value, else the field's declared default, else absent.
+ * Without a prototype, so a key named like an Object property reads as absent.
  */
-export function visibleProviderConfigFields(
+export function effectiveProviderSettings(
   fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
   settings: Readonly<Record<string, unknown>>,
-): z.infer<typeof ProviderConfigFieldSchema>[] {
-  // Without a prototype, a key named like an Object property reads as unset.
-  const values: Record<string, unknown> = Object.assign(
+): Readonly<Record<string, unknown>> {
+  return Object.assign(
     Object.create(null) as Record<string, unknown>,
     Object.fromEntries(
       fields.flatMap((field) =>
@@ -111,6 +110,17 @@ export function visibleProviderConfigFields(
     ),
     settings,
   );
+}
+
+/**
+ * The fields a form shows for these settings: those whose `visibleWhen` condition holds against the
+ * effective values. The daemon and the app both decide it here.
+ */
+export function visibleProviderConfigFields(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  settings: Readonly<Record<string, unknown>>,
+): z.infer<typeof ProviderConfigFieldSchema>[] {
+  const values = effectiveProviderSettings(fields, settings);
   return fields.filter((field) => {
     if (!field.visibleWhen) return true;
     const expected = field.visibleWhen.equals;

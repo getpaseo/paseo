@@ -5,6 +5,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
+import { toErrorMessage } from "@/utils/error-messages";
 import { finishSecretSave, followHostValue, openTextDraft, typeText } from "./text-draft";
 
 interface DraftTextRowProps {
@@ -21,10 +22,6 @@ interface DraftTextRowProps {
   /** A secret's Clear, enabled while the host holds one. */
   clear?: { enabled: boolean; run: () => Promise<void> };
   testID?: string;
-}
-
-function readMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -57,7 +54,7 @@ export function DraftTextRow({
     setBusy(kind);
     setError(null);
     void run()
-      .catch((failure: unknown) => setError(readMessage(failure)))
+      .catch((failure: unknown) => setError(toErrorMessage(failure)))
       .finally(() => setBusy(null));
   }, []);
   const save = useCallback(() => {

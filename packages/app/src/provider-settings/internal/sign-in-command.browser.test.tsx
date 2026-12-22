@@ -13,11 +13,19 @@ void i18n;
 
 const COMMAND = "ACME_HOME=/home/me/.paseo/provider-instances/acme-work acme login";
 
-const copied: (string | undefined)[] = [];
-const toast = { copied: (label?: string) => copied.push(label) } as unknown as ToastApi;
+function recordingToast() {
+  const copied: (string | undefined)[] = [];
+  const api: ToastApi = {
+    copied: (label) => void copied.push(label),
+    show: () => () => {},
+    error: () => {},
+  };
+  return { api, copied };
+}
 
 it("shows the host's sign-in command and copies it", async ({ onTestFinished }) => {
   vi.stubGlobal("React", React);
+  const toast = recordingToast();
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   onTestFinished(() => {
@@ -28,7 +36,7 @@ it("shows the host's sign-in command and copies it", async ({ onTestFinished }) 
   act(() =>
     root.render(
       <CoreRegistriesProvider>
-        <ToastApiProvider api={toast}>
+        <ToastApiProvider api={toast.api}>
           <SignInCommand command={COMMAND} />
         </ToastApiProvider>
       </CoreRegistriesProvider>,
@@ -38,6 +46,6 @@ it("shows the host's sign-in command and copies it", async ({ onTestFinished }) 
 
   await page.getByRole("button", { name: "Copy sign-in command" }).click();
 
-  await expect.poll(() => copied).toEqual(["command"]);
+  await expect.poll(() => toast.copied).toEqual(["command"]);
   expect(await getStringAsync()).toBe(COMMAND);
 });

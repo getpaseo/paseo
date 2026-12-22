@@ -236,13 +236,14 @@ export function SettingsSelect<Value extends string>({
   disabled,
   placeholder,
   ...row
-}: SettingsSelectProps<Value> &
+}: Omit<SettingsSelectProps<Value>, "value"> &
   AppRowExtras & {
-    /** Shown while `value` is empty and matches no option. */
+    /** Undefined while nothing is chosen, which no option stands for. */
+    value: Value | undefined;
     placeholder?: string;
   }) {
   const selectedLabel =
-    options.find((option) => option.value === value)?.label ?? (value || placeholder || "");
+    options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
   return (
     <SettingsRow {...row}>
       <DropdownMenu>
