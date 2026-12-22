@@ -1,13 +1,10 @@
+import { sidebarMetrics, SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
 import type { ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import {
-  SIDEBAR_CONTENT_END_INSET,
-  SIDEBAR_GROUP_LINK_HEIGHT,
-  SIDEBAR_ITEM_GAP,
-} from "@/components/sidebar/sidebar-metrics";
+
 import { DensityIcon } from "@/components/ui/density-icon";
 import { isWeb } from "@/constants/platform";
 
@@ -82,31 +79,34 @@ export function SidebarShowMoreLink({
   return <SidebarGroupLink label={label} onPress={onPress} testID={testID} />;
 }
 
-const styles = StyleSheet.create((theme) => ({
-  // A workspace row's horizontal box, spacing and corner, so the link sits in the rows' rhythm.
-  link: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    height: SIDEBAR_GROUP_LINK_HEIGHT,
-    marginBottom: SIDEBAR_ITEM_GAP,
-    paddingLeft: theme.spacing[2],
-    paddingRight: SIDEBAR_CONTENT_END_INSET,
-    borderRadius: theme.borderRadius.lg,
-    userSelect: "none",
-  },
-  linkHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  linkPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
-  text: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
-  textLit: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-  },
-}));
+const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    // A workspace row's horizontal box, spacing and corner, so the link sits in the rows' rhythm.
+    link: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[1],
+      height: metrics.linkHeight,
+      marginBottom: metrics.itemGap,
+      paddingLeft: theme.spacing[2],
+      paddingRight: SIDEBAR_CONTENT_END_INSET,
+      borderRadius: theme.borderRadius.lg,
+      userSelect: "none",
+    },
+    linkHovered: {
+      backgroundColor: theme.colors.surfaceSidebarHover,
+    },
+    linkPressed: {
+      backgroundColor: theme.colors.surfaceSidebarSelected,
+    },
+    text: {
+      color: theme.colors.foregroundMuted,
+      fontSize: theme.fontSize.sm,
+    },
+    textLit: {
+      color: theme.colors.foreground,
+      fontSize: theme.fontSize.sm,
+    },
+  };
+});

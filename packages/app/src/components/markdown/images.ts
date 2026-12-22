@@ -66,7 +66,7 @@ export function useMarkdownSource(
   } = {},
   /** Identity of this occurrence's image acquisitions. Defaults to context or one per call site. */
   occurrence?: string,
-  options?: { ephemeral?: boolean },
+  options?: { ephemeral?: boolean; streaming?: boolean },
 ) {
   const ownOccurrence = useId();
   const occurrenceContext = useMarkdownOccurrenceContext();
@@ -85,6 +85,7 @@ export function useMarkdownSource(
   const { commandNames, forgeReferencePattern, destinations = "host" } = links;
   const httpsOnly = destinations === "https";
   const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
+  const streaming = options?.streaming === true;
   const environment = useAssistantFileLinkEnvironment();
   const projectKind =
     workspaceRoot && workspaceRoot === environment.workspaceRoot
@@ -97,9 +98,19 @@ export function useMarkdownSource(
         commandNames,
         forgeReferencePattern,
         destinations,
+        // Every reveal of a live reply is new text; caching them would push out settled messages.
+        cache: !streaming,
         projectKind,
       }),
-    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations, projectKind],
+    [
+      text,
+      workspaceRoot,
+      commandNames,
+      forgeReferencePattern,
+      destinations,
+      streaming,
+      projectKind,
+    ],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {

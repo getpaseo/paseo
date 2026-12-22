@@ -244,6 +244,39 @@ describe("daemon accounts & device auth protocol schemas", () => {
         requestId: "r12",
         invitationId: "inv_1",
       },
+      {
+        type: "access.account.upsert_external.request",
+        requestId: "r13",
+        provider: "okta",
+        subject: "sub_alex",
+        label: "Alex",
+        service: false,
+        permissions: ["workspace.read", "workspace.write"],
+        metadata: { unixUser: "alex" },
+        allowReactivate: false,
+      },
+      {
+        type: "access.session.evict.request",
+        requestId: "r14",
+        accountId: "acc_alex",
+      },
+      {
+        type: "access.session.evict.request",
+        requestId: "r15",
+        sessionId: "sess_1",
+      },
+      {
+        type: "access.session.set_scope.request",
+        requestId: "r16",
+        sessionId: "sess_1",
+        scope: { projectIds: ["p1"], workspaceIds: [], pathPrefixes: ["/repo/a"] },
+      },
+      {
+        type: "access.session.set_scope.request",
+        requestId: "r17",
+        sessionId: "sess_1",
+        scope: null,
+      },
     ];
 
     for (const req of inboundRequests) {
@@ -381,6 +414,32 @@ describe("daemon accounts & device auth protocol schemas", () => {
       {
         type: "access.invitation.revoke.response",
         payload: { requestId: "r12", invitationId: "inv_1", revoked: true },
+      },
+      {
+        type: "access.account.upsert_external.response",
+        payload: { requestId: "r13", account: accountEntry },
+      },
+      {
+        type: "access.session.evict.response",
+        payload: { requestId: "r14", evicted: 2 },
+      },
+      {
+        type: "access.session.set_scope.response",
+        payload: {
+          requestId: "r15",
+          sessionId: "sess_1",
+          updated: true,
+          scope: { projectIds: ["p1"], pathPrefixes: ["/repo/a"] },
+        },
+      },
+      {
+        type: "access.session.set_scope.response",
+        payload: {
+          requestId: "r16",
+          sessionId: "sess_1",
+          updated: true,
+          scope: null,
+        },
       },
     ];
 

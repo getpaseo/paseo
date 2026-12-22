@@ -65,7 +65,7 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
   return (
     <WorkspaceMarkdownLinks onOpenWorkspaceFile={onOpenMarkdownFile}>
       <RenderProfile id="WorkspaceScreenContent">
-        <View style={styles.container}>
+        <View style={styles.container} testID="workspace-shell">
           <WorkspaceToastChromeSlot active={isFocused} focusMode={desktopFocusModeEnabled} />
           <WorkspacePanelSurface launcher={launcher} uiTabs={layoutTabs.uiTabs}>
             <FloatingPanelPortalHostNameProvider hostName={portalHostName}>
@@ -94,9 +94,10 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
                 />
               </WorkspaceTabDragScope>
             </FloatingPanelPortalHostNameProvider>
-            <FloatingPanelPortalHost name={portalHostName} />
+            {/* A portal host registers its name when it mounts. */}
+            <FloatingPanelPortalHost key={portalHostName} name={portalHostName} />
           </WorkspacePanelSurface>
-          <WorkspaceDialogs visible={isFocused} />
+          <WorkspaceDialogs key={workspace.key} visible={isFocused} />
         </View>
       </RenderProfile>
     </WorkspaceMarkdownLinks>

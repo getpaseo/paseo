@@ -1,7 +1,14 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
+import { createRemoteHost } from "../test-utils/remote-host.js";
+import { remoteRoute } from "../test-utils/remote-route.js";
 
-import { createHostResolver, createToolHosts, type HostOperations } from "./index.js";
+import {
+  createHostResolver,
+  createToolHosts,
+  HostObservationError,
+  type HostOperations,
+} from "./index.js";
 
 type Handler = ((event?: unknown) => void) | null;
 
@@ -158,6 +165,18 @@ function makeCompatAgentRecord(
   };
 }
 
+function serverInfo(serverId: string, features: Record<string, boolean>) {
+  return {
+    type: "status",
+    payload: { status: "server_info", serverId, hostname: null, version: null, features },
+  };
+}
+function agentsResponse(requestId: unknown, entries: unknown[], subscriptionId?: string) {
+  return {
+    type: "fetch_agents_response",
+    payload: { requestId, entries, pageInfo: emptyPage, subscriptionId },
+  };
+}
 async function connectCompatDiscoveryHost(options: {
   serverId?: string;
   features?: Record<string, boolean>;
@@ -179,10 +198,7 @@ async function connectCompatDiscoveryHost(options: {
       socket.onmessage?.({
         data: JSON.stringify({
           type: "session",
-          message: {
-            type: "status",
-            payload: { status: "server_info", serverId, hostname: null, version: null, features },
-          },
+          message: serverInfo(serverId, features),
         }),
       });
       return;
@@ -209,30 +225,26 @@ async function connectCompatDiscoveryHost(options: {
       socket.onmessage?.({
         data: JSON.stringify({
           type: "session",
-          message: {
-            type: "fetch_agents_response",
-            payload: {
-              requestId: frame.message.requestId,
-              entries: (options.agents ?? []).map((agent) => ({
-                agent,
-                project: {
-                  projectKey: "proj_compat",
-                  projectName: "Compat",
-                  workspaceName: "compat-ws",
-                  checkout: {
-                    cwd: agent.cwd,
-                    isGit: false,
-                    currentBranch: null,
-                    remoteUrl: null,
-                    worktreeRoot: null,
-                    isPaseoOwnedWorktree: false,
-                    mainRepoRoot: null,
-                  },
+          message: agentsResponse(
+            frame.message.requestId,
+            (options.agents ?? []).map((agent) => ({
+              agent,
+              project: {
+                projectKey: "proj_compat",
+                projectName: "Compat",
+                workspaceName: "compat-ws",
+                checkout: {
+                  cwd: agent.cwd,
+                  isGit: false,
+                  currentBranch: null,
+                  remoteUrl: null,
+                  worktreeRoot: null,
+                  isPaseoOwnedWorktree: false,
+                  mainRepoRoot: null,
                 },
-              })),
-              pageInfo: emptyPage,
-            },
-          },
+              },
+            })),
+          ),
         }),
       });
       return;
@@ -1460,3 +1472,134 @@ test.each([
     expect(guidance).not.toContain(forbidden);
   },
 );
+
+test.each([
+  { status: "offline", reason: "unreachable" },
+  { status: "connecting", reason: "connecting" },
+  { status: "removed", reason: "removed" },
+] as const)(
+  "remote observation reports HostObservationError ($reason) when the routed connection drops after setup",
+  async ({ status, reason }) => {
+    const h = createRemoteHost();
+    const lifetime = new AbortController();
+    const errors: unknown[] = [];
+    const firstError = Promise.withResolvers<unknown>();
+
+    const error = await h.resolver.use(
+      "srv_remote",
+      async (host) => {
+        const { current, release } = await host.observe(
+          "ag_remote_1",
+          () => {},
+          lifetime.signal,
+          (observed) => {
+            errors.push(observed);
+            firstError.resolve(observed);
+          },
+        );
+        expect(current?.snapshot.status).toBe("idle");
+        h.disconnect(status);
+        const result = await firstError.promise;
+        await release();
+        return result;
+      },
+      lifetime.signal,
+    );
+
+    expect(error).toBeInstanceOf(HostObservationError);
+    expect(error).toMatchObject({ reason });
+    expect(errors).toHaveLength(1);
+  },
+);
+
+test("remote observation rejects when the routed connection drops during subscription bootstrap", async () => {
+  const h = createRemoteHost();
+  const subscription = h.hold(["agent.timeline.set_subscription.request"]);
+  const lifetime = new AbortController();
+
+  const outcome = await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const observing = host.observe(
+        "ag_remote_1",
+        () => {},
+        lifetime.signal,
+        () => {},
+      );
+      await subscription.requested;
+      h.disconnect();
+      return observing.catch((error: unknown) => error);
+    },
+    lifetime.signal,
+  );
+
+  expect(outcome).toBeInstanceOf(HostObservationError);
+  expect(outcome).toMatchObject({ reason: "unreachable" });
+});
+
+test("remote observation does not report an error when aborted cleanly", async () => {
+  const h = createRemoteHost();
+  const lifetime = new AbortController();
+  const errors: unknown[] = [];
+
+  let readsBeforeAbort = 0;
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const { release } = await host.observe(
+        "ag_remote_1",
+        () => {},
+        lifetime.signal,
+        (error) => errors.push(error),
+      );
+      readsBeforeAbort = h.directoryReads();
+      lifetime.abort();
+      h.disconnect();
+      await release();
+    },
+    lifetime.signal,
+  );
+
+  expect(h.directoryReads()).toBe(readsBeforeAbort);
+  expect(errors).toEqual([]);
+});
+
+for (const kind of ["agent", "workspace"] as const) {
+  test.each(["during send", "after send", "on a closed route"])(
+    `rejects remote ${kind} creation on disconnect %s without retry`,
+    async (when) => {
+      const reason = "Host srv_remote disconnected";
+      const requests: string[] = [];
+      let clientClosed = false;
+      const hosts = createToolHosts(
+        {
+          list: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
+          openRoute: remoteRoute(
+            { creationLifecycle: true, ownedSubscriptions: true, projectlessWorkspaces: true },
+            (msg, _reply, disconnect) => {
+              if (msg.type !== kind + ".create.request") return;
+              requests.push(String(msg.type));
+              if (when === "on a closed route")
+                throw Object.assign(new Error(reason), { code: "host_offline" });
+              if (when === "during send")
+                throw new DaemonConnectionError(reason, "DAEMON_CONNECTION_LOST");
+              queueMicrotask(disconnect);
+            },
+            () => {
+              clientClosed = true;
+            },
+          ),
+        },
+        [],
+      );
+      await expect(
+        hosts.use("srv_remote", async (client) => {
+          if (kind === "agent") return client.createAgent({ provider: "claude", cwd: "/project" });
+          return client.createWorkspace({ source: { kind: "directory", path: "/project" } });
+        }),
+      ).rejects.toMatchObject({ code: "DAEMON_CONNECTION_LOST", message: reason });
+      expect(requests).toEqual([kind + ".create.request"]);
+      expect(clientClosed).toBe(true);
+    },
+  );
+}

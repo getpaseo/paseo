@@ -1,12 +1,13 @@
-import React, { act } from "react";
+import React, { act, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { Dimensions, View } from "react-native";
-import { beforeEach, expect, it } from "vitest";
-import { cdp, page } from "vitest/browser";
+import { beforeEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { mouse } from "@/test/resize";
 import { ExplorerFrame } from "./frame";
 import { makeShellIntent } from "./testing";
 
@@ -131,6 +132,7 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
   host.style.cssText = "position: fixed; top: 0; left: 0; width: 1200px; height: 200px;";
   document.body.appendChild(host);
   const root = createRoot(host);
+  const onCommit = vi.fn();
 
   function ExplorerWithStoreIntent({ minWidth }: { minWidth?: number }) {
     const storedWidth = useWorkspaceLayoutStore(
@@ -147,9 +149,11 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
         <MobilePanelsProvider>
           <View style={WORKSPACE_STYLE}>
             <View role="main" style={FILL} />
-            <ExplorerFrame isWorkspaceActive persistenceKey="srv:ws">
-              <View role="complementary" style={FILL} />
-            </ExplorerFrame>
+            <Profiler id="explorer" onRender={onCommit}>
+              <ExplorerFrame isWorkspaceActive persistenceKey="srv:ws">
+                <View role="complementary" style={FILL} />
+              </ExplorerFrame>
+            </Profiler>
           </View>
         </MobilePanelsProvider>
       </ShellLayoutProvider>
@@ -168,30 +172,6 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
     return host.querySelector('[role="complementary"]')?.getBoundingClientRect().width;
   }
 
-  const session = cdp();
-  function toPage(x: number, y: number): { x: number; y: number } {
-    const frame = window.frameElement?.getBoundingClientRect();
-    const scaleX = frame ? frame.width / window.innerWidth : 1;
-    const scaleY = frame ? frame.height / window.innerHeight : 1;
-    return {
-      x: Math.round((frame?.left ?? 0) + x * scaleX),
-      y: Math.round((frame?.top ?? 0) + y * scaleY),
-    };
-  }
-  async function mouse(
-    type: "mousePressed" | "mouseMoved" | "mouseReleased",
-    x: number,
-    y: number,
-    buttons = type === "mouseReleased" ? 0 : 1,
-  ) {
-    await session.send("Input.dispatchMouseEvent", {
-      type,
-      ...toPage(x, y),
-      button: "left",
-      buttons,
-      clickCount: 1,
-    });
-  }
   async function dragHandle(fromX: number, toX: number, y: number) {
     await mouse("mouseMoved", fromX, y, 0);
     await mouse("mousePressed", fromX, y, 1);
@@ -243,7 +223,7 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
     expect(dockWidth()).toBe(480);
 
     const separator = host.querySelector(
-      '[data-testid="workspace-explorer-sidebar-resize-handle"] [role="separator"]',
+      '[role="separator"][data-testid="workspace-explorer-sidebar-resize-handle"]',
     );
     expect(separator).not.toBeNull();
     const firstRect = separator!.getBoundingClientRect();
@@ -269,6 +249,25 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
       root.render(renderFrame(undefined));
     });
     expect(dockWidth()).toBe(560);
+
+    // 6b. The dock follows the pointer without committing React for each move.
+    const movingRect = separator!.getBoundingClientRect();
+    const movingX = movingRect.left + movingRect.width / 2;
+    await mouse("mouseMoved", movingX, startY, 0);
+    await mouse("mousePressed", movingX, startY, 1);
+    // The first move past the threshold starts the pan; the dock follows from the next one.
+    await mouse("mouseMoved", movingX + 10, startY, 1);
+    await mouse("mouseMoved", movingX + 20, startY, 1);
+    await expect.poll(dockWidth).toBeLessThan(560);
+    onCommit.mockClear();
+    for (const offset of [28, 36, 44, 52, 60]) {
+      await mouse("mouseMoved", movingX + offset, startY, 1);
+      await expect.poll(dockWidth).toBeCloseTo(560 - offset, -1);
+    }
+    expect(onCommit).not.toHaveBeenCalled();
+    await mouse("mouseMoved", movingX, startY, 1);
+    await mouse("mouseReleased", movingX, startY, 0);
+    await expect.poll(dockWidth).toBe(560);
 
     // 7. Switch back to minWidth: 480 from 560px and drag narrower past floor -> clamps and persists 480px
     await act(async () => {

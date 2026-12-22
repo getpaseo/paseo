@@ -1,25 +1,11 @@
-import type { AgentManager } from "./agent/agent-manager.js";
 import { stripInternalPaseoMcpServer } from "./agent/runtime-mcp-config.js";
 import type {
   AgentPersistenceHandle,
   AgentProvider,
   AgentSessionConfig,
 } from "./agent/agent-sdk-types.js";
-import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
+import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import type { AttentionState } from "./agent/agent-manager.js";
-
-interface LoggerLike {
-  child(bindings: Record<string, unknown>): LoggerLike;
-  error(...args: unknown[]): void;
-  warn(...args: unknown[]): void;
-}
-
-function getLogger(logger: LoggerLike): LoggerLike {
-  return logger.child({ module: "persistence" });
-}
-
-type AgentStoragePersistence = Pick<AgentStorage, "applySnapshot">;
-type AgentManagerStateSource = Pick<AgentManager, "subscribe">;
 
 interface BuildSessionConfigOptions {
   validProviders?: Iterable<AgentProvider>;
@@ -36,31 +22,6 @@ function isProviderRegistered(
     return validProviders.has(provider);
   }
   return new Set(validProviders).has(provider);
-}
-
-/**
- * Attach AgentStorage persistence to an AgentManager instance so every
- * agent_state snapshot is flushed to disk.
- */
-export function attachAgentStoragePersistence(
-  logger: LoggerLike,
-  agentManager: AgentManagerStateSource,
-  storage: AgentStoragePersistence,
-): () => void {
-  const log = getLogger(logger);
-  const unsubscribe = agentManager.subscribe((event) => {
-    if (event.type !== "agent_state") {
-      return;
-    }
-    if (event.agent.lifecycle === "closed") {
-      return;
-    }
-    void storage.applySnapshot(event.agent).catch((error) => {
-      log.error({ err: error, agentId: event.agent.id }, "Failed to persist agent snapshot");
-    });
-  });
-
-  return unsubscribe;
 }
 
 export function buildConfigOverrides(record: StoredAgentRecord): Partial<AgentSessionConfig> {
@@ -130,30 +91,6 @@ export function resolveStoredAgentUpdatedAt(record: StoredAgentRecord): string {
 
   timestamps.sort((a, b) => b.parsed - a.parsed);
   return timestamps[0].raw;
-}
-
-export function extractTimestamps(record: StoredAgentRecord): {
-  createdAt: Date;
-  updatedAt: Date;
-  lastUserMessageAt: Date | null;
-  labels?: Record<string, string>;
-  metadata?: StoredAgentRecord["metadata"];
-  workspaceId?: string;
-  owner?: StoredAgentRecord["owner"];
-  background?: boolean;
-  internal?: boolean;
-} {
-  return {
-    createdAt: new Date(record.createdAt),
-    updatedAt: new Date(resolveStoredAgentUpdatedAt(record)),
-    lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
-    labels: record.labels,
-    metadata: record.metadata,
-    workspaceId: record.workspaceId,
-    owner: record.owner,
-    background: record.background,
-    internal: record.internal,
-  };
 }
 
 /**

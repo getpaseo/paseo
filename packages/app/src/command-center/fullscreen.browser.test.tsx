@@ -15,13 +15,17 @@ import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { keepArchiveHead } from "@/test/archive-head";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { TestNavigationRouter } from "@/navigation/route-location/testing";
 import {
   getHostRuntimeStore,
   type HostRuntimeController,
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import {
+  getLastWorkspaceSelection,
+  recordCommittedWorkspaceSelection,
+} from "@/stores/navigation-active-workspace-store";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
@@ -238,11 +242,16 @@ async function mountFullscreenCommandCenter() {
   await page.viewport(390, 844);
   await expect.poll(() => Dimensions.get("window").width).toBe(390);
   return render(
-    <FullscreenProviders>
-      <View style={PHONE_FRAME}>
-        <CommandCenter compactBottomSheet />
-      </View>
-    </FullscreenProviders>,
+    <TestNavigationRouter
+      initialPathname="/"
+      onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
+    >
+      <FullscreenProviders>
+        <View style={PHONE_FRAME}>
+          <CommandCenter compactBottomSheet />
+        </View>
+      </FullscreenProviders>
+    </TestNavigationRouter>,
   );
 }
 

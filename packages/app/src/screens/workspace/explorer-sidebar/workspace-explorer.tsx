@@ -1,4 +1,7 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { isNative } from "@/constants/platform";
+import { useIsWorkspaceSwitchActive } from "@/mobile-panels/switch-cover";
 import type { WorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
 import {
   findPaneById,
@@ -30,6 +33,9 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
   headerAction,
 }: WorkspaceExplorerProps) {
   const { key: workspaceKey } = useWorkspaceRef();
+  const isCompact = useIsCompactFormFactor();
+  const isSwitchActive = useIsWorkspaceSwitchActive();
+  const freezeHiddenExplorer = isNative && isCompact && isSwitchActive;
   const { workspaceLayout: layout, uiTabs } = layoutTabs;
   const paneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspaceKey),
@@ -38,10 +44,11 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
     () => (layout && paneId ? findPaneById(layout.root, paneId) : null),
     [layout, paneId],
   );
-  if (!pane) return null;
-  return (
+  const committedContentRef = useRef<ReactNode>(null);
+  const liveContent = pane ? (
     <ExplorerFrame isWorkspaceActive={isFocused} persistenceKey={workspaceKey}>
       <ExplorerSidebarDock
+        key={workspaceKey}
         pane={pane}
         uiTabs={uiTabs}
         isWorkspaceFocused={isPaneFocused}
@@ -49,5 +56,11 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
         headerAction={headerAction}
       />
     </ExplorerFrame>
-  );
+  ) : null;
+  useLayoutEffect(() => {
+    if (!freezeHiddenExplorer) {
+      committedContentRef.current = liveContent;
+    }
+  });
+  return freezeHiddenExplorer ? committedContentRef.current : liveContent;
 });
