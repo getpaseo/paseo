@@ -38,6 +38,7 @@ import {
   WorkspaceRegistryStorageError,
 } from "./workspace-registry-storage.js";
 import {
+  compareWorkspaceAge,
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
   FileBackedProjectRegistry,
@@ -1243,6 +1244,69 @@ describe("workspace registry in paseo.db", () => {
       "wks_checkout",
     ]);
     expect(ids(await registry.listNearDirectories(["/repo"]))).toHaveLength(3);
+  });
+
+  test("narrowing a place keeps the workspace that wins over every one saved there", async () => {
+    const registry = open();
+    const archivedAt = "2026-07-02T00:00:00.000Z";
+    const saved = [
+      // 10:00+02:00 is 08:00Z: older than 09:00Z, though it sorts after it as text.
+      { workspaceId: "wks_utc", cwd: "/offset", createdAt: "2026-07-01T09:00:00Z" },
+      { workspaceId: "wks_offset", cwd: "/offset", createdAt: "2026-07-01T10:00:00+02:00" },
+      // One instant written two ways, so the id decides: by locale, not by character code.
+      { workspaceId: "wks_B", cwd: "/tie", createdAt: "2026-07-01T09:00:00Z" },
+      { workspaceId: "wks_a", cwd: "/tie", createdAt: "2026-07-01T11:00:00+02:00" },
+    ];
+    for (const { workspaceId, ...overrides } of saved) {
+      await registry.upsert(workspace(workspaceId, { ...overrides, archivedAt }));
+    }
+
+    for (const [directory, oldest] of [
+      ["/offset", "wks_offset"],
+      ["/tie", "wks_a"],
+    ]) {
+      const every = await registry.listNearDirectories([directory]);
+      expect(ids(every.toSorted(compareWorkspaceAge))[0]).toBe(oldest);
+      expect(ids(registry.peekNearDirectories([directory]) ?? [])).toEqual([oldest]);
+    }
+  });
+
+  test("orders a workspace with no readable creation time after every dated one", () => {
+    const records = [
+      { workspaceId: "wks_b_undated", createdAt: "" },
+      { workspaceId: "wks_c_later", createdAt: "2026-07-02T00:00:00.000Z" },
+      { workspaceId: "wks_a_undated", createdAt: "not a date" },
+      { workspaceId: "wks_d_earlier", createdAt: "2026-07-01T00:00:00.000Z" },
+    ];
+
+    expect(ids(records.toSorted(compareWorkspaceAge))).toEqual([
+      "wks_d_earlier",
+      "wks_c_later",
+      "wks_a_undated",
+      "wks_b_undated",
+    ]);
+  });
+
+  test("a failed in-place update leaves the record as it was, so a retry writes it", async () => {
+    let failing = false;
+    const registry = open(
+      interceptDatabase(database, {
+        beforeWrite: () => {
+          if (failing) throw new Error("disk full");
+        },
+      }),
+    );
+    await registry.upsert(workspace("wks_live", { title: "Before" }));
+    const rename = () =>
+      registry.update("wks_live", (current) => Object.assign(current, { title: "After" }));
+
+    failing = true;
+    await expect(rename()).rejects.toThrow("disk full");
+    expect((await registry.get("wks_live"))?.title).toBe("Before");
+
+    failing = false;
+    await rename();
+    expect((await open().get("wks_live"))?.title).toBe("After");
   });
 
   test("lists only workspaces whose automation is blocked", async () => {

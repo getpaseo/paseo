@@ -214,15 +214,23 @@ export interface ProjectRegistry {
   subscribeToMutations?(listener: (mutation: ProjectMutation) => void | Promise<void>): () => void;
 }
 
-/** Oldest first. Workspaces created at the same instant are ordered by ID. */
+/**
+ * Oldest first. Workspaces created at the same instant are ordered by ID, and one with no readable
+ * creation time comes after every dated one.
+ */
 export function compareWorkspaceAge(
   left: Pick<PersistedWorkspaceRecord, "createdAt" | "workspaceId">,
   right: Pick<PersistedWorkspaceRecord, "createdAt" | "workspaceId">,
 ): number {
-  return (
-    Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
-    left.workspaceId.localeCompare(right.workspaceId)
-  );
+  const leftTime = createdTime(left.createdAt);
+  const rightTime = createdTime(right.createdAt);
+  if (leftTime !== rightTime) return leftTime < rightTime ? -1 : 1;
+  return left.workspaceId.localeCompare(right.workspaceId);
+}
+
+function createdTime(createdAt: string): number {
+  const time = Date.parse(createdAt);
+  return Number.isNaN(time) ? Infinity : time;
 }
 
 export interface WorkspaceRegistry {

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { areEquivalentPaths } from "../utils/path.js";
 import type { DaemonDatabase, SchemaModule, SqlValue, WriteSql } from "./database/index.js";
 import {
+  compareWorkspaceAge,
   PersistedWorkspaceRecordSchema,
   type ArchivedWorkspaceQuery,
   type ArchivedWorkspaceRecord,
@@ -72,6 +73,13 @@ export type LegacyImport = z.infer<typeof LegacyImportSchema>;
 
 interface RecordRow {
   record_json: string;
+}
+
+interface PlacedRow {
+  workspaceId: string;
+  createdAt: string;
+  cwd: string;
+  worktreeRoot: string | null;
 }
 
 /**
@@ -160,13 +168,31 @@ export class WorkspaceRegistryTable {
       );
     }
     return this.readRecords(
-      "SELECT record_json FROM (SELECT record_json, rowid AS position, ROW_NUMBER() OVER (" +
-        "PARTITION BY json_extract(record_json, '$.cwd'), " +
-        "json_extract(record_json, '$.worktreeRoot') ORDER BY created_at, workspace_id) AS age " +
-        `FROM workspaces ${where}) WHERE age = 1 ORDER BY position`,
-      keys,
-      keys,
+      "SELECT record_json FROM workspaces " +
+        "WHERE workspace_id IN (SELECT value FROM json_each(?)) ORDER BY +rowid",
+      JSON.stringify(this.readOldestPerPlace(where, keys)),
     );
+  }
+
+  /** The ids of the oldest record at each `cwd` and `worktreeRoot`, without loading the rest. */
+  private readOldestPerPlace(where: string, keys: string): string[] {
+    const rows = this.database.read((sql) =>
+      sql.all<PlacedRow>(
+        "SELECT workspace_id AS workspaceId, created_at AS createdAt, " +
+          "json_extract(record_json, '$.cwd') AS cwd, " +
+          "json_extract(record_json, '$.worktreeRoot') AS worktreeRoot " +
+          `FROM workspaces ${where}`,
+        keys,
+        keys,
+      ),
+    );
+    const oldest = new Map<string, PlacedRow>();
+    for (const row of rows) {
+      const place = JSON.stringify([row.cwd, row.worktreeRoot]);
+      const held = oldest.get(place);
+      if (!held || compareWorkspaceAge(row, held) < 0) oldest.set(place, row);
+    }
+    return Array.from(oldest.values(), (row) => row.workspaceId);
   }
 
   readArchived(query: ArchivedWorkspaceQuery): ArchivedWorkspaceRecord[] {
@@ -275,15 +301,12 @@ export class WorkspaceRegistryTable {
   }
 }
 
-/**
- * Holds how `record` is stored as of this call. The returned check is true for a record that would
- * be stored the same way.
- */
-export function matcherForStored(
-  record: PersistedWorkspaceRecord,
-): (next: PersistedWorkspaceRecord) => boolean {
-  const stored = encodeRecord(record);
-  return (next) => encodeRecord(next) === stored;
+/** Whether writing either record would store the same row. */
+export function isStoredAlike(
+  left: PersistedWorkspaceRecord,
+  right: PersistedWorkspaceRecord,
+): boolean {
+  return encodeRecord(left) === encodeRecord(right);
 }
 
 function encodeRecord(record: PersistedWorkspaceRecord): string {

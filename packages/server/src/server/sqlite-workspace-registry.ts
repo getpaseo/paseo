@@ -11,7 +11,7 @@ import {
   type WorkspaceRegistryFiles,
 } from "./workspace-registry-storage.js";
 import {
-  matcherForStored,
+  isStoredAlike,
   WorkspaceRegistryTable,
   type LegacyImport,
 } from "./workspace-registry-table.js";
@@ -232,10 +232,9 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
     const updated = await this.mutate(() => {
       const existing = this.read(workspaceId);
       if (!existing) return null;
-      // Captured first: an updater may edit the record it was given.
-      const isUnchanged = matcherForStored(existing);
-      const record = PersistedWorkspaceRecordSchema.parse(updater(existing));
-      const changed = !isUnchanged(record);
+      // A copy: an updater may edit the record it is given, and the write may then fail.
+      const record = PersistedWorkspaceRecordSchema.parse(updater(structuredClone(existing)));
+      const changed = !isStoredAlike(existing, record);
       if (changed) this.writeRows([record]);
       return { record, changed };
     });
