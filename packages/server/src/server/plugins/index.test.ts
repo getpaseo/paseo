@@ -3105,7 +3105,7 @@ export default function contribute() {
     const service = createService(home, {
       optional: { source: "directory", path: optional },
       guard: { source: "directory", path: guard, required: true },
-    } as Parameters<typeof createService>[1]);
+    });
 
     await expect(service.start()).rejects.toThrow("guard exploded");
 

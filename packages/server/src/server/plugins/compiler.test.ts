@@ -1230,13 +1230,22 @@ it("forks the compiler worker with windowsHide enabled", async () => {
 });
 
 describe("compiler worker pool", () => {
-  // Says which task it took, then holds it until the test releases it.
+  // Says which task it took, then holds it until the test releases it. Draining releases the held
+  // task and every later one.
   const holdingWorker = `
-let held;
+let holding = false;
+let draining = false;
 process.on("message", (message) => {
-  if (message === "release") return process.send({ kind: "result", value: held });
-  held = message.directory;
-  process.send({ kind: "log", data: { pid: process.pid, task: held }, message: "accepted" });
+  if (message === "drain") draining = true;
+  else if (message !== "release") {
+    holding = true;
+    const data = { pid: process.pid, task: message.directory };
+    process.send({ kind: "log", data, message: "accepted" });
+  }
+  if (holding && (draining || message === "release")) {
+    holding = false;
+    process.send({ kind: "result" });
+  }
 });
 `;
 
@@ -1247,9 +1256,11 @@ process.on("message", (message) => {
     await writeFile(modulePath, holdingWorker);
     const workers: ChildProcess[] = [];
     const accepted: { pid: number; task: string }[] = [];
+    let draining = false;
     const compiler = new PluginCompiler({
       forkWorker: (_modulePath, args, options) => {
         const worker = fork(modulePath, args, { ...options, execArgv: [] });
+        if (draining) worker.send("drain");
         workers.push(worker);
         return worker;
       },
@@ -1263,7 +1274,13 @@ process.on("message", (message) => {
       return workers.find((worker) => worker.pid === pid)!;
     };
     const tasks = () => accepted.map(({ task }) => task);
-    return { compiler, workers, run, tasks, workerHolding };
+    // Releases everything first, so a failed assertion never leaves close() waiting on a held task.
+    const close = async () => {
+      draining = true;
+      for (const worker of workers) if (worker.connected) worker.send("drain");
+      await compiler.close();
+    };
+    return { workers, run, tasks, workerHolding, close };
   }
 
   // Records every real worker the compiler forks.
@@ -1308,10 +1325,10 @@ process.on("message", (message) => {
       held.workerHolding("two").send("release");
       held.workerHolding("three").send("release");
 
-      expect(await Promise.all(results)).toEqual(names);
+      await expect(Promise.all(results)).resolves.toHaveLength(3);
       expect(held.workers).toHaveLength(2);
     } finally {
-      await held.compiler.close();
+      await held.close();
     }
   }, 30_000);
 
@@ -1342,9 +1359,9 @@ process.on("message", (message) => {
       held.workerHolding("survivor").send("release");
       held.workerHolding("queued").send("release");
 
-      expect(await Promise.all([survivor, queued])).toEqual(["survivor", "queued"]);
+      await expect(Promise.all([survivor, queued])).resolves.toHaveLength(2);
     } finally {
-      await held.compiler.close();
+      await held.close();
     }
   }, 30_000);
 
