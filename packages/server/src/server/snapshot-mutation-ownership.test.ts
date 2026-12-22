@@ -16,6 +16,7 @@ import type { SessionOptions } from "./session.js";
 import { ProjectIconStore } from "../utils/project-custom-icon.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { countRecordWrites } from "./test-utils/record-writes.js";
 import { toStoredAgentRecord } from "./agent/agent-projections.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
@@ -39,29 +40,15 @@ describe("snapshot mutation ownership boundary", () => {
     const daemonHandle = await createTestPaseoDaemon();
     const cwd = mkdtempSync(path.join(os.tmpdir(), "snapshot-owner-live-"));
     const { agentManager, agentStorage } = daemonHandle.daemon;
-    let writes = 0;
-    const stopCounting = agentStorage.onRecordChange(() => {
-      writes += 1;
-    });
-
-    async function writesDuring(change: () => Promise<unknown>): Promise<number> {
-      writes = 0;
-      await change();
-      await agentManager.flush();
-      await agentStorage.flush();
-      return writes;
-    }
+    const writesDuring = countRecordWrites(agentManager, agentStorage);
+    // The stored title is checked against what was asked for, everything else against the live agent.
+    let expectedTitle: string | null = null;
 
     // Every field the live agent holds must be on disk, however few writes put it there.
     async function expectStoredRecordToMatchLiveAgent(agentId: string): Promise<void> {
       const live = agentManager.getAgent(agentId)!;
-      const stored = await agentStorage.get(agentId);
-      expect(stored).toEqual({
-        ...toStoredAgentRecord(live, {
-          title: stored?.title,
-          createdAt: stored?.createdAt,
-          internal: live.internal,
-        }),
+      expect(await agentStorage.get(agentId)).toEqual({
+        ...toStoredAgentRecord(live, { title: expectedTitle, internal: live.internal }),
         resumeOnStartup: false,
       });
     }
@@ -80,26 +67,58 @@ describe("snapshot mutation ownership boundary", () => {
       // The first turn also stores the session's slash commands, once per session.
       await writesDuring(() => agentManager.runAgent(agentId, "hello"));
 
-      const changes: Array<[string, () => Promise<unknown>]> = [
-        ["turn", () => agentManager.runAgent(agentId, "hello again")],
-        ["mark read", () => agentManager.clearAgentAttention(agentId)],
-        ["mark unread", () => agentManager.markAgentUnread(agentId)],
-        ["title", () => agentManager.updateAgentMetadata(agentId, { title: "Renamed" })],
-        ["labels", () => agentManager.setLabels(agentId, { lane: "phase-1" })],
-        ["metadata", () => agentManager.setMetadata(agentId, { "plugin.key": "value" })],
-        [
-          "model, mode and thinking",
-          () =>
+      const changes: Array<{ name: string; apply: () => Promise<unknown>; stored: object }> = [
+        {
+          name: "turn",
+          apply: () => agentManager.runAgent(agentId, "hello again"),
+          stored: { lastStatus: "idle", requiresAttention: true, attentionReason: "finished" },
+        },
+        {
+          name: "mark read",
+          apply: () => agentManager.clearAgentAttention(agentId),
+          stored: { requiresAttention: false, attentionReason: null },
+        },
+        {
+          name: "mark unread",
+          apply: () => agentManager.markAgentUnread(agentId),
+          stored: { requiresAttention: true, attentionReason: "finished" },
+        },
+        {
+          name: "title",
+          apply: () => agentManager.updateAgentMetadata(agentId, { title: "Renamed" }),
+          stored: { title: "Renamed" },
+        },
+        {
+          name: "labels",
+          apply: () => agentManager.setLabels(agentId, { lane: "phase-1" }),
+          stored: { labels: { lane: "phase-1" } },
+        },
+        {
+          name: "metadata",
+          apply: () => agentManager.setMetadata(agentId, { "plugin.key": "value" }),
+          stored: { metadata: { "plugin.key": "value" } },
+        },
+        {
+          name: "model, mode and thinking",
+          apply: () =>
             agentManager.applyAgentConfig(agentId, {
               modelId: "gpt-5.4-mini",
               modeId: "full-access",
               thinkingOptionId: "high",
             }),
-        ],
+          stored: {
+            lastModeId: "full-access",
+            config: { model: "gpt-5.4-mini", modeId: "full-access", thinkingOptionId: "high" },
+          },
+        },
       ];
       const writesPerChange: Record<string, number> = { create: createWrites };
-      for (const [name, change] of changes) {
-        writesPerChange[name] = await writesDuring(change);
+      for (const change of changes) {
+        writesPerChange[change.name] = await writesDuring(change.apply);
+        if (change.name === "title") {
+          expectedTitle = "Renamed";
+        }
+        expect(await agentStorage.get(agentId)).toMatchObject(change.stored);
         await expectStoredRecordToMatchLiveAgent(agentId);
       }
 
@@ -121,7 +140,6 @@ describe("snapshot mutation ownership boundary", () => {
         close: 1,
       });
     } finally {
-      stopCounting();
       rmSync(cwd, { recursive: true, force: true });
       await daemonHandle.close();
     }

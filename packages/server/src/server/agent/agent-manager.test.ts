@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import pino from "pino";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
+import { countRecordWrites } from "../test-utils/record-writes.js";
 import {
   AgentManager,
   AgentManagerShuttingDownError,
@@ -23,7 +24,6 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
-import { writeJsonFileAtomic } from "../atomic-file.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { seedCommittedProviderSwitch } from "./test-utils/agent-loading.js";
@@ -22982,17 +22982,10 @@ describe("AgentManager.applyAgentConfig", () => {
 // caller could not have covered.
 async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-persistence-"));
-  const hooks: { beforeWrite: () => void } = { beforeWrite: () => {} };
-  let writes = 0;
-  const storage = new AgentStorage(join(workdir, "agents"), logger, {
-    writeRecord: async (filePath, record) => {
-      writes += 1;
-      hooks.beforeWrite();
-      await writeJsonFileAtomic(filePath, record);
-    },
-  });
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
   class ControlsSession extends TestAgentSession {
     controlKeys = ["web_search"];
+    pendingRequests: AgentPermissionRequest[] = [];
 
     get controls(): AgentOptionControl[] {
       return this.controlKeys.map((key) => createControl({ key, label: key }));
@@ -23000,6 +22993,22 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
 
     async setModel(modelId: string | null): Promise<void> {
       this.controlKeys = [`fast_${modelId}`];
+    }
+
+    override getPendingPermissions() {
+      return this.pendingRequests;
+    }
+
+    // Like a real provider, reports the resolution while the answer is still being handled.
+    override async respondToPermission(): Promise<void> {
+      for (const request of this.pendingRequests.splice(0)) {
+        this.pushEvent({
+          type: "permission_resolved",
+          provider: this.provider,
+          requestId: request.id,
+          resolution: { behavior: "allow" },
+        });
+      }
     }
   }
   const sessions: ControlsSession[] = [];
@@ -23030,27 +23039,34 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
   return {
     manager,
     storage,
-    hooks,
     agentId: agent.id,
     session: sessions[0]!,
-    async writesDuring(change: () => Promise<unknown>): Promise<number> {
-      writes = 0;
-      await change();
-      await manager.flush();
-      await storage.flush();
-      return writes;
-    },
+    writesDuring: countRecordWrites(manager, storage),
   };
 }
 
 test("answering a permission stores the agent once", async () => {
-  const { manager, agentId, writesDuring } = await createPersistenceHarness();
+  const { manager, storage, agentId, session, writesDuring } = await createPersistenceHarness();
+  const request: AgentPermissionRequest = {
+    id: "permission-1",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  session.pendingRequests.push(request);
+  session.pushEvent({ type: "permission_requested", provider: "codex", request });
+  await expect.poll(() => manager.getAgent(agentId)?.pendingPermissions.size).toBe(1);
+  await manager.flush();
+  await storage.flush();
 
   const writes = await writesDuring(() =>
-    manager.respondToPermission(agentId, "permission-1", { behavior: "allow" }),
+    manager.respondToPermission(agentId, request.id, { behavior: "allow" }),
   );
 
+  const agent = manager.getAgent(agentId)!;
   expect(writes).toBe(1);
+  expect(agent.pendingPermissions.size).toBe(0);
+  expect((await storage.get(agentId))?.updatedAt).toBe(agent.updatedAt.toISOString());
 });
 
 test("controls that follow a model change are stored with the config bundle's one write", async () => {
@@ -23067,11 +23083,12 @@ test("controls that follow a model change are stored with the config bundle's on
 });
 
 test("controls the session changes while a rename is being written are still stored", async () => {
-  const { manager, storage, hooks, session, agentId, writesDuring } =
-    await createPersistenceHarness();
-  hooks.beforeWrite = () => {
+  const { manager, storage, session, agentId, writesDuring } = await createPersistenceHarness();
+  // Runs after the rename's record is written and before the rename resumes.
+  const stop = storage.onRecordChange(() => {
+    stop();
     session.controlKeys = ["plan_mode"];
-  };
+  });
 
   await writesDuring(() => manager.setTitle(agentId, "Renamed"));
 
