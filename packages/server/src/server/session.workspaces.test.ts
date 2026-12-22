@@ -104,12 +104,11 @@ import {
   type PersistedWorkspaceRecord,
   type WorkspaceMutation,
 } from "./workspace-registry.js";
+import { interceptDatabase, type RecordedQuery } from "./test-utils/database.js";
 import {
   createTestWorkspaceRegistry,
   explainQuery,
-  interceptDatabase,
   openTestWorkspaceDatabase,
-  type RecordedQuery,
 } from "./test-utils/workspace-registry.js";
 import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 

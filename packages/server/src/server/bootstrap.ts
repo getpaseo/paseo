@@ -135,6 +135,8 @@ import {
   type AgentTimeline,
 } from "./agent/timeline/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
+import { creationStoreSchema } from "./creation/index.js";
+import { messageReceiptsSchema } from "./message-receipts/index.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
 import { AccessService, accessSchema } from "./access/index.js";
@@ -680,6 +682,8 @@ export async function createPaseoDaemon(
         mcpServerSchema,
         accessSchema,
         workspaceRegistrySchema,
+        creationStoreSchema,
+        messageReceiptsSchema,
       ],
       logger: rootLogger.child({ module: "database" }),
     });
@@ -2402,6 +2406,7 @@ async function assemblePaseoDaemon({
                 startPaused: true,
                 workspaceFileObserver,
                 projectConfigStore,
+                database,
               },
               workspaceAutoName,
               workspaceRuntimeStore,
@@ -2470,6 +2475,7 @@ async function assemblePaseoDaemon({
               workspaceArchiveFactory,
               projectIconStore,
             );
+            await wsServer.initializeReceiptStores();
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             // Scheduled runs open agents, so dispatch waits until plugins have started.
@@ -2571,6 +2577,7 @@ async function assemblePaseoDaemon({
         await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       }
       await wsServer?.agentMessages.close().catch(() => undefined);
+      wsServer?.closeReceiptStores();
       projectConfigStore.dispose();
       workspaceFileObserver.dispose();
       try {
@@ -2701,6 +2708,7 @@ async function assemblePaseoDaemon({
       ownerListener = null;
       projectConfigStore.dispose();
       workspaceFileObserver.dispose();
+      wsServer?.closeReceiptStores();
       // A failed shutdown step must not leave paseo.db open or leak the launcher lease.
       try {
         await timeline.close();
