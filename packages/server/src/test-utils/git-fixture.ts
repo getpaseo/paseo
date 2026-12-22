@@ -13,6 +13,7 @@ export type GitFixtureOptions =
     }
   | {
       dir: string;
+      initialCommit?: "empty" | "readme";
       branch?: string;
       withRemote?: never;
       cleanup?: never;
@@ -32,6 +33,7 @@ export type RefUpdate =
   | { action: "delete"; ref: string; oldTarget?: string };
 
 interface TemplateSpec {
+  initialCommit: "empty" | "readme";
   branch: string;
   withRemote: boolean;
 }
@@ -66,6 +68,7 @@ let exitCleanupRegistered = false;
  */
 export async function createGitFixture(options?: GitFixtureOptions): Promise<GitFixture> {
   const spec: TemplateSpec = {
+    initialCommit: options?.dir === undefined ? "readme" : (options.initialCommit ?? "readme"),
     branch: options?.branch ?? "main",
     withRemote: options?.dir === undefined && (options?.withRemote ?? false),
   };
@@ -182,7 +185,7 @@ export async function cleanupGitFixtureTemplates(): Promise<void> {
 }
 
 function getOrCreateTemplate(spec: TemplateSpec): Promise<CachedTemplate> {
-  const key = JSON.stringify([spec.branch, spec.withRemote]);
+  const key = JSON.stringify(spec);
   const existing = templateCache.get(key);
   if (existing) {
     return existing;
@@ -222,11 +225,16 @@ async function initializeTemplate(spec: TemplateSpec): Promise<CachedTemplate> {
     const repoDir = path.join(root, "repo");
     await mkdir(repoDir, { recursive: true });
     await runGit(["init", "-b", spec.branch], { cwd: repoDir });
-    await applyGitConfig(repoDir, REPO_TEMPLATE_CONFIG);
+    if (spec.initialCommit === "empty") {
+      const config = REPO_TEMPLATE_CONFIG.flatMap(([key, value]) => ["-c", key + "=" + value]);
+      await runGit([...config, "commit", "--allow-empty", "-m", "initial"], { cwd: repoDir });
+    } else {
+      await applyGitConfig(repoDir, REPO_TEMPLATE_CONFIG);
 
-    await writeFile(path.join(repoDir, "README.md"), "initial\n", "utf8");
-    await runGit(["add", "README.md"], { cwd: repoDir });
-    await runGit(["commit", "-m", "initial commit"], { cwd: repoDir });
+      await writeFile(path.join(repoDir, "README.md"), "initial\n", "utf8");
+      await runGit(["add", "README.md"], { cwd: repoDir });
+      await runGit(["commit", "-m", "initial commit"], { cwd: repoDir });
+    }
     const headOid = await runGit(["rev-parse", "HEAD"], { cwd: repoDir });
 
     if (spec.withRemote) {

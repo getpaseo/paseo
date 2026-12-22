@@ -7,7 +7,7 @@ import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
-import { ensureAgentLoaded } from "../agent/agent-loading.js";
+import { ensureAgentLoaded, type AgentLoaderManager } from "../agent/agent-loading.js";
 import { startAgentRun, type AgentRunController } from "../agent/agent-prompt.js";
 import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
@@ -270,16 +270,10 @@ type ScheduleAgentManager = Pick<
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
 > &
+  AgentLoaderManager &
   Pick<
     AgentManager,
-    | "createAgentFromRecord"
-    | "getRegisteredProviderIds"
-    | "resumeAgentFromPersistence"
-    | "runAgent"
-    | "waitForAgentEvent"
-    | "waitForAgentClose"
-    | "setDaemonBackgroundWork"
-    | "removeDaemonBackgroundWork"
+    "runAgent" | "waitForAgentEvent" | "setDaemonBackgroundWork" | "removeDaemonBackgroundWork"
   >;
 
 interface ScheduleWorkspaceCreateInput {

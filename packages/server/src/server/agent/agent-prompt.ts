@@ -486,16 +486,23 @@ function createStartAbortError(reason: unknown): Error {
   return Object.assign(new Error(message), { name: "AbortError" });
 }
 
+export async function resolveLocalSenderTitle(
+  agentId: string,
+  manager: Pick<AgentManager, "getAgent">,
+  storage: AgentStorage,
+): Promise<string | undefined> {
+  return (
+    resolveAgentTitle(await storage.get(agentId), manager.getAgent(agentId))?.trim() || undefined
+  );
+}
+
 async function resolvePromptSource(
   source: AgentPromptSource | undefined,
   manager: Pick<AgentManager, "getAgent">,
   storage: AgentStorage,
 ): Promise<AgentPromptSource | undefined> {
   if (!source || source.kind === "change-request-update" || source.title) return source;
-  const title = resolveAgentTitle(
-    await storage.get(source.agentId),
-    manager.getAgent(source.agentId),
-  )?.trim();
+  const title = await resolveLocalSenderTitle(source.agentId, manager, storage);
   return title ? { ...source, title } : source;
 }
 
@@ -584,6 +591,7 @@ export async function sendPreparedPromptToAgent(
     await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
       agentStorage: params.agentStorage,
+      purpose: "interactive",
       caller: params.caller,
       logger: params.logger,
     });
@@ -601,7 +609,7 @@ export async function sendPreparedPromptToAgent(
   }
   if (params.sessionMode) {
     try {
-      await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
+      await params.agentManager.applyAgentConfig(params.agentId, { modeId: params.sessionMode });
     } catch (error) {
       // The provider refused the mode. If the session does not list it, no retry can succeed.
       params.agentManager.assertModeAvailable(params.agentId, params.sessionMode);

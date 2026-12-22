@@ -4,27 +4,26 @@ import { StyleSheet } from "react-native-unistyles";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { isWeb } from "@/constants/platform";
 import {
+  SWITCH_ERROR_CONTENT,
   SwitchDestinationProvider,
   useSwitchDestinationReport,
   type FirstContent,
   type SwitchDestination,
 } from "@/mobile-panels/switch-cover";
-import { PostUnarchiveRevealHoldsProvider } from "@/screens/workspace/post-unarchive-reveal-holds";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane";
 import type { GatedWorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceGateState } from "./use-workspace-gate";
 
-const SWITCH_ERROR_USABLE: FirstContent = { kind: "usable", view: "error" };
-const SWITCH_RECOVERY_USABLE: FirstContent = { kind: "usable", view: "recovery" };
+const SWITCH_RECOVERY_CONTENT: FirstContent = { kind: "fallthrough", view: "recovery" };
 
 function resolveGateSwitchReport(cover: GatedWorkspaceRouteState | null): FirstContent | null {
   if (!cover || cover.kind === "loading") return null;
   if (cover.kind === "unreachable" || cover.kind === "recoveryInspectionFailed") {
-    return SWITCH_ERROR_USABLE;
+    return SWITCH_ERROR_CONTENT;
   }
-  return SWITCH_RECOVERY_USABLE;
+  return SWITCH_RECOVERY_CONTENT;
 }
 
 /**
@@ -105,9 +104,7 @@ export function WorkspaceGate({
           accessibilityElementsHidden={isHoldingHandoff}
           importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
         >
-          <PostUnarchiveRevealHoldsProvider holds={isHoldingHandoff ? gate.revealHolds : null}>
-            <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
-          </PostUnarchiveRevealHoldsProvider>
+          <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
         </View>
       ) : null}
       {cover ? (

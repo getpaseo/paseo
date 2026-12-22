@@ -941,7 +941,6 @@
               "server/daemon-e2e/relay-transport.e2e.test.ts",
               "server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts",
               "server/diff/subscriptions.test.ts",
-              "server/file-observer/index.test.ts",
               "server/file-observer/internal/linux.test.ts",
               "server/file-observer/internal/native-recursive.test.ts",
               "server/hub/daemon-executions.test.ts",
