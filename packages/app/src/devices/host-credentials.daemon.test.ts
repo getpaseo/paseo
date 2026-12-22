@@ -31,7 +31,7 @@ import {
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const LEGACY_KEY = "@paseo:device-keypair-v1";
 const HOST_KEY_PREFIX = "@paseo:host-device-keypair-v1:";
-const TIMEOUT_MS = 60_000;
+const TIMEOUT_MS = 120_000;
 /** Everything a test started, closed newest first. */
 const cleanups: (() => unknown)[] = [];
 

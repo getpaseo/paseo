@@ -30,6 +30,22 @@ function storeSharedKey(items: Map<string, string>) {
   return shared;
 }
 
+/** Cannot write one host's key, and counts how often it was asked to. */
+function storageRefusing(serverId: string, storage: DeviceKeyStorage) {
+  let refused = 0;
+  const refusing: DeviceKeyStorage = {
+    ...storage,
+    setItem: async (key, value) => {
+      if (key.endsWith(serverId)) {
+        refused += 1;
+        throw new Error("disk full");
+      }
+      await storage.setItem(key, value);
+    },
+  };
+  return { storage: refusing, refused: () => refused };
+}
+
 describe("createAppDeviceKeyStore", () => {
   it("shares one new key between racing connections, and stores it only once saved", async () => {
     const { items, storage } = inMemoryStorage();
@@ -102,10 +118,9 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("does not write back a key another tab removed while this one was signing in", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { storage } = inMemoryStorage();
     const thisTab = createAppDeviceKeyStore({ storage });
     const otherTab = createAppDeviceKeyStore({ storage });
-    await otherTab.migrateSharedKeypair([]);
     const enrolled = await thisTab.getOrCreateKeypair("srv_a");
     await thisTab.perDaemon.saveKeypair("srv_a", enrolled);
     const inFlight = await thisTab.getOrCreateKeypair("srv_a");
@@ -113,7 +128,7 @@ describe("createAppDeviceKeyStore", () => {
     await otherTab.deleteKeypair("srv_a");
     await thisTab.perDaemon.saveKeypair("srv_a", inFlight);
 
-    expect([...items.keys()].filter((key) => key.endsWith("srv_a"))).toEqual([]);
+    expect(await createAppDeviceKeyStore({ storage }).peekPublicKeyB64("srv_a")).toBeNull();
   });
 
   it("stops using a key that another tab removed", async () => {
@@ -142,15 +157,14 @@ describe("createAppDeviceKeyStore", () => {
   });
 
   it("does not let a connection still in flight restore a removed host's key", async () => {
-    const { items, storage } = inMemoryStorage();
+    const { storage } = inMemoryStorage();
     const store = createAppDeviceKeyStore({ storage });
-    await store.migrateSharedKeypair([]);
     const removed = await store.getOrCreateKeypair("srv_a");
 
     await store.deleteKeypair("srv_a");
     await store.perDaemon.saveKeypair("srv_a", removed);
 
-    expect([...items.keys()].filter((key) => key.endsWith("srv_a"))).toEqual([]);
+    expect(await createAppDeviceKeyStore({ storage }).peekPublicKeyB64("srv_a")).toBeNull();
     expect((await store.getOrCreateKeypair("srv_a")).publicKeyB64).not.toBe(removed.publicKeyB64);
   });
 
@@ -184,22 +198,15 @@ describe("createAppDeviceKeyStore", () => {
   it("finishes a migration that stopped partway through the saved hosts", async () => {
     const { items, storage } = inMemoryStorage();
     const shared = storeSharedKey(items);
-    const failing = createAppDeviceKeyStore({
-      storage: {
-        ...storage,
-        setItem: async (key, value) => {
-          if (key.endsWith("srv_second")) throw new Error("disk full");
-          await storage.setItem(key, value);
-        },
-      },
-    });
-
+    const failing = storageRefusing("srv_second", storage);
+    const thisLaunch = createAppDeviceKeyStore({ storage: failing.storage });
     const hosts = ["srv_first", "srv_second", "srv_third"];
 
-    await expect(failing.migrateSharedKeypair(hosts)).rejects.toThrow("disk full");
+    await expect(thisLaunch.migrateSharedKeypair(hosts)).rejects.toThrow("disk full");
+    expect(failing.refused()).toBe(1);
     // Every host can sign in this launch, including those after the one that failed.
     for (const serverId of hosts) {
-      expect(await failing.peekPublicKeyB64(serverId)).toBe(shared.publicKeyB64);
+      expect(await thisLaunch.peekPublicKeyB64(serverId)).toBe(shared.publicKeyB64);
     }
     const relaunched = createAppDeviceKeyStore({ storage });
     await relaunched.migrateSharedKeypair(hosts);
@@ -209,32 +216,58 @@ describe("createAppDeviceKeyStore", () => {
     }
   });
 
+  it("retries only the hosts that were saved at the first attempt", async () => {
+    const { items, storage } = inMemoryStorage();
+    storeSharedKey(items);
+    const failing = storageRefusing("srv_second", storage);
+    await expect(
+      createAppDeviceKeyStore({ storage: failing.storage }).migrateSharedKeypair(["srv_second"]),
+    ).rejects.toThrow("disk full");
+    expect(failing.refused()).toBe(1);
+
+    const relaunched = createAppDeviceKeyStore({ storage });
+    await relaunched.migrateSharedKeypair(["srv_second", "srv_added_since"]);
+
+    expect(await relaunched.peekPublicKeyB64("srv_added_since")).toBeNull();
+  });
+
   it("does not copy the shared key back to a host removed before the migration is retried", async () => {
     const { items, storage } = inMemoryStorage();
     const shared = storeSharedKey(items);
-    const hosts = ["srv_first", "srv_second"];
-    const failing = createAppDeviceKeyStore({
-      storage: {
-        ...storage,
-        setItem: async (key, value) => {
-          if (key.endsWith("srv_second")) throw new Error("disk full");
-          await storage.setItem(key, value);
-        },
-      },
-    });
-    await expect(failing.migrateSharedKeypair(hosts)).rejects.toThrow("disk full");
+    const hosts = ["srv_copied", "srv_pending"];
+    const failing = storageRefusing("srv_pending", storage);
+    const thisLaunch = createAppDeviceKeyStore({ storage: failing.storage });
+    await expect(thisLaunch.migrateSharedKeypair(hosts)).rejects.toThrow("disk full");
+    expect(failing.refused()).toBe(1);
 
-    await failing.deleteKeypair("srv_first");
-    // Saved again from a link with no invitation: the host refuses the new key, so it is not saved.
-    const refused = await failing.getOrCreateKeypair("srv_first");
+    for (const serverId of hosts) await thisLaunch.deleteKeypair(serverId);
+    // Saved again from links with no invitation: the hosts refuse the new keys, so none is saved.
     const relaunched = createAppDeviceKeyStore({ storage });
     await relaunched.migrateSharedKeypair(hosts);
 
-    expect(await relaunched.peekPublicKeyB64("srv_first")).toBeNull();
-    expect((await relaunched.getOrCreateKeypair("srv_first")).publicKeyB64).not.toBe(
-      shared.publicKeyB64,
-    );
-    expect(refused.publicKeyB64).not.toBe(shared.publicKeyB64);
-    expect(await relaunched.peekPublicKeyB64("srv_second")).toBe(shared.publicKeyB64);
+    for (const serverId of hosts) {
+      expect(await relaunched.peekPublicKeyB64(serverId)).toBeNull();
+      expect((await relaunched.getOrCreateKeypair(serverId)).publicKeyB64).not.toBe(
+        shared.publicKeyB64,
+      );
+    }
+  });
+
+  it("keeps every saved host signed in for the launch when nothing can be written", async () => {
+    const { items, storage } = inMemoryStorage();
+    const shared = storeSharedKey(items);
+    const store = createAppDeviceKeyStore({
+      storage: {
+        ...storage,
+        setItem: async () => {
+          throw new Error("disk full");
+        },
+      },
+    });
+
+    await expect(store.migrateSharedKeypair(["srv_a", "srv_b"])).rejects.toThrow("disk full");
+
+    expect(await store.peekPublicKeyB64("srv_a")).toBe(shared.publicKeyB64);
+    expect(await store.peekPublicKeyB64("srv_b")).toBe(shared.publicKeyB64);
   });
 });

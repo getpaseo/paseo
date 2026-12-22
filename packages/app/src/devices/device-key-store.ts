@@ -7,6 +7,7 @@ import {
   type DeviceKeyStore,
   type PerDaemonDeviceKeys,
 } from "@getpaseo/client";
+import { z } from "zod";
 import { isPlaceholderServerId } from "@/types/host-connection";
 
 /**
@@ -15,9 +16,10 @@ import { isPlaceholderServerId } from "@/types/host-connection";
  */
 const SHARED_KEYPAIR_STORAGE_KEY = "@paseo:device-keypair-v1";
 const HOST_KEYPAIR_STORAGE_PREFIX = "@paseo:host-device-keypair-v1:";
-const MIGRATION_MARKER_STORAGE_KEY = "@paseo:host-device-keypair-migration-v1";
-/** Stands where a removed host's key was, while the migration can still run again. */
-const REMOVED_HOST_RECORD = "removed";
+/** Absent until the first attempt, then the hosts still to copy, then `MIGRATION_DONE`. */
+const MIGRATION_STORAGE_KEY = "@paseo:host-device-keypair-migration-v1";
+const MIGRATION_DONE = "done";
+const PendingHostsSchema = z.array(z.string());
 
 export interface DeviceKeyStorage {
   getItem(key: string): Promise<string | null>;
@@ -88,6 +90,40 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
     unwritten.delete(keypair);
   }
 
+  /** The hosts still to copy, or null before the first attempt. */
+  async function readPendingHosts(): Promise<string[] | null> {
+    const record = await storage.getItem(MIGRATION_STORAGE_KEY);
+    if (record === null) return null;
+    return record === MIGRATION_DONE ? [] : parsePendingHosts(record);
+  }
+
+  function writePendingHosts(serverIds: readonly string[]): Promise<void> {
+    const record = serverIds.length > 0 ? JSON.stringify(serverIds) : MIGRATION_DONE;
+    return storage.setItem(MIGRATION_STORAGE_KEY, record);
+  }
+
+  async function copySharedKeypair(savedServerIds: readonly string[]): Promise<void> {
+    const listed = await readPendingHosts();
+    if (listed?.length === 0) return;
+    const raw = await storage.getItem(SHARED_KEYPAIR_STORAGE_KEY);
+    const shared = raw === null ? null : parseDeviceKeypairJson(raw);
+    if (!shared) return writePendingHosts([]);
+
+    const hosts = listed ?? savedServerIds.filter((serverId) => !isPlaceholderServerId(serverId));
+    // Listed before copying, so a retry cannot reach a host added after this attempt. A failure
+    // must not stop the copies, and the write after them reports it.
+    await writePendingHosts(hosts).catch(() => {});
+    // Every host is tried, so one failed write does not sign the others out until relaunch.
+    const copies = await Promise.allSettled(
+      hosts.map(async (serverId) => {
+        if (!(await readAdmitted(serverId))) await write(serverId, shared);
+      }),
+    );
+    await writePendingHosts(hosts.filter((_, index) => copies[index]?.status === "rejected"));
+    const failed = copies.find((copy) => copy.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+
   function getKeypair(serverId: string): Promise<DeviceKeypair | null> {
     return inOrder(() => readAdmitted(serverId));
   }
@@ -118,38 +154,30 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
         // A connection still in flight may yet be admitted with the key being removed.
         if (held) unwritten.delete(held.keypair);
         unsaved.delete(serverId);
-        if ((await storage.getItem(MIGRATION_MARKER_STORAGE_KEY)) === null) {
-          await storage.setItem(storageKey(serverId), REMOVED_HOST_RECORD);
-        } else {
-          await storage.removeItem(storageKey(serverId));
+        // Off the migration's list first, so a retry cannot copy the shared key back.
+        const listed = await readPendingHosts();
+        if (listed?.includes(serverId)) {
+          await writePendingHosts(listed.filter((id) => id !== serverId));
         }
+        await storage.removeItem(storageKey(serverId));
       });
     },
     async peekPublicKeyB64(serverId: string): Promise<string | null> {
       return (await getKeypair(serverId))?.publicKeyB64 ?? null;
     },
-    async migrateSharedKeypair(savedServerIds: readonly string[]): Promise<void> {
-      if ((await storage.getItem(MIGRATION_MARKER_STORAGE_KEY)) !== null) return;
-      const raw = await storage.getItem(SHARED_KEYPAIR_STORAGE_KEY);
-      const shared = raw === null ? null : parseDeviceKeypairJson(raw);
-      if (shared) {
-        const hosts = savedServerIds.filter((serverId) => !isPlaceholderServerId(serverId));
-        // Every host is tried, so one failed write does not sign the others out until relaunch.
-        const copies = await Promise.allSettled(
-          hosts.map((serverId) =>
-            inOrder(async () => {
-              const removed = (await storage.getItem(storageKey(serverId))) === REMOVED_HOST_RECORD;
-              if (!removed && !(await readAdmitted(serverId))) await write(serverId, shared);
-            }),
-          ),
-        );
-        const failed = copies.find((copy) => copy.status === "rejected");
-        if (failed) throw failed.reason;
-      }
-      // Written last: a migration that did not finish runs again on the next launch.
-      await storage.setItem(MIGRATION_MARKER_STORAGE_KEY, "done");
+    migrateSharedKeypair(savedServerIds: readonly string[]): Promise<void> {
+      return inOrder(() => copySharedKeypair(savedServerIds));
     },
   };
+}
+
+function parsePendingHosts(record: string): string[] {
+  try {
+    return PendingHostsSchema.parse(JSON.parse(record));
+  } catch {
+    // Unreadable is finished: listing the saved hosts again could reach one added since.
+    return [];
+  }
 }
 
 const defaultDeviceKeyStore = createAppDeviceKeyStore({ storage: AsyncStorage });

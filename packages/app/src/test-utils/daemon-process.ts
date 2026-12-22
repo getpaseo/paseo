@@ -16,6 +16,8 @@ const ENTRYPOINT = path.resolve(
   __dirname,
   "../../../server/src/server/test-utils/daemon-process.ts",
 );
+/** Under a test's own timeout, so a daemon that hangs is stopped before the test gives up. */
+const READY_TIMEOUT_MS = 60_000;
 
 export interface DaemonProcess {
   daemon: DaemonProcessReady & { endpoint: string };
@@ -34,6 +36,7 @@ export async function startDaemonProcess(
     stderr += chunk.toString("utf8");
   });
   const close = () => stop(child);
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
     const message = await new Promise<unknown>((resolve, reject) => {
       child.once("message", resolve);
@@ -41,12 +44,18 @@ export async function startDaemonProcess(
       child.once("exit", () =>
         reject(new Error(`Test daemon exited before it was ready:\n${stderr}`)),
       );
+      deadline = setTimeout(
+        () => reject(new Error(`Test daemon was not ready in time:\n${stderr}`)),
+        READY_TIMEOUT_MS,
+      );
     });
     const ready = daemonProcessReadySchema.parse(message);
     return { daemon: { ...ready, endpoint: `127.0.0.1:${ready.port}` }, close };
   } catch (error) {
     await close();
     throw error;
+  } finally {
+    clearTimeout(deadline);
   }
 }
 
