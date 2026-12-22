@@ -7,6 +7,7 @@ import {
 } from "../../provider-launch-config.js";
 import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
 import { execCommand, spawnProcess } from "../../../../utils/spawn.js";
+import { applyLaunchWrap } from "../../../../utils/launch-wrap.js";
 import type { AgentLaunchContext } from "../../agent-sdk-types.js";
 
 // Keep the raw SDK query import in this module only. Claude process launch behavior
@@ -72,14 +73,19 @@ export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
   executable: string;
   cwd: string;
   env: SpawnOptions["env"];
+  wrap?: AgentLaunchContext["wrap"];
 }
 
 export function probeClaudeLaunchVersion(
   launch: ClaudeLaunchVersionProbe,
 ): Promise<{ stdout: string; stderr: string }> {
-  const { command, args } = resolveClaudeSpawnCommand(
-    { command: launch.executable, args: ["--version"] },
-    launch.runtimeSettings,
+  // The probe runs in the workspace, so it goes behind the same wrap as the session.
+  const { command, args } = applyLaunchWrap(
+    resolveClaudeSpawnCommand(
+      { command: launch.executable, args: ["--version"] },
+      launch.runtimeSettings,
+    ),
+    launch.wrap,
   );
   return execCommand(command, args, {
     ...createClaudeSpawnEnvSpec(launch.env, launch),

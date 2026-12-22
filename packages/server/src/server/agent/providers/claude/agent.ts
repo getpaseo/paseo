@@ -4862,6 +4862,7 @@ class ClaudeAgentSession implements AgentSession {
           env: params.sdkEnv,
           runtimeSettings: this.runtimeSettings,
           launchEnv: this.launchEnv,
+          wrap: this.wrap,
         });
         if (supportsClaudeMcpServersViaInitialize(version)) {
           Object.assign(resolvedMcpServers, configuredExternal);
