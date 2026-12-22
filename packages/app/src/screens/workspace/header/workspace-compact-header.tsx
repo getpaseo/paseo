@@ -75,6 +75,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
     () =>
       paneTabs ? (
         <MobileWorkspaceTabSwitcher
+          key={workspace.key}
           paneId={paneTabs.actions.pane?.id}
           tabs={paneTabs.tabs}
           activeTabKey={paneTabs.activeTabKey}
@@ -100,6 +101,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   const menu = useMemo(
     () => (
       <WorkspaceHeaderMenuMobile
+        key={workspace.key}
         {...menuActions}
         pane={paneTabs?.actions.pane}
         onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}

@@ -61,6 +61,7 @@ interface RevokeView {
 }
 
 const teammateHome = await mkdtemp(join(tmpdir(), "paseo-access-teammate-"));
+const caseyHome = await mkdtemp(join(tmpdir(), "paseo-access-casey-"));
 const offlineDirs = await createTempDirs();
 const offlineHome = offlineDirs.paseoHome;
 const daemon = await startTestDaemon();
@@ -145,9 +146,15 @@ try {
     alexCredentialId = alex.devices[0]!.id;
     assert.match(alexCredentialId, /^cred_/);
     assert.ok(list.accounts.some((account) => account.id === "owner"));
+    const humanAccounts = list.accounts.filter((account) => !account.service);
     assert.deepStrictEqual(
-      list.accounts.map((account) => account.service),
-      [false, false],
+      humanAccounts.map((account) => account.id).sort(),
+      [alexAccountId, "owner"].sort(),
+    );
+    const serviceAccounts = list.accounts.filter((account) => account.service);
+    assert.ok(
+      serviceAccounts.every((account) => account.id.startsWith("plugin:")),
+      "Only plugin service accounts should appear alongside human accounts",
     );
     assert.deepStrictEqual(
       list.invitations.map((entry) => entry.id),
@@ -226,6 +233,26 @@ try {
       "a revoked account stays out",
     );
     console.log("✓ live revocation\n");
+  }
+
+  {
+    console.log("Test 7b: a revoked device is told to pair again");
+    const casey = parseJson<InviteView>(
+      await owner("invite", "--account", "Casey", "--role", "collaborator", "--json"),
+    );
+    const paired = await remote(caseyHome, `${tcp}?invite=${casey.token}`, "ls", "--json");
+    assert.strictEqual(paired.exitCode, 0, paired.stderr);
+    const device = parseJson<ListView>(await owner("ls", "--json")).accounts.find(
+      (account) => account.label === "Casey",
+    )?.devices[0];
+    assert.ok(device, "Casey enrolled one device");
+    assert.strictEqual(
+      parseJson<RevokeView>(await owner("revoke", device.id, "--json")).revoked,
+      true,
+    );
+    const reconnect = await remote(caseyHome, tcp, "ls", "--json");
+    assert.strictEqual(parseError(reconnect).code, "PAIRING_REQUIRED");
+    console.log("✓ revoked device\n");
   }
 
   {
@@ -374,6 +401,7 @@ try {
   await restartedDaemon?.stop();
   await daemon.stop();
   await rm(teammateHome, { recursive: true, force: true });
+  await rm(caseyHome, { recursive: true, force: true });
   await rm(offlineHome, { recursive: true, force: true });
   await rm(offlineDirs.workDir, { recursive: true, force: true });
 }

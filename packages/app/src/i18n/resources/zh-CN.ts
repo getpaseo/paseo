@@ -2386,9 +2386,17 @@ export const zhCN: TranslationResources = {
       title: "访问已撤销",
       description: "所有者已移除你对此主机的访问权限。请向其索取新的邀请。",
     },
-    deviceNotRecognized: {
-      title: "无法识别此设备",
-      description: "{{hostName}} 无法识别此设备。请向所有者索取新的邀请。",
+    deviceRevoked: {
+      title: "设备访问权限已撤销",
+      description: "{{hostName}} 不再接受此设备。请向所有者索取新的邀请。",
+    },
+    deviceNotVerified: {
+      title: "设备验证失败",
+      description: "{{hostName}} 无法验证此设备。请向所有者索取新的邀请。",
+    },
+    inviteUsed: {
+      title: "邀请已被使用",
+      description: "此邀请已被使用或取消。请向所有者索取新的邀请。",
     },
     inviteExpired: {
       title: "邀请已过期",
@@ -2416,6 +2424,7 @@ export const zhCN: TranslationResources = {
       pairLink: "粘贴邀请链接",
       scanQr: "扫描二维码",
       checkForUpdates: "检查更新",
+      openSignIn: "登录",
     },
     passwordSheet: {
       title: "{{hostName}} 的密码",
@@ -2427,6 +2436,7 @@ export const zhCN: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "此主机",
     hostPassword: {
       title: "{{host}} 的密码",
       label: "主机密码",

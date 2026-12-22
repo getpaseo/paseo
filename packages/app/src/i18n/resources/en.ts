@@ -2421,15 +2421,25 @@ export const en = {
     },
     inviteRequired: {
       title: "Invite required",
-      description: "{{hostName}} only accepts invited accounts. Ask an owner for an invite.",
+      description: "Only invited accounts can use {{hostName}}. Ask an owner for an invite.",
     },
     accessRevoked: {
       title: "Access revoked",
       description: "An owner removed your access to this host. Ask them for a new invite.",
     },
-    deviceNotRecognized: {
-      title: "Device not recognized",
-      description: "{{hostName}} does not recognize this device. Ask an owner for a new invite.",
+    deviceRevoked: {
+      title: "Device access revoked",
+      description:
+        "This device no longer has access to {{hostName}}. Ask an owner for a new invite.",
+    },
+    deviceNotVerified: {
+      title: "Device verification failed",
+      description:
+        "This device could not be verified by {{hostName}}. Ask an owner for a new invite.",
+    },
+    inviteUsed: {
+      title: "Invite already used",
+      description: "This invite was already used or cancelled. Ask an owner for a new one.",
     },
     inviteExpired: {
       title: "Invite expired",
@@ -2457,6 +2467,7 @@ export const en = {
       pairLink: "Paste invite link",
       scanQr: "Scan QR code",
       checkForUpdates: "Check for updates",
+      openSignIn: "Sign in",
     },
     passwordSheet: {
       title: "Password for {{hostName}}",
@@ -2468,6 +2479,7 @@ export const en = {
     },
   },
   pairing: {
+    unknownHost: "this host",
     hostPassword: {
       title: "Password for {{host}}",
       label: "Host password",

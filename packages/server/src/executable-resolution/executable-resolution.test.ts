@@ -352,6 +352,42 @@ describe("findExecutable", () => {
     });
   });
 
+  test("resolves Windows Path overrides case-insensitively and keys cache per Path", async () => {
+    const first = makeTempDir();
+    const second = makeTempDir();
+    const empty = makeTempDir();
+    const cmdName = "paseo-win-path-case";
+    const originalPlatform = process.platform;
+    const isWin = originalPlatform === "win32";
+    const ext = isWin ? ".cmd" : "";
+    const script = isWin ? "@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n";
+    const firstBin = writeExecutable(path.join(first, `${cmdName}${ext}`), script);
+    const secondBin = writeExecutable(path.join(second, `${cmdName}${ext}`), script);
+    const pathext = isWin ? { PATHEXT: ".CMD" } : {};
+
+    if (!isWin) {
+      await expect(
+        findExecutable(cmdName, { env: { PATH: empty, Path: first }, probe: false }),
+      ).resolves.toBeNull();
+    }
+
+    Object.defineProperty(process, "platform", { value: "win32", writable: true });
+    try {
+      const resolvedFirst = await findExecutable(cmdName, {
+        env: { Path: first, ...pathext },
+        probe: false,
+      });
+      const resolvedSecond = await findExecutable(cmdName, {
+        env: { Path: second, ...pathext },
+        probe: false,
+      });
+      expect(resolvedFirst?.toLowerCase()).toBe(firstBin.toLowerCase());
+      expect(resolvedSecond?.toLowerCase()).toBe(secondBin.toLowerCase());
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform, writable: true });
+    }
+  });
+
   test("returns an invokable absolute path", async () => {
     await expect(findExecutable(process.execPath)).resolves.toBe(process.execPath);
   });

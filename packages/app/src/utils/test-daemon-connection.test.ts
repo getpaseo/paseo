@@ -23,6 +23,7 @@ class FakeDaemonClient implements DaemonProbeClient {
       throw this.probe.nextConnectError;
     }
     this.connected = true;
+    if (this.probe.nextRedeemsInvite) this.config.onInviteConsumed?.();
   }
 
   getLastServerInfoMessage() {
@@ -46,6 +47,7 @@ class FakeDaemonProbe {
   clientIdsRequested = 0;
   nextConnectError: Error | null = null;
   nextLastError: string | null = null;
+  nextRedeemsInvite = false;
 
   readonly deps: DaemonConnectionDependencies<FakeDaemonClient> = {
     createLogger: (readServerId) => {
@@ -137,6 +139,23 @@ describe("test-daemon-connection connectToDaemon", () => {
       await result.client.close();
     }
   });
+
+  it.each([true, false])(
+    "reports whether the daemon redeemed the invitation (%s)",
+    async (redeems) => {
+      const { connectToDaemon } = await import("./test-daemon-connection");
+      probe.nextRedeemsInvite = redeems;
+
+      const result = await connectToDaemon(
+        { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" },
+        { invite: "inv_probe" },
+        probe.deps,
+      );
+      await result.client.close();
+
+      expect(result.redeemedInvite).toBe(redeems);
+    },
+  );
 
   it("reuses the app clientId for direct connections", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");

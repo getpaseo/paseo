@@ -249,6 +249,12 @@ export interface LinkPressEvent {
 export interface LinkLongPressEvent {
     url: string;
 }
+export interface LinkContextMenuEvent {
+    url: string;
+    sourceType: string;
+    pageX: CodegenTypes.Double;
+    pageY: CodegenTypes.Double;
+}
 export interface ImagePressEvent {
     url: string;
     altText: string;
@@ -427,6 +433,11 @@ export interface NativeProps extends ViewProps {
      * - Android: Handles long press gestures on links.
      */
     onLinkLongPress?: CodegenTypes.BubblingEventHandler<LinkLongPressEvent>;
+    /**
+     * Fired when a link is right-clicked, with the pointer in window coordinates.
+     * Only the GPUI desktop renderer emits it.
+     */
+    onLinkContextMenu?: CodegenTypes.BubblingEventHandler<LinkContextMenuEvent>;
     /**
      * Callback fired when a rendered image is tapped.
      * Receives the image URL and its alt text (empty string when the image has

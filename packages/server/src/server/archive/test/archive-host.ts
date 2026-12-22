@@ -14,14 +14,24 @@ import type {
   ArchiveHeadMeta,
   SessionInboundMessage,
 } from "../../messages.js";
-import { AgentStorage, type StoredAgentRecord } from "../../agent/agent-storage.js";
+import {
+  AgentStorage,
+  agentStorageSchema,
+  type StoredAgentRecord,
+} from "../../agent/agent-storage.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
+  type ArchivedWorkspaceQuery,
   type PersistedWorkspaceRecord,
 } from "../../workspace-registry.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
+import {
+  workspaceRegistrySchema,
+  type SqliteWorkspaceRegistry,
+} from "../../sqlite-workspace-registry.js";
+import { createTestWorkspaceRegistry } from "../../test-utils/workspace-registry.js";
 import type { SyncBackend } from "../../sync/index.js";
 import {
   createSyncTestHost,
@@ -99,7 +109,8 @@ export interface ArchiveHost {
 }
 
 interface HostState {
-  workspaces: FileBackedWorkspaceRegistry;
+  database: DaemonDatabase;
+  workspaces: SqliteWorkspaceRegistry;
   projects: FileBackedProjectRegistry;
   agents: AgentStorage;
   heads: ArchiveHeads;
@@ -132,11 +143,11 @@ export async function archiveHost(
 
   const now = () => new Date((clock += 1_000)).toISOString();
 
-  const counted = (state: Omit<HostState, "heads">) => ({
+  const counted = (state: Pick<HostState, "workspaces" | "projects" | "agents">) => ({
     workspaceRegistry: {
-      listAll: () => {
+      listArchived: (query: ArchivedWorkspaceQuery) => {
         reads += 1;
-        return state.workspaces.listAll();
+        return state.workspaces.listArchived(query);
       },
       get: (id: string) => state.workspaces.get(id),
       subscribeToMutations: state.workspaces.subscribeToMutations.bind(state.workspaces),
@@ -155,12 +166,17 @@ export async function archiveHost(
   });
 
   async function open(): Promise<HostState> {
-    const workspaces = new FileBackedWorkspaceRegistry(path.join(home, "workspaces.json"), logger);
+    const database = openDaemonDatabase({
+      path: path.join(home, "paseo.db"),
+      modules: [workspaceRegistrySchema, agentStorageSchema],
+      logger,
+    });
+    const workspaces = createTestWorkspaceRegistry({ paseoHome: home, logger, database });
     const projects = new FileBackedProjectRegistry(path.join(home, "projects.json"), logger);
-    const agents = new AgentStorage(path.join(home, "agents"), logger);
+    const agents = new AgentStorage(path.join(home, "agents"), logger, { database });
     await Promise.all([workspaces.initialize(), projects.initialize(), agents.initialize()]);
     const heads = createArchiveHeads(counted({ workspaces, projects, agents }));
-    return { workspaces, projects, agents, heads };
+    return { database, workspaces, projects, agents, heads };
   }
 
   let state = await open();
@@ -185,7 +201,7 @@ export async function archiveHost(
       >;
       const listed = await listArchivedWorkspaces({
         dependencies: {
-          listWorkspaces: () => state.workspaces.listAll(),
+          workspaceRegistry: state.workspaces,
           listProjects: () => state.projects.list(),
           agentStorage: state.agents,
         },
@@ -368,10 +384,9 @@ export async function archiveHost(
         const agents = Array.from({ length: shape.agentsPerWorkspace }, (_, agent) =>
           newAgent(name, `${name} chat ${agent + 1}`),
         );
-        await Promise.all(agents.map((record) => state.agents.upsert(record)));
-        if (index <= shape.archived) {
-          const archivedAt = now();
-          await Promise.all(agents.map((record) => state.agents.upsert({ ...record, archivedAt })));
+        const archivedAt = index <= shape.archived ? now() : null;
+        await Promise.all(agents.map((record) => state.agents.upsert({ ...record, archivedAt })));
+        if (archivedAt) {
           await state.workspaces.archive(workspaceId(name), archivedAt);
         }
       }
@@ -391,6 +406,7 @@ export async function archiveHost(
     async restart() {
       state.heads.close();
       await state.agents.flush();
+      state.database.close();
       state = await open();
     },
 
@@ -400,6 +416,7 @@ export async function archiveHost(
       await syncHost.close();
       state.heads.close();
       await state.agents.flush();
+      state.database.close();
       await rm(home, { recursive: true, force: true });
     },
   };

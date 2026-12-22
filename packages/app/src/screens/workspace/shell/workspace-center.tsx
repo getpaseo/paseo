@@ -22,9 +22,6 @@ import { useWorkspace } from "@/stores/session-store-hooks";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
 
-/** Renders nothing where panes own their sheets, so the column's topology never changes. */
-const COMPACT_SHEETS = <WorkspaceSheets />;
-
 /**
  * The header floats over a conversation's timeline. A draft and the agent it creates share one
  * timeline, so their surfaces match and the timeline does not move when the tab retargets.
@@ -185,6 +182,8 @@ export function WorkspaceCenter({
     desktopFocusModeEnabled,
     compactHeaderFloating: compactHeaderLayout.floating,
   });
+  // Renders nothing where panes own their sheets, so the column's topology never changes.
+  const sheets = useMemo(() => <WorkspaceSheets key={workspaceKey} />, [workspaceKey]);
   const header = useMemo(() => {
     if (chromeState.headerMode === "none") return null;
     if (chromeState.headerMode === "compact") return compactHeaderLayout.header;
@@ -195,6 +194,7 @@ export function WorkspaceCenter({
 
         {shouldRenderDesktopPaneFallback ? (
           <WorkspaceTabs
+            key={workspaceKey}
             paneId={focusedPaneId}
             isFocused={isFocused}
             tabs={tabs}
@@ -219,6 +219,7 @@ export function WorkspaceCenter({
     activeTabDescriptor,
     desktopFocusModeEnabled,
     centerChrome.tabRailWidth,
+    workspaceKey,
   ]);
 
   // Compact sheets escape to the app overlay host, above both sidebars.
@@ -228,10 +229,11 @@ export function WorkspaceCenter({
       header={header}
       floating={chromeState.floating}
       headerHeight={centerChrome.headerHeight}
-      sheets={COMPACT_SHEETS}
+      sheets={sheets}
       shouldPaintPaneSurface={shouldRenderDesktopPaneFallback}
     >
       <WorkspaceBody
+        key={workspaceKey}
         isPaneFocused={gate.isPaneRouteFocused}
         paneFocusSuspended={gate.paneFocusSuspended}
         isGated={gate.cover !== null}

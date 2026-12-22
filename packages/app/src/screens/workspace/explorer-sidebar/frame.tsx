@@ -9,6 +9,10 @@ import {
   useCloseFileExplorerGesture,
 } from "@/mobile-panels/gestures";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
+import {
+  useGetIsWorkspaceSwitchActive,
+  useSubscribeToWorkspaceSwitchActivity,
+} from "@/mobile-panels/switch-cover";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { resolveExplorerSidebarWidth } from "@/components/explorer-sidebar-layout";
@@ -18,6 +22,7 @@ import { useTrailingRegionLayout } from "@/shell-layout/provider";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { ExplorerFrameProps } from "./frame-props";
+import { scheduleExplorerIdleMount } from "./idle-mount";
 
 function ExplorerFrameBase({
   children,
@@ -30,13 +35,24 @@ function ExplorerFrameBase({
   const overlay = trailing.placement === "overlay";
   const dockOpen = trailing.placement === "dock";
   const settledOpen = useIsMobilePanelActive("file-explorer");
+  const getIsSwitchActive = useGetIsWorkspaceSwitchActive();
+  const subscribeSwitchActivity = useSubscribeToWorkspaceSwitchActivity();
   const requested = usePanelStore((state) => state.mobilePanel.target === "file-explorer");
-  const [previewReady, setPreviewReady] = useState(false);
+  // Each workspace's content gets its own idle mount, also in a frame rebound to the next one.
+  // Never subscribe ExplorerFrameBase to switch state; defer imperatively so hidden Explorer
+  // work does not compete with cold chat mount during a switch.
+  const [previewReadyFor, setPreviewReadyFor] = useState<string | null>(null);
+  const previewReady = previewReadyFor === persistenceKey;
   useEffect(() => {
     if (!isNative || !overlay || previewReady) return;
-    const task = requestIdleCallback(() => setPreviewReady(true));
-    return () => cancelIdleCallback(task);
-  }, [overlay, previewReady]);
+    return scheduleExplorerIdleMount({
+      isSwitchActive: getIsSwitchActive,
+      subscribeSwitch: subscribeSwitchActivity,
+      requestIdle: (callback) => requestIdleCallback(callback),
+      cancelIdle: (handle) => cancelIdleCallback(handle),
+      onReady: () => setPreviewReadyFor(persistenceKey),
+    });
+  }, [overlay, previewReady, persistenceKey, getIsSwitchActive, subscribeSwitchActivity]);
   const active = isWorkspaceActive && (overlay ? settledOpen : dockOpen);
   const resizeEnabled = isWorkspaceActive && dockOpen;
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
