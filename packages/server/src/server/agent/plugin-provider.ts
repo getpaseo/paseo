@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { readFileStamp } from "../../utils/file-stamp.js";
 import { FORMER_ACP_PROVIDER_IDS } from "./former-acp-providers.js";
 import { PluginSessionHistory } from "./plugin-session-history.js";
 import { join, resolve as resolvePath } from "node:path";
@@ -377,12 +377,7 @@ class ProviderRuntime {
   async binaryFingerprint(): Promise<string | undefined> {
     const launch = await this.resolveEffectiveLaunch({ probe: false });
     if (!launch?.resolved) return undefined;
-    try {
-      const info = await stat(launch.command);
-      return `${info.mtimeMs}:${info.size}`;
-    } catch {
-      return undefined;
-    }
+    return await readFileStamp(launch.command);
   }
 
   async status(): Promise<ProviderStatus> {

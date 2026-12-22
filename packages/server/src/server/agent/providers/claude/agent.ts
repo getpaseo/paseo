@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers/promises";
+import { readFileStamp } from "../../../../utils/file-stamp.js";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
@@ -1923,6 +1924,8 @@ export class ClaudeAgentClient implements AgentClient {
   ) => Promise<string | null>;
   private version: Promise<string | undefined> | undefined;
   private catalogProbeSeq = 0;
+  /** Set by the first probe with a refresh context. From then on only accepted results commit. */
+  private hasSnapshotManager = false;
   private activeCatalog: ResolvedClaudeCatalog | null = null;
   private readonly lookupLatestRelease: LatestReleaseLookup;
   private readonly rewindSdk: ClaudeRewindSdk;
@@ -2039,12 +2042,26 @@ export class ClaudeAgentClient implements AgentClient {
     return "host";
   }
 
+  /** Changes with the launched executable or settings.json. Starts no process. */
+  async getCatalogBinaryFingerprint(): Promise<string> {
+    const env = this.buildProviderEnv();
+    const { availability } = await resolveClaudeLaunchAvailability(this.runtimeSettings, env, {
+      probe: false,
+    });
+    const stamps = await Promise.all([
+      availability.resolvedPath ? readFileStamp(availability.resolvedPath) : undefined,
+      readFileStamp(path.join(claudeConfigDir(env), "settings.json")),
+    ]);
+    return JSON.stringify(stamps);
+  }
+
   async fetchCatalog(
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
     // Claude exposes a global catalog here; cwd is intentionally irrelevant.
     const probeSeq = ++this.catalogProbeSeq;
+    if (context) this.hasSnapshotManager = true;
     const env = this.buildProviderEnv();
     const configDir = claudeConfigDir(env);
 
@@ -2095,22 +2112,29 @@ export class ClaudeAgentClient implements AgentClient {
       );
     }
 
-    // Commit models and version under one acceptance gate so a failed background refresh
-    // that retains the previous catalog never mutates version-derived controls either.
-    const acceptCatalog =
-      probeSeq === this.catalogProbeSeq &&
-      (!incomplete || options.force === true || this.activeCatalog === null);
-    if (acceptCatalog) {
+    // Models and version move together, so version-derived controls always match the rows.
+    const publish = (): void => {
       this.activeCatalog = resolvedCatalog;
       if (claudeCodeVersion !== undefined || this.version === undefined) {
         this.version = Promise.resolve(claudeCodeVersion);
       }
+    };
+    // The snapshot manager, when there is one, decides what is accepted: a direct read such as
+    // default-model selection must not move controls away from the picker. A standalone caller
+    // has nobody to decide, so keep its latest probe unless that would downgrade to a fallback.
+    if (
+      !this.hasSnapshotManager &&
+      probeSeq === this.catalogProbeSeq &&
+      (!incomplete || options.force === true || this.activeCatalog === null)
+    ) {
+      publish();
     }
     return {
       models: resolvedCatalog.models,
       modes: DEFAULT_MODES,
       defaultModeId: claudeDefaultMode(env),
       ...(incomplete ? { incomplete } : {}),
+      onPublished: publish,
     };
   }
 
