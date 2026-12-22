@@ -3018,6 +3018,7 @@ async function tryFetchWorktreeTrackingRemote(options: {
   remoteName: string;
   headRef: string;
 }): Promise<{ name: string; headRef: string } | undefined> {
+  // The checkout already has its commit. Tracking is optional even if the fetch times out.
   const result = await runGitCommand(
     [
       "fetch",
@@ -3029,8 +3030,8 @@ async function tryFetchWorktreeTrackingRemote(options: {
       timeout: 120_000,
       acceptExitCodes: [0, 1, 128],
     },
-  );
-  if (result.exitCode !== 0) {
+  ).catch(() => undefined);
+  if (result?.exitCode !== 0) {
     return undefined;
   }
   await ensureRemoteFetchesBranch(options);

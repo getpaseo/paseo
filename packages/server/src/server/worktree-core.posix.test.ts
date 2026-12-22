@@ -943,55 +943,104 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
       expect(getBranchUpstream(result.worktree.worktreePath)).toBeNull();
     });
 
-    test("checks out the authoritative GitLab MR ref before a same-named origin branch", async () => {
-      const { tempDir, repoDir, paseoHome } = createGitLabMrWithConflictingOriginBranchRepo();
-      cleanupPaths.push(tempDir);
-      const gitlab = createGitLabService({
-        resolveGlabPath: async () => "/usr/bin/glab",
-        resolveRemoteUrl: async () => "git@gitlab.example.com:example-group/example-project.git",
-        runner: async (args) => {
-          if (args[0] === "mr" && args[1] === "view") {
-            return {
-              stdout: JSON.stringify({
-                iid: 14,
-                title: "Review actual merge request head",
-                web_url:
-                  "https://gitlab.example.com/example-group/example-project/-/merge_requests/14",
-                state: "opened",
-                source_branch: "feature/gitlab-mr",
-                target_branch: "main",
-                source_project_id: 202,
-                target_project_id: 101,
-              }),
-              stderr: "",
-            };
-          }
-          throw new Error(`unexpected glab args: ${args.join(" ")}`);
-        },
-      });
+    test.each([true, false])(
+      "never substitutes a same-named target branch for a GitLab fork (MR ref available: %s)",
+      async (available) => {
+        const { tempDir, repoDir, paseoHome } = createGitLabMrWithConflictingOriginBranchRepo();
+        cleanupPaths.push(tempDir);
+        const sourceRemote = path.join(tempDir, "fork.git");
+        execFileSync("git", ["clone", "--bare", path.join(tempDir, "origin.git"), sourceRemote], {
+          stdio: "pipe",
+        });
+        const mrHead = execFileSync(
+          "git",
+          [
+            `--git-dir=${path.join(tempDir, "origin.git")}`,
+            "rev-parse",
+            "refs/merge-requests/14/head",
+          ],
+          { encoding: "utf8" },
+        ).trim();
+        execFileSync("git", [
+          `--git-dir=${sourceRemote}`,
+          "update-ref",
+          "refs/heads/feature/gitlab-mr",
+          mrHead,
+        ]);
+        const gitlab = createGitLabService({
+          resolveGlabPath: async () => "/usr/bin/glab",
+          resolveRemoteUrl: async () => "git@gitlab.example.com:example-group/example-project.git",
+          runner: async (args) => {
+            if (args[0] === "mr" && args[1] === "view") {
+              return {
+                stdout: JSON.stringify({
+                  iid: 14,
+                  title: "Review actual merge request head",
+                  web_url:
+                    "https://gitlab.example.com/example-group/example-project/-/merge_requests/14",
+                  state: "opened",
+                  source_branch: "feature/gitlab-mr",
+                  target_branch: "main",
+                  author: { username: "mr-author" },
+                  source_project_id: 202,
+                  target_project_id: 101,
+                }),
+                stderr: "",
+              };
+            }
+            if (args[0] === "api" && args[1] === "projects/202") {
+              return {
+                stdout: JSON.stringify({
+                  namespace: { full_path: "team" },
+                  ssh_url_to_repo: sourceRemote,
+                  http_url_to_repo: "https://gitlab.example.com/team/fork.git",
+                }),
+                stderr: "",
+              };
+            }
+            throw new Error(`unexpected glab args: ${args.join(" ")}`);
+          },
+        });
 
-      const result = await createCoreWorktree(
-        {
-          cwd: repoDir,
-          action: "checkout",
-          githubPrNumber: 14,
-          paseoHome,
-        },
-        createCoreDeps({ forge: { forge: "gitlab", service: gitlab } }),
-      );
+        if (!available) {
+          git(path.join(tempDir, "origin.git"), "update-ref", "-d", "refs/merge-requests/14/head");
+        }
+        const checkout = createCoreWorktree(
+          {
+            cwd: repoDir,
+            action: "checkout",
+            githubPrNumber: 14,
+            paseoHome,
+          },
+          createCoreDeps({ forge: { forge: "gitlab", service: gitlab } }),
+        );
 
-      expect(result.intent).toMatchObject({
-        kind: "checkout-change-request",
-        forge: "gitlab",
-        checkoutRefs: [
-          { remoteName: "origin", remoteRef: "refs/merge-requests/14/head" },
-          { remoteName: "origin", remoteRef: "refs/heads/feature/gitlab-mr" },
-        ],
-      });
-      expect(readFileSync(path.join(result.worktree.worktreePath, "README.md"), "utf8")).toBe(
-        "authoritative merge request head\n",
-      );
-    });
+        if (!available) {
+          await expect(checkout).rejects.toThrow("refs/merge-requests/14/head");
+          return;
+        }
+        const result = await checkout;
+        expect(result.intent).toMatchObject({
+          kind: "checkout-change-request",
+          forge: "gitlab",
+          headRepository: "team/fork",
+          localBranchName: "team/feature/gitlab-mr",
+          checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/merge-requests/14/head" }],
+        });
+        expect(result.worktree.branchName).toBe("team/feature/gitlab-mr");
+        const pushRemote = git(
+          result.worktree.worktreePath,
+          "config",
+          `branch.${result.worktree.branchName}.pushRemote`,
+        );
+        expect(git(result.worktree.worktreePath, "remote", "get-url", "--push", pushRemote)).toBe(
+          sourceRemote,
+        );
+        expect(readFileSync(path.join(result.worktree.worktreePath, "README.md"), "utf8")).toBe(
+          "authoritative merge request head\n",
+        );
+      },
+    );
 
     test("does not add a fallback push remote for a cross-repo MR without a push URL", async () => {
       const { tempDir, repoDir, paseoHome } = createGitLabMrRefOnlyRemoteRepo();
