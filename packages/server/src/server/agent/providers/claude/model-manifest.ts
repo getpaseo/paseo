@@ -395,6 +395,26 @@ export interface BuildClaudeModelDefinitionInput {
   independentUltracode: boolean;
 }
 
+export interface ResolvedClaudeCatalog {
+  models: AgentModelDefinition[];
+  capabilitiesById: Map<string, ClaudeModelCapabilities>;
+}
+
+export function buildClaudeModelThinkingOptions(
+  capabilities: ClaudeModelCapabilities,
+  independentUltracode: boolean,
+): AgentSelectOption[] | undefined {
+  if (!capabilities.fallbackThinkingOptionId || !capabilities.effortLevels) {
+    return undefined;
+  }
+  return buildClaudeThinkingOptions(
+    capabilities.effortLevels,
+    capabilities.supportsThinkingDisabled,
+    capabilities.fallbackThinkingOptionId,
+    independentUltracode,
+  );
+}
+
 /**
  * Single capability encoder for Claude `AgentModelDefinition` rows (discovered, manifest
  * fallback, and derived `[1m]` siblings) so capability fields never drift across builders.
@@ -403,15 +423,7 @@ export function buildClaudeModelDefinition(
   input: BuildClaudeModelDefinitionInput,
 ): AgentModelDefinition {
   const { capabilities } = input;
-  const thinkingOptions =
-    capabilities.fallbackThinkingOptionId && capabilities.effortLevels
-      ? buildClaudeThinkingOptions(
-          capabilities.effortLevels,
-          capabilities.supportsThinkingDisabled,
-          capabilities.fallbackThinkingOptionId,
-          input.independentUltracode,
-        )
-      : undefined;
+  const thinkingOptions = buildClaudeModelThinkingOptions(capabilities, input.independentUltracode);
   const definition: AgentModelDefinition = {
     provider: "claude",
     id: input.id,
@@ -460,7 +472,7 @@ export function buildClaudeManifestModelDefinition(
   return { definition, capabilities };
 }
 
-export function buildClaudeCompatAliasDefinitions(
+function buildClaudeCompatAliasDefinitions(
   definition: AgentModelDefinition,
   aliases: readonly string[] | undefined,
 ): AgentModelDefinition[] {
@@ -477,10 +489,30 @@ export function buildClaudeCompatAliasDefinitions(
   }));
 }
 
-export function resolveClaudeManifestCatalog(claudeCodeVersion?: string): {
-  models: AgentModelDefinition[];
-  capabilitiesById: Map<string, ClaudeModelCapabilities>;
-} {
+/**
+ * Single registration path pairing every picker row (and its optional compatibility aliases)
+ * with its canonical `ClaudeModelCapabilities` record.
+ */
+export function registerClaudeCatalogModel(
+  catalog: ResolvedClaudeCatalog,
+  definition: AgentModelDefinition,
+  capabilities: ClaudeModelCapabilities,
+  options: {
+    compatAliases?: readonly string[];
+    skipCompatIds?: ReadonlySet<string>;
+  } = {},
+): void {
+  catalog.models.push(definition);
+  catalog.capabilitiesById.set(definition.id, capabilities);
+  for (const compat of buildClaudeCompatAliasDefinitions(definition, options.compatAliases)) {
+    if (!options.skipCompatIds?.has(compat.id) && !catalog.capabilitiesById.has(compat.id)) {
+      catalog.models.push(compat);
+      catalog.capabilitiesById.set(compat.id, capabilities);
+    }
+  }
+}
+
+export function resolveClaudeManifestCatalog(claudeCodeVersion?: string): ResolvedClaudeCatalog {
   const availableModels = getClaudeManifestEntries(claudeCodeVersion);
   const defaultModel = availableModels.reduce<ClaudeModelManifestEntry | undefined>(
     (selected, candidate) =>
@@ -488,21 +520,15 @@ export function resolveClaudeManifestCatalog(claudeCodeVersion?: string): {
     undefined,
   );
 
-  const models: AgentModelDefinition[] = [];
-  const capabilitiesById = new Map<string, ClaudeModelCapabilities>();
+  const catalog: ResolvedClaudeCatalog = { models: [], capabilitiesById: new Map() };
   for (const model of availableModels) {
     const { definition, capabilities } = buildClaudeManifestModelDefinition(model, {
       claudeCodeVersion,
       isDefault: model === defaultModel,
     });
-    models.push(definition);
-    capabilitiesById.set(definition.id, capabilities);
-    for (const compat of buildClaudeCompatAliasDefinitions(definition, model.aliases)) {
-      models.push(compat);
-      capabilitiesById.set(compat.id, capabilities);
-    }
+    registerClaudeCatalogModel(catalog, definition, capabilities, { compatAliases: model.aliases });
   }
-  return { models, capabilitiesById };
+  return catalog;
 }
 
 export function getClaudeManifestModels(claudeCodeVersion?: string): AgentModelDefinition[] {
@@ -643,17 +669,6 @@ export function getClaudeCustomModelEffortLevels(
   return supportsExtraHighEffort(modelId)
     ? CLAUDE_EFFORT_LEVELS.xhigh
     : CLAUDE_EFFORT_LEVELS.standard;
-}
-
-export function getClaudeCustomModelThinkingOptions(modelId?: string | null): AgentSelectOption[] {
-  return (
-    buildClaudeThinkingOptions(
-      getClaudeCustomModelEffortLevels(modelId),
-      false,
-      CLAUDE_DEFAULT_THINKING_OPTION_ID,
-      true,
-    ) ?? []
-  );
 }
 
 const CLAUDE_SINGLE_SEGMENT_ID_RE = new RegExp(

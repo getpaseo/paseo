@@ -26,7 +26,6 @@ import {
   resolveClaudeModelCapabilities,
   resolveConfiguredClaudeModel,
   resolveDiscoveredClaudeCatalog,
-  synthesizeDiscoveredClaudeCatalog,
 } from "./models.js";
 
 describe("getClaudeContextWindowMaxTokens", () => {
@@ -456,7 +455,8 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       ).controls.map((c) => c.key),
     ).toEqual(["fast_mode", "ultracode"]);
 
-    // Manual forced refresh updates the active catalog and version to the fallback.
+    // Manual forced refresh updates both the active catalog and accepted version (2.1.280 < 2.1.284
+    // hides independent Ultracode even on xhigh-capable fallback model claude-opus-5-5).
     const failedForce = await client.fetchCatalog({ scope: "global", force: true });
     expect(failedForce.incomplete).toBe(true);
     expect(
@@ -464,6 +464,11 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         await client.listControls({ provider: "claude", cwd: configDir, model: "claude-opus-6-0" })
       ).controls.map((c) => c.key),
     ).toEqual([]);
+    expect(
+      (
+        await client.listControls({ provider: "claude", cwd: configDir, model: "claude-opus-5-5" })
+      ).controls.map((c) => c.key),
+    ).toEqual(["fast_mode"]);
   });
 
   it("ignores stale overlapping discovery probes when resolving version and active catalog", async () => {
@@ -1237,8 +1242,8 @@ describe("resolveClaudeModelCapabilities (manifest fallback)", () => {
   });
 });
 
-describe("synthesizeDiscoveredClaudeCatalog", () => {
-  it("folds version-filtered manifest rows as legacy on unrestricted 5-row alias fallback and respects fast_mode_disabled_reason", () => {
+describe("resolveDiscoveredClaudeCatalog", () => {
+  it("folds version-filtered manifest rows as legacy on unrestricted built-in alias fallback and respects fast_mode_disabled_reason", () => {
     const rows = [
       discoveredRow("default", "claude-opus-5-5", "Default (recommended)", {
         ...FULL_EFFORT,
@@ -1249,9 +1254,9 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
       discoveredRow("haiku", "claude-haiku-5-5", "Haiku", FULL_EFFORT),
     ];
 
-    const unrestricted = synthesizeDiscoveredClaudeCatalog({
+    const unrestricted = resolveDiscoveredClaudeCatalog({
       discovery: { claudeCodeVersion: "2.1.354", apiProvider: "firstParty", models: rows },
-    })!;
+    })!.models;
     const unrestrictedIds = unrestricted.map((m) => m.id);
     // Does not leak newer Opus 5.6 or Sonnet 5.6 above discovered family max (5.5).
     expect(unrestrictedIds).not.toContain("claude-opus-5-6");
@@ -1277,14 +1282,14 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
     expect(unrestricted.find((m) => m.id === "claude-fable-5[1m]")?.isSelectable).toBe(false);
 
     // Environment Fast Mode block disables Fast Mode on BOTH discovered and legacy fallback rows.
-    const blocked = synthesizeDiscoveredClaudeCatalog({
+    const blocked = resolveDiscoveredClaudeCatalog({
       discovery: {
         claudeCodeVersion: "2.1.354",
         apiProvider: "firstParty",
         fastModeDisabledReason: "disabled_by_env",
         models: rows,
       },
-    })!;
+    })!.models;
     const blockedIds = blocked.map((m) => m.id);
     expect(blockedIds).toEqual(
       expect.arrayContaining(["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"]),
@@ -1295,7 +1300,7 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
   });
 
   it("never leaks native manifest rows or [1m] siblings onto Bedrock or Vertex and ranks legacy by family when overflow is absent", () => {
-    const bedrock = synthesizeDiscoveredClaudeCatalog({
+    const bedrock = resolveDiscoveredClaudeCatalog({
       discovery: {
         claudeCodeVersion: "2.1.354",
         apiProvider: "bedrock",
@@ -1312,7 +1317,7 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
           }),
         ],
       },
-    })!;
+    })!.models;
     expect(bedrock.map((m) => m.id)).toEqual([
       "us.anthropic.claude-opus-5-5-v1:0",
       "us.anthropic.claude-opus-4-8-v1:0",
@@ -1323,7 +1328,7 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
     expect(bedrock[1]).toMatchObject({ legacy: true, contextWindowMaxTokens: 200_000 });
     expect(bedrock[2]?.thinkingOptions).toBeUndefined();
 
-    const vertex = synthesizeDiscoveredClaudeCatalog({
+    const vertex = resolveDiscoveredClaudeCatalog({
       discovery: {
         claudeCodeVersion: "2.1.354",
         apiProvider: "vertex",
@@ -1337,7 +1342,7 @@ describe("synthesizeDiscoveredClaudeCatalog", () => {
           discoveredRow("claude-opus-4-8@20260101", undefined, "Opus 4.8", FULL_EFFORT),
         ],
       },
-    })!;
+    })!.models;
     expect(vertex.map((m) => m.id)).toEqual([
       "claude-opus-5-5@20260401",
       "claude-opus-4-8@20260101",

@@ -9,10 +9,10 @@ import {
   STANDARD_BUILT_IN_CLAUDE_ALIASES,
   type ClaudeEffortLevel,
   type ClaudeModelCapabilities,
-  buildClaudeCompatAliasDefinitions,
+  type ResolvedClaudeCatalog,
   buildClaudeManifestModelDefinition,
   buildClaudeModelDefinition,
-  buildClaudeThinkingOptions,
+  buildClaudeModelThinkingOptions,
   capabilitiesFromManifestEntry,
   createClaudeModelCapabilities,
   findClaudeManifestEntry,
@@ -25,11 +25,12 @@ import {
   normalizeClaudeManifestModelId,
   normalizeClaudeRuntimeModelId as normalizeClaudeManifestRuntimeModelId,
   parseClaudeFamilyVersion,
+  registerClaudeCatalogModel,
   resolveClaudeManifestCatalog,
   supportsIndependentClaudeUltracode,
 } from "./model-manifest.js";
 
-export type { ClaudeModelCapabilities };
+export type { ClaudeModelCapabilities, ResolvedClaudeCatalog };
 
 const CLAUDE_SETTINGS_MODEL_ENV_KEYS = [
   "ANTHROPIC_MODEL",
@@ -78,11 +79,6 @@ export interface SynthesizeClaudeCatalogInput {
   hasRestrictedSettings?: boolean;
 }
 
-export interface ResolvedClaudeCatalog {
-  models: AgentModelDefinition[];
-  capabilitiesById: ReadonlyMap<string, ClaudeModelCapabilities>;
-}
-
 interface MergedDiscoveredRow extends Omit<DiscoveredClaudeModel, "overflow"> {
   id: string;
   isDefault: boolean;
@@ -102,7 +98,7 @@ interface CatalogSynthesisContext {
   maxVersionByFamily: ReadonlyMap<string, readonly [number, number]>;
   dedupedIds: ReadonlySet<string>;
   normalizedDiscoveredManifestIds: Set<string>;
-  capabilitiesById: Map<string, ClaudeModelCapabilities>;
+  catalog: ResolvedClaudeCatalog;
 }
 
 interface BuiltDiscoveredModel {
@@ -128,15 +124,10 @@ function resolveConfiguredClaudeModelWithCapabilities(
   if (model.thinkingOptions !== undefined) {
     return { model, capabilities };
   }
-  const thinkingOptions =
-    capabilities.fallbackThinkingOptionId && capabilities.effortLevels
-      ? buildClaudeThinkingOptions(
-          capabilities.effortLevels,
-          capabilities.supportsThinkingDisabled,
-          capabilities.fallbackThinkingOptionId,
-          supportsIndependentClaudeUltracode(claudeCodeVersion),
-        )
-      : undefined;
+  const thinkingOptions = buildClaudeModelThinkingOptions(
+    capabilities,
+    supportsIndependentClaudeUltracode(claudeCodeVersion),
+  );
   return {
     model: thinkingOptions ? { ...model, thinkingOptions } : model,
     capabilities,
@@ -198,7 +189,6 @@ export function resolveDiscoveredClaudeCatalog(
   }
 
   const ctx = createSynthesisContext(input, deduped);
-  const definitions: AgentModelDefinition[] = [];
 
   for (const row of deduped) {
     const manifestEntry = findClaudeManifestEntry(row.id, {
@@ -209,47 +199,21 @@ export function resolveDiscoveredClaudeCatalog(
     }
 
     const built = buildDiscoveredModelDefinition(row, manifestEntry, ctx);
-    recordModel(
-      definitions,
-      built.definition,
-      built.capabilities,
-      ctx,
-      ctx.allowFirstPartyManifestEnrichment ? manifestEntry?.aliases : undefined,
-    );
+    registerClaudeCatalogModel(ctx.catalog, built.definition, built.capabilities, {
+      compatAliases: ctx.allowFirstPartyManifestEnrichment ? manifestEntry?.aliases : undefined,
+      skipCompatIds: ctx.dedupedIds,
+    });
 
     if (ctx.allowFirstPartyManifestEnrichment && manifestEntry) {
-      appendFirstPartyOneMillionSibling(definitions, built, manifestEntry, ctx);
+      appendFirstPartyOneMillionSibling(built, manifestEntry, ctx);
     }
   }
 
   if (ctx.isBuiltInAliasFallback) {
-    appendBuiltInAliasManifestFallback(definitions, ctx);
+    appendBuiltInAliasManifestFallback(ctx);
   }
 
-  return { models: definitions, capabilitiesById: ctx.capabilitiesById };
-}
-
-export function synthesizeDiscoveredClaudeCatalog(
-  input: SynthesizeClaudeCatalogInput,
-): AgentModelDefinition[] | null {
-  return resolveDiscoveredClaudeCatalog(input)?.models ?? null;
-}
-
-function recordModel(
-  definitions: AgentModelDefinition[],
-  definition: AgentModelDefinition,
-  capabilities: ClaudeModelCapabilities,
-  ctx: CatalogSynthesisContext,
-  compatAliases?: readonly string[],
-): void {
-  definitions.push(definition);
-  ctx.capabilitiesById.set(definition.id, capabilities);
-  for (const compat of buildClaudeCompatAliasDefinitions(definition, compatAliases)) {
-    if (!ctx.dedupedIds.has(compat.id) && !ctx.capabilitiesById.has(compat.id)) {
-      definitions.push(compat);
-      ctx.capabilitiesById.set(compat.id, capabilities);
-    }
-  }
+  return ctx.catalog;
 }
 
 function createSynthesisContext(
@@ -290,7 +254,7 @@ function createSynthesisContext(
       : computeMaxVersionByFamily(deduped.map((row) => row.id)),
     dedupedIds: new Set(deduped.map((row) => row.id)),
     normalizedDiscoveredManifestIds: new Set<string>(),
-    capabilitiesById: new Map<string, ClaudeModelCapabilities>(),
+    catalog: { models: [], capabilitiesById: new Map() },
   };
 }
 
@@ -336,7 +300,6 @@ function buildDiscoveredModelDefinition(
 }
 
 function appendFirstPartyOneMillionSibling(
-  definitions: AgentModelDefinition[],
   built: BuiltDiscoveredModel,
   manifestEntry: NonNullable<ReturnType<typeof findClaudeManifestEntry>>,
   ctx: CatalogSynthesisContext,
@@ -345,7 +308,7 @@ function appendFirstPartyOneMillionSibling(
   if (
     !oneMillionSibling ||
     ctx.dedupedIds.has(oneMillionSibling.id) ||
-    ctx.capabilitiesById.has(oneMillionSibling.id)
+    ctx.catalog.capabilitiesById.has(oneMillionSibling.id)
   ) {
     return;
   }
@@ -362,16 +325,13 @@ function appendFirstPartyOneMillionSibling(
     capabilities: siblingCapabilities,
     independentUltracode: ctx.independentUltracode,
   });
-  recordModel(definitions, siblingDefinition, siblingCapabilities, ctx);
+  registerClaudeCatalogModel(ctx.catalog, siblingDefinition, siblingCapabilities);
 }
 
-function appendBuiltInAliasManifestFallback(
-  definitions: AgentModelDefinition[],
-  ctx: CatalogSynthesisContext,
-): void {
+function appendBuiltInAliasManifestFallback(ctx: CatalogSynthesisContext): void {
   for (const entry of getClaudeManifestEntries(ctx.claudeCodeVersion)) {
     if (
-      ctx.capabilitiesById.has(entry.id) ||
+      ctx.catalog.capabilitiesById.has(entry.id) ||
       ctx.normalizedDiscoveredManifestIds.has(entry.id) ||
       isNewerThanDiscoveredFamily(entry.id, ctx.maxVersionByFamily)
     ) {
@@ -383,7 +343,10 @@ function appendBuiltInAliasManifestFallback(
       forceLegacy: true,
       allowFastMode: !ctx.fastModeBlockedByEnv,
     });
-    recordModel(definitions, fallbackDef, capabilities, ctx, entry.aliases);
+    registerClaudeCatalogModel(ctx.catalog, fallbackDef, capabilities, {
+      compatAliases: entry.aliases,
+      skipCompatIds: ctx.dedupedIds,
+    });
   }
 }
 
@@ -454,14 +417,14 @@ export async function resolveClaudeFallbackCatalog(
   configDir: string,
   claudeCodeVersion?: string,
 ): Promise<ResolvedClaudeCatalog> {
-  const { models, capabilitiesById } = resolveClaudeManifestCatalog(claudeCodeVersion);
+  const catalog = resolveClaudeManifestCatalog(claudeCodeVersion);
   const { models: settingsModels } = await readClaudeSettingsCatalogInfo(logger, configDir);
   for (const model of settingsModels) {
-    const existingIndex = models.findIndex((candidate) => candidate.id === model.id);
+    const existingIndex = catalog.models.findIndex((candidate) => candidate.id === model.id);
     if (existingIndex !== -1) {
-      const existing = models[existingIndex];
+      const existing = catalog.models[existingIndex];
       if (existing?.isSelectable === false) {
-        models[existingIndex] = { ...existing, ...model, isSelectable: true };
+        catalog.models[existingIndex] = { ...existing, ...model, isSelectable: true };
       }
       continue;
     }
@@ -469,19 +432,10 @@ export async function resolveClaudeFallbackCatalog(
       model,
       claudeCodeVersion,
     );
-    models.push(resolved);
-    capabilitiesById.set(resolved.id, capabilities);
+    registerClaudeCatalogModel(catalog, resolved, capabilities);
   }
 
-  return { models, capabilitiesById };
-}
-
-export async function getClaudeModelsWithSettings(
-  logger: Logger,
-  configDir: string,
-  claudeCodeVersion?: string,
-): Promise<AgentModelDefinition[]> {
-  return (await resolveClaudeFallbackCatalog(logger, configDir, claudeCodeVersion)).models;
+  return catalog;
 }
 
 export async function readClaudeSettingsCatalogInfo(
