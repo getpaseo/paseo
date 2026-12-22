@@ -48,6 +48,7 @@ import {
   type HostConnection,
   type HostProfile,
   type UnreadableHostEntries,
+  isPlaceholderServerId,
 } from "@/types/host-connection";
 import {
   defaultHostAppearance,
@@ -66,12 +67,16 @@ import {
 } from "@/utils/daemon-endpoints";
 import { resolveAppVersion } from "@/utils/app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
-import { getAppDeviceKeyStore } from "@/devices/device-key-store";
+import { getAppDeviceKeyStore, type AppDeviceKeyStore } from "@/devices/device-key-store";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
-import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
+import {
+  connectToDaemon,
+  defaultDaemonConnectionDependencies,
+  getConnectionHelloRejection,
+} from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
 import { RefusedInviteMemory } from "./refused-invite-memory";
 import { getOrCreateClientId } from "@/utils/client-id";
@@ -262,12 +267,14 @@ export interface HostRuntimeControllerDeps {
     connection: HostConnection;
     clientId: string;
     runtimeGeneration: number;
+    deviceKeys: DeviceKeyStore;
   }) => DaemonClient;
   connectToDaemon: (input: {
     host: HostProfile;
     connection: HostConnection;
     timeoutMs?: number;
     invite?: string;
+    deviceKeys: DeviceKeyStore;
   }) => Promise<{
     client: DaemonClient;
     serverId: string;
@@ -800,7 +807,7 @@ function createDefaultDeps(
   };
 
   return {
-    createClient: ({ host, connection, clientId, runtimeGeneration }) =>
+    createClient: ({ host, connection, clientId, runtimeGeneration, deviceKeys }) =>
       new DaemonClient(
         buildRuntimeClientConfig({
           host,
@@ -809,9 +816,10 @@ function createDefaultDeps(
           runtimeGeneration,
           capabilities: appCapabilities,
           getConnectedOrigin,
+          getDeviceKeyStore: () => deviceKeys,
         }),
       ),
-    connectToDaemon: async ({ host, connection, timeoutMs, invite }) => {
+    connectToDaemon: async ({ host, connection, timeoutMs, invite, deviceKeys }) => {
       if (connection.type === "routed") {
         const client = new DaemonClient(
           await buildRoutedProbeClientConfig({
@@ -829,15 +837,19 @@ function createDefaultDeps(
           throw error;
         }
       }
-      return connectToDaemon(connection, {
-        ...(host.serverId ? { serverId: host.serverId } : {}),
-        ...(host.password ? { password: host.password } : {}),
-        ...(invite ? { invite } : {}),
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-        capabilities: appCapabilities,
-        trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
-        createPluginClientBundleStore: createHostPluginClientBundleStore,
-      });
+      return connectToDaemon(
+        connection,
+        {
+          ...(host.serverId ? { serverId: host.serverId } : {}),
+          ...(host.password ? { password: host.password } : {}),
+          ...(invite ? { invite } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          capabilities: appCapabilities,
+          trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
+          createPluginClientBundleStore: createHostPluginClientBundleStore,
+        },
+        { ...defaultDaemonConnectionDependencies, getDeviceKeyStore: () => deviceKeys },
+      );
     },
     getClientId: () => getOrCreateClientId(),
     mountClientHandlers: ({ client, host }) => {
@@ -868,6 +880,7 @@ function createDefaultDeps(
 }
 
 export class HostRuntimeController {
+  private readonly deviceKeys: DeviceKeyStore;
   private host: HostProfile;
   private deps: HostRuntimeControllerDeps;
   private onReconcileServerId: ((oldId: string, newId: string) => void) | null;
@@ -900,11 +913,13 @@ export class HostRuntimeController {
   constructor(input: {
     host: HostProfile;
     deps?: HostRuntimeControllerDeps;
+    deviceKeys?: DeviceKeyStore;
     onReconcileServerId?: (oldId: string, newId: string) => void;
     onRelayProtectedSecurityNegotiated?: (input: RelaySecurityPin) => void;
   }) {
     this.host = input.host;
     this.deps = input.deps ?? createDefaultDeps();
+    this.deviceKeys = input.deviceKeys ?? getAppDeviceKeyStore();
     this.onReconcileServerId = input.onReconcileServerId ?? null;
     this.onRelayProtectedSecurityNegotiated = input.onRelayProtectedSecurityNegotiated ?? null;
     this.connectionMachineState = {
@@ -1527,7 +1542,11 @@ export class HostRuntimeController {
   }
 
   private async connectProbeCandidate(connection: HostConnection): Promise<DaemonClient> {
-    const { client, serverId } = await this.deps.connectToDaemon({ host: this.host, connection });
+    const { client, serverId } = await this.deps.connectToDaemon({
+      host: this.host,
+      connection,
+      deviceKeys: this.deviceKeys,
+    });
     if (serverId === this.host.serverId) return client;
     if (isPlaceholderServerId(this.host.serverId) && this.onReconcileServerId) {
       this.onReconcileServerId(this.host.serverId, serverId);
@@ -1933,6 +1952,7 @@ export class HostRuntimeController {
         connection,
         clientId,
         runtimeGeneration: nextGeneration,
+        deviceKeys: this.deviceKeys,
       });
     client.setReconnectEnabled(true);
 
@@ -1977,6 +1997,7 @@ export class HostRuntimeController {
       connection,
       clientId,
       runtimeGeneration: nextGeneration,
+      deviceKeys: this.deviceKeys,
     });
     replacement.setReconnectEnabled(false);
     try {
@@ -2234,10 +2255,6 @@ export function hasConfiguredLocalDaemonOverride(): boolean {
   return readConfiguredLocalDaemonOverride() !== null;
 }
 
-function isPlaceholderServerId(serverId: string): boolean {
-  return serverId.startsWith("local:");
-}
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -2292,6 +2309,7 @@ export class HostRuntimeStore {
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
   private deps: HostRuntimeControllerDeps;
+  private readonly deviceKeys: AppDeviceKeyStore;
   private lastConnectionStatusByServer = new Map<string, HostRuntimeConnectionStatus>();
   private lastOnlineEpochByServer = new Map<string, number>();
   private connectionStatusStartedAtByServer = new Map<string, number>();
@@ -2315,7 +2333,9 @@ export class HostRuntimeStore {
     replicaRowStore?: ReplicaRowStore;
     revokePushNotifications?: typeof revokePushNotifications;
     onHostTrustReset?: (serverId: string) => void;
+    deviceKeys?: AppDeviceKeyStore;
   }) {
+    this.deviceKeys = input?.deviceKeys ?? getAppDeviceKeyStore();
     this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
@@ -2442,6 +2462,12 @@ export class HostRuntimeStore {
       }
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
       await projectIconCache.restore();
+      // Before any host connects: a host without its copy of the key would mint a new one.
+      await this.deviceKeys
+        .migrateSharedKeypair(profiles.map((profile) => profile.serverId))
+        .catch((error) =>
+          console.error("[HostRuntime] Failed to migrate the device keypair", error),
+        );
       this.setHostsAndSync(profiles);
     } catch (error) {
       console.error("[HostRuntime] Failed to load host registry from storage", error);
@@ -2696,6 +2722,7 @@ export class HostRuntimeStore {
       connection: input.connection,
       ...(input.invite ? { invite: input.invite } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      deviceKeys: this.deviceKeys,
     });
     const profile = await this.upsertHostConnection({
       serverId,
@@ -2899,6 +2926,7 @@ export class HostRuntimeStore {
       host: probeHost,
       connection,
       ...(offer.invite ? { invite: offer.invite } : {}),
+      deviceKeys: this.deviceKeys,
     });
     await client.close().catch(() => undefined);
     const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password, {
@@ -3056,6 +3084,8 @@ export class HostRuntimeStore {
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
+    // Last: if saving the registry fails, the host that comes back still has its key.
+    await this.deviceKeys.deleteKeypair(serverId);
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {
@@ -3236,6 +3266,7 @@ export class HostRuntimeStore {
       const controller = new HostRuntimeController({
         host,
         deps: this.deps,
+        deviceKeys: this.deviceKeys,
         onReconcileServerId: (oldId, newId) => this.reconcileServerId(oldId, newId),
         onRelayProtectedSecurityNegotiated: (pin) => void this.pinRelayProtectedSecurity(pin),
       });
