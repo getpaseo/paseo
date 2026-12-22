@@ -47,6 +47,7 @@ export class V2Harness {
   active = false;
   activeReads = 0;
   autoComplete = true;
+  readonly agentSwitches: Parameters<V2Api["session"]["switchAgent"]>[0][] = [];
   readonly modelSwitches: Parameters<V2Api["session"]["switchModel"]>[0][] = [];
   switchModelError: Error | null = null;
   sessionGetError: Error | null = null;
@@ -240,8 +241,9 @@ export class V2Harness {
         return this.active ? { [this.info.id]: { type: "running" as const } } : {};
       },
       remove: async () => undefined,
-      switchAgent: async ({ agent }) => {
-        this.info.agent = agent;
+      switchAgent: async (input) => {
+        this.agentSwitches.push(input);
+        this.info.agent = input.agent;
       },
       switchModel: async (input) => {
         this.modelSwitches.push(input);
