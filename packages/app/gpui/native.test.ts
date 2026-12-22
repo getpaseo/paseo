@@ -59,6 +59,47 @@ test.skipIf(!endpoint || appearanceFixture)(
   45_000,
 );
 
+function flattenNode(node: DriverNode): DriverNode[] {
+  return [node, ...(node.children ?? []).flatMap(flattenNode)];
+}
+
+async function workspaceTabIds(): Promise<string[]> {
+  return (await driver.nodes())
+    .map((node) => node.testID)
+    .filter((id) => /^workspace-tab-(?!tooltip-|modified-|menu-)/.test(id))
+    .sort();
+}
+
+test.skipIf(!endpoint || appearanceFixture)(
+  "real Paseo closes the active tab, not the window, on the close-tab shortcut",
+  async () => {
+    const [workspace] = await sidebarWorkspaceRows(1);
+    await driver.click(workspace!.tag);
+    await driver.nodeWithId("workspace-header-title");
+    await expect.poll(workspaceTabIds).not.toEqual([]);
+    const tabsBefore = await workspaceTabIds();
+
+    await driver.pressKey("secondary-t");
+    await expect.poll(workspaceTabIds).toHaveLength(tabsBefore.length + 1);
+    await driver.pressKey("secondary-shift-a");
+    // Press it from inside the draft's composer, where a text input owns the keyboard.
+    const composer = await driver.nodeWithId("message-input-root", true);
+    const input = flattenNode(composer).find((node) => node.component === "TextInput")!;
+    await driver.click(input.tag);
+    await driver.typeText(input.tag, "x");
+    await expect.poll(() => driver.getText(input.tag)).toBe("x");
+    await driver.pressKey("secondary-w");
+
+    // The typed draft is unsaved, so closing it asks first.
+    await expect
+      .poll(() => driver.request("alertState"))
+      .toMatchObject({ title: "Unsaved changes" });
+    await driver.request("alertRespond", { button: 1 });
+    await expect.poll(workspaceTabIds).toEqual(tabsBefore);
+  },
+  45_000,
+);
+
 test.skipIf(!endpoint || appearanceFixture)(
   "real Paseo sizes controls for a pointer, not for touch",
   async () => {
