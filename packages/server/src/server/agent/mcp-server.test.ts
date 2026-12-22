@@ -3926,8 +3926,7 @@ describe("create_agent MCP tool", () => {
         targetAgentId: "remote-agent",
         targetServerId: "srv_remote",
         boundToParent: false,
-        initiallyActive: false,
-        awaitingInitialRun: false,
+        initialState: { kind: "created" },
       });
 
       const response = await invokeToolWithParsedInput(
