@@ -95,6 +95,7 @@ const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 120_000;
 const USAGE_PROVIDER_ACTIVITY_TIMEOUT_MS = 5_000;
 const USAGE_PROVIDER_ACTIVITY_TTL_MS = 300_000;
+const DEFAULT_CHANGE_COALESCE_MS = 25;
 const PROVIDER_REFRESH_DEADLINE_ENV = "PASEO_PROVIDER_REFRESH_TIMEOUT_MS";
 /** How long shutdown waits for aborted probes; a provider ignoring the abort must not hang it. */
 const PROBE_SHUTDOWN_GRACE_MS = 10_000;
@@ -169,6 +170,8 @@ export interface ProviderSnapshotManagerOptions {
   extraClients?: Partial<Record<AgentProvider, AgentClient>>;
   refreshTimeoutMs?: number;
   diagnosticTimeoutMs?: number;
+  /** How long a target's change waits for more before subscribers hear of them together. */
+  changeCoalesceMs?: number;
   statWorkspaceDirectory?: (cwd: string) => Promise<unknown>;
   openCodeBridge?: OpenCodeBridge;
   /** Where provider instances keep their directories and secrets; without it they cannot be configured. */
@@ -321,6 +324,15 @@ interface Target {
   snapshot: ProviderSnapshot;
   /** Reads waiting on this target's probes; refreshes never forget a target while one waits. */
   readers: number;
+  /** Set while `snapshot` is ahead of what subscribers were last told. */
+  pending?: PendingChange;
+}
+
+interface PendingChange {
+  notified: ProviderSnapshot;
+  /** A read that saw something other than `notified`. Reverting it must still reach subscribers. */
+  read?: ProviderSnapshot;
+  timer: NodeJS.Timeout;
 }
 
 type ProviderCatalogScope = { scope: "global" } | { scope: "workspace"; cwd: string };
@@ -346,6 +358,7 @@ export class ProviderSnapshotManager {
   private readonly runningProbes = new Set<Promise<void>>();
   private refreshTimeoutMs: number;
   private diagnosticTimeoutMs: number;
+  private readonly changeCoalesceMs: number;
   private readonly logger: Logger;
   private readonly workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   private readonly managedProcesses?: ManagedProcessRegistry;
@@ -402,6 +415,7 @@ export class ProviderSnapshotManager {
       options.diagnosticTimeoutMs,
       this.refreshTimeoutMs,
     );
+    this.changeCoalesceMs = options.changeCoalesceMs ?? DEFAULT_CHANGE_COALESCE_MS;
     this.generation = this.createGeneration(
       this.buildRegistry(this.runtimeSettings, this.providerOverrides),
       this.providerOverrides,
@@ -487,6 +501,8 @@ export class ProviderSnapshotManager {
       for (const provider of providers) target.bindings.delete(provider);
     }
     this.publishTargets(this.targets.keys(), providers);
+    // Never delayed: subscribers reload what an invalidation dropped.
+    this.notifySubscribers(this.targets.values(), providers);
   }
 
   async refreshSettingsSnapshot(
@@ -550,6 +566,7 @@ export class ProviderSnapshotManager {
         return;
       }
       if (target.readers > 0) return;
+      this.notifySubscribers([target]);
       this.targets.delete(cwd);
       this.catalogs.delete(targetCatalogKey(cwd));
     });
@@ -1285,6 +1302,7 @@ export class ProviderSnapshotManager {
       this.logger.warn({ err: error, provider }, "Failed to refresh provider after secret change");
     });
     await described;
+    this.notifySubscribers(this.targets.values());
     return secretStatus;
   }
 
@@ -1378,6 +1396,10 @@ export class ProviderSnapshotManager {
   private stop(): void {
     this.destroyed = true;
     this.refreshSchedule?.dispose();
+    for (const target of this.targets.values()) {
+      clearTimeout(target.pending?.timer);
+      target.pending = undefined;
+    }
     this.installations.close();
     for (const state of this.generation.providerStates.values()) state.discoveryLimit.clearQueue();
     this.stopped.abort(new Error("Provider snapshot manager stopped"));
@@ -1448,7 +1470,11 @@ export class ProviderSnapshotManager {
     if (providersToWarm.length > 0) {
       void this.warmUp(target, providersToWarm);
     }
-    return this.getOrCreateTarget(target.snapshotCwd).snapshot;
+    const { snapshot, pending } = this.getOrCreateTarget(target.snapshotCwd);
+    if (pending && !sameSnapshotRecords(pending.notified.records, snapshot.records)) {
+      pending.read = snapshot;
+    }
+    return snapshot;
   }
 
   private async getReadyProvider(
@@ -1615,6 +1641,9 @@ export class ProviderSnapshotManager {
       providers: providersToRefresh,
       retryError: options.retryError,
     });
+    // Whoever awaited this load can rely on subscribers knowing what it settled.
+    const loaded = this.targets.get(target.snapshotCwd);
+    if (loaded) this.notifySubscribers([loaded]);
   }
 
   private async refreshProviders(
@@ -1629,6 +1658,8 @@ export class ProviderSnapshotManager {
       providers,
       refresh: reason,
     });
+    // A shared catalogue also changes targets other than the refreshed one.
+    this.notifySubscribers(this.targets.values());
   }
 
   private resolveProvidersToWarm(cwd: string, providers?: AgentProvider[]): AgentProvider[] {
@@ -2073,12 +2104,12 @@ export class ProviderSnapshotManager {
     }
   }
 
+  /** Snapshots update at once, so reads are never behind; subscribers hear of them per window. */
   private publishTargets(
     cwds: Iterable<string>,
     invalidatedProviders?: readonly AgentProvider[],
   ): void {
     if (this.destroyed) return;
-    const transitions: ProviderSnapshotTransition[] = [];
     for (const cwd of cwds) {
       const target = this.targets.get(cwd)!;
       const records = this.generation.order.map((provider) => {
@@ -2090,11 +2121,31 @@ export class ProviderSnapshotManager {
           binding?.failure ?? result ?? this.generation.providerStates.get(provider)!.initial,
         );
       });
-      const previous = target.snapshot;
-      if (!invalidatedProviders?.length && sameSnapshotRecords(previous.records, records)) continue;
-      const current = { cwd, records };
-      target.snapshot = current;
-      transitions.push({ previous, current, invalidatedProviders });
+      if (!invalidatedProviders?.length && sameSnapshotRecords(target.snapshot.records, records))
+        continue;
+      target.pending ??= {
+        notified: target.snapshot,
+        timer: setTimeout(() => this.notifySubscribers([target]), this.changeCoalesceMs),
+      };
+      target.snapshot = { cwd, records };
+    }
+  }
+
+  private notifySubscribers(
+    targets: Iterable<Target>,
+    invalidatedProviders?: readonly AgentProvider[],
+  ): void {
+    const transitions: ProviderSnapshotTransition[] = [];
+    for (const target of targets) {
+      const { pending, snapshot: current } = target;
+      if (!pending) continue;
+      clearTimeout(pending.timer);
+      target.pending = undefined;
+      const previous = [pending.notified, pending.read].find(
+        (seen) => seen && !sameSnapshotRecords(seen.records, current.records),
+      );
+      if (!previous && !invalidatedProviders?.length) continue;
+      transitions.push({ previous: previous ?? pending.notified, current, invalidatedProviders });
     }
     for (const transition of transitions) {
       for (const listener of this.events.listeners("change")) {

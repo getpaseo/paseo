@@ -28,6 +28,7 @@ import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
   ProviderSnapshotManager,
   type ProviderSnapshot,
+  type ProviderSnapshotTransition,
   resolveSnapshotCwd,
 } from "./provider-snapshot-manager.js";
 import { raceProviderRefreshAbort } from "./provider-refresh-deadline.js";
@@ -5622,5 +5623,187 @@ describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
     expect(controlKeys).toContain("ultracode");
     expect(controlKeys).not.toContain("fast_mode");
     expect(await claude.fastModeSessionPatch("claude-opus-5-9")).toEqual({ fast_mode: false });
+  });
+});
+
+describe("change notification coalescing", () => {
+  const providerOverrides = Object.fromEntries(
+    ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((provider) => [
+      provider,
+      { enabled: ["claude", "codex", "copilot", "pi"].includes(provider) },
+    ]),
+  );
+
+  /** A provider whose catalogue arrives after `delayMs`, or never. */
+  function catalogAfter(provider: AgentProvider, delayMs: number | "never"): AgentClient {
+    return createExtraClient(provider, {
+      isAvailable: async () => true,
+      fetchCatalog: async () => {
+        await (delayMs === "never" ? new Promise(() => {}) : waitForDelay(delayMs));
+        return { models: [], modes: [] };
+      },
+    });
+  }
+
+  function createManager(extraClients: Partial<Record<AgentProvider, AgentClient>>) {
+    vi.useFakeTimers();
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides,
+      extraClients,
+      changeCoalesceMs: 25,
+    });
+    const changes: ProviderSnapshotTransition[] = [];
+    manager.on("change", (change) => changes.push(change));
+    return { manager, changes };
+  }
+
+  function ready(snapshot: ProviderSnapshot): AgentProvider[] {
+    return snapshot.records.flatMap(({ entry }) =>
+      entry.status === "ready" ? [entry.provider] : [],
+    );
+  }
+
+  function summarize(changes: ProviderSnapshotTransition[]) {
+    return changes.map(({ current }) => ({ cwd: current.cwd, ready: ready(current) }));
+  }
+
+  test("notifies once for providers settling together and again for a later one", async () => {
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", 1),
+      codex: catalogAfter("codex", 8),
+      copilot: catalogAfter("copilot", 15),
+      pi: catalogAfter("pi", 1_000),
+    });
+    const cwd = resolveSnapshotCwd("/tmp/coalesce");
+    try {
+      manager.getSnapshot(cwd);
+      await vi.advanceTimersByTimeAsync(40);
+      expect(summarize(changes)).toEqual([{ cwd, ready: ["claude", "codex", "copilot"] }]);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(summarize(changes.slice(1))).toEqual([
+        { cwd, ready: ["claude", "codex", "copilot", "pi"] },
+      ]);
+      expect(changes[1]!.previous).toBe(changes[0]!.current);
+    } finally {
+      manager.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  test("gives each target its own window", async () => {
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", "never"),
+      codex: catalogAfter("codex", "never"),
+      copilot: catalogAfter("copilot", 10),
+      pi: catalogAfter("pi", 20),
+    });
+    const first = resolveSnapshotCwd("/tmp/coalesce-first");
+    const second = resolveSnapshotCwd("/tmp/coalesce-second");
+    try {
+      manager.getSnapshot(first);
+      await vi.advanceTimersByTimeAsync(15);
+      manager.getSnapshot(second);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(summarize(changes)).toEqual([
+        { cwd: first, ready: ["copilot", "pi"] },
+        { cwd: second, ready: ["copilot", "pi"] },
+      ]);
+    } finally {
+      manager.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  test.each([
+    { name: "skips a change reverted within the window", read: false, expected: [] },
+    { name: "follows up on a reverted change that a reader saw", read: true, expected: ["codex"] },
+  ])("$name", async ({ read, expected }) => {
+    let keyFails = false;
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", "never"),
+      codex: createExtraClient("codex", {
+        isAvailable: async () => true,
+        getCatalogCacheKey: async () => {
+          if (keyFails) throw new Error("key unavailable");
+          return "host";
+        },
+      }),
+      copilot: catalogAfter("copilot", "never"),
+      pi: catalogAfter("pi", "never"),
+    });
+    const cwd = resolveSnapshotCwd("/tmp/coalesce-revert");
+    try {
+      // The other providers never settle, so only the window can publish.
+      void manager.warmUpSnapshotForCwd({ cwd });
+      await vi.advanceTimersByTimeAsync(25);
+      changes.length = 0;
+
+      keyFails = true;
+      void manager.warmUpSnapshotForCwd({ cwd });
+      await vi.advanceTimersByTimeAsync(0);
+      keyFails = false;
+      if (read) manager.getSnapshot(cwd);
+      else void manager.warmUpSnapshotForCwd({ cwd });
+      await vi.advanceTimersByTimeAsync(0);
+      // A second reader, after the revert, must not hide what the first one saw.
+      if (read) manager.getSnapshot(cwd);
+      await vi.advanceTimersByTimeAsync(25);
+
+      expect(changes.flatMap(({ current }) => ready(current))).toEqual(expected);
+    } finally {
+      manager.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  test("notifies an invalidation at once, carrying the pending change", async () => {
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", "never"),
+      codex: catalogAfter("codex", 1),
+      copilot: catalogAfter("copilot", "never"),
+      pi: catalogAfter("pi", "never"),
+    });
+    const cwd = resolveSnapshotCwd("/tmp/coalesce-invalidate");
+    try {
+      const initial = manager.getSnapshot(cwd);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(changes).toEqual([]);
+
+      manager.invalidateProviders(["claude"]);
+      expect(changes).toEqual([
+        { previous: initial, current: manager.getSnapshot(cwd), invalidatedProviders: ["claude"] },
+      ]);
+      expect(ready(changes[0]!.current)).toEqual(["codex"]);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(changes).toHaveLength(1);
+    } finally {
+      manager.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  test("shutdown cancels a pending notification", async () => {
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", "never"),
+      codex: catalogAfter("codex", 1),
+      copilot: catalogAfter("copilot", "never"),
+      pi: catalogAfter("pi", "never"),
+    });
+    try {
+      manager.getSnapshot("/tmp/coalesce-shutdown");
+      await vi.advanceTimersByTimeAsync(1);
+
+      const stopped = manager.shutdown();
+      // Past the window and the grace shutdown gives probes that ignore the abort.
+      await vi.advanceTimersByTimeAsync(10_000);
+      await stopped;
+      expect(changes).toEqual([]);
+    } finally {
+      manager.destroy();
+      vi.useRealTimers();
+    }
   });
 });
