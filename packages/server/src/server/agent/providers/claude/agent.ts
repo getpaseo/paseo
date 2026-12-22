@@ -2039,6 +2039,16 @@ export class ClaudeAgentClient implements AgentClient {
     return "host";
   }
 
+  /** Changes with the launched executable or settings.json. Starts no process. */
+  async getCatalogBinaryFingerprint(): Promise<string> {
+    const env = this.buildProviderEnv();
+    const { availability } = await resolveClaudeLaunchAvailability(this.runtimeSettings, env, {
+      probe: false,
+    });
+    const files = [availability.resolvedPath, path.join(claudeConfigDir(env), "settings.json")];
+    return JSON.stringify(await Promise.all(files.map(readFileStamp)));
+  }
+
   async fetchCatalog(
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
@@ -2095,22 +2105,28 @@ export class ClaudeAgentClient implements AgentClient {
       );
     }
 
-    // Commit models and version under one acceptance gate so a failed background refresh
-    // that retains the previous catalog never mutates version-derived controls either.
-    const acceptCatalog =
-      probeSeq === this.catalogProbeSeq &&
-      (!incomplete || options.force === true || this.activeCatalog === null);
-    if (acceptCatalog) {
+    // Models and version move together, so version-derived controls always match the rows.
+    const publish = (): void => {
       this.activeCatalog = resolvedCatalog;
       if (claudeCodeVersion !== undefined || this.version === undefined) {
         this.version = Promise.resolve(claudeCodeVersion);
       }
+    };
+    // With a context the snapshot manager decides what is accepted. A direct caller has nobody
+    // to decide, so keep its latest probe unless that would downgrade to a fallback.
+    if (
+      !context &&
+      probeSeq === this.catalogProbeSeq &&
+      (!incomplete || options.force === true || this.activeCatalog === null)
+    ) {
+      publish();
     }
     return {
       models: resolvedCatalog.models,
       modes: DEFAULT_MODES,
       defaultModeId: claudeDefaultMode(env),
       ...(incomplete ? { incomplete } : {}),
+      onPublished: publish,
     };
   }
 
@@ -2344,6 +2360,16 @@ async function resolveClaudeBinary(
   throw new Error(
     "Claude binary not found. Install Claude Code (https://github.com/anthropics/claude-code) and ensure it is available in your shell PATH.",
   );
+}
+
+async function readFileStamp(filePath: string | null): Promise<string | null> {
+  if (!filePath) return null;
+  try {
+    const { mtimeMs, size } = await promises.stat(filePath);
+    return `${mtimeMs}:${size}`;
+  } catch {
+    return null;
+  }
 }
 
 const CLAUDE_INSTALL_URL = "https://code.claude.com/docs/en/setup#install-claude-code";

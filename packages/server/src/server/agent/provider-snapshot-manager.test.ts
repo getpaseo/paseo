@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, describe, expect, test, vi } from "vitest";
+import { afterAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import type {
   ProviderEvent,
   ProviderRegistration,
@@ -11,6 +11,7 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 
 import { isPlatform } from "../../test-utils/platform.js";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type {
   AgentClient,
@@ -30,6 +31,9 @@ import {
 } from "./provider-snapshot-manager.js";
 import { raceProviderRefreshAbort } from "./provider-refresh-deadline.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
+import { ClaudeAgentClient } from "./providers/claude/agent.js";
+import type { ClaudeDiscoveryResult } from "./providers/claude/model-discovery.js";
+import { createFakeClaudeExecutable } from "./providers/claude/test-utils/fake-claude-executable.js";
 import { getClaudeModels } from "./providers/claude/models.js";
 import { catalogConnection } from "./test-utils/catalog-connection.js";
 
@@ -5332,5 +5336,162 @@ describe("peek", () => {
       await manager.shutdown();
       manager.destroy();
     }
+  });
+});
+
+// The fake claude is a shebang script.
+describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
+  const NO_BUILTINS = Object.fromEntries(
+    ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((id) => [id, { enabled: false }]),
+  );
+
+  function stopAfterTest(manager: ProviderSnapshotManager): void {
+    onTestFinished(async () => {
+      await manager.shutdown();
+      manager.destroy();
+    });
+  }
+
+  /** A registered Claude profile, read the way the app reads it. */
+  async function claudeProfile() {
+    const configDir = await createTempDir("claude-profile-");
+    const claude = await createFakeClaudeExecutable(configDir, ["claude-opus-5-9"]);
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        ...NO_BUILTINS,
+        "claude-work": {
+          extends: "claude",
+          label: "Claude Work",
+          command: [claude.path],
+          env: { CLAUDE_CONFIG_DIR: configDir, ANTHROPIC_BASE_URL: "" },
+        },
+      },
+    });
+    stopAfterTest(manager);
+    const draft = (model: string) => ({ provider: "claude-work", cwd: configDir, model });
+    const client = () => manager.getAgentManagerProviderState().clients["claude-work"]!;
+    return {
+      claude,
+      async pickerModelIds() {
+        const entry = await manager.getProvider({ provider: "claude-work", wait: true });
+        return entry.models?.map((model) => model.id);
+      },
+      async controlKeys(model: string) {
+        const { controls } = await client().listControls!(draft(model));
+        return controls.map((control) => control.key);
+      },
+      /** What a new session changes about a requested Fast Mode. */
+      async fastModeSessionPatch(model: string) {
+        const session = await client().createSession({
+          ...draft(model),
+          providerOptions: { fast_mode: true },
+        });
+        await session.close();
+        return session.openOptionsPatch;
+      },
+      editSettings: (settings: object) =>
+        writeFileSync(join(configDir, "settings.json"), JSON.stringify(settings)),
+    };
+  }
+
+  test("an upgraded claude reaches the picker, controls and new sessions on the next read", async () => {
+    const profile = await claudeProfile();
+    expect(await profile.pickerModelIds()).toContain("claude-opus-5-9");
+    expect(await profile.pickerModelIds()).toContain("claude-opus-5-9");
+    expect(await profile.claude.probeCount()).toBe(1);
+
+    await profile.claude.install(["claude-opus-6-0"]);
+
+    expect(await profile.pickerModelIds()).toContain("claude-opus-6-0");
+    // The bundled manifest does not know this model, so Fast Mode can only come from discovery.
+    expect(await profile.controlKeys("claude-opus-6-0")).toContain("fast_mode");
+    expect(await profile.fastModeSessionPatch("claude-opus-6-0")).toEqual({});
+  });
+
+  test("a failed probe waits for the next settings edit, and an unchanged catalogue is not re-probed", async () => {
+    const profile = await claudeProfile();
+    await profile.pickerModelIds();
+
+    await profile.claude.setBroken(true);
+    profile.editSettings({ theme: "dark" });
+    expect(await profile.pickerModelIds()).toContain("claude-opus-5-9");
+    expect(await profile.pickerModelIds()).toContain("claude-opus-5-9");
+    expect(await profile.claude.probeCount()).toBe(2);
+    expect(await profile.controlKeys("claude-opus-5-9")).toContain("fast_mode");
+
+    await profile.claude.setBroken(false);
+    profile.editSettings({ theme: "light", verbose: true });
+    expect(await profile.pickerModelIds()).toContain("claude-opus-5-9");
+    expect(await profile.pickerModelIds()).toContain("claude-opus-5-9");
+    expect(await profile.claude.probeCount()).toBe(3);
+  });
+
+  test("an older probe that finishes last changes neither the picker nor the session controls", async () => {
+    const configDir = await createTempDir("claude-overlap-");
+    const claude = await createFakeClaudeExecutable(configDir, []);
+    const older = Promise.withResolvers<void>();
+    const olderStarted = Promise.withResolvers<void>();
+    let calls = 0;
+    const discovered = (
+      claudeCodeVersion: string,
+      supportsFastMode: boolean,
+    ): ClaudeDiscoveryResult => ({
+      claudeCodeVersion,
+      apiProvider: "firstParty",
+      models: [
+        {
+          value: "default",
+          resolvedModel: "claude-opus-5-9",
+          displayName: "Opus 5.9",
+          description: "",
+          supportsEffort: true,
+          supportedEffortLevels: ["low", "medium", "high", "xhigh"],
+          supportsFastMode,
+        },
+      ],
+    });
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: {
+        command: { mode: "replace", argv: [claude.path] },
+        env: { CLAUDE_CONFIG_DIR: configDir, ANTHROPIC_BASE_URL: "" },
+      },
+      discoverModels: async () => {
+        calls += 1;
+        // The first probe answers last, with an older version that still had Fast Mode.
+        if (calls > 1) return discovered("2.1.400", false);
+        olderStarted.resolve();
+        await older.promise;
+        return discovered("2.1.200", true);
+      },
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { ...NO_BUILTINS, claude: { enabled: true } },
+      extraClients: { claude: client },
+    });
+    stopAfterTest(manager);
+
+    const olderRead = manager.getProvider({ provider: "claude", wait: true });
+    await olderStarted.promise;
+    await manager.refreshSettingsSnapshot({ providers: ["claude"] });
+    older.resolve();
+    await olderRead;
+
+    const entry = await manager.getProvider({ provider: "claude", wait: true });
+    const row = entry.models?.find((model) => model.id === "claude-opus-5-9");
+    expect(row).toBeDefined();
+    expect(row?.metadata?.supportsFastMode).toBeUndefined();
+
+    const draft = { provider: "claude", cwd: configDir, model: "claude-opus-5-9" };
+    const { controls } = await client.listControls(draft);
+    expect(controls.map((control) => control.key)).toEqual(["ultracode"]);
+    const session = await client.createSession({
+      ...draft,
+      providerOptions: { fast_mode: true },
+    });
+    await session.close();
+    expect(session.openOptionsPatch).toEqual({ fast_mode: false });
   });
 });

@@ -1,8 +1,10 @@
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 
+import { isPlatform } from "../../test-utils/platform.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
@@ -196,6 +198,32 @@ describe("provider snapshot manager instances", () => {
     expect(next.configuredEnvKeys).not.toContain("OLD_KEY");
     expect(next.env).toMatchObject({ NEW_KEY: "1" });
   });
+
+  test.skipIf(isPlatform("win32"))(
+    "an instance reloads its catalogue on the next read after its executable changes",
+    async () => {
+      const executable = path.join(home, "harness");
+      await writeFile(executable, "#!/bin/sh\n", { mode: 0o755 });
+      let catalogReads = 0;
+      manager.replacePluginProviders([
+        {
+          ...plugin("inst", hooks()),
+          command: [executable],
+          connect: catalogConnection({ onCatalog: () => (catalogReads += 1) }),
+        },
+      ]);
+      useInstance();
+      await manager.setInstanceSecrets("work", { apiKey: "sk" });
+      await workEntry();
+      await workEntry();
+      expect(catalogReads).toBe(1);
+
+      await writeFile(executable, "#!/bin/sh\n# upgraded\n");
+      await workEntry();
+
+      expect(catalogReads).toBe(2);
+    },
+  );
 
   test("an unrelated config change leaves a working instance working", async () => {
     manager.replacePluginProviders([plugin("inst", hooks())]);

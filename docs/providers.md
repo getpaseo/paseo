@@ -242,7 +242,23 @@ running sessions, so the bridge cannot close it at the deadline; it sends `reque
 abandoned request instead, and the provider stops that request's work
 ([provider guide](../public-docs/plugins/providers.md#stop-a-request-paseo-cancels)).
 
-Catalogue results stay cached by identity until a refresh or a change to that provider's configuration.
+Catalogue results stay cached by identity until a refresh, a change to that provider's configuration,
+or a change to the local install it was discovered from. A provider reports that install, such as its
+CLI binary and settings file, through optional `AgentClient.getCatalogBinaryFingerprint(options)`. A
+read of a cached catalogue compares it with the token read before the last probe and probes again when
+they differ. It runs on every such read, so it may stat files but must not start a process. A failed
+probe records the token too, so it is not retried until the files change again or a refresh runs.
+
+Only a daemon read runs the comparison. A read that waits for discovery, such as creating an agent,
+gets the new catalogue. Snapshot and model-list requests answer from memory and receive the result as
+an update. The app keeps its snapshot query until an update arrives, so opening its picker is not a
+daemon read. A shim or wrapper that stays the same file across upgrades waits for the next refresh.
+
+A provider whose sessions read the catalogue back commits it in `ProviderCatalog.onPublished`, which
+the manager calls only for a result it accepts. Committing inside `fetchCatalog` lets a probe that
+finishes late, or whose result is rejected, change sessions and controls while the picker keeps the
+newer rows.
+
 Providers change their model lists on the server without a CLI update, so the daemon refreshes
 each enabled provider about every 30 minutes (`ProviderRefreshSchedule`). One timer ticks
 `30 min / enabled providers` apart, and each tick starts at most one refresh: the provider refreshed
