@@ -232,6 +232,24 @@ test("conflicting intents and resource IDs cannot start more work", async () => 
   expect(await f.service.create(freeAgent)).toMatchObject({ phase: "completed" });
 });
 
+test("a claim that fails to save leaves no receipt and no earlier claim", async () => {
+  const f = await fixture();
+  f.provider.resolve();
+  f.database.write((sql) =>
+    sql.exec(`CREATE TRIGGER reject_second_claim BEFORE INSERT ON creation_claims
+      WHEN (SELECT COUNT(*) FROM creation_claims) = 1
+      BEGIN SELECT RAISE(ABORT, 'second claim rejected'); END`),
+  );
+  await expect(f.service.create(f.input)).rejects.toThrow("second claim rejected");
+  expect(storedRows(f.database)).toEqual({ receipts: [], claims: [] });
+  expect(f.calls).toEqual([]);
+
+  f.database.write((sql) => sql.exec("DROP TRIGGER reject_second_claim"));
+  const retry = { ...f.input, key: "another-intent" };
+  expect(await f.service.create(retry)).toMatchObject({ phase: "completed" });
+  expect(storedRows(f.database).claims).toHaveLength(2);
+});
+
 test("late subscribers recover readiness and removing an observer cannot stop creation", async () => {
   const f = await fixture();
   const first = f.service.create(f.input, f.observe);
