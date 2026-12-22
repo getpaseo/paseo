@@ -1,3 +1,4 @@
+import { isNightlyVersion } from "@getpaseo/protocol/release-track";
 import { isElectronRuntime } from "@/desktop/host";
 import { listenToDesktopEvent, type DesktopEventUnlisten } from "@/desktop/electron/events";
 import { invokeDesktopCommand } from "@/desktop/electron/invoke";
@@ -35,7 +36,26 @@ export interface DesktopRuntimeInfo {
   runningUnderARM64Translation: boolean;
 }
 
-export type DesktopReleaseChannel = "stable" | "beta";
+export type DesktopReleaseChannel = "stable" | "nightly";
+
+/**
+ * What the release channel setting means for this install. Updates never downgrade, so a user who
+ * leaves Nightly keeps the installed Nightly until a newer Stable ships.
+ */
+export type ReleaseChannelStatus = "stable" | "nightly" | "leavingNightly";
+
+export function resolveReleaseChannelStatus(
+  releaseChannel: DesktopReleaseChannel,
+  appVersion: string | null,
+): ReleaseChannelStatus {
+  if (releaseChannel === "nightly") {
+    return "nightly";
+  }
+  if (appVersion && isNightlyVersion(appVersion)) {
+    return "leavingNightly";
+  }
+  return "stable";
+}
 export type DesktopAppUpdateCheckIntent = "automatic" | "manual";
 
 export interface LocalDaemonUpdateResult {
@@ -49,7 +69,8 @@ export interface LocalDaemonVersionResult {
   error: string | null;
 }
 
-const RELEASE_DOWNLOAD_BASE_URL = "https://github.com/getpaseo/paseo/releases/download";
+const RELEASES_BASE_URL = "https://github.com/getpaseo/paseo/releases";
+const RELEASE_DOWNLOAD_BASE_URL = `${RELEASES_BASE_URL}/download`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -237,11 +258,20 @@ export function formatVersionWithPrefix(version: string | null | undefined): str
 
 export function buildMacAppleSiliconDownloadUrl(version: string | null | undefined): string | null {
   const normalizedVersion = normalizeVersionForComparison(version);
-  if (!normalizedVersion) {
+  // Older Nightly releases are pruned, so leave Nightlies to the download page.
+  if (!normalizedVersion || isNightlyVersion(normalizedVersion)) {
     return null;
   }
 
   return `${RELEASE_DOWNLOAD_BASE_URL}/v${normalizedVersion}/Paseo-${normalizedVersion}-arm64.dmg`;
+}
+
+export function buildNightlyChangesUrl(appVersion: string | null | undefined): string {
+  const normalizedVersion = normalizeVersionForComparison(appVersion);
+  if (normalizedVersion && isNightlyVersion(normalizedVersion)) {
+    return `${RELEASES_BASE_URL}/tag/v${normalizedVersion}`;
+  }
+  return RELEASES_BASE_URL;
 }
 
 export function buildDaemonUpdateDiagnostics(result: LocalDaemonUpdateResult): string {

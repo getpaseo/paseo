@@ -13,6 +13,8 @@ export interface ComboboxOptionModel {
   /** Additional text to match without displaying it in the option row. */
   searchText?: string;
   kind?: ComboboxOptionKind;
+  /** Stays above the other options, set apart by a divider, even while searching. */
+  pinned?: boolean;
 }
 
 const SECONDARY_TEXT_FALLBACK_TIER = 99;
@@ -67,6 +69,8 @@ export function filterAndRankComboboxOptions(
     if (score) scored.push({ opt, score });
   }
   scored.sort((a, b) => {
+    const pinnedFirst = Number(Boolean(b.opt.pinned)) - Number(Boolean(a.opt.pinned));
+    if (pinnedFirst !== 0) return pinnedFirst;
     const cmp = compareMatchScores(a.score, b.score);
     if (cmp !== 0) return cmp;
     return a.opt.label.localeCompare(b.opt.label);

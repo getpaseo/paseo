@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import { useReplicaQuery } from "@/data/query";
-import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
 interface UseDaemonConfigResult {
@@ -37,11 +37,9 @@ export function useDaemonConfig(serverId: string | null): UseDaemonConfigResult 
       if (!client) {
         return undefined;
       }
-      const result = await client.patchDaemonConfig(patch);
-      queryClient.setQueryData(queryKey, result.config);
-      return result.config;
+      return patchDaemonConfig({ client, queryClient, serverId, patch });
     },
-    [client, queryClient, queryKey],
+    [client, queryClient, serverId],
   );
 
   return {

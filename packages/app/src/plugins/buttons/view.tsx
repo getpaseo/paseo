@@ -12,13 +12,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import {
-  Pressable,
-  Text,
-  View,
-  useWindowDimensions,
-  type GestureResponderEvent,
-} from "react-native";
+import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import AlertCircle from "lucide-react-native/icons/circle-alert";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
@@ -45,7 +39,7 @@ import {
 import { Pill, PILL_ICON_SIZE, type PillProps } from "@/components/ui/pill";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
 import { pluginIconComponent } from "../icons";
@@ -121,15 +115,7 @@ function ButtonIcon({ view, icon }: { view: ButtonView; icon: PluginButtonIcon }
 
 /** A composer pill that opens its button's menu or popover above it. */
 function ComposerMenuPill({ ref, onPress, disabled, accessibilityState, ...props }: PillProps) {
-  const trigger = useMenuTrigger({ ref, disabled: Boolean(disabled) });
-  const { onPress: toggle } = trigger;
-  const handlePress = useCallback(
-    (event: GestureResponderEvent) => {
-      onPress?.(event);
-      toggle();
-    },
-    [onPress, toggle],
-  );
+  const trigger = useMenuTrigger({ ref, disabled: Boolean(disabled), onPress });
   const state = useMemo(
     () => ({ ...accessibilityState, expanded: trigger.open }),
     [accessibilityState, trigger.open],
@@ -141,7 +127,7 @@ function ComposerMenuPill({ ref, onPress, disabled, accessibilityState, ...props
       ref={trigger.ref}
       disabled={disabled}
       accessibilityState={state}
-      onPress={handlePress}
+      onPress={trigger.onPress}
     />
   );
 }
@@ -410,7 +396,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
   );
   return (
     <MenuRoot compactMode="sheet" open={entry.open} onOpenChange={setOpen}>
-      <Tooltip enabledOnMobile={false}>
+      <Tooltip enabledOnDesktop={!entry.open} enabledOnMobile={false}>
         <TooltipTrigger asChild>{trigger}</TooltipTrigger>
         <TooltipContent>
           <Text style={styles.tooltipLabel}>{button.title}</Text>
@@ -460,20 +446,17 @@ function BrokenButton({
 
 function createButtonView({
   entry,
-  client,
   toast,
   compact,
   hostLabel,
   theme,
 }: {
   entry: RegisteredPluginButton;
-  client: ReturnType<typeof useHostRuntimeClient>;
   toast: ReturnType<typeof useToast>;
   compact: boolean;
   hostLabel: string;
   theme: PluginTheme;
-}): ButtonView | null {
-  if (!client) return null;
+}): ButtonView {
   return {
     entry,
     toast,
@@ -502,17 +485,15 @@ function PluginButtonHost({
   hostLabel: string;
   theme: PluginTheme;
 }) {
-  const client = useHostRuntimeClient(entry.installation.serverId);
   const toast = useToast();
   const view = useMemo(
-    () => createButtonView({ entry, client, toast, compact, hostLabel, theme }),
-    [entry, client, toast, compact, hostLabel, theme],
+    () => createButtonView({ entry, toast, compact, hostLabel, theme }),
+    [entry, toast, compact, hostLabel, theme],
   );
   const renderError = useCallback(
     (error: string) => <BrokenButton title={entry.button.title} error={error} compact={compact} />,
     [entry.button.title, compact],
   );
-  if (!view) return null;
   return (
     <SurfaceErrorBoundary
       installation={entry.installation}
@@ -532,22 +513,20 @@ const ThemedPluginButton = withUnistyles(PluginButtonHost);
  * Each row and page of a shared menu resolves its own installation's runtime: one menu can hold
  * buttons from several plugins, and none of them may run through another's host client.
  */
-function useMenuButtonView(entry: RegisteredPluginButton, theme: PluginTheme): ButtonView | null {
-  const client = useHostRuntimeClient(entry.installation.serverId);
+function useMenuButtonView(entry: RegisteredPluginButton, theme: PluginTheme): ButtonView {
   const toast = useToast();
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();
   const serverId = entry.installation.serverId;
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   return useMemo(
-    () => createButtonView({ entry, client, toast, compact, hostLabel, theme }),
-    [entry, client, toast, compact, hostLabel, theme],
+    () => createButtonView({ entry, toast, compact, hostLabel, theme }),
+    [entry, toast, compact, hostLabel, theme],
   );
 }
 
 function MenuButtonRow({ entry, theme }: { entry: RegisteredPluginButton; theme: PluginTheme }) {
   const view = useMenuButtonView(entry, theme);
-  if (!view) return null;
   const { button } = entry;
   return (
     <SurfaceErrorBoundary installation={entry.installation} Surface={button.icon}>
@@ -578,7 +557,6 @@ function MenuButtonPage({
   theme: PluginTheme;
 }) {
   const view = useMenuButtonView(entry, theme);
-  if (!view) return null;
   return <ButtonSurfaceBody view={view} behavior={behavior} path={path} />;
 }
 
@@ -764,7 +742,7 @@ const styles = StyleSheet.create((theme) => ({
   active: { backgroundColor: theme.colors.surface2 },
   disabled: { opacity: theme.opacity[50] },
   tooltipLabel: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
-  composerPill: { maxWidth: 160 },
+  composerPill: { maxWidth: 240 },
   label: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted, flexShrink: 1 },
   icon: {
     width: 16,

@@ -1,6 +1,6 @@
 import { SidebarViewPicker } from "@/plugins/sidebar-view";
 import { useCallback, useMemo, type ComponentType, type ReactElement } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import ArrowDown from "lucide-react-native/icons/arrow-down";
@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Switch } from "@/components/ui/switch";
 import { useShortcutKeys } from "@/keyboard";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import {
   builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
@@ -24,7 +24,6 @@ import {
   type SidebarPlaceEntry,
 } from "@/sidebar-nav";
 import { pluginIconComponent } from "@/plugins/icons";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -55,32 +54,21 @@ function navItemLabel(t: TFunction, item: SidebarNavItem): string {
   return item.kind === "builtin" ? t(builtinSidebarNavLabelKey(item.id)) : item.group.title;
 }
 
-/** Own component so the row can stay hook-free about which items have a shortcut. */
-function NavItemShortcut({ item }: { item: SidebarNavItem }): ReactElement | null {
-  const chord = useShortcutKeys(
-    item.kind === "builtin" ? builtinSidebarNavShortcutAction(item.id) : null,
-  );
-  return chord ? <Shortcut chord={chord} /> : null;
-}
-
 interface SidebarNavRowProps {
   place: SidebarPlace;
   entry: SidebarPlaceEntry;
-  isFirst: boolean;
   onMove: (place: SidebarPlace, item: SidebarNavItem, direction: "up" | "down") => void;
   onSetVisible: (place: SidebarPlace, item: SidebarNavItem, visible: boolean) => void;
 }
 
-function SidebarNavRow({
-  place,
-  entry,
-  isFirst,
-  onMove,
-  onSetVisible,
-}: SidebarNavRowProps): ReactElement {
+function SidebarNavRow({ place, entry, onMove, onSetVisible }: SidebarNavRowProps): ReactElement {
   const { t } = useTranslation();
   const { item, move } = entry;
   const label = navItemLabel(t, item);
+  const chord = useShortcutKeys(
+    item.kind === "builtin" ? builtinSidebarNavShortcutAction(item.id) : null,
+  );
+  const Icon = navItemIcon(item);
 
   const handleMoveUp = useCallback(() => onMove(place, item, "up"), [item, onMove, place]);
   const handleMoveDown = useCallback(() => onMove(place, item, "down"), [item, onMove, place]);
@@ -89,20 +77,19 @@ function SidebarNavRow({
     [item, onSetVisible, place],
   );
 
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, isFirst ? null : settingsStyles.rowBorder, styles.row],
-    [isFirst],
+  const leading = useMemo(() => <ThemedNavIcon Icon={Icon} uniProps={mutedColorMapping} />, [Icon]);
+  const shortcutAccessory = useMemo(
+    () => (chord ? <Shortcut chord={chord} /> : undefined),
+    [chord],
   );
 
   return (
-    <View style={rowStyle} testID={`sidebar-nav-item-${item.key}`}>
-      <View style={styles.rowMain}>
-        <ThemedNavIcon Icon={navItemIcon(item)} uniProps={mutedColorMapping} />
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {label}
-        </Text>
-        <NavItemShortcut item={item} />
-      </View>
+    <SettingsRow
+      leading={leading}
+      label={label}
+      labelAccessory={shortcutAccessory}
+      testID={`sidebar-nav-item-${item.key}`}
+    >
       <View style={styles.rowActions}>
         {move ? (
           <>
@@ -131,7 +118,7 @@ function SidebarNavRow({
           testID={`sidebar-nav-toggle-${item.key}`}
         />
       </View>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -139,7 +126,7 @@ function SidebarPlaceCard({
   place,
   onMove,
   onSetVisible,
-}: Omit<SidebarNavRowProps, "entry" | "isFirst">): ReactElement {
+}: Omit<SidebarNavRowProps, "entry">): ReactElement {
   const { t } = useTranslation();
   return (
     <SettingsSection
@@ -147,18 +134,17 @@ function SidebarPlaceCard({
       info={place.info ? t(place.info) : undefined}
       testID={`sidebar-nav-section-${place.id}`}
     >
-      <View style={settingsStyles.card}>
-        {place.entries.map((entry, index) => (
+      <SettingsCard>
+        {place.entries.map((entry) => (
           <SidebarNavRow
             key={entry.item.key}
             place={place}
             entry={entry}
-            isFirst={index === 0}
             onMove={onMove}
             onSetVisible={onSetVisible}
           />
         ))}
-      </View>
+      </SettingsCard>
     </SettingsSection>
   );
 }
@@ -180,15 +166,6 @@ export function SidebarNavSection(): ReactElement {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  row: {
-    gap: theme.spacing[2],
-  },
-  rowMain: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
   rowActions: {
     flexDirection: "row",
     alignItems: "center",

@@ -1,7 +1,9 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,7 +15,6 @@ import {
   useSafeAreaInsets,
   type EdgeInsets,
 } from "react-native-safe-area-context";
-import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
 import { isWeb } from "@/constants/platform";
 import {
   DEFAULT_SIDEBAR_WIDTH,
@@ -31,6 +32,7 @@ import type {
   ShellChromeCornersLayout,
   ShellIntent,
   ShellLayout,
+  ShellStructuralLayout,
   TrailingRegionGeometry,
   ViewportSnapshot,
 } from "./types";
@@ -44,9 +46,13 @@ import {
   useViewportSnapshot,
 } from "./viewport-context";
 
-const ShellLayoutContext = createContext<ShellLayout | null>(null);
+const ShellLayoutContext = createContext<ShellStructuralLayout | null>(null);
 const LeadingRegionContext = createContext<LeadingRegionGeometry | null>(null);
 const LeadingPresentationContext = createContext<LeftSidebarPresentation | null>(null);
+const LeadingDockedContext = createContext<boolean | null>(null);
+const LeadingPresentationGetterContext = createContext<(() => LeftSidebarPresentation) | null>(
+  null,
+);
 const EffectiveOverlayContext = createContext<ActiveShellOverlay | null>(null);
 const CenterRegionContext = createContext<CenterRegionGeometry | null>(null);
 const CenterChromeContext = createContext<CenterChromeGeometry | null>(null);
@@ -55,16 +61,18 @@ const ShellChromeCornersContext = createContext<ShellChromeCornersLayout | null>
 
 // Distinct frozen context lane for `ShellLayoutFreezeBoundary` so React 19 lazy context
 // propagation from outer live providers never wakes retained offscreen workspaces.
-const FrozenShellLayoutContext = createContext<ShellLayout | null>(null);
+const FrozenShellLayoutContext = createContext<ShellStructuralLayout | null>(null);
 const FrozenLeadingRegionContext = createContext<LeadingRegionGeometry | null>(null);
 const FrozenLeadingPresentationContext = createContext<LeftSidebarPresentation | null>(null);
+const FrozenLeadingDockedContext = createContext<boolean | null>(null);
+const FrozenLeadingPresentationGetterContext = createContext<
+  (() => LeftSidebarPresentation) | null
+>(null);
 const FrozenEffectiveOverlayContext = createContext<ActiveShellOverlay | null>(null);
 const FrozenCenterRegionContext = createContext<CenterRegionGeometry | null>(null);
 const FrozenCenterChromeContext = createContext<CenterChromeGeometry | null>(null);
 const FrozenTrailingRegionContext = createContext<TrailingRegionGeometry | null>(null);
 const FrozenShellChromeCornersContext = createContext<ShellChromeCornersLayout | null>(null);
-
-const EMPTY_FOOTER_ACTIONS: readonly SidebarFooterAction[] = Object.freeze([]);
 
 interface LeadingResizeStore {
   subscribe: (listener: () => void) => () => void;
@@ -107,8 +115,6 @@ const DEFAULT_FALLBACK_INTENT: ShellIntent = {
   trailingMinWidth: 240,
   centerMinWidth: 0,
   activeOverlay: "none",
-  leadingSuspended: false,
-  leadingSuspendedVisible: false,
   floatingHeaderEligible: false,
   hasTopLeftWindowControls: false,
   leadingUsageItemShown: false,
@@ -129,15 +135,13 @@ export function shellOverlayToMobilePanelTarget(overlay: ActiveShellOverlay): Mo
 
 /**
  * Single write site that reconciles stale transient overlay intent in `usePanelStore` against
- * the solved `ShellLayout` placements. A suspended compact sidebar behind Settings retains its
- * `agent-list` target so Back from Settings returns to the open sidebar.
+ * the solved `ShellLayout` placements.
  */
 export function reconcileOverlayIntent(input: {
   layout: Pick<ShellLayout, "leading" | "trailing">;
   leadingPreviouslyRetainedOverlay: boolean;
 }): void {
-  const allowLeading =
-    input.layout.leading.placement === "overlay" || input.layout.leading.suspended;
+  const allowLeading = input.layout.leading.placement === "overlay";
   const allowTrailing = input.layout.trailing.placement === "overlay";
   usePanelStore.getState().reconcileOverlayTarget({
     allowLeading,
@@ -151,22 +155,18 @@ function useMemoizedInsets(insets: Readonly<EdgeInsets>): Readonly<EdgeInsets> {
   return useMemo(() => ({ top, right, bottom, left }), [top, right, bottom, left]);
 }
 
-function useMemoizedFooterActions(
-  actions: readonly SidebarFooterAction[],
-): readonly SidebarFooterAction[] {
-  const key = actions.join(",");
-  return useMemo(
-    () => (key ? (key.split(",") as SidebarFooterAction[]) : EMPTY_FOOTER_ACTIONS),
-    [key],
-  );
-}
-
 function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionGeometry {
   const insets = useMemoizedInsets(solved.insets);
-  const footerInlineActions = useMemoizedFooterActions(solved.footerInlineActions);
-  const footerOverflowActions = useMemoizedFooterActions(solved.footerOverflowActions);
-  const { placement, visible, interactive, width, height, resizable, suspended, footerRowWidth } =
-    solved;
+  const {
+    placement,
+    visible,
+    interactive,
+    width,
+    height,
+    resizable,
+    footerRowWidth,
+    footerControlSize,
+  } = solved;
   return useMemo<LeadingRegionGeometry>(
     () => ({
       placement,
@@ -176,10 +176,8 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       height,
       insets,
       resizable,
-      suspended,
       footerRowWidth,
-      footerInlineActions,
-      footerOverflowActions,
+      footerControlSize,
     }),
     [
       placement,
@@ -189,10 +187,8 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       height,
       insets,
       resizable,
-      suspended,
       footerRowWidth,
-      footerInlineActions,
-      footerOverflowActions,
+      footerControlSize,
     ],
   );
 }
@@ -326,9 +322,13 @@ export function ShellLayoutProvider({
   const solved = useMemo(() => solveShellLayout(viewport, intent), [viewport, intent]);
 
   const leading = useMemoizedLeadingRegion(solved.leading);
-  const leadingPresentation: LeftSidebarPresentation = leading.suspended
-    ? "suspended"
-    : leading.placement;
+  const leadingPresentation: LeftSidebarPresentation = leading.placement;
+  const isLeadingDocked = leadingPresentation === "dock";
+  const leadingPresentationRef = useRef<LeftSidebarPresentation>(leadingPresentation);
+  useLayoutEffect(() => {
+    leadingPresentationRef.current = leadingPresentation;
+  }, [leadingPresentation]);
+  const getLeadingPresentation = useCallback(() => leadingPresentationRef.current, []);
   const centerChrome = useMemoizedCenterChrome(solved.center.chrome);
   const center = useMemoizedCenterRegion(solved.center, centerChrome);
   const trailing = useMemoizedTrailingRegion(solved.trailing);
@@ -336,32 +336,22 @@ export function ShellLayoutProvider({
   const division = useMemoizedDivision(solved.division);
   const effectiveOverlay = solved.effectiveOverlay;
 
-  const layout = useMemo<ShellLayout>(
+  const layout = useMemo<ShellStructuralLayout>(
     () => ({
       viewport: solved.viewport,
       canDockSidebars: solved.canDockSidebars,
       division,
-      effectiveOverlay,
       leading,
       center,
       trailing,
       chromeCorners,
     }),
-    [
-      solved.viewport,
-      solved.canDockSidebars,
-      division,
-      effectiveOverlay,
-      leading,
-      center,
-      trailing,
-      chromeCorners,
-    ],
+    [solved.viewport, solved.canDockSidebars, division, leading, center, trailing, chromeCorners],
   );
 
   // Reconcile transient overlay intent post-paint only when a region loses overlay eligibility
   // (never during render or layout-effect commit, preventing synchronous double renders).
-  const leadingRetainsOverlay = leading.placement === "overlay" || leading.suspended;
+  const leadingRetainsOverlay = leading.placement === "overlay";
   const prevLeadingRetainedOverlayRef = useRef(leadingRetainsOverlay);
   useEffect(() => {
     const leadingPreviouslyRetainedOverlay = prevLeadingRetainedOverlayRef.current;
@@ -378,22 +368,54 @@ export function ShellLayoutProvider({
   return (
     <LeadingResizeStoreContext.Provider value={leadingResizeStore}>
       <ShellLayoutContext.Provider value={layout}>
-        <LeadingRegionContext.Provider value={leading}>
-          <LeadingPresentationContext.Provider value={leadingPresentation}>
-            <EffectiveOverlayContext.Provider value={effectiveOverlay}>
-              <ShellCenterAndTrailingProviders
-                center={center}
-                centerChrome={centerChrome}
-                trailing={trailing}
-                chromeCorners={chromeCorners}
-              >
-                {children}
-              </ShellCenterAndTrailingProviders>
-            </EffectiveOverlayContext.Provider>
-          </LeadingPresentationContext.Provider>
-        </LeadingRegionContext.Provider>
+        <ShellLeadingProviders
+          leading={leading}
+          leadingPresentation={leadingPresentation}
+          isLeadingDocked={isLeadingDocked}
+          getLeadingPresentation={getLeadingPresentation}
+          effectiveOverlay={effectiveOverlay}
+        >
+          <ShellCenterAndTrailingProviders
+            center={center}
+            centerChrome={centerChrome}
+            trailing={trailing}
+            chromeCorners={chromeCorners}
+          >
+            {children}
+          </ShellCenterAndTrailingProviders>
+        </ShellLeadingProviders>
       </ShellLayoutContext.Provider>
     </LeadingResizeStoreContext.Provider>
+  );
+}
+
+function ShellLeadingProviders({
+  leading,
+  leadingPresentation,
+  isLeadingDocked,
+  getLeadingPresentation,
+  effectiveOverlay,
+  children,
+}: {
+  leading: LeadingRegionGeometry;
+  leadingPresentation: LeftSidebarPresentation;
+  isLeadingDocked: boolean;
+  getLeadingPresentation: () => LeftSidebarPresentation;
+  effectiveOverlay: ActiveShellOverlay;
+  children: ReactNode;
+}) {
+  return (
+    <LeadingRegionContext.Provider value={leading}>
+      <LeadingPresentationContext.Provider value={leadingPresentation}>
+        <LeadingDockedContext.Provider value={isLeadingDocked}>
+          <LeadingPresentationGetterContext.Provider value={getLeadingPresentation}>
+            <EffectiveOverlayContext.Provider value={effectiveOverlay}>
+              {children}
+            </EffectiveOverlayContext.Provider>
+          </LeadingPresentationGetterContext.Provider>
+        </LeadingDockedContext.Provider>
+      </LeadingPresentationContext.Provider>
+    </LeadingRegionContext.Provider>
   );
 }
 
@@ -427,7 +449,7 @@ interface FrozenShellSnapshot {
   viewport: ViewportSnapshot;
   isCompact: boolean;
   safeArea: EdgeInsets;
-  layout: ShellLayout;
+  layout: ShellStructuralLayout;
   leading: LeadingRegionGeometry;
   leadingPresentation: LeftSidebarPresentation;
   effectiveOverlay: ActiveShellOverlay;
@@ -499,6 +521,15 @@ export function ShellLayoutFreezeBoundary({
   }
 
   const active = frozen && frozenSnapshot !== null ? frozenSnapshot : null;
+  const effectiveLeadingPresentation = active ? active.leadingPresentation : leadingPresentation;
+  const effectiveLeadingDocked = effectiveLeadingPresentation === "dock";
+  const frozenLeadingPresentationRef = useRef<LeftSidebarPresentation>(
+    effectiveLeadingPresentation,
+  );
+  useLayoutEffect(() => {
+    frozenLeadingPresentationRef.current = effectiveLeadingPresentation;
+  }, [effectiveLeadingPresentation]);
+  const getFrozenLeadingPresentation = useCallback(() => frozenLeadingPresentationRef.current, []);
 
   return (
     <FreezeBoundaryActiveContext.Provider value={true}>
@@ -508,7 +539,9 @@ export function ShellLayoutFreezeBoundary({
             <FrozenShellLeadingProviders
               layout={active ? active.layout : layout}
               leading={active ? active.leading : leading}
-              leadingPresentation={active ? active.leadingPresentation : leadingPresentation}
+              leadingPresentation={effectiveLeadingPresentation}
+              leadingDocked={effectiveLeadingDocked}
+              getLeadingPresentation={getFrozenLeadingPresentation}
               effectiveOverlay={active ? active.effectiveOverlay : effectiveOverlay}
               center={active ? active.center : center}
               centerChrome={active ? active.centerChrome : centerChrome}
@@ -528,6 +561,8 @@ function FrozenShellLeadingProviders({
   layout,
   leading,
   leadingPresentation,
+  leadingDocked,
+  getLeadingPresentation,
   effectiveOverlay,
   center,
   centerChrome,
@@ -535,9 +570,11 @@ function FrozenShellLeadingProviders({
   chromeCorners,
   children,
 }: {
-  layout: ShellLayout;
+  layout: ShellStructuralLayout;
   leading: LeadingRegionGeometry;
   leadingPresentation: LeftSidebarPresentation;
+  leadingDocked: boolean;
+  getLeadingPresentation: () => LeftSidebarPresentation;
   effectiveOverlay: ActiveShellOverlay;
   center: CenterRegionGeometry;
   centerChrome: CenterChromeGeometry;
@@ -549,16 +586,20 @@ function FrozenShellLeadingProviders({
     <FrozenShellLayoutContext.Provider value={layout}>
       <FrozenLeadingRegionContext.Provider value={leading}>
         <FrozenLeadingPresentationContext.Provider value={leadingPresentation}>
-          <FrozenEffectiveOverlayContext.Provider value={effectiveOverlay}>
-            <FrozenShellCenterAndTrailingProviders
-              center={center}
-              centerChrome={centerChrome}
-              trailing={trailing}
-              chromeCorners={chromeCorners}
-            >
-              {children}
-            </FrozenShellCenterAndTrailingProviders>
-          </FrozenEffectiveOverlayContext.Provider>
+          <FrozenLeadingDockedContext.Provider value={leadingDocked}>
+            <FrozenLeadingPresentationGetterContext.Provider value={getLeadingPresentation}>
+              <FrozenEffectiveOverlayContext.Provider value={effectiveOverlay}>
+                <FrozenShellCenterAndTrailingProviders
+                  center={center}
+                  centerChrome={centerChrome}
+                  trailing={trailing}
+                  chromeCorners={chromeCorners}
+                >
+                  {children}
+                </FrozenShellCenterAndTrailingProviders>
+              </FrozenEffectiveOverlayContext.Provider>
+            </FrozenLeadingPresentationGetterContext.Provider>
+          </FrozenLeadingDockedContext.Provider>
         </FrozenLeadingPresentationContext.Provider>
       </FrozenLeadingRegionContext.Provider>
     </FrozenShellLayoutContext.Provider>
@@ -593,15 +634,24 @@ function FrozenShellCenterAndTrailingProviders({
 
 let cachedFallbackViewport: ViewportSnapshot | null = null;
 let cachedFallbackShellLayout: ShellLayout | null = null;
+let cachedFallbackStructuralShellLayout: ShellStructuralLayout | null = null;
 
 function readFallbackShellLayout(): ShellLayout {
   const viewport = readFallbackViewportSnapshot();
   if (cachedFallbackViewport === viewport && cachedFallbackShellLayout !== null) {
     return cachedFallbackShellLayout;
   }
+  const solved = solveShellLayout(viewport, DEFAULT_FALLBACK_INTENT);
+  const { effectiveOverlay: _effectiveOverlay, ...structural } = solved;
   cachedFallbackViewport = viewport;
-  cachedFallbackShellLayout = solveShellLayout(viewport, DEFAULT_FALLBACK_INTENT);
+  cachedFallbackShellLayout = solved;
+  cachedFallbackStructuralShellLayout = structural;
   return cachedFallbackShellLayout;
+}
+
+function readFallbackStructuralShellLayout(): ShellStructuralLayout {
+  readFallbackShellLayout();
+  return cachedFallbackStructuralShellLayout!;
 }
 
 function noopSubscribe(): () => void {
@@ -609,28 +659,34 @@ function noopSubscribe(): () => void {
 }
 
 function readFallbackLeadingPresentation(): LeftSidebarPresentation {
-  const leading = readFallbackShellLayout().leading;
-  return leading.suspended ? "suspended" : leading.placement;
+  return readFallbackShellLayout().leading.placement;
+}
+
+function readFallbackIsLeadingDocked(): boolean {
+  return readFallbackLeadingPresentation() === "dock";
 }
 
 function readFallbackEffectiveOverlay(): ActiveShellOverlay {
   return readFallbackShellLayout().effectiveOverlay;
 }
 
-/** Reads the full synchronous `ShellLayout`, falling back cleanly outside `ShellLayoutProvider`. */
-export function useShellLayout(): ShellLayout {
+/**
+ * Reads structural `ShellLayout` without subscribing to `effectiveOverlay` (`useEffectiveOverlay()`),
+ * falling back cleanly outside `ShellLayoutProvider`.
+ */
+export function useShellLayout(): ShellStructuralLayout {
   const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
   const layout = useContext(insideFreezeBoundary ? FrozenShellLayoutContext : ShellLayoutContext);
   return useSyncExternalStore(
     layout !== null ? noopSubscribe : subscribeFallbackViewport,
-    layout !== null ? () => layout : readFallbackShellLayout,
-    layout !== null ? () => layout : readFallbackShellLayout,
+    layout !== null ? () => layout : readFallbackStructuralShellLayout,
+    layout !== null ? () => layout : readFallbackStructuralShellLayout,
   );
 }
 
 /**
  * Subscribes strictly to the leading sidebar's primitive presentation mode
- * (`"dock" | "overlay" | "hidden" | "suspended"`), so workspace rows never rerender on
+ * (`"dock" | "overlay" | "hidden"`), so workspace rows never rerender on
  * unrelated window size or panel width changes.
  */
 export function useLeadingPresentation(): LeftSidebarPresentation {
@@ -643,6 +699,36 @@ export function useLeadingPresentation(): LeftSidebarPresentation {
     presentation !== null ? () => presentation : readFallbackLeadingPresentation,
     presentation !== null ? () => presentation : readFallbackLeadingPresentation,
   );
+}
+
+/**
+ * Subscribes strictly to whether the leading sidebar is docked (`true` only for `"dock"`),
+ * ignoring transitions between non-docked states (`"overlay" <-> "hidden"`).
+ */
+export function useIsLeadingDocked(): boolean {
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const isDocked = useContext(
+    insideFreezeBoundary ? FrozenLeadingDockedContext : LeadingDockedContext,
+  );
+  return useSyncExternalStore(
+    isDocked !== null ? noopSubscribe : subscribeFallbackViewport,
+    isDocked !== null ? () => isDocked : readFallbackIsLeadingDocked,
+    isDocked !== null ? () => isDocked : readFallbackIsLeadingDocked,
+  );
+}
+
+/**
+ * Returns a stable imperative getter for the current `LeftSidebarPresentation` so event
+ * callbacks can read the exact presentation without subscribing the caller to non-docked changes.
+ */
+export function useGetLeadingPresentation(): () => LeftSidebarPresentation {
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const getter = useContext(
+    insideFreezeBoundary
+      ? FrozenLeadingPresentationGetterContext
+      : LeadingPresentationGetterContext,
+  );
+  return getter ?? readFallbackLeadingPresentation;
 }
 
 /** Subscribes strictly to the solved effective overlay target (`"none" | "leading" | "trailing"`). */

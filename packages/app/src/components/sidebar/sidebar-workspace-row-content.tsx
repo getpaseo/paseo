@@ -1,5 +1,10 @@
+import {
+  sidebarMetrics,
+  TRAILING_TEXT_END_MARGIN,
+  TRAILING_TEXT_OVERHANG,
+} from "@/components/sidebar/sidebar-metrics";
 import { memo, useMemo, useCallback, useState, type ReactNode } from "react";
-import { Text, View, type ViewStyle } from "react-native";
+import { Text, View, type PointerEvent, type ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Check from "lucide-react-native/icons/check";
@@ -11,16 +16,15 @@ import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-ma
 import { bySizing } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
-import {
-  TRAILING_TEXT_END_MARGIN,
-  TRAILING_TEXT_OVERHANG,
-} from "@/components/sidebar/sidebar-metrics";
+
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import {
   WorkspaceMetaRow,
   type WorkspaceServiceSummary,
 } from "@/components/sidebar/workspace-meta-row";
 import { WorkspaceHoverCard } from "@/components/workspace-hover-card";
+import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import {
@@ -31,7 +35,7 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { WorkspaceHeartbeatCount } from "@/components/sidebar/workspace-heartbeat-count";
 import { WorkspaceWaitingCount } from "@/components/sidebar/workspace-waiting-count";
-import { SIDEBAR_ROW_TITLE_LINE } from "@/components/sidebar/sidebar-metrics";
+
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
@@ -87,15 +91,26 @@ export function SidebarWorkspaceRowFrame({
     isHovered: boolean;
     contextMenuOpen: boolean;
     onContextMenuOpenChange: (open: boolean) => void;
-    hoverHandlers: { onPointerEnter: () => void; onPointerLeave: () => void };
+    hoverHandlers: {
+      onPointerEnter: (event: PointerEvent) => void;
+      onPointerLeave: (event: PointerEvent) => void;
+    };
   }) => ReactNode;
 }) {
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
-  const handlePointerEnter = useCallback(() => {
-    if (!contextMenuOpen) setIsHovered(true);
-  }, [contextMenuOpen]);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const handlePointerEnter = useCallback(
+    (event: PointerEvent) => {
+      if (!isHoverPointer(event)) return;
+      if (!contextMenuOpen) setIsHovered(true);
+    },
+    [contextMenuOpen],
+  );
+  const handlePointerLeave = useCallback((event: PointerEvent) => {
+    if (!isHoverPointer(event)) return;
+    setIsHovered(false);
+  }, []);
   const handleContextMenuOpenChange = useCallback((open: boolean) => {
     setContextMenuOpen(open);
     if (open) setIsHovered(false);
@@ -104,6 +119,16 @@ export function SidebarWorkspaceRowFrame({
     () => ({ onPointerEnter: handlePointerEnter, onPointerLeave: handlePointerLeave }),
     [handlePointerEnter, handlePointerLeave],
   );
+  const content = children({
+    isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
+    contextMenuOpen,
+    onContextMenuOpenChange: handleContextMenuOpenChange,
+    hoverHandlers,
+  });
+
+  if (revealsWithoutHover) {
+    return content;
+  }
 
   return (
     <WorkspaceHoverCard
@@ -112,12 +137,7 @@ export function SidebarWorkspaceRowFrame({
       isDragging={isDragging}
       disabled={contextMenuOpen || isEditingTitle || isSelectionMode || showArchiveIndicator}
     >
-      {children({
-        isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
-        contextMenuOpen,
-        onContextMenuOpenChange: handleContextMenuOpenChange,
-        hoverHandlers,
-      })}
+      {content}
     </WorkspaceHoverCard>
   );
 }
@@ -138,6 +158,58 @@ export type SidebarWorkspaceRowSubject = Pick<
   | "heartbeatCount"
   | "prHint"
 >;
+
+// A selection checkbox while selecting, the project icon on rows that sit outside their project's
+// group, and the workspace status otherwise. A workspace with no project has no icon to show.
+function WorkspaceRowLeadingVisual({
+  workspace,
+  isSelectionMode,
+  isBulkSelected,
+  leadingProjectName,
+  leadingProjectIconDataUri,
+  backdrop,
+  isLoading,
+  isArchived,
+  reserveIdleStatusIndicatorSpace,
+}: {
+  workspace: SidebarWorkspaceRowSubject;
+  isSelectionMode: boolean;
+  isBulkSelected: boolean;
+  leadingProjectName: string | null;
+  leadingProjectIconDataUri: string | null;
+  backdrop: SidebarSurfaceBackdrop;
+  isLoading: boolean;
+  isArchived: boolean;
+  reserveIdleStatusIndicatorSpace: boolean;
+}) {
+  if (isSelectionMode) {
+    return (
+      <WorkspaceSelectionCheckbox checked={isBulkSelected} workspaceKey={workspace.workspaceKey} />
+    );
+  }
+  if (leadingProjectName && workspace.projectViewKey !== null) {
+    return (
+      <ProjectStatusIndicator
+        iconDataUri={leadingProjectIconDataUri}
+        displayName={leadingProjectName}
+        projectViewKey={workspace.projectViewKey}
+        statusBucket={workspace.statusBucket}
+        backdrop={backdrop}
+        loading={isLoading}
+        archived={isArchived}
+        testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
+      />
+    );
+  }
+  return (
+    <WorkspaceStatusIndicator
+      bucket={workspace.statusBucket}
+      workspaceKind={workspace.workspaceKind}
+      loading={isLoading}
+      reserveIdleSpace={reserveIdleStatusIndicatorSpace}
+    />
+  );
+}
 
 export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowContent({
   workspace,
@@ -200,39 +272,22 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     isArchiving: showArchiveIndicator,
   });
 
-  let leadingVisual: ReactNode;
-  if (isSelectionMode) {
-    leadingVisual = (
-      <WorkspaceSelectionCheckbox checked={isBulkSelected} workspaceKey={workspace.workspaceKey} />
-    );
-  } else if (leadingProjectName) {
-    leadingVisual = (
-      <ProjectStatusIndicator
-        iconDataUri={leadingProjectIconDataUri}
-        displayName={leadingProjectName}
-        projectViewKey={workspace.projectViewKey}
-        statusBucket={workspace.statusBucket}
-        backdrop={backdrop}
-        loading={isLoading}
-        archived={isArchived}
-        testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
-      />
-    );
-  } else {
-    leadingVisual = (
-      <WorkspaceStatusIndicator
-        bucket={workspace.statusBucket}
-        workspaceKind={workspace.workspaceKind}
-        loading={isLoading}
-        reserveIdleSpace={reserveIdleStatusIndicatorSpace}
-      />
-    );
-  }
-
   return (
     <View style={styles.workspaceRowContent}>
       <View style={styles.workspaceRowMain}>
-        <View style={leadingStyle}>{leadingVisual}</View>
+        <View style={leadingStyle}>
+          <WorkspaceRowLeadingVisual
+            workspace={workspace}
+            isSelectionMode={isSelectionMode}
+            isBulkSelected={isBulkSelected}
+            leadingProjectName={leadingProjectName}
+            leadingProjectIconDataUri={leadingProjectIconDataUri}
+            backdrop={backdrop}
+            isLoading={isLoading}
+            isArchived={isArchived}
+            reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+          />
+        </View>
         <View style={styles.workspaceContentColumn}>
           <View style={styles.workspaceTitleRow}>
             {titleEditor ? (
@@ -466,60 +521,57 @@ function getStatusDotColorStyle(bucket: SidebarStateBucket) {
   }
 }
 
-export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
-  rowRight: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: theme.spacing[2],
-    flexShrink: 0,
-  },
-  shortcutBadge: {
-    minWidth: 18,
-    height: 18,
-    paddingHorizontal: theme.spacing[1],
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.sm,
-    borderWidth: 1,
-    borderColor: theme.colors.surface2,
-    backgroundColor: theme.colors.surface0,
-    flexShrink: 0,
-  },
-  shortcutBadgeText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
-    lineHeight: 14,
-  },
-  hidden: { opacity: 0 },
-  // The time or diff ends on the rail's visible edge, past the slot's; the kebab overlay keeps the
-  // slot's edge and its scrim reaches the text's.
-  trailingText: { marginRight: TRAILING_TEXT_END_MARGIN },
-  // Stays position:relative at zero width so the absolutely-positioned kebab keeps
-  // anchoring to the same right edge whether or not the slot holds anything.
-  trailingActionSlot: {
-    position: "relative",
-    minHeight: 20,
-    flexShrink: 0,
-    alignItems: "flex-end",
-    justifyContent: "flex-start",
-  },
-  trailingActionSlotReserved: {
-    position: "relative",
-    minWidth: 18,
-    minHeight: 20,
-    flexShrink: 0,
-    alignItems: "flex-end",
-    justifyContent: "flex-start",
-  },
-  trailingActionOverlay: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    flexDirection: "row",
-    alignItems: "flex-start",
-  },
-}));
+export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    rowRight: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: theme.spacing[2],
+      flexShrink: 0,
+    },
+    shortcutBadge: {
+      minWidth: 18,
+      height: 18,
+      paddingHorizontal: theme.spacing[1],
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: theme.borderRadius.sm,
+      borderWidth: 1,
+      borderColor: theme.colors.surface2,
+      backgroundColor: theme.colors.surface0,
+      flexShrink: 0,
+    },
+    shortcutBadgeText: {
+      color: theme.colors.foregroundMuted,
+      fontSize: theme.fontSize.sm,
+      fontWeight: theme.fontWeight.medium,
+      lineHeight: 14,
+    },
+    hidden: { opacity: 0 },
+    // The time or diff ends on the rail's visible edge, past the slot's; the kebab overlay keeps the
+    // slot's edge and its scrim reaches the text's.
+    trailingText: { marginRight: TRAILING_TEXT_END_MARGIN },
+    // Stays position:relative at zero width so the absolutely-positioned kebab keeps
+    // anchoring to the same right edge whether or not the slot holds anything.
+    trailingActionSlot: {
+      position: "relative",
+      minHeight: metrics.titleLine,
+      flexShrink: 0,
+      alignItems: "flex-end",
+      justifyContent: metrics.scale === 1 ? "flex-start" : "center",
+    },
+    trailingActionSlotReserved: { minWidth: 18 },
+    trailingActionOverlay: {
+      position: "absolute",
+      top: 0,
+      right: 0,
+      flexDirection: "row",
+      height: metrics.titleLine,
+      alignItems: "center",
+    },
+  };
+});
 
 export function SidebarWorkspaceShortcutBadge({ number }: { number: number }) {
   return (
@@ -621,11 +673,10 @@ export function SidebarWorkspaceTrailingActionSlot({
 }) {
   return (
     <View
-      style={
-        reserveWidth
-          ? sidebarWorkspaceRowStyles.trailingActionSlotReserved
-          : sidebarWorkspaceRowStyles.trailingActionSlot
-      }
+      style={[
+        sidebarWorkspaceRowStyles.trailingActionSlot,
+        reserveWidth && sidebarWorkspaceRowStyles.trailingActionSlotReserved,
+      ]}
     >
       {children}
     </View>
@@ -728,146 +779,148 @@ export function SidebarWorkspaceTrailingActionOverlay({
 }
 
 // The status dot centres on the title's first line, so both share its line height.
-const TITLE_LINE_HEIGHT = SIDEBAR_ROW_TITLE_LINE;
 
-const styles = StyleSheet.create((theme) => ({
-  workspaceRowContent: {
-    position: "relative",
-  },
-  workspaceRowMain: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: theme.spacing[2],
-    width: "100%",
-  },
-  leadingVisualWrapper: {
-    flexShrink: 0,
-  },
-  archivingDimmed: {
-    opacity: 0.55,
-  },
-  archivingSpinnerSlot: {
-    width: 18,
-    height: TITLE_LINE_HEIGHT,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  workspaceContentColumn: {
-    flex: 1,
-    minWidth: 0,
-  },
-  workspaceTitleRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-  },
-  // The waiting count and the slot for the time or diff, as far apart as items on the meta line.
-  workspaceTitleTrailing: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: theme.spacing[1.5],
-    flexShrink: 0,
-  },
-  // A row badge on the title line: centred on the line, so it never changes the row's height.
-  titleLineBadge: {
-    height: TITLE_LINE_HEIGHT,
-    justifyContent: "center",
-  },
-  shortcutBadgeOverlay: {
-    position: "absolute",
-    top: 1,
-    right: 0,
-  },
-  workspaceStatusDot: {
-    position: "relative",
-    width: densityIconBox("md"),
-    height: TITLE_LINE_HEIGHT,
-    borderRadius: theme.borderRadius.full,
-    flexShrink: 0,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  selectionCheckbox: {
-    width: bySizing({ touch: 18, pointer: 15 }),
-    height: bySizing({ touch: 18, pointer: 15 }),
-    borderRadius: theme.borderRadius.sm,
-    borderWidth: 1.5,
-    borderColor: theme.colors.borderAccent,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  selectionCheckboxChecked: {
-    width: bySizing({ touch: 18, pointer: 15 }),
-    height: bySizing({ touch: 18, pointer: 15 }),
-    borderRadius: theme.borderRadius.sm,
-    borderWidth: 1.5,
-    borderColor: theme.colors.accent,
-    backgroundColor: theme.colors.accent,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  statusDotOverlay: {
-    position: "absolute",
-    right: 0,
-    bottom: 0,
-    width: STATUS_INDICATOR_DOT_SIZE,
-    height: STATUS_INDICATOR_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    borderWidth: 1,
-  },
-  standaloneStatusDot: {
-    width: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    height: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
-  },
-  idleStatusDot: {
-    width: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    height: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.foregroundExtraMuted,
-    opacity: 0.3,
-  },
-  // The title owns the first line outright now that the host, change request and CI moved
-  // to the meta row, so it takes the full width the trailing slot leaves behind.
-  workspaceBranchText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: "400",
-    lineHeight: TITLE_LINE_HEIGHT,
-    opacity: 0.76,
-    flex: 1,
-    minWidth: 0,
-  },
-  workspaceTitleEditorSlot: {
-    height: TITLE_LINE_HEIGHT,
-    flex: 1,
-    minWidth: 0,
-  },
-  workspaceBranchTextCreating: {
-    opacity: 0.92,
-  },
-  workspaceBranchTextHovered: {
-    opacity: 1,
-  },
-  workspaceBranchTextArchiving: {
-    opacity: 0.45,
-  },
-  statusDotNeedsInput: {
-    backgroundColor: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
-    borderColor: theme.colors.surface0,
-  },
-  statusDotFailed: {
-    backgroundColor: getStatusDotColor({ theme, bucket: "failed" }) ?? undefined,
-    borderColor: theme.colors.surface0,
-  },
-  statusDotRunning: {
-    backgroundColor: getStatusDotColor({ theme, bucket: "running" }) ?? undefined,
-    borderColor: theme.colors.surface0,
-  },
-  statusDotAttention: {
-    backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
-    borderColor: theme.colors.surface0,
-  },
-}));
+const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    workspaceRowContent: {
+      position: "relative",
+    },
+    workspaceRowMain: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: theme.spacing[2],
+      width: "100%",
+    },
+    leadingVisualWrapper: {
+      flexShrink: 0,
+    },
+    archivingDimmed: {
+      opacity: 0.55,
+    },
+    archivingSpinnerSlot: {
+      width: 18,
+      height: metrics.titleLine,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    workspaceContentColumn: {
+      flex: 1,
+      minWidth: 0,
+    },
+    workspaceTitleRow: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      justifyContent: "space-between",
+      gap: theme.spacing[2],
+    },
+    // The waiting count and the slot for the time or diff, as far apart as items on the meta line.
+    workspaceTitleTrailing: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: theme.spacing[1.5],
+      flexShrink: 0,
+    },
+    // A row badge on the title line: centred on the line, so it never changes the row's height.
+    titleLineBadge: {
+      height: metrics.titleLine,
+      justifyContent: "center",
+    },
+    shortcutBadgeOverlay: {
+      position: "absolute",
+      top: 1,
+      right: 0,
+    },
+    workspaceStatusDot: {
+      position: "relative",
+      width: densityIconBox("md"),
+      height: metrics.titleLine,
+      borderRadius: theme.borderRadius.full,
+      flexShrink: 0,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    selectionCheckbox: {
+      width: bySizing({ touch: 18, pointer: 15 }),
+      height: bySizing({ touch: 18, pointer: 15 }),
+      borderRadius: theme.borderRadius.sm,
+      borderWidth: 1.5,
+      borderColor: theme.colors.borderAccent,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    selectionCheckboxChecked: {
+      width: bySizing({ touch: 18, pointer: 15 }),
+      height: bySizing({ touch: 18, pointer: 15 }),
+      borderRadius: theme.borderRadius.sm,
+      borderWidth: 1.5,
+      borderColor: theme.colors.accent,
+      backgroundColor: theme.colors.accent,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    statusDotOverlay: {
+      position: "absolute",
+      right: 0,
+      bottom: 0,
+      width: STATUS_INDICATOR_DOT_SIZE,
+      height: STATUS_INDICATOR_DOT_SIZE,
+      borderRadius: theme.borderRadius.full,
+      borderWidth: 1,
+    },
+    standaloneStatusDot: {
+      width: STATUS_INDICATOR_FILLED_DOT_SIZE,
+      height: STATUS_INDICATOR_FILLED_DOT_SIZE,
+      borderRadius: theme.borderRadius.full,
+      backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
+    },
+    idleStatusDot: {
+      width: STATUS_INDICATOR_FILLED_DOT_SIZE,
+      height: STATUS_INDICATOR_FILLED_DOT_SIZE,
+      borderRadius: theme.borderRadius.full,
+      backgroundColor: theme.colors.foregroundExtraMuted,
+      opacity: 0.3,
+    },
+    // The title owns the first line outright now that the host, change request and CI moved
+    // to the meta row, so it takes the full width the trailing slot leaves behind.
+    workspaceBranchText: {
+      color: theme.colors.foreground,
+      fontSize: theme.fontSize.base,
+      fontWeight: "400",
+      lineHeight: metrics.titleLine,
+      opacity: 0.76,
+      flex: 1,
+      minWidth: 0,
+    },
+    workspaceTitleEditorSlot: {
+      height: metrics.titleLine,
+      flex: 1,
+      minWidth: 0,
+    },
+    workspaceBranchTextCreating: {
+      opacity: 0.92,
+    },
+    workspaceBranchTextHovered: {
+      opacity: 1,
+    },
+    workspaceBranchTextArchiving: {
+      opacity: 0.45,
+    },
+    statusDotNeedsInput: {
+      backgroundColor: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
+      borderColor: theme.colors.surface0,
+    },
+    statusDotFailed: {
+      backgroundColor: getStatusDotColor({ theme, bucket: "failed" }) ?? undefined,
+      borderColor: theme.colors.surface0,
+    },
+    statusDotRunning: {
+      backgroundColor: getStatusDotColor({ theme, bucket: "running" }) ?? undefined,
+      borderColor: theme.colors.surface0,
+    },
+    statusDotAttention: {
+      backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
+      borderColor: theme.colors.surface0,
+    },
+  };
+});

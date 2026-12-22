@@ -3,6 +3,7 @@
 import { isStyleEqual, mergeSubStyle } from "./styleUtils.js";
 import { normalizeLinkVariantEntries, normalizeLinkPillStyle } from "./linkVariantUtils.js";
 import { resolveAdmonitionColors } from "./admonitionDefaults.js";
+import { DEFAULT_SYNTAX_COLORS, PUBLIC_SYNTAX_TOKEN_KEYS } from "./codeSyntaxDefaults.js";
 import { DEFAULT_HEADING_FONT_WEIGHT, HEADING_DEFAULTS } from "./headingDefaults.js";
 const SYSTEM_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const MONOSPACE_FONT = 'ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace';
@@ -108,20 +109,7 @@ const DEFAULT_NORMALIZED_STYLE = Object.freeze({
     borderWidth: 1,
     padding: 16,
     syntaxColors: {
-      keyword: '#FF7B72',
-      operatorColor: '#F3F4F6',
-      punctuation: '#F3F4F6',
-      string: '#A5D6FF',
-      number: '#79C0FF',
-      constant: '#79C0FF',
-      comment: '#8B949E',
-      function: '#D2A8FF',
-      type: '#FFA657',
-      variable: '#F3F4F6',
-      property: '#79C0FF',
-      tag: '#7EE787',
-      attribute: '#79C0FF',
-      embedded: '#F3F4F6'
+      ...DEFAULT_SYNTAX_COLORS
     }
   },
   link: {
@@ -299,12 +287,13 @@ export const normalizeMarkdownStyle = style => {
   // deeper than mergeSubStyle merges, so resolve the full per-type palette here.
   result.blockquote.admonitions = resolveAdmonitionColors(style.blockquote?.admonitions);
 
-  // The public API exposes `operator`, but the internal token is `operatorColor`
-  // (`operator` is reserved in the generated C++ struct). Remap it after merge.
+  // Public token names that differ from the internal ones. Remap them after merge.
   const syntaxColors = result.codeBlock.syntaxColors;
-  if (syntaxColors && 'operator' in syntaxColors) {
-    syntaxColors.operatorColor = syntaxColors.operator;
-    delete syntaxColors.operator;
+  for (const [token, publicKey] of Object.entries(PUBLIC_SYNTAX_TOKEN_KEYS)) {
+    if (syntaxColors && publicKey && publicKey in syntaxColors) {
+      syntaxColors[token] = syntaxColors[publicKey];
+      delete syntaxColors[publicKey];
+    }
   }
   const finalResult = Object.freeze(result);
   refCache.set(style, finalResult);

@@ -3,83 +3,47 @@ import { selectSettingsSidebarWorkspace } from "./model";
 import { settingsPresentation } from "./session";
 import {
   resolveSettingsSidebarGesturesEnabled,
-  resolveSettingsSidebarPresentation,
   resolveSettingsSidebarWorkspace,
 } from "./sidebar-workspace";
 
 describe("settings sidebar presentation", () => {
   afterEach(() => {
-    settingsPresentation.enterRoute({ key: "reset", pathname: "/open-project" }, null);
-    settingsPresentation.clearSidebarReturn();
+    settingsPresentation.enterRoute({ key: "reset", pathname: "/new" }, null);
+    settingsPresentation.clearSidebarVisit();
   });
 
-  it("suspends the compact sidebar and exposes its origin only on Settings routes during a sidebar visit", () => {
+  it("exposes its originating workspace only on compact Settings routes", () => {
     const origin = { serverId: "host-a", workspaceId: "ws-origin" };
 
     expect(
-      resolveSettingsSidebarPresentation({
-        presentation: "overlay",
-        hasSidebarVisit: false,
-        pathname: "/settings",
-        isCompact: true,
-      }),
-    ).toBe("overlay");
-    expect(
       resolveSettingsSidebarWorkspace({
         workspace: null,
-        pathname: "/settings",
+        isSettingsRoute: true,
         isCompact: true,
       }),
     ).toBeNull();
 
-    for (const pathname of ["/settings", "/settings/appearance"]) {
-      expect(
-        resolveSettingsSidebarPresentation({
-          presentation: "overlay",
-          hasSidebarVisit: true,
-          pathname,
-          isCompact: true,
-        }),
-      ).toBe("suspended");
-      expect(
-        resolveSettingsSidebarWorkspace({
-          workspace: origin,
-          pathname,
-          isCompact: true,
-        }),
-      ).toEqual(origin);
-    }
-
-    // Wide layouts preserve caller presentation and drop the mobile Settings origin.
-    expect(
-      resolveSettingsSidebarPresentation({
-        presentation: "dock",
-        hasSidebarVisit: true,
-        pathname: "/settings",
-        isCompact: false,
-      }),
-    ).toBe("dock");
     expect(
       resolveSettingsSidebarWorkspace({
         workspace: origin,
-        pathname: "/settings",
+        isSettingsRoute: true,
+        isCompact: true,
+      }),
+    ).toEqual(origin);
+
+    // Wide layouts and non-Settings routes drop the mobile Settings origin.
+    expect(
+      resolveSettingsSidebarWorkspace({
+        workspace: origin,
+        isSettingsRoute: true,
         isCompact: false,
       }),
     ).toBeNull();
 
-    // Non-Settings routes keep their normal presentation and drop any Settings origin.
-    expect(
-      resolveSettingsSidebarPresentation({
-        presentation: "overlay",
-        hasSidebarVisit: true,
-        pathname: "/new",
-        isCompact: true,
-      }),
-    ).toBe("overlay");
     expect(
       resolveSettingsSidebarWorkspace({
         workspace: origin,
-        pathname: "/new",
+        isSettingsRoute: false,
         isCompact: true,
       }),
     ).toBeNull();
@@ -87,7 +51,6 @@ describe("settings sidebar presentation", () => {
 
   it("tracks sidebar visit selection across Settings routes until leaving", () => {
     const origin = { serverId: "host-a", workspaceId: "ws-origin" };
-    settingsPresentation.syncSettledPanel({ target: "agent-list", revision: 1 });
     settingsPresentation.beginSidebarVisit(origin);
     settingsPresentation.enterRoute({ key: "settings-root", pathname: "/settings" }, "host-a");
 
@@ -103,27 +66,41 @@ describe("settings sidebar presentation", () => {
     expect(selectSettingsSidebarWorkspace(settingsPresentation.store.getState())).toBeNull();
   });
 
-  it("enables the sidebar swipe-in gesture on Settings root only when suspended by a sidebar visit", () => {
+  it("enables the sidebar swipe-in gesture on Settings root only when overlay is active", () => {
     expect(
       resolveSettingsSidebarGesturesEnabled({
         presentation: "overlay",
-        pathname: "/h/host/workspace/ws",
+        isSettingsRoute: false,
+        isSettingsRoot: false,
       }),
-    ).toBe(true);
-    expect(
-      resolveSettingsSidebarGesturesEnabled({ presentation: "suspended", pathname: "/settings" }),
     ).toBe(true);
     expect(
       resolveSettingsSidebarGesturesEnabled({
-        presentation: "suspended",
-        pathname: "/settings/appearance",
+        presentation: "overlay",
+        isSettingsRoute: true,
+        isSettingsRoot: true,
+      }),
+    ).toBe(true);
+    expect(
+      resolveSettingsSidebarGesturesEnabled({
+        presentation: "overlay",
+        isSettingsRoute: true,
+        isSettingsRoot: false,
       }),
     ).toBe(false);
     expect(
-      resolveSettingsSidebarGesturesEnabled({ presentation: "hidden", pathname: "/settings" }),
+      resolveSettingsSidebarGesturesEnabled({
+        presentation: "hidden",
+        isSettingsRoute: true,
+        isSettingsRoot: true,
+      }),
     ).toBe(false);
     expect(
-      resolveSettingsSidebarGesturesEnabled({ presentation: "dock", pathname: "/settings" }),
+      resolveSettingsSidebarGesturesEnabled({
+        presentation: "dock",
+        isSettingsRoute: true,
+        isSettingsRoot: true,
+      }),
     ).toBe(false);
   });
 });

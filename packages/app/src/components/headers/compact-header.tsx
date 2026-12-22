@@ -15,9 +15,10 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import {
   HEADER_INNER_HEIGHT,
-  HEADER_INNER_HEIGHT_MOBILE,
+  compactHeaderInnerHeight,
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useTopBand } from "@/window-layout";
@@ -40,15 +41,17 @@ interface CompactHeaderProps {
   loading?: boolean;
   /** Icon actions inherit the island chrome through the shared button primitives. */
   actions?: ReactNode;
+  testID?: string;
 }
 
 /**
  * The phone header: the navigation button and the screen's actions sit in islands, with the title
  * left-aligned between them. Neither the header nor its islands draw a background, so it reads the
  * same in flow and floating over content (see `FloatingHeaderLayout`, whose fade gives the icons
- * contrast). Its height matches the old flat header, so anything
- * offset by the header height still lines up. In a window's top band it takes the top bar's
- * place, like the full header. The column hosting it reserves any window-chrome corner it owns.
+ * contrast). The mobile row height comes from the window font scale, the same value the shell
+ * layout reserves for it.
+ * In a window's top band it takes the top bar's place, like the full header. The column hosting
+ * it reserves any window-chrome corner it owns.
  */
 export function CompactHeader({
   navigation,
@@ -59,8 +62,10 @@ export function CompactHeader({
   subtitle,
   loading = false,
   actions,
+  testID,
 }: CompactHeaderProps) {
   const insets = useSafeAreaInsets();
+  const { fontScale } = useViewportSnapshot();
   const inTopBand = useTopBand() !== null;
   const usesTitlebarHeight = inTopBand || inDesktopTitlebar;
   const rootStyle = useMemo(
@@ -79,10 +84,12 @@ export function CompactHeader({
     <IconButtonChromeProvider value="header-island">
       <TitlebarDragSurface style={styles.chromeContainer}>
         <WindowChromeSafeArea placement="inline">
-          <View style={rootStyle}>
+          <View style={rootStyle} testID={testID}>
             <View
               style={[
-                usesTitlebarHeight ? styles.titlebarRow : styles.row,
+                usesTitlebarHeight
+                  ? styles.titlebarRow
+                  : [styles.row, { height: compactHeaderInnerHeight(fontScale) }],
                 inDesktopTitlebar && styles.desktopTitlebarDividerSpace,
               ]}
             >
@@ -97,7 +104,7 @@ export function CompactHeader({
                   subtitle={subtitle}
                 />
               </View>
-              {actions ? <View style={styles.island}>{actions}</View> : null}
+              {actions ? <View style={styles.actionsIsland}>{actions}</View> : null}
             </View>
           </View>
         </WindowChromeSafeArea>
@@ -111,7 +118,9 @@ function CompactHeaderTitle({
   title,
   titleTestID,
   subtitle,
-}: Pick<CompactHeaderProps, "title" | "titleTestID" | "subtitle"> & { loading: boolean }) {
+}: Pick<CompactHeaderProps, "title" | "titleTestID" | "subtitle"> & {
+  loading: boolean;
+}) {
   if (loading) {
     return <View style={styles.titleSkeleton} />;
   }
@@ -163,7 +172,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
   },
   row: {
-    height: HEADER_INNER_HEIGHT_MOBILE,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -187,6 +195,12 @@ const styles = StyleSheet.create((theme) => ({
   island: {
     flexDirection: "row",
     alignItems: "center",
+  },
+  actionsIsland: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
   },
   title: {
     fontSize: theme.fontSize.base,

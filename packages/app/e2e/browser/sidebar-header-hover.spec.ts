@@ -2,12 +2,13 @@ import { expect } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 
-test("Schedules sidebar feedback preserves colors, pointer activation, and keyboard activation", async ({
+test("sidebar header row feedback preserves colors, pointer activation, and keyboard activation", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await gotoAppShell(page);
-  const button = page.getByTestId("sidebar-schedules");
+  await page.getByTestId("sidebar-settings").filter({ visible: true }).first().click();
+  const button = page.getByTestId("settings-back-to-workspace");
   await expect(button).toBeVisible();
 
   const colors = () =>
@@ -48,7 +49,7 @@ test("Schedules sidebar feedback preserves colors, pointer activation, and keybo
   }
   const mutations = await page.evaluate(() => Reflect.get(window, "__paseoNavHoverMutations")());
   console.log(
-    JSON.stringify({ action: "schedules-nav-hover", cycles: 8, attributeMutations: mutations }),
+    JSON.stringify({ action: "settings-back-hover", cycles: 8, attributeMutations: mutations }),
   );
 
   expect(mutations).toBe(0);
@@ -58,10 +59,10 @@ test("Schedules sidebar feedback preserves colors, pointer activation, and keybo
   await page.mouse.down();
   await expect.poll(async () => (await colors()).pressFill).not.toBe(hover.pressFill);
   await page.mouse.up();
-  await expect(page).toHaveURL(/\/schedules/);
+  await expect(page).not.toHaveURL(/\/settings/);
 
-  await page.goBack();
+  await page.getByTestId("sidebar-settings").filter({ visible: true }).first().click();
   await button.focus();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/schedules/);
+  await expect(page).not.toHaveURL(/\/settings/);
 });

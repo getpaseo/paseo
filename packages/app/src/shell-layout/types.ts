@@ -1,5 +1,4 @@
 import type { EdgeInsets } from "react-native-safe-area-context";
-import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
 import type {
   DesktopDivisionLayout,
   TopBand,
@@ -57,9 +56,6 @@ export interface ShellIntent {
   readonly centerMinWidth: number;
   /** Active overlay drawer when a region is not docked. */
   readonly activeOverlay: ActiveShellOverlay;
-  /** True while a pushed screen retains the leading overlay behind it. */
-  readonly leadingSuspended: boolean;
-  readonly leadingSuspendedVisible: boolean;
   readonly floatingHeaderEligible: boolean;
   readonly hasTopLeftWindowControls: boolean;
   /** True when the leading sidebar's Usage row is shown above the footer icon line. */
@@ -85,11 +81,9 @@ export interface RegionGeometry {
 
 export interface LeadingRegionGeometry extends RegionGeometry {
   readonly resizable: boolean;
-  readonly suspended: boolean;
   /** Inner width available to the footer icon line after insets and divider border. */
   readonly footerRowWidth: number;
-  readonly footerInlineActions: readonly SidebarFooterAction[];
-  readonly footerOverflowActions: readonly SidebarFooterAction[];
+  readonly footerControlSize: number;
 }
 
 export interface CenterChromeGeometry {
@@ -136,3 +130,6 @@ export interface ShellLayout {
   readonly trailing: TrailingRegionGeometry;
   readonly chromeCorners: ShellChromeCornersLayout;
 }
+
+/** Structural shell geometry without high-frequency overlay open/close state (`useEffectiveOverlay`). */
+export type ShellStructuralLayout = Omit<ShellLayout, "effectiveOverlay">;
