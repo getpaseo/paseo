@@ -173,7 +173,7 @@ test("files with URI-reserved characters in their names keep those names", async
     paths: { appCache: path.join(root, "cache"), appData: path.join(root, "data") },
   });
 
-  for (const name of ["report%20final.txt", "100%25.txt", "issue #1?.txt"]) {
+  for (const name of ["report%20final.txt", "100%25.txt", "issue #1.txt"]) {
     const file = new File(new Directory(root), name);
     file.write(name);
 
@@ -182,4 +182,6 @@ test("files with URI-reserved characters in their names keep those names", async
     // Other consumers, such as the renderer, parse `uri` as a standard file URL.
     expect(fileURLToPath(file.uri)).toBe(path.join(root, name));
   }
+  // Windows cannot create a name with `?`, so only its URI is checked.
+  expect(fileURLToPath(new File(root, "why?.txt").uri)).toBe(path.join(root, "why?.txt"));
 });

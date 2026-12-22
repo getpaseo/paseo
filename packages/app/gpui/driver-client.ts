@@ -193,22 +193,20 @@ export async function connectGpuiDriver(options: {
     return request<ClipboardImageResult>("clipboardImage");
   }
 
-  async function setClipboardImage(input: SetClipboardImageInput): Promise<void> {
-    const params = input.base64 !== undefined ? { base64: input.base64 } : { path: input.path };
-    const result = await request<{ set: boolean; error?: string }>("setClipboardImage", params);
+  async function writeClipboard(method: string, params: Record<string, unknown>): Promise<void> {
+    const result = await request<{ set: boolean; error?: string }>(method, params);
     if (!result.set) {
-      throw new Error(result.error ?? "setClipboardImage failed");
+      throw new Error(result.error ?? `${method} failed`);
     }
   }
 
-  async function setClipboardFiles({ paths, text }: SetClipboardFilesInput): Promise<void> {
-    const result = await request<{ set: boolean; error?: string }>("setClipboardFiles", {
-      paths,
-      text,
-    });
-    if (!result.set) {
-      throw new Error(result.error ?? "setClipboardFiles failed");
-    }
+  async function setClipboardImage(input: SetClipboardImageInput): Promise<void> {
+    const params = input.base64 !== undefined ? { base64: input.base64 } : { path: input.path };
+    await writeClipboard("setClipboardImage", params);
+  }
+
+  function setClipboardFiles({ paths, text }: SetClipboardFilesInput): Promise<void> {
+    return writeClipboard("setClipboardFiles", { paths, text });
   }
 
   async function openWorkspace(workspaceRow: DriverNode): Promise<void> {
