@@ -7,27 +7,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
+import { TabStrip, type TabStripProps } from "@/screens/workspace/tabs/tab-strip";
 import {
-  TabStrip,
-  type TabStripItem,
-  type TabStripProps,
-} from "@/screens/workspace/tabs/tab-strip";
-import { createTestTabPresentationResolver } from "@/screens/workspace/tabs/tab-strip-test-fixture";
+  createTestTabPresentationResolver,
+  createTestTabStripItem,
+  DEFAULT_TEST_TAB_STRIP_PROPS,
+} from "@/screens/workspace/tabs/tab-strip-test-fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const NOOP = () => {};
-const NO_MENU = () => null;
 // The strip reads no data; the shortcut hints on its buttons need the app keybindings.
 const queryClient = new QueryClient();
-
-function item(id: string, activeId: string): TabStripItem {
-  return {
-    tab: { key: id, tabId: id, kind: "new_tab", target: { kind: "new_tab" } },
-    isActive: id === activeId,
-    isClosing: false,
-  };
-}
 
 const resolveTestPresentation = createTestTabPresentationResolver();
 
@@ -50,16 +40,10 @@ async function renderStrip(ids: string[], overrides: Partial<TabStripProps> = {}
           <CoreActionsProvider>
             <PortalProvider>
               <TabStrip
-                tabs={ids.map((id) => item(id, "c"))}
+                {...DEFAULT_TEST_TAB_STRIP_PROPS}
+                tabs={ids.map((id) => createTestTabStripItem(id, id === "c"))}
                 resolvePresentation={resolveTestPresentation}
                 availableWidth={width}
-                onSelect={NOOP}
-                onClose={NOOP}
-                onReorder={NOOP}
-                renderMenu={NO_MENU}
-                renderNewTabMenu={NO_MENU}
-                focusModeEnabled={false}
-                onExitFocusMode={NOOP}
                 {...overrides}
               />
             </PortalProvider>

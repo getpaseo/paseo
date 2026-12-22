@@ -1,8 +1,42 @@
-import type { TabPresentationResolver } from "@/screens/workspace/tabs/tab-strip";
+import type {
+  TabPresentationResolver,
+  TabStripItem,
+  TabStripProps,
+} from "@/screens/workspace/tabs/tab-strip";
+
+const NOOP = () => {};
+const NO_MENU = () => null;
 
 function EmptyIcon() {
   return null;
 }
+
+export function createTestTabStripItem(id: string, isActive: boolean): TabStripItem {
+  return {
+    tab: { key: id, tabId: id, kind: "new_tab", target: { kind: "new_tab" } },
+    isActive,
+    isClosing: false,
+  };
+}
+
+export const DEFAULT_TEST_TAB_STRIP_PROPS = {
+  onSelect: NOOP,
+  onClose: NOOP,
+  onReorder: NOOP,
+  renderMenu: NO_MENU,
+  renderNewTabMenu: NO_MENU,
+  focusModeEnabled: false,
+  onExitFocusMode: NOOP,
+} satisfies Pick<
+  TabStripProps,
+  | "onSelect"
+  | "onClose"
+  | "onReorder"
+  | "renderMenu"
+  | "renderNewTabMenu"
+  | "focusModeEnabled"
+  | "onExitFocusMode"
+>;
 
 export function createTestTabPresentationResolver(
   labels: Record<string, string> = {},

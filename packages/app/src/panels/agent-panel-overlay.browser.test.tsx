@@ -19,7 +19,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { createTestIdleAgent } from "@/test/agent";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 import { testPane } from "@/test/pane";
-import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
+import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
@@ -42,22 +42,6 @@ const PANE_FOCUS_VALUE = {
   isPaneFocused: true,
   isInteractive: true,
   focusPane: NOOP,
-};
-
-const PENDING_TIMELINE: ViewedTimelineOwner = {
-  getAgentTimelineStatus: () => "pending",
-  getAgentTimelineError: () => null,
-  subscribe: () => NOOP,
-  replaceVisibleAgentIds: NOOP,
-  replaceOpenTabAgentIds: NOOP,
-  retryVisibleAgentTimeline: NOOP,
-  setActive: NOOP,
-  setConnected: NOOP,
-  recoverGap: NOOP,
-  dispose: NOOP,
-  applyTimelineResponse: () => "discarded",
-  applyStreamEvent: NOOP,
-  flushStreamAgent: NOOP,
 };
 
 function makeAgent() {
@@ -102,7 +86,7 @@ beforeEach(async () => {
     version: "0.22.3",
     features: { providersSnapshot: true },
   });
-  store.setViewedTimelineSync(SERVER_ID, PENDING_TIMELINE);
+  store.setViewedTimelineSync(SERVER_ID, PENDING_VIEWED_TIMELINE);
   store.markAgentHistorySynchronized(SERVER_ID, AGENT_ID);
 
   container = document.createElement("div");

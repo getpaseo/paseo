@@ -11,8 +11,12 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
-import { TabStrip, type TabStripItem } from "@/screens/workspace/tabs/tab-strip";
-import { createTestTabPresentationResolver } from "@/screens/workspace/tabs/tab-strip-test-fixture";
+import { TabStrip } from "@/screens/workspace/tabs/tab-strip";
+import {
+  createTestTabPresentationResolver,
+  createTestTabStripItem,
+  DEFAULT_TEST_TAB_STRIP_PROPS,
+} from "@/screens/workspace/tabs/tab-strip-test-fixture";
 import { WorkspaceTabs, type WorkspaceTabsProps } from "@/screens/workspace/tabs/workspace-tabs";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
@@ -28,7 +32,6 @@ import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const NOOP = () => {};
-const NO_MENU = () => null;
 const SERVER_ID = "srv-tabs-commit1";
 const WORKSPACE = workspaceRef(SERVER_ID, "ws-commit1");
 
@@ -97,14 +100,6 @@ function Commit1Probe({
     }
   }, [capture, target]);
   return null;
-}
-
-function makeStripItem(id: string, isActive: boolean): TabStripItem {
-  return {
-    tab: { key: id, tabId: id, kind: "new_tab", target: { kind: "new_tab" } },
-    isActive,
-    isClosing: false,
-  };
 }
 
 let container: HTMLDivElement | null = null;
@@ -240,7 +235,11 @@ describe("Workspace tab bar Commit 1 rendering (zero blank frames)", () => {
 
   it("renders all TabStrip chips with real titles on Commit 1 in both fitting and overflowing widths without onLayout measurements", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const items = [makeStripItem("a", true), makeStripItem("b", false), makeStripItem("c", false)];
+    const items = [
+      createTestTabStripItem("a", true),
+      createTestTabStripItem("b", false),
+      createTestTabStripItem("c", false),
+    ];
     const resolvePresentation = createTestTabPresentationResolver({
       a: "Alpha",
       b: "Beta",
@@ -257,16 +256,10 @@ describe("Workspace tab bar Commit 1 rendering (zero blank frames)", () => {
           <StripTestProviders queryClient={queryClient}>
             <Commit1Probe capture={commit1} target={container} />
             <TabStrip
+              {...DEFAULT_TEST_TAB_STRIP_PROPS}
               tabs={items}
               resolvePresentation={resolvePresentation}
               availableWidth={availableWidth}
-              onSelect={NOOP}
-              onClose={NOOP}
-              onReorder={NOOP}
-              renderMenu={NO_MENU}
-              renderNewTabMenu={NO_MENU}
-              focusModeEnabled={false}
-              onExitFocusMode={NOOP}
             />
           </StripTestProviders>,
         );
