@@ -1240,6 +1240,75 @@ describe("paseo daemon bootstrap", () => {
     expect(stored.filter((record) => record.resumeOnStartup)).toHaveLength(2);
   });
 
+  test.each(["a failed start", "stop"] as const)(
+    "%s leaves no Git command queued or running",
+    async (ending) => {
+      const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-git-teardown-"));
+      onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true }));
+      const paseoHome = path.join(paseoHomeRoot, ".paseo");
+      const createdAt = "2026-07-31T00:00:00.000Z";
+      // A stored agent gives startup a project, whose checkout it then reads in the background.
+      await withHomeAgentStorage(paseoHome, (storage) =>
+        storage.upsert(
+          parseStoredAgentRecord({
+            id: randomUUID(),
+            provider: "codex",
+            cwd: paseoHomeRoot,
+            createdAt,
+            updatedAt: createdAt,
+          }),
+        ),
+      );
+      const gitCommands = () => {
+        const { active, pending } = snapshotGitCommandRuntimeMetrics();
+        return { active, pending };
+      };
+      await vi.waitFor(() => expect(gitCommands()).toEqual({ active: 0, pending: 0 }));
+      onTestFinished(() => configureGitProcessPolicy(DEFAULT_GIT_PROCESS_POLICY));
+      const speech = createSpeechService({ logger: pino({ level: "silent" }) });
+      const daemon = await createPaseoDaemon(
+        {
+          listen: "127.0.0.1:0",
+          paseoHome,
+          corsAllowedOrigins: [],
+          mcpEnabled: false,
+          agentClients: createTestAgentClients(),
+          agentStoragePath: path.join(paseoHome, "agents"),
+          relayEnabled: false,
+          appBaseUrl: "https://app.paseo.sh",
+          // One command a second, so the background read is still queued when the daemon ends.
+          git: { maxProcessConcurrency: 1, maxProcessesPerSecond: 1 },
+        },
+        pino({ level: "silent" }),
+        {
+          builtinPlugins: new BuiltinPluginLoader(undefined, []),
+          lazyTerminalWorker: true,
+          speechService:
+            ending === "stop"
+              ? speech
+              : {
+                  ...speech,
+                  start: () => {
+                    throw new Error("speech failed to start");
+                  },
+                },
+        },
+      );
+      onTestFinished(async () => {
+        await Promise.allSettled([daemon.stop()]);
+      });
+
+      if (ending === "stop") {
+        await daemon.start();
+        await daemon.stop();
+      } else {
+        await expect(daemon.start()).rejects.toThrow("speech failed to start");
+      }
+
+      expect(gitCommands()).toEqual({ active: 0, pending: 0 });
+    },
+  );
+
   test("stops new connections and agent registrations before closing agents", async () => {
     const shutdown = await beginDaemonShutdownWithAgentClosing();
     try {
@@ -1892,7 +1961,6 @@ test.each(["reject", "stall"] as const)(
       },
     });
     const handle = await createTestPaseoDaemon({ agentClients: { claude, codex: peers.codex } });
-    let stopped = false;
     let run: Promise<unknown> | undefined;
     let peerRun: Promise<unknown> | undefined;
     try {
@@ -1913,7 +1981,6 @@ test.each(["reject", "stall"] as const)(
       await peerReady;
       armed = true;
       await handle.daemon.stop();
-      stopped = true;
       // Windows taskkill is forceful on the first signal; POSIX escalates after SIGTERM.
       expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true);
       expect((await handle.daemon.agentStorage.get(agent.id))?.lastStatus).toBe("closed");
@@ -1926,10 +1993,8 @@ test.each(["reject", "stall"] as const)(
         child.kill("SIGKILL");
         await exited;
       }
-      if (!stopped) await handle.daemon.stop();
+      await handle.close();
       await Promise.all([run, peerRun]);
-      await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
-      await rm(handle.workDir, { recursive: true, force: true });
     }
   },
   30_000,

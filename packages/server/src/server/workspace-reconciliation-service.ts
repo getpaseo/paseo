@@ -176,7 +176,7 @@ export class WorkspaceReconciliationService {
   private debounceTimer: ReconciliationTimer | null = null;
   private disposed = false;
   private started = false;
-  private reconciling = false;
+  private activePass: Promise<void> | null = null;
   // Watched roots whose `.git` changed since the last observed pass. A metadata
   // pass reads only these; the periodic full pass covers everything else.
   private readonly changedRoots = new Set<string>();
@@ -242,7 +242,11 @@ export class WorkspaceReconciliationService {
     this.rescanTimer.unref?.();
   }
 
-  dispose(): void {
+  /**
+   * Stops reconciliation. Resolves once the pass under way has ended, so no Git command it started
+   * still holds a project directory open.
+   */
+  async dispose(): Promise<void> {
     this.disposed = true;
     this.wakeInspectionWaiters();
     this.unsubscribeRegistry?.();
@@ -253,6 +257,7 @@ export class WorkspaceReconciliationService {
     if (this.debounceTimer) this.clock.clearTimeout(this.debounceTimer);
     for (const { watcher } of this.watchers) watcher.close();
     this.watchers.length = 0;
+    await this.activePass;
   }
 
   /**
@@ -498,6 +503,7 @@ export class WorkspaceReconciliationService {
             ),
           );
         } catch (error) {
+          if (this.disposed) return;
           this.logger.warn(
             { err: error, rootPath },
             "Skipped workspace reconciliation after Git read failed",
@@ -549,6 +555,7 @@ export class WorkspaceReconciliationService {
             fields,
           });
         } catch (error) {
+          if (this.disposed) return;
           this.logger.warn(
             { err: error, workspaceId: workspace.workspaceId, cwd: workspace.cwd },
             "Skipped unowned workspace reconciliation after Git read failed",
@@ -737,7 +744,7 @@ export class WorkspaceReconciliationService {
     mode: "metadata" | "full" = "metadata",
   ): Promise<void> {
     if (this.disposed) return;
-    if (this.reconciling) {
+    if (this.activePass) {
       if (mode === "full" || this.reconcileQueuedMode === null) {
         this.reconcileQueuedMode = mode;
       }
@@ -748,7 +755,11 @@ export class WorkspaceReconciliationService {
     const rootPaths = [...this.changedRoots];
     this.changedRoots.clear();
     if (mode === "metadata" && rootPaths.length === 0) return;
-    this.reconciling = true;
+    this.activePass = this.runObservedPass(mode, rootPaths);
+    await this.activePass;
+  }
+
+  private async runObservedPass(mode: "metadata" | "full", rootPaths: string[]): Promise<void> {
     try {
       await this.syncRootWatches();
       const result =
@@ -761,7 +772,7 @@ export class WorkspaceReconciliationService {
         this.logger.warn({ err: error }, "Workspace reconciliation failed");
       }
     } finally {
-      this.reconciling = false;
+      this.activePass = null;
       if (this.reconcileQueuedMode) {
         const queuedMode = this.reconcileQueuedMode;
         this.reconcileQueuedMode = null;
@@ -805,6 +816,8 @@ export class WorkspaceReconciliationService {
         mainRepoRoot: null,
       };
     }
+    // Reads still queued behind the concurrency limit when dispose arrives must not start.
+    if (this.disposed) throw new Error("Workspace reconciliation is disposed");
     // Reconciliation converges in the background; it must not queue ahead of
     // Git work a user is waiting for.
     return this.workspaceGitService.getCheckout(cwd, { priority: "background", readSession });

@@ -12,7 +12,7 @@ import {
 } from "./test-fixtures/reconciliation-registries.js";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type pino from "pino";
-import { afterAll, beforeAll, afterEach, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, afterEach, describe, expect, test, vi } from "vitest";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
@@ -906,6 +906,55 @@ describe("WorkspaceReconciliationService", () => {
     expect(reads.map((read) => read.cwd).sort()).toEqual([projectRoot, ...siblingCwds].sort());
     expect(new Set(reads.map((read) => read.priority))).toEqual(new Set(["background"]));
     expect(maxInFlight).toBe(4);
+  });
+
+  test("dispose resolves after the Git reads under way and starts no more", async () => {
+    const { projects, projectRegistry, workspaceRegistry } = createTestRegistries();
+    for (let index = 0; index < 6; index++) {
+      projects.set(
+        `p${index}`,
+        createPersistedProjectRecord({
+          projectId: `p${index}`,
+          rootPath: `/reconcile/dispose/${index}`,
+          kind: "non_git",
+          displayName: `project-${index}`,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }),
+      );
+    }
+    const reads: string[] = [];
+    const released = deferred();
+    const { logger, warnRecords } = createCapturingLogger();
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger,
+      inspectDirectory: async () => "directory",
+      workspaceGitService: {
+        async getCheckout(cwd) {
+          reads.push(cwd);
+          await released.promise;
+          return createCheckout(cwd);
+        },
+      },
+    });
+    const pass = service.reconcileNow();
+    await vi.waitFor(() => expect(reads).toHaveLength(4));
+
+    let disposed = false;
+    const disposal = Promise.resolve(service.dispose()).then(() => {
+      disposed = true;
+      return;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(disposed).toBe(false);
+    released.resolve();
+    await disposal;
+
+    expect(reads).toHaveLength(4);
+    expect(warnRecords).toEqual([]);
+    await pass;
   });
 
   test("deduplicates equivalent project and workspace paths across legacy duplicate projects", async () => {
