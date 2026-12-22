@@ -604,7 +604,8 @@ test("opening a queued agent does not lose its resume", async () => {
   const daemon = await restartWithQueuedAgent();
 
   await daemon.load();
-  expect((await daemon.agentStorage.get(daemon.queuedId))?.resumeOnStartup).toBe(false);
+  // Opening ran no turn, so a crash now still owes the resume.
+  expect((await daemon.agentStorage.get(daemon.queuedId))?.resumeOnStartup).toBe(true);
   await daemon.drain();
 
   expect(daemon.resumed.sort()).toEqual([daemon.blockerId, daemon.queuedId].sort());

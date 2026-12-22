@@ -82,8 +82,7 @@ export function createRestartRecovery(deps: Dependencies) {
   }
   const slots = pLimit(deps.concurrency ?? DEFAULT_CONCURRENCY);
   const leases = new Set<NodeJS.Timeout>();
-  // Candidates are chosen at startup. The intent is kept here because loading an agent that is
-  // still waiting clears its flag on disk.
+  // Candidates are chosen at startup and held here until each resume is sent or abandoned.
   const pending = new Map<string, PendingResume>();
   // Dropped resumes still being cleared, so a second Stop or archive waits for the same write.
   const clearing = new Map<string, Promise<void>>();
