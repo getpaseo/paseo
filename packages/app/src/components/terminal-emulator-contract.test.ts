@@ -16,10 +16,11 @@ function typeDependencies(entry: string): string[] {
     },
   });
   if (!config) throw new Error("Cannot read the app tsconfig");
-  return ts
-    .createProgram([path.join(APP, entry)], config.options)
-    .getSourceFiles()
-    .map((file) => path.resolve(file.fileName));
+  const root = path.join(APP, entry);
+  const program = ts.createProgram([root], config.options);
+  // TypeScript drops a missing root without throwing, which would leave nothing to check.
+  if (!program.getSourceFile(root)) throw new Error(`Cannot load ${entry}`);
+  return program.getSourceFiles().map((file) => path.resolve(file.fileName));
 }
 
 function xtermDependencies(entry: string): string[] {
@@ -33,8 +34,8 @@ test("the terminal emulator contract never reaches xterm or the xterm runtime", 
 }, 60_000);
 
 // Positive control: an empty result above only counts if the same check can find xterm.
-test("the same check finds xterm behind the web emulator", () => {
-  const found = xtermDependencies("src/components/terminal-emulator.tsx");
+test("the same check finds xterm when a file imports it", () => {
+  const found = xtermDependencies("src/components/terminal-emulator-contract.fixtures.ts");
 
   expect(found).toContain(XTERM_RUNTIME);
   expect(found.some((file) => file.includes(XTERM_PACKAGES))).toBe(true);
