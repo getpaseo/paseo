@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { realpathSync } from "node:fs";
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve as resolvePath } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { z } from "zod";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -264,11 +264,7 @@ function buildAgentManagerSpies() {
       permission: null,
       lastMessage: null,
     }),
-    assertSettingsMutationAllowedDuringSwitch: vi.fn(),
-    setAgentMode: vi.fn().mockResolvedValue(undefined),
-    setAgentModel: vi.fn().mockResolvedValue(undefined),
-    setAgentThinkingOption: vi.fn().mockResolvedValue(undefined),
-    setAgentOptions: vi.fn().mockResolvedValue(undefined),
+    applyAgentConfig: vi.fn().mockResolvedValue(null),
     setLabels: vi.fn().mockResolvedValue(undefined),
     setTitle: vi.fn().mockResolvedValue(undefined),
     updateAgentMetadata: vi.fn().mockResolvedValue(undefined),
@@ -283,7 +279,7 @@ function buildAgentManagerSpies() {
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
-    resumeAgentFromPersistence: vi.fn(),
+    loadAgentFromRecord: vi.fn(),
     hasStoredHistory: vi.fn().mockResolvedValue(false),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
@@ -291,6 +287,7 @@ function buildAgentManagerSpies() {
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     resolveCapabilitiesFor: () => null,
     ensureAgentInitialized: createTestEnsureAgentInitialized(getAgent),
+    ensureInteractiveSession: vi.fn(async (agentId: string) => getAgent(agentId)),
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
     hasPendingTurnWork: vi.fn().mockReturnValue(false),
@@ -1757,6 +1754,54 @@ describe("create_agent MCP tool", () => {
     workspace: { kind: "existing" as const, workspaceId, ...(cwd ? { cwd } : {}) },
   });
   const ensureWorkspaceForCreate = async () => "workspace-created";
+
+  it("advertises the provider/model format without recommending a fixed model", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      ensureWorkspaceForCreate,
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+
+    try {
+      const { tools } = await client.listTools();
+      const createAgent = tools.find((tool) => tool.name === "create_agent");
+      expect(createAgent).toMatchObject({
+        description: expect.stringContaining("<provider>/<model>"),
+        inputSchema: {
+          properties: {
+            provider: { description: expect.stringContaining("<provider>/<model>") },
+          },
+          required: expect.arrayContaining(["provider"]),
+        },
+      });
+      expect(createAgent?.description).not.toContain("gpt-5.4");
+      expect(JSON.stringify(createAgent?.inputSchema.properties?.provider)).not.toContain(
+        "list_models",
+      );
+      expect(JSON.stringify(createAgent?.inputSchema.properties?.provider)).not.toContain(
+        "gpt-5.4",
+      );
+
+      for (const provider of ["codex", "codex/"]) {
+        const result = await client.callTool({
+          name: "create_agent",
+          arguments: { title: "Test worker", provider, initialPrompt: "Reply OK." },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.content).toEqual([
+          { type: "text", text: expect.stringContaining("<provider>/<model>") },
+        ]);
+        expect(JSON.stringify(result.content)).not.toContain("gpt-5.4");
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 
   it("requires a concise title no longer than 60 characters", async () => {
     const { agentManager, agentStorage } = createTestDeps();
@@ -3881,8 +3926,7 @@ describe("create_agent MCP tool", () => {
         targetAgentId: "remote-agent",
         targetServerId: "srv_remote",
         boundToParent: false,
-        initiallyActive: false,
-        awaitingInitialRun: false,
+        initialState: { kind: "created" },
       });
 
       const response = await invokeToolWithParsedInput(
@@ -6763,10 +6807,13 @@ describe("update_agent MCP tool", () => {
 
     const response = await tool.handler(input);
 
-    expect(spies.agentManager.setAgentMode).toHaveBeenCalledWith("agent-1", "full-access");
-    expect(spies.agentManager.setAgentModel).toHaveBeenCalledWith("agent-1", "gpt-5.4");
-    expect(spies.agentManager.setAgentThinkingOption).toHaveBeenCalledWith("agent-1", "high");
-    expect(spies.agentManager.setAgentOptions).toHaveBeenCalledWith("agent-1", { fast_mode: true });
+    expect(spies.agentManager.applyAgentConfig).toHaveBeenCalledTimes(1);
+    expect(spies.agentManager.applyAgentConfig).toHaveBeenCalledWith("agent-1", {
+      modelId: "gpt-5.4",
+      modeId: "full-access",
+      thinkingOptionId: "high",
+      options: { fast_mode: true },
+    });
     expect(spies.agentManager.updateAgentMetadata).toHaveBeenCalledWith("agent-1", {
       title: "Updated agent",
       labels: { role: "worker" },
@@ -6788,45 +6835,13 @@ describe("update_agent MCP tool", () => {
 
     expect(response.structuredContent).toEqual({ success: true });
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentModel).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentThinkingOption).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentOptions).not.toHaveBeenCalled();
-  });
-
-  it("rejects settings during a provider switch before resuming or applying them", async () => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.assertSettingsMutationAllowedDuringSwitch.mockImplementation(() => {
-      throw new Error("Cannot update settings while agent agent-1 is switching providers");
-    });
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      providerSnapshotManager: createOpenCodeManager().manager,
-      logger,
-    });
-
-    await expect(
-      registeredTool(server, "update_agent").handler({
-        agentId: "agent-1",
-        settings: { modeId: "full-access" },
-      }),
-    ).rejects.toThrow("switching providers");
-    await expect(
-      registeredTool(server, "set_agent_mode").handler({
-        agentId: "agent-1",
-        modeId: "full-access",
-      }),
-    ).rejects.toThrow("switching providers");
-
-    expect(spies.agentManager.resumeAgentFromPersistence).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
+    expect(spies.agentManager.applyAgentConfig).not.toHaveBeenCalled();
   });
 
   it("does not update metadata when runtime settings fail", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockReturnValue(createManagedAgent({ id: "agent-1" }));
-    spies.agentManager.setAgentOptions.mockRejectedValue(new Error("unsupported feature"));
+    spies.agentManager.applyAgentConfig.mockRejectedValue(new Error("unsupported feature"));
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,
@@ -7239,6 +7254,65 @@ describe("update_workspace MCP tool", () => {
 
     expect(stub.updatedRecords).toEqual([]);
     expect(emittedWorkspaceIds).toEqual([]);
+  });
+});
+
+describe("schedule working directories", () => {
+  const cases = [
+    ["packages/api", resolvePath(REPO_CWD, "packages/api")],
+    ["~/notes", join(homedir(), "notes")],
+    ["~", homedir()],
+    [REPO_CWD, REPO_CWD],
+  ];
+
+  async function setup() {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const caller = createManagedAgent({
+      provider: "opencode",
+      cwd: REPO_CWD,
+      currentModeId: "build",
+      config: { title: "Parent agent", model: "openai/gpt-5.5" },
+    });
+    spies.agentManager.getAgent.mockReturnValue(caller);
+    const stored = createStoredSchedule({
+      prompt: "say hello",
+      cadence: { type: "every", everyMs: 300000 },
+      target: { type: "new-agent", config: { provider: "opencode", cwd: REPO_CWD } },
+    });
+    let patch: UpdateScheduleInput | undefined;
+    const service: Pick<ScheduleService, "createOrReplace" | "inspect" | "update"> = {
+      createOrReplace: async (input) => createStoredSchedule(input),
+      inspect: async () => stored,
+      update: async (input) => {
+        patch = input;
+        return stored;
+      },
+    };
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: service as ScheduleService,
+      callerAgentId: caller.id,
+      logger: createTestLogger(),
+    });
+    return { server, getPatch: () => patch };
+  }
+
+  it.each(cases)("creates a schedule with cwd %s", async (cwd, expected) => {
+    const { server } = await setup();
+    const response = await registeredTool(server, "create_schedule").handler({
+      prompt: "say hello",
+      cron: "*/5 * * * *",
+      cwd,
+    });
+    expect(response.structuredContent.target).toMatchObject({ config: { cwd: expected } });
+  });
+
+  it.each(cases)("updates a schedule with cwd %s", async (cwd, expected) => {
+    const { server, getPatch } = await setup();
+    await registeredTool(server, "update_schedule").handler({ id: "schedule-1", cwd });
+    expect(getPatch()).toEqual({ id: "schedule-1", newAgentConfig: { cwd: expected } });
   });
 });
 
@@ -7868,7 +7942,7 @@ describe("update_schedule MCP tool", () => {
       id: "schedule-1",
       provider: "codex/gpt-5.4",
       mode: "full-access",
-      cwd: "/home/user/project",
+      cwd: REPO_CWD,
       expiresIn: "1h",
     });
 
@@ -7879,7 +7953,7 @@ describe("update_schedule MCP tool", () => {
         provider: "codex",
         model: "gpt-5.4",
         modeId: "full-access",
-        cwd: "/home/user/project",
+        cwd: REPO_CWD,
       },
     });
     expect(updateInput?.expiresAt).toEqual(expect.any(String));
@@ -9258,7 +9332,7 @@ describe("agent snapshot MCP serialization", () => {
     let resumed = false;
     spies.agentManager.getAgent.mockImplementation(() => (resumed ? snapshot : null));
     spies.agentStorage.get.mockResolvedValue(record);
-    spies.agentManager.resumeAgentFromPersistence.mockImplementation(async () => {
+    spies.agentManager.loadAgentFromRecord.mockImplementation(async () => {
       resumed = true;
       return snapshot;
     });
@@ -9286,7 +9360,7 @@ describe("agent snapshot MCP serialization", () => {
         currentModeId: "default",
       }),
     );
-    expect(spies.agentManager.resumeAgentFromPersistence).toHaveBeenCalled();
+    expect(spies.agentManager.loadAgentFromRecord).toHaveBeenCalled();
   });
 
   it("reads get_agent_activity from stored history without resuming the provider", async () => {
@@ -9315,7 +9389,7 @@ describe("agent snapshot MCP serialization", () => {
         currentModeId: "plan",
       }),
     );
-    expect(spies.agentManager.resumeAgentFromPersistence).not.toHaveBeenCalled();
+    expect(spies.agentManager.loadAgentFromRecord).not.toHaveBeenCalled();
   });
 
   it("get_agent_activity limit counts projected messages, not raw deltas", async () => {

@@ -6166,7 +6166,6 @@ describe("agent config setters", () => {
     return {
       waitForAgentClose: vi.fn().mockResolvedValue(undefined),
       getAgent: vi.fn(() => ({ id: "agent-1" })),
-      assertSettingsMutationAllowedDuringSwitch: vi.fn(),
       waitForProviderSwitchUnlessAborted: vi.fn(async () => undefined),
       ...overrides,
     };
@@ -6177,7 +6176,7 @@ describe("agent config setters", () => {
     const notice = { type: "info", message: "Switched to plan mode" } as const;
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ setAgentMode: vi.fn().mockResolvedValue(notice) }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(notice) }),
     });
 
     await session.handleMessage({
@@ -6206,7 +6205,7 @@ describe("agent config setters", () => {
     const session = createSessionForTest({
       messages,
       agentManager: liveAgentManager({
-        setAgentMode: vi.fn().mockRejectedValue(new Error("mode boom")),
+        applyAgentConfig: vi.fn().mockRejectedValue(new Error("mode boom")),
       }),
     });
 
@@ -6242,7 +6241,7 @@ describe("agent config setters", () => {
     const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ setAgentModel: vi.fn().mockResolvedValue(undefined) }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(null) }),
     });
 
     await session.handleMessage({
@@ -6265,7 +6264,7 @@ describe("agent config setters", () => {
     const session = createSessionForTest({
       messages,
       agentManager: liveAgentManager({
-        setAgentModel: vi.fn().mockRejectedValue(new Error("model boom")),
+        applyAgentConfig: vi.fn().mockRejectedValue(new Error("model boom")),
       }),
     });
 
@@ -6301,7 +6300,7 @@ describe("agent config setters", () => {
     const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ setAgentOptions: vi.fn().mockResolvedValue(undefined) }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(null) }),
     });
 
     await session.handleMessage({
@@ -6325,7 +6324,7 @@ describe("agent config setters", () => {
     const session = createSessionForTest({
       messages,
       agentManager: liveAgentManager({
-        setAgentOptions: vi.fn().mockRejectedValue(new Error("feature boom")),
+        applyAgentConfig: vi.fn().mockRejectedValue(new Error("feature boom")),
       }),
     });
 
@@ -6363,9 +6362,7 @@ describe("agent config setters", () => {
     const notice = { type: "warning", message: "Thinking budget reduced" } as const;
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({
-        setAgentThinkingOption: vi.fn().mockResolvedValue(notice),
-      }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(notice) }),
     });
 
     await session.handleMessage({
@@ -6394,7 +6391,7 @@ describe("agent config setters", () => {
     const session = createSessionForTest({
       messages,
       agentManager: liveAgentManager({
-        setAgentThinkingOption: vi.fn().mockRejectedValue(new Error("thinking boom")),
+        applyAgentConfig: vi.fn().mockRejectedValue(new Error("thinking boom")),
       }),
     });
 
@@ -6841,7 +6838,7 @@ test("projects dormant heartbeat counts in directory snapshots and live updates"
 
 test("reports an unavailable inventory for a stored agent without loading it", async () => {
   const messages: SessionOutboundMessage[] = [];
-  const resumeAgentFromPersistence = vi.fn();
+  const loadAgentFromRecord = vi.fn();
   const createAgent = vi.fn();
   const listAgentBackgroundWork = vi.fn(() => []);
   const session = createSessionForTest({
@@ -6850,7 +6847,7 @@ test("reports an unavailable inventory for a stored agent without loading it", a
       waitForAgentClose: vi.fn().mockResolvedValue(undefined),
       getAgent: () => undefined,
       getRegisteredProviderIds: vi.fn(() => ["claude"]),
-      resumeAgentFromPersistence,
+      loadAgentFromRecord,
       createAgent,
       listAgentBackgroundWork,
     },
@@ -6881,7 +6878,7 @@ test("reports an unavailable inventory for a stored agent without loading it", a
       error: "Background work inventory is unavailable",
     },
   });
-  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+  expect(loadAgentFromRecord).not.toHaveBeenCalled();
   expect(createAgent).not.toHaveBeenCalled();
   expect(listAgentBackgroundWork).not.toHaveBeenCalled();
 });
@@ -6911,7 +6908,7 @@ test.each([
       waitForAgentClose: vi.fn().mockResolvedValue(undefined),
       getAgent: () => undefined,
       getRegisteredProviderIds: vi.fn(() => ["codex"]),
-      resumeAgentFromPersistence: vi.fn(),
+      loadAgentFromRecord: vi.fn(),
       createAgent: vi.fn(),
       subscribe: (callback: (event: AgentManagerEvent) => void) => {
         listener = callback;
@@ -7491,7 +7488,7 @@ test("archived agent returns empty commands with zero wake even with lastCommand
     archivedAt: "2026-01-01T00:00:00.000Z",
     persistence: { provider: "claude", sessionId: "session-archived" },
   });
-  const resumeAgentFromPersistence = vi.fn();
+  const loadAgentFromRecord = vi.fn();
   const queryLiveAgentCommands = vi.fn(async () => ({
     kind: "commands" as const,
     commands: [{ name: "should-not-run", description: "Nope", argumentHint: "" }],
@@ -7503,7 +7500,7 @@ test("archived agent returns empty commands with zero wake even with lastCommand
       getAgent: () => undefined,
       getRegisteredProviderIds: () => ["claude"],
       queryLiveAgentCommands,
-      resumeAgentFromPersistence,
+      loadAgentFromRecord,
     },
     agentStorage: { get: async () => record },
   });
@@ -7523,7 +7520,7 @@ test("archived agent returns empty commands with zero wake even with lastCommand
     },
   });
   expect(queryLiveAgentCommands).not.toHaveBeenCalled();
-  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+  expect(loadAgentFromRecord).not.toHaveBeenCalled();
 });
 
 describe("non-agent activeTurnBehavior queue in Session", () => {
@@ -8617,7 +8614,7 @@ describe("session agent_update and agent_stream ordering", () => {
         effectiveOptionsFor: () => ({}),
         waitForAgentClose: async () => undefined,
         reconcilePendingProviderSwitch: async () => undefined,
-        resumeAgentFromPersistence: async () => preArchiveSnapshot,
+        loadAgentFromRecord: async () => preArchiveSnapshot,
         getAgent: (id: string) => (id === storedRecord.id ? liveAgent : null),
         hasStoredHistory: async () => true,
         reloadAgentSession: async () => preArchiveSnapshot,
@@ -8956,7 +8953,7 @@ describe("session agent_update and agent_stream ordering", () => {
         effectiveOptionsFor: () => ({}),
         waitForAgentClose: async () => undefined,
         reconcilePendingProviderSwitch: async () => undefined,
-        resumeAgentFromPersistence: async () => makeRaceManagedAgent(storedRecord),
+        loadAgentFromRecord: async () => makeRaceManagedAgent(storedRecord),
         unarchiveSnapshot: async () => false,
         notifyAgentState: () => {},
         hasStoredHistory: async () => true,

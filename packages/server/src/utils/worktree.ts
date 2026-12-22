@@ -39,7 +39,7 @@ import {
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { resolveManagedWorkspaceScopeAsync } from "./managed-workspace.js";
-import { getCurrentBranch } from "./checkout-git.js";
+import { getCurrentBranch, isValidGitBranchName } from "./checkout-git.js";
 import { isSyntheticPrRemote, sortGitRemoteNames } from "../git-metadata/index.js";
 import {
   resolveBaseRefBranch,
@@ -3094,12 +3094,7 @@ async function configureWorktreeTrackingRemote(options: {
 }
 
 async function validateGitBranchName(cwd: string, branchName: string): Promise<void> {
-  const result = await runGitCommand(["check-ref-format", "--branch", branchName], {
-    cwd,
-    timeout: 30_000,
-    acceptExitCodes: [0, 1, 128],
-  });
-  if (result.exitCode !== 0) {
+  if (!(await isValidGitBranchName(cwd, branchName))) {
     throw new InvalidGitBranchNameError(branchName);
   }
 }
