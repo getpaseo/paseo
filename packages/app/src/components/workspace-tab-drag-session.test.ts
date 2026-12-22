@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceLayout } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
+import { followDrags } from "./gpui-drag-follow";
 import {
-  applyWorkspaceTabDrop,
-  previewWorkspaceTabDrop,
+  createWorkspaceTabDragSession,
   type WorkspaceTabDragContextInput,
+  type WorkspaceTabDropRects,
 } from "./workspace-tab-drag-session";
 
 function fileTab(tabId: string): WorkspaceTab {
@@ -47,16 +48,23 @@ function createDrag(overrides: Partial<WorkspaceTabDragContextInput> = {}) {
     onSplitPane: (input) => calls.push({ split: input }),
     ...overrides,
   };
-  function dragAndDrop(input: Parameters<typeof previewWorkspaceTabDrop>[1]) {
-    const preview = previewWorkspaceTabDrop(context, input);
-    applyWorkspaceTabDrop(context, { active: input.active, over: input.over, preview });
-    return preview;
+  const session = createWorkspaceTabDragSession(() => context);
+  /** One hover and a release in the same turn, as a drop with no render in between. */
+  function dragAndDrop(input: { active: unknown; over: unknown; rects: WorkspaceTabDropRects }) {
+    session.start(input.active);
+    session.hover(input.over, input.rects);
+    const { dropPreview, tabDropPreview } = session.getSnapshot();
+    session.release(input.over);
+    return { pane: dropPreview, tab: tabDropPreview };
   }
-  return { calls, dragAndDrop };
+  return { calls, session, dragAndDrop };
 }
 
 const tabA = { kind: "workspace-tab", paneId: "left", tabId: "a" };
 const rightPane = { kind: "split-pane-drop", paneId: "right" };
+const IDLE = { activeDragTabId: null, dropPreview: null, tabDropPreview: null };
+const rightEdge = { activeRect: pointer(1190, 300), overRect: PANE_RECT };
+const middle = { activeRect: pointer(900, 300), overRect: PANE_RECT };
 
 describe("dragging a workspace tab", () => {
   it("splits the pane when the tab is dropped near its edge", () => {
@@ -128,6 +136,106 @@ describe("dragging a workspace tab", () => {
     });
 
     expect(preview).toEqual({ pane: null, tab: null });
+    expect(calls).toEqual([]);
+  });
+
+  it("drops on the last position hovered", () => {
+    const { calls, session } = createDrag();
+
+    session.start(tabA);
+    session.hover(rightPane, middle);
+    session.hover(rightPane, rightEdge);
+    session.release(rightPane);
+
+    expect(calls).toEqual([{ split: { tabId: "a", targetPaneId: "right", position: "right" } }]);
+    expect(session.getSnapshot()).toEqual(IDLE);
+  });
+
+  it("drops where it is released when the release says where that is", () => {
+    const { calls, session } = createDrag();
+
+    session.start(tabA);
+    session.hover(rightPane, middle);
+    session.release(rightPane, rightEdge);
+
+    expect(calls).toEqual([{ split: { tabId: "a", targetPaneId: "right", position: "right" } }]);
+  });
+
+  it("leaves the layout alone when the drag is cancelled", () => {
+    const { calls, session } = createDrag();
+
+    session.start(tabA);
+    session.hover(rightPane, rightEdge);
+    session.cancel();
+    session.release(rightPane);
+
+    expect(session.getSnapshot()).toEqual(IDLE);
+    expect(calls).toEqual([]);
+  });
+
+  it("lands a drop that is reported after the drag ended", () => {
+    const { calls, session } = createDrag();
+
+    session.start(tabA);
+    session.cancel();
+    session.release(rightPane, middle);
+    session.release(rightPane, middle);
+
+    expect(calls).toEqual([{ move: "a", to: "right" }]);
+  });
+});
+
+/** The renderer's drag store: the state it has now, and who hears about changes. */
+function createRendererDrag() {
+  let state: { active: boolean; payload: unknown } = { active: false, payload: undefined };
+  const listeners = new Set<() => void>();
+  return {
+    getState: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    publish(next: Partial<typeof state>) {
+      state = { ...state, ...next };
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+describe("following the renderer's drags", () => {
+  it("starts when the payload arrives and keeps the preview while the pointer moves", () => {
+    const { session } = createDrag();
+    const renderer = createRendererDrag();
+    followDrags(renderer, session);
+
+    renderer.publish({ active: true });
+    renderer.publish({ payload: tabA });
+    session.hover(rightPane, rightEdge);
+    renderer.publish({});
+
+    expect(session.getSnapshot()).toEqual({
+      activeDragTabId: "a",
+      dropPreview: { paneId: "right", position: "right" },
+      tabDropPreview: null,
+    });
+
+    renderer.publish({ active: false });
+
+    expect(session.getSnapshot()).toEqual(IDLE);
+  });
+
+  it("forgets a cancelled tab when a drag that carries something else starts", () => {
+    const { calls, session } = createDrag();
+    const renderer = createRendererDrag();
+    followDrags(renderer, session);
+
+    renderer.publish({ active: true, payload: tabA });
+    renderer.publish({ active: false });
+    renderer.publish({ active: true, payload: undefined });
+    session.release(rightPane, middle);
+
     expect(calls).toEqual([]);
   });
 });

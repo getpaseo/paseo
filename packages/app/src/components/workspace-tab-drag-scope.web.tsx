@@ -62,7 +62,7 @@ interface WorkspaceTabDragScopeProps extends WorkspaceTabDragContextInput {
   workspace: WorkspaceRef;
 }
 export function WorkspaceTabDragScope({ children, ...input }: WorkspaceTabDragScopeProps) {
-  const { context, start, hover, drop, cancel } = useWorkspaceTabDragSession(input);
+  const { context, session } = useWorkspaceTabDragSession(input);
   const { workspace, uiTabs } = input;
   const { activeDragTabId } = context;
   const sensors = useSensors(
@@ -83,18 +83,18 @@ export function WorkspaceTabDragScope({ children, ...input }: WorkspaceTabDragSc
   }, [isDraggingTab]);
 
   const handleDragStart = useCallback(
-    (event: DragStartEvent) => start(event.active.data.current),
-    [start],
+    (event: DragStartEvent) => session.start(event.active.data.current),
+    [session],
   );
   const handleDragMove = useCallback(
     (event: Pick<DragMoveEvent, "active" | "over"> | Pick<DragOverEvent, "active" | "over">) => {
-      hover(event.active.data.current, event.over?.data.current, resolveDragMoveRects(event));
+      session.hover(event.over?.data.current, resolveDragMoveRects(event));
     },
-    [hover],
+    [session],
   );
   const handleDragEnd = useCallback(
-    (event: DragEndEvent) => drop(event.active.data.current, event.over?.data.current),
-    [drop],
+    (event: DragEndEvent) => session.release(event.over?.data.current),
+    [session],
   );
 
   return (
@@ -104,7 +104,7 @@ export function WorkspaceTabDragScope({ children, ...input }: WorkspaceTabDragSc
       onDragStart={handleDragStart}
       onDragMove={handleDragMove}
       onDragOver={handleDragMove}
-      onDragCancel={cancel}
+      onDragCancel={session.cancel}
       onDragEnd={handleDragEnd}
     >
       <WorkspaceTabDragContext value={context}>{children}</WorkspaceTabDragContext>

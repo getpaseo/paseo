@@ -1,16 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
+import { useCallback, useEffect, useState, type ComponentProps } from "react";
 import { Portal } from "@gorhom/portal";
 import {
   measureFloatingPanelPortalHost,
   useFloatingPanelPortalHostName,
 } from "@/components/ui/floating-panel-portal";
-import {
-  DragDrop,
-  DragPreview,
-  GpuiDropHandlersContext,
-  useIsDragging,
-  type GpuiDropHandlers,
-} from "./gpui-tab-drag";
+import { followDrags } from "./gpui-drag-follow";
+import { DragDrop, DragPreview, GpuiDragSessionContext } from "./gpui-tab-drag";
 import { WorkspaceTabDragContext } from "./workspace-tab-drag-context";
 import { WorkspaceTabDragGhost } from "./workspace-tab-drag-ghost";
 import type { WorkspaceTabDragScope as WebScope } from "./workspace-tab-drag-scope.web";
@@ -42,33 +37,13 @@ function useGhostOffset(hostName: string, isDragging: boolean) {
 }
 
 export function WorkspaceTabDragScope({ children, ...input }: ComponentProps<typeof WebScope>) {
-  const { context, start, hover, drop, cancel } = useWorkspaceTabDragSession(input);
+  const { context, session } = useWorkspaceTabDragSession(input);
   const { workspace, uiTabs } = input;
   const { activeDragTabId } = context;
   const portalHostName = useFloatingPanelPortalHostName();
 
-  const isDragging = useIsDragging();
-  const ghostOffset = useGhostOffset(portalHostName, isDragging);
-  useEffect(() => {
-    if (isDragging) {
-      start(DragDrop.getState().payload);
-    } else {
-      cancel();
-    }
-  }, [isDragging, start, cancel]);
-
-  const handlers = useMemo<GpuiDropHandlers>(
-    () => ({
-      over: (data, rects) => hover(DragDrop.getState().payload, data, rects),
-      leave: () => hover(DragDrop.getState().payload, null, null),
-      drop: (data, rects) => {
-        const active = DragDrop.getState().payload;
-        hover(active, data, rects);
-        drop(active, data);
-      },
-    }),
-    [hover, drop],
-  );
+  const ghostOffset = useGhostOffset(portalHostName, activeDragTabId !== null);
+  useEffect(() => followDrags(DragDrop, session), [session]);
 
   const renderGhost = useCallback(
     () =>
@@ -79,13 +54,13 @@ export function WorkspaceTabDragScope({ children, ...input }: ComponentProps<typ
   );
 
   return (
-    <GpuiDropHandlersContext value={handlers}>
+    <GpuiDragSessionContext value={session}>
       <WorkspaceTabDragContext value={context}>{children}</WorkspaceTabDragContext>
       {activeDragTabId && ghostOffset ? (
         <Portal hostName={portalHostName}>
           <DragPreview render={renderGhost} offset={ghostOffset} />
         </Portal>
       ) : null}
-    </GpuiDropHandlersContext>
+    </GpuiDragSessionContext>
   );
 }

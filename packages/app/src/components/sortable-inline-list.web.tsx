@@ -17,7 +17,10 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { useDragReorderState } from "./drag-reorder";
-import type { SortableInlineItemStyle } from "./sortable-inline-list.types";
+import type {
+  SortableInlineItemStyle,
+  SortableInlineListProps,
+} from "./sortable-inline-list.types";
 
 export type { SortableInlineItemStyle } from "./sortable-inline-list.types";
 
@@ -133,20 +136,7 @@ export function SortableInlineList<T>({
   activeId: externalActiveId = null,
   getItemData,
   itemStyle,
-}: {
-  data: T[];
-  keyExtractor: (item: T, index: number) => string;
-  renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
-  onDragEnd?: (data: T[], movedKey: string) => void;
-  useDragHandle?: boolean;
-  disabled?: boolean;
-  activationDistance?: number;
-  onDragBegin?: () => void;
-  externalDndContext?: boolean;
-  activeId?: string | null;
-  getItemData?: (item: T, index: number) => Record<string, unknown>;
-  itemStyle?: SortableInlineItemStyle;
-}): ReactElement {
+}: SortableInlineListProps<T>): ReactElement {
   const {
     activeId: internalActiveId,
     items: managedItems,

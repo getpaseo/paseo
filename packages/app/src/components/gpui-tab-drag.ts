@@ -8,28 +8,23 @@ import {
   type ReactNode,
 } from "react";
 import type { View } from "react-native";
-import type { WorkspaceTabDropRects } from "./workspace-tab-drag-session";
+import type { WorkspaceTabDragSession, WorkspaceTabDropRects } from "./workspace-tab-drag-session";
 
 /** The in-app drag API of `@react-native-gpui/core/desktop`, which only GPUI installs. */
 interface GpuiDesktopDrag {
   DragDrop: {
     setPayload(value: unknown): void;
-    getState(): { payload: unknown };
+    getState(): { active: boolean; payload: unknown };
+    subscribe(listener: () => void): () => void;
   };
   DragPreview: ComponentType<{ render: () => ReactNode; offset: { x: number; y: number } }>;
-  useIsDragging(): boolean;
 }
 
-export const { DragDrop, DragPreview, useIsDragging } =
+export const { DragDrop, DragPreview } =
   require("@react-native-gpui/core/desktop") as GpuiDesktopDrag;
 
-export interface GpuiDropHandlers {
-  over(data: object, rects: WorkspaceTabDropRects): void;
-  leave(): void;
-  drop(data: object, rects: WorkspaceTabDropRects): void;
-}
-
-export const GpuiDropHandlersContext = createContext<GpuiDropHandlers | null>(null);
+/** Where drop targets report to. */
+export const GpuiDragSessionContext = createContext<WorkspaceTabDragSession | null>(null);
 
 interface GpuiDragEvent {
   nativeEvent: { pageX: number; pageY: number };
@@ -43,7 +38,7 @@ export function useDragSource(data: object | undefined) {
 
 /** Props that let a view take drags, naming itself with `data`. */
 export function useDropTarget(data: object | undefined) {
-  const handlers = useContext(GpuiDropHandlersContext);
+  const session = useContext(GpuiDragSessionContext);
   const ref = useRef<View | null>(null);
 
   // A drag event's `x` and `y` are relative to whichever child is under the pointer, so the
@@ -63,17 +58,17 @@ export function useDropTarget(data: object | undefined) {
 
   const onDragOver = useCallback(
     (event: GpuiDragEvent) => {
-      if (data) measure(event, (rects) => handlers?.over(data, rects));
+      if (data) measure(event, (rects) => session?.hover(data, rects));
     },
-    [data, handlers, measure],
+    [data, session, measure],
   );
   const onDrop = useCallback(
     (event: GpuiDragEvent) => {
-      if (data) measure(event, (rects) => handlers?.drop(data, rects));
+      if (data) measure(event, (rects) => session?.release(data, rects));
     },
-    [data, handlers, measure],
+    [data, session, measure],
   );
-  const onDragLeave = useCallback(() => handlers?.leave(), [handlers]);
+  const onDragLeave = useCallback(() => session?.hover(undefined, null), [session]);
 
   return useMemo(
     () => ({

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { arrayMove } from "@dnd-kit/sortable";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { panelTargetSupportsHost } from "@/plugins/workspace-panels/locations";
@@ -39,8 +39,7 @@ export interface WorkspaceTabDropRects {
   overRect: Rect;
 }
 
-/** Where the tab being dragged would land. */
-export interface WorkspaceTabDropPreview {
+interface DropPreview {
   pane: SplitDropZoneHover | null;
   tab: TabDropPreview | null;
 }
@@ -60,7 +59,7 @@ export interface WorkspaceTabDragContextInput {
   }) => void;
 }
 
-const NO_PREVIEW: WorkspaceTabDropPreview = { pane: null, tab: null };
+const NO_PREVIEW: DropPreview = { pane: null, tab: null };
 const EMPTY_LAYOUT = createWorkspaceLayoutWithExplorerSidebar();
 
 function isWorkspaceTabDragData(data: unknown): data is WorkspaceTabDragData {
@@ -83,7 +82,9 @@ function asDragOverData(data: unknown): WorkspaceTabDragData | SplitPaneDropData
   return undefined;
 }
 
-function findPanes(layout: WorkspaceLayout | null): Map<string, SplitPane> {
+type PaneIndex = Map<string, SplitPane>;
+
+function indexPanes(layout: WorkspaceLayout | null): PaneIndex {
   return new Map(collectAllPanes((layout ?? EMPTY_LAYOUT).root).map((pane) => [pane.id, pane]));
 }
 
@@ -92,9 +93,10 @@ function computeTabOverDropPreview(input: {
   overData: WorkspaceTabDragData;
   rects: WorkspaceTabDropRects;
   context: WorkspaceTabDragContextInput;
+  panes: PaneIndex;
 }): TabDropPreview | null {
-  const { activeData, overData, rects, context } = input;
-  const targetPane = findPanes(context.layout).get(overData.paneId) ?? null;
+  const { activeData, overData, rects, context, panes } = input;
+  const targetPane = panes.get(overData.paneId) ?? null;
   if (!targetPane) {
     return null;
   }
@@ -140,15 +142,16 @@ function computePaneOverDropPreview(input: {
   };
 }
 
-export function previewWorkspaceTabDrop(
-  context: WorkspaceTabDragContextInput,
-  drag: { active: unknown; over: unknown; rects: WorkspaceTabDropRects },
-): WorkspaceTabDropPreview {
-  const activeData = asWorkspaceTabDragData(drag.active);
-  const overData = asDragOverData(drag.over);
-  const { rects } = drag;
+function previewDrop(input: {
+  context: WorkspaceTabDragContextInput;
+  panes: PaneIndex;
+  activeData: WorkspaceTabDragData;
+  over: unknown;
+  rects: WorkspaceTabDropRects;
+}): DropPreview {
+  const { context, panes, activeData, rects } = input;
+  const overData = asDragOverData(input.over);
   if (
-    !activeData ||
     !overData ||
     !acceptsWorkspaceTabDrop(context.allowCrossPane, activeData.paneId, overData) ||
     rects.overRect.width <= 0 ||
@@ -167,7 +170,10 @@ export function previewWorkspaceTabDrop(
   }
 
   if (overData.kind === "workspace-tab") {
-    return { pane: null, tab: computeTabOverDropPreview({ activeData, overData, rects, context }) };
+    return {
+      pane: null,
+      tab: computeTabOverDropPreview({ activeData, overData, rects, context, panes }),
+    };
   }
   return { pane: computePaneOverDropPreview({ overData, rects }), tab: null };
 }
@@ -175,15 +181,15 @@ export function previewWorkspaceTabDrop(
 function applyTabDrop(
   context: WorkspaceTabDragContextInput,
   input: {
+    panes: PaneIndex;
     activeData: WorkspaceTabDragData;
     overData: WorkspaceTabDragData;
     preview: TabDropPreview | null;
   },
 ): void {
-  const { activeData, overData, preview } = input;
-  const panesById = findPanes(context.layout);
-  const sourcePane = panesById.get(activeData.paneId) ?? null;
-  const targetPane = panesById.get(overData.paneId) ?? null;
+  const { panes, activeData, overData, preview } = input;
+  const sourcePane = panes.get(activeData.paneId) ?? null;
+  const targetPane = panes.get(overData.paneId) ?? null;
   if (!sourcePane || !targetPane) {
     return;
   }
@@ -237,69 +243,121 @@ function applyPaneDrop(
   });
 }
 
-/** Reorders, moves or splits according to the preview shown when the tab was released. */
-export function applyWorkspaceTabDrop(
-  context: WorkspaceTabDragContextInput,
-  drop: { active: unknown; over: unknown; preview: WorkspaceTabDropPreview },
-): void {
-  const activeData = asWorkspaceTabDragData(drop.active);
-  const overData = asDragOverData(drop.over);
-  if (
-    !activeData ||
-    !overData ||
-    !acceptsWorkspaceTabDrop(context.allowCrossPane, activeData.paneId, overData)
-  ) {
+/** Reorders, moves or splits according to the preview. */
+function applyDrop(input: {
+  context: WorkspaceTabDragContextInput;
+  panes: PaneIndex;
+  activeData: WorkspaceTabDragData;
+  over: unknown;
+  preview: DropPreview;
+}): void {
+  const { context, panes, activeData, preview } = input;
+  const overData = asDragOverData(input.over);
+  if (!overData || !acceptsWorkspaceTabDrop(context.allowCrossPane, activeData.paneId, overData)) {
     return;
   }
   if (overData.kind === "workspace-tab") {
-    applyTabDrop(context, { activeData, overData, preview: drop.preview.tab });
+    applyTabDrop(context, { panes, activeData, overData, preview: preview.tab });
   } else {
-    applyPaneDrop(context, { activeData, overData, preview: drop.preview.pane });
+    applyPaneDrop(context, { activeData, overData, preview: preview.pane });
   }
 }
 
-/** One tab drag, for a platform's drag and drop to report into. */
+/** What a drag shows: the tab being dragged and where it would land. */
+export interface WorkspaceTabDragSnapshot {
+  activeDragTabId: string | null;
+  dropPreview: SplitDropZoneHover | null;
+  tabDropPreview: TabDropPreview | null;
+}
+
+const IDLE: WorkspaceTabDragSnapshot = {
+  activeDragTabId: null,
+  dropPreview: null,
+  tabDropPreview: null,
+};
+
+/**
+ * One tab drag at a time, for a platform's drag and drop to report into. `release` reorders, moves
+ * or splits. Pass it `rects` when the release knows its own geometry; without them it takes the
+ * last position hovered.
+ */
+export function createWorkspaceTabDragSession(readInput: () => WorkspaceTabDragContextInput) {
+  // Outlives `cancel`: a renderer may report the end of a drag before the drop.
+  let carried: WorkspaceTabDragData | undefined;
+  let snapshot = IDLE;
+  let index: { layout: WorkspaceLayout | null; panes: PaneIndex } | undefined;
+  const listeners = new Set<() => void>();
+
+  function panesOf(layout: WorkspaceLayout | null): PaneIndex {
+    if (!index || index.layout !== layout) {
+      index = { layout, panes: indexPanes(layout) };
+    }
+    return index.panes;
+  }
+
+  function publish(next: WorkspaceTabDragSnapshot) {
+    if (
+      next.activeDragTabId === snapshot.activeDragTabId &&
+      next.dropPreview === snapshot.dropPreview &&
+      next.tabDropPreview === snapshot.tabDropPreview
+    ) {
+      return;
+    }
+    snapshot = next;
+    for (const listener of listeners) listener();
+  }
+
+  function previewAt(over: unknown, rects: WorkspaceTabDropRects): DropPreview {
+    if (!carried) return NO_PREVIEW;
+    const context = readInput();
+    const panes = panesOf(context.layout);
+    return previewDrop({ context, panes, activeData: carried, over, rects });
+  }
+
+  return {
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => snapshot,
+    start(active: unknown): void {
+      carried = asWorkspaceTabDragData(active);
+      publish({ ...IDLE, activeDragTabId: carried?.tabId ?? null });
+    },
+    hover(over: unknown, rects: WorkspaceTabDropRects | null): void {
+      const preview = rects ? previewAt(over, rects) : NO_PREVIEW;
+      publish({ ...snapshot, dropPreview: preview.pane, tabDropPreview: preview.tab });
+    },
+    release(over: unknown, rects?: WorkspaceTabDropRects): void {
+      const activeData = carried;
+      const preview = rects
+        ? previewAt(over, rects)
+        : { pane: snapshot.dropPreview, tab: snapshot.tabDropPreview };
+      carried = undefined;
+      publish(IDLE);
+      if (!activeData) return;
+      const context = readInput();
+      const panes = panesOf(context.layout);
+      applyDrop({ context, panes, activeData, over, preview });
+    },
+    cancel(): void {
+      publish(IDLE);
+    },
+  };
+}
+
+export type WorkspaceTabDragSession = ReturnType<typeof createWorkspaceTabDragSession>;
+
 export function useWorkspaceTabDragSession(input: WorkspaceTabDragContextInput) {
-  const [activeDragTabId, setActiveDragTabId] = useState<string | null>(null);
-  const [preview, setPreview] = useState(NO_PREVIEW);
-  // A release can follow a move before React renders, so the drop reads the preview from here.
-  const previewRef = useRef(NO_PREVIEW);
-
-  const showPreview = useCallback((next: WorkspaceTabDropPreview) => {
-    previewRef.current = next;
-    setPreview(next);
-  }, []);
-
-  const start = useCallback(
-    (active: unknown) => {
-      setActiveDragTabId(asWorkspaceTabDragData(active)?.tabId ?? null);
-      showPreview(NO_PREVIEW);
-    },
-    [showPreview],
+  const readInput = useStableEvent(() => input);
+  const [session] = useState(() => createWorkspaceTabDragSession(readInput));
+  const snapshot = useSyncExternalStore(
+    session.subscribe,
+    session.getSnapshot,
+    session.getSnapshot,
   );
-  const cancel = useCallback(() => {
-    setActiveDragTabId(null);
-    showPreview(NO_PREVIEW);
-  }, [showPreview]);
-  const hover = useStableEvent(
-    (active: unknown, over: unknown, rects: WorkspaceTabDropRects | null) => {
-      showPreview(rects ? previewWorkspaceTabDrop(input, { active, over, rects }) : NO_PREVIEW);
-    },
-  );
-  const drop = useStableEvent((active: unknown, over: unknown) => {
-    applyWorkspaceTabDrop(input, { active, over, preview: previewRef.current });
-    cancel();
-  });
-
-  const context = useMemo(
-    () => ({
-      activeDragTabId,
-      dropPreview: preview.pane,
-      tabDropPreview: preview.tab,
-      externalDndContext: true,
-    }),
-    [activeDragTabId, preview],
-  );
-
-  return { context, start, hover, drop, cancel };
+  const context = useMemo(() => ({ ...snapshot, externalDndContext: true }), [snapshot]);
+  return { context, session };
 }

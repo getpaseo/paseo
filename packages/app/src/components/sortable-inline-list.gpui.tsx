@@ -3,6 +3,10 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { useDragSource, useDropTarget } from "./gpui-tab-drag";
+import type {
+  SortableInlineItemStyle,
+  SortableInlineListProps,
+} from "./sortable-inline-list.types";
 
 /**
  * With an external drag context, each item is dragged and dropped onto through the renderer's
@@ -12,20 +16,12 @@ export function SortableInlineList<T>({
   data,
   keyExtractor,
   renderItem,
+  disabled = false,
   externalDndContext = false,
   activeId = null,
   getItemData,
-}: {
-  data: T[];
-  keyExtractor: (item: T, index: number) => string;
-  renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
-  onDragEnd?: (data: T[]) => void;
-  useDragHandle?: boolean;
-  disabled?: boolean;
-  externalDndContext?: boolean;
-  activeId?: string | null;
-  getItemData?: (item: T, index: number) => Record<string, unknown>;
-}): ReactElement {
+  itemStyle,
+}: SortableInlineListProps<T>): ReactElement {
   return (
     <>
       {data.map((item, index) => {
@@ -37,7 +33,8 @@ export function SortableInlineList<T>({
             index={index}
             renderItem={renderItem}
             isActive={activeId === id}
-            getItemData={externalDndContext ? getItemData : undefined}
+            getItemData={externalDndContext && !disabled ? getItemData : undefined}
+            itemStyle={itemStyle}
           />
         );
       })}
@@ -51,12 +48,14 @@ function SortableInlineListItem<T>({
   renderItem,
   isActive,
   getItemData,
+  itemStyle,
 }: {
   item: T;
   index: number;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   isActive: boolean;
   getItemData?: (item: T, index: number) => Record<string, unknown>;
+  itemStyle?: SortableInlineItemStyle;
 }): ReactElement {
   const itemData = useMemo(() => getItemData?.(item, index), [getItemData, item, index]);
   const source = useDragSource(itemData);
@@ -67,14 +66,22 @@ function SortableInlineListItem<T>({
     drag: () => {},
     isActive,
   };
+  const wrapperStyle = useMemo(
+    () => [styles.item, itemStyle, isActive && styles.dragged],
+    [itemStyle, isActive],
+  );
   return (
-    <View {...source} {...target} style={isActive ? styles.dragged : undefined}>
+    <View {...source} {...target} style={wrapperStyle}>
       {renderItem(info)}
     </View>
   );
 }
 
 const styles = StyleSheet.create(() => ({
+  item: {
+    flexDirection: "row",
+    flexGrow: 0,
+  },
   dragged: {
     opacity: 0.3,
   },
