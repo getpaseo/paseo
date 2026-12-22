@@ -8,11 +8,7 @@ import type { HeapProfiler } from "node:inspector";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
-import {
-  explainQuery,
-  interceptDatabase,
-  type RecordedQuery,
-} from "../test-utils/workspace-registry.js";
+import { interceptDatabase, queryPlan, type RecordedQuery } from "../test-utils/database.js";
 import {
   agentStorageSchema,
   parseStoredAgentRecord,
@@ -21,6 +17,11 @@ import {
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
 import { buildDefaultCapabilities, createManagedAgent } from "./test-utils/managed-agent.js";
+
+/** The plan steps that walk a whole table. SQLite always reports virtual `json_each` as a scan. */
+function tableScans(steps: string[]): string[] {
+  return steps.filter((step) => step.startsWith("SCAN ") && !/ USING | VIRTUAL TABLE /.test(step));
+}
 
 describe("AgentStorage", () => {
   let tmpDir: string;
@@ -1134,7 +1135,7 @@ describe("AgentStorage", () => {
       queries.length = 0;
       await lookup();
       expect(queries, name).not.toEqual([]);
-      scans[name] = queries.flatMap((query) => explainQuery(database, query).tableScans);
+      scans[name] = queries.flatMap((query) => tableScans(queryPlan(database, query)));
     }
 
     expect(scans).toEqual(Object.fromEntries(Object.keys(lookups).map((name) => [name, []])));
@@ -1142,7 +1143,7 @@ describe("AgentStorage", () => {
     // The latest prompts come from the index alone, also while some agents are excluded.
     queries.length = 0;
     await observed.lastUserMessageAtByWorkspace(["w"], { excludeAgentIds: ["a"] });
-    expect(queries.flatMap((query) => explainQuery(database, query).steps)).toContainEqual(
+    expect(queries.flatMap((query) => queryPlan(database, query))).toContainEqual(
       expect.stringContaining("COVERING INDEX idx_agents_workspace_prompt"),
     );
   });
