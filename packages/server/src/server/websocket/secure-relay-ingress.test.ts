@@ -17,7 +17,6 @@ class FakeIngressSocket {
   terminateCalls = 0;
   closes: Array<{ code?: number; reason?: string }> = [];
   deferSendCompletion = false;
-  sendError: Error | undefined;
   onSend: ((data: string | Uint8Array | ArrayBuffer) => void) | null = null;
   private pendingSendCallbacks: Array<(error?: Error) => void> = [];
   private listeners = new Map<string, Listener[]>();
@@ -33,11 +32,11 @@ class FakeIngressSocket {
       this.pendingSendCallbacks.push(callback);
       return;
     }
-    callback(this.sendError);
+    callback();
   }
 
-  completeNextSend() {
-    this.pendingSendCallbacks.shift()?.();
+  completeNextSend(error?: Error) {
+    this.pendingSendCallbacks.shift()?.(error);
   }
 
   close(code?: number, reason?: string) {
@@ -296,9 +295,13 @@ test.each([
   await openClientAgainst(socket, exportPublicKey(daemonKeyPair.publicKey));
   await admitted;
 
+  // The send starts on an open socket; the state that matters is the one when it fails.
+  socket.deferSendCompletion = true;
+  const sending = secured!.socket.send("late");
   socket.readyState = scenario.readyState;
-  socket.sendError = new Error("send failed");
-  await expect(secured!.socket.send("late")).rejects.toBe(socket.sendError);
+  const failure = new Error("send failed");
+  socket.completeNextSend(failure);
+  await expect(sending).rejects.toBe(failure);
 
   expect(entries).toEqual([
     expect.objectContaining({

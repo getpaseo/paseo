@@ -67,6 +67,48 @@ async function openProtectedPair(
   return { link, daemonKeyPair, client, daemon, daemonReceived, clientReceived };
 }
 
+type ConnectClient = (
+  transport: Transport,
+  daemonPublicKeyB64: string,
+  events: { onopen: () => void },
+) => Promise<{ send(data: string): Promise<void> }>;
+
+const connectProtected: ConnectClient = (transport, daemonPublicKeyB64, events) =>
+  openClientSecureChannel(transport, { daemonPublicKeyB64, events });
+
+/**
+ * Opens a client against a daemon whose ready send stays unsettled until `settleReadySend`, so every
+ * frame a test hands the daemon before then is buffered. The client is open on return.
+ */
+async function openWithHeldReadySend(connect: ConnectClient) {
+  const link = createLink();
+  const daemonKeyPair = generateKeyPair();
+  const daemonReceived: Array<string | ArrayBuffer> = [];
+  const readySend = deferred();
+  const clientOpen = deferred();
+  const send = link.daemon.send;
+  link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
+    send(data);
+    await readySend.promise;
+  });
+  const daemonPromise = openDaemonSecureChannel(link.daemon, {
+    daemonKeyPair,
+    events: { onmessage: (data) => daemonReceived.push(data) },
+  });
+  const client = await connect(link.client, exportPublicKey(daemonKeyPair.publicKey), {
+    onopen: () => clientOpen.resolve(),
+  });
+  await clientOpen.promise;
+  return {
+    link,
+    client,
+    daemonPromise,
+    daemonReceived,
+    hello: link.recordedToDaemon[0],
+    settleReadySend: () => readySend.resolve(),
+  };
+}
+
 function bytes(length: number): ArrayBuffer {
   return new Uint8Array(length).map((_, i) => (i * 13 + 1) & 0xff).buffer;
 }
@@ -483,28 +525,17 @@ describe("secure channel: protected mode", () => {
   });
 
   it("closes when a different hello arrives while the ready send is in flight", async () => {
-    const link = createLink();
-    const daemonKeyPair = generateKeyPair();
-    const originalDaemonSend = link.daemon.send;
-    link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
-      await settle(20);
-      await originalDaemonSend(data);
-    });
-    link.setToDaemon((frame) => {
-      if (typeof frame.data === "string" && frame.data.includes('"e2ee_hello"')) {
-        const changed = frame.data.replace('"v":1', '"v":1 ');
-        // An exact repeat ahead of the different hello must not mask it.
-        deliverLater(link.daemon, frame);
-        deliverLater(link.daemon, { data: changed, isBinary: false });
-      }
-      return frame;
-    });
-    const daemonPromise = openDaemonSecureChannel(link.daemon, { daemonKeyPair });
-    await openClientSecureChannel(link.client, {
-      daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
-    });
+    const { link, daemonPromise, hello, settleReadySend } =
+      await openWithHeldReadySend(connectProtected);
+    const changed = (hello.data as string).replace('"v":1', '"v":1 ');
+    expect(changed).not.toBe(hello.data);
+
+    // An exact repeat ahead of the different hello must not mask it.
+    link.daemon.onmessage?.(hello);
+    link.daemon.onmessage?.({ data: changed, isBinary: false });
+    expect(link.daemon.close).not.toHaveBeenCalled();
+    settleReadySend();
     const daemon = await daemonPromise;
-    await settle(80);
     expect(link.daemon.close).toHaveBeenCalledWith(1008, expect.stringContaining("mismatch"));
     expect(daemon.isOpen()).toBe(false);
   });
@@ -696,56 +727,34 @@ describe("secure channel: negotiation and policy", () => {
   });
 
   it.each([
-    {
-      mode: "protected",
-      connect: (link: TestLink, daemonPublicKeyB64: string) =>
-        openClientSecureChannel(link.client, { daemonPublicKeyB64 }),
-    },
-    {
-      mode: "legacy",
-      connect: (link: TestLink, daemonPublicKeyB64: string) =>
-        createClientChannel(link.client, daemonPublicKeyB64),
-    },
+    { mode: "protected", connect: connectProtected },
+    { mode: "legacy", connect: createClientChannel },
   ])(
     "answers repeated $mode hellos buffered behind one ready send only once",
     async ({ connect }) => {
-      const link = createLink();
-      const daemonKeyPair = generateKeyPair();
-      const daemonReceived: Array<string | ArrayBuffer> = [];
-      const readySendSettled = deferred();
-      const send = link.daemon.send;
-      // The ready reaches the client before the daemon's send settles, so what follows is buffered.
-      link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
-        send(data);
-        await readySendSettled.promise;
-      });
+      const { link, client, daemonPromise, daemonReceived, hello, settleReadySend } =
+        await openWithHeldReadySend(connect);
       const readyCount = () =>
         link.recordedToClient.filter(
           (frame) => typeof frame.data === "string" && frame.data.includes('"e2ee_ready"'),
         ).length;
-
-      const daemonPromise = openDaemonSecureChannel(link.daemon, {
-        daemonKeyPair,
-        events: { onmessage: (data) => daemonReceived.push(data) },
+      const records: TransportMessage[] = [];
+      link.setToDaemon((frame) => {
+        records.push(frame);
+        return null;
       });
-      const client = await connect(link, exportPublicKey(daemonKeyPair.publicKey));
-      await settle();
-      const hello = link.recordedToDaemon[0];
-      for (const text of ["first", "second"]) {
-        link.daemon.onmessage?.(hello);
-        link.daemon.onmessage?.(hello);
-        await client.send(text);
-        await settle();
-      }
+      await client.send("first");
+      await client.send("second");
 
-      readySendSettled.resolve();
+      for (const frame of [hello, hello, records[0], hello, hello, records[1]]) {
+        link.daemon.onmessage?.(frame);
+      }
+      settleReadySend();
       await daemonPromise;
-      await settle();
       expect(readyCount()).toBe(2);
       expect(daemonReceived).toEqual(["first", "second"]);
 
       link.daemon.onmessage?.(hello);
-      await settle();
       expect(readyCount()).toBe(3);
       expect(link.daemon.close).not.toHaveBeenCalled();
     },
