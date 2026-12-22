@@ -634,7 +634,7 @@ function withoutEntry<V>(current: Map<string, V>, key: string): Map<string, V> {
 function observeSubmissions(
   current: SessionState["messageSubmissions"],
   agentId: string,
-  acknowledgedClientMessageIds: string[],
+  acknowledgedClientMessageIds: readonly string[],
 ): SessionState["messageSubmissions"] {
   const held = current.get(agentId) ?? [];
   const observed = observeMessageSubmissionCanonical(held, acknowledgedClientMessageIds);
@@ -1495,12 +1495,12 @@ export const useSessionStore = create<SessionStore>()(
             }
           }
 
-          const currentSubmissions = session.messageSubmissions.get(agentId) ?? [];
-          const observedSubmissions = observeMessageSubmissionCanonical(
-            currentSubmissions,
+          const messageSubmissions = observeSubmissions(
+            session.messageSubmissions,
+            agentId,
             state.acknowledgedClientMessageIds ?? [],
           );
-          const changedSubmissions = observedSubmissions !== currentSubmissions;
+          const changedSubmissions = messageSubmissions !== session.messageSubmissions;
           const agentTasks = updateAgentTasks(session.agentTasks, agentId, state.taskSnapshot);
           const changedTasks = agentTasks !== session.agentTasks;
           const observedDeliveredQueueIds = mergeObservedDeliveredQueueIds(
@@ -1518,16 +1518,6 @@ export const useSessionStore = create<SessionStore>()(
             !changedDelivered
           ) {
             return prev;
-          }
-
-          let messageSubmissions = session.messageSubmissions;
-          if (changedSubmissions) {
-            messageSubmissions = new Map(session.messageSubmissions);
-            if (observedSubmissions.length > 0) {
-              messageSubmissions.set(agentId, observedSubmissions);
-            } else {
-              messageSubmissions.delete(agentId);
-            }
           }
 
           return {
