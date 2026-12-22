@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import pino from "pino";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
+import { countRecordWrites } from "../test-utils/record-writes.js";
 import {
   AgentManager,
   AgentManagerShuttingDownError,
@@ -23080,5 +23081,152 @@ describe("AgentManager.applyAgentConfig", () => {
 
       expect(fixture.manager.getAgent(created.id)?.profile).toBeUndefined();
     });
+  });
+});
+
+async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-persistence-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  class ControlsSession extends TestAgentSession {
+    controlKeys = ["web_search"];
+    pendingRequests: AgentPermissionRequest[] = [];
+
+    get controls(): AgentOptionControl[] {
+      return this.controlKeys.map((key) => createControl({ key, label: key }));
+    }
+
+    async setModel(modelId: string | null): Promise<void> {
+      this.controlKeys = [`fast_${modelId}`];
+    }
+
+    override getPendingPermissions() {
+      return this.pendingRequests;
+    }
+
+    // Like a real provider, reports the resolution while the answer is still being handled.
+    override async respondToPermission(): Promise<void> {
+      for (const request of this.pendingRequests.splice(0)) {
+        this.pushEvent({
+          type: "permission_resolved",
+          provider: this.provider,
+          requestId: request.id,
+          resolution: { behavior: "allow" },
+        });
+      }
+    }
+  }
+  const session = new ControlsSession({ provider: "codex", cwd: workdir });
+  class ControlsClient extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new ControlsClient() },
+    registry: storage,
+    timeline: options?.timeline,
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.flush();
+  await storage.flush();
+  onTestFinished(async () => {
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  return {
+    manager,
+    storage,
+    agentId: agent.id,
+    session,
+    writesDuring: countRecordWrites(manager, storage),
+  };
+}
+
+test("answering a permission stores the agent once", async () => {
+  const { manager, storage, agentId, session, writesDuring } = await createPersistenceHarness();
+  const request: AgentPermissionRequest = {
+    id: "permission-1",
+    provider: "codex",
+    name: "Bash",
+    kind: "tool",
+  };
+  session.pendingRequests.push(request);
+  session.pushEvent({ type: "permission_requested", provider: "codex", request });
+  await expect.poll(() => manager.getAgent(agentId)?.pendingPermissions.size).toBe(1);
+  await manager.flush();
+  await storage.flush();
+
+  const writes = await writesDuring(() =>
+    manager.respondToPermission(agentId, request.id, { behavior: "allow" }),
+  );
+
+  const agent = manager.getAgent(agentId)!;
+  expect(writes).toBe(1);
+  expect(agent.pendingPermissions.size).toBe(0);
+  expect((await storage.get(agentId))?.updatedAt).toBe(agent.updatedAt.toISOString());
+});
+
+test("controls that follow a model change are stored with the config bundle's one write", async () => {
+  const { manager, storage, agentId, writesDuring } = await createPersistenceHarness();
+
+  const writes = await writesDuring(() =>
+    manager.applyAgentConfig(agentId, { modelId: "gpt-5.4-mini", thinkingOptionId: "high" }),
+  );
+
+  expect(writes).toBe(1);
+  await expect(storage.get(agentId)).resolves.toMatchObject({
+    controls: [{ key: "fast_gpt-5.4-mini" }],
+  });
+});
+
+test("controls the session changes while a rename is being written are still stored", async () => {
+  const { manager, storage, session, agentId, writesDuring } = await createPersistenceHarness();
+  // Runs after the rename's record is written and before the rename resumes.
+  const stop = storage.onRecordChange(() => {
+    stop();
+    session.controlKeys = ["plan_mode"];
+  });
+
+  await writesDuring(() => manager.setTitle(agentId, "Renamed"));
+
+  await expect(storage.get(agentId)).resolves.toMatchObject({
+    title: "Renamed",
+    controls: [{ key: "plan_mode" }],
+  });
+});
+
+test("error attention first raised by a rename's state update is stored", async () => {
+  const appendReleased = deferred<void>();
+  class HeldTimelineBackend extends DeferredTimelineBackend {
+    override async append(
+      ...args: Parameters<DeferredTimelineBackend["append"]>
+    ): ReturnType<DeferredTimelineBackend["append"]> {
+      await appendReleased.promise;
+      return super.append(...args);
+    }
+  }
+  const { manager, storage, session, agentId } = await createPersistenceHarness({
+    timeline: new AgentTimeline(new HeldTimelineBackend()),
+  });
+  onTestFinished(() => appendReleased.resolve());
+  // A turn the agent started itself fails. The agent is in "error", but the manager publishes that
+  // only after the error message is in history.
+  const running = waitForAgentLifecycle(manager, agentId, "running");
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "own-turn" });
+  await running;
+  session.pushEvent({ type: "turn_failed", provider: "codex", turnId: "own-turn", error: "boom" });
+  await vi.waitFor(() => expect(manager.getAgent(agentId)?.lifecycle).toBe("error"));
+
+  await manager.setTitle(agentId, "Renamed");
+  await storage.flush();
+
+  await expect(storage.get(agentId)).resolves.toMatchObject({
+    requiresAttention: true,
+    attentionReason: "error",
   });
 });

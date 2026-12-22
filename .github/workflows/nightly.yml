@@ -19,7 +19,7 @@ on:
       dry_run:
         description: Plan the Nightly and show its notes without building or publishing.
         type: boolean
-        default: true
+        default: false
 
 concurrency:
   group: nightly

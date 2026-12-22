@@ -1269,8 +1269,6 @@ describe("Provider disk round-trip resume conformance", () => {
 
   test("OpenCode v2: set -> close -> clear -> reload storage -> resume replaces permissions with [], resets agent to build, resets model to default, and clears variant", async () => {
     const harness = new V2Harness();
-    const agentSwitches: Array<{ sessionID: string; agent: string }> = [];
-    const modelSwitches: Array<{ sessionID: string; model: unknown }> = [];
 
     await runStoredClearResumeJourney({
       prefix: "resume-conformance-opencode-v2-",
@@ -1286,12 +1284,6 @@ describe("Provider disk round-trip resume conformance", () => {
         harness.info.location.directory = root;
         harness.info.agent = "plan";
         harness.info.model = { providerID: "test", id: "old", variant: "high" };
-        harness.api.session.switchAgent = async (input) => {
-          agentSwitches.push(input);
-        };
-        harness.api.session.switchModel = async (input) => {
-          modelSwitches.push(input);
-        };
         harness.api.model.default = async () => ({
           location: harness.info.location,
           data: { providerID: "test", id: "default" },
@@ -1305,8 +1297,8 @@ describe("Provider disk round-trip resume conformance", () => {
       clearOptions: { clearModeId: true },
       verify: async ({ resumed }) => {
         expect(harness.updates).toEqual([{ sessionID: "session", permissions: [] }]);
-        expect(agentSwitches).toEqual([{ sessionID: "session", agent: "build" }]);
-        expect(modelSwitches).toEqual([
+        expect(harness.agentSwitches).toEqual([{ sessionID: "session", agent: "build" }]);
+        expect(harness.modelSwitches).toEqual([
           { sessionID: "session", model: { providerID: "test", id: "default" } },
         ]);
         expect(resumed.config.modeId).toBe("build");

@@ -3,6 +3,7 @@ import {
   createWorkspaceSwitchCommand,
   type SwitchPresentation,
 } from "./workspace-switch";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { describe, expect, it } from "vitest";
 import type { MobilePanelView } from "@/stores/panel-store";
 import {
@@ -940,6 +941,7 @@ describe("mobile workspace switch", () => {
         events.push(`open ${serverId}:${workspaceId}`);
         if (shouldThrowNavigate) throw new Error("navigate boom");
       },
+      afterPaint: createManualAfterPaintScheduler(),
     });
     const begin = (workspaceId: string, serverId = "local") =>
       controller.begin({ serverId, workspaceId }, () => events.push("close"));
@@ -1094,6 +1096,7 @@ describe("mobile workspace switch", () => {
         controller.beforeExternalNavigation();
         events.push(`open ${workspaceId}`);
       },
+      afterPaint: createManualAfterPaintScheduler(),
     });
 
     // Own navigation during begin does NOT self-invalidate.
@@ -1150,6 +1153,7 @@ describe("mobile workspace switch", () => {
         return () => events.push(`release ${serverId}:${workspaceId}`);
       },
       navigate: ({ serverId, workspaceId }) => events.push(`navigate ${serverId}:${workspaceId}`),
+      afterPaint: createManualAfterPaintScheduler(),
     });
 
     let rev = 1;
@@ -1225,10 +1229,10 @@ it("prepares the first compact explorer swipe without waiting for a settled open
   expect(shouldMountExplorerContent({ ...overlay, defer: false })).toBe(true);
 });
 
-it("notifies activity subscribers without flickering when replacing an active switch", () => {
+function activityScenario() {
   let throwOnPrepare = false;
   const activity: boolean[] = [];
-
+  const afterPaint = createManualAfterPaintScheduler();
   const controller = createWorkspaceSwitch({
     present() {},
     prepare() {
@@ -1236,29 +1240,84 @@ it("notifies activity subscribers without flickering when replacing an active sw
       return () => {};
     },
     navigate() {},
+    afterPaint,
   });
-
-  const stopActivity = controller.subscribeActivity(() => {
-    activity.push(controller.getSnapshot() !== null);
+  controller.subscribeActivity(() => {
+    activity.push(controller.isActive());
   });
+  const begin = (workspaceId: string) =>
+    controller.begin({ serverId: "srv", workspaceId }, () => {});
+  return {
+    controller,
+    activity,
+    afterPaint,
+    begin,
+    reveal(workspaceId: string) {
+      const destination = controller.getOpeningDestination("srv", workspaceId)!;
+      destination.laidOut();
+      destination.present({ kind: "fallthrough", view: "chat" });
+    },
+    failPrepare() {
+      throwOnPrepare = true;
+    },
+  };
+}
 
-  controller.begin({ serverId: "srv", workspaceId: "ws-a" }, () => {});
+it("notifies activity subscribers without flickering when replacing an active switch", () => {
+  const { controller, activity, begin, failPrepare } = activityScenario();
+
+  begin("ws-a");
   expect(activity).toEqual([true]);
 
   // Replacing an active switch stays active without emitting a false -> true flicker.
-  controller.begin({ serverId: "srv", workspaceId: "ws-b" }, () => {});
+  begin("ws-b");
   expect(activity).toEqual([true]);
 
   controller.cancel();
   expect(activity).toEqual([true, false]);
 
   // If prepare throws during replacement, subscribers learn the switch went idle.
-  controller.begin({ serverId: "srv", workspaceId: "ws-a" }, () => {});
-  throwOnPrepare = true;
-  expect(() => controller.begin({ serverId: "srv", workspaceId: "ws-c" }, () => {})).toThrow(
-    "prepare failed",
-  );
+  begin("ws-a");
+  failPrepare();
+  expect(() => begin("ws-c")).toThrow("prepare failed");
   expect(activity).toEqual([true, false, true, false]);
+});
 
-  stopActivity();
+it("lifts the cover at once and reports idle only after the revealed frame paints", () => {
+  const { controller, activity, afterPaint, begin, reveal } = activityScenario();
+  begin("ws-a");
+
+  reveal("ws-a");
+  expect(controller.getPresentation()).toEqual({ covering: false });
+  expect(controller.getSnapshot()).toBeNull();
+  expect(controller.isActive()).toBe(true);
+  expect(activity).toEqual([true]);
+
+  afterPaint.run();
+  expect(controller.isActive()).toBe(false);
+  expect(activity).toEqual([true, false]);
+});
+
+it("drops the pending idle report when the next switch starts before the paint", () => {
+  const { controller, activity, afterPaint, begin, reveal } = activityScenario();
+  begin("ws-a");
+  reveal("ws-a");
+
+  begin("ws-b");
+  afterPaint.run();
+
+  expect(afterPaint.scheduledCount()).toBe(0);
+  expect(controller.isActive()).toBe(true);
+  expect(activity).toEqual([true]);
+});
+
+it("reports idle at once when cancelled between the reveal and the paint", () => {
+  const { controller, activity, afterPaint, begin, reveal } = activityScenario();
+  begin("ws-a");
+  reveal("ws-a");
+
+  controller.cancel();
+
+  expect(afterPaint.scheduledCount()).toBe(0);
+  expect(activity).toEqual([true, false]);
 });

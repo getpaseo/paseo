@@ -19,7 +19,6 @@ import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { loadConfig } from "./config.js";
 import {
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
 } from "./workspace-registry.js";
@@ -1637,16 +1636,19 @@ test("disabled recovery closes stale active records without resuming sessions", 
       updatedAt: timestamp,
     }),
   );
-  await new FileBackedWorkspaceRegistry(path.join(registryDir, "workspaces.json"), logger).upsert(
-    createPersistedWorkspaceRecord({
-      workspaceId: "existing-workspace",
-      projectId: "existing-project",
-      cwd: root,
-      kind: "directory",
-      displayName: "Existing",
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    }),
+  await writeFile(
+    path.join(registryDir, "workspaces.json"),
+    JSON.stringify([
+      createPersistedWorkspaceRecord({
+        workspaceId: "existing-workspace",
+        projectId: "existing-project",
+        cwd: root,
+        kind: "directory",
+        displayName: "Existing",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    ]),
   );
   const records: StoredAgentRecord[] = ["running", "initializing", "idle", "error", "closed"].map(
     (status, index) => ({

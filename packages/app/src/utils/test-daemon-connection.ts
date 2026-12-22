@@ -48,7 +48,7 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
   createClient(config: DaemonClientConfig): TClient;
 }
 
-const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
+export const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
   createLogger: createHostLogger,
   getClientId: getOrCreateClientId,
   getDeviceKeyStore: getAppDeviceKeyStore,

@@ -257,6 +257,8 @@ export type PluginProcessRequest =
       appVersion: string;
       pluginDirectory: string;
       settingsDirectory?: string;
+      dataDir: string;
+      host: { id: string; label: string };
     }
   | {
       type: "provider.catalog_key";
@@ -634,6 +636,8 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         appVersion: z.string(),
         pluginDirectory: z.string(),
         settingsDirectory: z.string().optional(),
+        dataDir: z.string().min(1),
+        host: z.object({ id: z.string().min(1), label: z.string() }).strict(),
       })
       .strict(),
     z

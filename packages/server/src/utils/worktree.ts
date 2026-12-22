@@ -39,7 +39,7 @@ import {
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { resolveManagedWorkspaceScopeAsync } from "./managed-workspace.js";
-import { getCurrentBranch } from "./checkout-git.js";
+import { getCurrentBranch, isValidGitBranchName } from "./checkout-git.js";
 import { isSyntheticPrRemote, sortGitRemoteNames } from "../git-metadata/index.js";
 import {
   resolveBaseRefBranch,
@@ -174,16 +174,25 @@ export type PrepareWorktreeLifecycleCommand = (
   command: WorktreeLifecycleCommand,
 ) => Promise<PreparedWorktreeLifecycleCommand>;
 
+interface PrepareLifecycleCommandOptions {
+  prepare: PrepareWorktreeLifecycleCommand | undefined;
+  command: WorktreeLifecycleCommand;
+  fail: (message: string) => Error;
+}
+
 /**
  * Asks the hooks how to run `command`. Resolves to `null` when `signal` aborts first, such as at the
  * teardown deadline or when archive cancels setup; the command must then not start.
  */
-async function prepareLifecycleCommand(options: {
-  prepare: PrepareWorktreeLifecycleCommand | undefined;
-  command: WorktreeLifecycleCommand;
-  signal: AbortSignal | undefined;
-  fail: (message: string) => Error;
-}): Promise<PreparedWorktreeLifecycleCommand | null> {
+export async function prepareLifecycleCommand(
+  options: PrepareLifecycleCommandOptions & { signal?: never },
+): Promise<PreparedWorktreeLifecycleCommand>;
+export async function prepareLifecycleCommand(
+  options: PrepareLifecycleCommandOptions & { signal: AbortSignal | undefined },
+): Promise<PreparedWorktreeLifecycleCommand | null>;
+export async function prepareLifecycleCommand(
+  options: PrepareLifecycleCommandOptions & { signal?: AbortSignal },
+): Promise<PreparedWorktreeLifecycleCommand | null> {
   const { prepare, command, signal } = options;
   if (signal?.aborted) return null;
   if (!prepare) return { env: command.env };
@@ -3094,12 +3103,7 @@ async function configureWorktreeTrackingRemote(options: {
 }
 
 async function validateGitBranchName(cwd: string, branchName: string): Promise<void> {
-  const result = await runGitCommand(["check-ref-format", "--branch", branchName], {
-    cwd,
-    timeout: 30_000,
-    acceptExitCodes: [0, 1, 128],
-  });
-  if (result.exitCode !== 0) {
+  if (!(await isValidGitBranchName(cwd, branchName))) {
     throw new InvalidGitBranchNameError(branchName);
   }
 }

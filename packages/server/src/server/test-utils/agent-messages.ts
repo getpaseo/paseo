@@ -43,8 +43,9 @@ export function createTestAgentMessages(params: {
     onStop: (notify) => params.agentManager.onStop(notify),
     schedule:
       params.schedule ??
-      ((_delay, callback) => {
-        const timer = setTimeout(callback, 0);
+      ((delayMs, callback, kind) => {
+        // Fast-forward quiet-window and collecting timers; keep the immediate-dispatch deadline real.
+        const timer = setTimeout(callback, kind === "dispatch_deadline" ? delayMs : 0);
         return () => clearTimeout(timer);
       }),
     dispatch: async (request) => {
@@ -56,6 +57,7 @@ export function createTestAgentMessages(params: {
         sessionMode: request.sessionMode,
         unarchive: request.unarchive,
         activeTurnBehavior: request.activeTurnBehavior,
+        replaceRunning: request.replaceRunning,
         idleOnly: request.idleOnly,
         admit: request.admit,
         clearPendingPermissions: request.clearPendingPermissions,
@@ -73,4 +75,52 @@ export function createTestAgentMessages(params: {
         "Agent message batch dispatch failed",
       ),
   });
+}
+
+/** Tracks message IDs that have reached dispatch and lets tests await them cleanly. */
+export function createDispatchTracker() {
+  const seen = new Set<string>();
+  const waiters = new Set<() => void>();
+  return {
+    record(ids: readonly string[]): void {
+      for (const id of ids) seen.add(id);
+      for (const notify of waiters) notify();
+    },
+    waitFor(...messageIds: string[]): Promise<void> {
+      return new Promise<void>((resolve) => {
+        const check = () => {
+          if (!messageIds.every((id) => seen.has(id))) return;
+          waiters.delete(check);
+          resolve();
+        };
+        waiters.add(check);
+        check();
+      });
+    },
+  };
+}
+
+/** Wait until expected IDs reach dispatch, failing immediately if any enqueue settles early. */
+export async function waitForDispatchOrEnqueueFailure(
+  ready: Promise<void>,
+  enqueues: readonly Promise<unknown>[],
+): Promise<void> {
+  let readySettled = false;
+  const earlySettlements = enqueues.map((enqueue) =>
+    enqueue.then(
+      (receipt) => {
+        if (readySettled) return new Promise<never>(() => undefined);
+        throw new Error(`Enqueue settled before dispatch (${JSON.stringify(receipt)})`);
+      },
+      (error: unknown) => {
+        if (readySettled) return new Promise<never>(() => undefined);
+        throw error;
+      },
+    ),
+  );
+  try {
+    await Promise.race([ready, ...earlySettlements]);
+  } finally {
+    readySettled = true;
+  }
 }

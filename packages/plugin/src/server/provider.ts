@@ -131,8 +131,6 @@ export interface ResolvedProviderInstance {
   unsetEnv?: readonly string[];
   /** Arguments added to the provider's launch command. */
   args?: readonly string[];
-  /** Instances that report the same key share one stored login and are signed in one at a time. */
-  credentialBindingKey?: string;
 }
 
 export interface ProviderInstanceHooks<
@@ -150,7 +148,11 @@ export interface ProviderInstanceHooks<
   resolveInstance?(
     ctx: ProviderInstanceContext<S>,
   ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;
-  /** Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use. */
+  /**
+   * Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use.
+   * Write no secrets here: clearing a key does not run this again, so a written copy would stay.
+   * Hand secrets to the launch through the `env` that `resolveInstance` returns.
+   */
   prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
   /**
    * Remove what the instance left outside `instanceDir`. Paseo then removes the directory and
@@ -161,7 +163,11 @@ export interface ProviderInstanceHooks<
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,
   ): Promise<void>;
-  /** The command a user runs in a terminal to sign this instance in. */
+  /**
+   * The command a user runs in a terminal to sign this instance in. Leading `NAME=value` entries
+   * set its environment. Paseo shows it as one line to copy, and shows nothing when the command
+   * contains a secret.
+   */
   signInCommand?(
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,
