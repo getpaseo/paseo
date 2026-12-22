@@ -28,10 +28,7 @@ import {
   openTestWorkspaceDatabase,
   type RecordedQuery,
 } from "./test-utils/workspace-registry.js";
-import {
-  findCheckoutMatchingWorkspace,
-  listCheckoutCandidates,
-} from "./session/workspace-checkout/index.js";
+import { findCheckoutWorkspace } from "./session/workspace-checkout/index.js";
 import {
   loadWorkspaceRecords,
   workspaceRegistryFiles,
@@ -1218,11 +1215,7 @@ describe("workspace registry in paseo.db", () => {
     expect(await saved(path.join(real, "gone"))).toEqual(["wks_late"]);
     expect(ids(await open().listNearDirectories([path.join(real, "gone")]))).toEqual(["wks_late"]);
 
-    const candidates = await listCheckoutCandidates(registry, path.join(real, "app"));
-    const match = await findCheckoutMatchingWorkspace({
-      workspaces: candidates,
-      normalizedCwd: path.join(real, "app"),
-    });
+    const match = await findCheckoutWorkspace(registry, path.join(real, "app"));
     expect(match?.workspaceId).toBe("wks_early");
     // Links are followed only where the caller compares paths itself.
     expect(await registry.listByDirectories([path.join(real, "app")])).toEqual([]);

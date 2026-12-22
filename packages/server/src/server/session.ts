@@ -1,5 +1,5 @@
 import {
-  findCheckoutMatchingWorkspace,
+  findCheckoutWorkspace,
   listCheckoutCandidates,
 } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
@@ -8402,12 +8402,7 @@ export class Session {
 
   private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
     const normalizedCwd = resolve(cwd);
-    const matchingWorkspace = await findCheckoutMatchingWorkspace({
-      normalizedCwd,
-      workspaces: await listCheckoutCandidates(this.workspaceRegistry, normalizedCwd, {
-        oldestPerPlace: true,
-      }),
-    });
+    const matchingWorkspace = await findCheckoutWorkspace(this.workspaceRegistry, normalizedCwd);
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {
       checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {

@@ -29,15 +29,12 @@ async function resolveSavedPath(path: string): Promise<string> {
   }
 }
 
-/**
- * The records that can own the checkout at `cwd`, oldest first: every active one, and any saved at
- * `cwd`, its resolved path, or a directory above either, through links. `oldestPerPlace` leaves
- * out saved records that cannot win the match.
- */
-export async function listCheckoutCandidates(
-  registry: Pick<WorkspaceRegistry, "listActive" | "listNearDirectories">,
+type CheckoutRegistry = Pick<WorkspaceRegistry, "listActive" | "listNearDirectories">;
+
+async function readCandidates(
+  registry: CheckoutRegistry,
   cwd: string,
-  options?: { oldestPerPlace?: boolean },
+  options?: { oldestPerPlace: boolean },
 ): Promise<PersistedWorkspaceRecord[]> {
   const resolved = await resolveSavedPath(cwd).catch(() => cwd);
   const directories = new Set([cwd, resolved].flatMap(selfAndAncestors));
@@ -47,6 +44,27 @@ export async function listCheckoutCandidates(
   ]);
   const byId = new Map([...active, ...saved].map((record) => [record.workspaceId, record]));
   return [...byId.values()].sort(compareWorkspaceAge);
+}
+
+/**
+ * Every record that can own the checkout at `cwd`, oldest first: each active one, and any saved at
+ * `cwd`, its resolved path, or a directory above either, through links.
+ */
+export async function listCheckoutCandidates(
+  registry: CheckoutRegistry,
+  cwd: string,
+): Promise<PersistedWorkspaceRecord[]> {
+  return readCandidates(registry, cwd);
+}
+
+/** The workspace whose checkout holds `cwd`, if any. */
+export async function findCheckoutWorkspace(
+  registry: CheckoutRegistry,
+  cwd: string,
+): Promise<PersistedWorkspaceRecord | undefined> {
+  // The match takes the oldest record at a place, so the younger ones need not be read.
+  const workspaces = await readCandidates(registry, cwd, { oldestPerPlace: true });
+  return findCheckoutMatchingWorkspace({ normalizedCwd: cwd, workspaces });
 }
 
 interface CheckoutScan<T> {

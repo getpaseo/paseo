@@ -309,7 +309,6 @@ class FileBackedRegistry<TRecord extends PersistedProjectRecord> {
   protected readonly logger: Logger;
   private readonly schema: z.ZodType<TRecord, unknown>;
   private readonly getId: (record: TRecord) => string;
-  private readonly activeIds = new Set<string>();
   private loaded = false;
   private loading: Promise<void> | null = null;
   private readonly cache = new Map<string, TRecord>();
@@ -350,11 +349,6 @@ class FileBackedRegistry<TRecord extends PersistedProjectRecord> {
   async listAll(): Promise<TRecord[]> {
     await this.load();
     return Array.from(this.cache.values());
-  }
-
-  async listActive(): Promise<TRecord[]> {
-    await this.load();
-    return Array.from(this.activeIds, (id) => this.cache.get(id)!);
   }
 
   async get(id: string): Promise<TRecord | null> {
@@ -422,7 +416,6 @@ class FileBackedRegistry<TRecord extends PersistedProjectRecord> {
     for (const record of stored.found ? stored.records : []) {
       this.cache.set(this.getId(record), record);
     }
-    this.rebuildActiveIndex();
     this.loaded = true;
   }
 
@@ -443,16 +436,10 @@ class FileBackedRegistry<TRecord extends PersistedProjectRecord> {
       await this.writeRecords(this.filePath, Array.from(staged.values()));
       this.cache.clear();
       for (const [id, record] of staged) this.cache.set(id, record);
-      this.rebuildActiveIndex();
       return result;
     } finally {
       release();
     }
-  }
-
-  private rebuildActiveIndex(): void {
-    this.activeIds.clear();
-    for (const [id, record] of this.cache) if (!record.archivedAt) this.activeIds.add(id);
   }
 }
 
