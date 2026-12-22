@@ -1,4 +1,4 @@
-import React, { act, createRef, Profiler, type ReactNode } from "react";
+import React, { act, createRef, Profiler, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Platform, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -370,7 +370,17 @@ describe("NativeStreamViewport", () => {
   it("draws cold-fetched history at opacity 1 in the same commit revealInitialHistory turns true", async () => {
     const strategy = createNativeStreamStrategy();
     const viewportRef = createRef<StreamViewportHandle | null>();
-    const firstRowOpacities: number[] = [];
+    const layoutOpacities: number[] = [];
+
+    function LayoutOpacityProbe({ active }: { active: boolean }) {
+      useLayoutEffect(() => {
+        if (!active) return;
+        const row = host.querySelector('[data-testid^="native-row-"]');
+        if (row) layoutOpacities.push(effectiveOpacity(row));
+      });
+      return null;
+    }
+
     const renderViewport = (state: {
       rows: StreamItem[];
       isInitialHistoryLoading: boolean;
@@ -407,6 +417,7 @@ describe("NativeStreamViewport", () => {
             contentMaxWidth: undefined,
           })}
         </View>
+        <LayoutOpacityProbe active={state.rows.length > 0} />
       </Shell>
     );
 
@@ -425,14 +436,6 @@ describe("NativeStreamViewport", () => {
     expect(scroller).not.toBeNull();
     expect(effectiveOpacity(scroller!)).toBe(0);
 
-    // Read in the DOM mutation that inserts the first fetched row, before passive effects run.
-    const observer = new MutationObserver(() => {
-      const row = host.querySelector('[data-testid^="native-row-"]');
-      if (!row || firstRowOpacities.length > 0) return;
-      firstRowOpacities.push(effectiveOpacity(row));
-    });
-    observer.observe(host, { childList: true, subtree: true });
-
     await act(async () => {
       root.render(
         renderViewport({
@@ -444,8 +447,8 @@ describe("NativeStreamViewport", () => {
       );
     });
 
-    await expect.poll(() => firstRowOpacities).toEqual([1]);
-    observer.disconnect();
+    expect(layoutOpacities.length).toBeGreaterThan(0);
+    expect(layoutOpacities[0]).toBe(1);
   });
 
   it("commits nothing while a reader scrolls between the thresholds", async () => {
