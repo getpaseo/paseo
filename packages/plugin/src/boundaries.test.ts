@@ -2269,7 +2269,6 @@ describe("provider instance SDK boundary", () => {
             env: { TOOL_HOME: dir ?? "", TOOL_KEY: key ?? "" },
             unsetEnv: ["TOOL_TOKEN"],
             args: ["--home", dir ?? ""],
-            credentialBindingKey: dir,
           };
         },
         async prepareInstance() {},
