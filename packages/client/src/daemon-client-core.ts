@@ -859,6 +859,8 @@ export interface SendMessageOptions {
    * interrupt and may also pass steer or queue.
    */
   activeTurnBehavior?: AgentActiveTurnBehavior;
+  /** Refused before sending to a host without it. */
+  batchable?: boolean;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
 }
@@ -5186,18 +5188,7 @@ export class DaemonClientCore {
     text: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
-    if (
-      options.sourceAgentId &&
-      this.lastServerInfoMessage?.features?.agentMessageProvenance !== true
-    ) {
-      throw new Error("Update the Paseo host to send messages with agent provenance.");
-    }
-    if (
-      options.sourceAgentServerId &&
-      this.lastServerInfoMessage?.features?.agentMessageBatching !== true
-    ) {
-      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
-    }
+    this.assertSendAgentMessageSupported(options);
     const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
     const requestId = this.createRequestId();
     const messageId = options.messageId ?? crypto.randomUUID();
@@ -5211,6 +5202,7 @@ export class DaemonClientCore {
       sessionMode: options.sessionMode,
       ...(messageId ? { messageId } : {}),
       activeTurnBehavior,
+      batchable: options.batchable,
       images: options.images,
       attachments: options.attachments,
     });
@@ -5323,6 +5315,22 @@ export class DaemonClientCore {
         "Update the Paseo host to steer a running turn from an agent. Leave the behavior out to queue the message, or use interrupt.",
       );
     return requested === "interrupt" ? "interrupt" : undefined;
+  }
+
+  private assertSendAgentMessageSupported(options: SendMessageOptions): void {
+    const features = this.lastServerInfoMessage?.features;
+    // A host without it would ignore the choice.
+    if (options.batchable !== undefined && features?.agentQueueBatchable !== true) {
+      throw Object.assign(new Error("Update the Paseo host to control message batching."), {
+        code: "QUEUE_BATCHABLE_UNSUPPORTED",
+      });
+    }
+    if (options.sourceAgentId && features?.agentMessageProvenance !== true) {
+      throw new Error("Update the Paseo host to send messages with agent provenance.");
+    }
+    if (options.sourceAgentServerId && features?.agentMessageBatching !== true) {
+      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
+    }
   }
 
   async sendMessage(

@@ -55,6 +55,14 @@ CREATE TABLE agent_message_queue_items (
 );
 `;
 
+/**
+ * Whether a message may share a turn with the batchable messages next to it. NULL on rows saved
+ * before the column existed.
+ */
+const SCHEMA_V3_BATCHABLE =
+  "ALTER TABLE agent_message_queue_items " +
+  "ADD COLUMN batchable INTEGER CHECK (batchable IS NULL OR batchable IN (0, 1))";
+
 /** The agent message queue store's schema in the daemon database. */
 export const agentMessageQueueSchema: SchemaModule = {
   name: "agent_message_queues",
@@ -62,8 +70,14 @@ export const agentMessageQueueSchema: SchemaModule = {
     { up: (sql) => sql.exec(SCHEMA_V1) },
     // The account that sent a person's message, so a queued message keeps its author across restarts.
     { up: (sql) => sql.exec("ALTER TABLE agent_message_queue_items ADD COLUMN author_json TEXT") },
+    { up: (sql) => sql.exec(SCHEMA_V3_BATCHABLE) },
   ],
 };
+
+/** A row saved before batchability was stored: agent messages and notices queued plainly batch. */
+function inferBatchable(row: Pick<QueueItemRow, "urgency" | "source_json">): boolean {
+  return row.urgency === null && row.source_json !== null;
+}
 
 interface QueueItemRow {
   recipient_id: string;
@@ -83,12 +97,13 @@ interface QueueItemRow {
   state: QueuedMessageState;
   dispatch_attempted_at: string | null;
   fingerprint_json: string | null;
+  batchable: number | null;
 }
 
 const ITEM_COLUMNS =
   "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, author_json, " +
   "session_mode_json, provider_switch_json, unarchive, clear_pending_permissions, urgency, held, " +
-  "state, dispatch_attempted_at, fingerprint_json";
+  "state, dispatch_attempted_at, fingerprint_json, batchable";
 
 function encodeText(value: string): string {
   return JSON.stringify(value);
@@ -107,6 +122,7 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
     text: decodeText(row.text_json),
     attachments: JSON.parse(row.attachments_json) as AgentAttachment[],
     source: row.source_json === null ? null : (JSON.parse(row.source_json) as AgentPromptSource),
+    batchable: row.batchable === null ? inferBatchable(row) : row.batchable === 1,
     unarchive: row.unarchive === 1,
     clearPendingPermissions: row.clear_pending_permissions === 1,
     urgency: row.urgency,
@@ -198,6 +214,7 @@ function buildInsertedRecord(input: {
     text: message.text,
     attachments: structuredClone(message.attachments),
     source: message.source ? structuredClone(message.source) : null,
+    batchable: message.batchable,
     unarchive: message.unarchive,
     clearPendingPermissions: message.clearPendingPermissions,
     urgency: message.urgency,
@@ -223,7 +240,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
   const { sql, record } = input;
   sql.run(
     `INSERT INTO agent_message_queue_items (${ITEM_COLUMNS}) ` +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     record.recipientId,
     encodeText(record.id),
     record.seq,
@@ -241,6 +258,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
     record.state,
     null,
     record.fingerprint === undefined ? null : encodeText(record.fingerprint),
+    record.batchable ? 1 : 0,
   );
 }
 

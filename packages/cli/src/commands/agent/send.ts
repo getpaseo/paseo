@@ -33,6 +33,7 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 
 export interface AgentSendOptions extends CommandOptions {
   behavior?: AgentActiveTurnBehavior;
+  batchable?: boolean;
   wait?: boolean;
   image?: string[];
   prompt?: string;
@@ -53,6 +54,11 @@ export function addSendOptions(cmd: Command): Command {
         "From an agent (PASEO_AGENT_ID set): steer (default) joins the running turn or waits until it ends if the provider cannot steer, queue waits for the running turn to end, interrupt replaces it. From a person: interrupt (default), steer, or queue",
       ).choices(["queue", "steer", "interrupt"]),
     )
+    .option(
+      "--batchable",
+      "Allow batching. A steer or interrupt includes batchable messages at the head of the queue.",
+    )
+    .option("--no-batchable", "Send this message on its own")
     .option("--no-wait", "Return immediately without waiting for completion");
 }
 
@@ -224,6 +230,7 @@ export async function runSendCommand(
       images,
       sourceAgentId,
       activeTurnBehavior: options.behavior,
+      batchable: options.batchable,
     });
 
     // If --no-wait, return immediately

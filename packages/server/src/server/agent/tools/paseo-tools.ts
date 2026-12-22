@@ -1579,8 +1579,14 @@ function createToolCatalog(
   };
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
+    batchable: z
+      .boolean()
+      .optional()
+      .describe(
+        "Whether the message may share a turn with adjacent batchable messages. Default: true for a queued message, false for a steer or interrupt. Set true on a steer or interrupt to carry the batchable messages at the head of the queue along; set false on a queued message that needs its own turn.",
+      ),
     activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional().describe(
-      'Default "steer": the message joins the running turn, or waits until the turn ends if the provider cannot steer. "queue": the message waits until the running turn ends. "interrupt": the running turn stops and a new turn starts with the message. A steer or interrupt carries earlier agent-queued messages ahead of it (never human-queued items), in order.',
+      'Default "steer": the message joins the running turn, or waits until the turn ends if the provider cannot steer. "queue": the message waits until the running turn ends. "interrupt": the running turn stops and a new turn starts with the message. A steer or interrupt goes alone unless sent with batchable: true, which carries the batchable messages at the head of the queue.',
     ),
   };
   const topLevelSendAgentPromptInputSchema = {
@@ -2533,7 +2539,8 @@ function createToolCatalog(
         guidance: z.string().optional(),
       },
     },
-    async ({ agentId: requestedAgentId, prompt, sessionMode, activeTurnBehavior }) => {
+    async ({ agentId: requestedAgentId, prompt, sessionMode, activeTurnBehavior, ...rest }) => {
+      const batchable = "batchable" in rest ? (rest.batchable as boolean | undefined) : undefined;
       const agentId = await resolveToolAgentId(requestedAgentId);
       const useQueue = Boolean(callerAgentId) || activeTurnBehavior === "queue";
       if (useQueue) await assertQueueRecipientExists(agentId);
@@ -2582,6 +2589,7 @@ function createToolCatalog(
             : undefined,
           sessionMode,
           activeTurnBehavior: activeTurnBehavior ?? "steer",
+          batchable,
         });
         return formatQueuedResponse(receipt);
       }

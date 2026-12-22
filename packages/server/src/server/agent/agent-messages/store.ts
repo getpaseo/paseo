@@ -98,6 +98,11 @@ export interface PersistedQueuedMessage {
   text: string;
   attachments: AgentAttachment[];
   source: AgentPromptSource | null;
+  /**
+   * It may share a turn with the batchable messages next to it. Off for a message a person
+   * queued on purpose.
+   */
+  batchable: boolean;
   /** Unified sender account (human or service), persisted in `author_json`. */
   author?: QueuedMessageSender;
   sessionMode?: string;

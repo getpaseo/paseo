@@ -12039,6 +12039,7 @@ export class Session {
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+        ...(msg.batchable !== undefined ? { batchable: msg.batchable } : {}),
       };
       const fingerprint = messageId ? fingerprintRequest(request) : undefined;
       // An agent's message never reads as a person's, and no client names its own author.
@@ -12049,11 +12050,15 @@ export class Session {
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
       const enqueue = async () => {
+        const activeTurnBehavior = msg.sourceAgentId
+          ? this.agentSenderBehavior(requested)
+          : (requested ?? "interrupt");
+        const personSource = activeTurnBehavior === "queue" ? "queue" : "user";
         await this.enforceAgentMessagePolicy({
           agentId,
           text: msg.text,
-          source: msg.sourceAgentId ? "agent" : "queue",
-          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          source: msg.sourceAgentId ? "agent" : personSource,
+          activeTurnBehavior,
           messageId,
           caller: identity?.caller,
         });
@@ -12081,7 +12086,8 @@ export class Session {
                 },
               }
             : {}),
-          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          activeTurnBehavior,
+          batchable: msg.batchable,
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         });
@@ -12137,7 +12143,8 @@ export class Session {
           );
         }
       };
-      if (msg.sourceAgentId || requested === "queue") {
+      // A batchable steer or interrupt needs the queue to select the prefix it can carry.
+      if (msg.sourceAgentId || requested === "queue" || msg.batchable === true) {
         // The queue owns the message until it is delivered, so a retry is answered at once.
         if (messageId)
           await this.messageReceipts.accept({

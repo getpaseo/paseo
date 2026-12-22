@@ -10468,6 +10468,35 @@ describe("agent sender active-turn behaviors", () => {
     expect(transport.sent).toHaveLength(sentBefore);
   });
 
+  test.each([true, false])(
+    "a host without agentQueueBatchable refuses explicit batchable=%s before sending",
+    async (batchable) => {
+      const { client, transport } = await connect({ agentActiveTurnBehaviors: true });
+      const sentBefore = transport.sent.length;
+      await expect(
+        client.sendAgentMessage("recipient", "review", { batchable }),
+      ).rejects.toMatchObject({
+        code: "QUEUE_BATCHABLE_UNSUPPORTED",
+        message: "Update the Paseo host to control message batching.",
+      });
+      expect(transport.sent).toHaveLength(sentBefore);
+    },
+  );
+
+  test.each([true, false])("a capable host receives explicit batchable=%s", async (batchable) => {
+    const { client, transport } = await connect({ agentQueueBatchable: true });
+    const send = client.sendAgentMessage("recipient", "review", { batchable });
+    expect(respond(transport)).toHaveProperty("batchable", batchable);
+    await send;
+  });
+
+  test("a send without a batching choice works with any host", async () => {
+    const { client, transport } = await connect({});
+    const send = client.sendAgentMessage("recipient", "review");
+    expect(respond(transport)).not.toHaveProperty("batchable");
+    await send;
+  });
+
   test("non-agent queue is sent to hosts advertising nonAgentMessageQueue", async () => {
     const { client, transport } = await connect({ nonAgentMessageQueue: true });
     const send = client.sendAgentMessage("recipient", "review", { activeTurnBehavior: "queue" });

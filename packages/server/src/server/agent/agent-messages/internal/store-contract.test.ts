@@ -55,6 +55,7 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     text: overrides.text ?? "hello world",
     attachments: overrides.attachments ?? [],
     source: overrides.source === undefined ? null : overrides.source,
+    batchable: overrides.batchable ?? overrides.source != null,
     ...(overrides.sessionMode !== undefined ? { sessionMode: overrides.sessionMode } : {}),
     ...(overrides.providerSwitch ? { providerSwitch: overrides.providerSwitch } : {}),
     ...(overrides.author ? { author: overrides.author } : {}),
@@ -66,6 +67,54 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     ...(overrides.insertBeforeId !== undefined ? { insertBeforeId: overrides.insertBeforeId } : {}),
   };
 }
+
+test("rows saved without batchability batch only plain agent messages", async () => {
+  const home = await createTempHome();
+  const database = openDaemonDatabase({
+    path: join(home, "paseo.db"),
+    modules: [
+      {
+        name: agentMessageQueueSchema.name,
+        migrations: agentMessageQueueSchema.migrations.slice(0, 2),
+      },
+    ],
+    logger: createTestLogger(),
+  });
+  const author = { accountId: "acct_sender" };
+  const agent = JSON.stringify({ kind: "agent-message", agentId: "sender-1" });
+  const rows = [
+    { id: "person", source: null, urgency: null },
+    { id: "agent", source: agent, urgency: null },
+    { id: "steer", source: agent, urgency: "steer" },
+  ];
+  database.write((sql) => {
+    sql.run(
+      "INSERT INTO agent_message_queue_recipients (recipient_id, next_seq) VALUES ('agent-1', 4)",
+    );
+    for (const [index, row] of rows.entries()) {
+      sql.run(
+        "INSERT INTO agent_message_queue_items (recipient_id, id_json, seq, enqueued_at, " +
+          "text_json, attachments_json, source_json, author_json, unarchive, clear_pending_permissions, " +
+          "urgency, held, state) VALUES ('agent-1', ?, ?, ?, ?, '[]', ?, ?, 1, 0, ?, 0, 'queued')",
+        JSON.stringify(row.id),
+        index + 1,
+        "2026-11-30T07:00:00.000Z",
+        JSON.stringify(row.id),
+        row.source,
+        JSON.stringify(author),
+        row.urgency,
+      );
+    }
+  });
+  database.close();
+
+  const store = createSqliteAgentMessageQueueStore(openQueueDatabase(home));
+  expect(await store.listByRecipient("agent-1")).toMatchObject([
+    { id: "person", author, batchable: false },
+    { id: "agent", batchable: true },
+    { id: "steer", batchable: false },
+  ]);
+});
 
 interface AdapterFactory {
   name: string;
@@ -88,6 +137,24 @@ const adapters: AdapterFactory[] = [
 ];
 
 describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => {
+  test("keeps whether each message may share a turn", async () => {
+    const { store } = await adapter.create();
+    const agent = { kind: "agent-message" as const, agentId: "sender-1" };
+    await store.enqueue(makeInput({ id: "person", batchable: false }));
+    await store.enqueue(makeInput({ id: "agent", source: agent, batchable: true }));
+    await store.enqueue(makeInput({ id: "agent-alone", source: agent, batchable: false }));
+    await store.enqueue(makeInput({ id: "person-batch", batchable: true }));
+    await store.markDispatching("agent-1", ["agent"], "2026-11-30T07:00:01.000Z");
+    await store.revertDispatching("agent-1", ["agent"]);
+
+    expect((await store.listByRecipient("agent-1")).map((item) => item.batchable)).toEqual([
+      false,
+      true,
+      false,
+      true,
+    ]);
+  });
+
   test("persists unified human and service sender metadata in author_json through dispatch and revert", async () => {
     const { store } = await adapter.create();
     const alex = {
@@ -195,6 +262,7 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
           },
         ],
         source: null,
+        batchable: false,
         sessionMode: "code",
         unarchive: true,
         clearPendingPermissions: false,
@@ -895,7 +963,7 @@ describe("createSqliteAgentMessageQueueStore persistence & schema", () => {
         "agent_message_queues",
       ),
     );
-    expect(version).toEqual({ version: 2, min_reader_version: 1 });
+    expect(version).toEqual({ version: 3, min_reader_version: 1 });
 
     const store = createSqliteAgentMessageQueueStore(database);
     expect(await store.listByRecipient("agent-1")).toEqual([]);
