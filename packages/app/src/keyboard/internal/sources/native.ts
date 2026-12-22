@@ -1,5 +1,5 @@
 import type { ActiveScopes } from "@/actions";
-import type { KeyCombo } from "../../shortcut-string";
+import { resolveModifiers, type KeyCombo } from "../../shortcut-string";
 import { focusSurfaces } from "../focus-surfaces";
 import { evaluateWhen } from "../when";
 import { overlays } from "../overlays";
@@ -42,11 +42,12 @@ function addClaimedCombo(
 ): void {
   const shift = combo.shift === true;
   const alt = combo.alt === true;
-  const ctrl = combo.ctrl || (combo.mod && !isMac);
-  const meta = combo.meta || (combo.mod && isMac);
-  const modifiers = { shift, alt, ...(ctrl && { ctrl }), ...(meta && { meta }) };
+  const { ctrl, meta } = resolveModifiers(combo, isMac);
+  const modifiers: Omit<ClaimedShortcut, "code"> = { shift, alt };
+  if (ctrl) modifiers.ctrl = true;
+  if (meta) modifiers.meta = true;
   for (const code of combo.code === "Digit" ? DIGIT_CODES : [combo.code]) {
-    const key = `${code}:${shift}:${alt}:${Boolean(ctrl)}:${Boolean(meta)}`;
+    const key = `${code}:${shift}:${alt}:${ctrl}:${meta}`;
     claimed.set(key, { code, ...modifiers });
   }
 }

@@ -62,6 +62,15 @@ function attachGpuiShortcuts(isMac: boolean, overrides: ShortcutOverrides = {}) 
   });
   return {
     ranIds: core.ranIds,
+    rebind(next: ShortcutOverrides) {
+      source.publishPolicy({
+        bindings: createRecordingCoreRegistries(next).keybindings.getBindings(),
+        chordState: { step: 0, candidateIds: [] },
+        isMac,
+        usesDesktopBindings: true,
+        enabled: true,
+      });
+    },
     dispose() {
       detach();
       pipeline.dispose();
@@ -69,28 +78,38 @@ function attachGpuiShortcuts(isMac: boolean, overrides: ShortcutOverrides = {}) 
   };
 }
 
-/** What a terminal view focused in this window is told to leave to the app. */
-function terminalViewClaims(isMac: boolean, overrides: ShortcutOverrides = {}) {
-  const releaseTerminal = focusSurfaces.declare("terminal");
-  const shortcuts = attachGpuiShortcuts(isMac, overrides);
+/** A native view's subscription to the shortcuts it has to leave to the app. */
+function watchClaims() {
   let claims: readonly ClaimedShortcut[] = [];
   const unsubscribe = gpuiHardware.subscribeHardwareKeyboardClaimedShortcuts((next) => {
     claims = next;
   });
-  const names = claims.map((claim) =>
-    [
-      claim.ctrl && "Ctrl",
-      claim.meta && "Meta",
-      claim.alt && "Alt",
-      claim.shift && "Shift",
-      claim.code,
-    ]
-      .filter(Boolean)
-      .join("+"),
-  );
+  return {
+    unsubscribe,
+    names: () =>
+      claims.map((claim) =>
+        [
+          claim.ctrl && "Ctrl",
+          claim.meta && "Meta",
+          claim.alt && "Alt",
+          claim.shift && "Shift",
+          claim.code,
+        ]
+          .filter(Boolean)
+          .join("+"),
+      ),
+  };
+}
+
+/** What a view is told while the terminal holds focus. */
+function terminalViewClaims(isMac: boolean) {
+  const releaseTerminal = focusSurfaces.declare("terminal");
+  const shortcuts = attachGpuiShortcuts(isMac);
+  const view = watchClaims();
+  const names = view.names();
   shortcuts.dispose();
-  const afterDetach = claims;
-  unsubscribe();
+  const afterDetach = view.names();
+  view.unsubscribe();
   releaseTerminal();
   return { names, afterDetach };
 }
@@ -181,11 +200,23 @@ describe("GPUI keyboard shortcuts", () => {
     }
   });
 
-  it("hands a focused terminal view the user's rebound shortcut", () => {
-    const { names } = terminalViewClaims(true, { "command-center-toggle-cmd-k-mac": "Cmd+J" });
+  it("keeps a subscribed view current as focus and bindings change", () => {
+    const shortcuts = attachGpuiShortcuts(false);
+    const view = watchClaims();
+    expect(view.names()).toContain("Ctrl+KeyK");
 
-    expect(names).toContain("Meta+KeyJ");
-    expect(names).not.toContain("Meta+KeyK");
+    const releaseTerminal = focusSurfaces.declare("terminal");
+    expect(view.names()).not.toContain("Ctrl+KeyK");
+
+    releaseTerminal();
+    expect(view.names()).toContain("Ctrl+KeyK");
+
+    shortcuts.rebind({ "command-center-toggle-ctrl-k-non-mac": "Ctrl+J" });
+    expect(view.names()).toContain("Ctrl+KeyJ");
+    expect(view.names()).not.toContain("Ctrl+KeyK");
+
+    view.unsubscribe();
+    shortcuts.dispose();
   });
 
   it("stops delivering keys once the shortcut source detaches", () => {
