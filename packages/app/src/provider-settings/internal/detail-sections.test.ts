@@ -64,6 +64,22 @@ describe("provider detail installation", () => {
   const guide = "https://example.com/install";
   const noContract: ProviderInstallationState = { status: "ready", installation: null };
 
+  it("shows no failed check while a required secret keeps the provider from starting", () => {
+    const failed: ProviderInstallationState = {
+      status: "ready",
+      installation: {
+        inspection: { status: "error", message: "missing secrets" },
+        canUpdate: false,
+      },
+    };
+    const input = { entry: entry({ status: "error" }), installation: failed, installGuide: null };
+
+    expect(readShownInstallation({ ...input, secretMissing: true })).toEqual({
+      status: "unsupported",
+    });
+    expect(readShownInstallation(input)).toEqual(failed);
+  });
+
   it("says Not installed with the install guide when the host reports nothing about it", () => {
     expect(
       readShownInstallation({

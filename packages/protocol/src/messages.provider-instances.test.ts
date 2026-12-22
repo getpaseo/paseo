@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { visibleProviderConfigFields } from "./provider-config.js";
 import {
   ProviderInstanceSecretsSetRequestMessageSchema,
   ProviderInstanceSecretsSetResponseMessageSchema,
@@ -142,5 +143,44 @@ describe("provider.instance.secrets.set", () => {
       payload: { provider: "claude-work", secretStatus: null, error: "boom", requestId: "req-1" },
     };
     expect(ProviderInstanceSecretsSetResponseMessageSchema.parse(message)).toEqual(message);
+  });
+});
+
+describe("provider field visibility", () => {
+  const mode = {
+    type: "select" as const,
+    key: "mode",
+    label: "Mode",
+    options: [
+      { value: "key", label: "Key" },
+      { value: "token", label: "Token" },
+    ],
+  };
+  const secret = (key: string, equals: string | boolean | (string | boolean)[]) => ({
+    type: "secret" as const,
+    key,
+    label: key,
+    visibleWhen: { key: "mode", equals },
+  });
+  const shown = (fields: Parameters<typeof visibleProviderConfigFields>[0], values = {}) =>
+    visibleProviderConfigFields(fields, values).map((field) => field.key);
+
+  test("matches the stored value, else the declared default, against one value or a list", () => {
+    const fields = [
+      { ...mode, default: "key" },
+      secret("apiKey", "key"),
+      secret("token", "token"),
+      secret("either", ["key", "token"]),
+    ];
+
+    expect(shown(fields)).toEqual(["mode", "apiKey", "either"]);
+    expect(shown(fields, { mode: "token" })).toEqual(["mode", "token", "either"]);
+  });
+
+  test("an unset field with no default matches nothing, not its first option or false", () => {
+    expect(shown([mode, secret("apiKey", "key")])).toEqual(["mode"]);
+    expect(
+      shown([{ type: "toggle", key: "mode", label: "Mode" }, secret("apiKey", false)]),
+    ).toEqual(["mode"]);
   });
 });
