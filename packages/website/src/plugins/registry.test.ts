@@ -525,7 +525,7 @@ describe("plugin registry", () => {
   });
 
   it("shows the first four featured plugins in the registry's order, with their own installs", async () => {
-    const installs = { ada: 11, bea: 22, cat: 33, dot: 44, eve: 55 };
+    const installs = { ada: 1, bea: 2, cat: 3, dot: 4, eve: 5 };
     const index = {
       schemaVersion: 1,
       registry: { name: "Test", url: "https://registry.example.test" },
@@ -536,7 +536,9 @@ describe("plugin registry", () => {
     };
     const cache = memoryKv();
     for (const [owner, total] of Object.entries(installs)) {
-      await cache.put(`plugin-installs:${owner}/example`, String(total));
+      for (let install = 0; install < total; install += 1) {
+        await recordInstall(cache, `${owner}/example`, new Date());
+      }
     }
     const registry = await startRegistry((response) => response.end(JSON.stringify(index)));
     const pending: Promise<unknown>[] = [];
@@ -558,10 +560,10 @@ describe("plugin registry", () => {
         ["ada/example", null],
       ]);
       expect(await visit()).toEqual([
-        ["eve/example", 55],
-        ["bea/example", 22],
-        ["dot/example", 44],
-        ["ada/example", 11],
+        ["eve/example", 5],
+        ["bea/example", 2],
+        ["dot/example", 4],
+        ["ada/example", 1],
       ]);
     } finally {
       await registry.stop();

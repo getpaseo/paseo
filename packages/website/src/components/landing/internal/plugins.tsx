@@ -43,9 +43,8 @@ export function PluginsSection({ plugins }: { plugins: Promise<PluginShowcase | 
     [plugins, t],
   );
   return (
-    <Section labelledBy="plugins-heading">
+    <Section>
       <SectionHead
-        id="plugins-heading"
         title={t("landing.plugins.title")}
         description={t("landing.plugins.description")}
       />

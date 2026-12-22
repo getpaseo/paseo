@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import type { CSSProperties, ReactNode } from "react";
+import { createContext, type CSSProperties, type ReactNode, useContext, useId } from "react";
 
 // The homepage's layout: sections apart by space alone, headings on one left rail, and every
 // product picture on the same stage. Pages that still use rules and rails are in `page-frame.tsx`.
@@ -17,22 +17,35 @@ export type SectionGap = keyof typeof GAP_CLASS;
 /** The space between two parts of one section. */
 export const PART_GAP_CLASS = "mt-14 md:mt-16 lg:mt-22";
 
+/** The id the enclosing section gives its title. */
+const SectionTitleId = createContext<string | undefined>(undefined);
+
+/** Takes its accessible name from the `SectionTitle` inside it, which `SectionHead` renders. */
 export function Section({
   gap = "section",
-  labelledBy,
   className = "",
   children,
 }: {
   gap?: SectionGap;
-  /** The id of the section's heading. */
-  labelledBy?: string;
   className?: string;
   children: ReactNode;
 }) {
+  const titleId = useId();
   return (
-    <section aria-labelledby={labelledBy} className={`${GAP_CLASS[gap]} ${className}`}>
+    <SectionTitleId.Provider value={titleId}>
+      <section aria-labelledby={titleId} className={`${GAP_CLASS[gap]} ${className}`}>
+        {children}
+      </section>
+    </SectionTitleId.Provider>
+  );
+}
+
+/** The heading that names the section around it. Each section has one. */
+export function SectionTitle({ className, children }: { className: string; children: ReactNode }) {
+  return (
+    <h2 id={useContext(SectionTitleId)} className={className}>
       {children}
-    </section>
+    </h2>
   );
 }
 
@@ -41,27 +54,28 @@ const HEADING_CLASS = {
   h3: "text-[22px] leading-[1.25] sm:text-2xl sm:leading-[1.2]",
 } as const;
 
-/** A heading and its sentence, which always travel together. */
+/**
+ * A heading and its sentence, which always travel together. An `h2` names the section, and an `h3`
+ * heads a part of it.
+ */
 export function SectionHead({
-  as: Heading = "h2",
-  id,
+  as = "h2",
   title,
   description,
   align = "left",
   children,
 }: {
   as?: keyof typeof HEADING_CLASS;
-  id?: string;
   title: ReactNode;
   description?: ReactNode;
   align?: "left" | "center";
   children?: ReactNode;
 }) {
+  const Heading = as === "h2" ? SectionTitle : "h3";
   return (
     <div className={`max-w-[38rem] ${align === "center" ? "mx-auto text-center" : ""}`}>
       <Heading
-        id={id}
-        className={`font-display font-semibold tracking-[-0.022em] text-balance text-foreground ${HEADING_CLASS[Heading]}`}
+        className={`font-display font-semibold tracking-[-0.022em] text-balance text-foreground ${HEADING_CLASS[as]}`}
       >
         {title}
       </Heading>

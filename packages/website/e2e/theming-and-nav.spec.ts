@@ -330,3 +330,18 @@ for (const viewport of [
     });
   });
 }
+
+test("names every homepage section after its heading", async ({ page }) => {
+  await page.goto("/");
+  await waitForHydration(page);
+  const main = page.getByRole("main");
+  const titles = await main.getByRole("heading", { level: 2 }).allInnerTexts();
+  expect(titles.length).toBeGreaterThan(5);
+  const names = await main.getByRole("region").evaluateAll((sections) =>
+    sections.map((section) => {
+      const title = document.getElementById(section.getAttribute("aria-labelledby") ?? "");
+      return section.contains(title) ? title?.innerText : null;
+    }),
+  );
+  expect(names).toEqual(titles);
+});

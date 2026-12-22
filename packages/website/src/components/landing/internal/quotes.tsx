@@ -72,7 +72,7 @@ const QUOTES = [
 export function QuotesSection() {
   const { t } = useTranslation();
   return (
-    <Statement id="quotes-heading" title={t("landing.quotes.title")}>
+    <Statement title={t("landing.quotes.title")}>
       <div className="mt-10 -mb-3 lg:mt-18 gap-3 sm:columns-2 lg:columns-3">
         {QUOTES.map((quote) => (
           <a

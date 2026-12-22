@@ -5,7 +5,7 @@ import { BuyMeACoffeeIcon, GitHubIcon, OpenCollectiveIcon } from "~/components/b
 import { ContributorsBand } from "~/components/contributors-band";
 import { HairlineGrid } from "~/components/page-frame";
 import { QuietLink } from "~/components/quiet-link";
-import { Section, SectionHead, Split } from "~/components/section";
+import { Section, SectionHead, SectionTitle, Split } from "~/components/section";
 import {
   BUY_ME_A_COFFEE_URL,
   GITHUB_SPONSORS_URL,
@@ -344,7 +344,7 @@ export function HomepageBackingSection({
   const localize = useLocalizePath();
   const text = React.useMemo(
     () => (
-      <SectionHead id="backing-heading" title={t("sponsor.title")}>
+      <SectionHead title={t("sponsor.title")}>
         <ul className="flex flex-col items-start gap-2.5">
           {DONATION_OPTIONS.map((option) => (
             <li key={option.href}>
@@ -362,7 +362,7 @@ export function HomepageBackingSection({
     [localize, t],
   );
   return (
-    <Section labelledBy="backing-heading">
+    <Section>
       <Split align="start" text={text}>
         <ShortNote className="max-w-[34rem] space-y-3.5 text-pretty text-[15px] leading-[1.65] text-muted-foreground *:first:text-foreground" />
       </Split>
@@ -416,11 +416,11 @@ export function SponsorShowcase() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   return (
-    <Section gap="strip" labelledBy="sponsors-heading">
+    <Section gap="strip">
       <div className="flex items-baseline justify-between gap-6">
-        <h2 id="sponsors-heading" className="text-sm text-muted-foreground">
+        <SectionTitle className="text-sm text-muted-foreground">
           {t("sponsor.sponsors")}
-        </h2>
+        </SectionTitle>
         <QuietLink href={localize("/sponsor#spot")}>{t("sponsor.becomeSponsor")}</QuietLink>
       </div>
       <ul className="mt-7 grid gap-x-10 gap-y-9 sm:grid-cols-2 lg:grid-cols-4">

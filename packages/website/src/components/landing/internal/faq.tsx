@@ -29,10 +29,7 @@ const FAQ_LINKS = {
 export function FAQSection() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
-  const heading = React.useMemo(
-    () => <SectionHead id="home-faq-heading" title={t("landing.faq.title")} />,
-    [t],
-  );
+  const heading = React.useMemo(() => <SectionHead title={t("landing.faq.title")} />, [t]);
   const links = React.useMemo(
     () =>
       Object.fromEntries(
@@ -44,7 +41,7 @@ export function FAQSection() {
     [localize],
   );
   return (
-    <Section labelledBy="home-faq-heading">
+    <Section>
       <Split align="start" text={heading}>
         {FAQ_ENTRIES.map((entry) => (
           <FAQItem

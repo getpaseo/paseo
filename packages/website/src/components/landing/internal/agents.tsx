@@ -23,11 +23,7 @@ export function AgentsSection() {
   const localize = useLocalizePath();
   const text = useMemo(
     () => (
-      <SectionHead
-        id="agents-heading"
-        title={t("landing.agents.title")}
-        description={t("landing.agents.description")}
-      >
+      <SectionHead title={t("landing.agents.title")} description={t("landing.agents.description")}>
         <QuietLink href={localize("/agents")}>
           {t("landing.agents.all", { count: AGENT_PAGES.length })}
         </QuietLink>
@@ -36,7 +32,7 @@ export function AgentsSection() {
     [localize, t],
   );
   return (
-    <Section labelledBy="agents-heading">
+    <Section>
       <Split text={text}>
         <ul className="grid grid-cols-2 gap-x-6 gap-y-7 sm:grid-cols-3 sm:gap-y-8.5">
           {FEATURED_AGENTS.map(({ name, Icon }) => (

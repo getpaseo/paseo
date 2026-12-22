@@ -16,7 +16,6 @@ export function PrinciplesSection() {
   const { t } = useTranslation();
   return (
     <Statement
-      id="principles-heading"
       title={t("landing.philosophy.title")}
       description={t("landing.philosophy.description")}
       mirrored

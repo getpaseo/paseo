@@ -19,9 +19,8 @@ export function MachinesSection() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   return (
-    <Section labelledBy="machines-heading">
+    <Section>
       <SectionHead
-        id="machines-heading"
         title={t("landing.machines.title")}
         description={t("landing.machines.description")}
       />

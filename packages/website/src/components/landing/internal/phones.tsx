@@ -13,9 +13,8 @@ const SIDE_CLASS = "w-[160px] shrink-0 sm:w-auto sm:max-w-[300px] sm:flex-1";
 export function PhonesSection() {
   const { t } = useTranslation();
   return (
-    <Section labelledBy="phones-heading">
+    <Section>
       <SectionHead
-        id="phones-heading"
         align="center"
         title={t("landing.showcase.heading")}
         description={t("landing.showcase.subheading")}

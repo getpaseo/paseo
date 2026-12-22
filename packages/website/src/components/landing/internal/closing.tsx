@@ -7,7 +7,6 @@ export function ClosingSection() {
   const { t } = useTranslation();
   return (
     <Statement
-      id="closing-cta-heading"
       title={t("landing.closingCta.title")}
       description={t("landing.closingCta.description")}
       crop="low"

@@ -27,9 +27,8 @@ export function MistralVibeDocsLink() {
 export function MistralVibeDetails() {
   const { t } = useTranslation();
   return (
-    <Section labelledBy="mistral-vibe-heading">
+    <Section>
       <SectionHead
-        id="mistral-vibe-heading"
         title={t("agentPages.mistral-vibe.details.title")}
         description={t("agentPages.mistral-vibe.details.description")}
       >

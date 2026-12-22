@@ -11,10 +11,9 @@ export function HubSection() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   return (
-    <Section labelledBy="hub-section-heading">
+    <Section>
       <PaseoHubLockup size="display" className="mb-5.5 h-7 w-auto text-foreground" />
       <SectionHead
-        id="hub-section-heading"
         title={t("landing.hubSection.title")}
         description={t("landing.hubSection.description")}
       />
