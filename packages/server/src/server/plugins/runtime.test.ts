@@ -3137,57 +3137,53 @@ describe("startup publication order", () => {
     }
   }, 20_000);
 
-  it("stops a ready plugin that is still waiting for its turn", async () => {
+  // A plugin that has initialized and is held before its turn to publish.
+  async function startWaitingPlugin() {
     const fake = createChildren();
     const slots = pLimit(1);
     const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
     const directory = await createPlugin("waiting", source);
     const turn = Promise.withResolvers<void>();
     const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
-    const rejected = expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
-
+    const releaseTurn = () => turn.resolve();
+    onTestFinished(async () => {
+      releaseTurn();
+      await Promise.allSettled([starting]);
+      await runtime.stopAll();
+    });
     await waitForTurnQueue(fake, slots, ["waiting"]);
+    return { fake, runtime, starting, releaseTurn };
+  }
+
+  it("stops a ready plugin that is still waiting for its turn", async () => {
+    const { fake, runtime, starting, releaseTurn } = await startWaitingPlugin();
 
     expect(await runtime.stopPluginById("waiting")).toBe(true);
     expect(fake.events).toEqual(["start:child", "shutdown:child", "exit:child"]);
-    turn.resolve();
+    releaseTurn();
 
-    await rejected;
+    await expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
     expect(runtime.catalog()).toEqual([]);
   }, 20_000);
 
   it("stops plugins waiting for their turn when the runtime stops", async () => {
-    const fake = createChildren();
-    const slots = pLimit(1);
-    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
-    const directory = await createPlugin("waiting", source);
-    const turn = Promise.withResolvers<void>();
-    const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
-    const rejected = expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
-    await waitForTurnQueue(fake, slots, ["waiting"]);
+    const { fake, runtime, starting, releaseTurn } = await startWaitingPlugin();
 
     await runtime.stopAll();
     expect(fake.events).toEqual(["start:child", "shutdown:child", "exit:child"]);
-    turn.resolve();
+    releaseTurn();
 
-    await rejected;
+    await expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
     expect(runtime.catalog()).toEqual([]);
   }, 20_000);
 
   it("fails a start whose process exits while it waits for its turn", async () => {
-    const fake = createChildren();
-    const slots = pLimit(1);
-    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
-    const directory = await createPlugin("waiting", source);
-    const turn = Promise.withResolvers<void>();
-    const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
-    const rejected = expect(starting).rejects.toThrow("Plugin process exited: waiting");
-    await waitForTurnQueue(fake, slots, ["waiting"]);
+    const { fake, runtime, starting, releaseTurn } = await startWaitingPlugin();
 
     fake.children[0]!.exit();
-    turn.resolve();
+    releaseTurn();
 
-    await rejected;
+    await expect(starting).rejects.toThrow("Plugin process exited: waiting");
     expect(runtime.catalog()).toEqual([]);
   }, 20_000);
 

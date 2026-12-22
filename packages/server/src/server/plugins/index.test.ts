@@ -179,9 +179,12 @@ function createGatedRuntime(
     return created;
   };
   const begun: string[] = [];
+  // Where each attempt's code came from: a built-in and a configured plugin can share an ID.
+  const sources: string[] = [];
   const running = new Set<string>();
-  const start = async (pluginId: string, publishTurn?: Promise<unknown>) => {
+  const start = async (pluginId: string, source: string, publishTurn?: Promise<unknown>) => {
     begun.push(pluginId);
+    sources.push(source);
     await gate(pluginId).promise.catch((error: unknown) => {
       // A failure belongs to this attempt. The next start of this ID waits for its own outcome.
       gates.delete(pluginId);
@@ -205,8 +208,9 @@ function createGatedRuntime(
       running.has(pluginId) && shared.tunnelProviders?.includes(pluginId)
         ? [{ id: "shared-tunnel", label: pluginId }]
         : [],
-    startPlugin: (pluginId, _path, _canPublish, publishTurn) => start(pluginId, publishTurn),
-    startBuiltinPlugin: ({ id }, publishTurn) => start(id, publishTurn),
+    startPlugin: (pluginId, source, _canPublish, publishTurn) =>
+      start(pluginId, source, publishTurn),
+    startBuiltinPlugin: ({ id, directory }, publishTurn) => start(id, directory, publishTurn),
     stopPluginById: async (pluginId) => running.delete(pluginId),
     stopAll: async () => {
       running.clear();
@@ -217,6 +221,7 @@ function createGatedRuntime(
   return {
     runtime,
     begun,
+    sources,
     finish: (pluginId: string) => gate(pluginId).resolve(),
     fail: (pluginId: string, error: Error) => gate(pluginId).reject(error),
   };
@@ -2967,7 +2972,7 @@ describe("startup fan-out", () => {
     gated.finish("core");
     await starting;
 
-    expect(gated.begun).toEqual(["core"]);
+    expect(gated.sources).toEqual([path.join("/builtin", "core")]);
     await service.stopAllPlugins();
   });
 
@@ -2979,6 +2984,7 @@ describe("startup fan-out", () => {
     gated.finish("core");
     await starting;
 
+    expect(gated.sources).toEqual([path.join("/builtin", "core"), "/plugins/core"]);
     expect(catalogIds(service)).toEqual(["core"]);
     expect(await service.listPlugins()).toMatchObject([{ id: "core", status: "running" }]);
     await service.stopAllPlugins();
