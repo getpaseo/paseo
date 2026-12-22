@@ -249,6 +249,86 @@ describe("paseo worktree manager", () => {
     });
   });
 
+  it("rollback delete removes the branch the failed worktree creation created", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    git("config", "core.autocrlf", "false");
+
+    const created = await createWorktreePrimitive({
+      cwd: repoDir,
+      paseoHome,
+      worktreeSlug: "rollback-branch",
+      source: { kind: "restore-from-base", baseRef: "main", branchName: "rollback-topic" },
+    });
+    expect(created.branchName).toBe("rollback-topic");
+
+    await deletePaseoWorktree({
+      cwd: repoDir,
+      worktreePath: created.worktreePath,
+      paseoHome,
+      removeReason: "rollback",
+      rollbackBranchName: created.branchName,
+    });
+
+    expect(() => git("rev-parse", "--verify", "refs/heads/rollback-topic")).toThrow();
+  });
+
+  it("archive delete keeps the worktree branch", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    git("config", "core.autocrlf", "false");
+
+    const created = await createWorktreePrimitive({
+      cwd: repoDir,
+      paseoHome,
+      worktreeSlug: "archive-branch",
+      source: { kind: "restore-from-base", baseRef: "main", branchName: "archive-topic" },
+    });
+
+    await deletePaseoWorktree({
+      cwd: repoDir,
+      worktreePath: created.worktreePath,
+      paseoHome,
+      removeReason: "archive",
+      rollbackBranchName: created.branchName,
+    });
+
+    expect(git("rev-parse", "--verify", "refs/heads/archive-topic")).toBeTruthy();
+  });
+
+  it("rollback delete keeps a branch that another worktree still has checked out", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    git("config", "core.autocrlf", "false");
+
+    const claimed = await createWorktreePrimitive({
+      cwd: repoDir,
+      paseoHome,
+      worktreeSlug: "claimed-branch",
+      source: { kind: "restore-from-base", baseRef: "main", branchName: "claimed-topic" },
+    });
+    // A second worktree reuses the same branch name pattern the failed
+    // creation would have cleaned up.
+    const other = await createWorktreePrimitive({
+      cwd: repoDir,
+      paseoHome,
+      worktreeSlug: "other-worktree",
+      source: { kind: "checkout-branch", branchName: "main" },
+    });
+
+    await deletePaseoWorktree({
+      cwd: repoDir,
+      worktreePath: claimed.worktreePath,
+      paseoHome,
+      removeReason: "rollback",
+      rollbackBranchName: "main",
+    });
+
+    expect(git("rev-parse", "--verify", "refs/heads/main")).toBeTruthy();
+    expect(git("rev-parse", "--verify", `refs/heads/${claimed.branchName}`)).toBeTruthy();
+    void other;
+  });
+
   it("keeps only the tail of a failed setup command's multi-megabyte output", async () => {
     const warnings = "npm warn tar TAR_ENTRY_ERROR\n".repeat(150_000);
     const failure = "npm error code ENOSPC\nnpm error no space left on device\n";

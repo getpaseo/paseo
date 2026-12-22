@@ -39,7 +39,7 @@ import {
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { resolveManagedWorkspaceScopeAsync } from "./managed-workspace.js";
-import { getCurrentBranch, isValidGitBranchName } from "./checkout-git.js";
+import { getCurrentBranch, isValidGitBranchName, localBranchExists } from "./checkout-git.js";
 import { isSyntheticPrRemote, sortGitRemoteNames } from "../git-metadata/index.js";
 import {
   resolveBaseRefBranch,
@@ -1566,6 +1566,10 @@ export type DeletePaseoWorktreeOptions = {
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
   removeReason?: "archive" | "rollback";
+  // The local branch the failed worktree creation created (`git worktree add
+  // -b`). Rollback deletes it so retries don't accumulate throwaway branches;
+  // archive keeps branches.
+  rollbackBranchName?: string | null;
   force?: boolean;
   untrusted?: boolean;
   signal?: AbortSignal;
@@ -1645,6 +1649,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   worktreeManagers,
   worktreeManagerPluginId,
   removeReason = "archive",
+  rollbackBranchName,
   force = true,
   untrusted = false,
   signal,
@@ -1708,6 +1713,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     });
     if (removedByPlugin) {
       await pruneWorktreesBestEffort(cwd);
+      await deleteRollbackBranchIfUnclaimed(cwd, removeReason, rollbackBranchName);
       return;
     }
   }
@@ -1730,6 +1736,37 @@ async function deletePaseoWorktreeAtRepositoryRoot({
 
   await removeDirectoryWithRetries(resolvedWorktree);
   await pruneWorktreesBestEffort(cwd);
+  await deleteRollbackBranchIfUnclaimed(cwd, removeReason, rollbackBranchName);
+}
+
+/**
+ * A rollback tears down a worktree whose creation also minted a local branch
+ * (`git worktree add -b`). Git keeps that branch behind, so a retry mints
+ * another name and the old ones pile up (#14415). Delete it best-effort, but
+ * never when another worktree still has it checked out and never on archive.
+ */
+async function deleteRollbackBranchIfUnclaimed(
+  cwd: string | null,
+  removeReason: "archive" | "rollback",
+  rollbackBranchName: string | null | undefined,
+): Promise<void> {
+  if (removeReason !== "rollback" || !rollbackBranchName || !cwd) return;
+  const branchName = rollbackBranchName;
+  try {
+    if (!(await localBranchExists(cwd, branchName))) return;
+    const { stdout } = await runGitCommand(["worktree", "list", "--porcelain"], {
+      cwd,
+      timeout: 120_000,
+      envOverlay: READ_ONLY_GIT_ENV,
+    });
+    const claimedByOtherWorktree = stdout
+      .split(/\r?\n/)
+      .some((line) => line === `branch refs/heads/${branchName}`);
+    if (claimedByOtherWorktree) return;
+    await runGitCommand(["branch", "-D", branchName], { cwd, timeout: 120_000 });
+  } catch {
+    // Best-effort: rollback must surface the original failure, not its own.
+  }
 }
 
 async function assertCleanWorktree(worktreePath: string): Promise<void> {
@@ -1968,7 +2005,7 @@ async function removeDirectoryWithRetries(
   }
 }
 
-async function listLocalBranchNames(cwd: string): Promise<Set<string>> {
+export async function listLocalBranchNames(cwd: string): Promise<Set<string>> {
   const { stdout } = await runGitCommand(
     ["for-each-ref", "--format=%(refname:short)", "refs/heads"],
     { cwd },
