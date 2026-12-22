@@ -37,6 +37,36 @@ describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
     }
   });
 
+  it("lists a workspace opened through a symlinked root", async () => {
+    const temp = await createTempDir("paseo-file-explorer-");
+    try {
+      await mkdir(path.join(temp, "real", "src"), { recursive: true });
+      await writeFile(path.join(temp, "real", "notes.txt"), "notes");
+      // The shape of a macOS temporary directory, where /var links to /private/var.
+      await symlink("real", path.join(temp, "workspace"));
+
+      const listing = await listDirectoryEntries({ root: path.join(temp, "workspace") });
+
+      expect(listing.entries.map((entry) => entry.path).sort()).toEqual(["notes.txt", "src"]);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("omits a literal ~ entry, whose listed path means the home directory", async () => {
+    const root = await createTempDir("paseo-file-explorer-");
+    try {
+      await mkdir(path.join(root, "~"));
+      await writeFile(path.join(root, "notes.txt"), "notes");
+
+      const listing = await listDirectoryEntries({ root });
+
+      expect(listing.entries.map((entry) => entry.path)).toEqual(["notes.txt"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("lists directory entries even when a dangling symlink exists", async () => {
     const root = await createTempDir("paseo-file-explorer-");
 
