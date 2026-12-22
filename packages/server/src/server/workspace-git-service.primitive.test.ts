@@ -487,6 +487,22 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     service.dispose();
   });
 
+  test("getCheckout rejects an answer that outlived its signal instead of refreshing", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller is gone");
+    const service = createService({
+      getCheckoutIdentity: async (): Promise<CheckoutIdentity> => {
+        controller.abort(reason);
+        return { isGit: false };
+      },
+    });
+    await service.getSnapshot(REPO_CWD, { includeForge: false });
+
+    await expect(service.getCheckout(REPO_CWD, { signal: controller.signal })).rejects.toBe(reason);
+
+    service.dispose();
+  });
+
   test("getSnapshot returns the current snapshot without shelling out", async () => {
     let nowMs = Date.parse("2026-04-12T00:00:00.000Z");
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));

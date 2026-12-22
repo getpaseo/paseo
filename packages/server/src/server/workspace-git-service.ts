@@ -1544,6 +1544,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         runCheckoutReadGit(args, { ...commandOptions, signal: options?.signal }),
       metadataReader: this.metadataReader,
     });
+    // Cancelled commands can read as "not a repository", which must not trigger a refresh.
+    options?.signal?.throwIfAborted();
     const cached = this.getCachedSnapshot(normalizedCwd);
     if (cached && cached.git.isGit !== identity.isGit) {
       // A fresh checkout read discovered a repository transition. Keep the
