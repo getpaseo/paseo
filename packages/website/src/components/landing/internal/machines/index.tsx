@@ -11,7 +11,7 @@ const NARROW = drawStreet(NARROW_STREET);
 
 const PLACES = [
   { key: "laptop", icon: Laptop, href: "/download" },
-  { key: "server", icon: Server, href: "/docs#server--cli" },
+  { key: "server", icon: Server, href: "/docs/installation#server-and-cli" },
   { key: "team", icon: Users, href: "/hub" },
 ] as const;
 

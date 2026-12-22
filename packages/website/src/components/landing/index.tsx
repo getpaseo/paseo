@@ -5,8 +5,7 @@ import { HeroMockup } from "~/components/hero-mockup";
 import { PAGE_CONTAINER_CLASS, PAGE_INSET_CLASS, PageHeaderBand } from "~/components/page-frame";
 import { SiteFooter } from "~/components/site-footer";
 import { HomepageBackingSection, SponsorShowcase } from "~/components/sponsorship";
-import type { Contributors } from "~/contributors";
-import type { PluginShowcase } from "~/plugins";
+import type { LandingData } from "./data";
 import { AgentsSection } from "./internal/agents";
 import { AutomationSection } from "./internal/automation";
 import { ClosingSection } from "./internal/closing";
@@ -27,9 +26,7 @@ const MOCKUP_ENTRANCE: Transition = { duration: 0.8, delay: 0.5, ease: "easeOut"
 export interface LandingPageProps {
   title: React.ReactNode;
   subtitle: React.ReactNode;
-  /** The plugin registry's size and featured plugins; null while its cache is cold. */
-  plugins: Promise<PluginShowcase | null>;
-  contributors: Promise<Contributors | null>;
+  data: LandingData;
   /** Rendered under the hero subtitle. */
   heroNote?: React.ReactNode;
   /** A section of its own, directly after the introduction. */
@@ -37,14 +34,7 @@ export interface LandingPageProps {
 }
 
 /** The homepage, and with its own words each agent's page. */
-export function LandingPage({
-  title,
-  subtitle,
-  plugins,
-  contributors,
-  heroNote,
-  details,
-}: LandingPageProps) {
+export function LandingPage({ title, subtitle, data, heroNote, details }: LandingPageProps) {
   const headlineRef = React.useRef<HTMLHeadingElement>(null);
   const mockupRef = React.useRef<HTMLDivElement>(null);
   return (
@@ -75,12 +65,12 @@ export function LandingPage({
             <SponsorShowcase />
             <PhonesSection />
             <MachinesSection />
-            <PluginsSection plugins={plugins} />
+            <PluginsSection plugins={data.plugins} />
             <AutomationSection />
             <HubSection />
             <QuotesSection />
             <PrinciplesSection />
-            <HomepageBackingSection contributors={contributors} />
+            <HomepageBackingSection contributors={data.contributors} />
             <FAQSection />
             <ClosingSection />
           </div>

@@ -92,7 +92,7 @@ function Aside({ children }: { children: ReactNode }) {
 function CliExample() {
   return (
     <Code>
-      <Aside>$</Aside> <Said>paseo run</Said> <Aside>\</Aside>
+      <Aside>$</Aside> <Said>paseo run</Said> --no-wait <Aside>\</Aside>
       {"\n    --provider codex/gpt-5.6-sol "}
       <Aside>\</Aside>
       {'\n    "Fix issue #412 and add tests."\n'}

@@ -13,7 +13,7 @@ import {
 import { handlePluginThumbnailRequest } from "./thumbnails";
 import { resolveCategories } from "./categories";
 import { type InstallCounts, readInstallCounts, recordClientInstall } from "./installs";
-import { featuredPlugins, type Plugin } from "./registry";
+import { featuredPlugins, type Plugin, SHOWCASE_SIZE } from "./registry";
 export interface RegistryEnvironment {
   PLUGINS_REGISTRY_URL?: string;
   WEBSITE_CACHE?: KVNamespace;
@@ -63,7 +63,6 @@ export interface PluginShowcase {
   /** The first featured plugins. `installs` is null until the counts are cached. */
   featured: Array<{ plugin: Plugin; installs: number | null }>;
 }
-const SHOWCASE_SIZE = 4;
 /** What the landing pages say about the registry, from the caches alone: null until they are warm. */
 export async function loadPluginShowcase(
   base: string,

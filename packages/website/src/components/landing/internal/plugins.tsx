@@ -10,18 +10,18 @@ import {
   usePlayOnScreen,
 } from "~/components/mockup";
 import { QuietLink } from "~/components/quiet-link";
-import { PICTURE_GAP_CLASS, Section, SectionHead, Split, Stage } from "~/components/section";
-import { useLocale, useLocalizePath } from "~/i18n";
 import {
-  formatInstalls,
-  getAuthor,
-  type Plugin,
-  pluginListing,
-  type PluginShowcase,
-} from "~/plugins";
+  PART_GAP_CLASS,
+  PICTURE_GAP_CLASS,
+  Section,
+  SectionHead,
+  Split,
+  Stage,
+} from "~/components/section";
+import { useLocale, useLocalizePath } from "~/i18n";
+import type { PluginShowcase } from "~/plugins";
+import { FeaturedPlugins } from "~/plugins/featured-plugins";
 import { PLUGINS_LINKED } from "~/plugins/launch";
-import { pluginHref } from "~/plugins/links";
-import { PluginTile } from "~/plugins/plugin-tile";
 
 const REPOSITORY_URL = "https://github.com/getpaseo/paseo";
 const DIRECTORY = PLUGINS_LINKED
@@ -52,13 +52,9 @@ export function PluginsSection({ plugins }: { plugins: Promise<PluginShowcase | 
       <div className={PICTURE_GAP_CLASS}>
         <PluginScene />
       </div>
-      <div className="mt-14 md:mt-16 lg:mt-22">
+      <div className={PART_GAP_CLASS}>
         <Split text={community}>
-          <Suspense fallback={TILE_PLACEHOLDERS}>
-            <Await promise={plugins}>
-              {(showcase) => (showcase ? <FeaturedPlugins featured={showcase.featured} /> : null)}
-            </Await>
-          </Suspense>
+          <FeaturedPlugins showcase={plugins} />
         </Split>
       </div>
     </Section>
@@ -130,53 +126,5 @@ function CommunityLinks({ plugins }: { plugins: Promise<PluginShowcase | null> }
         </QuietLink>
       </li>
     </ul>
-  );
-}
-
-const TILE_GRID_CLASS = "grid gap-3 sm:grid-cols-2";
-const TILE_CLASS = "rounded-[14px] bg-card p-4.5";
-
-// Holds the tiles' place while the registry answers.
-const TILE_PLACEHOLDERS = (
-  <div aria-hidden="true" className={TILE_GRID_CLASS}>
-    {["first", "second", "third", "fourth"].map((place) => (
-      <div key={place} className={`h-[150px] ${TILE_CLASS}`} />
-    ))}
-  </div>
-);
-
-function FeaturedPlugins({ featured }: { featured: PluginShowcase["featured"] }) {
-  return (
-    <ul className={TILE_GRID_CLASS}>
-      {featured.map(({ plugin, installs }) => (
-        <li key={plugin.id} className="min-w-0">
-          <FeaturedPlugin plugin={plugin} installs={installs} />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function FeaturedPlugin({ plugin, installs }: { plugin: Plugin; installs: number | null }) {
-  const { t } = useTranslation();
-  const localize = useLocalizePath();
-  const listing = pluginListing(plugin, useLocale());
-  return (
-    <a
-      href={localize(pluginHref(plugin.id))}
-      className={`flex h-full items-start gap-3.5 transition-colors hover:bg-surface-active focus-visible:outline-2 focus-visible:outline-ring ${TILE_CLASS}`}
-    >
-      <PluginTile plugin={plugin} size="sm" />
-      <div className="min-w-0">
-        <h4 className="truncate text-[15px] font-medium text-foreground">{listing.name}</h4>
-        <p className="mt-1 line-clamp-3 min-h-[4.5em] text-[13.5px] leading-normal break-words text-muted-foreground">
-          {listing.description}
-        </p>
-        <p className="mt-3 truncate text-xs text-extra-muted-foreground">
-          {getAuthor(plugin).username}
-          {installs ? ` · ${formatInstalls(installs)} ${t("plugins.installs")}` : null}
-        </p>
-      </div>
-    </a>
   );
 }

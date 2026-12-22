@@ -10,11 +10,12 @@ const GAP_CLASS = {
   section: "mt-24 md:mt-32 lg:mt-42",
   /** Above a strip that belongs with the subject before it. */
   strip: "mt-16 md:mt-24 lg:mt-30",
-  /** Between two parts of one subject. */
-  part: "mt-14 md:mt-16 lg:mt-22",
 } as const;
 
 export type SectionGap = keyof typeof GAP_CLASS;
+
+/** The space between two parts of one section. */
+export const PART_GAP_CLASS = "mt-14 md:mt-16 lg:mt-22";
 
 export function Section({
   gap = "section",

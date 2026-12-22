@@ -2,6 +2,7 @@ import { Await } from "@tanstack/react-router";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { QuietLink } from "~/components/quiet-link";
+import { PART_GAP_CLASS } from "~/components/section";
 import { CONTRIBUTORS_URL, type Contributor, type Contributors } from "~/contributors";
 
 /**
@@ -97,7 +98,7 @@ function ContributorWall({ contributors }: { contributors: Contributors }) {
 function ContributorsBandContent({ contributors }: { contributors: Contributors }) {
   const { t } = useTranslation();
   return (
-    <div className="mt-14 md:mt-16 lg:mt-22">
+    <div className={PART_GAP_CLASS}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-baseline sm:justify-between sm:gap-6">
         <p className="text-sm leading-relaxed text-pretty text-muted-foreground">
           <span>{t("sponsor.contributors.count", { count: contributors.total })}</span>{" "}

@@ -524,28 +524,73 @@ describe("plugin registry", () => {
     expect(at("javascript:alert(1)")).toBeUndefined();
   });
 
-  it("reads the landing-page showcase from the registry index and falls back to null on errors", async () => {
-    const context = { cache: seededIndex(), waitUntil: () => undefined };
-    expect(await loadPluginShowcase("https://registry.example.test", context)).toEqual({
-      count: 1,
-      featured: [{ plugin, installs: null }],
-    });
+  it("shows the first four featured plugins in the registry's order, with their own installs", async () => {
+    const installs = { ada: 11, bea: 22, cat: 33, dot: 44, eve: 55 };
+    const index = {
+      schemaVersion: 1,
+      registry: { name: "Test", url: "https://registry.example.test" },
+      categories: [],
+      plugins: Object.keys(installs).map(listedBy),
+      featured: ["eve", "gone", "bea", "dot", "ada", "cat"].map((owner) => `${owner}/example`),
+      generatedAt: "2026-10-03",
+    };
+    const cache = memoryKv();
+    for (const [owner, total] of Object.entries(installs)) {
+      await cache.put(`plugin-installs:${owner}/example`, String(total));
+    }
+    const registry = await startRegistry((response) => response.end(JSON.stringify(index)));
+    const pending: Promise<unknown>[] = [];
+    const visit = async () => {
+      const showcase = await loadPluginShowcase(registry.base, {
+        cache,
+        waitUntil: (promise) => pending.push(promise),
+      });
+      await Promise.all(pending);
+      return showcase?.featured.map((entry) => [entry.plugin.id, entry.installs]);
+    };
+    try {
+      expect(await visit()).toBeUndefined();
+      // The first visit warmed the index, and this one warms the counts.
+      expect(await visit()).toEqual([
+        ["eve/example", null],
+        ["bea/example", null],
+        ["dot/example", null],
+        ["ada/example", null],
+      ]);
+      expect(await visit()).toEqual([
+        ["eve/example", 55],
+        ["bea/example", 22],
+        ["dot/example", 44],
+        ["ada/example", 11],
+      ]);
+    } finally {
+      await registry.stop();
+    }
+  });
 
-    const server = createServer((_request, response) => {
+  it("keeps the landing-page showcase empty while the registry fails, and asks again next time", async () => {
+    let requests = 0;
+    const registry = await startRegistry((response) => {
+      requests += 1;
       response.statusCode = 503;
       response.end("unavailable");
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected numeric port");
+    const cache = memoryKv();
+    const pending: Promise<unknown>[] = [];
+    const context = {
+      cache,
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    };
     try {
-      const showcase = await loadPluginShowcase(`http://127.0.0.1:${address.port}`, {
-        cache: memoryKv(),
-        waitUntil: () => undefined,
-      });
-      expect(showcase).toBeNull();
+      expect(await loadPluginShowcase(registry.base, context)).toBeNull();
+      await Promise.all(pending);
+      expect(requests).toBe(1);
+      expect(cache.values.size).toBe(0);
+      expect(await loadPluginShowcase(registry.base, context)).toBeNull();
+      await Promise.all(pending);
+      expect(requests).toBe(2);
     } finally {
-      server.close();
+      await registry.stop();
     }
   });
 
@@ -558,20 +603,17 @@ describe("plugin registry", () => {
       featured: [],
       generatedAt: "2026-10-03",
     };
-    const server = createServer();
+    let onRequest: (response: ServerResponse) => void = () => undefined;
     const requested = new Promise<ServerResponse>((resolve) => {
-      server.once("request", (_request, response) => resolve(response));
+      onRequest = resolve;
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected numeric port");
-    const base = `http://127.0.0.1:${address.port}`;
+    const registry = await startRegistry((response) => onRequest(response));
     const pending: Promise<unknown>[] = [];
     const context = {
       cache: memoryKv(),
       waitUntil: (promise: Promise<unknown>) => pending.push(promise),
     };
-    const showcase = loadPluginShowcase(base, context);
+    const showcase = loadPluginShowcase(registry.base, context);
     try {
       expect(
         await Promise.race([showcase, requested.then(() => "waiting on registry")]),
@@ -579,13 +621,16 @@ describe("plugin registry", () => {
       const response = await requested;
       response.end(JSON.stringify(index));
       await Promise.all(pending);
-      expect((await loadPluginShowcase(base, context))?.count).toBe(1);
+      expect((await loadPluginShowcase(registry.base, context))?.count).toBe(1);
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await registry.stop();
     }
   });
 });
+
+function listedBy(owner: string): Plugin {
+  return { ...plugin, id: `${owner}/example` };
+}
 
 /** A cache holding a fresh registry index with `plugin`, so no request reaches the registry. */
 function seededIndex(): KVNamespace {
@@ -603,6 +648,21 @@ function seededIndex(): KVNamespace {
     JSON.stringify({ fetchedAt: Date.now(), value: index }),
   );
   return cache;
+}
+
+/** A plugin registry on its own port, answering every request with `answer`. */
+async function startRegistry(answer: (response: ServerResponse) => void) {
+  const server = createServer((_request, response) => answer(response));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected numeric port");
+  return {
+    base: `http://127.0.0.1:${address.port}`,
+    stop: async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
 }
 
 /** In-memory stand-in for the website KV namespace, covering the calls the counter makes. */

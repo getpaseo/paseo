@@ -1,17 +1,16 @@
-import { useLoaderData } from "@tanstack/react-router";
+import { getRouteApi } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { LandingPage, type LandingPageProps } from "~/components/landing";
-import type { Contributors } from "~/contributors";
+import { loadLandingData } from "~/components/landing/data";
 import { type AgentPageSlug, getAgentPage } from "~/data/agent-pages";
-import { getContributors } from "~/get-contributors";
 import { getTranslator, routeLocale } from "~/i18n";
 import { pageMeta } from "~/meta";
-import { getPluginShowcase } from "~/plugins";
 
 export function agentRouteOptions(
   slug: AgentPageSlug,
   slots?: Pick<LandingPageProps, "heroNote" | "details">,
 ) {
+  const route = getRouteApi(`/{-$locale}/${slug}`);
   return {
     head: ({ params }: { params: { locale?: string } }) => {
       const locale = routeLocale(params);
@@ -23,23 +22,15 @@ export function agentRouteOptions(
         locale,
       });
     },
-    loader: () => ({
-      plugins: getPluginShowcase().catch(() => null),
-      contributors: getContributors().catch(() => null),
-    }),
+    loader: loadLandingData,
     component: function AgentLandingPage() {
       const { t } = useTranslation();
-      const { plugins, contributors } = useLoaderData({ strict: false }) as {
-        plugins: LandingPageProps["plugins"];
-        contributors: Promise<Contributors | null>;
-      };
       const page = getAgentPage(slug, t);
       return (
         <LandingPage
           title={page.title}
           subtitle={page.subtitle}
-          plugins={plugins}
-          contributors={contributors}
+          data={route.useLoaderData()}
           heroNote={slots?.heroNote}
           details={slots?.details}
         />
