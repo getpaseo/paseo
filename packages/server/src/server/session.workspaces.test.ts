@@ -103,8 +103,14 @@ import {
   type PersistedWorkspaceRecord,
   type WorkspaceMutation,
 } from "./workspace-registry.js";
-import { createTestWorkspaceRegistry } from "./test-utils/workspace-registry.js";
-import { workspaceReadsFromListAll } from "./test-utils/workspace-registry.js";
+import {
+  createTestWorkspaceRegistry,
+  explainQuery,
+  interceptDatabase,
+  openTestWorkspaceDatabase,
+  type RecordedQuery,
+} from "./test-utils/workspace-registry.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 
 const REPO_CWD = path.resolve("/tmp/repo");
 const UNREGISTERED_CWD = path.resolve("/tmp/unregistered");
@@ -14127,35 +14133,27 @@ test("resume_agent_request keeps the stored Claude prompt snapshot receipt the w
 
 test("a scoped session is authorized from active and archived workspaces without reading every record", async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "session-scope-registry-")));
-  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
+  const database = openTestWorkspaceDatabase();
+  const queries: RecordedQuery[] = [];
+  const workspaceRegistry = createTestWorkspaceRegistry({
+    paseoHome: root,
+    database: interceptDatabase(database, { onQuery: (query) => void queries.push(query) }),
+  });
   const granted = path.join(root, "granted");
   for (const [workspaceId, cwd, archivedAt] of [
     ["ws-active", path.join(granted, "active"), null],
     ["ws-archived", path.join(granted, "archived"), "2026-03-02T00:00:00.000Z"],
     ["ws-outside", path.join(root, "outside"), "2026-03-02T00:00:00.000Z"],
   ] as const) {
-    await workspaceRegistry.upsert(
-      createPersistedWorkspaceRecord({
-        workspaceId,
-        projectId: "prj-scope",
-        cwd,
-        kind: "directory",
-        displayName: workspaceId,
-        createdAt: "2026-03-01T00:00:00.000Z",
-        updatedAt: "2026-03-01T00:00:00.000Z",
-        archivedAt,
-      }),
-    );
+    await workspaceRegistry.upsert(scopedWorkspace({ workspaceId, cwd, archivedAt }));
   }
-  workspaceRegistry.listAll = async () => {
-    throw new Error("Scope checks must not read every record");
-  };
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests({
     workspaceRegistry,
     scope: { pathPrefixes: [granted] },
     onMessage: (message) => emitted.push(message),
   });
+  queries.length = 0;
 
   for (const workspaceId of ["ws-active", "ws-archived", "ws-outside"]) {
     await session.handleMessage({
@@ -14166,6 +14164,8 @@ test("a scoped session is authorized from active and archived workspaces without
     });
   }
 
+  const tableScans = queries.flatMap((query) => explainQuery(database, query).tableScans);
+  expect(tableScans).toEqual([]);
   expect((await workspaceRegistry.get("ws-active"))?.title).toBe("renamed");
   expect((await workspaceRegistry.get("ws-archived"))?.title).toBe("renamed");
   expect((await workspaceRegistry.get("ws-outside"))?.title).toBeNull();
@@ -14173,5 +14173,86 @@ test("a scoped session is authorized from active and archived workspaces without
     requestId: "ws-outside",
     code: "access_denied",
   });
+  rmSync(root, { recursive: true, force: true });
+});
+
+function scopedWorkspace(input: { workspaceId: string; cwd: string; archivedAt: string | null }) {
+  return createPersistedWorkspaceRecord({
+    ...input,
+    projectId: "prj-scope",
+    kind: "directory",
+    displayName: input.workspaceId,
+    createdAt: "2026-03-01T00:00:00.000Z",
+    updatedAt: "2026-03-01T00:00:00.000Z",
+  });
+}
+
+test("a path inside an archived workspace the session was not granted stays denied", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "session-scope-nested-")));
+  const repo = path.join(root, "repo");
+  mkdirSync(path.join(repo, "private", "deep"), { recursive: true });
+  mkdirSync(path.join(repo, "src"), { recursive: true });
+  const link = path.join(root, "link");
+  symlinkSync(repo, link, process.platform === "win32" ? "junction" : "dir");
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
+  await workspaceRegistry.upsert(
+    scopedWorkspace({ workspaceId: "ws-granted", cwd: repo, archivedAt: null }),
+  );
+  await workspaceRegistry.upsert(
+    scopedWorkspace({
+      workspaceId: "ws-private",
+      cwd: path.join(repo, "private"),
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    }),
+  );
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    workspaceRegistry,
+    scope: { workspaceIds: ["ws-granted"] },
+    onMessage: (message) => emitted.push(message),
+  });
+
+  const requests = {
+    "inside-grant": path.join(repo, "src"),
+    "nested-archive": path.join(repo, "private", "deep"),
+    "nested-archive-by-link": path.join(link, "private", "deep"),
+  };
+  for (const [requestId, cwd] of Object.entries(requests)) {
+    await session.handleMessage({ type: "checkout_status_request", cwd, requestId });
+  }
+
+  const denied = emitted.flatMap((message) =>
+    message.type === "rpc_error" && message.payload.code === "access_denied"
+      ? [message.payload.requestId]
+      : [],
+  );
+  expect(denied).toEqual(["nested-archive", "nested-archive-by-link"]);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a grant for an archived workspace covers its own directory", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "session-scope-archived-")));
+  const repo = path.join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  const link = path.join(root, "link");
+  symlinkSync(repo, link, process.platform === "win32" ? "junction" : "dir");
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: root });
+  await workspaceRegistry.upsert(
+    scopedWorkspace({
+      workspaceId: "ws-archived",
+      cwd: link,
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    }),
+  );
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    workspaceRegistry,
+    scope: { workspaceIds: ["ws-archived"] },
+    onMessage: (message) => emitted.push(message),
+  });
+
+  await session.handleMessage({ type: "checkout_status_request", cwd: repo, requestId: "status" });
+
+  expect(findByType(emitted, "rpc_error")).toBeUndefined();
   rmSync(root, { recursive: true, force: true });
 });

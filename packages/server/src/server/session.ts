@@ -1,4 +1,7 @@
-import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
+import {
+  findCheckoutMatchingWorkspace,
+  listCheckoutCandidates,
+} from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
@@ -384,6 +387,7 @@ import {
   SessionAuthorization,
   type DaemonPermission,
   type SessionScope,
+  type WorkspaceScopeTarget,
 } from "./authorization/index.js";
 import {
   allowsCreationSnapshot,
@@ -948,6 +952,15 @@ const pendingAgentRefreshes = new WeakMap<
   >
 >();
 
+function toScopeTarget(record: PersistedWorkspaceRecord): WorkspaceScopeTarget {
+  return {
+    id: record.workspaceId,
+    projectId: record.projectId,
+    cwd: record.cwd,
+    createdAt: record.createdAt,
+  };
+}
+
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
@@ -1349,11 +1362,12 @@ export class Session {
       }) => {
         const matchesCheckout = createRealpathAwarePathMatcher(worktreeRoot);
         const timestamp = new Date().toISOString();
-        for (const location of await this.workspaceRegistry.listDirectories()) {
-          if (location.workspaceId === excludeWorkspaceId) continue;
-          if (!matchesCheckout(location.worktreeRoot ?? location.cwd)) continue;
-          const candidate = await this.workspaceRegistry.get(location.workspaceId);
-          if (!candidate) continue;
+        for (const candidate of await listCheckoutCandidates(
+          this.workspaceRegistry,
+          worktreeRoot,
+        )) {
+          if (candidate.workspaceId === excludeWorkspaceId) continue;
+          if (!matchesCheckout(candidate.worktreeRoot ?? candidate.cwd)) continue;
           if ((candidate.worktreeManagerPluginId ?? null) === worktreeManagerPluginId) continue;
           const { worktreeManagerPluginId: _previous, ...withoutManager } = candidate;
           const updated: PersistedWorkspaceRecord = worktreeManagerPluginId
@@ -3372,18 +3386,20 @@ export class Session {
           id: project.projectId,
           path: project.rootPath,
         })),
-      listWorkspaces: async () =>
-        (await this.workspaceRegistry.listDirectories()).map((ws) => ({
-          id: ws.workspaceId,
-          projectId: ws.projectId,
-          cwd: ws.cwd,
-        })),
+      listWorkspaces: async () => {
+        const granted = this.authorization.getScope()?.workspaceIds ?? [];
+        const [active, named] = await Promise.all([
+          this.workspaceRegistry.listActive(),
+          Promise.all(granted.map((id) => this.workspaceRegistry.get(id))),
+        ]);
+        return [...active, ...named.filter((record) => record !== null)].map(toScopeTarget);
+      },
       peekWorkspaceSync: (workspaceId) => {
         const live = this.workspaceRegistry.peekSync?.(workspaceId);
-        return live
-          ? { id: live.workspaceId, projectId: live.projectId, cwd: live.cwd }
-          : undefined;
+        return live ? toScopeTarget(live) : undefined;
       },
+      peekWorkspacesAtSync: (directories) =>
+        (this.workspaceRegistry.peekByDirectories?.(directories) ?? []).map(toScopeTarget),
       getAgentSync: (agentId) => {
         const live = this.agentManager.getAgent(agentId);
         return live ? { workspaceId: live.workspaceId, cwd: live.cwd } : undefined;
@@ -8386,13 +8402,10 @@ export class Session {
 
   private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
     const normalizedCwd = resolve(cwd);
-    const location = await findCheckoutMatchingWorkspace({
+    const matchingWorkspace = await findCheckoutMatchingWorkspace({
       normalizedCwd,
-      workspaces: await this.workspaceRegistry.listDirectories(),
+      workspaces: await listCheckoutCandidates(this.workspaceRegistry, normalizedCwd),
     });
-    const matchingWorkspace = location
-      ? await this.workspaceRegistry.get(location.workspaceId)
-      : null;
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {
       checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {

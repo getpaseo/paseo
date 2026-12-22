@@ -356,7 +356,7 @@ describe("workspace labels", () => {
   test("blocks when assignment persistence and rollback both fail", async () => {
     let failWrites = false;
     const failingRegistry = createTestWorkspaceRegistry({
-      paseoHome,
+      paseoHome: join(paseoHome, "failing"),
       database: interceptDatabase(openTestWorkspaceDatabase(), {
         beforeWrite: () => {
           if (failWrites) throw new Error("disk full");
@@ -467,9 +467,10 @@ describe("workspace labels", () => {
 
   test("rolls back an interrupted compound rename after restart without publishing transient changes", async () => {
     let interruptWorkspaceWrite = false;
+    const home = join(paseoHome, "interrupted");
     const interruptedDatabase = openTestWorkspaceDatabase();
     const interruptedRegistry = createTestWorkspaceRegistry({
-      paseoHome,
+      paseoHome: home,
       database: interceptDatabase(interruptedDatabase, {
         beforeWrite: () => {
           if (interruptWorkspaceWrite) throw new Error("process interrupted");
@@ -488,7 +489,7 @@ describe("workspace labels", () => {
       }),
     );
     const interrupted = createWorkspaceLabelService({
-      paseoHome,
+      paseoHome: home,
       workspaceRegistry: interruptedRegistry,
       writeCatalog: writeJsonFileAtomic,
     });
@@ -510,11 +511,11 @@ describe("workspace labels", () => {
     expect(catalogPublications).toEqual([]);
 
     const recoveredRegistry = createTestWorkspaceRegistry({
-      paseoHome,
+      paseoHome: home,
       database: interruptedDatabase,
     });
     const recovered = createWorkspaceLabelService({
-      paseoHome,
+      paseoHome: home,
       workspaceRegistry: recoveredRegistry,
     });
     await recovered.initialize();
@@ -528,7 +529,7 @@ describe("workspace labels", () => {
   test("aborts a pre-commit workspace write failure without publishing either surface", async () => {
     let failNextWorkspaceWrite = false;
     const recoveringRegistry = createTestWorkspaceRegistry({
-      paseoHome,
+      paseoHome: join(paseoHome, "recovering"),
       database: interceptDatabase(openTestWorkspaceDatabase(), {
         beforeWrite: () => {
           if (failNextWorkspaceWrite) {
@@ -768,9 +769,10 @@ describe("workspace labels", () => {
 
   test("rolls back a durable workspace write whose acknowledgement is lost before allowing later writes", async () => {
     let loseWorkspaceAcknowledgement = false;
+    const home = join(paseoHome, "workspace-lost-ack");
     const lostAckDatabase = openTestWorkspaceDatabase();
     const lostAckRegistry = createTestWorkspaceRegistry({
-      paseoHome,
+      paseoHome: home,
       database: interceptDatabase(lostAckDatabase, {
         afterWrite: () => {
           if (loseWorkspaceAcknowledgement) {
@@ -792,7 +794,7 @@ describe("workspace labels", () => {
       }),
     );
     const workspaceLabels = createWorkspaceLabelService({
-      paseoHome: join(paseoHome, "workspace-lost-ack"),
+      paseoHome: home,
       workspaceRegistry: lostAckRegistry,
     });
     await workspaceLabels.setAssignment({
@@ -817,9 +819,12 @@ describe("workspace labels", () => {
 
     const archivedAt = "2099-01-03T00:00:00.000Z";
     await lostAckRegistry.archive("wks_lost_ack", archivedAt);
-    const restartedRegistry = createTestWorkspaceRegistry({ paseoHome, database: lostAckDatabase });
+    const restartedRegistry = createTestWorkspaceRegistry({
+      paseoHome: home,
+      database: lostAckDatabase,
+    });
     const restarted = createWorkspaceLabelService({
-      paseoHome: join(paseoHome, "workspace-lost-ack"),
+      paseoHome: home,
       workspaceRegistry: restartedRegistry,
     });
     await restarted.initialize();

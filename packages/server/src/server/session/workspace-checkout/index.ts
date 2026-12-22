@@ -6,8 +6,9 @@ import {
   areEquivalentPaths,
   isPathInsideRoot,
   normalizePathForIdentityAsync,
+  selfAndAncestors,
 } from "../../../utils/path.js";
-import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
+import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspace-registry.js";
 
 const fallbackRealpath = promisify(realpathCallback);
 
@@ -22,6 +23,28 @@ async function resolveSavedPath(path: string): Promise<string> {
     }
     throw error;
   }
+}
+
+/**
+ * The records that can own the checkout at `cwd`, oldest first: every active one, and any saved at
+ * `cwd`, its resolved path, or a directory above either.
+ */
+export async function listCheckoutCandidates(
+  registry: Pick<WorkspaceRegistry, "listActive" | "listByDirectories">,
+  cwd: string,
+): Promise<PersistedWorkspaceRecord[]> {
+  const resolved = await resolveSavedPath(cwd).catch(() => cwd);
+  const directories = new Set([cwd, resolved].flatMap(selfAndAncestors));
+  const [active, saved] = await Promise.all([
+    registry.listActive(),
+    registry.listByDirectories([...directories]),
+  ]);
+  const byId = new Map([...active, ...saved].map((record) => [record.workspaceId, record]));
+  return [...byId.values()].sort(
+    (left, right) =>
+      Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+      left.workspaceId.localeCompare(right.workspaceId),
+  );
 }
 
 interface CheckoutScan<T> {

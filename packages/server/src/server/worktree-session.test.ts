@@ -46,7 +46,7 @@ import {
   WorkspaceAutomationBlockedError,
 } from "./workspace-automation-gate.js";
 import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
-import { workspaceReadsFromListAll } from "./test-utils/workspace-registry.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 
 interface LegacyCreateWorktreeTestOptions {
   branchName: string;
@@ -722,7 +722,6 @@ describe("create-agent worktree setup boundary", () => {
 
 function createAgentStorageStub(): Pick<AgentStorage, "listAll"> {
   return {
-    ...workspaceReadsFromListAll,
     listAll: async (): Promise<StoredAgentRecord[]> => [],
   };
 }

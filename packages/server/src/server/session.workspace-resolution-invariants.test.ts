@@ -29,7 +29,7 @@ import {
   type PersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
-import { workspaceReadsFromListAll } from "./test-utils/workspace-registry.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 
 interface Harness {
   session: Session;

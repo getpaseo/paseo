@@ -8,13 +8,10 @@ import {
 } from "../../workspace-registry.js";
 import {
   agentsOfWorkspaces,
-  latestArchiveFirst,
   projectNameOf,
   projectNamesOf,
   restorableArchivePages,
-  restorableArchives,
   toArchivedWorkspacePayload,
-  type ArchivedRecord,
 } from "./rows.js";
 
 /** Matched agents sent along with the latest one, so one busy workspace cannot swell a reply. */
@@ -23,7 +20,7 @@ const MATCHED_AGENT_LIMIT = 4;
 const QUERY_PAGE_SIZE = 200;
 
 export interface WorkspaceArchiveListDependencies {
-  workspaceRegistry: Pick<WorkspaceRegistry, "get" | "listArchived">;
+  workspaceRegistry: Pick<WorkspaceRegistry, "listArchived">;
   listProjects(): Promise<PersistedProjectRecord[]>;
   agentStorage: Pick<AgentStorage, "listByWorkspaces">;
 }
@@ -52,7 +49,15 @@ export async function listArchivedWorkspaces({
   const query = request.query?.trim();
   const pageSize = query ? QUERY_PAGE_SIZE : request.limit + 1;
   const workspaces: ArchivedWorkspacePayload[] = [];
-  for await (const page of candidatePages({ dependencies, request, projectNames, pageSize })) {
+  const pages = restorableArchivePages(dependencies.workspaceRegistry, {
+    projectNames,
+    includeProjectless: request.includeProjectless ?? true,
+    background: request.includeBackground ? undefined : false,
+    workspaceId: request.workspaceId,
+    before: request.before,
+    pageSize,
+  });
+  for await (const page of pages) {
     // Agents are read only for rows that can be returned, or to match a query.
     const read = query ? page : page.slice(0, request.limit - workspaces.length);
     const agentsByWorkspace = await agentsOfWorkspaces(dependencies.agentStorage, read);
@@ -85,34 +90,4 @@ export async function listArchivedWorkspaces({
     if (read.length < page.length) return { workspaces, hasMore: true };
   }
   return { workspaces, hasMore: false };
-}
-
-/** The archives a request can return: the one it names, or all of them, page by page. */
-async function* candidatePages(input: {
-  dependencies: WorkspaceArchiveListDependencies;
-  request: WorkspaceArchiveListQuery;
-  projectNames: ReadonlyMap<string, string>;
-  pageSize: number;
-}): AsyncGenerator<ArchivedRecord[]> {
-  const { dependencies, request, projectNames, pageSize } = input;
-  const { before, includeBackground, workspaceId } = request;
-  const includeProjectless = request.includeProjectless ?? true;
-  if (!workspaceId) {
-    yield* restorableArchivePages(dependencies.workspaceRegistry, {
-      projectNames,
-      includeProjectless,
-      background: includeBackground ? undefined : false,
-      before,
-      pageSize,
-    });
-    return;
-  }
-  const workspace = await dependencies.workspaceRegistry.get(workspaceId);
-  yield restorableArchives(workspace ? [workspace] : [], projectNames, {
-    includeProjectless,
-  }).filter(
-    (candidate) =>
-      (includeBackground || !candidate.background) &&
-      (!before || latestArchiveFirst(before, candidate) < 0),
-  );
 }

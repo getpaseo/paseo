@@ -139,25 +139,43 @@ export interface WorkspaceArchiveContext {
   caller?: DaemonCaller;
 }
 
+export type ArchivedWorkspaceRecord = PersistedWorkspaceRecord & { archivedAt: string };
+
 export interface ArchivedWorkspaceQuery {
   /** Omit to include both kinds. */
   background?: boolean;
+  /** Only this workspace, if it meets the other conditions. */
+  workspaceId?: string;
   /** Only workspaces that come after this one. */
   before?: { archivedAt: string; workspaceId: string };
   limit: number;
 }
 
 /** Where a workspace is, without the rest of its record. */
-export type WorkspaceDirectoryEntry = Pick<
-  PersistedWorkspaceRecord,
-  "workspaceId" | "projectId" | "cwd" | "worktreeRoot" | "archivedAt"
->;
-
 /** The records a label change can touch. */
 export interface WorkspaceLabelRecords {
   get(workspaceId: string): PersistedWorkspaceRecord | undefined;
   /** Every record that carries a label, archived ones included. */
   labeled(): readonly PersistedWorkspaceRecord[];
+}
+
+/** A label change: the records it rewrites and the catalog steps that surround the write. */
+export interface WorkspaceLabelCommit<TResult> {
+  stage: (records: WorkspaceLabelRecords) => {
+    updates: readonly PersistedWorkspaceRecord[];
+    result: TResult;
+    forcePersist: boolean;
+  };
+  beforeWorkspaceWrite: () => Promise<void>;
+  afterWorkspaceWrite: () => Promise<void>;
+  afterCommit: () => void;
+  publish?: boolean;
+}
+
+/** A registry that can commit a label change across workspaces as one step. */
+export interface WorkspaceLabelRegistry {
+  blockAllMutationsUntilRestart(): void;
+  commitWorkspaceLabelMutation<TResult>(input: WorkspaceLabelCommit<TResult>): Promise<TResult>;
 }
 
 export interface ProjectMutation {
@@ -198,17 +216,21 @@ export interface WorkspaceRegistry {
   listActive(): Promise<PersistedWorkspaceRecord[]>;
   countAll(): Promise<number>;
   /** Archived records, latest archive first, then by workspace ID. */
-  listArchived(query: ArchivedWorkspaceQuery): Promise<PersistedWorkspaceRecord[]>;
+  listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]>;
   /**
-   * Records whose `cwd` or `worktreeRoot` spells the same path as `directory`. Symlinks are not
-   * resolved; match against `listDirectories` for that.
+   * Records whose `cwd` or `worktreeRoot` spells the same path as one of `directories`. Symlinks
+   * are not resolved, so pass the resolved spelling too.
    */
-  listByDirectory(directory: string): Promise<PersistedWorkspaceRecord[]>;
-  listDirectories(): Promise<readonly WorkspaceDirectoryEntry[]>;
+  listByDirectories(directories: readonly string[]): Promise<PersistedWorkspaceRecord[]>;
   /** Records from a change request whose automation is still blocked. */
   listUntrusted(): Promise<PersistedWorkspaceRecord[]>;
   get(workspaceId: string): Promise<PersistedWorkspaceRecord | null>;
   peekSync?(workspaceId: string): PersistedWorkspaceRecord | null | undefined;
+  /**
+   * `listByDirectories` for synchronous scope checks, without comparing case: the result can hold
+   * records that differ from `directories` only in case. Undefined before the registry loads.
+   */
+  peekByDirectories?(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined;
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,

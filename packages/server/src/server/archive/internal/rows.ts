@@ -3,31 +3,16 @@ import type { AgentStorage, StoredAgentRecord } from "../../agent/agent-storage.
 import {
   resolveProjectDisplayName,
   resolveWorkspaceDisplayName,
+  type ArchivedWorkspaceRecord,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
 
-export type ArchivedRecord = PersistedWorkspaceRecord & { archivedAt: string };
-
 /** Where a page of archived workspaces starts: rows archived before this one. */
 export interface ArchiveCursor {
   archivedAt: string;
   workspaceId: string;
-}
-
-function isArchived(workspace: PersistedWorkspaceRecord): workspace is ArchivedRecord {
-  return workspace.archivedAt !== null;
-}
-
-function compare(left: string, right: string): number {
-  if (left === right) return 0;
-  return left < right ? -1 : 1;
-}
-
-/** The order the registry pages archives in, for a row it was not asked to page. */
-export function latestArchiveFirst(left: ArchiveCursor, right: ArchiveCursor): number {
-  return compare(right.archivedAt, left.archivedAt) || compare(left.workspaceId, right.workspaceId);
 }
 
 export function projectNamesOf(projects: readonly PersistedProjectRecord[]): Map<string, string> {
@@ -36,45 +21,39 @@ export function projectNamesOf(projects: readonly PersistedProjectRecord[]): Map
   );
 }
 
-/**
- * The archived workspaces the host can still restore. A workspace whose project was removed is
- * left out. A projectless workspace has no project to lose, and a client that cannot show one
- * never counts it toward a page (`includeProjectless: false`).
- */
-export function restorableArchives(
-  workspaces: readonly PersistedWorkspaceRecord[],
-  projectNames: ReadonlyMap<string, string>,
-  options: { includeProjectless: boolean },
-): ArchivedRecord[] {
-  return workspaces
-    .filter(isArchived)
-    .filter((workspace) =>
-      workspace.projectId === null
-        ? options.includeProjectless
-        : projectNames.has(workspace.projectId),
-    );
-}
-
 export interface ArchivePages {
   projectNames: ReadonlyMap<string, string>;
   includeProjectless: boolean;
   /** Omitted to read both kinds. */
   background?: boolean;
+  workspaceId?: string;
   before?: ArchiveCursor;
   pageSize: number;
 }
 
-/** Restorable archives, latest archive first, one registry page at a time. */
+/**
+ * The archived workspaces the host can still restore, latest archive first, one registry page at a
+ * time. A workspace whose project was removed is left out. A projectless workspace has no project
+ * to lose, and a client that cannot show one never counts it toward a page
+ * (`includeProjectless: false`).
+ */
 export async function* restorableArchivePages(
   registry: Pick<WorkspaceRegistry, "listArchived">,
-  { projectNames, includeProjectless, background, before, pageSize }: ArchivePages,
-): AsyncGenerator<ArchivedRecord[]> {
+  { projectNames, includeProjectless, background, workspaceId, before, pageSize }: ArchivePages,
+): AsyncGenerator<ArchivedWorkspaceRecord[]> {
   let cursor = before;
   for (;;) {
-    const page = await registry.listArchived({ background, before: cursor, limit: pageSize });
-    yield restorableArchives(page, projectNames, { includeProjectless });
+    const page = await registry.listArchived({
+      background,
+      workspaceId,
+      before: cursor,
+      limit: pageSize,
+    });
+    yield page.filter((workspace) =>
+      workspace.projectId === null ? includeProjectless : projectNames.has(workspace.projectId),
+    );
     const last = page.at(-1);
-    if (page.length < pageSize || !last?.archivedAt) return;
+    if (!last || page.length < pageSize) return;
     cursor = { archivedAt: last.archivedAt, workspaceId: last.workspaceId };
   }
 }
@@ -119,7 +98,7 @@ export async function agentsOfWorkspaces(
 }
 
 export function toArchivedWorkspacePayload(input: {
-  workspace: ArchivedRecord;
+  workspace: ArchivedWorkspaceRecord;
   projectName: string | null;
   agents: readonly StoredAgentRecord[];
 }): ArchivedWorkspacePayload {

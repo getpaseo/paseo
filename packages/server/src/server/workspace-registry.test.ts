@@ -1,9 +1,11 @@
 import os from "node:os";
 import path from "node:path";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -20,6 +22,7 @@ import type { DaemonDatabase } from "./database/index.js";
 import type { SqliteWorkspaceRegistry } from "./sqlite-workspace-registry.js";
 import {
   createTestWorkspaceRegistry,
+  explainQuery,
   interceptDatabase,
   openTestWorkspaceDatabase,
   type RecordedQuery,
@@ -1040,6 +1043,13 @@ describe("workspace registry in paseo.db", () => {
       ),
     ).toEqual(["wks_3", "wks_1"]);
     expect(ids(await registry.listArchived({ background: true, limit: 10 }))).toEqual(["wks_bg"]);
+    expect(ids(await registry.listArchived({ workspaceId: "wks_1", limit: 10 }))).toEqual([
+      "wks_1",
+    ]);
+    expect(
+      ids(await registry.listArchived({ workspaceId: "wks_bg", background: false, limit: 10 })),
+    ).toEqual([]);
+    expect(ids(await registry.listArchived({ workspaceId: "wks_active", limit: 10 }))).toEqual([]);
   });
 
   test("finds workspaces by the spelling of their directory or checkout root", async () => {
@@ -1056,41 +1066,13 @@ describe("workspace registry in paseo.db", () => {
     await registry.upsert(workspace("wks_windows", { cwd: "C:\\Code\\Ärger" }));
     await registry.upsert(workspace("wks_drive", { cwd: "D:\\Work\\app" }));
 
-    expect(ids(await registry.listByDirectory("/Code/App/"))).toEqual([
+    expect(ids(await registry.listByDirectories(["/Code/App/"]))).toEqual([
       "wks_cwd",
       "wks_root",
       "wks_archived",
     ]);
-    expect(ids(await registry.listByDirectory("d:/work/APP"))).toEqual(["wks_drive"]);
-    expect(ids(await registry.listByDirectory("c:/code/ärger"))).toEqual(["wks_windows"]);
-  });
-
-  test("lists where every workspace is, following later changes", async () => {
-    const registry = open();
-    await registry.upsert(workspace("wks_a", { worktreeRoot: "/repo" }));
-    expect(await registry.listDirectories()).toEqual([
-      {
-        workspaceId: "wks_a",
-        projectId: "prj_1",
-        cwd: "/repo/wks_a",
-        worktreeRoot: "/repo",
-        archivedAt: null,
-      },
-    ]);
-
-    await registry.upsert(workspace("wks_b"));
-    await registry.archive("wks_b", "2026-07-02T00:00:00.000Z");
-    await registry.remove("wks_a");
-
-    expect(await registry.listDirectories()).toEqual([
-      {
-        workspaceId: "wks_b",
-        projectId: "prj_1",
-        cwd: "/repo/wks_b",
-        worktreeRoot: null,
-        archivedAt: "2026-07-02T00:00:00.000Z",
-      },
-    ]);
+    expect(ids(await registry.listByDirectories(["d:/work/APP"]))).toEqual(["wks_drive"]);
+    expect(ids(await registry.listByDirectories(["c:/code/ärger"]))).toEqual(["wks_windows"]);
   });
 
   test("lists only workspaces whose automation is blocked", async () => {
@@ -1117,36 +1099,51 @@ describe("workspace registry in paseo.db", () => {
     );
     await registry.initialize();
 
-    async function planOf(run: () => Promise<unknown>): Promise<string[]> {
+    /** The plan of everything `run` reads, none of which may walk the whole table. */
+    async function planOf(run: () => Promise<unknown>): Promise<string> {
       queries.length = 0;
       await run();
-      expect(queries).toHaveLength(1);
-      const [{ sql, params }] = queries;
-      const plan = database.read((reader) =>
-        reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params),
-      );
-      return plan.map((row) => row.detail);
+      const plans = queries.map((query) => explainQuery(database, query));
+      expect(plans.flatMap((plan) => plan.tableScans)).toEqual([]);
+      const details = plans.flatMap((plan) => plan.steps);
+      return details.join("\n");
     }
 
-    const byDirectory = await planOf(() => registry.listByDirectory("/repo"));
-    expect(byDirectory).toContain("MULTI-INDEX OR");
-    expect(byDirectory.join("\n")).toContain("idx_workspaces_legacy_cwd_lower");
-    expect(byDirectory.join("\n")).toContain("idx_workspaces_legacy_worktree_root_lower");
-    expect(byDirectory.filter((detail) => detail.startsWith("SCAN workspaces"))).toEqual([]);
+    const byDirectory = await planOf(() => registry.listByDirectories(["/repo"]));
+    expect(byDirectory).toContain("idx_workspaces_legacy_cwd_lower");
+    expect(byDirectory).toContain("idx_workspaces_legacy_worktree_root_lower");
 
     const before = { archivedAt: "2026-07-01T00:00:00.000Z", workspaceId: "wks_1" };
-    expect(await planOf(() => registry.listArchived({ limit: 5 }))).toEqual([
-      expect.stringContaining("USING INDEX idx_workspaces_archived_all"),
-    ]);
-    expect(await planOf(() => registry.listArchived({ before, limit: 5 }))).toEqual([
-      expect.stringContaining("USING INDEX idx_workspaces_archived_all (archived_at>? AND"),
-    ]);
+    expect(await planOf(() => registry.listArchived({ limit: 5 }))).toContain(
+      "idx_workspaces_archived_all",
+    );
+    expect(await planOf(() => registry.listArchived({ before, limit: 5 }))).toContain(
+      "idx_workspaces_archived_all (archived_at>?",
+    );
     expect(
       await planOf(() => registry.listArchived({ background: false, before, limit: 5 })),
-    ).toEqual([expect.stringContaining("USING INDEX idx_workspaces_archived_visibility")]);
-    expect((await planOf(() => registry.listUntrusted())).join("\n")).toContain(
-      "idx_workspaces_untrusted",
+    ).toContain("idx_workspaces_archived_visibility");
+    expect(await planOf(() => registry.listUntrusted())).toContain("idx_workspaces_untrusted");
+    const labeled = await planOf(() =>
+      registry.commitWorkspaceLabelMutation({
+        stage: (records) => ({ updates: [], result: records.labeled(), forcePersist: false }),
+        beforeWorkspaceWrite: async () => {},
+        afterWorkspaceWrite: async () => {},
+        afterCommit: () => {},
+      }),
     );
+    expect(labeled).toContain("idx_workspaces_labeled");
+  });
+
+  test("answers no synchronous lookup once the database is closed", async () => {
+    const closing = openTestWorkspaceDatabase();
+    const registry = open(closing);
+    await registry.upsert(workspace("wks_a", { archivedAt: "2026-07-02T00:00:00.000Z" }));
+
+    closing.close();
+
+    expect(registry.peekSync("wks_a")).toBeUndefined();
+    expect(registry.peekByDirectories(["/repo/wks_a"])).toBeUndefined();
   });
 });
 
@@ -1183,7 +1180,7 @@ describe("workspace registry import from JSON", () => {
     return readFileSync(filePath, "utf8");
   }
 
-  function expectTombstone(backupFile: string): void {
+  function expectTombstone(backupFile: string | null): void {
     expect(JSON.parse(read(v2Path))).toMatchObject({
       migratedToSqlite: true,
       database: "paseo.db",
@@ -1199,15 +1196,18 @@ describe("workspace registry import from JSON", () => {
   });
   const archived = workspace("wks_archived", { archivedAt: "2026-07-03T00:00:00.000Z" });
 
-  test("a fresh home starts empty and creates no files", async () => {
+  test("a fresh home starts empty and leaves only the tombstone", async () => {
     const registry = open();
     expect(await registry.hasPersistedState()).toBe(false);
 
     await registry.initialize();
-    await registry.upsert(active);
 
-    expect(existsSync(path.join(home, "projects"))).toBe(false);
-    expect(await registry.hasPersistedState()).toBe(true);
+    expect(await registry.listAll()).toEqual([]);
+    expectTombstone(null);
+    expect(readdirSync(path.dirname(v2Path))).toEqual(["workspaces.v2.json"]);
+    await expect(
+      loadWorkspaceRecords({ filePath: v2Path, legacyFilePath: v1Path, schema }),
+    ).rejects.toMatchObject({ problem: "unreadable" });
   });
 
   test("a home that once started stays known after its workspaces are gone", async () => {
@@ -1399,6 +1399,50 @@ describe("workspace registry import from JSON", () => {
 
     expect(read(v2Path)).toBe(tombstone);
     emptyDatabase.close();
+  });
+
+  async function startWithoutDatabase(): Promise<{ database: DaemonDatabase; message: string }> {
+    const replacement = openTestWorkspaceDatabase();
+    const failure = await open(replacement)
+      .initialize()
+      .then(() => null)
+      .catch((error: Error) => error);
+    expect(failure).toMatchObject({ problem: "already_migrated" });
+    return { database: replacement, message: failure!.message };
+  }
+
+  test("following the recovery message imports the backup and guards the home again", async () => {
+    const v2 = writeLegacy(v2Path, [active]);
+    await open().initialize();
+    const lost = await startWithoutDatabase();
+
+    copyFileSync(`${v2Path}.migrated`, v2Path);
+    const recovered = open(lost.database);
+
+    expect(await recovered.listAll()).toEqual([active]);
+    expectTombstone("workspaces.v2.json.migrated-2");
+    expect(read(`${v2Path}.migrated`)).toBe(v2);
+    expect(read(`${v2Path}.migrated-2`)).toBe(v2);
+    lost.database.close();
+  });
+
+  test("the recovery message names the backup a v1 home actually has", async () => {
+    writeLegacy(v1Path, [active]);
+    await open().initialize();
+
+    const lost = await startWithoutDatabase();
+
+    expect(lost.message).toContain(`copy ${v1Path}.migrated over ${v2Path}`);
+    lost.database.close();
+  });
+
+  test("the recovery message of a fresh home offers no backup", async () => {
+    await open().initialize();
+
+    const lost = await startWithoutDatabase();
+
+    expect(lost.message).not.toContain(".migrated");
+    lost.database.close();
   });
 
   test("a dev home seeded from a moved home loads its workspaces", async () => {

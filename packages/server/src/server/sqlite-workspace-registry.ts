@@ -5,10 +5,10 @@ import {
   looksLikeDefiniteWindowsPath,
   normalizePathPreservingCase,
 } from "../utils/path.js";
-import type { DaemonDatabase } from "./database/index.js";
+import { DatabaseClosedError, type DaemonDatabase } from "./database/index.js";
 import {
   existsLegacyWorkspaceRegistry,
-  isMigratedWorkspaceRegistry,
+  readWorkspaceRegistryTombstone,
   loadWorkspaceRecords,
   retireLegacyWorkspaceRegistry,
   WorkspaceRegistryStorageError,
@@ -19,10 +19,11 @@ import { WorkspaceRegistryTable, type LegacyImport } from "./workspace-registry-
 import {
   PersistedWorkspaceRecordSchema,
   type ArchivedWorkspaceQuery,
+  type ArchivedWorkspaceRecord,
   type PersistedWorkspaceRecord,
   type WorkspaceArchiveContext,
-  type WorkspaceDirectoryEntry,
-  type WorkspaceLabelRecords,
+  type WorkspaceLabelCommit,
+  type WorkspaceLabelRegistry,
   type WorkspaceMutation,
   type WorkspaceMutationContext,
   type WorkspaceRegistry,
@@ -34,14 +35,13 @@ export { workspaceRegistrySchema } from "./workspace-registry-table.js";
  * The workspace registry in `paseo.db`. Only unarchived records are held in memory; archived ones
  * are read when asked for, so the cost of a change does not grow with the history.
  */
-export class SqliteWorkspaceRegistry implements WorkspaceRegistry {
+export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabelRegistry {
   private readonly table: WorkspaceRegistryTable;
   private readonly legacyFiles: WorkspaceRegistryFiles;
   private readonly logger: Logger;
   /** Unarchived records in registry order. Null until loaded. */
   private active: Map<string, PersistedWorkspaceRecord> | null = null;
   /** Built on the first use after a write. */
-  private directories: readonly WorkspaceDirectoryEntry[] | null = null;
   private loading: Promise<void> | null = null;
   private mutationQueue: Promise<void> = Promise.resolve();
   private mutationsBlockedUntilRestart = false;
@@ -92,7 +92,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry {
     return this.table.count();
   }
 
-  async listArchived(query: ArchivedWorkspaceQuery): Promise<PersistedWorkspaceRecord[]> {
+  async listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]> {
     await this.initialize();
     return this.table.readArchived(query);
   }
@@ -102,24 +102,41 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry {
     return this.table.readUntrusted();
   }
 
-  async listByDirectory(directory: string): Promise<PersistedWorkspaceRecord[]> {
+  async listByDirectories(directories: readonly string[]): Promise<PersistedWorkspaceRecord[]> {
     await this.initialize();
-    // SQLite folds the case of ASCII letters only; a Windows path folds every letter.
-    const candidates =
-      looksLikeDefiniteWindowsPath(directory) && /\P{ASCII}/u.test(directory)
-        ? this.table.readAll()
-        : this.table.readByDirectoryKeys(directoryKeys(directory));
-    return candidates.filter(
-      (record) =>
-        areEquivalentPaths(record.cwd, directory) ||
-        (record.worktreeRoot !== null && areEquivalentPaths(record.worktreeRoot, directory)),
+    return this.readAtDirectories(directories).filter((record) =>
+      directories.some(
+        (directory) =>
+          areEquivalentPaths(record.cwd, directory) ||
+          (record.worktreeRoot !== null && areEquivalentPaths(record.worktreeRoot, directory)),
+      ),
     );
   }
 
-  async listDirectories(): Promise<readonly WorkspaceDirectoryEntry[]> {
-    await this.initialize();
-    this.directories ??= this.table.readDirectories();
-    return this.directories;
+  peekByDirectories(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined {
+    return this.peek(() => this.readAtDirectories(directories));
+  }
+
+  /** Every record at one of `directories`, ignoring case. */
+  private readAtDirectories(directories: readonly string[]): PersistedWorkspaceRecord[] {
+    // SQLite folds the case of ASCII letters only; a Windows path folds every letter.
+    const foldsBeyondAscii = directories.some(
+      (directory) => looksLikeDefiniteWindowsPath(directory) && /\P{ASCII}/u.test(directory),
+    );
+    return foldsBeyondAscii
+      ? this.table.readAll()
+      : this.table.readByDirectoryKeys(directories.flatMap(directoryKeys));
+  }
+
+  /** A synchronous read, or undefined when there is no loaded database to answer it. */
+  private peek<T>(read: () => T): T | undefined {
+    if (!this.active) return undefined;
+    try {
+      return read();
+    } catch (error) {
+      if (error instanceof DatabaseClosedError) return undefined;
+      throw error;
+    }
   }
 
   async get(workspaceId: string): Promise<PersistedWorkspaceRecord | null> {
@@ -128,7 +145,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry {
   }
 
   peekSync(workspaceId: string): PersistedWorkspaceRecord | null | undefined {
-    return this.active ? this.read(workspaceId) : undefined;
+    return this.peek(() => this.read(workspaceId));
   }
 
   subscribeToMutations(
@@ -397,7 +414,6 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry {
       if (!existing) return null;
       this.table.delete(workspaceId);
       this.requireActive().delete(workspaceId);
-      this.directories = null;
       return existing;
     });
     if (!workspace) return;
@@ -409,17 +425,9 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry {
     }
   }
 
-  async commitWorkspaceLabelMutation<TResult>(input: {
-    stage: (records: WorkspaceLabelRecords) => {
-      updates: readonly PersistedWorkspaceRecord[];
-      result: TResult;
-      forcePersist: boolean;
-    };
-    beforeWorkspaceWrite: () => Promise<void>;
-    afterWorkspaceWrite: () => Promise<void>;
-    afterCommit: () => void;
-    publish?: boolean;
-  }): Promise<TResult> {
+  async commitWorkspaceLabelMutation<TResult>(
+    input: WorkspaceLabelCommit<TResult>,
+  ): Promise<TResult> {
     let changed: PersistedWorkspaceRecord[] = [];
     const result = await this.mutate(async () => {
       const staged = input.stage({
@@ -463,18 +471,16 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry {
   // upgrades from a daemon that kept workspaces in JSON.
   private async importLegacyRecords(): Promise<LegacyImport> {
     const { filePath } = this.legacyFiles;
-    if (await isMigratedWorkspaceRegistry(filePath)) {
-      throw new WorkspaceRegistryStorageError(filePath, "already_migrated");
+    const tombstone = await readWorkspaceRegistryTombstone(filePath);
+    if (tombstone) {
+      throw new WorkspaceRegistryStorageError(filePath, "already_migrated", tombstone);
     }
     const legacy = await loadWorkspaceRecords({
       ...this.legacyFiles,
       schema: PersistedWorkspaceRecordSchema,
     });
     const records = legacy.found ? legacy.records : [];
-    const marker: LegacyImport = {
-      importedCount: records.length,
-      legacyFiles: legacy.found ? "pending" : "none",
-    };
+    const marker: LegacyImport = { importedCount: records.length, legacyFiles: "pending" };
     try {
       this.table.importLegacy(records, marker);
     } catch (error) {
@@ -492,7 +498,7 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry {
   // The database is authoritative from the import on, so a failure here only delays the cleanup.
   private async retireLegacyFiles(imported: LegacyImport): Promise<void> {
     try {
-      await retireLegacyWorkspaceRegistry(this.legacyFiles, this.logger);
+      await retireLegacyWorkspaceRegistry(this.legacyFiles);
       this.table.markLegacyImport({ ...imported, legacyFiles: "retired" });
     } catch (error) {
       this.logger.warn(
@@ -527,7 +533,6 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry {
         this.table.getStoredJson(record.workspaceId) !== null,
     );
     this.table.write(records);
-    this.directories = null;
     return () => {
       if (restores) {
         this.active = byWorkspaceId(this.table.readActive());

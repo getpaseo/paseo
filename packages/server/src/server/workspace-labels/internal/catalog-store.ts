@@ -6,22 +6,11 @@ import {
 } from "@getpaseo/protocol/workspace-labels";
 import { WorkspaceLabelDefinitionSchema } from "@getpaseo/protocol/messages";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
-import type { PersistedWorkspaceRecord, WorkspaceLabelRecords } from "../../workspace-registry.js";
-
-interface WorkspaceLabelCompoundRegistry {
-  blockAllMutationsUntilRestart(): void;
-  commitWorkspaceLabelMutation<TResult>(input: {
-    stage: (records: WorkspaceLabelRecords) => {
-      updates: readonly PersistedWorkspaceRecord[];
-      result: TResult;
-      forcePersist: boolean;
-    };
-    beforeWorkspaceWrite: () => Promise<void>;
-    afterWorkspaceWrite: () => Promise<void>;
-    afterCommit: () => void;
-    publish?: boolean;
-  }): Promise<TResult>;
-}
+import type {
+  PersistedWorkspaceRecord,
+  WorkspaceLabelRecords,
+  WorkspaceLabelRegistry,
+} from "../../workspace-registry.js";
 
 interface WorkspaceLabelMutation<TResult> {
   labels: WorkspaceLabelDefinition[];
@@ -68,7 +57,7 @@ export class WorkspaceLabelCatalogStore {
   constructor(
     private readonly filePath: string,
     private readonly transactionPath: string,
-    private readonly workspaces: WorkspaceLabelCompoundRegistry,
+    private readonly workspaces: WorkspaceLabelRegistry,
     private readonly writeCatalog: (
       filePath: string,
       labels: readonly WorkspaceLabelDefinition[],

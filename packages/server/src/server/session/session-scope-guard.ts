@@ -8,7 +8,12 @@ import {
   type SessionAuthorization,
   type WorkspaceScopeTarget,
 } from "../authorization/index.js";
-import { isPathInsideRoot } from "../../utils/path.js";
+import {
+  expandTilde,
+  isPathInsideRoot,
+  looksLikeDefiniteWindowsPath,
+  selfAndAncestors,
+} from "../../utils/path.js";
 
 export type ScheduleScopeTarget =
   | { readonly type: "agent"; readonly agentId: string }
@@ -54,7 +59,13 @@ export interface SessionScopeResolver {
 export interface SessionScopeResolverDeps {
   readonly authorization: SessionAuthorization;
   listProjects(): Promise<readonly ProjectScopeTarget[]>;
+  /** The workspaces that can grant access: the active ones and the ones the scope names. */
   listWorkspaces(): Promise<readonly WorkspaceScopeTarget[]>;
+  /**
+   * Workspaces saved at one of these directories, archived ones included: an archived workspace
+   * still owns its directory, which can put a path out of scope.
+   */
+  peekWorkspacesAtSync?(directories: readonly string[]): readonly WorkspaceScopeTarget[];
   peekWorkspaceSync?(workspaceId: string): WorkspaceScopeTarget | undefined;
   getAgent(agentId: string): Promise<ScopedLocationTarget | undefined>;
   getAgentSync(agentId: string): ScopedLocationTarget | undefined;
@@ -84,6 +95,13 @@ function bestMatchByPath<T>(
   return best;
 }
 
+/** The directories a workspace containing `candidatePath` can be saved at. */
+function enclosingSpellings(candidatePath: string): string[] {
+  const spelled = expandTilde(candidatePath);
+  const absolute = looksLikeDefiniteWindowsPath(spelled) ? spelled : nodePath.resolve(spelled);
+  return [...new Set([absolute, normalizeScopePath(spelled)].flatMap(selfAndAncestors))];
+}
+
 /** Creates the single shared ownership resolver used by requests, watches, downloads, and delivery. */
 export function createSessionScopeResolver(deps: SessionScopeResolverDeps): SessionScopeResolver {
   const projects = new Map<string, ProjectScopeTarget>();
@@ -104,8 +122,13 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     bestMatchByPath(projects.values(), (project) => project.path, candidatePath);
   const getWorkspace = (workspaceId: string) =>
     workspaces.get(workspaceId) ?? deps.peekWorkspaceSync?.(workspaceId);
-  const getWorkspaceForPath = (candidatePath: string) =>
-    bestMatchByPath(workspaces.values(), (workspace) => workspace.cwd, candidatePath);
+  const getWorkspaceForPath = (candidatePath: string) => {
+    const saved = deps.peekWorkspacesAtSync?.(enclosingSpellings(candidatePath)) ?? [];
+    const oldestFirst = [...workspaces.values(), ...saved].sort(
+      (left, right) => Date.parse(left.createdAt ?? "") - Date.parse(right.createdAt ?? "") || 0,
+    );
+    return bestMatchByPath(oldestFirst, (workspace) => workspace.cwd, candidatePath);
+  };
   const withProjectWorkspaces = (project: ProjectScopeTarget): ProjectScopeTarget => {
     if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return project;
     let hasAllowedWorkspace = false;

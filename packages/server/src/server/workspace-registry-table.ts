@@ -4,8 +4,8 @@ import type { DaemonDatabase, SchemaModule, SqlValue, WriteSql } from "./databas
 import {
   PersistedWorkspaceRecordSchema,
   type ArchivedWorkspaceQuery,
+  type ArchivedWorkspaceRecord,
   type PersistedWorkspaceRecord,
-  type WorkspaceDirectoryEntry,
 } from "./workspace-registry.js";
 
 // The `*_legacy_*_lower` indexes serve directory lookups and can be dropped once workspaces stop
@@ -42,6 +42,10 @@ CREATE INDEX IF NOT EXISTS idx_workspaces_untrusted
   ON workspaces (workspace_id)
   WHERE json_extract(record_json, '$.untrustedSource') IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS idx_workspaces_labeled
+  ON workspaces (workspace_id)
+  WHERE json_extract(record_json, '$.labels') IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_workspaces_legacy_cwd_lower
   ON workspaces (LOWER(json_extract(record_json, '$.cwd')));
 
@@ -58,22 +62,14 @@ const LEGACY_IMPORT_KEY = "legacy_json_import_v1";
 
 const LegacyImportSchema = z.object({
   importedCount: z.number(),
-  /** `pending` until the imported files are renamed and the tombstone is written. */
-  legacyFiles: z.enum(["none", "pending", "retired"]),
+  /** `pending` until any imported files are renamed and the tombstone is written. */
+  legacyFiles: z.enum(["pending", "retired"]),
 });
 
 export type LegacyImport = z.infer<typeof LegacyImportSchema>;
 
 interface RecordRow {
   record_json: string;
-}
-
-interface DirectoryRow {
-  workspace_id: string;
-  project_id: string | null;
-  cwd: string;
-  worktree_root: string | null;
-  archived_at: string | null;
 }
 
 /**
@@ -120,7 +116,7 @@ export class WorkspaceRegistryTable {
   readLabeled(): PersistedWorkspaceRecord[] {
     return this.readRecords(
       "SELECT record_json FROM workspaces " +
-        "WHERE json_extract(record_json, '$.labels') IS NOT NULL ORDER BY rowid",
+        "WHERE json_extract(record_json, '$.labels') IS NOT NULL ORDER BY +rowid",
     );
   }
 
@@ -137,9 +133,14 @@ export class WorkspaceRegistryTable {
     );
   }
 
-  readArchived({ background, before, limit }: ArchivedWorkspaceQuery): PersistedWorkspaceRecord[] {
+  readArchived(query: ArchivedWorkspaceQuery): ArchivedWorkspaceRecord[] {
+    const { background, workspaceId, before, limit } = query;
     const conditions = ["archived_at IS NOT NULL"];
     const params: SqlValue[] = [];
+    if (workspaceId !== undefined) {
+      conditions.push("workspace_id = ?");
+      params.push(workspaceId);
+    }
     if (background !== undefined) {
       conditions.push("background = ?");
       params.push(background ? 1 : 0);
@@ -154,24 +155,7 @@ export class WorkspaceRegistryTable {
       `SELECT record_json FROM workspaces WHERE ${conditions.join(" AND ")} ` +
         "ORDER BY archived_at DESC, workspace_id ASC LIMIT ?",
       ...params,
-    );
-  }
-
-  readDirectories(): WorkspaceDirectoryEntry[] {
-    const rows = this.database.read((sql) =>
-      sql.all<DirectoryRow>(
-        "SELECT workspace_id, project_id, json_extract(record_json, '$.cwd') AS cwd, " +
-          "json_extract(record_json, '$.worktreeRoot') AS worktree_root, archived_at " +
-          "FROM workspaces ORDER BY rowid",
-      ),
-    );
-    return rows.map((row) => ({
-      workspaceId: row.workspace_id,
-      projectId: row.project_id,
-      cwd: row.cwd,
-      worktreeRoot: row.worktree_root,
-      archivedAt: row.archived_at,
-    }));
+    ) as ArchivedWorkspaceRecord[];
   }
 
   count(): number {

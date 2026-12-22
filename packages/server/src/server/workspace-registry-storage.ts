@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
-import { join } from "node:path";
-import type { Logger } from "pino";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
@@ -10,8 +9,9 @@ import { writeJsonFileAtomic } from "./atomic-file.js";
  *
  * The first start with `paseo.db` imports `workspaces.v2.json`, or `workspaces.json` when a home
  * has no v2 file, renames what it read to `*.migrated`, and leaves a tombstone object at
- * `workspaces.v2.json`. A daemon from before the move expects a list there, so it refuses to
- * start instead of showing an empty host and writing a second registry beside this one.
+ * `workspaces.v2.json`. A home with no file to import gets the tombstone too. A daemon from before
+ * the move expects a list there, so it refuses to start instead of showing an empty host and
+ * writing a second registry beside this one.
  */
 
 export interface WorkspaceRegistryFiles {
@@ -35,9 +35,9 @@ export class WorkspaceRegistryStorageError extends Error {
   constructor(
     readonly filePath: string,
     readonly problem: WorkspaceRegistryStorageProblem,
-    options?: { cause: unknown },
+    options: { cause?: unknown; backupFile?: string | null } = {},
   ) {
-    super(describeStorageProblem(filePath, problem), options);
+    super(describeStorageProblem(filePath, problem, options.backupFile ?? null), options);
     this.name = "WorkspaceRegistryStorageError";
   }
 }
@@ -45,6 +45,7 @@ export class WorkspaceRegistryStorageError extends Error {
 function describeStorageProblem(
   filePath: string,
   problem: WorkspaceRegistryStorageProblem,
+  backupFile: string | null,
 ): string {
   if (problem === "unreadable") {
     return `Workspace registry ${filePath} cannot be read. No records were changed. Fix or remove the file, then restart the daemon.`;
@@ -52,7 +53,10 @@ function describeStorageProblem(
   if (problem === "migration_failed") {
     return `Workspace registry ${filePath} could not be imported into paseo.db. No records were changed. Fix or remove the file, then restart the daemon.`;
   }
-  return `Workspace registry ${filePath} was already moved into paseo.db, but this paseo.db does not hold it. Restore the paseo.db that goes with this home, or copy ${filePath}.migrated over ${filePath} to import the records as they were before the move, then restart the daemon.`;
+  const restore = `Workspace registry ${filePath} was already moved into paseo.db, but this paseo.db does not hold it. Restore the paseo.db that goes with this home`;
+  if (backupFile === null) return `${restore}, then restart the daemon.`;
+  const backup = join(dirname(filePath), backupFile);
+  return `${restore}, or copy ${backup} over ${filePath} to import the records as they were before the move, then restart the daemon.`;
 }
 
 type StoredFile<TRecord> = { found: false } | { found: true; records: TRecord[] };
@@ -108,55 +112,73 @@ export async function loadWorkspaceRecords<TRecord>(
   }
 }
 
-const TombstoneSchema = z.object({ migratedToSqlite: z.literal(true) });
+const TombstoneSchema = z.object({
+  migratedToSqlite: z.literal(true),
+  /** The file the records were imported from, or null when there was none. */
+  backupFile: z.string().nullable(),
+});
 
-export async function isMigratedWorkspaceRegistry(filePath: string): Promise<boolean> {
+export type WorkspaceRegistryTombstone = z.infer<typeof TombstoneSchema>;
+
+/** The tombstone at `filePath`, or null when the file is missing or holds something else. */
+export async function readWorkspaceRegistryTombstone(
+  filePath: string,
+): Promise<WorkspaceRegistryTombstone | null> {
   try {
-    return TombstoneSchema.safeParse(JSON.parse(await fs.readFile(filePath, "utf8"))).success;
+    const raw = await fs.readFile(filePath, "utf8");
+    // A registry is a list, so only an object is worth parsing.
+    if (!raw.trimStart().startsWith("{")) return null;
+    return TombstoneSchema.parse(JSON.parse(raw));
   } catch {
-    return false;
+    return null;
   }
 }
 
 /**
- * Renames the imported files to `*.migrated` and writes the tombstone. Safe to repeat after a
- * crash at any step. A backup that already exists is never overwritten: the file that would
- * replace it stays where it is.
+ * Renames the imported files to backups and writes the tombstone. Safe to repeat after a crash at
+ * any step. A backup is never overwritten: a later one gets a number.
  */
-export async function retireLegacyWorkspaceRegistry(
-  files: WorkspaceRegistryFiles,
-  logger: Logger,
-): Promise<void> {
-  if (!(await isMigratedWorkspaceRegistry(files.filePath))) {
-    await renameToBackup(files.filePath, logger);
+export async function retireLegacyWorkspaceRegistry(files: WorkspaceRegistryFiles): Promise<void> {
+  if (await readWorkspaceRegistryTombstone(files.filePath)) {
+    await moveToBackup(files.legacyFilePath);
+    return;
   }
-  await renameToBackup(files.legacyFilePath, logger);
-  if (await exists(files.filePath)) return;
+  await moveToBackup(files.filePath);
+  await moveToBackup(files.legacyFilePath);
 
-  const backupFile = (await exists(backupPath(files.filePath)))
-    ? "workspaces.v2.json.migrated"
-    : "workspaces.json.migrated";
-  await writeJsonFileAtomic(files.filePath, {
+  const backup =
+    (await findBackups(files.filePath)).latest ?? (await findBackups(files.legacyFilePath)).latest;
+  await writeJsonFileAtomic(files.filePath, describeTombstone(backup && basename(backup)));
+}
+
+function describeTombstone(backupFile: string | null) {
+  const moved = "Workspaces are stored in paseo.db. Update Paseo to open this home.";
+  const rollback = backupFile
+    ? ` An older version starts only after ${backupFile} is copied over this file. It shows workspaces as they were at the move, and updating again returns to paseo.db, ignoring changes made in between.`
+    : "";
+  return {
     migratedToSqlite: true,
     database: "paseo.db",
     backupFile,
     migratedAt: new Date().toISOString(),
-    message: "Workspaces are stored in paseo.db. Update Paseo to open this home.",
-  });
+    message: `${moved}${rollback}`,
+  };
 }
 
-function backupPath(filePath: string): string {
-  return `${filePath}.migrated`;
-}
-
-async function renameToBackup(filePath: string, logger: Logger): Promise<void> {
-  if (!(await exists(filePath))) return;
-  const backup = backupPath(filePath);
-  if (await exists(backup)) {
-    logger.warn({ filePath, backup }, "Kept a legacy workspace registry file: its backup exists");
-    return;
+/** `*.migrated`, then `*.migrated-2` and so on. */
+async function findBackups(filePath: string): Promise<{ latest: string | null; next: string }> {
+  let latest: string | null = null;
+  let next = `${filePath}.migrated`;
+  for (let number = 2; await exists(next); number += 1) {
+    latest = next;
+    next = `${filePath}.migrated-${number}`;
   }
-  await fs.rename(filePath, backup);
+  return { latest, next };
+}
+
+async function moveToBackup(filePath: string): Promise<void> {
+  if (!(await exists(filePath))) return;
+  await fs.rename(filePath, (await findBackups(filePath)).next);
 }
 
 async function exists(filePath: string): Promise<boolean> {

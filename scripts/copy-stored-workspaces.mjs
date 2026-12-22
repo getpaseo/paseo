@@ -25,7 +25,7 @@ function readStoredWorkspaces(databasePath) {
     return null;
   }
 
-  const database = new DatabaseSync(databasePath, { readOnly: true });
+  const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
   try {
     if (!holdsWorkspaces(database)) {
       return null;

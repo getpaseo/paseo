@@ -5,6 +5,7 @@ import type {
   StoredAgentRecord,
 } from "../../agent/agent-storage.js";
 import type {
+  ArchivedWorkspaceRecord,
   ProjectMutation,
   ProjectRegistry,
   WorkspaceMutation,
@@ -17,7 +18,6 @@ import {
   projectNamesOf,
   restorableArchivePages,
   toArchivedWorkspacePayload,
-  type ArchivedRecord,
   type ArchivePages,
 } from "./rows.js";
 
@@ -47,8 +47,8 @@ async function latestOfEachKind(
   registry: WorkspaceHeadSource["workspaceRegistry"],
   { limit, ...pages }: Omit<ArchivePages, "background" | "pageSize"> & { limit: number },
 ) {
-  async function latest(background: boolean): Promise<ArchivedRecord[]> {
-    const found: ArchivedRecord[] = [];
+  async function latest(background: boolean): Promise<ArchivedWorkspaceRecord[]> {
+    const found: ArchivedWorkspaceRecord[] = [];
     // One past the limit tells whether the kind holds more.
     const pageSize = limit + 1;
     for await (const page of restorableArchivePages(registry, { ...pages, background, pageSize })) {

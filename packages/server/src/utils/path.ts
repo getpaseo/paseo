@@ -25,6 +25,18 @@ export function expandTilde(path: string): string {
  * case-folds only when comparing as Windows. It does not resolve symlinks or
  * check whether either path exists.
  */
+/** `path` and every directory above it. */
+export function selfAndAncestors(path: string): string[] {
+  const platformPath = looksLikeDefiniteWindowsPath(path) ? nodePath.win32 : nodePath;
+  const paths = [path];
+  let parent = platformPath.dirname(path);
+  while (parent !== paths[paths.length - 1]) {
+    paths.push(parent);
+    parent = platformPath.dirname(parent);
+  }
+  return paths;
+}
+
 export function areEquivalentPaths(left: string, right: string): boolean {
   const compareAsWindows = shouldCompareAsWindows(left, right);
   return (
