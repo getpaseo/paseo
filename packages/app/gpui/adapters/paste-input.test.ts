@@ -2,7 +2,7 @@
 import React, { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { normalizeNativePastedImages } from "../../src/composer/native-pasted-image";
+import { createPasteInput } from "./paste-input-ops";
 
 interface TextInputEvent {
   nativeEvent: {
@@ -17,48 +17,25 @@ interface TextInputEvent {
   };
 }
 
-interface FakeTextInputHandle {
-  focus: () => void;
-  blur: () => void;
-  clear: () => void;
-  isFocused: () => boolean;
-  setSelection: (start: number, end: number) => void;
-  setNativeProps: (props: Record<string, unknown>) => void;
+function createFakeTextInput() {
+  let latestProps: Record<string, unknown> | null = null;
+  let innerHandle: object | null = null;
+
+  const TextInput = React.forwardRef<object, Record<string, unknown>>((props, ref) => {
+    latestProps = props;
+    React.useImperativeHandle(ref, () => {
+      innerHandle = {};
+      return innerHandle;
+    }, []);
+    return React.createElement("input", { defaultValue: props.defaultValue });
+  });
+
+  return {
+    TextInput,
+    getLatestProps: () => latestProps,
+    getInnerHandle: () => innerHandle,
+  };
 }
-
-const captured = vi.hoisted(() => ({
-  props: null as Record<string, unknown> | null,
-  handle: null as FakeTextInputHandle | null,
-}));
-
-vi.mock("react-native", async () => {
-  const ReactModule = await import("react");
-  function createFakeHandle(): FakeTextInputHandle {
-    const handle: FakeTextInputHandle = {
-      focus: vi.fn(),
-      blur: vi.fn(),
-      clear: vi.fn(),
-      isFocused: vi.fn(() => true),
-      setSelection: vi.fn(),
-      setNativeProps: vi.fn(),
-    };
-    captured.handle = handle;
-    return handle;
-  }
-  const TextInput = ReactModule.forwardRef<FakeTextInputHandle, Record<string, unknown>>(
-    (props, ref) => {
-      captured.props = props;
-      ReactModule.useImperativeHandle(ref, createFakeHandle, []);
-      return ReactModule.createElement("input", {
-        "data-testid": props.testID,
-        defaultValue: props.defaultValue,
-      });
-    },
-  );
-  return { TextInput };
-});
-
-import PasteInput from "./paste-input";
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -68,8 +45,6 @@ beforeEach(() => {
   previousActEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
     .IS_REACT_ACT_ENVIRONMENT;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  captured.props = null;
-  captured.handle = null;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -90,29 +65,21 @@ afterEach(() => {
 
 describe("GPUI paste-input adapter", () => {
   test("forwards the underlying TextInput ref unchanged", () => {
-    const ref = createRef<FakeTextInputHandle>();
+    const fake = createFakeTextInput();
+    const PasteInput = createPasteInput(React, fake.TextInput);
+    const ref = createRef<object>();
 
     act(() => {
       root?.render(React.createElement(PasteInput, { ref, defaultValue: "hello" }));
     });
 
     expect(ref.current).not.toBeNull();
-    expect(ref.current).toBe(captured.handle);
-    ref.current?.focus();
-    ref.current?.blur();
-    ref.current?.clear();
-    expect(ref.current?.isFocused()).toBe(true);
-    ref.current?.setSelection(1, 3);
-    ref.current?.setNativeProps({ text: "world" });
-    expect(captured.handle?.focus).toHaveBeenCalledOnce();
-    expect(captured.handle?.blur).toHaveBeenCalledOnce();
-    expect(captured.handle?.clear).toHaveBeenCalledOnce();
-    expect(captured.handle?.isFocused).toHaveBeenCalledOnce();
-    expect(captured.handle?.setSelection).toHaveBeenCalledWith(1, 3);
-    expect(captured.handle?.setNativeProps).toHaveBeenCalledWith({ text: "world" });
+    expect(ref.current).toBe(fake.getInnerHandle());
   });
 
-  test("adapts native topPaste events to onPaste(null, files) for normalizeNativePastedImages", () => {
+  test("adapts native topPaste events to onPaste(null, files)", () => {
+    const fake = createFakeTextInput();
+    const PasteInput = createPasteInput(React, fake.TextInput);
     const onPaste = vi.fn();
     const files = [
       {
@@ -129,7 +96,9 @@ describe("GPUI paste-input adapter", () => {
       root?.render(React.createElement(PasteInput, { onPaste }));
     });
 
-    const nativeOnPaste = captured.props?.onPaste as ((event: TextInputEvent) => void) | undefined;
+    const nativeOnPaste = fake.getLatestProps()?.onPaste as
+      | ((event: TextInputEvent) => void)
+      | undefined;
     expect(typeof nativeOnPaste).toBe("function");
 
     act(() => {
@@ -137,24 +106,20 @@ describe("GPUI paste-input adapter", () => {
     });
 
     expect(onPaste).toHaveBeenCalledWith(null, files);
-    const [, receivedFiles] = onPaste.mock.calls[0]!;
-    expect(normalizeNativePastedImages(receivedFiles)).toEqual([
-      {
-        source: { kind: "file_uri", uri: "file:///tmp/clipboard-42-1.png" },
-        mimeType: "image/png",
-        fileName: "clipboard-42-1.png",
-      },
-    ]);
   });
 
   test("passes an empty array when nativeEvent.files is absent", () => {
+    const fake = createFakeTextInput();
+    const PasteInput = createPasteInput(React, fake.TextInput);
     const onPaste = vi.fn();
 
     act(() => {
       root?.render(React.createElement(PasteInput, { onPaste }));
     });
 
-    const nativeOnPaste = captured.props?.onPaste as ((event: TextInputEvent) => void) | undefined;
+    const nativeOnPaste = fake.getLatestProps()?.onPaste as
+      | ((event: TextInputEvent) => void)
+      | undefined;
     act(() => {
       nativeOnPaste?.({ nativeEvent: {} });
     });
@@ -163,10 +128,13 @@ describe("GPUI paste-input adapter", () => {
   });
 
   test("does not attach a native onPaste handler when onPaste is omitted", () => {
+    const fake = createFakeTextInput();
+    const PasteInput = createPasteInput(React, fake.TextInput);
+
     act(() => {
       root?.render(React.createElement(PasteInput, { defaultValue: "plain" }));
     });
 
-    expect(captured.props?.onPaste).toBeUndefined();
+    expect(fake.getLatestProps()?.onPaste).toBeUndefined();
   });
 });

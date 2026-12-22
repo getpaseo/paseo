@@ -4,16 +4,13 @@ import { expect } from "vitest";
 
 export type DriverNode = TreeNode;
 
-export interface ClipboardImageResult {
-  hasImage: boolean;
-  mimeType?: string;
-  width?: number;
-  height?: number;
-  data?: string;
-  error?: string;
-}
+export type ClipboardImageResult =
+  | { hasImage: true; mimeType: string; width: number; height: number; data: string }
+  | { hasImage: false; error?: string };
 
-export type SetClipboardImageInput = string | { base64?: string; path?: string };
+export type SetClipboardImageInput =
+  | { base64: string; path?: never }
+  | { path: string; base64?: never };
 
 export interface ElementCapture {
   /** The PNG as the renderer returned it. */
@@ -190,7 +187,7 @@ export async function connectGpuiDriver(options: {
   }
 
   async function setClipboardImage(input: SetClipboardImageInput): Promise<void> {
-    const params = typeof input === "string" ? { base64: input } : input;
+    const params = input.base64 !== undefined ? { base64: input.base64 } : { path: input.path };
     const result = await request<{ set: boolean; error?: string }>("setClipboardImage", params);
     if (!result.set) {
       throw new Error(result.error ?? "setClipboardImage failed");
