@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import type { ToastApi } from "@/components/toast-host";
@@ -16,6 +16,7 @@ const toast: ToastApi = { copied: stay, show: () => stay, error: stay };
 function connectHost(queryClient: QueryClient, serverId: string) {
   const store = useSessionStore.getState();
   store.initializeSession(serverId, null);
+  onTestFinished(() => store.clearSession(serverId));
   store.updateSessionServerInfo(serverId, {
     serverId,
     hostname: serverId,

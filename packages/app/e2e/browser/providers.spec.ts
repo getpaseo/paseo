@@ -146,12 +146,15 @@ async function expectProviderSource(
     .toBe(source);
 }
 
-async function clickRemoveProviderAndAcceptWarning(page: Page): Promise<Dialog> {
+async function clickRemoveProviderAndAcceptWarning(
+  page: Page,
+  { name, consequence }: { name: string; consequence: string },
+): Promise<Dialog> {
   let warning: Dialog | undefined;
   page.once("dialog", (dialog) => {
     warning = dialog;
-    expect(dialog.message()).toContain(`Remove ${CUSTOM_PROVIDER.name}?`);
-    expect(dialog.message()).toContain("This deletes the provider entry from config.json.");
+    expect(dialog.message()).toContain(`Remove ${name}?`);
+    expect(dialog.message()).toContain(consequence);
     void dialog.accept();
   });
   await page.getByTestId("provider-remove").click();
@@ -360,7 +363,10 @@ test.describe("Provider settings, catalog, and removal", () => {
         await expect(page.getByTestId("provider-remove")).toBeVisible();
         await watchForMissingNotice(page);
         gate.holdNextServerMessage(CONFIG_RESPONSE);
-        await clickRemoveProviderAndAcceptWarning(page);
+        await clickRemoveProviderAndAcceptWarning(page, {
+          name: CUSTOM_PROVIDER.name,
+          consequence: "This deletes the provider entry from config.json.",
+        });
         await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
         await expectProviderSource(client, undefined);
         // Until the removal is answered, the page keeps the provider and the pressed button says so.
@@ -510,11 +516,10 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
     });
 
     await test.step("deletes it with its saved key", async () => {
-      page.once("dialog", (dialog) => {
-        expect(dialog.message()).toContain("saved keys");
-        void dialog.accept();
+      await clickRemoveProviderAndAcceptWarning(page, {
+        name: "Work account",
+        consequence: "its separate folder and its saved keys",
       });
-      await page.getByTestId("provider-remove").click();
       await expect(page.getByTestId("provider-list")).toBeVisible();
       await expect(
         page.getByRole("button", { name: "Work account provider details", exact: true }),
