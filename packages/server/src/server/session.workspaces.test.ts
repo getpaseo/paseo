@@ -8,6 +8,7 @@ import {
   type WorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
+import { LITERAL_SEARCH_NAMES, LITERAL_SEARCHES } from "./test-utils/literal-search.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
@@ -3615,17 +3616,7 @@ test("fetch_agent_history_request pages tied archives from an unavailable provid
 
 test("fetch_agent_history_request searches titles literally and ignoring case", async () => {
   const { session, emitted, store } = await historySession([], ["codex"]);
-  // The last three are what `LIKE` would also find, reading `%`, `_` and `\\` as its own.
-  const titles = [
-    "100% coverage",
-    "snake_case rename",
-    "back\\slash path",
-    "ÉTÉ plan",
-    "100000 invoices",
-    "the crash",
-    "tasks backlog",
-  ];
-  const records = titles.map((title, index) =>
+  const records = LITERAL_SEARCH_NAMES.map((title, index) =>
     Object.assign(
       makeStoredAgent({
         id: `agent-${index}`,
@@ -3645,10 +3636,9 @@ test("fetch_agent_history_request searches titles literally and ignoring case", 
     return response.payload.entries.map(({ agent }) => agent.title);
   }
 
-  expect(await found("100%")).toEqual(["100% coverage"]);
-  expect(await found("E_C")).toEqual(["snake_case rename"]);
-  expect(await found("k\\s")).toEqual(["back\\slash path"]);
-  expect(await found("été")).toEqual(["ÉTÉ plan"]);
+  for (const { query, name } of LITERAL_SEARCHES) {
+    expect(await found(query), query).toEqual([name]);
+  }
 });
 
 test("fetch_agent_history_request pages archived historical rows separately", async () => {

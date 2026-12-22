@@ -10,6 +10,7 @@ import {
   DaemonClient,
   type DaemonTestContext,
 } from "../test-utils/index.js";
+import { LITERAL_SEARCH_NAMES, LITERAL_SEARCHES } from "../test-utils/literal-search.js";
 
 // The archived workspaces a daemon lists, end to end through a real daemon and its client.
 
@@ -184,16 +185,13 @@ test("searches every archived workspace by name and agent title, naming the agen
 });
 
 test("searches names with wildcard and escape characters literally, ignoring case", async () => {
-  // The last three are what `LIKE` would also find, reading `%`, `_` and `\\` as its own.
-  const titles = ["100% coverage", "snake_case rename", "back\\slash path", "ÉTÉ plan"];
-  for (const title of [...titles, "100000 invoices", "the crash", "tasks backlog"]) {
+  for (const title of LITERAL_SEARCH_NAMES) {
     await archive((await createWorkspace(title)).id);
   }
 
-  expect(await listedNames({ query: "100%" })).toEqual(["100% coverage"]);
-  expect(await listedNames({ query: "E_C" })).toEqual(["snake_case rename"]);
-  expect(await listedNames({ query: "k\\s" })).toEqual(["back\\slash path"]);
-  expect(await listedNames({ query: "été" })).toEqual(["ÉTÉ plan"]);
+  for (const { query, name } of LITERAL_SEARCHES) {
+    expect(await listedNames({ query }), query).toEqual([name]);
+  }
 });
 
 test("leads with the same chat whatever order its agents were archived in", async () => {
