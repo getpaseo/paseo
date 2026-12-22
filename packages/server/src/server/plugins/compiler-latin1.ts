@@ -34,16 +34,11 @@ function escapeCodeUnits(character: string): string {
   return escaped;
 }
 
-/**
- * Rewrites characters above U+00FF as `\uXXXX` so V8 can store the bundle source one byte per
- * character. One wide character anywhere makes the whole source two-byte, which doubles the
- * heap a plugin's server bundle takes. esbuild already escapes the literals it prints; it
- * copies comments, regular expressions, and tagged templates as written. In comments and
- * regular expressions the escape means the same character (an astral character becomes its
- * surrogate pair, which is what the source meant without the `u` flag and still one code point
- * with it). Tagged templates keep their text.
- */
-export function escapeWideCharacters(code: string): string {
+// esbuild already escapes the literals it prints; it copies comments, regular expressions, and
+// tagged templates as written. In comments and regular expressions `\uXXXX` means the same
+// character (an astral character becomes its surrogate pair, which is what the source meant
+// without the `u` flag and still one code point with it). Tagged templates keep their text.
+function escapeWideCharacters(code: string): string {
   if (!WIDE_CHARACTER.test(code)) return code;
   const verbatim = taggedTemplateRanges(code);
   return code.replace(
@@ -56,4 +51,17 @@ export function escapeWideCharacters(code: string): string {
       return kept + escapeCodeUnits(character);
     },
   );
+}
+
+/**
+ * Returns the bundle source as a string V8 stores at one byte per character, which halves the
+ * memory a plugin's server bundle takes. Node decodes esbuild's UTF-8 output at two bytes per
+ * character when it holds a character above U+00FF, or, in a text over about 1 MB, any character
+ * above U+007F. The string keeps that width after the characters are escaped, so it is rebuilt
+ * from Latin-1. A character above U+00FF in a tagged template keeps the whole bundle two-byte.
+ */
+export function toOneByteSource(code: string): string {
+  const escaped = escapeWideCharacters(code);
+  if (WIDE_CHARACTER.test(escaped)) return escaped;
+  return Buffer.from(escaped, "latin1").toString("latin1");
 }

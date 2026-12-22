@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { serialize } from "node:v8";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
@@ -676,7 +677,7 @@ export default function contribute(client) {
     expect(serverBundle).toContain('title: "Open');
   });
 
-  it("keeps the server bundle one byte per character when sources have wide characters", async () => {
+  it("escapes wide characters in the server bundle without changing what it does", async () => {
     const entries = await createSplitPlugin();
     await writeFile(
       entries.server,
@@ -705,6 +706,39 @@ export default function contribute() {
     expect(wide).toEqual([]);
     const exports = new Function(`return ${serverBundle}`)()(() => undefined);
     expect(exports.default()).toEqual([true, true, true, true, "π", "→"]);
+  });
+
+  // V8 writes a string's stored width into its serialized form: `"` for one byte, `c` for two.
+  function storedBytesPerCharacter(text: string): number {
+    const tag = serialize(text).subarray(2).toString("latin1").replaceAll("\0", "")[0];
+    if (tag !== '"' && tag !== "c") throw new Error(`Unexpected serialized string tag: ${tag}`);
+    return tag === "c" ? 2 : 1;
+  }
+
+  it.each([
+    { name: "a character above U+00FF", comment: "next → previous", padding: 0 },
+    { name: "a character above U+00FF in a large bundle", comment: "→", padding: 2 ** 21 },
+    { name: "a character above U+007F in a large bundle", comment: "café", padding: 2 ** 21 },
+  ])("stores a server bundle with $name at one byte per character", async (input) => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      entries.server,
+      `export class Router {
+  // ${input.comment}
+  route() {
+    return "${"x".repeat(input.padding)}".length;
+  }
+}
+export default function contribute() {
+  return new Router().route();
+}`,
+    );
+    const { serverBundle } = await compilePlugin({ client: null, server: entries.server });
+    if (serverBundle === null) throw new Error("compilePlugin returned no server bundle");
+
+    expect(storedBytesPerCharacter(serverBundle)).toBe(1);
+    const exports = new Function(`return ${serverBundle}`)()(() => undefined);
+    expect(exports.default()).toBe(input.padding);
   });
 
   it("leaves tagged template text as written in the server bundle", async () => {
