@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { renameSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { expect, test } from "vitest";
 import { createFileObserver, type FileObserver } from "../index.js";
 import { createFsBudget, type FsBudgetLimits } from "./fs-budget.js";
@@ -779,7 +779,11 @@ test.skipIf(process.platform !== "linux")(
 test.skipIf(process.platform !== "linux")(
   "a saturated walk lane delays no live events",
   async () => {
-    const [rewalking, live] = await Promise.all([createRoot(), createRoot()]);
+    const [rewalking, live, staging] = await Promise.all([
+      createRoot(),
+      createRoot(),
+      createRoot(),
+    ]);
     const fs = createObservedFs();
     const observer = createBudgetedObserver({ walks: 1, events: 4 }, fs);
     try {
@@ -789,10 +793,17 @@ test.skipIf(process.platform !== "linux")(
       const rewalk = rewalkingRoot.subscription.updateIgnore([join(rewalking, "ignored")]);
       await expect.poll(() => observer.getDiagnostics().reconciliationInFlightCount).toBe(1);
 
-      const files = await writeFiles(live, 200);
+      // A file moved in reports only a rename, which is delivered once it has been classified.
+      // A written file also reports a change, which is delivered without a classification.
+      const staged = await writeFiles(staging, 200);
+      const files = staged.map((file) => join(live, basename(file)));
+      await Promise.all(staged.map((file, index) => rename(file, files[index])));
       await expect
-        .poll(() => files.filter((file) => liveRoot.delivered.has(file)).length)
-        .toBe(200);
+        .poll(() => Array.from(liveRoot.delivered))
+        .toEqual(expect.arrayContaining(files));
+      expect(fs.classified).toEqual(expect.arrayContaining(files));
+      // The walk lane is still full: the live root's topology repair waits behind the held scan.
+      await expect.poll(() => observer.getDiagnostics().reconciliationInFlightCount).toBe(2);
 
       fs.releaseHeld();
       await rewalk;
@@ -800,7 +811,7 @@ test.skipIf(process.platform !== "linux")(
       fs.releaseHeld();
       await observer.close();
       await Promise.all(
-        [rewalking, live].map((root) => rm(root, { recursive: true, force: true })),
+        [rewalking, live, staging].map((root) => rm(root, { recursive: true, force: true })),
       );
     }
   },

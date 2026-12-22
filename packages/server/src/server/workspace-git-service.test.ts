@@ -593,8 +593,8 @@ function createStallingWatchSetup(watchPath: string) {
   };
 }
 
-// Several checkouts whose watchers can all fail at once. No retry finishes on its
-// own, so each one holds its setup slot until the subscribe deadline.
+// Several checkouts whose watchers can all fail at once. Unless accepted, no retry
+// finishes on its own, so each one holds its setup slot until the subscribe deadline.
 function createSimultaneousWatcherOutage(kind: string, checkoutCount: number) {
   const cwds = Array.from({ length: checkoutCount }, (_, index) => `${REPO_CWD}-${index}`);
   const setups = new Map<string, ReturnType<typeof createStallingWatchSetup>>();
@@ -615,6 +615,7 @@ function createSimultaneousWatcherOutage(kind: string, checkoutCount: number) {
     },
   );
   return {
+    watchPaths: () => Array.from(setups.keys()),
     // Every attempt after the accepted one.
     retries: () => Array.from(setups.values()).flatMap((setup) => setup.signals.slice(1)),
     subscribedPaths: () => subscribe.mock.calls.map(([directory]) => directory),
@@ -622,6 +623,11 @@ function createSimultaneousWatcherOutage(kind: string, checkoutCount: number) {
       subscribe,
       getCheckoutSnapshotFacts: async (cwd: string) => createCheckoutSnapshotFacts(cwd),
       getCheckoutStatus: async (cwd: string) => createCheckoutStatus(cwd),
+    },
+    acceptNextAttempts() {
+      for (const setup of setups.values()) {
+        setup.acceptNextAttempt();
+      }
     },
     async failEveryWatcher(service: WorkspaceGitServiceImpl) {
       const subscriptions = cwds.map((cwd) => service.registerWorkspace({ cwd }, () => {}));
@@ -2316,7 +2322,9 @@ describe("WorkspaceGitServiceImpl", () => {
         await vi.advanceTimersByTimeAsync(3_000);
         await outage.startStalledCheckout(service);
         await vi.advanceTimersByTimeAsync(5_000);
-        await waitForRefreshesToSettle(service);
+        await settle(() =>
+          expect(service.getMetrics().workspaceObservationSetupAdmissionPendingCount).toBe(1),
+        );
         expect(outage.retries()).toHaveLength(0);
 
         await vi.advanceTimersByTimeAsync(2_000);
@@ -2332,27 +2340,55 @@ describe("WorkspaceGitServiceImpl", () => {
     },
   );
 
-  test("watcher recoveries stuck on an unresponsive mount hold no setup slot", async () => {
-    const outage = createSimultaneousWatcherOutage("working tree", 2);
-    const healthyCwd = `${REPO_CWD}-healthy`;
-    let mountHung = false;
-    const service = createService({
-      ...outage.overrides,
-      workspaceFolderExists: (cwd: string) =>
-        mountHung && cwd !== healthyCwd ? new Promise<boolean>(() => {}) : Promise.resolve(true),
-    });
-    const release = await outage.failEveryWatcher(service);
-    try {
-      mountHung = true;
-      await vi.advanceTimersByTimeAsync(30_000);
-      const healthy = service.registerWorkspace({ cwd: healthyCwd }, () => {});
-      await settle(() => expect(outage.subscribedPaths()).toContain(healthyCwd));
-      healthy.unsubscribe();
-    } finally {
-      release();
-      await service.dispose();
-    }
-  });
+  test.each([
+    { kind: "working tree", stall: "folder check" },
+    { kind: "repository metadata", stall: "canary write" },
+  ])(
+    "$kind watcher recoveries hung in a $stall hold no setup slot",
+    async ({ kind, stall }) => {
+      const outage = createSimultaneousWatcherOutage(kind, 2);
+      const healthyCwd = `${REPO_CWD}-healthy`;
+      let mountHung = false;
+      const stalled: string[] = [];
+      // Never settles for a checkout on the unresponsive mount.
+      const reachMount = (operation: string, target: string) => {
+        if (!mountHung || operation !== stall || target.startsWith(healthyCwd)) {
+          return Promise.resolve();
+        }
+        stalled.push(target);
+        return new Promise<void>(() => {});
+      };
+      const service = createService({
+        ...outage.overrides,
+        workspaceFolderExists: async (cwd: string) => {
+          await reachMount("folder check", cwd);
+          return true;
+        },
+        createWatcherLivenessCanary: (watchRoot: string) => ({
+          path: join(watchRoot, ".paseo-watcher-canary-test"),
+          filterEvents: (events) => events,
+          verify: () => reachMount("canary write", watchRoot),
+        }),
+      });
+      const release = await outage.failEveryWatcher(service);
+      try {
+        await vi.advanceTimersByTimeAsync(29_999);
+        await waitForRefreshesToSettle(service);
+        // Hung 1ms before the retries are due, so only they can reach it.
+        mountHung = true;
+        outage.acceptNextAttempts();
+        await vi.advanceTimersByTimeAsync(1);
+        await settle(() => expect(stalled.toSorted()).toEqual(outage.watchPaths()));
+        const healthy = service.registerWorkspace({ cwd: healthyCwd }, () => {});
+        await settle(() => expect(outage.subscribedPaths()).toContain(healthyCwd));
+        healthy.unsubscribe();
+      } finally {
+        release();
+        await service.dispose();
+      }
+    },
+    15_000,
+  );
 
   test("spreads watcher recoveries that failed together", async () => {
     const outage = createSimultaneousWatcherOutage("working tree", 2);
