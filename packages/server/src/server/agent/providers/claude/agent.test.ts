@@ -446,19 +446,12 @@ describe("convertClaudeHistoryEntry", () => {
 describe("ClaudeAgentClient.fetchCatalog", () => {
   const logger = createTestLogger();
 
-  test("returns hardcoded claude models", async () => {
+  test("returns manifest fallback claude models when discovery returns empty", async () => {
     const emptyConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-models-empty-"));
     try {
       const client = new ClaudeAgentClient({
         logger,
-        discoverModels: async () => [
-          {
-            value: "mythos",
-            resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
-            description: "",
-          },
-        ],
+        discoverModels: async () => ({ models: [] }),
         resolveBinary: async () => "/test/claude/bin",
         resolveVersion: async () => "2.1.219",
         runtimeSettings: { env: { CLAUDE_CONFIG_DIR: emptyConfigDir } },
@@ -471,7 +464,6 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
 
       expect(models.map((m) => m.id)).toEqual([
         "claude-opus-5",
-        "claude-mythos-5-1",
         "claude-fable-5-1",
         "claude-fable-5",
         "claude-fable-5[1m]",
@@ -506,14 +498,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     try {
       const client = new ClaudeAgentClient({
         logger,
-        discoverModels: async () => [
-          {
-            value: "mythos",
-            resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
-            description: "",
-          },
-        ],
+        discoverModels: async () => ({ models: [] }),
         resolveVersion: async () => {
           throw new Error("unrecognized version output");
         },
@@ -532,19 +517,12 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     }
   });
 
-  test("exposes Ultra Code on xhigh-capable Claude models", async () => {
+  test("exposes independent Ultracode on xhigh-capable Claude models", async () => {
     const emptyConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-models-empty-"));
     try {
       const client = new ClaudeAgentClient({
         logger,
-        discoverModels: async () => [
-          {
-            value: "mythos",
-            resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
-            description: "",
-          },
-        ],
+        discoverModels: async () => ({ models: [] }),
         resolveBinary: async () => "/test/claude/bin",
         resolveVersion: async () => "2.1.293",
         runtimeSettings: { env: { CLAUDE_CONFIG_DIR: emptyConfigDir } },
@@ -559,27 +537,13 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       };
 
       expect(getThinkingIds("claude-opus-5")).not.toContain("ultracode");
-      expect(getThinkingIds("claude-mythos-5-1")).toEqual([
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-      ]);
       expect(getThinkingIds("claude-fable-5-1")).not.toContain("ultracode");
       expect(getThinkingIds("claude-fable-5")).not.toContain("ultracode");
       expect(getThinkingIds("claude-opus-4-8[1m]")).not.toContain("ultracode");
       expect(getThinkingIds("claude-opus-4-8")).not.toContain("ultracode");
       expect(getThinkingIds("claude-sonnet-5")).toContain("xhigh");
       expect(getThinkingIds("claude-sonnet-5")).not.toContain("ultracode");
-      expect(getThinkingIds("claude-haiku-5-5")).toEqual([
-        "off",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-      ]);
+      expect(getThinkingIds("claude-haiku-5-5")).toEqual(["low", "medium", "high", "xhigh", "max"]);
       expect(getThinkingIds("claude-sonnet-5-5")).toContain("xhigh");
       expect(getThinkingIds("claude-sonnet-5-5")).not.toContain("off");
       expect(getThinkingIds("claude-opus-4-7[1m]")).not.toContain("ultracode");
@@ -2397,10 +2361,8 @@ describe("ClaudeAgentSession features", () => {
     ["supported model", "claude-opus-4-8", { type: "disabled" }, undefined],
     ["Opus 5.6", "claude-opus-5-6", { type: "adaptive", display: "summarized" }, "medium"],
     ["Sonnet 5.6", "claude-sonnet-5-6", { type: "adaptive", display: "summarized" }, "medium"],
-    ["Mythos 5.1", "claude-mythos-5-1", { type: "adaptive", display: "summarized" }, "high"],
     ["Fable 5.2", "claude-fable-5-2", { type: "adaptive", display: "summarized" }, "medium"],
-    ["Mythos 5.2", "claude-mythos-5-2", { type: "adaptive", display: "summarized" }, "medium"],
-    ["Haiku 5.5", "claude-haiku-5-5", { type: "disabled" }, undefined],
+    ["Haiku 5.5", "claude-haiku-5-5", { type: "adaptive", display: "summarized" }, "medium"],
     ["unsupported model", "claude-fable-5", { type: "adaptive", display: "summarized" }, "high"],
     ["custom model", "openrouter/anthropic/claude-opus-4-8", undefined, undefined],
     ["provider default", null, undefined, undefined],

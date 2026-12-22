@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import type { Logger } from "pino";
@@ -277,6 +277,7 @@ interface CatalogBinding {
 
 interface ProviderCatalog {
   result?: ProviderSnapshotRecord;
+  binaryFingerprint?: string;
   stale?: RefreshReason;
   load?: Promise<void>;
 }
@@ -348,6 +349,7 @@ export class ProviderSnapshotManager {
   readonly installations: ProviderInstallations;
   private pluginProvidersSettled = false;
   private readonly catalogCache: ProviderCatalogCache | null;
+  private readonly claudeContextWindowCachePath?: string;
   private readonly refreshSchedule: ProviderRefreshSchedule | null;
 
   constructor(options: ProviderSnapshotManagerOptions) {
@@ -356,6 +358,9 @@ export class ProviderSnapshotManager {
     this.catalogCache = options.catalogCachePath
       ? new ProviderCatalogCache(options.catalogCachePath, this.logger)
       : null;
+    this.claudeContextWindowCachePath = options.catalogCachePath
+      ? join(dirname(options.catalogCachePath), "claude-context-windows.json")
+      : undefined;
     this.pluginProviders = new PluginAgentClientRegistry(
       options.logger.child({ module: "plugin-providers" }),
     );
@@ -1337,6 +1342,7 @@ export class ProviderSnapshotManager {
       workspaceGitService: this.workspaceGitService,
       managedProcesses: this.managedProcesses,
       openCodeBridge: this.openCodeBridge,
+      claudeContextWindowCachePath: this.claudeContextWindowCachePath,
       instanceStorage: this.instanceStorage,
       isDev: this.isDev,
     });
@@ -1607,17 +1613,7 @@ export class ProviderSnapshotManager {
     const catalogOptions = createFetchCatalogOptions(options.catalogScope, refresh === "manual");
     let key: string;
     try {
-      const sharedKey = client.getCatalogCacheKey
-        ? await withTimeout(
-            client.getCatalogCacheKey(catalogOptions),
-            this.refreshTimeoutMs,
-            `Timed out resolving ${provider} catalogue key`,
-          )
-        : await Promise.resolve(undefined);
-      key =
-        sharedKey === undefined
-          ? targetCatalogKey(snapshotCwd)
-          : JSON.stringify(["provider", sharedKey]);
+      key = await this.resolveCatalogKey(provider, snapshotCwd, client, catalogOptions);
     } catch (error) {
       if (currentBinding() !== binding) return currentBinding()?.promise;
       binding.refresh = undefined;
@@ -1637,21 +1633,22 @@ export class ProviderSnapshotManager {
     binding.retryError = undefined;
     binding.key = key;
     binding.failure = undefined;
-    let catalogs = this.catalogs.get(key);
-    if (!catalogs) {
-      catalogs = new Map();
-      this.catalogs.set(key, catalogs);
-    }
-    let catalog = catalogs.get(provider);
-    if (!catalog) {
-      catalog = {};
-      catalogs.set(provider, catalog);
-    }
+    const catalog = this.getOrCreateCatalog(key, provider);
     this.publishTargets([snapshotCwd]);
     if (refresh !== "manual" && catalog.load) return catalog.load;
-    const retryError = options.retryError && catalog.result?.entry.status === "error";
-    if (!refresh && catalog.result && !catalog.stale && !retryError) return;
-    const effectiveRefresh = strongerRefresh(refresh, catalog.stale);
+    const retryError = options.retryError === true && catalog.result?.entry.status === "error";
+    let effectiveRefresh = strongerRefresh(refresh, catalog.stale);
+    if (!refresh && catalog.result && !catalog.stale && !retryError) {
+      const fingerprintChanged = await this.hasCatalogFingerprintChanged(
+        provider,
+        client,
+        catalog,
+        catalogOptions,
+      );
+      if (!fingerprintChanged) return;
+      if (catalog.load) return catalog.load;
+      effectiveRefresh = "background";
+    }
     const background = effectiveRefresh === "background";
     catalog.stale = undefined;
 
@@ -1671,57 +1668,17 @@ export class ProviderSnapshotManager {
             definition,
             initial,
             client,
-            publish: (entry, { incomplete }) => {
-              if (!isCurrent()) return false;
-              const result = identifyEntry(structuredClone(entry));
-              const boundTargets = [...this.targets].flatMap(([cwd, target]) =>
-                target.bindings.get(provider)?.key === key ? [cwd] : [],
-              );
-              const isGlobal =
-                catalogOptions.scope === "global" ||
-                boundTargets.includes(resolveProviderSnapshotTarget().snapshotCwd);
-              const failedRefresh =
-                current.result?.entry.status === "ready" &&
-                (entry.status !== "ready" || incomplete);
-              if (
-                background &&
-                current.result &&
-                (failedRefresh || current.result.contentHash === result.contentHash)
-              ) {
-                if (failedRefresh) {
-                  this.logger.warn(
-                    {
-                      provider,
-                      target: catalogOptions,
-                      status: entry.status,
-                      incomplete,
-                      error: entry.error,
-                    },
-                    "Background provider refresh failed; keeping the last catalogue",
-                  );
-                }
-                if (
-                  isGlobal &&
-                  (entry.status === "ready" ||
-                    (entry.status === "unavailable" && current.result.entry.status !== "ready"))
-                ) {
-                  this.usageActivityCache.set(provider, {
-                    at: Date.now(),
-                    active: entry.status === "ready",
-                  });
-                }
-                return false;
-              }
-              current.result = result;
-              if (isGlobal && (entry.status === "ready" || entry.status === "unavailable")) {
-                this.usageActivityCache.set(provider, {
-                  at: Date.now(),
-                  active: entry.status === "ready",
-                });
-              }
-              this.publishTargets(boundTargets);
-              return true;
-            },
+            publish: (entry, publishMeta) =>
+              this.commitCatalogPublication({
+                isCurrent,
+                current,
+                key,
+                provider,
+                catalogOptions,
+                background,
+                entry,
+                ...publishMeta,
+              }),
           }),
         );
       })
@@ -1730,6 +1687,135 @@ export class ProviderSnapshotManager {
       });
     current.load = load;
     return load;
+  }
+
+  private async resolveCatalogKey(
+    provider: AgentProvider,
+    snapshotCwd: string,
+    client: AgentClient,
+    catalogOptions: FetchCatalogOptions,
+  ): Promise<string> {
+    const sharedKey = client.getCatalogCacheKey
+      ? await withTimeout(
+          client.getCatalogCacheKey(catalogOptions),
+          this.refreshTimeoutMs,
+          `Timed out resolving ${provider} catalogue key`,
+        )
+      : undefined;
+    return sharedKey === undefined
+      ? targetCatalogKey(snapshotCwd)
+      : JSON.stringify(["provider", sharedKey]);
+  }
+
+  private getOrCreateCatalog(key: string, provider: AgentProvider): ProviderCatalog {
+    let catalogs = this.catalogs.get(key);
+    if (!catalogs) {
+      catalogs = new Map();
+      this.catalogs.set(key, catalogs);
+    }
+    let catalog = catalogs.get(provider);
+    if (!catalog) {
+      catalog = {};
+      catalogs.set(provider, catalog);
+    }
+    return catalog;
+  }
+
+  private async hasCatalogFingerprintChanged(
+    provider: AgentProvider,
+    client: AgentClient,
+    catalog: ProviderCatalog,
+    catalogOptions: FetchCatalogOptions,
+  ): Promise<boolean> {
+    if (!catalog.binaryFingerprint || !client.getCatalogBinaryFingerprint) {
+      return false;
+    }
+    const currentFingerprint = await withTimeout(
+      client.getCatalogBinaryFingerprint(catalogOptions),
+      this.refreshTimeoutMs,
+      `Timed out resolving ${provider} catalogue fingerprint`,
+    ).catch(() => undefined);
+    return Boolean(currentFingerprint && currentFingerprint !== catalog.binaryFingerprint);
+  }
+
+  private commitCatalogPublication(input: {
+    isCurrent: () => boolean;
+    current: ProviderCatalog;
+    key: string;
+    provider: AgentProvider;
+    catalogOptions: FetchCatalogOptions;
+    background: boolean;
+    entry: ProviderSnapshotEntry;
+    incomplete: boolean;
+    binaryFingerprint?: string;
+  }): boolean {
+    const {
+      isCurrent,
+      current,
+      key,
+      provider,
+      catalogOptions,
+      background,
+      entry,
+      incomplete,
+      binaryFingerprint,
+    } = input;
+    if (!isCurrent()) return false;
+    const result = identifyEntry(structuredClone(entry));
+    const boundTargets = [...this.targets].flatMap(([cwd, target]) =>
+      target.bindings.get(provider)?.key === key ? [cwd] : [],
+    );
+    const isGlobal =
+      catalogOptions.scope === "global" ||
+      boundTargets.includes(resolveProviderSnapshotTarget().snapshotCwd);
+    const previousStatus = current.result?.entry.status;
+    const failedRefresh = previousStatus === "ready" && (entry.status !== "ready" || incomplete);
+    if (
+      background &&
+      current.result &&
+      (failedRefresh || current.result.contentHash === result.contentHash)
+    ) {
+      if (failedRefresh) {
+        this.logger.warn(
+          {
+            provider,
+            target: catalogOptions,
+            status: entry.status,
+            incomplete,
+            error: entry.error,
+          },
+          "Background provider refresh failed; keeping the last catalogue",
+        );
+      } else if (entry.status === "ready" && !incomplete && binaryFingerprint) {
+        // The binary or settings changed without altering the catalog; record the
+        // new fingerprint so subsequent reads do not re-probe.
+        current.binaryFingerprint = binaryFingerprint;
+      }
+      this.recordUsageActivity(provider, isGlobal, entry.status, previousStatus);
+      return false;
+    }
+    current.result = result;
+    if (entry.status === "ready" && !incomplete && binaryFingerprint) {
+      current.binaryFingerprint = binaryFingerprint;
+    }
+    this.recordUsageActivity(provider, isGlobal, entry.status, undefined);
+    this.publishTargets(boundTargets);
+    return true;
+  }
+
+  private recordUsageActivity(
+    provider: AgentProvider,
+    isGlobal: boolean,
+    status: ProviderSnapshotEntry["status"],
+    previousStatus: ProviderSnapshotEntry["status"] | undefined,
+  ): void {
+    if (!isGlobal) return;
+    if (status === "ready" || (status === "unavailable" && previousStatus !== "ready")) {
+      this.usageActivityCache.set(provider, {
+        at: Date.now(),
+        active: status === "ready",
+      });
+    }
   }
 
   private trackProbe(probe: Promise<void>): Promise<void> {
@@ -1762,7 +1848,10 @@ export class ProviderSnapshotManager {
     definition: ProviderDefinition;
     initial: ProviderSnapshotEntry;
     client: AgentClient;
-    publish: (entry: ProviderSnapshotEntry, result: { incomplete: boolean }) => boolean;
+    publish: (
+      entry: ProviderSnapshotEntry,
+      result: { incomplete: boolean; binaryFingerprint?: string },
+    ) => boolean;
   }): Promise<void> {
     const {
       cacheKey,
@@ -1827,16 +1916,14 @@ export class ProviderSnapshotManager {
                 discovered: true,
               };
           const binaryFingerprint =
-            this.catalogCache &&
             rawResult.discovered &&
             rawResult.catalog.incomplete !== true &&
-            refreshMode === "on_demand"
+            client.getCatalogBinaryFingerprint
               ? await context
                   .runActivity("binary-fingerprint", () =>
                     raceProviderRefreshAbort(
                       context.signal,
-                      client.getCatalogBinaryFingerprint?.(catalogOptions) ??
-                        Promise.resolve(undefined),
+                      client.getCatalogBinaryFingerprint!(catalogOptions),
                     ),
                   )
                   .catch(() => undefined)
@@ -1876,7 +1963,7 @@ export class ProviderSnapshotManager {
             modes: hydratedCatalog.modes,
             fetchedAt: persisted.fetchedAt,
           },
-          { incomplete: false },
+          { incomplete: false, binaryFingerprint: persisted.binaryFingerprint },
         );
         return;
       }
@@ -1904,7 +1991,7 @@ export class ProviderSnapshotManager {
           modes: configuredCatalog.modes,
           fetchedAt,
         },
-        { incomplete: configuredCatalog.incomplete === true },
+        { incomplete: configuredCatalog.incomplete === true, binaryFingerprint },
       );
       // A catalog from a retired generation must not become the saved one.
       if (

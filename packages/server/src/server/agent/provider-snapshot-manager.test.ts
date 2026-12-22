@@ -5333,4 +5333,68 @@ describe("peek", () => {
       manager.destroy();
     }
   });
+
+  test("busts the in-memory catalog immediately when getCatalogBinaryFingerprint changes", async () => {
+    let fingerprint = "binary:100:10|settings:200:20";
+    let advertisedModel = "claude-opus-5-6";
+    const fetchCatalog = vi.fn(async () => ({
+      models: [
+        {
+          provider: "claude" as const,
+          id: advertisedModel,
+          label: advertisedModel,
+          isDefault: true,
+        },
+      ],
+      modes: [],
+    }));
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        claude: createExtraClient("claude", {
+          isAvailable: async () => true,
+          getCatalogCacheKey: async () => "host",
+          getCatalogBinaryFingerprint: async () => fingerprint,
+          fetchCatalog,
+        }),
+      },
+      providerOverrides: {
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+        pi: { enabled: false },
+        omp: { enabled: false },
+      },
+    });
+    try {
+      const first = await manager.getProvider({ provider: "claude", wait: true });
+      expect(first.models?.map((m) => m.id)).toEqual(["claude-opus-5-6"]);
+      expect(fetchCatalog).toHaveBeenCalledTimes(1);
+
+      // Same fingerprint hits the in-memory cache without re-probing.
+      const cached = await manager.getProvider({ provider: "claude", wait: true });
+      expect(cached.models?.map((m) => m.id)).toEqual(["claude-opus-5-6"]);
+      expect(fetchCatalog).toHaveBeenCalledTimes(1);
+
+      // Binary upgrade or settings.json edit changes the fingerprint -> busts cache immediately.
+      fingerprint = "binary:300:15|settings:200:20";
+      advertisedModel = "claude-opus-5-7";
+      const upgraded = await manager.getProvider({ provider: "claude", wait: true });
+      expect(upgraded.models?.map((m) => m.id)).toEqual(["claude-opus-5-7"]);
+      expect(fetchCatalog).toHaveBeenCalledTimes(2);
+
+      // An unrelated settings edit changes the fingerprint without changing the catalog ->
+      // probes once, records the new fingerprint, and does not re-probe on subsequent reads.
+      fingerprint = "binary:300:15|settings:400:25";
+      const unchanged = await manager.getProvider({ provider: "claude", wait: true });
+      expect(unchanged.models?.map((m) => m.id)).toEqual(["claude-opus-5-7"]);
+      expect(fetchCatalog).toHaveBeenCalledTimes(3);
+
+      await manager.getProvider({ provider: "claude", wait: true });
+      expect(fetchCatalog).toHaveBeenCalledTimes(3);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
 });

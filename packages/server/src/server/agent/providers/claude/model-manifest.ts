@@ -1,15 +1,14 @@
 import type { AgentModelDefinition, AgentSelectOption } from "../../agent-sdk-types.js";
 
-type ClaudeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+export type ClaudeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
-interface ClaudeModelManifestEntry {
+export interface ClaudeModelManifestEntry {
   id: string;
   aliases?: readonly string[];
   label: string;
   description: string;
   defaultPriority?: number;
   minimumClaudeCodeVersion?: string;
-  requiresDiscovery?: boolean;
   contextWindowMaxTokens?: number;
   effortLevels?: readonly ClaudeEffortLevel[];
   defaultThinkingOptionId?: ClaudeEffortLevel;
@@ -18,6 +17,27 @@ interface ClaudeModelManifestEntry {
   /** A previous release. Pickers fold it behind the current models. */
   legacy?: boolean;
 }
+
+const CLAUDE_EFFORT_LEVEL_SET: ReadonlySet<string> = new Set<ClaudeEffortLevel>([
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+
+export function isClaudeEffortLevel(value: unknown): value is ClaudeEffortLevel {
+  return typeof value === "string" && CLAUDE_EFFORT_LEVEL_SET.has(value);
+}
+
+export const STANDARD_BUILT_IN_CLAUDE_ALIASES: ReadonlySet<string> = new Set([
+  "default",
+  "opus",
+  "fable",
+  "sonnet",
+  "haiku",
+  "mythos",
+]);
 
 const CLAUDE_EFFORT_LEVELS = {
   standard: ["low", "medium", "high", "max"],
@@ -47,7 +67,6 @@ export const CLAUDE_MODEL_MANIFEST = [
     defaultThinkingOptionId: "medium",
     contextWindowMaxTokens: 1_000_000,
     effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
-    supportsFastMode: true,
   },
   {
     id: "claude-opus-5-5",
@@ -72,26 +91,6 @@ export const CLAUDE_MODEL_MANIFEST = [
     effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
     supportsThinkingDisabled: true,
     supportsFastMode: true,
-  },
-  {
-    id: "claude-mythos-5-2",
-    label: "Mythos 5.2",
-    requiresDiscovery: true,
-    description: "Mythos 5.2 · Requires verified access",
-    minimumClaudeCodeVersion: "2.1.321",
-    defaultThinkingOptionId: "medium",
-    contextWindowMaxTokens: 1_000_000,
-    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
-    supportsFastMode: true,
-  },
-  {
-    id: "claude-mythos-5-1",
-    legacy: true,
-    label: "Mythos 5.1",
-    requiresDiscovery: true,
-    description: "Mythos 5.1 · Requires verified access",
-    contextWindowMaxTokens: 1_000_000,
-    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
   },
   {
     id: "claude-fable-5-2",
@@ -246,7 +245,6 @@ export const CLAUDE_MODEL_MANIFEST = [
     defaultThinkingOptionId: "medium",
     contextWindowMaxTokens: 1_000_000,
     effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
-    supportsThinkingDisabled: true,
   },
   {
     id: "claude-haiku-4-5",
@@ -261,13 +259,13 @@ function getDefaultThinkingOptionId(model: ClaudeModelManifestEntry): ClaudeEffo
   return model.defaultThinkingOptionId ?? CLAUDE_DEFAULT_THINKING_OPTION_ID;
 }
 
-function buildThinkingOptions(
+export function buildClaudeThinkingOptions(
   effortLevels: readonly ClaudeEffortLevel[] | undefined,
   supportsThinkingDisabled: boolean,
   defaultThinkingOptionId: ClaudeEffortLevel,
   independentUltracode: boolean,
 ): AgentSelectOption[] | undefined {
-  if (!effortLevels) {
+  if (!effortLevels || effortLevels.length === 0) {
     return undefined;
   }
 
@@ -288,17 +286,98 @@ function buildThinkingOptions(
   ];
 }
 
-export function getClaudeManifestModels(
+export function getClaudeManifestEntries(
   claudeCodeVersion?: string,
-  discoveredModelIds?: ReadonlySet<string>,
-): AgentModelDefinition[] {
-  const availableModels: readonly ClaudeModelManifestEntry[] = CLAUDE_MODEL_MANIFEST.filter(
-    (model) =>
-      isModelAvailableInClaudeCode(model, claudeCodeVersion) &&
-      (discoveredModelIds === undefined ||
-        !("requiresDiscovery" in model && model.requiresDiscovery) ||
-        discoveredModelIds.has(model.id)),
+): readonly ClaudeModelManifestEntry[] {
+  return CLAUDE_MODEL_MANIFEST.filter((model) =>
+    isModelAvailableInClaudeCode(model, claudeCodeVersion),
   );
+}
+
+export function findClaudeManifestEntry(
+  modelId: string | null | undefined,
+  options: { allowProviderPrefix?: boolean } = {},
+): ClaudeModelManifestEntry | undefined {
+  const normalizedId = options.allowProviderPrefix
+    ? normalizeClaudeRuntimeModelId(modelId)
+    : normalizeClaudeManifestModelId(modelId);
+  if (!normalizedId) {
+    return undefined;
+  }
+  return CLAUDE_MODEL_MANIFEST.find((candidate) => candidate.id === normalizedId);
+}
+
+export function getClaudeManifestOneMillionSibling(
+  baseModelId: string,
+): ClaudeModelManifestEntry | undefined {
+  if (baseModelId.endsWith("[1m]")) {
+    return undefined;
+  }
+  const siblingId = `${baseModelId}[1m]`;
+  return CLAUDE_MODEL_MANIFEST.find((candidate) => candidate.id === siblingId);
+}
+
+export function buildClaudeManifestModelDefinition(
+  model: ClaudeModelManifestEntry,
+  options: {
+    claudeCodeVersion?: string;
+    isDefault?: boolean;
+    forceLegacy?: boolean;
+  } = {},
+): AgentModelDefinition {
+  const thinkingOptions = buildClaudeThinkingOptions(
+    model.effortLevels,
+    model.supportsThinkingDisabled === true,
+    getDefaultThinkingOptionId(model),
+    supportsIndependentClaudeUltracode(options.claudeCodeVersion),
+  );
+  const definition: AgentModelDefinition = {
+    provider: "claude",
+    id: model.id,
+    label: model.label,
+    description: model.description,
+  };
+  if (model.aliases) {
+    definition.aliases = [...model.aliases];
+  }
+  if (options.isDefault) {
+    definition.isDefault = true;
+  } else if (options.forceLegacy || model.legacy) {
+    // An older Claude Code can default to a previous release; the default stays current.
+    definition.legacy = true;
+  }
+  if (model.contextWindowMaxTokens !== undefined) {
+    definition.contextWindowMaxTokens = model.contextWindowMaxTokens;
+  }
+  if (thinkingOptions) {
+    definition.thinkingOptions = thinkingOptions;
+    definition.defaultThinkingOptionId = getDefaultThinkingOptionId(model);
+  }
+  if (model.supportsFastMode === true) {
+    definition.metadata = { supportsFastMode: true };
+  }
+  return definition;
+}
+
+export function buildClaudeCompatAliasDefinitions(
+  definition: AgentModelDefinition,
+  aliases: readonly string[] | undefined,
+): AgentModelDefinition[] {
+  if (!aliases || aliases.length === 0) {
+    return [];
+  }
+  // COMPAT(claudeFable5LegacyCatalogEntry): added in v0.3.0, remove after 2027-02-06 once pre-v0.3.0 apps are outside support.
+  return aliases.map((alias) => ({
+    ...definition,
+    id: alias,
+    aliases: undefined,
+    isDefault: undefined,
+    isSelectable: false,
+  }));
+}
+
+export function getClaudeManifestModels(claudeCodeVersion?: string): AgentModelDefinition[] {
+  const availableModels = getClaudeManifestEntries(claudeCodeVersion);
   const defaultModel = availableModels.reduce<ClaudeModelManifestEntry | undefined>(
     (selected, candidate) =>
       (candidate.defaultPriority ?? 0) > (selected?.defaultPriority ?? 0) ? candidate : selected,
@@ -307,48 +386,12 @@ export function getClaudeManifestModels(
 
   const definitions: AgentModelDefinition[] = [];
   for (const model of availableModels) {
-    const thinkingOptions = buildThinkingOptions(
-      model.effortLevels,
-      model.supportsThinkingDisabled === true,
-      getDefaultThinkingOptionId(model),
-      supportsIndependentClaudeUltracode(claudeCodeVersion),
-    );
-    const definition: AgentModelDefinition = {
-      provider: "claude",
-      id: model.id,
-      label: model.label,
-      description: model.description,
-    };
-    if ("aliases" in model && model.aliases) {
-      definition.aliases = [...model.aliases];
-    }
-    if (model === defaultModel) {
-      definition.isDefault = true;
-    } else if (model.legacy) {
-      // An older Claude Code can default to a previous release; the default stays current.
-      definition.legacy = true;
-    }
-    if (model.contextWindowMaxTokens !== undefined) {
-      definition.contextWindowMaxTokens = model.contextWindowMaxTokens;
-    }
-    if (thinkingOptions) {
-      definition.thinkingOptions = thinkingOptions;
-      definition.defaultThinkingOptionId = getDefaultThinkingOptionId(model);
-    }
+    const definition = buildClaudeManifestModelDefinition(model, {
+      claudeCodeVersion,
+      isDefault: model === defaultModel,
+    });
     definitions.push(definition);
-    if (!("aliases" in model) || !model.aliases) {
-      continue;
-    }
-    // COMPAT(claudeFable5LegacyCatalogEntry): added in v0.3.0, remove after 2027-02-06 once pre-v0.3.0 apps are outside support.
-    for (const alias of model.aliases) {
-      definitions.push({
-        ...definition,
-        id: alias,
-        aliases: undefined,
-        isDefault: undefined,
-        isSelectable: false,
-      });
-    }
+    definitions.push(...buildClaudeCompatAliasDefinitions(definition, model.aliases));
   }
   return definitions;
 }
@@ -525,12 +568,71 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
   );
 }
 
+export function getClaudeCustomModelEffortLevels(): readonly ClaudeEffortLevel[] {
+  return CLAUDE_EFFORT_LEVELS.standard;
+}
+
 export function getClaudeCustomModelThinkingOptions(): AgentSelectOption[] {
   return CLAUDE_EFFORT_LEVELS.standard.map((id) => {
     const option: AgentSelectOption = { id, label: CLAUDE_EFFORT_LABELS[id] };
     if (id === CLAUDE_DEFAULT_THINKING_OPTION_ID) option.isDefault = true;
     return option;
   });
+}
+
+const CLAUDE_FAMILY_LABELS: Record<string, string> = {
+  mythos: "Mythos",
+  fable: "Fable",
+  opus: "Opus",
+  sonnet: "Sonnet",
+  haiku: "Haiku",
+};
+
+const CLAUDE_FAMILY_VERSION_RE =
+  /(?:^|[./:])claude[-_ ](mythos|fable|opus|sonnet|haiku)[-_ ](\d+)(?:[-.](\d{1,2})(?=$|[-_ @[]|v\d))?(?:(?:[-_ ]|@)\d{8})?(?:[-_ ]v\d+(?::\d+)?)?(?:\[1m\])?$/i;
+
+const STANDARD_FIRST_PARTY_CLAUDE_ID_RE =
+  /^claude-(?:mythos|fable|opus|sonnet|haiku)-\d+(?:-\d{1,2})?(?:-\d{8})?(?:\[1m\])?$/;
+
+export interface ParsedClaudeFamilyVersion {
+  family: string;
+  major: number;
+  minor: number | null;
+  hasOneMillionSuffix: boolean;
+}
+
+export function parseClaudeFamilyVersion(id: string): ParsedClaudeFamilyVersion | null {
+  const trimmed = id.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const match = trimmed.match(CLAUDE_FAMILY_VERSION_RE);
+  if (!match) {
+    return null;
+  }
+  return {
+    family: match[1].toLowerCase(),
+    major: Number(match[2]),
+    minor: match[3] !== undefined ? Number(match[3]) : null,
+    hasOneMillionSuffix: trimmed.toLowerCase().endsWith("[1m]"),
+  };
+}
+
+export function formatClaudeModelLabelFromId(id: string): string | null {
+  const parsed = parseClaudeFamilyVersion(id);
+  if (!parsed) {
+    return null;
+  }
+  const familyLabel = CLAUDE_FAMILY_LABELS[parsed.family];
+  if (!familyLabel) {
+    return null;
+  }
+  const version = parsed.minor !== null ? `${parsed.major}.${parsed.minor}` : `${parsed.major}`;
+  return parsed.hasOneMillionSuffix ? `${familyLabel} ${version} 1M` : `${familyLabel} ${version}`;
+}
+
+export function isStandardFirstPartyClaudeId(id: string): boolean {
+  return STANDARD_FIRST_PARTY_CLAUDE_ID_RE.test(id.trim());
 }
 
 function normalizeSingleSegmentClaudeModelId(

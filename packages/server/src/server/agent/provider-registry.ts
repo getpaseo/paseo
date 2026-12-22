@@ -182,6 +182,8 @@ export interface BuildProviderRegistryOptions {
   isDev?: boolean;
   ompRuntime?: OmpRuntime;
   openCodeBridge?: OpenCodeBridge;
+  /** Optional path to persist passively learned Claude context windows across restarts. */
+  claudeContextWindowCachePath?: string;
   /** Instance hooks of built-in providers, by provider id. */
   builtinInstanceHooks?: Record<string, ProviderInstanceHooks>;
   /** Where instance directories and secrets live. Without it, instances are not configurable. */
@@ -190,7 +192,7 @@ export interface BuildProviderRegistryOptions {
 
 interface ProviderClientFactoryOptions extends Pick<
   BuildProviderRegistryOptions,
-  "workspaceGitService" | "managedProcesses" | "ompRuntime"
+  "workspaceGitService" | "managedProcesses" | "ompRuntime" | "claudeContextWindowCachePath"
 > {
   openCodeBridge?: OpenCodeBridge;
   providerInstance?: ProviderInstanceIdentity;
@@ -246,10 +248,11 @@ const CUSTOM_ACP_PROVIDER_CONTRACT: ProviderContract = {
 };
 
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
-  claude: (logger, runtimeSettings) =>
+  claude: (logger, runtimeSettings, options) =>
     new ClaudeAgentClient({
       logger,
       runtimeSettings,
+      contextWindowCachePath: options?.claudeContextWindowCachePath,
     }),
   codex: (logger, runtimeSettings, options) =>
     new CodexAppServerAgentClient(logger, runtimeSettings, {
@@ -941,6 +944,7 @@ function registerBuiltinProviders(
     | "managedProcesses"
     | "ompRuntime"
     | "openCodeBridge"
+    | "claudeContextWindowCachePath"
     | "isDev"
     | "builtinInstanceHooks"
   >,
@@ -968,6 +972,7 @@ function registerBuiltinProviders(
           managedProcesses: options.managedProcesses,
           ompRuntime: options.ompRuntime,
           openCodeBridge: options.openCodeBridge,
+          claudeContextWindowCachePath: options.claudeContextWindowCachePath,
           providerInstance,
         }),
     });
@@ -1271,6 +1276,7 @@ export function buildProviderRegistry(
     managedProcesses: options?.managedProcesses,
     ompRuntime: options?.ompRuntime,
     openCodeBridge: options?.openCodeBridge,
+    claudeContextWindowCachePath: options?.claudeContextWindowCachePath,
     isDev: options?.isDev === true,
     builtinInstanceHooks: options?.builtinInstanceHooks,
   });

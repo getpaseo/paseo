@@ -3,10 +3,18 @@ import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKControlInitializeResponse } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { discoverClaudeModels, killExitingClaudeModelDiscoveries } from "./model-discovery.js";
+import {
+  CLAUDE_DISCOVERY_WAIT_MS,
+  type ClaudeDiscoveryResult,
+  discoverClaudeModels,
+  killExitingClaudeModelDiscoveries,
+  parseClaudeInitializationResult,
+} from "./model-discovery.js";
+
+type MockInitResponse = Partial<SDKControlInitializeResponse> & Record<string, unknown>;
 
 class ControlledClaudeProcess extends ChildProcess {
   readonly signals: string[] = [];
@@ -39,7 +47,7 @@ class ControlledClaudeProcess extends ChildProcess {
 interface ChildDiscoveryHandle {
   child: ControlledClaudeProcess;
   opened: Promise<void>;
-  result: Promise<ModelInfo[]>;
+  result: Promise<ClaudeDiscoveryResult>;
   state: {
     cwd: string | undefined;
     closed: boolean;
@@ -82,7 +90,7 @@ function startChildDiscovery(
   options: {
     exitOnSignals?: readonly string[];
     signal?: AbortSignal;
-    supportedModels?: () => Promise<ModelInfo[]>;
+    initializationResult?: () => Promise<MockInitResponse>;
   } = {},
 ): ChildDiscoveryHandle {
   const child = new ControlledClaudeProcess({ exitOnSignals: options.exitOnSignals });
@@ -104,7 +112,8 @@ function startChildDiscovery(
       void recordInputEnd(input.prompt, state);
       context.onChildProcess?.(child);
       return {
-        supportedModels: options.supportedModels ?? (() => new Promise<ModelInfo[]>(() => {})),
+        initializationResult:
+          options.initializationResult ?? (() => new Promise<MockInitResponse>(() => {})),
         close: () => {
           state.closed = true;
         },
@@ -145,25 +154,99 @@ async function writeScrubArtifacts(dir: string): Promise<void> {
   await fs.mkdir(path.join(dir, "node_modules", ".bin"), { recursive: true });
 }
 
+describe("parseClaudeInitializationResult", () => {
+  it("extracts version, apiProvider, fast_mode_disabled_reason, and untyped row flags", () => {
+    const parsed = parseClaudeInitializationResult({
+      claude_code_version: "2.1.354",
+      account: { apiProvider: "firstParty" },
+      fast_mode_disabled_reason: "sdk_opt_in_required",
+      models: [
+        {
+          value: "default",
+          resolvedModel: "claude-opus-5-6",
+          displayName: "Default (recommended)",
+          description: "Opus 5.6 · For complex work",
+          supportsEffort: true,
+          supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "unknown-future"],
+          supportsAdaptiveThinking: true,
+          supportsAutoMode: true,
+          supportsThinkingOff: false,
+        },
+        {
+          value: "claude-opus-5-5",
+          resolvedModel: "claude-opus-5-5",
+          displayName: "Opus 5.5",
+          description: "Previous release",
+          overflow: true,
+          supportsFastMode: true,
+          supportsThinkingOff: false,
+        },
+        { value: "   ", displayName: "Blank value is ignored" },
+        null,
+      ],
+    });
+
+    expect(parsed).toEqual({
+      claudeCodeVersion: "2.1.354",
+      apiProvider: "firstParty",
+      fastModeDisabledReason: "sdk_opt_in_required",
+      models: [
+        {
+          value: "default",
+          resolvedModel: "claude-opus-5-6",
+          displayName: "Default (recommended)",
+          description: "Opus 5.6 · For complex work",
+          supportsEffort: true,
+          supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+          supportsAdaptiveThinking: true,
+          supportsAutoMode: true,
+          supportsThinkingOff: false,
+        },
+        {
+          value: "claude-opus-5-5",
+          resolvedModel: "claude-opus-5-5",
+          displayName: "Opus 5.5",
+          description: "Previous release",
+          overflow: true,
+          supportsFastMode: true,
+          supportsThinkingOff: false,
+        },
+      ],
+    });
+  });
+
+  it("handles missing or malformed initialization payloads defensively", () => {
+    expect(parseClaudeInitializationResult(null)).toEqual({ models: [] });
+    expect(
+      parseClaudeInitializationResult({
+        claude_code_version: 123,
+        account: "not-an-object",
+        models: [
+          {
+            value: "sonnet",
+            overflow: "yes",
+            supportsThinkingOff: 1,
+            supportedEffortLevels: ["bogus"],
+          },
+        ],
+      }),
+    ).toEqual({
+      models: [{ value: "sonnet", displayName: "", description: "" }],
+    });
+  });
+});
+
 describe("discoverClaudeModels", () => {
   afterEach(async () => {
     vi.useRealTimers();
     await killExitingClaudeModelDiscoveries();
   });
 
-  it("uses a private temp directory instead of homedir and removes it after completion", async () => {
-    const advertised: ModelInfo[] = [
-      {
-        value: "sonnet",
-        resolvedModel: "claude-sonnet-4-6",
-        displayName: "Sonnet",
-        description: "",
-      },
-    ];
+  it("uses a private temp directory and extracts single-handshake initialization metadata", async () => {
     let safeCwd: string | undefined;
     let closed = false;
 
-    const models = await discoverClaudeModels(
+    const discovery = await discoverClaudeModels(
       {
         resolveBinary: async () => "/claude",
         env: { CLAUDE_CONFIG_DIR: "/provider-config" },
@@ -185,10 +268,23 @@ describe("discoverClaudeModels", () => {
         });
         const cwd = input.options.cwd;
         return {
-          supportedModels: async () => {
+          initializationResult: async () => {
             safeCwd = await assertPrivateTempDiscoveryCwd(cwd);
             await writeScrubArtifacts(safeCwd);
-            return advertised;
+            return {
+              claude_code_version: "2.1.354",
+              account: { apiProvider: "firstParty" },
+              fast_mode_disabled_reason: "sdk_opt_in_required",
+              models: [
+                {
+                  value: "sonnet",
+                  resolvedModel: "claude-sonnet-5-6",
+                  displayName: "Sonnet 5.6",
+                  description: "Everyday tasks",
+                  supportsThinkingOff: false,
+                },
+              ],
+            };
           },
           close: () => {
             closed = true;
@@ -197,19 +293,64 @@ describe("discoverClaudeModels", () => {
       },
     );
 
-    expect(models).toEqual(advertised);
+    expect(discovery).toEqual({
+      claudeCodeVersion: "2.1.354",
+      apiProvider: "firstParty",
+      fastModeDisabledReason: "sdk_opt_in_required",
+      models: [
+        {
+          value: "sonnet",
+          resolvedModel: "claude-sonnet-5-6",
+          displayName: "Sonnet 5.6",
+          description: "Everyday tasks",
+          supportsThinkingOff: false,
+        },
+      ],
+    });
     expect(closed).toBe(true);
     if (!safeCwd) throw new Error("Expected safeCwd to be captured");
     await expect(pathExists(safeCwd)).resolves.toBe(false);
   });
 
+  it("gives slow Bedrock/Vertex probes 10s wait headroom before timing out", async () => {
+    vi.useFakeTimers();
+    let resolveInit!: (value: MockInitResponse) => void;
+    const { child, opened, result } = startChildDiscovery({
+      initializationResult: () =>
+        new Promise<MockInitResponse>((resolve) => {
+          resolveInit = resolve;
+        }),
+    });
+
+    await opened;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(child.signals).toEqual([]);
+
+    resolveInit({
+      claude_code_version: "2.1.354",
+      account: { apiProvider: "vertex" },
+      models: [
+        {
+          value: "default",
+          resolvedModel: "claude-opus-5-6@20261221",
+          displayName: "Default (recommended)",
+          description: "",
+        },
+      ],
+    });
+    const discovery = await result;
+    expect(discovery.apiProvider).toBe("vertex");
+    expect(discovery.models[0]?.resolvedModel).toBe("claude-opus-5-6@20261221");
+    child.exitOnItsOwn();
+  });
+
   it("keeps the temporary cwd alive while a child finishes after answering and removes it on exit", async () => {
     vi.useFakeTimers();
     const { child, result, state } = startChildDiscovery({
-      supportedModels: async () => [],
+      initializationResult: async () => ({ models: [] }),
     });
 
-    await expect(result).resolves.toEqual([]);
+    await expect(result).resolves.toEqual({ models: [] });
     await vi.advanceTimersByTimeAsync(0);
     const safeCwd = await assertPrivateTempDiscoveryCwd(state.cwd);
     await writeScrubArtifacts(safeCwd);
@@ -239,7 +380,7 @@ describe("discoverClaudeModels", () => {
     const settled = expect(result).rejects.toThrow("Claude model discovery timed out");
     await opened;
 
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(CLAUDE_DISCOVERY_WAIT_MS);
     await settled;
 
     const safeCwd = await assertPrivateTempDiscoveryCwd(state.cwd);
@@ -275,7 +416,7 @@ describe("discoverClaudeModels", () => {
     const settled = expect(result).rejects.toThrow("Claude model discovery timed out");
     await opened;
 
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(CLAUDE_DISCOVERY_WAIT_MS);
     await settled;
 
     const safeCwd = await assertPrivateTempDiscoveryCwd(state.cwd);
@@ -294,9 +435,9 @@ describe("discoverClaudeModels", () => {
     const failure = new Error("refresh canceled");
     const { child, result, state } = startChildDiscovery({
       signal: controller.signal,
-      supportedModels: () => {
+      initializationResult: () => {
         controller.abort(failure);
-        return new Promise<ModelInfo[]>(() => {});
+        return new Promise<MockInitResponse>(() => {});
       },
     });
 
@@ -342,18 +483,18 @@ describe("discoverClaudeModels", () => {
   });
 
   it("isolates concurrent discoveries in distinct private directories cleaned independently", async () => {
-    let resolveFirst!: (models: ModelInfo[]) => void;
-    let resolveSecond!: (models: ModelInfo[]) => void;
+    let resolveFirst!: (value: MockInitResponse) => void;
+    let resolveSecond!: (value: MockInitResponse) => void;
 
     const first = startChildDiscovery({
-      supportedModels: () =>
-        new Promise<ModelInfo[]>((resolve) => {
+      initializationResult: () =>
+        new Promise<MockInitResponse>((resolve) => {
           resolveFirst = resolve;
         }),
     });
     const second = startChildDiscovery({
-      supportedModels: () =>
-        new Promise<ModelInfo[]>((resolve) => {
+      initializationResult: () =>
+        new Promise<MockInitResponse>((resolve) => {
           resolveSecond = resolve;
         }),
     });
@@ -367,8 +508,8 @@ describe("discoverClaudeModels", () => {
     await writeScrubArtifacts(safeCwd1);
     await writeScrubArtifacts(safeCwd2);
 
-    resolveFirst([]);
-    await expect(first.result).resolves.toEqual([]);
+    resolveFirst({ models: [] });
+    await expect(first.result).resolves.toEqual({ models: [] });
     first.child.exitOnItsOwn();
     await killExitingClaudeModelDiscoveries();
 
@@ -377,8 +518,8 @@ describe("discoverClaudeModels", () => {
     await expect(pathExists(path.join(safeCwd2, "package.json"))).resolves.toBe(true);
     expect(second.child.signals).toEqual([]);
 
-    resolveSecond([]);
-    await expect(second.result).resolves.toEqual([]);
+    resolveSecond({ models: [] });
+    await expect(second.result).resolves.toEqual({ models: [] });
     await expect(pathExists(safeCwd2)).resolves.toBe(true);
 
     second.child.exitOnItsOwn();
@@ -391,12 +532,12 @@ describe("discoverClaudeModels", () => {
     let realChild: ChildProcess | undefined;
     let reportedChildCwd = "";
 
-    const models = await discoverClaudeModels(
+    const discovery = await discoverClaudeModels(
       { resolveBinary: async () => "/claude", env: {} },
       (input, context) => {
         capturedCwd = input.options.cwd;
         return {
-          supportedModels: async () => {
+          initializationResult: async () => {
             const safeCwd = await assertPrivateTempDiscoveryCwd(capturedCwd);
             const script = [
               'const fs = require("node:fs");',
@@ -412,14 +553,14 @@ describe("discoverClaudeModels", () => {
             realChild = child;
             context.onChildProcess?.(child);
             reportedChildCwd = await readFirstLine(child);
-            return [];
+            return { models: [] };
           },
           close: () => {},
         };
       },
     );
 
-    expect(models).toEqual([]);
+    expect(discovery).toEqual({ models: [] });
     const safeCwd = await assertPrivateTempDiscoveryCwd(capturedCwd);
     expect(await fs.realpath(reportedChildCwd)).toBe(await fs.realpath(safeCwd));
     await expect(pathExists(path.join(safeCwd, "package.json"))).resolves.toBe(true);

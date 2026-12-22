@@ -1,8 +1,9 @@
-import type { AgentOptionControl, AgentOptionToggleControl } from "../../agent-sdk-types.js";
-import {
-  claudeManifestModelSupportsFastMode,
-  claudeManifestModelSupportsUltracode,
-} from "./model-manifest.js";
+import type {
+  AgentModelDefinition,
+  AgentOptionControl,
+  AgentOptionToggleControl,
+} from "../../agent-sdk-types.js";
+import { resolveClaudeModelCapabilities } from "./models.js";
 
 export const CLAUDE_FAST_MODE_CONTROL: AgentOptionToggleControl = {
   type: "toggle",
@@ -21,17 +22,22 @@ const CLAUDE_ULTRACODE_CONTROL: AgentOptionToggleControl = {
   icon: "Workflow",
 };
 
-export function claudeModelSupportsFastMode(modelId: string | null | undefined): boolean {
-  return claudeManifestModelSupportsFastMode(modelId);
+export function claudeModelSupportsFastMode(
+  modelId: string | null | undefined,
+  catalogModels?: readonly AgentModelDefinition[] | null,
+): boolean {
+  return resolveClaudeModelCapabilities(modelId, { catalogModels }).supportsFastMode;
 }
 
 export function buildClaudeControls(
   modelId: string | null | undefined,
   independentUltracode: boolean,
+  catalogModels?: readonly AgentModelDefinition[] | null,
 ): AgentOptionControl[] {
+  const capabilities = resolveClaudeModelCapabilities(modelId, { catalogModels });
   return [
-    ...(claudeModelSupportsFastMode(modelId) ? [{ ...CLAUDE_FAST_MODE_CONTROL }] : []),
-    ...(independentUltracode && claudeManifestModelSupportsUltracode(modelId)
+    ...(capabilities.supportsFastMode ? [{ ...CLAUDE_FAST_MODE_CONTROL }] : []),
+    ...(independentUltracode && capabilities.supportsUltracode
       ? [{ ...CLAUDE_ULTRACODE_CONTROL }]
       : []),
   ];

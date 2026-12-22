@@ -1,4 +1,6 @@
+import path from "node:path";
 import { expect, test } from "vitest";
+import { createTempDir, removeTempDir } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
 import { ClaudeAgentClient } from "./agent.js";
@@ -231,5 +233,110 @@ test("keeps the custom Opus minor version after SDK init", async () => {
     expect(await session.getRuntimeInfo()).toMatchObject({ model, extra: { runtimeModel: model } });
   } finally {
     await session.close();
+  }
+});
+
+test("passively learns and persists turn-1 context windows for day-0 models across sessions and restarts", async () => {
+  const cacheDir = await createTempDir("paseo-claude-cw-");
+  const cachePath = path.join(cacheDir, "claude-context-windows.json");
+  const dayZeroModel = "claude-opus-5-7";
+  const discovery = async () => ({
+    claudeCodeVersion: "2.1.400",
+    apiProvider: "firstParty" as const,
+    models: [
+      {
+        value: "default",
+        resolvedModel: dayZeroModel,
+        displayName: "Default (recommended)",
+        description: "Day-0 model",
+        supportsEffort: true,
+        supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] as const,
+        supportsThinkingOff: false,
+      },
+    ],
+  });
+
+  try {
+    // First daemon lifetime: turn 1 starts with unknown contextWindowMaxTokens, then learns 1M from modelUsage
+    const client1 = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: contextQuery({ runtimeModel: dayZeroModel, reportedLimit: 1_000_000 }),
+      resolveBinary: async () => process.execPath,
+      discoverModels: discovery,
+      contextWindowCachePath: cachePath,
+    });
+    const initialCatalog = await client1.fetchCatalog({ scope: "global", force: false });
+    expect(initialCatalog.models[0]?.contextWindowMaxTokens).toBeUndefined();
+
+    const session1 = await client1.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: dayZeroModel,
+    });
+    try {
+      const turn1 = await collectSessionTurnEvents(session1, "hello");
+      const liveBeforeResult = turn1.filter((event) => event.type === "usage_updated");
+      expect(liveBeforeResult.map((event) => event.usage.contextWindowMaxTokens)).toEqual([
+        undefined,
+        undefined,
+      ]);
+      expect(turn1).toContainEqual(
+        expect.objectContaining({
+          type: "turn_completed",
+          usage: expect.objectContaining({ contextWindowMaxTokens: 1_000_000 }),
+        }),
+      );
+    } finally {
+      await session1.close();
+    }
+
+    // Second session in the SAME daemon starts with 1M immediately before turn 1 completes
+    const session2 = await client1.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: dayZeroModel,
+    });
+    try {
+      const turn1OfSession2 = await collectSessionTurnEvents(session2, "hello again");
+      const liveEvents = turn1OfSession2.filter((event) => event.type === "usage_updated");
+      expect(liveEvents.map((event) => event.usage.contextWindowMaxTokens)).toEqual([
+        1_000_000, 1_000_000,
+      ]);
+    } finally {
+      await session2.close();
+    }
+    await client1.shutdown();
+
+    // Simulated daemon restart: a fresh client hydrates the persisted context window on startup
+    const client2 = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: contextQuery({ runtimeModel: dayZeroModel, reportedLimit: 1_000_000 }),
+      resolveBinary: async () => process.execPath,
+      discoverModels: discovery,
+      contextWindowCachePath: cachePath,
+    });
+    try {
+      const reloadedCatalog = await client2.fetchCatalog({ scope: "global", force: false });
+      expect(reloadedCatalog.models[0]?.contextWindowMaxTokens).toBe(1_000_000);
+
+      const session3 = await client2.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model: dayZeroModel,
+      });
+      try {
+        const events = await collectSessionTurnEvents(session3, "after restart");
+        const liveEvents = events.filter((event) => event.type === "usage_updated");
+        expect(liveEvents.map((event) => event.usage.contextWindowMaxTokens)).toEqual([
+          1_000_000, 1_000_000,
+        ]);
+      } finally {
+        await session3.close();
+      }
+    } finally {
+      await client2.shutdown();
+    }
+  } finally {
+    await removeTempDir(cacheDir);
   }
 });
