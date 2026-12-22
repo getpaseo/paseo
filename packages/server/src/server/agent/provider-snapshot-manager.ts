@@ -95,7 +95,7 @@ const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 120_000;
 const USAGE_PROVIDER_ACTIVITY_TIMEOUT_MS = 5_000;
 const USAGE_PROVIDER_ACTIVITY_TTL_MS = 300_000;
-const DEFAULT_CHANGE_COALESCE_MS = 25;
+const CHANGE_COALESCE_MS = 25;
 const PROVIDER_REFRESH_DEADLINE_ENV = "PASEO_PROVIDER_REFRESH_TIMEOUT_MS";
 /** How long shutdown waits for aborted probes; a provider ignoring the abort must not hang it. */
 const PROBE_SHUTDOWN_GRACE_MS = 10_000;
@@ -170,8 +170,6 @@ export interface ProviderSnapshotManagerOptions {
   extraClients?: Partial<Record<AgentProvider, AgentClient>>;
   refreshTimeoutMs?: number;
   diagnosticTimeoutMs?: number;
-  /** How long a target's change waits for more before subscribers hear of them together. */
-  changeCoalesceMs?: number;
   statWorkspaceDirectory?: (cwd: string) => Promise<unknown>;
   openCodeBridge?: OpenCodeBridge;
   /** Where provider instances keep their directories and secrets; without it they cannot be configured. */
@@ -330,9 +328,7 @@ interface Target {
 
 interface PendingChange {
   notified: ProviderSnapshot;
-  /** A read that saw something other than `notified`. Reverting it must still reach subscribers. */
-  read?: ProviderSnapshot;
-  timer: NodeJS.Timeout;
+  timer?: NodeJS.Timeout;
 }
 
 type ProviderCatalogScope = { scope: "global" } | { scope: "workspace"; cwd: string };
@@ -358,7 +354,6 @@ export class ProviderSnapshotManager {
   private readonly runningProbes = new Set<Promise<void>>();
   private refreshTimeoutMs: number;
   private diagnosticTimeoutMs: number;
-  private readonly changeCoalesceMs: number;
   private readonly logger: Logger;
   private readonly workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   private readonly managedProcesses?: ManagedProcessRegistry;
@@ -415,7 +410,6 @@ export class ProviderSnapshotManager {
       options.diagnosticTimeoutMs,
       this.refreshTimeoutMs,
     );
-    this.changeCoalesceMs = options.changeCoalesceMs ?? DEFAULT_CHANGE_COALESCE_MS;
     this.generation = this.createGeneration(
       this.buildRegistry(this.runtimeSettings, this.providerOverrides),
       this.providerOverrides,
@@ -1470,11 +1464,10 @@ export class ProviderSnapshotManager {
     if (providersToWarm.length > 0) {
       void this.warmUp(target, providersToWarm);
     }
-    const { snapshot, pending } = this.getOrCreateTarget(target.snapshotCwd);
-    if (pending && !sameSnapshotRecords(pending.notified.records, snapshot.records)) {
-      pending.read = snapshot;
-    }
-    return snapshot;
+    const snapshotTarget = this.getOrCreateTarget(target.snapshotCwd);
+    // A reader never holds state subscribers were not told of, so a later revert reaches them.
+    this.notifySubscribers([snapshotTarget]);
+    return snapshotTarget.snapshot;
   }
 
   private async getReadyProvider(
@@ -2123,11 +2116,15 @@ export class ProviderSnapshotManager {
       });
       if (!invalidatedProviders?.length && sameSnapshotRecords(target.snapshot.records, records))
         continue;
-      target.pending ??= {
-        notified: target.snapshot,
-        timer: setTimeout(() => this.notifySubscribers([target]), this.changeCoalesceMs),
-      };
+      const pending = (target.pending ??= { notified: target.snapshot });
       target.snapshot = { cwd, records };
+      // The caller of an invalidation notifies before it returns, so it needs no timer.
+      if (!invalidatedProviders?.length) {
+        pending.timer ??= setTimeout(
+          () => this.notifySubscribers([target]),
+          CHANGE_COALESCE_MS,
+        ).unref();
+      }
     }
   }
 
@@ -2141,11 +2138,9 @@ export class ProviderSnapshotManager {
       if (!pending) continue;
       clearTimeout(pending.timer);
       target.pending = undefined;
-      const previous = [pending.notified, pending.read].find(
-        (seen) => seen && !sameSnapshotRecords(seen.records, current.records),
-      );
-      if (!previous && !invalidatedProviders?.length) continue;
-      transitions.push({ previous: previous ?? pending.notified, current, invalidatedProviders });
+      const reverted = sameSnapshotRecords(pending.notified.records, current.records);
+      if (reverted && !invalidatedProviders?.length) continue;
+      transitions.push({ previous: pending.notified, current, invalidatedProviders });
     }
     for (const transition of transitions) {
       for (const listener of this.events.listeners("change")) {

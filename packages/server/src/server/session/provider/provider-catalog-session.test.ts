@@ -857,3 +857,116 @@ it("answers a new directory with a hash the client holds and transfers a body on
     manager.destroy();
   }
 });
+
+it("sends a reader the recovery when a hidden provider changed in the same window", async () => {
+  const { ProviderSnapshotManager: Manager } =
+    await import("../../agent/provider-snapshot-manager.js");
+  vi.useFakeTimers();
+  let codexKeyFails = false;
+  const client = {
+    capabilities: {
+      supportsStreaming: false,
+      supportsSessionPersistence: false,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+    },
+    async isAvailable() {
+      return true;
+    },
+    async getCatalogCacheKey() {
+      return "host";
+    },
+    async fetchCatalog() {
+      return { models: [], modes: [] };
+    },
+    async createSession(): Promise<never> {
+      throw new Error("Not used");
+    },
+    async resumeSession(): Promise<never> {
+      throw new Error("Not used");
+    },
+  };
+  const manager = new Manager({
+    logger: pino({ level: "silent" }),
+    providerOverrides: Object.fromEntries(
+      ["codex", "claude", "pi", "opencode", "copilot", "omp"].map((provider) => [
+        provider,
+        { enabled: ["codex", "claude", "copilot"].includes(provider) },
+      ]),
+    ),
+    extraClients: {
+      codex: {
+        ...client,
+        provider: "codex",
+        async getCatalogCacheKey() {
+          if (codexKeyFails) throw new Error("key unavailable");
+          return "host";
+        },
+      },
+      claude: {
+        ...client,
+        provider: "claude",
+        fetchCatalog: () =>
+          new Promise((resolve) => setTimeout(() => resolve({ models: [], modes: [] }), 100)),
+      },
+      // Never settles, so no awaited load publishes ahead of the window.
+      copilot: { ...client, provider: "copilot", fetchCatalog: () => new Promise(() => {}) },
+    },
+  });
+  const emitted: SessionOutboundMessage[] = [];
+  const session = new ProviderCatalogSession({
+    providerSnapshotManager: manager,
+    logger: pino({ level: "silent" }),
+    host: {
+      emit: (message) => emitted.push(message),
+      isProviderVisibleToClient: (provider) => provider === "codex",
+      supportsCustomModeIcons: () => true,
+      supportsCompactProviderSnapshots: () => false,
+      supportsProviderSnapshotReferences: () => false,
+      publishSnapshot: (project) => {
+        const message = project();
+        if (message) emitted.push(message);
+      },
+      listProviderAvailability: async () => [],
+      listDraftControls: async () => ({ controls: [], options: {} }),
+    },
+  });
+  const cwd = "/tmp/hidden-provider-window";
+  const lastCodexStatus = () => {
+    const message = emitted.at(-1);
+    if (
+      message?.type !== "providers_snapshot_update" &&
+      message?.type !== "get_providers_snapshot_response"
+    ) {
+      return undefined;
+    }
+    return message.payload.entries.find((entry) => entry.provider === "codex")?.status;
+  };
+  try {
+    session.start();
+    void manager.warmUpSnapshotForCwd({ cwd });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(lastCodexStatus()).toBe("ready");
+
+    // The hidden claude settles and opens a window, then codex fails inside it.
+    await vi.advanceTimersByTimeAsync(80);
+    codexKeyFails = true;
+    void manager.warmUpSnapshotForCwd({ cwd });
+    await vi.advanceTimersByTimeAsync(0);
+    codexKeyFails = false;
+    await session.handleGetProvidersSnapshotRequest({
+      type: "get_providers_snapshot_request",
+      requestId: "during-failure",
+      cwd,
+    });
+    expect(lastCodexStatus()).not.toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(25);
+    expect(lastCodexStatus()).toBe("ready");
+  } finally {
+    manager.destroy();
+    vi.useRealTimers();
+  }
+});

@@ -5651,7 +5651,6 @@ describe("change notification coalescing", () => {
       logger: createTestLogger(),
       providerOverrides,
       extraClients,
-      changeCoalesceMs: 25,
     });
     const changes: ProviderSnapshotTransition[] = [];
     manager.on("change", (change) => changes.push(change));
@@ -5703,23 +5702,22 @@ describe("change notification coalescing", () => {
     const second = resolveSnapshotCwd("/tmp/coalesce-second");
     try {
       manager.getSnapshot(first);
-      await vi.advanceTimersByTimeAsync(15);
+      await vi.advanceTimersByTimeAsync(20);
       manager.getSnapshot(second);
-      await vi.advanceTimersByTimeAsync(100);
-      expect(summarize(changes)).toEqual([
-        { cwd: first, ready: ["copilot", "pi"] },
-        { cwd: second, ready: ["copilot", "pi"] },
-      ]);
+      // The first window has closed and the second is still open.
+      await vi.advanceTimersByTimeAsync(16);
+      expect(summarize(changes)).toEqual([{ cwd: first, ready: ["copilot", "pi"] }]);
+
+      await vi.advanceTimersByTimeAsync(20);
+      expect(summarize(changes.slice(1))).toEqual([{ cwd: second, ready: ["copilot", "pi"] }]);
     } finally {
       manager.destroy();
       vi.useRealTimers();
     }
   });
 
-  test.each([
-    { name: "skips a change reverted within the window", read: false, expected: [] },
-    { name: "follows up on a reverted change that a reader saw", read: true, expected: ["codex"] },
-  ])("$name", async ({ read, expected }) => {
+  /** Codex is published as ready. `failOnce` then leaves an unpublished error behind. */
+  async function publishCodexWithUnstableKey(cwd: string) {
     let keyFails = false;
     const { manager, changes } = createManager({
       claude: catalogAfter("claude", "never"),
@@ -5733,25 +5731,47 @@ describe("change notification coalescing", () => {
       copilot: catalogAfter("copilot", "never"),
       pi: catalogAfter("pi", "never"),
     });
-    const cwd = resolveSnapshotCwd("/tmp/coalesce-revert");
-    try {
-      // The other providers never settle, so only the window can publish.
-      void manager.warmUpSnapshotForCwd({ cwd });
-      await vi.advanceTimersByTimeAsync(25);
-      changes.length = 0;
-
+    // The other providers never settle, so only the window can publish.
+    void manager.warmUpSnapshotForCwd({ cwd });
+    await vi.advanceTimersByTimeAsync(25);
+    changes.length = 0;
+    const failOnce = async () => {
       keyFails = true;
       void manager.warmUpSnapshotForCwd({ cwd });
       await vi.advanceTimersByTimeAsync(0);
       keyFails = false;
-      if (read) manager.getSnapshot(cwd);
-      else void manager.warmUpSnapshotForCwd({ cwd });
-      await vi.advanceTimersByTimeAsync(0);
-      // A second reader, after the revert, must not hide what the first one saw.
-      if (read) manager.getSnapshot(cwd);
+    };
+    return { manager, changes, failOnce };
+  }
+
+  test("skips a change reverted within the window", async () => {
+    const cwd = resolveSnapshotCwd("/tmp/coalesce-revert");
+    const { manager, changes, failOnce } = await publishCodexWithUnstableKey(cwd);
+    try {
+      await failOnce();
+      void manager.warmUpSnapshotForCwd({ cwd });
       await vi.advanceTimersByTimeAsync(25);
 
-      expect(changes.flatMap(({ current }) => ready(current))).toEqual(expected);
+      expect(changes).toEqual([]);
+    } finally {
+      manager.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  test("publishes a change before a read returns it, so a revert reaches that reader", async () => {
+    const cwd = resolveSnapshotCwd("/tmp/coalesce-read");
+    const { manager, changes, failOnce } = await publishCodexWithUnstableKey(cwd);
+    try {
+      await failOnce();
+      // This read also reloads, which brings codex back.
+      const seen = manager.getSnapshot(cwd);
+      expect(summarize(changes)).toEqual([{ cwd, ready: [] }]);
+      expect(changes[0]!.current).toBe(seen);
+
+      await vi.advanceTimersByTimeAsync(25);
+      expect(summarize(changes.slice(1))).toEqual([{ cwd, ready: ["codex"] }]);
+      expect(changes[1]!.previous).toBe(seen);
     } finally {
       manager.destroy();
       vi.useRealTimers();
