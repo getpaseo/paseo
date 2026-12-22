@@ -185,7 +185,7 @@ interface PrepareLifecycleCommandOptions {
  * teardown deadline or when archive cancels setup; the command must then not start.
  */
 export async function prepareLifecycleCommand(
-  options: PrepareLifecycleCommandOptions,
+  options: PrepareLifecycleCommandOptions & { signal?: never },
 ): Promise<PreparedWorktreeLifecycleCommand>;
 export async function prepareLifecycleCommand(
   options: PrepareLifecycleCommandOptions & { signal: AbortSignal | undefined },
