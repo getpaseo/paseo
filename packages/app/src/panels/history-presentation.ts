@@ -14,6 +14,8 @@ export interface HistoryPresentationInput {
 
 export interface HistoryPresentationState {
   isInitialHistoryHidden: boolean;
+  /** The chat's history, or that it has none, can be read. */
+  isHistoryShown: boolean;
   suppressInitialHide: boolean;
   showInitialHistoryOverlay: boolean;
   showsSyncStatus: boolean;
@@ -43,15 +45,14 @@ export function resolveHistoryPresentation(
   // or two after the cover lifts.
   const showInitialHistoryOverlay =
     isInitialHistoryHidden && (!input.isSwitchCovering || input.awaitsHostHistory);
+  const isHistoryShown =
+    !input.isHistoryUnavailable && !isInitialHistoryHidden && !input.showHistorySyncOverlay;
   // A chat with no history says so where the history would be.
-  const showsSyncStatus =
-    !input.isSwitchCovering &&
-    !input.isHistoryUnavailable &&
-    !isInitialHistoryHidden &&
-    !input.showHistorySyncOverlay;
+  const showsSyncStatus = isHistoryShown && !input.isSwitchCovering;
 
   return {
     isInitialHistoryHidden,
+    isHistoryShown,
     suppressInitialHide,
     showInitialHistoryOverlay,
     showsSyncStatus,

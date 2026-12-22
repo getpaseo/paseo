@@ -29,6 +29,7 @@ describe("resolveHistoryPresentation", () => {
 
       expect(presentation).toEqual({
         isInitialHistoryHidden: false,
+        isHistoryShown: true,
         suppressInitialHide: true,
         showInitialHistoryOverlay: false,
         showsSyncStatus: true,
@@ -46,6 +47,7 @@ describe("resolveHistoryPresentation", () => {
 
       expect(presentation).toEqual({
         isInitialHistoryHidden: true,
+        isHistoryShown: false,
         suppressInitialHide: false,
         showInitialHistoryOverlay: true,
         showsSyncStatus: false,
@@ -62,6 +64,7 @@ describe("resolveHistoryPresentation", () => {
       });
 
       expect(presentation.suppressInitialHide).toBe(false);
+      expect(presentation.isHistoryShown).toBe(false);
       expect(presentation.showsSyncStatus).toBe(false);
     });
   });
@@ -78,6 +81,7 @@ describe("resolveHistoryPresentation", () => {
 
       expect(presentation).toEqual({
         isInitialHistoryHidden: true,
+        isHistoryShown: false,
         suppressInitialHide: false,
         showInitialHistoryOverlay: true,
         showsSyncStatus: false,
@@ -94,6 +98,7 @@ describe("resolveHistoryPresentation", () => {
 
       expect(presentation).toEqual({
         isInitialHistoryHidden: false,
+        isHistoryShown: true,
         suppressInitialHide: false,
         showInitialHistoryOverlay: false,
         showsSyncStatus: true,
@@ -112,6 +117,7 @@ describe("resolveHistoryPresentation", () => {
 
       expect(presentation).toEqual({
         isInitialHistoryHidden: true,
+        isHistoryShown: false,
         suppressInitialHide: true,
         showInitialHistoryOverlay: false,
         showsSyncStatus: false,
@@ -123,6 +129,7 @@ describe("resolveHistoryPresentation", () => {
       expect(resolve({ showHistorySyncError: true }).showInitialHistoryOverlay).toBe(false);
       expect(resolve({ isHistoryUnavailable: true }).showInitialHistoryOverlay).toBe(false);
       expect(resolve({ isHistoryUnavailable: true }).showsSyncStatus).toBe(false);
+      expect(resolve({ isHistoryUnavailable: true, isRevealed: true }).isHistoryShown).toBe(false);
     });
   });
 
@@ -136,6 +143,7 @@ describe("resolveHistoryPresentation", () => {
         }),
       ).toEqual({
         isInitialHistoryHidden: false,
+        isHistoryShown: true,
         suppressInitialHide: false,
         showInitialHistoryOverlay: false,
         showsSyncStatus: true,
@@ -149,6 +157,7 @@ describe("resolveHistoryPresentation", () => {
         }),
       ).toEqual({
         isInitialHistoryHidden: true,
+        isHistoryShown: false,
         suppressInitialHide: false,
         showInitialHistoryOverlay: true,
         showsSyncStatus: false,

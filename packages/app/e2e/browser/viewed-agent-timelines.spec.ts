@@ -699,10 +699,10 @@ test.describe("Viewed agent timelines", () => {
     const scenario = await seedViewedTimelineScenario();
     try {
       await openAgent(page, scenario, scenario.firstAgentId);
-      await expectChatLoaded(page);
+      await expectChatLoaded(page, scenario.firstAgentId);
       await selectAgent(page, "Second viewed chat");
       await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
-      await expectChatLoaded(page);
+      await expectChatLoaded(page, scenario.secondAgentId);
       await selectAgent(page, "First viewed chat");
       await gate.drop();
       await gate.waitForBlockedConnection();

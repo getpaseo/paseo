@@ -94,19 +94,23 @@ export function buildAgentRoute(
 export async function openAgentRoute(
   page: Page,
   input: { workspaceId: string; agentId: string },
+  serverId?: string,
 ): Promise<void> {
-  await page.goto(buildAgentRoute(input.workspaceId, input.agentId), { waitUntil: "commit" });
+  await page.goto(buildAgentRoute(input.workspaceId, input.agentId, serverId), {
+    waitUntil: "commit",
+  });
   await page.waitForURL(
     (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
     { timeout: 60_000, waitUntil: "commit" },
   );
 }
 
-/** Opens an agent and waits until its history is on screen and its stream is live. */
+/** Opens an agent and waits until its history, or its empty state, is on screen. */
 export async function openAgentChat(
   page: Page,
   input: { workspaceId: string; agentId: string },
+  serverId?: string,
 ): Promise<void> {
-  await openAgentRoute(page, input);
-  await expectChatLoaded(page);
+  await openAgentRoute(page, input, serverId);
+  await expectChatLoaded(page, input.agentId);
 }

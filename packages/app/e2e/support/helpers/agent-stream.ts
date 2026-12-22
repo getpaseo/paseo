@@ -3,19 +3,13 @@ import { readScrollMetrics, waitForContentGrowth, expectNearBottom } from "./age
 import { agentStopButton } from "./composer";
 
 /**
- * A cold chat shows its composer before its history arrives, with a cover over the stream. The
- * covers mount in the same commit as the stream, so once the stream exists their absence means
- * the history is on screen.
+ * Waits until the agent's chat shows its history, or that it has none. A cold chat shows its
+ * composer before that.
  */
-export async function expectChatLoaded(page: Page): Promise<void> {
-  const stream = page.getByTestId("agent-chat-scroll").filter({ visible: true });
-  const pending = page
-    .getByTestId(
-      /^agent-(loading|history-overlay|initial-fill|history-offline|timeline-sync-error)$/,
-    )
-    .filter({ visible: true });
-  await expect(stream.first()).toBeVisible({ timeout: 60_000 });
-  await expect(pending).toHaveCount(0, { timeout: 30_000 });
+export async function expectChatLoaded(page: Page, agentId: string): Promise<void> {
+  await expect(page.getByTestId(`agent-chat-${agentId}`)).toHaveAttribute("aria-busy", "false", {
+    timeout: 60_000,
+  });
 }
 
 export async function awaitAssistantMessage(page: Page, hasText?: string | RegExp): Promise<void> {

@@ -1,9 +1,8 @@
 import { expect, test } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
-import { openAgentRoute } from "../support/helpers/mock-agent";
+import { openAgentChat, openAgentRoute } from "../support/helpers/mock-agent";
 import {
   expectTimelinePromptVisible,
-  openAgentTimeline,
   seedLongMockAgentTimeline,
 } from "../support/helpers/timeline-pagination";
 import {
@@ -21,7 +20,7 @@ test.describe("Agent timeline sync retry", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 2 });
     try {
       gate.holdNextClientRequest("clear_agent_attention");
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await gate.waitForHeldClientRequest();
 

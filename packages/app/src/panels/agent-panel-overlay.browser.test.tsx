@@ -203,6 +203,9 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
     const modelTrigger = page.getByTestId("combined-model-selector");
 
     await expect.element(overlay).toBeVisible();
+    await expect
+      .element(page.getByTestId(`agent-chat-${AGENT_ID}`))
+      .toHaveAttribute("aria-busy", "true");
     await expect.element(composerRoot).toBeVisible();
     await expect.element(modelTrigger).toHaveTextContent("claude-opus-4-6");
     expect(modelTrigger.element().textContent).not.toContain("Loading");
@@ -231,6 +234,9 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
 
     const placeholder = page.getByTestId("agent-history-offline");
     await expect.element(placeholder).toHaveTextContent("Reconnecting");
+    await expect
+      .element(page.getByTestId(`agent-chat-${AGENT_ID}`))
+      .toHaveAttribute("aria-busy", "true");
     await expect.element(page.getByTestId("message-input-root")).toBeVisible();
     expect(page.getByTestId("agent-history-overlay").query()).toBeNull();
     expect(page.getByTestId("agent-reconnecting-toast").query()).toBeNull();
@@ -256,6 +262,9 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
 
     const callout = page.getByTestId("agent-timeline-sync-error");
     await expect.element(callout).toHaveTextContent("thread already has an active writer");
+    await expect
+      .element(page.getByTestId(`agent-chat-${AGENT_ID}`))
+      .toHaveAttribute("aria-busy", "true");
     await expect.element(page.getByTestId("message-input-root")).toBeVisible();
     await userEvent.click(page.getByTestId("agent-timeline-sync-retry"));
     expect(retried).toEqual([AGENT_ID]);

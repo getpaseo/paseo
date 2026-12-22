@@ -1492,7 +1492,7 @@ test.describe("Workspace navigation regression", () => {
       await waitForWorkspaceTabsVisible(page);
       await expectWorkspaceTabVisible(page, agent.id);
       await expectComposerVisible(page);
-      await expectChatLoaded(page);
+      await expectChatLoaded(page, agent.id);
 
       await daemonGate.drop();
       await daemonGate.waitForBlockedConnection();

@@ -1381,6 +1381,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   }, [onAttentionInputFocus]);
   const streamContent = (
     <View
+      testID={`agent-chat-${agentId}`}
+      aria-busy={!historyPresentation.isHistoryShown}
       style={animatedStaticStyles.content}
       pointerEvents="box-none"
       onStartShouldSetResponderCapture={handleAttentionInteraction}
@@ -1569,6 +1571,7 @@ function useHistoryPresentation({
     onInitialHistoryVisibilityChange,
     suppressInitialHide: presentation.suppressInitialHide,
     showInitialHistoryOverlay: presentation.showInitialHistoryOverlay,
+    isHistoryShown: presentation.isHistoryShown,
     isInitialHistoryLoading,
     revealInitialHistory: hasCachedHistory || showHistorySyncError,
     timelineSync,
