@@ -1982,9 +1982,36 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     expect(fetch.request.direction).toBe("tail");
 
     membership.succeed();
+    world.cursors.set("agent-a", { epoch: "epoch-a", endSeq: 1 });
     fetch.respond({ hasNewer: false });
-    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+    // The tail may have been read before the attach, even though it answered after it.
+    const afterAttach = await world.nextFetch("agent-a");
+    expect(afterAttach.request.direction).toBe("after");
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
+    afterAttach.respond({ hasNewer: false });
     world.cacheGate?.resolve();
+    await runQueuedContinuations();
+    world.expectNoPendingFetch();
+    world.sync.dispose();
+  });
+
+  test("reads again once attached when the tail answered first", async () => {
+    const world = coldWorld();
+    world.show("pane", ["agent-a"]);
+    const membership = await world.nextMembership();
+    const tail = await world.nextFetch("agent-a");
+
+    world.cursors.set("agent-a", { epoch: "epoch-a", endSeq: 1 });
+    tail.respond({ hasNewer: false });
+    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+    await runQueuedContinuations();
+    world.expectNoPendingFetch();
+
+    membership.succeed();
+    const afterAttach = await world.nextFetch("agent-a");
+    expect(afterAttach.request.direction).toBe("after");
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
+    afterAttach.respond({ hasNewer: false });
     await runQueuedContinuations();
     world.expectNoPendingFetch();
     world.sync.dispose();

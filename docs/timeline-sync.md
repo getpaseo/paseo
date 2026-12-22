@@ -168,12 +168,14 @@ part of it. `behind`, or no entry, runs the bounded catch-up. The subscribe hand
 agent, so an agent the daemon has not loaded answers `behind` and resumes in that fetch. Hosts without `features.timelineFreshnessCheck` get no cursors and always fetch.
 
 A chat with no history, in memory or in a synchronous cache read, sends its `tail` fetch right after
-the subscribe request, without waiting for the response or for the rest of cache preparation. This
-needs a subscribe request with no cursors. The daemon answers that one in the turn it attaches, so no
-row can reach the client on a subscription it does not know yet, and it reads the fetch with live
-delivery already in place. Comparing cursors takes the daemon asynchronous work, so a request that
-carries any cursor keeps fetches behind the response. A cache that can only be read asynchronously
-does not count as empty: the chat waits for the read and resumes from what it finds.
+the subscribe request, without waiting for the response or for the rest of cache preparation. The
+daemon handles the two concurrently, so the fetch can read history before the subscription is
+attached, and a row appended in between reaches neither. After the response, the chat therefore reads
+once more, after the tail it applied. The chat does not wait on that read to be ready. The early
+fetch also needs a subscribe request with no cursors: with cursors the daemon answers after it
+attaches, and the client drops live rows for a subscription it does not know yet. A cache that can
+only be read asynchronously does not count as empty: the chat waits for the read and resumes from
+what it finds.
 
 Cached history remains readable during recovery. The chat shows Reconnecting to host while the host
 is offline and until a reconnected chat's check answers, so an unchanged chat never shows a second

@@ -140,7 +140,6 @@ function createOwner(
       canCheckFreshness: () => checksFreshness,
       observe,
       readCursor: () => {
-        if (!checksFreshness) return undefined;
         const session = useSessionStore.getState().sessions[SERVER_ID];
         const timeline = selectAgentTimelineState(session, AGENT_ID);
         return timeline.status === "synced" && timeline.range
@@ -3561,11 +3560,13 @@ describe("tail fetch for a chat with no cached history", () => {
       }),
     });
 
-  it("shows each live and fetched row once, in order", async () => {
+  // The host holds rows 1 to 3 when it reads the tail; row 4 is what a later read returns.
+  function openUncachedChat() {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
     const attach = createDeferred();
     const answer = createDeferred();
     const directions: string[] = [];
+    const outcomes: TimelineResponseOutcome[] = [];
     const setAgentInitializing = createSetAgentInitializing(
       SERVER_ID,
       useSessionStore.getState().setInitializingAgents,
@@ -3588,15 +3589,22 @@ describe("tail fetch for a chat with no cached history", () => {
             await answer.promise;
             const response =
               request.direction === "tail" ? page("tail", 1, 3) : page("after", 4, 4);
-            owner.applyTimelineResponse(response);
-            return { hasNewer: false, endCursor: response.endCursor, outcome: "applied" as const };
+            const outcome = owner.applyTimelineResponse(response);
+            outcomes.push(outcome);
+            if (outcome === "stale") throw new Error("Unexpected stale page");
+            return { hasNewer: false, endCursor: response.endCursor, outcome };
           },
         }),
       () => ({ ready: attach.promise, release: async () => undefined }),
     );
+    owner.setConnected(true);
+    owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+    return { owner, attach, answer, directions, outcomes };
+  }
+
+  it("shows each live and fetched row once, in order", async () => {
+    const { owner, attach, answer, directions, outcomes } = openUncachedChat();
     try {
-      owner.setConnected(true);
-      owner.replaceVisibleAgentIds("test", [AGENT_ID]);
       liveReply(owner, 2);
       expect(directions).toEqual(["tail"]);
       liveReply(owner, 3);
@@ -3604,10 +3612,11 @@ describe("tail fetch for a chat with no cached history", () => {
 
       attach.resolve();
       answer.resolve();
-      await expect.poll(() => owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
+      await expect.poll(() => outcomes).toEqual(["applied", "applied"]);
+      expect(directions).toEqual(["tail", "after"]);
+      expect(owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
       expect(shownAssistantTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4"]);
 
-      expect(directions).toEqual(["tail", "after"]);
       liveReply(owner, 5);
       expect(shownAssistantTexts()).toEqual([
         "reply 1",
@@ -3616,6 +3625,23 @@ describe("tail fetch for a chat with no cached history", () => {
         "reply 4",
         "reply 5",
       ]);
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it("shows a row appended after the tail was read and before the attach", async () => {
+    const { owner, attach, answer, directions, outcomes } = openUncachedChat();
+    try {
+      answer.resolve();
+      await expect.poll(() => owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
+      expect(shownAssistantTexts()).toEqual(["reply 1", "reply 2", "reply 3"]);
+
+      // Row 4 was appended while nothing was attached, so no live event ever carries it.
+      attach.resolve();
+      await expect.poll(() => outcomes).toEqual(["applied", "applied"]);
+      expect(directions).toEqual(["tail", "after"]);
+      expect(shownAssistantTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4"]);
     } finally {
       owner.dispose();
     }
@@ -3653,8 +3679,6 @@ describe("tail fetch for a chat with no cached history", () => {
 });
 
 describe("restart after a tail page larger than the cache item target", () => {
-  afterEach(() => useSessionStore.getState().clearSession(SERVER_ID));
-
   it("catches up after the cached end instead of fetching the tail again", async () => {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
     const { cache, database } = createSqliteCache();

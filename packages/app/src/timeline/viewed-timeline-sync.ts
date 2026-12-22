@@ -982,8 +982,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   let acknowledged: string[] = [];
   // Chats whose preparation found no history and that have not caught up since.
   const withoutHistory = new Set<string>();
-  // Those whose attach is unanswered and that fetch without waiting for the answer.
-  const attaching = new Set<string>();
+  // Those that fetch without waiting for the attach. A row appended between that read and the
+  // attach reaches neither path, so each owes another read that starts after the answer.
+  const fetchedAhead = new Set<string>();
   let membershipGeneration = 0;
   let membershipNeedsRetry = false;
   let freshnessCheckOwed = false;
@@ -1042,7 +1043,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     !disposed &&
     connected &&
     isDesired(agentId) &&
-    (isAcknowledged(agentId) || attaching.has(agentId));
+    (isAcknowledged(agentId) || fetchedAhead.has(agentId));
   const ownsCatchUp = (agentId: string, generation: number) =>
     canCatchUp(agentId) && catchUps.get(agentId)?.generation === generation;
 
@@ -1124,7 +1125,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     catchUpGenerations.set(agentId, (catchUpGenerations.get(agentId) ?? 0) + 1);
     catchUps.delete(agentId);
     pendingCatchUps.delete(agentId);
-    attaching.delete(agentId);
+    fetchedAhead.delete(agentId);
   };
 
   const fetchUntilCurrent = async (
@@ -1271,6 +1272,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     catchUpGenerations.set(agentId, generation);
     catchUps.set(agentId, { generation, status: "running", request: nextRequest });
     pendingCatchUps.delete(agentId);
+    if (isAcknowledged(agentId)) fetchedAhead.delete(agentId);
     const attempt = { agentId };
     inFlightCatchUps.add(attempt);
     if (current?.status === "error" && !manualRetries.has(agentId)) {
@@ -1299,11 +1301,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     for (const agentId of ordered) {
       const pendingCatchUp = pendingCatchUps.get(agentId);
       const current = catchUps.get(agentId);
+      const readAgain = current?.status === "complete" && fetchedAhead.has(agentId);
       // A running tail owns its parked gap. A failed catch-up can only have a queued retry.
-      if (current?.status === "running" || (current && !pendingCatchUp)) continue;
+      if (current?.status === "running" || (current && !pendingCatchUp && !readAgain)) continue;
       startCatchUp(agentId, {
         request: pendingCatchUp,
-        supersede: Boolean(pendingCatchUp),
+        supersede: Boolean(pendingCatchUp) || readAgain,
       });
     }
   };
@@ -1313,7 +1316,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const fetchWhileAttaching = (requested: string[]) => {
     for (const agentId of requested) {
       if (catchUps.has(agentId) || !withoutHistory.has(agentId)) continue;
-      attaching.add(agentId);
+      fetchedAhead.add(agentId);
       startCatchUp(agentId);
     }
   };
@@ -1423,7 +1426,6 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     }
     if (isReconcileSuperseded(generation)) return;
     acknowledged = requested;
-    attaching.clear();
     applyFreshnessAnswer(checked, timelines);
     startAcknowledgedCatchUps();
   };
