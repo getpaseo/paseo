@@ -4420,3 +4420,108 @@ test("queued synthetic schedule sender preserves account and origin when access 
   ]);
   await delivery.close();
 });
+test("an errored recipient is not idle: queued follow-ups are not dispatched until recovery", async () => {
+  const clock = createClock();
+  let errored = true;
+  let notify: (id: string) => void = () => {};
+  const sent: string[][] = [];
+  const store = createMemoryAgentMessageQueueStore();
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: clock.schedule,
+    isRunning: () => false,
+    isErrored: () => errored,
+    subscribe: (listener) => {
+      notify = listener;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const first = await delivery.enqueue({ recipientId: "parent", messageId: "first", text: "one" });
+  const second = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "second",
+    text: "two",
+  });
+  clock.advance(20000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  delivery.notifyTurnEnded("parent");
+  notify("parent");
+  clock.advance(20000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  // No dispatch was attempted while the provider was in error, and both
+  // messages stayed queued in their original order.
+  expect(sent).toEqual([]);
+  expect(await delivery.list("parent")).toMatchObject({
+    held: false,
+    items: [
+      { id: "first", state: "queued" },
+      { id: "second", state: "queued" },
+    ],
+  });
+  // Recovery releases the queue in order.
+  errored = false;
+  notify("parent");
+  await Promise.all([
+    expect(first.dispatched).resolves.toBe("turn_started"),
+    expect(second.dispatched).resolves.toBe("turn_started"),
+  ]);
+  expect(sent).toEqual([["first", "second"]]);
+  await delivery.close();
+});
+
+test("a turn that ends in error does not release queued follow-ups", async () => {
+  const clock = createClock();
+  let running = true;
+  let errored = false;
+  let notify: (id: string) => void = () => {};
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    isErrored: () => errored,
+    subscribe: (listener) => {
+      notify = listener;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const queued = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "follow-up",
+    text: "next",
+    source: { kind: "agent-message", agentId: "child" },
+  });
+  clock.advance(2000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(sent).toEqual([]);
+  // The running turn fails: no run is in flight any more, but the recipient
+  // is in the error lifecycle, so the settled-turn signal must not drain.
+  running = false;
+  errored = true;
+  delivery.notifyTurnEnded("parent");
+  notify("parent");
+  clock.advance(20000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(sent).toEqual([]);
+  expect(delivery.hasPending("parent")).toBe(true);
+  // A later successful turn is the recovery transition: the queue drains.
+  errored = false;
+  delivery.notifyTurnEnded("parent");
+  await expect(queued.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["follow-up"]]);
+  await delivery.close();
+});

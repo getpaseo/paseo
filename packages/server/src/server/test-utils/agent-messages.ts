@@ -31,6 +31,7 @@ export function createTestAgentMessages(params: {
         onAccepted,
       ),
     isRunning: (agentId) => params.agentManager.hasInFlightRun(agentId),
+    isErrored: (agentId) => params.agentManager.getAgent(agentId)?.lifecycle === "error",
     canSteer: (agentId) => params.agentManager.canSteer(agentId),
     hasPendingPermission: (agentId) => params.agentManager.hasPendingPermissions(agentId),
     subscribe: (notify) =>
