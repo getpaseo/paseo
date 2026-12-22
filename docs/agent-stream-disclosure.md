@@ -171,14 +171,21 @@ override a scroll away because they can arrive after the action that requested t
 
 ### Draw distance
 
-The native timeline starts with one window-height of draw distance, up to 2000 px. This keeps
-nearby rows ready for a fling during placement. Once the chat is placed, history is visible, and
-the sidebar has settled, the timeline schedules expansion to 2000 px through two frame callbacks.
-The callbacks leave time for the reveal to paint. Verify the actual reveal on the device.
+The native timeline opens small and expands once. It starts with one window-height of draw
+distance, up to 2000 px, which keeps nearby rows ready for a fling during placement. Its data is
+also short: only the newest rows of the mounted window that fill 1.25 viewports by estimated height.
+Once the chat is placed, history is visible, and the sidebar has settled, two frame callbacks later
+one commit raises the draw distance to 2000 px and mounts the rest of the window. The callbacks
+leave time for the reveal to paint. Verify the actual reveal on the device.
+
+Placement is what mounts the end pin, so the expansion commit always comes after it. A pin mounted
+in the same commit as the prepended rows has no earlier frame to hold them against.
+
 A drag cancels a pending expansion and uses the existing buffer as the window moves. Expansion
 resumes when the gesture settles, including momentum. In an Android emulator capture, expanding
 the full buffer during the first fling changed the measured content height and returned the chat
-to the end mid-fling.
+to the end mid-fling. A reader who drags to the top of the short window gets the rest from memory
+through history paging.
 A fling over rows that were never measured blanks the viewport
 until LegendList renders and measures them. Twelve flings over a chat with a
 15,000 px turn expanded, Android emulator, dev build:

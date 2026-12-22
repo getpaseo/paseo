@@ -1,11 +1,11 @@
 import { expect, it } from "vitest";
-import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
+import { createInitialExpansion } from "./initial-expansion";
 
 function mountInitialBuffer() {
   let nextId = 0;
   const pending = new Map<number, () => void>();
   const expansions: string[] = [];
-  const buffer = createInitialDrawDistanceExpansion(
+  const buffer = createInitialExpansion(
     {
       requestFrame(callback) {
         const id = ++nextId;

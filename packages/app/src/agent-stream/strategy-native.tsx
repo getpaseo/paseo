@@ -49,9 +49,10 @@ import {
 import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
-import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
+import { createInitialExpansion } from "./initial-expansion";
 import type {
   DisclosureTriggerEdge,
+  InitialTailSliceInput,
   StreamRenderInput,
   StreamStrategy,
   StreamViewportHandle,
@@ -89,6 +90,9 @@ const NATIVE_STREAM_DRAW_DISTANCE = 2000;
 // Match the average rendered stream row height so doInitialAllocateContainers avoids allocating
 // 2-3x too many containers before layout measurements arrive.
 const ESTIMATED_NATIVE_STREAM_ITEM_SIZE = 220;
+// The list opens on enough rows to fill this many viewports: the margin covers estimates that run
+// high, which would otherwise leave the first frame short.
+const INITIAL_TAIL_VIEWPORTS = 1.25;
 // Following resumes after a disclosure or a user scroll only from the end, so resuming never moves
 // the rows the user is looking at. Web resumes within the same distance (strategy-web.tsx).
 const AT_END_OFFSET_PX = 1;
@@ -139,7 +143,7 @@ function keyExtractor(item: { id: string }): string {
   return item.id;
 }
 
-function InitialDrawDistanceExpansion({ schedule }: { schedule: () => () => void }) {
+function InitialExpansionTrigger({ schedule }: { schedule: () => () => void }) {
   const isSidebarActive = useIsMobilePanelActive("agent-list");
   useLayoutEffect(() => {
     if (!isSidebarActive) return schedule();
@@ -173,6 +177,20 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
   };
 }
 
+function estimateColumnWidth(listWidth: number, contentMaxWidth: number | undefined): number {
+  return Math.min(listWidth, contentMaxWidth ?? listWidth);
+}
+
+function getInitialTailSlice({ centerLayout, contentMaxWidth }: InitialTailSliceInput) {
+  const { width, height } = computeEstimatedNativeListSize(centerLayout);
+  // A region with no height yet says nothing about how many rows fill it.
+  if (height <= 0) return null;
+  return {
+    targetHeight: Math.ceil(height * INITIAL_TAIL_VIEWPORTS),
+    columnWidth: estimateColumnWidth(width, contentMaxWidth),
+  };
+}
+
 function NativeStreamViewport(
   props: StreamRenderInput & { strategy: StreamStrategy; afterPaint: AfterPaintScheduler },
 ) {
@@ -195,6 +213,7 @@ function NativeStreamViewport(
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onNearHistoryStart,
+    expandInitialTail = null,
     isLoadingOlderHistory,
     hasOlderHistory,
     olderHistoryProgressKey,
@@ -212,15 +231,6 @@ function NativeStreamViewport(
     [centerLayout],
   );
   const [drawDistance, setDrawDistance] = useState(INITIAL_NATIVE_STREAM_DRAW_DISTANCE);
-  const [drawDistanceExpansion] = useState(() =>
-    createInitialDrawDistanceExpansion(
-      {
-        requestFrame: (callback) => requestAnimationFrame(callback),
-        cancelFrame: (id) => cancelAnimationFrame(id),
-      },
-      () => setDrawDistance(NATIVE_STREAM_DRAW_DISTANCE),
-    ),
-  );
   const { t } = useTranslation();
   const { renderHistoryMountedRow, renderLiveHeadRow, renderLiveAuxiliary } = renderers;
   const listRef = useRef<LegendListRef>(null);
@@ -241,6 +251,27 @@ function NativeStreamViewport(
     viewportMeasuredForKey: null as string | null,
     contentMeasuredForKey: null as string | null,
   });
+  // One commit widens the buffer and mounts the rest of the window.
+  const expandInitialContent = useStableEvent(() => {
+    setDrawDistance(NATIVE_STREAM_DRAW_DISTANCE);
+    if (!expandInitialTail) return;
+    // The content height measured for the slice says nothing about the whole window. Until the
+    // list reports the new one, history paging must not take the window for underfilled.
+    streamViewportMetricsRef.current = {
+      ...streamViewportMetricsRef.current,
+      contentMeasuredForKey: null,
+    };
+    expandInitialTail();
+  });
+  const [initialExpansion] = useState(() =>
+    createInitialExpansion(
+      {
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        cancelFrame: (id) => cancelAnimationFrame(id),
+      },
+      expandInitialContent,
+    ),
+  );
   const isUserScrollActiveRef = useRef(false);
   // Older messages sit at the content start.
   const scrollKeyboardDismiss = useFlickKeyboardDismiss({ farEnd: "start" });
@@ -279,7 +310,7 @@ function NativeStreamViewport(
       newRowEstimates.estimate(item) ??
       estimateInitialStreamItemHeight(
         item,
-        Math.min(estimatedListSize.width, contentMaxWidth ?? estimatedListSize.width),
+        estimateColumnWidth(estimatedListSize.width, contentMaxWidth),
       ),
   );
   const getHistoryStartPaginationInput = useStableEvent((): HistoryStartPaginationInput => {
@@ -293,8 +324,12 @@ function NativeStreamViewport(
       offsetY: metrics.offsetY,
       topOverlayInset,
     });
+    // A short slice is filled by the expansion. Paging it in from here would prepend before the
+    // end pin can hold the rows in place.
+    const isUnderfilled = geometry.isUnderfilled && !expandInitialTail;
     return {
       ...geometry,
+      isUnderfilled,
       hasOlderHistory,
       isLoadingOlderHistory,
       // Reveal an already-filled measured viewport immediately; keep waiting on
@@ -302,7 +337,7 @@ function NativeStreamViewport(
       isReady:
         isActive &&
         isAuthoritativeHistoryReady &&
-        (historyStartReadyRef.current || !geometry.isUnderfilled) &&
+        (historyStartReadyRef.current || !isUnderfilled) &&
         hasMeasuredViewport,
       progressKey: olderHistoryProgressKey,
     };
@@ -354,8 +389,8 @@ function NativeStreamViewport(
     if (!scheduler) {
       scheduler = createHistoryStartSettleScheduler({
         settleFrames: HISTORY_START_SETTLE_FRAMES,
-        requestFrame: requestAnimationFrame,
-        cancelFrame: cancelAnimationFrame,
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        cancelFrame: (id) => cancelAnimationFrame(id),
         isSettling: () => isHistoryStartSettling(),
         isLoading: () => getHistoryStartPaginationInput().isLoadingOlderHistory,
         onSettle: () => historyStartPagination.settle(),
@@ -730,9 +765,10 @@ function NativeStreamViewport(
     cancelDisclosureHold();
     bottomAnchorController.beginUserScroll();
     historyStartPagination.rearm();
-    // The reserve follows the gesture. Expanding the buffer here shifted the measured
-    // content and returned the viewport to the end during an Android fling.
-    drawDistanceExpansion.pauseForScroll();
+    // Expansion follows the gesture. Expanding the buffer here shifted the measured content and
+    // returned the viewport to the end during an Android fling, and the rest of the window must
+    // never be prepended under a moving finger.
+    initialExpansion.pauseForScroll();
   });
 
   useEffect(() => {
@@ -755,7 +791,7 @@ function NativeStreamViewport(
       bottomAnchorController.endUserScroll({
         isAtEnd: isReleasedAtEndRef.current || isAtEnd(),
       });
-      drawDistanceExpansion.resumeAfterScroll();
+      initialExpansion.resumeAfterScroll();
     });
   });
 
@@ -775,7 +811,7 @@ function NativeStreamViewport(
       bottomAnchorController.endUserScroll({
         isAtEnd: isReleasedAtEndRef.current || isScrollEventAtEnd(event),
       });
-      drawDistanceExpansion.resumeAfterScroll();
+      initialExpansion.resumeAfterScroll();
     },
   );
 
@@ -924,8 +960,12 @@ function NativeStreamViewport(
   // The launch splash stays up until the visible conversation has placed its rows. A hidden first
   // fill means the cache had no history, so it waits on the host and shows its own loading state.
   useNativeSplashHold(isActive && !isListPlaced);
-  const canExpandDrawDistance =
-    drawDistance < NATIVE_STREAM_DRAW_DISTANCE && isActive && isListPlaced && historyStartVisible;
+  // `isListPlaced` commits the end pin, so anything this prepends has an anchor from an earlier frame.
+  const canExpandInitialContent =
+    (drawDistance < NATIVE_STREAM_DRAW_DISTANCE || expandInitialTail !== null) &&
+    isActive &&
+    isListPlaced &&
+    historyStartVisible;
   return (
     <View style={viewportStyle}>
       <LegendList<StreamItem>
@@ -976,8 +1016,8 @@ function NativeStreamViewport(
         scrollEnabled={scrollEnabled}
         showsVerticalScrollIndicator
       />
-      {canExpandDrawDistance ? (
-        <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
+      {canExpandInitialContent ? (
+        <InitialExpansionTrigger schedule={initialExpansion.schedule} />
       ) : null}
     </View>
   );
@@ -990,6 +1030,7 @@ export function createNativeStreamStrategy({
     render: (renderInput) => (
       <NativeStreamViewport {...renderInput} strategy={strategy} afterPaint={afterPaint} />
     ),
+    getInitialTailSlice,
     orderTailReverse: false,
     orderHeadReverse: false,
     assistantTurnTraversalStep: -1,

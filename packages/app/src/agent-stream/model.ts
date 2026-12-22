@@ -58,25 +58,36 @@ const splitHistoryCache = new WeakMap<
 >();
 // A streamed delta rebuilds the model with the same tail. Everything below is keyed on
 // the rendered tail's identity, so the slice has to be reused, not recomputed.
-const renderedTailCache = new WeakMap<
-  StreamItem[],
-  { historyStart: number; rendered: StreamItem[] }
->();
+interface RenderedTail {
+  rendered: StreamItem[];
+  // The rows back to the prompt of the first rendered turn, which turn timing is measured from.
+  wholeTurns: StreamItem[];
+}
+const renderedTailCache = new WeakMap<StreamItem[], RenderedTail & { historyStart: number }>();
 
-function getRenderedTail(tail: StreamItem[], historyStart: number | undefined): StreamItem[] {
+function getRenderedTail(tail: StreamItem[], historyStart: number | undefined): RenderedTail {
   if (!historyStart) {
     renderedTailCache.delete(tail);
-    return tail;
+    return { rendered: tail, wholeTurns: tail };
   }
   const cached = renderedTailCache.get(tail);
   if (cached?.historyStart === historyStart) {
-    return cached.rendered;
+    return cached;
   }
   const rendered = tail.slice(historyStart);
+  const turnStart = findMountedWindowStart({
+    items: tail.slice(0, historyStart + 1),
+    minMountedCount: 1,
+  });
+  const next = {
+    historyStart,
+    rendered,
+    wholeTurns: turnStart === historyStart ? rendered : tail.slice(turnStart),
+  };
   // Revealing older history replaces the previous window, allowing its arrays and
   // downstream layouts to be collected while the unchanged source tail stays alive.
-  renderedTailCache.set(tail, { historyStart, rendered });
-  return rendered;
+  renderedTailCache.set(tail, next);
+  return next;
 }
 
 function getOrderedItems(params: {
@@ -159,10 +170,10 @@ export function buildAgentStreamRenderModel(
     isMobileBreakpoint: input.isMobileBreakpoint,
   });
   const orderingCacheKey = `${input.platform}:${input.isMobileBreakpoint}`;
-  const renderedTail = getRenderedTail(input.tail, input.historyStart);
+  const { rendered, wholeTurns } = getRenderedTail(input.tail, input.historyStart);
   const orderedTail = getOrderedItems({
     cache: orderedTailCache,
-    source: renderedTail,
+    source: rendered,
     cacheKey: orderingCacheKey,
     order: (items) =>
       orderTailForStreamRenderStrategy({
@@ -188,7 +199,7 @@ export function buildAgentStreamRenderModel(
   const turnTiming = deriveStreamTurnTiming({
     isTurnActive: input.isTurnActive,
     activeTurnStartedAt: input.activeTurnStartedAt,
-    tail: renderedTail,
+    tail: wholeTurns,
     head: input.head,
   });
 

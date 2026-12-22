@@ -25,6 +25,7 @@ import {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useCenterRegionLayout } from "@/shell-layout";
 import { useMutation } from "@tanstack/react-query";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Check from "lucide-react-native/icons/check";
@@ -462,6 +463,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [pendingMessageSubmissions],
     );
     const isMobile = useIsCompactFormFactor();
+    const centerLayout = useCenterRegionLayout();
     const streamRenderStrategy = useMemo(
       () =>
         resolveStreamRenderStrategy({
@@ -648,9 +650,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       hasLocalHistory,
       revealLoadedHistory,
       loadOlder,
+      expandInitialTail,
     } = useStreamHistoryWindow({
       items: presentation.tail,
       loadRemoteOlder,
+      initialTailSlice: streamRenderStrategy.getInitialTailSlice({
+        centerLayout,
+        contentMaxWidth,
+      }),
     });
     const isLoadingOlder = remoteIsLoadingOlder;
     const hasOlder = hasLocalHistory || remoteHasOlder;
@@ -1323,6 +1330,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                     onNearBottomChange: nearBottom.set,
                     onReadingPositionChange: handleReadingPositionChange,
                     onNearHistoryStart: loadOlder,
+                    expandInitialTail,
                     isLoadingOlderHistory: isLoadingOlder,
                     hasOlderHistory: hasOlder,
                     olderHistoryProgressKey: progressKey,

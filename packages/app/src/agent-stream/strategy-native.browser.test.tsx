@@ -1,4 +1,4 @@
-import React, { act, createRef, Profiler, useLayoutEffect, type ReactNode } from "react";
+import React, { act, createRef, Profiler, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Platform, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +6,12 @@ import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
-import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
+import {
+  ShellLayoutProvider,
+  solveShellLayout,
+  useCenterRegionLayout,
+  type ShellIntent,
+} from "@/shell-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
@@ -15,6 +20,7 @@ import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
+import { useStreamHistoryWindow } from "./use-stream-history-window";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -668,6 +674,225 @@ describe("NativeStreamViewport", () => {
       pinObserver.disconnect();
       (Platform as { OS: string }).OS = originalOS;
     }
+  });
+});
+
+describe("NativeStreamViewport opening on a sliced tail", () => {
+  // A row as tall as its estimate, so the content does not shrink under the list as it measures.
+  const ESTIMATED_ROW_STYLE = { height: 101 };
+  const TALL_ROW_STYLE = { height: 160 };
+  // The mounted window of thirty rows starts at row 10. The slice is the last few of them.
+  const MOUNTED_WINDOW = Array.from({ length: 20 }, (_, index) => `msg-${index + 10}`);
+
+  function mountedRowIds(): string[] {
+    return Array.from(host.querySelectorAll('[data-testid^="native-row-"]'))
+      .map((row) => row.getAttribute("data-testid")!.replace("native-row-", ""))
+      .toSorted((left, right) => Number(left.slice(4)) - Number(right.slice(4)));
+  }
+
+  const originalOS = Platform.OS;
+  // LegendList forwards drag events only on a device platform.
+  beforeEach(() => {
+    (Platform as { OS: string }).OS = "android";
+  });
+  afterEach(() => {
+    (Platform as { OS: string }).OS = originalOS;
+  });
+
+  async function openSlicedTimeline(rowStyle: { height: number } = ESTIMATED_ROW_STYLE) {
+    const afterPaint = createManualAfterPaintScheduler();
+    const strategy = createNativeStreamStrategy({ afterPaint });
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const visibility: boolean[] = [];
+    let hostFetches = 0;
+    let windowIds: string[] = [];
+    async function loadRemoteOlder() {
+      hostFetches += 1;
+      return true;
+    }
+    const renderRow = (item: StreamItem) => (
+      <View testID={`native-row-${item.id}`} style={rowStyle} />
+    );
+    const renderers: StreamRenderInput["renderers"] = {
+      renderHistoryVirtualizedRow: () => null,
+      renderHistoryMountedRow: renderRow,
+      renderLiveHeadRow: renderRow,
+      renderLiveAuxiliary: () => null,
+    };
+
+    function Timeline({ items }: { items: StreamItem[] }) {
+      const centerLayout = useCenterRegionLayout();
+      const historyWindow = useStreamHistoryWindow({
+        items,
+        loadRemoteOlder,
+        initialTailSlice: strategy.getInitialTailSlice({
+          centerLayout,
+          contentMaxWidth: undefined,
+        }),
+      });
+      const rows = useMemo(() => items.slice(historyWindow.start), [items, historyWindow.start]);
+      windowIds = rows.map((row) => row.id);
+      return strategy.render({
+        agentId: "agent-sliced",
+        ...mountedHistory(rows),
+        renderers,
+        listEmptyComponent: null,
+        viewportRef,
+        routeBottomAnchorRequest: null,
+        isAuthoritativeHistoryReady: true,
+        onInitialHistoryVisibilityChange: (visible) => visibility.push(visible),
+        onNearBottomChange: () => {},
+        onNearHistoryStart: historyWindow.loadOlder,
+        isLoadingOlderHistory: false,
+        hasOlderHistory: historyWindow.hasLocalHistory,
+        olderHistoryProgressKey: `local:${historyWindow.start}`,
+        expandInitialTail: historyWindow.expandInitialTail,
+        scrollEnabled: true,
+        listStyle: FILL,
+        baseListContentContainerStyle: undefined,
+        forwardListContentContainerStyle: undefined,
+        contentMaxWidth: undefined,
+      });
+    }
+
+    const render = (items: StreamItem[]) =>
+      act(async () => {
+        root.render(
+          <Shell>
+            <Profiler id="timeline" onRender={countCommit}>
+              <View style={FILL}>
+                <Timeline items={items} />
+              </View>
+            </Profiler>
+          </Shell>,
+        );
+      });
+
+    await render(makeRows(30));
+    await expect.poll(() => visibility.at(-1)).toBe(true);
+    await waitForCommitsToStop();
+    return { afterPaint, render, hostFetches: () => hostFetches, windowIds: () => windowIds };
+  }
+
+  function scroller(): HTMLElement & { getScrollResponder: () => ScrollResponder } {
+    const node = host.querySelector('[data-testid="agent-chat-scroll"]');
+    if (!node) throw new Error("Expected agent chat scroll container");
+    return node as HTMLElement & { getScrollResponder: () => ScrollResponder };
+  }
+
+  interface ScrollResponder {
+    scrollResponderHandleScrollBeginDrag: (event: unknown) => void;
+    scrollResponderHandleScrollEndDrag: (event: unknown) => void;
+  }
+
+  // react-native-web raises no drag events of its own, so the gesture goes in through the
+  // ScrollView's responder.
+  function scrollEvent() {
+    const node = scroller();
+    return {
+      nativeEvent: {
+        contentOffset: { x: 0, y: node.scrollTop },
+        contentSize: { width: node.scrollWidth, height: node.scrollHeight },
+        layoutMeasurement: { width: node.clientWidth, height: node.clientHeight },
+      },
+    };
+  }
+
+  const beginDrag = () =>
+    act(async () => {
+      scroller().getScrollResponder().scrollResponderHandleScrollBeginDrag(scrollEvent());
+    });
+
+  const endDrag = () =>
+    act(async () => {
+      scroller().getScrollResponder().scrollResponderHandleScrollEndDrag(scrollEvent());
+    });
+
+  it.each(["android", "ios"])(
+    "expands only after the frame that mounts the end pin on %s",
+    async (os) => {
+      (Platform as { OS: string }).OS = os;
+      let frame = 0;
+      let counting = true;
+      const countFrame = () => {
+        frame += 1;
+        if (counting) requestAnimationFrame(countFrame);
+      };
+      requestAnimationFrame(countFrame);
+      const frames: { pin?: number; olderRows?: number } = {};
+      const observer = new MutationObserver(() => {
+        if (host.querySelector("#paseo-end-pin")) frames.pin ??= frame;
+        if (host.querySelector('[data-testid="native-row-msg-20"]')) frames.olderRows ??= frame;
+      });
+
+      try {
+        const { afterPaint, windowIds } = await openSlicedTimeline();
+        const slice = mountedRowIds();
+        expect(slice.length).toBeGreaterThan(1);
+        expect(slice.length).toBeLessThan(10);
+        expect(slice).toEqual(MOUNTED_WINDOW.slice(-slice.length));
+        // Placed and revealed, with no end pin yet: nothing may be prepended.
+        expect(host.querySelector("#paseo-end-pin")).toBeNull();
+
+        observer.observe(host, { childList: true, subtree: true, attributes: true });
+        act(() => afterPaint.run());
+
+        await expect.poll(() => frames.olderRows).toBeDefined();
+        expect(windowIds()).toEqual(MOUNTED_WINDOW);
+        expect(frames.olderRows! - frames.pin!).toBeGreaterThanOrEqual(1);
+      } finally {
+        counting = false;
+        observer.disconnect();
+      }
+    },
+  );
+
+  it("holds the slice while the reader drags and expands once the drag ends", async () => {
+    // Rows tall enough that the reader, resting at the end, is nowhere near the top of the slice.
+    const { afterPaint, windowIds } = await openSlicedTimeline(TALL_ROW_STYLE);
+    const slice = windowIds();
+
+    await beginDrag();
+    act(() => afterPaint.run());
+    await waitForCommitsToStop();
+    expect(windowIds()).toEqual(slice);
+
+    await endDrag();
+    await expect.poll(windowIds).toEqual(MOUNTED_WINDOW);
+  });
+
+  it("reveals rows from memory when the drag reaches the top of the slice", async () => {
+    const { hostFetches, windowIds } = await openSlicedTimeline();
+
+    await beginDrag();
+    await act(async () => {
+      scroller().scrollTop = 0;
+      await nextFrame();
+    });
+
+    await expect.poll(windowIds).toContain("msg-10");
+    expect(hostFetches()).toBe(0);
+  });
+
+  it("keeps the rows of a turn that arrives before the expansion", async () => {
+    const { afterPaint, render, windowIds } = await openSlicedTimeline();
+
+    await render(makeRows(32));
+    act(() => afterPaint.run());
+
+    await expect.poll(windowIds).toEqual([...MOUNTED_WINDOW, "msg-30", "msg-31"]);
+  });
+
+  it("leaves a slice shorter than the viewport to the expansion, not to history paging", async () => {
+    const { afterPaint, hostFetches, windowIds } = await openSlicedTimeline(SHORT_ROW_STYLE);
+    expect(windowIds().length).toBeLessThan(10);
+
+    act(() => afterPaint.run());
+
+    await expect.poll(windowIds).toEqual(MOUNTED_WINDOW);
+    await waitForCommitsToStop();
+    expect(windowIds()).toEqual(MOUNTED_WINDOW);
+    expect(hostFetches()).toBe(0);
   });
 });
 

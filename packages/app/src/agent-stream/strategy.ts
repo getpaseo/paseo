@@ -1,8 +1,10 @@
 import type { ComponentType, ReactElement, ReactNode, RefObject } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
+import type { CenterRegionGeometry } from "@/shell-layout";
 import { getAssistantReply, type StreamItem } from "@/types/stream";
 import type { ReadingRowReplacements } from "./reading-anchor";
 import { continuesResponse } from "./turn-membership";
+import type { InitialTailSlice } from "./history-window";
 import type { StreamHistoryBoundary, StreamRenderSegments } from "./model";
 import type {
   BottomAnchorLocalRequest,
@@ -104,6 +106,11 @@ export interface StreamRenderInput {
   // is in the transcript. Only the web viewport measures it today.
   onReadingPositionChange?: (rowId: string | null) => void;
   onNearHistoryStart: () => Promise<boolean>;
+  /**
+   * Set while the list shows only the slice it opened on. The list calls it once the slice is on
+   * screen and prepending can no longer move what the reader sees.
+   */
+  expandInitialTail?: (() => void) | null;
   isLoadingOlderHistory: boolean;
   hasOlderHistory: boolean;
   olderHistoryProgressKey: string | null;
@@ -123,8 +130,15 @@ export interface ResolveStreamRenderStrategyInput {
   isMobileBreakpoint: boolean;
 }
 
+export interface InitialTailSliceInput {
+  centerLayout: CenterRegionGeometry;
+  contentMaxWidth: number | undefined;
+}
+
 export interface StreamStrategy {
   render: (input: StreamRenderInput) => ReactNode;
+  /** Null when the list opens on the whole mounted window. */
+  getInitialTailSlice: (input: InitialTailSliceInput) => InitialTailSlice | null;
   orderTail: (streamItems: StreamItem[]) => StreamItem[];
   orderHead: (streamHead: StreamItem[]) => StreamItem[];
   getNeighborIndex: (index: number, relation: NeighborRelation) => number;
@@ -153,6 +167,7 @@ export interface StreamStrategy {
 
 interface StreamStrategyConfig {
   render: StreamStrategy["render"];
+  getInitialTailSlice: StreamStrategy["getInitialTailSlice"];
   orderTailReverse: boolean;
   orderHeadReverse: boolean;
   assistantTurnTraversalStep: AssistantTurnTraversalStep;
@@ -172,6 +187,7 @@ interface StreamStrategyConfig {
 export function createStreamStrategy(config: StreamStrategyConfig): StreamStrategy {
   return {
     render: config.render,
+    getInitialTailSlice: config.getInitialTailSlice,
     orderTail: (streamItems) =>
       config.orderTailReverse ? [...streamItems].toReversed() : streamItems,
     orderHead: (streamHead) =>

@@ -21,7 +21,7 @@ const MAX_TEXT_HEIGHT = 4000;
 const PLUGIN_CHARS_PER_DP = 4;
 const PLUGIN_MIN_HEIGHT = 240;
 const PLUGIN_MAX_HEIGHT = 480;
-const COMPACT_ROW_HEIGHT = 32;
+export const COMPACT_ROW_HEIGHT = 32;
 
 /**
  * Walks the source lines of a message the way they are laid out: prose wraps to the column, a

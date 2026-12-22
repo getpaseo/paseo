@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
-import { findMountedWindowStart, getMountedRecentStreamItems } from "./history-window";
+import {
+  findMountedWindowStart,
+  findViewportTailWindowStart,
+  getMountedRecentStreamItems,
+  type InitialTailSlice,
+} from "./history-window";
 
 // Callers reveal a message, not a row: an assistant message is several block rows and
 // the window has to open at the first of them.
@@ -27,65 +32,73 @@ function findEarlierHistoryWindowStart(input: {
   });
 }
 
-interface HistoryWindowBoundary {
+interface HistoryWindow {
+  // The first mounted row, by id so appends and prepends leave it in place. Null mounts every row.
   boundaryItemId: string | null;
-  initialized: boolean;
+  // Where a window that opened on a slice has still to expand to.
+  owed: { boundaryItemId: string | null } | null;
 }
 
-function reconcileHistoryWindow(input: {
-  current: HistoryWindowBoundary;
-  boundaryIndex: number;
-  initialBoundaryItemId: string | null;
-  hasItems: boolean;
-}): HistoryWindowBoundary {
-  const { current, boundaryIndex, initialBoundaryItemId, hasItems } = input;
-  if (!current.initialized && hasItems) {
-    return { ...current, boundaryItemId: initialBoundaryItemId, initialized: true };
-  }
-  if (current.boundaryItemId !== null && boundaryIndex < 0) {
-    return { ...current, boundaryItemId: initialBoundaryItemId };
-  }
-  return current;
+function boundaryAt(items: StreamItem[], start: number): string | null {
+  return start === 0 ? null : (items[start]?.id ?? null);
+}
+
+function findBoundaryIndex(items: StreamItem[], boundaryItemId: string | null): number {
+  return boundaryItemId === null ? 0 : items.findIndex((item) => item.id === boundaryItemId);
+}
+
+function openHistoryWindow(input: {
+  items: StreamItem[];
+  mountedStart: number;
+  initialTailSlice: InitialTailSlice | null;
+}): HistoryWindow {
+  const { items, mountedStart, initialTailSlice } = input;
+  const start = initialTailSlice
+    ? findViewportTailWindowStart({ items, floorStart: mountedStart, ...initialTailSlice })
+    : mountedStart;
+  return {
+    boundaryItemId: boundaryAt(items, start),
+    owed: start > mountedStart ? { boundaryItemId: boundaryAt(items, mountedStart) } : null,
+  };
 }
 
 export function useStreamHistoryWindow(input: {
   items: StreamItem[];
   loadRemoteOlder: () => boolean | Promise<boolean>;
+  initialTailSlice?: InitialTailSlice | null;
 }) {
-  const { items, loadRemoteOlder } = input;
-  const initialStart = useMemo(
+  const { items, loadRemoteOlder, initialTailSlice = null } = input;
+  const mountedStart = useMemo(
     () => findMountedWindowStart({ items, minMountedCount: getMountedRecentStreamItems() }),
     [items],
   );
-  const initialBoundaryItemId = initialStart === 0 ? null : (items[initialStart]?.id ?? null);
-  const [window, setWindow] = useState(() => ({
-    boundaryItemId: initialBoundaryItemId,
-    initialized: items.length > 0,
-  }));
-  const boundaryItemId = window.boundaryItemId;
+  const [storedWindow, setWindow] = useState<HistoryWindow | null>(null);
+  let window = storedWindow;
+  // Opened while rendering, so rows that arrive after the list are sliced from their first commit.
+  if (window === null && items.length > 0) {
+    window = openHistoryWindow({ items, mountedStart, initialTailSlice });
+    setWindow(window);
+  }
+  const boundaryItemId = window?.boundaryItemId ?? null;
   const boundaryIndex = useMemo(
-    () => (boundaryItemId === null ? -1 : items.findIndex((item) => item.id === boundaryItemId)),
+    () => findBoundaryIndex(items, boundaryItemId),
     [boundaryItemId, items],
   );
-  let start = initialStart;
-  if (window.initialized) {
-    if (window.boundaryItemId === null) {
-      start = 0;
-    } else if (boundaryIndex >= 0) {
-      start = boundaryIndex;
-    }
-  }
+  // A replacement can remove the boundary row. The window then restarts at the recent rows.
+  const isBoundaryLost = boundaryIndex < 0;
+  const start = isBoundaryLost ? mountedStart : boundaryIndex;
 
   useEffect(() => {
+    if (!isBoundaryLost) return;
+    setWindow({ boundaryItemId: boundaryAt(items, mountedStart), owed: null });
+  }, [isBoundaryLost, items, mountedStart]);
+
+  const expandOwedRows = useCallback(() => {
     setWindow((current) =>
-      reconcileHistoryWindow({
-        current,
-        boundaryIndex,
-        initialBoundaryItemId,
-        hasItems: items.length > 0,
-      }),
+      current?.owed ? { boundaryItemId: current.owed.boundaryItemId, owed: null } : current,
     );
-  }, [boundaryIndex, initialBoundaryItemId, items.length]);
+  }, []);
+  const owed = window?.owed ?? null;
 
   const revealLoadedHistory = useCallback(
     (itemId?: string): boolean => {
@@ -97,17 +110,25 @@ export function useStreamHistoryWindow(input: {
       if (nextStart === start) {
         return false;
       }
+      const stillOwes = owed !== null && nextStart > findBoundaryIndex(items, owed.boundaryItemId);
       setWindow({
         boundaryItemId: items[nextStart]?.id ?? null,
-        initialized: true,
+        owed: stillOwes ? owed : null,
       });
       return true;
     },
-    [items, start],
+    [items, owed, start],
   );
   const loadOlder = useCallback(async (): Promise<boolean> => {
     return revealLoadedHistory() || (await loadRemoteOlder());
   }, [loadRemoteOlder, revealLoadedHistory]);
 
-  return { start, hasLocalHistory: start > 0, revealLoadedHistory, loadOlder };
+  return {
+    start,
+    hasLocalHistory: start > 0,
+    /** Mounts the rest of the window. Null once nothing is owed. */
+    expandInitialTail: owed ? expandOwedRows : null,
+    revealLoadedHistory,
+    loadOlder,
+  };
 }

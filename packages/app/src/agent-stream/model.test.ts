@@ -77,6 +77,30 @@ describe("buildAgentStreamRenderModel", () => {
     });
   });
 
+  it("times a turn from its prompt when the window opens inside it", () => {
+    const tail = [
+      userMessage("u1", 1),
+      assistantMessage("a1", 2),
+      userMessage("u2", 3),
+      assistantMessage("a2-first", 4),
+      assistantMessage("a2-last", 7),
+    ];
+
+    const model = buildAgentStreamRenderModel({
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+      tail,
+      head: [],
+      platform: "native",
+      isMobileBreakpoint: false,
+      historyStart: 4,
+    });
+
+    expect(model.history.map((item) => item.id)).toEqual(["a2-last"]);
+    expect(model.turnTiming.byItemId.get("a2-last")?.durationMs).toBe(4000);
+    expect(model.turnTiming.byItemId.has("a1")).toBe(false);
+  });
+
   it("keeps the mounted boundary stable when a transformer filters an earlier item", () => {
     const tail = [
       userMessage("filtered", 1),
