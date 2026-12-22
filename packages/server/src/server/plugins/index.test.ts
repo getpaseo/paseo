@@ -15,7 +15,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { PluginService, type PluginRpcCaller } from "./index.js";
 import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import {
@@ -3128,7 +3137,11 @@ export default function contribute() {
       `import { existsSync } from "node:fs";
 export default function contribute() {
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  while (!existsSync(${JSON.stringify(portFile)})) Atomics.wait(pause, 0, 0, 10);
+  const deadline = Date.now() + 10_000;
+  while (!existsSync(${JSON.stringify(portFile)})) {
+    if (Date.now() > deadline) throw new Error("optional never listened");
+    Atomics.wait(pause, 0, 0, 10);
+  }
   throw new Error("guard exploded");
 }`,
     );
@@ -3136,6 +3149,8 @@ export default function contribute() {
       optional: { source: "directory", path: optional },
       guard: { source: "directory", path: guard, required: true },
     });
+    // Stops what a regression leaves running, after the assertions have seen it.
+    onTestFinished(() => service.stopAllPlugins());
 
     await expect(service.start()).rejects.toThrow("guard exploded");
 
