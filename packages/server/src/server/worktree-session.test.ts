@@ -538,12 +538,7 @@ describe("create-agent worktree setup boundary", () => {
       },
     });
     const paseoHome = path.join(tempDir, ".paseo");
-    const remoteDir = path.join(tempDir, "origin.git");
-    execFileSync("git", ["clone", "--bare", repoDir, remoteDir], { stdio: "pipe" });
-    execFileSync("git", [`--git-dir=${remoteDir}`, "update-ref", "refs/pull/123/head", "main"], {
-      stdio: "pipe",
-    });
-    execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir, stdio: "pipe" });
+    addOriginServingPullRef({ tempDir, repoDir, revision: "main" });
     const github = withUntrustedPullRefHead(createGitHubServiceStub());
     const {
       runWorkflow,
@@ -841,6 +836,16 @@ function createGitRepo(options?: { paseoConfig?: Record<string, unknown> }) {
   return { tempDir, repoDir };
 }
 
+function addOriginServingPullRef(options: { tempDir: string; repoDir: string; revision: string }) {
+  const { tempDir, repoDir, revision } = options;
+  const remoteDir = path.join(tempDir, "origin.git");
+  execFileSync("git", ["clone", "--bare", repoDir, remoteDir], { stdio: "pipe" });
+  execFileSync("git", [`--git-dir=${remoteDir}`, "update-ref", "refs/pull/123/head", revision], {
+    stdio: "pipe",
+  });
+  execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir, stdio: "pipe" });
+}
+
 function createGitHubPrRemoteRepo() {
   const { tempDir, repoDir } = createGitRepo();
   const featureBranch = "feature/review-pr";
@@ -857,14 +862,7 @@ function createGitHubPrRemoteRepo() {
   execFileSync("git", ["checkout", "main"], { cwd: repoDir, stdio: "pipe" });
   execFileSync("git", ["branch", "-D", featureBranch], { cwd: repoDir, stdio: "pipe" });
 
-  const remoteDir = path.join(tempDir, "remote.git");
-  execFileSync("git", ["clone", "--bare", repoDir, remoteDir], {
-    stdio: "pipe",
-  });
-  execFileSync("git", [`--git-dir=${remoteDir}`, "update-ref", "refs/pull/123/head", featureSha], {
-    stdio: "pipe",
-  });
-  execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir, stdio: "pipe" });
+  addOriginServingPullRef({ tempDir, repoDir, revision: featureSha });
   execFileSync("git", ["fetch", "origin"], { cwd: repoDir, stdio: "pipe" });
 
   return { tempDir, repoDir };
