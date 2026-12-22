@@ -4385,7 +4385,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     return {
       agentId: this.agentId,
       sessionId: this.currentThreadId ?? undefined,
-      turnId: this.activeForegroundTurnId ?? undefined,
+      turnId: this.activeForegroundTurnId ?? this.currentTurnId ?? undefined,
     };
   }
 

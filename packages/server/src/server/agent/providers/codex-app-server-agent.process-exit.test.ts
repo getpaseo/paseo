@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import pino from "pino";
 import { expect, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -20,6 +21,11 @@ import {
 } from "./codex/test-utils/fake-app-server.js";
 
 const logger = createTestLogger();
+const unexpectedExitMessage = [
+  "Codex stopped unexpectedly.",
+  "Check any interrupted commands, then send a message to continue.",
+  "Technical details are in the host's daemon log.",
+].join("\n\n");
 
 interface PendingPlanLifecycle {
   close(): Promise<void>;
@@ -103,8 +109,11 @@ test("an active provider crash retains a canceled pending plan", async () => {
 });
 
 class ProcessExitCodexClient extends CodexAppServerAgentClient implements AgentClient {
-  constructor(private readonly appServers: FakeCodexAppServer[]) {
-    super(logger);
+  constructor(
+    private readonly appServers: FakeCodexAppServer[],
+    private readonly sessionLogger = logger,
+  ) {
+    super(sessionLogger);
   }
 
   override async isAvailable(): Promise<boolean> {
@@ -118,7 +127,7 @@ class ProcessExitCodexClient extends CodexAppServerAgentClient implements AgentC
     const session = new CodexAppServerAgentSession(
       config,
       null,
-      logger,
+      this.sessionLogger,
       async () => {
         const appServer = this.appServers.shift();
         if (!appServer) {
@@ -164,20 +173,16 @@ test("unexpected Codex app-server exit fails the active run and agent", async ()
     appServer.child.emit("exit", 17, null);
     appServer.child.emit("exit", 17, null);
 
-    await expect(run).rejects.toThrow(
-      "Codex app-server exited with code 17 and signal null\nprovider crashed",
-    );
+    await expect(run).rejects.toThrow(unexpectedExitMessage);
     await expect.poll(() => manager.getAgent(agent.id)?.lifecycle).toBe("error");
-    expect(manager.getAgent(agent.id)?.lastError).toBe(
-      "Codex app-server exited with code 17 and signal null\nprovider crashed",
-    );
+    expect(manager.getAgent(agent.id)?.lastError).toBe(unexpectedExitMessage);
     expect(events).toContainEqual(
       expect.objectContaining({
         type: "agent_stream",
         agentId: agent.id,
         event: expect.objectContaining({
           type: "turn_failed",
-          error: "Codex app-server exited with code 17 and signal null\nprovider crashed",
+          error: unexpectedExitMessage,
         }),
       }),
     );
@@ -394,8 +399,10 @@ test("failed reconnect preserves manager events for a later successful run", asy
 test("unexpected exit fails an autonomous Codex turn", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "codex-process-autonomous-exit-"));
   const appServer = createFakeCodexAppServer();
+  const logs: unknown[] = [];
+  const sessionLogger = pino({ level: "error" }, { write: (line) => logs.push(JSON.parse(line)) });
   const manager = new AgentManager({
-    clients: { codex: new ProcessExitCodexClient([appServer]) },
+    clients: { codex: new ProcessExitCodexClient([appServer], sessionLogger) },
     logger,
   });
   const events: AgentManagerEvent[] = [];
@@ -416,8 +423,17 @@ test("unexpected exit fails an autonomous Codex turn", async () => {
     appServer.child.emit("exit", 23, null);
 
     await expect.poll(() => manager.getAgent(agent.id)?.lifecycle).toBe("error");
-    expect(manager.getAgent(agent.id)?.lastError).toBe(
-      "Codex app-server exited with code 23 and signal null\nautonomous provider crashed",
+    expect(manager.getAgent(agent.id)?.lastError).toBe(unexpectedExitMessage);
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        msg: "Codex app-server terminated unexpectedly",
+        agentId: agent.id,
+        sessionId: "thread-1",
+        turnId: "autonomous-turn",
+        code: 23,
+        signal: null,
+        stderr: "autonomous provider crashed",
+      }),
     );
     expect(
       events.filter((event) => event.type === "agent_stream" && event.event.type === "turn_failed"),
@@ -469,7 +485,7 @@ test("provider permissions do not survive an unexpected exit and reconnect", asy
 
     exitedAppServer.child.emit("exit", 17, null);
 
-    await expect(failedRun).rejects.toThrow("Codex app-server exited with code 17");
+    await expect(failedRun).rejects.toThrow(unexpectedExitMessage);
     expect(manager.getPendingPermissions(agent.id)).toEqual([]);
 
     const recoveredRun = manager.runAgent(agent.id, "continue after reconnect");
