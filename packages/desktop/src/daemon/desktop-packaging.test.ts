@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -586,4 +587,90 @@ it("installs the Linux helper as root-owned 4755 regardless of root's namespace 
   expect(installer).toContain("chown root:root '/opt/${sanitizedProductName}/chrome-sandbox'");
   expect(installer).toContain("chmod 4755 '/opt/${sanitizedProductName}/chrome-sandbox'");
   expect(installer).not.toContain("chmod 0755");
+});
+
+it("prunes bundled Claude Agent SDK binaries whether hoisted or nested under @getpaseo/server", async () => {
+  const afterPack = requireFromTest("../../scripts/after-pack.js").default as (context: {
+    appOutDir: string;
+    electronPlatformName: string;
+    arch: number;
+  }) => Promise<void>;
+
+  const root = mkdtempSync(join(tmpdir(), "paseo-after-pack-claude-sdk-"));
+  try {
+    const appOutDir = join(root, "dist");
+    const unpackedNodeModules = join(
+      appOutDir,
+      "Paseo.app",
+      "Contents",
+      "Resources",
+      "app.asar.unpacked",
+      "node_modules",
+    );
+    const roots = [
+      unpackedNodeModules,
+      join(unpackedNodeModules, "@getpaseo", "server", "node_modules"),
+    ];
+
+    for (const moduleRoot of roots) {
+      const bundledBinary = join(
+        moduleRoot,
+        "@anthropic-ai",
+        "claude-agent-sdk-darwin-arm64",
+        "claude",
+      );
+      const foreignRipgrep = join(
+        moduleRoot,
+        "@anthropic-ai",
+        "claude-agent-sdk",
+        "vendor",
+        "ripgrep",
+        "x64-linux",
+        "rg",
+      );
+      const keptRipgrep = join(
+        moduleRoot,
+        "@anthropic-ai",
+        "claude-agent-sdk",
+        "vendor",
+        "ripgrep",
+        "arm64-darwin",
+        "rg",
+      );
+      mkdirSync(dirname(bundledBinary), { recursive: true });
+      mkdirSync(dirname(foreignRipgrep), { recursive: true });
+      mkdirSync(dirname(keptRipgrep), { recursive: true });
+      writeFileSync(bundledBinary, "fake-claude-binary");
+      writeFileSync(foreignRipgrep, "foreign-rg");
+      writeFileSync(keptRipgrep, "kept-rg");
+    }
+
+    await afterPack({ appOutDir, electronPlatformName: "darwin", arch: 3 });
+
+    for (const moduleRoot of roots) {
+      expect(existsSync(join(moduleRoot, "@anthropic-ai", "claude-agent-sdk-darwin-arm64"))).toBe(
+        false,
+      );
+      expect(
+        existsSync(
+          join(moduleRoot, "@anthropic-ai", "claude-agent-sdk", "vendor", "ripgrep", "x64-linux"),
+        ),
+      ).toBe(false);
+      expect(
+        existsSync(
+          join(
+            moduleRoot,
+            "@anthropic-ai",
+            "claude-agent-sdk",
+            "vendor",
+            "ripgrep",
+            "arm64-darwin",
+            "rg",
+          ),
+        ),
+      ).toBe(true);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
