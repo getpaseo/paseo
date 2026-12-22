@@ -34,13 +34,18 @@ function quoteCmd(value: string): string {
 }
 
 /** cmd.exe has no way to quote these inside a typed line. */
-function fitsCmd(value: string): boolean {
-  return !/["%\r\n]/.test(value);
-}
+const UNQUOTABLE_CMD = /["%\r\n]/;
+/** The quotes around a child shell's command leave these to the shell it is typed into. */
+const UNQUOTABLE_CHILD_CMD = /["%\r\n&|<>^]/;
 
-function formatCmd({ env, argv }: SignInCommandParts): string {
+function formatCmd({ env, argv }: SignInCommandParts): string | undefined {
+  const unquotable = env.length > 0 ? UNQUOTABLE_CHILD_CMD : UNQUOTABLE_CMD;
+  if ([...env.flat(), ...argv].some((value) => unquotable.test(value))) return undefined;
+  const command = argv.map(quoteCmd).join(" ");
+  if (env.length === 0) return command;
+  // What `set` changes outlives the command in the terminal it is typed into, unlike a child's.
   const assignments = env.map(([name, value]) => `set "${name}=${value}" && `).join("");
-  return `${assignments}${argv.map(quoteCmd).join(" ")}`;
+  return `cmd /s /c "${assignments}${command}"`;
 }
 
 /**
@@ -52,6 +57,5 @@ export function formatSignInCommand(
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
   const parts = splitEnvironment(command);
-  if (platform !== "win32") return formatPosix(parts);
-  return command.every(fitsCmd) ? formatCmd(parts) : undefined;
+  return platform === "win32" ? formatCmd(parts) : formatPosix(parts);
 }

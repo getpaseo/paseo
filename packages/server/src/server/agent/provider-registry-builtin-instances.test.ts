@@ -157,4 +157,28 @@ describe("native session stores", () => {
     expect(storeKey("codex-shared")).toBe(storeKey("codex"));
     expect(new Set(["codex", "codex-work", "codex-home"].map(storeKey)).size).toBe(3);
   });
+
+  test("the user's own environment decides the store when it moves it, directory or not", async () => {
+    const home = await createTempDir("builtin-instances-moved-store-");
+    const moved = { CODEX_HOME: path.join(home, "one-codex-home") };
+    const registry = buildProviderRegistry(createTestLogger(), {
+      builtinInstanceHooks: { codex: codexHome },
+      instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+      providerOverrides: {
+        "codex-a": { extends: "codex", label: "A", instanceDir: true, env: moved },
+        "codex-b": { extends: "codex", label: "B", instanceDir: true, env: moved },
+        "codex-c": { extends: "codex", label: "C", env: moved },
+        "codex-keyed": {
+          extends: "codex",
+          label: "Keyed",
+          instanceDir: true,
+          env: { OPENAI_API_KEY: "sk" },
+        },
+      },
+    });
+    const storeKey = (id: string) => registry[id]!.nativeSessionStoreKey?.();
+
+    expect(new Set(["codex-a", "codex-b", "codex-c"].map(storeKey)).size).toBe(1);
+    expect(storeKey("codex-keyed")).not.toBe(storeKey("codex"));
+  });
 });

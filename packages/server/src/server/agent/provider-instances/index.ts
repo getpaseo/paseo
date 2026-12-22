@@ -44,9 +44,9 @@ export type ProviderInstanceOverride = Readonly<
 >;
 
 /**
- * What the instance adds to a launch. The launcher layers it: the process environment and what the
- * base provider configures, then `unsetEnv`, then `env`, then the user's explicit
- * `agents.providers.<id>.env`.
+ * What the instance adds to a launch. `env` ends with the user's own `agents.providers.<id>.env`, so
+ * that wins over what the provider resolved. The launcher layers it over what the launch inherits:
+ * the process environment and configured provider settings, then `unsetEnv`, then `env`.
  */
 export interface ProviderInstanceRuntime {
   env: Readonly<Record<string, string>>;
@@ -60,6 +60,8 @@ export interface ProviderInstancePort {
    * when the instance has no directory of its own or no resolve hook that can use it.
    */
   readonly directory: string | undefined;
+  /** What the user set in this instance's own `env`. Every resolved runtime already ends with it. */
+  readonly env: Readonly<Record<string, string>>;
   /**
    * Resolve how the instance launches. Runs once and is shared by every caller until a secret
    * changes, and never answers with what was resolved for replaced secrets; a failure is not
@@ -134,6 +136,8 @@ export function createWorkerInstancePort(
 interface ResolvedRuntime {
   runtime: ProviderInstanceRuntime;
   resolved: ResolvedProviderInstance;
+  /** The settings and secrets this was resolved with. */
+  view: InstanceHookView;
 }
 
 /** The port of one instance: storage, ownership and sequencing, over hooks the adapter invokes. */
@@ -142,6 +146,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   const fields = adapter.fields ?? [];
   const secretKeys = fields.filter((field) => field.type === "secret").map((field) => field.key);
   const secretKeySet = new Set(secretKeys);
+  const env = override.env ?? {};
   let pending: Promise<ResolvedRuntime> | undefined;
   // Moves on every secret change; what started under an earlier one is stale.
   let secretsVersion = 0;
@@ -184,7 +189,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       ...(instanceDir ? { instanceDir } : {}),
       settings: view.settings,
       secrets: view.secrets,
-      env: override.env ?? {},
+      env,
     };
   }
 
@@ -222,8 +227,9 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     await prepareInOrder(ctx, startedAt);
     return {
       resolved,
+      view,
       runtime: {
-        env: resolved.env ?? {},
+        env: { ...resolved.env, ...env },
         unsetEnv: resolved.unsetEnv ?? [],
         args: resolved.args ?? [],
       },
@@ -258,8 +264,8 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   async function signInLine(
     command: NonNullable<InstanceHookAdapter["signInCommand"]>,
   ): Promise<string | undefined> {
-    const { resolved } = await resolveCurrent();
-    const view = await readView();
+    // The secrets the launch was resolved with, so what it carries is what gets looked for.
+    const { resolved, view } = await resolveCurrent();
     const argv = await command(contextFrom(view, instanceDirectory()), resolved);
     const secrets = Object.values(view.secrets).filter((secret): secret is string => !!secret);
     const carriesSecret = argv?.some((entry) => secrets.some((secret) => entry.includes(secret)));
@@ -306,6 +312,8 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     get directory() {
       return override.instanceDir && adapter.resolve ? storage.directoryPath(id) : undefined;
     },
+
+    env,
 
     async resolveRuntime() {
       return (await resolveCurrent()).runtime;

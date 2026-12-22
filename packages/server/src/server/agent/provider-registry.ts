@@ -893,7 +893,7 @@ function launchSettings(
   runtime: ProviderInstanceRuntime | undefined,
 ): ProviderRuntimeSettings | undefined {
   return runtime
-    ? applyInstanceRuntime(resolved.runtimeSettings, runtime, resolved.instance?.env)
+    ? applyInstanceRuntime(resolved.runtimeSettings, runtime)
     : resolved.runtimeSettings;
 }
 

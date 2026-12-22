@@ -9,13 +9,11 @@ import type { ProviderInstancePort, ProviderInstanceRuntime } from "../index.js"
 
 /**
  * Add the instance's launch contribution to the settings the provider inherits. The environment is
- * layered: inherited, then the instance's `unsetEnv`, then its `env`, then `explicitEnv`, which is
- * what the user set on this instance itself.
+ * layered: inherited, then the instance's `unsetEnv`, then its `env`.
  */
 export function applyInstanceRuntime(
   settings: ProviderRuntimeSettings | undefined,
   runtime: ProviderInstanceRuntime,
-  explicitEnv: Readonly<Record<string, string>> = {},
 ): ProviderRuntimeSettings {
   const removed = new Set(runtime.unsetEnv);
   const inherited = Object.fromEntries(
@@ -24,7 +22,7 @@ export function applyInstanceRuntime(
   const unsetEnv = [...(settings?.unsetEnv ?? []), ...runtime.unsetEnv];
   return {
     ...settings,
-    env: { ...inherited, ...runtime.env, ...explicitEnv },
+    env: { ...inherited, ...runtime.env },
     ...(unsetEnv.length > 0 ? { unsetEnv } : {}),
     ...(runtime.args.length > 0 ? { command: appendArgs(settings?.command, runtime.args) } : {}),
   };
@@ -107,6 +105,7 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
   const staticClient = createClient(undefined);
   // Only the client for the newest runtime is current; a new runtime retires the one before it.
   let launched: { runtime: ProviderInstanceRuntime; client: AgentClient } | undefined;
+  let retired = false;
 
   async function resolvedClient(): Promise<AgentClient> {
     const runtime = await port.resolveRuntime();
@@ -118,34 +117,52 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     return launched.client;
   }
 
+  /**
+   * Run `run` on the client for the current runtime. A launch still resolving when the wrapper is
+   * retired builds its client afterwards, so that client is released once `run` is done with it.
+   */
+  async function withClient<T>(run: (client: AgentClient) => Promise<T>): Promise<T> {
+    const client = await resolvedClient();
+    try {
+      return await run(client);
+    } finally {
+      if (retired) client.retire?.();
+    }
+  }
+
   function resolved(member: string | symbol): unknown {
-    return async (...args: unknown[]) => {
-      const client = await resolvedClient();
-      const method = Reflect.get(client, member) as (...args: unknown[]) => unknown;
-      return method.apply(client, args);
-    };
+    return (...args: unknown[]) =>
+      withClient(async (client) => {
+        const method = Reflect.get(client, member) as (...args: unknown[]) => unknown;
+        return method.apply(client, args);
+      });
   }
 
   async function checkAvailability(
     ...args: Parameters<NonNullable<AgentClient["checkAvailability"]>>
   ): Promise<AgentClientAvailability> {
     try {
-      return await checkClientAvailability(await resolvedClient(), ...args);
+      return await withClient((client) => checkClientAvailability(client, ...args));
     } catch (error) {
       return { status: "error", message: error instanceof Error ? error.message : String(error) };
     }
   }
 
-  /** The same callback on the client the resolved runtime built. */
-  async function resolvedInstallation<K extends "inspect" | "checkForUpdates" | "update">(
+  /** Run the same callback on the client the resolved runtime built. */
+  function onInstallation<K extends "inspect" | "checkForUpdates" | "update", Result>(
     name: K,
-  ): Promise<NonNullable<AgentClientInstallation[K]>> {
-    const owner = (await resolvedClient()).installation;
-    const callback = owner?.[name];
-    if (!owner || !callback) {
-      throw new Error(`Provider "${staticClient.provider}" does not support installation ${name}.`);
-    }
-    return callback.bind(owner) as NonNullable<AgentClientInstallation[K]>;
+    run: (callback: NonNullable<AgentClientInstallation[K]>) => Promise<Result>,
+  ): Promise<Result> {
+    return withClient(async (client) => {
+      const owner = client.installation;
+      const callback = owner?.[name];
+      if (!owner || !callback) {
+        throw new Error(
+          `Provider "${staticClient.provider}" does not support installation ${name}.`,
+        );
+      }
+      return run(callback.bind(owner) as NonNullable<AgentClientInstallation[K]>);
+    });
   }
 
   /**
@@ -159,16 +176,16 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
       installUrl: links.installUrl,
       updateUrl: links.updateUrl,
       ...(links.inspect
-        ? { inspect: async (context) => (await resolvedInstallation("inspect"))(context) }
+        ? { inspect: (context) => onInstallation("inspect", (inspect) => inspect(context)) }
         : {}),
       ...(links.checkForUpdates
         ? {
-            checkForUpdates: async (context) =>
-              (await resolvedInstallation("checkForUpdates"))(context),
+            checkForUpdates: (context) =>
+              onInstallation("checkForUpdates", (check) => check(context)),
           }
         : {}),
       ...(links.update
-        ? { update: async (context) => (await resolvedInstallation("update"))(context) }
+        ? { update: (context) => onInstallation("update", (update) => update(context)) }
         : {}),
     };
   }
@@ -177,17 +194,23 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     get installation() {
       return installation();
     },
-    // Instances sharing a directory-less store keep the provider's key; one with its own never does.
+    // An instance's own directory is its own store, unless what the user set on the instance points
+    // the provider somewhere else: then those variables, moved into the directory, change its answer.
     get nativeSessionStoreKey() {
-      const { directory } = port;
-      if (directory && staticClient.nativeSessionStoreKey) return () => `instance:${directory}`;
-      return staticClient.nativeSessionStoreKey?.bind(staticClient);
+      const providerKey = staticClient.nativeSessionStoreKey?.bind(staticClient);
+      const { directory, env } = port;
+      if (!providerKey || !directory) return providerKey;
+      const moved = Object.fromEntries(Object.keys(env).map((name) => [name, directory]));
+      const probe = createClient({ env: moved, unsetEnv: [], args: [] });
+      if (probe.nativeSessionStoreKey?.() !== providerKey()) return providerKey;
+      return () => `instance:${directory}`;
     },
     checkAvailability,
     async isAvailable(...args: Parameters<AgentClient["isAvailable"]>) {
       return (await checkAvailability(...args)).status === "available";
     },
     retire() {
+      retired = true;
       staticClient.retire?.();
       launched?.client.retire?.();
     },

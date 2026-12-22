@@ -445,18 +445,23 @@ export class ProviderSnapshotManager {
 
   /**
    * Invalidate every provider (built-in, plugin, or derived) linked to an authentication source.
-   * Returns the affected providers plus the base providers derived ones run on, which is what usage
-   * sources are keyed by.
+   * Returns the providers whose credentials changed, as `invalidateCredentials` does.
    */
   invalidateAuthenticationSource(sourceId: string): readonly AgentProvider[] {
-    const linked = Object.entries(this.generation.definitions).filter(
-      ([, definition]) => definition.authentication?.sourceId === sourceId,
+    const linked = Object.entries(this.generation.definitions).flatMap(([provider, definition]) =>
+      definition.authentication?.sourceId === sourceId ? [provider] : [],
     );
-    const providers = linked.map(([provider]) => provider);
-    if (providers.length === 0) return [];
+    return linked.length > 0 ? this.invalidateCredentials(linked) : [];
+  }
+
+  /**
+   * Invalidate providers whose credentials changed. Returns them plus the base providers derived
+   * ones run on, which is what usage sources are keyed by.
+   */
+  private invalidateCredentials(providers: readonly AgentProvider[]): AgentProvider[] {
     this.invalidateProviders(providers);
-    const bases = linked.flatMap(([, definition]) =>
-      definition.derivedFromProviderId ? [definition.derivedFromProviderId] : [],
+    const bases = providers.flatMap(
+      (provider) => this.generation.definitions[provider]?.derivedFromProviderId ?? [],
     );
     return [...new Set([...providers, ...bases])];
   }
@@ -1252,24 +1257,26 @@ export class ProviderSnapshotManager {
       throw new Error(`Provider "${provider}" has no configurable instance settings`);
     }
     const secretStatus = await port.setSecrets(updates);
+    this.instanceSettings.expire(port);
+    this.signInCommands.expire(port);
     const definition = this.generation.definitions[provider];
+    let described: Promise<unknown> | undefined;
     if (definition) {
-      await this.readInstanceSettings(provider, definition);
-      this.invalidateProviders([provider]);
-      await this.readSignInCommand(provider, definition);
-      const base = definition.derivedFromProviderId;
-      this.events.emit("instance-secrets-changed", base ? [provider, base] : [provider]);
+      this.events.emit("instance-secrets-changed", this.invalidateCredentials([provider]));
+      described = Promise.all([
+        this.readInstanceSettings(provider, definition),
+        this.readSignInCommand(provider, definition),
+      ]);
     }
+    // The refresh shares the reads under way rather than asking the provider again.
     this.refreshSettingsSnapshot({ providers: [provider] }).catch((error: unknown) => {
       this.logger.warn({ err: error, provider }, "Failed to refresh provider after secret change");
     });
+    await described;
     return secretStatus;
   }
 
-  /**
-   * Hear which providers a secret change made stale: the instance and the provider it extends,
-   * which is what usage sources are keyed by. Returns the unsubscribe.
-   */
+  /** Hear which providers a secret change made stale. Returns the unsubscribe. */
   onInstanceSecretsChanged(listener: (providers: readonly AgentProvider[]) => void): () => void {
     this.events.on("instance-secrets-changed", listener);
     return () => this.events.off("instance-secrets-changed", listener);

@@ -1,5 +1,4 @@
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plugin/server/provider";
@@ -341,12 +340,12 @@ describe("provider snapshot manager instances", () => {
     });
   });
 
-  test("an instance that cannot launch carries its settings from the first outcome on", async () => {
+  /** The manager over storage that runs `beforeStatus` ahead of each read of which secrets are set. */
+  function useStorage(beforeStatus: (id: string) => Promise<void>) {
     const storage = createProviderInstanceStorage({ paseoHome: home });
     manager.destroy();
     manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
-      // Reading which secrets are set is slower than finding out that one is missing.
       instanceStorage: {
         directoryPath: (id) => storage.directoryPath(id),
         forInstance(id, baseProvider) {
@@ -354,24 +353,66 @@ describe("provider snapshot manager instances", () => {
           return {
             ...state,
             async secretStatus(keys) {
-              await delay(100);
+              await beforeStatus(id);
               return state.secretStatus(keys);
             },
           };
         },
       },
     });
+  }
+
+  test("an instance that cannot launch carries its settings from the first outcome on", async () => {
+    const held = Promise.withResolvers<void>();
+    useStorage(async (id) => {
+      if (id === "work") await held.promise;
+    });
     manager.replacePluginProviders([plugin("inst", hooks())]);
-    useInstance();
     const outcomes: unknown[] = [];
     manager.on("change", ({ current }) => {
       const entry = publishedWorkEntry(current);
       if (entry?.status === "error") outcomes.push(entry.instanceSettings?.secretStatus);
     });
+    manager.applyMutableProviderConfig({
+      work: { extends: "inst", label: "Work" },
+      peer: { extends: "inst", label: "Peer" },
+    });
+    const listed = workEntry();
 
-    await workEntry();
+    // The peer is the same instance with nothing held: by the time it has been discovered twice
+    // over, a discovery of `work` that did not wait for its settings would have published.
+    await manager.refreshSettingsSnapshot({ providers: ["peer"] });
+    await manager.refreshSettingsSnapshot({ providers: ["peer"] });
+    held.resolve();
+    await listed;
 
     expect(outcomes[0]).toEqual({ apiKey: false });
+  });
+
+  test("a secret save reads the instance's settings and sign-in command once", async () => {
+    let statusReads = 0;
+    let commands = 0;
+    useStorage(async () => {
+      statusReads += 1;
+    });
+    const signInCommand = () => {
+      commands += 1;
+      return ["tool", "login"];
+    };
+    manager.replacePluginProviders([plugin("inst", hooks({ signInCommand }))]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk-first" });
+    await workEntry();
+    statusReads = 0;
+    commands = 0;
+
+    await manager.setInstanceSecrets("work", { apiKey: "sk-second" });
+
+    // One read answers the save itself, one describes the instance for the snapshot.
+    expect(statusReads).toBe(2);
+    // Shutting down waits out every hook still running.
+    await manager.shutdown();
+    expect(commands).toBe(1);
   });
 
   test("an instance keeps its settings while it reloads and after a relabel", async () => {
@@ -481,11 +522,14 @@ describe("provider snapshot manager instances", () => {
   });
 
   test("a config edit releases the client it replaces", async () => {
-    let closed = 0;
+    const closed: (string | undefined)[] = [];
     manager.replacePluginProviders([
       {
         ...plugin("inst", hooks()),
-        connect: catalogConnection({ onClose: () => (closed += 1) }),
+        connect: (request) => {
+          const edit = request.launch?.env.EDIT;
+          return catalogConnection({ onClose: () => closed.push(edit) })(request);
+        },
       },
     ]);
     const configure = (env: Record<string, string>) =>
@@ -493,10 +537,10 @@ describe("provider snapshot manager instances", () => {
     configure({ EDIT: "1" });
     await manager.setInstanceSecrets("work", { apiKey: "sk" });
     await manager.getAgentManagerProviderState().clients.work.fetchCatalog({ scope: "global" });
-    const before = closed;
+    expect(closed).not.toContain("1");
 
     configure({ EDIT: "2" });
 
-    await expect.poll(() => closed, { timeout: 10_000 }).toBeGreaterThan(before);
+    await expect.poll(() => closed, { timeout: 10_000 }).toContain("1");
   });
 });

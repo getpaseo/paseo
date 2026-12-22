@@ -466,7 +466,7 @@ describe("instance port", () => {
     });
 
     await expect(port.resolveRuntime()).resolves.toEqual({
-      env: { CLAUDE_CONFIG_DIR: "/instance" },
+      env: { CLAUDE_CONFIG_DIR: "/instance", EXPLICIT: "user" },
       unsetEnv: ["AMBIENT"],
       args: ["--home", "x"],
     });
@@ -487,8 +487,39 @@ describe("instance port", () => {
     });
 
     const command = await port.signInCommand();
+    const after = `"${process.execPath}" -e "process.stdout.write('|' + (process.env.SIGN_IN_HOME ?? 'unset'))"`;
 
-    expect(execSync(command!, { encoding: "utf8" })).toBe("/a b's $HOME; x");
+    // What the line sets ends with the login: the same terminal keeps its own account afterwards.
+    expect(execSync(`${command} && ${after}`, { encoding: "utf8" })).toBe("/a b's $HOME; x|unset");
+  });
+
+  test.runIf(!isPosix)(
+    "offers no sign-in command whose environment cmd.exe cannot scope",
+    async () => {
+      const port = makePort({
+        hooks: makeHooks({ signInCommand: () => ["TOOL_HOME=C:\\a&b", "tool", "login"] }),
+      });
+
+      await expect(port.signInCommand()).resolves.toBeUndefined();
+    },
+  );
+
+  test("never offers the key a rotation is replacing while it builds the sign-in command", async () => {
+    const port = makePort({
+      hooks: makeHooks({
+        resolveInstance: (ctx) => ({ env: { KEY: ctx.secrets.apiKey ?? "" } }),
+        signInCommand: (_ctx, resolved) => ["tool", "login", resolved.env?.KEY ?? ""],
+      }),
+      override: { instanceSettings: { authMode: "api_key" } },
+    });
+    await port.setSecrets({ apiKey: "sk-old" });
+    await port.resolveRuntime();
+
+    const rotating = port.setSecrets({ apiKey: "sk-new" });
+    const command = await port.signInCommand();
+    await rotating;
+
+    expect(command).toBeUndefined();
   });
 
   test.each([
@@ -540,7 +571,7 @@ describe("instance port", () => {
     expect(seen[1].settings).not.toHaveProperty("apiKey");
   });
 
-  test("an instance without hooks adds nothing to a launch", async () => {
+  test("an instance without hooks adds only what the user set on it", async () => {
     const port = createInProcessInstancePort({
       id: "proxy",
       baseProvider: "claude",
@@ -548,7 +579,11 @@ describe("instance port", () => {
       storage,
     });
 
-    await expect(port.resolveRuntime()).resolves.toEqual({ env: {}, unsetEnv: [], args: [] });
+    await expect(port.resolveRuntime()).resolves.toEqual({
+      env: { ANTHROPIC_BASE_URL: "https://proxy" },
+      unsetEnv: [],
+      args: [],
+    });
     expect(await port.describeSettings()).toBeUndefined();
   });
 
@@ -1719,6 +1754,19 @@ describe("an instance runtime client", () => {
     ]);
     expect(new Set(launches.map((launch) => launch.client)).size).toBe(1);
     expect(retired).toEqual([]);
+  });
+
+  test("a client that a launch builds after the wrapper was retired is released too", async () => {
+    const { client, port, retired, launches, started, release } = slowLaunch("old");
+    await port.setSecrets({ apiKey: "old" });
+    const slow = client.createSession(config);
+    await started;
+
+    client.retire?.();
+    release();
+    await slow;
+
+    expect(retired).toContain(launches[0]?.client);
   });
 
   test("a launch still resolving a cleared secret never installs it", async () => {
