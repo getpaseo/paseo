@@ -3878,7 +3878,7 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
       } finally {
         held.release();
       }
-      await refresh;
+      expect((await refresh).modeId).toBe("build");
     });
   });
 
