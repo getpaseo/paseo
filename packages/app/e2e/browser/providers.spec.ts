@@ -455,6 +455,8 @@ test.describe("Provider settings, catalog, and removal", () => {
 
 test("duplicates a provider, configures it, renames it and deletes it", async ({ page }) => {
   test.setTimeout(120_000);
+  // The cleanup below deletes this ID, so this test must be what creates it.
+  expect(await readConfiguredProvider(INSTANCE_ID)).toBeUndefined();
   const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
     clientIdPrefix: "provider-instances-e2e",
   });
@@ -479,7 +481,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       expect(await copySignInCommand(page)).toContain("claude auth login");
     });
 
-    await test.step("saves a Base URL and a key, keeping the key out of config.json", async () => {
+    await test.step("saves a Base URL and a name without losing the key typed beside them", async () => {
       await chooseProviderSetting(page, {
         field: "Sign-in method",
         current: "Claude subscription",
@@ -492,27 +494,28 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       });
       await expect(page.getByTestId("provider-error")).not.toContainText("missing required");
       await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
+      const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
+      await apiKey.fill(INSTANCE_SECRET);
       await saveProviderText(page, { field: "Base URL", value: "https://llm.example.test" });
-      await saveProviderText(page, { field: "API key", value: INSTANCE_SECRET });
+      // The new name shows only after everything the Base URL save published has arrived.
+      await saveProviderText(page, { field: "Name", value: "Work account" });
+      await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
+      await expect(apiKey).toHaveValue(INSTANCE_SECRET);
+    });
+
+    await test.step("saves the key, keeping it out of config.json", async () => {
+      await page.getByRole("button", { name: "Save API key", exact: true }).click();
 
       await expect(page.getByRole("button", { name: "Clear API key", exact: true })).toBeEnabled();
       await expect(page.getByRole("textbox", { name: "API key", exact: true })).toHaveValue("");
       await expect
         .poll(() => readConfiguredProvider(INSTANCE_ID))
         .toMatchObject({
+          label: "Work account",
           instanceSettings: { authMode: "api_key", baseUrl: "https://llm.example.test" },
         });
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
       expect(await readHomeFile("provider-secrets.json")).toContain(INSTANCE_SECRET);
-    });
-
-    await test.step("renames it, keeping its settings", async () => {
-      await saveProviderText(page, { field: "Name", value: "Work account" });
-      await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
-      expect(await readConfiguredProvider(INSTANCE_ID)).toMatchObject({
-        label: "Work account",
-        instanceSettings: { authMode: "api_key" },
-      });
     });
 
     await test.step("deletes it with its saved key", async () => {

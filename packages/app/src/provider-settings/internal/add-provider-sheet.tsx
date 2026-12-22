@@ -1,5 +1,5 @@
 import PackagePlus from "lucide-react-native/icons/package-plus";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SvgXml } from "react-native-svg";
 import { withUnistyles } from "react-native-unistyles";
@@ -15,7 +15,6 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useProviderConfigActions } from "./provider-config";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
-import { useSheetSession } from "./sheet-session";
 
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedSvgXml = withUnistyles(SvgXml);
@@ -43,8 +42,19 @@ export function AddProviderSheet({
   const { entries: providers } = useProvidersSnapshot(serverId);
   const { addFromCatalog, addingProviderId } = useProviderConfigActions(serverId);
   const [search, setSearch] = useState("");
-  const reset = useCallback(() => setSearch(""), []);
-  const { session, close, finish } = useSheetSession({ onClose, reset });
+  // Each opening starts from an empty search; the field clears when this changes.
+  const [session, setSession] = useState(0);
+  // Read when an add finishes, to tell whether the sheet it started in is still open.
+  const sessionRef = useRef(0);
+  const endSession = useCallback(() => {
+    setSearch("");
+    sessionRef.current += 1;
+    setSession(sessionRef.current);
+  }, []);
+  const handleClose = useCallback(() => {
+    endSession();
+    onClose();
+  }, [endSession, onClose]);
 
   const available = useMemo(() => {
     const added = new Set(providers?.map((entry) => entry.provider) ?? []);
@@ -56,10 +66,16 @@ export function AddProviderSheet({
 
   const handleAdd = useCallback(
     (entry: AcpProviderCatalogItem) => {
-      const added = addFromCatalog(entry);
-      finish(added, () => onAdded(entry.id));
+      const startedIn = sessionRef.current;
+      void addFromCatalog(entry).then((added) => {
+        // Closed before the add finished: the provider is added, but the user has moved on.
+        if (!added || sessionRef.current !== startedIn) return added;
+        endSession();
+        onAdded(entry.id);
+        return added;
+      });
     },
-    [addFromCatalog, finish, onAdded],
+    [addFromCatalog, endSession, onAdded],
   );
 
   const header = useMemo<SheetHeader>(
@@ -67,7 +83,7 @@ export function AddProviderSheet({
       title: t("settings.providers.addProvider"),
       back: frame.returns
         ? {
-            onPress: close,
+            onPress: handleClose,
             accessibilityLabel: t("settings.providers.detail.backToProviders"),
           }
         : undefined,
@@ -78,14 +94,14 @@ export function AddProviderSheet({
         testID: "provider-catalog-search",
       },
     }),
-    [frame.returns, close, session, t],
+    [frame.returns, handleClose, session, t],
   );
 
   return (
     <AdaptiveModalSheet
       header={header}
       visible={visible}
-      onClose={close}
+      onClose={handleClose}
       showCloseButton={!frame.returns}
       desktopMaxWidth={frame.desktopMaxWidth}
       desktopHeight={frame.desktopHeight}

@@ -10,6 +10,11 @@ export class LatestReading<Key extends object, Value> {
     return this.values.get(key);
   }
 
+  /** Answer with this until the key has been read. */
+  seed(key: Key, value: Value | undefined): void {
+    this.values.set(key, value);
+  }
+
   /** `load` answers with undefined rather than rejecting. */
   read(key: Key, load: () => Promise<Value | undefined>, onRead: () => void): Promise<void> {
     const shared = this.underway.get(key);

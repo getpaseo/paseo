@@ -499,6 +499,73 @@ describe("provider snapshot manager instances", () => {
     });
   });
 
+  const configurable = (): ProviderInstanceHooks =>
+    hooks({
+      instanceSettings: {
+        schema: z.object({ baseUrl: z.string().optional() }),
+        fields: [
+          { type: "secret", key: "apiKey", label: "API key", required: true },
+          { type: "text", key: "baseUrl", label: "Base URL" },
+        ],
+      },
+    });
+
+  /** The settings of `work` in every snapshot published while an edit is applied. */
+  async function settingsPublishedDuring(edit: () => void) {
+    const published: unknown[] = [];
+    manager.on("change", ({ current }) => {
+      published.push(publishedWorkEntry(current)?.instanceSettings);
+    });
+    edit();
+    published.push(publishedWorkEntry()?.instanceSettings);
+    await workEntry();
+    published.push(publishedWorkEntry()?.instanceSettings);
+    return published;
+  }
+
+  test("every snapshot published across a settings edit carries the saved settings", async () => {
+    manager.replacePluginProviders([plugin("inst", configurable())]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    await workEntry();
+
+    const published = await settingsPublishedDuring(() =>
+      manager.applyMutableProviderConfig({
+        work: {
+          extends: "inst",
+          label: "Work",
+          instanceDir: true,
+          instanceSettings: { baseUrl: "https://llm.example.test" },
+        },
+      }),
+    );
+
+    expect(published.length).toBeGreaterThan(2);
+    for (const settings of published) {
+      expect(settings).toMatchObject({
+        values: { baseUrl: "https://llm.example.test" },
+        secretStatus: { apiKey: true },
+      });
+    }
+  });
+
+  test("an instance moved to another provider does not report the old provider's secrets", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", configurable()),
+      plugin("other", configurable()),
+    ]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    await workEntry();
+
+    const published = await settingsPublishedDuring(() => useInstance("other"));
+
+    expect(published).not.toContainEqual(
+      expect.objectContaining({ secretStatus: { apiKey: true } }),
+    );
+    expect(published.at(-1)).toMatchObject({ secretStatus: { apiKey: false } });
+  });
+
   test("built-in providers take their instance hooks from the manager's options", async () => {
     manager.destroy();
     manager = new ProviderSnapshotManager({

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -13,9 +13,7 @@ import { readBaseProviderId } from "./instance";
 import { useProviderConfigActions } from "./provider-config";
 import { ProviderGlyph } from "./provider-glyph";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
-import { useSheetSession } from "./sheet-session";
-
-const EMPTY_DRAFT = { pickedBaseId: null as string | null, name: "", instanceDir: true };
+import { useInstanceForm } from "./use-instance-form";
 
 export interface InstanceSheetProps {
   serverId: string;
@@ -41,19 +39,6 @@ export function InstanceSheet({
   const { entries } = useProvidersSnapshot(serverId);
   const { config } = useDaemonConfig(serverId);
   const { addInstance, addingProviderId } = useProviderConfigActions(serverId);
-  const [draft, setDraft] = useState(EMPTY_DRAFT);
-  const reset = useCallback(() => setDraft(EMPTY_DRAFT), []);
-  const { session, close, finish } = useSheetSession({ onClose, reset });
-  const setBaseId = useCallback(
-    (pickedBaseId: string) => setDraft((current) => ({ ...current, pickedBaseId })),
-    [],
-  );
-  const setName = useCallback((name: string) => setDraft((current) => ({ ...current, name })), []);
-  const setInstanceDir = useCallback(
-    (instanceDir: boolean) => setDraft((current) => ({ ...current, instanceDir })),
-    [],
-  );
-
   const bases = useMemo(
     () =>
       config
@@ -63,17 +48,28 @@ export function InstanceSheet({
         : [],
     [config, entries],
   );
-  const { pickedBaseId, name, instanceDir } = draft;
-  const baseId = pickedBaseId ?? initialBaseId ?? bases[0]?.provider ?? null;
+  const baseIds = useMemo(() => bases.map((entry) => entry.provider), [bases]);
+  const { opening, form, state, reopen } = useInstanceForm({
+    bases: baseIds,
+    creating: addingProviderId !== null,
+    initialBaseId,
+  });
+  const { baseId, instanceDir, creating, canCreate } = state;
   const base = bases.find((entry) => entry.provider === baseId);
-  const creating = addingProviderId !== null;
-  const canCreate = Boolean(base) && name.trim() !== "" && !creating;
 
+  const close = useCallback(() => {
+    reopen();
+    onClose();
+  }, [onClose, reopen]);
   const handleCreate = useCallback(() => {
-    if (!canCreate || !base) return;
-    const { providerId, added } = addInstance({ baseId: base.provider, name, instanceDir });
-    finish(added, () => onCreated(providerId));
-  }, [addInstance, base, canCreate, finish, instanceDir, name, onCreated]);
+    void form.submit(addInstance).then((providerId) => {
+      if (providerId !== null) {
+        reopen();
+        onCreated(providerId);
+      }
+      return providerId;
+    });
+  }, [addInstance, form, onCreated, reopen]);
 
   const header = useMemo<SheetHeader>(
     () => ({
@@ -144,7 +140,7 @@ export function InstanceSheet({
       snapPoints={frame.snapPoints}
       testID="provider-instance-sheet"
     >
-      <SettingsCard key={session}>
+      <SettingsCard key={opening}>
         <SettingsRow label={t("settings.providers.instance.base")}>
           <SelectField
             field={false}
@@ -152,7 +148,7 @@ export function InstanceSheet({
             value={baseId}
             selectedDisplay={selectedDisplay}
             options={options}
-            onChange={setBaseId}
+            onChange={form.setBase}
             placeholder={t("settings.providers.loading")}
             emptyText={t("providerCatalog.noProviders")}
             triggerLeading={baseIcon}
@@ -164,14 +160,14 @@ export function InstanceSheet({
           label={t("settings.providers.instance.name")}
           placeholder={t("settings.providers.instance.namePlaceholder")}
           initialValue=""
-          onChangeText={setName}
+          onChangeText={form.setName}
           onSubmitEditing={handleCreate}
         />
         <SettingsSwitch
           label={t("settings.providers.instance.separateFolder")}
           hint={t("settings.providers.instance.separateFolderHint")}
           value={instanceDir}
-          onValueChange={setInstanceDir}
+          onValueChange={form.setInstanceDir}
         />
       </SettingsCard>
     </AdaptiveModalSheet>
