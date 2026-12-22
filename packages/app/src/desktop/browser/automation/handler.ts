@@ -7,7 +7,10 @@ import {
   type DesktopHostBridge,
 } from "@/desktop/host";
 import {
+  applyInactiveBrowserWebviewViewport as applyInactiveBrowserWebviewViewportDefault,
   ensureResidentBrowserWebview as ensureResidentBrowserWebviewDefault,
+  getResidentBrowserWebview as getResidentBrowserWebviewDefault,
+  getResidentBrowserWebviewPartition as getResidentBrowserWebviewPartitionDefault,
   waitForGuestViewport,
   removeResidentBrowserWebview as removeResidentBrowserWebviewDefault,
   resizeResidentBrowserWebview,
@@ -23,6 +26,9 @@ import {
   createFixedBrowserViewport,
   createWorkspaceBrowser,
   getBrowserRecord,
+  resolveBrowserRoutingMode,
+  type BrowserRoutingMode,
+  type BrowserViewport,
   useBrowserStore,
   waitForBrowserHydration,
 } from "@/desktop/browser/store";
@@ -56,6 +62,9 @@ export interface BrowserAutomationHandlerOptions {
   serverId?: string;
   getHost?: () => DesktopHostBridge | null;
   ensureResidentBrowserWebview?: typeof ensureResidentBrowserWebviewDefault;
+  applyInactiveBrowserWebviewViewport?: typeof applyInactiveBrowserWebviewViewportDefault;
+  getResidentBrowserWebview?: typeof getResidentBrowserWebviewDefault;
+  getResidentBrowserWebviewPartition?: typeof getResidentBrowserWebviewPartitionDefault;
   removeResidentBrowserWebview?: typeof removeResidentBrowserWebviewDefault;
   readHostBrowserRouting?: typeof readHostBrowserRoutingDefault;
   prepareHostBrowserPartition?: typeof prepareHostBrowserPartitionDefault;
@@ -77,6 +86,12 @@ export function mountBrowserAutomationHandler(
       serverId: options.serverId,
       ensureResidentBrowserWebview:
         options.ensureResidentBrowserWebview ?? ensureResidentBrowserWebviewDefault,
+      applyInactiveBrowserWebviewViewport:
+        options.applyInactiveBrowserWebviewViewport ?? applyInactiveBrowserWebviewViewportDefault,
+      getResidentBrowserWebview:
+        options.getResidentBrowserWebview ?? getResidentBrowserWebviewDefault,
+      getResidentBrowserWebviewPartition:
+        options.getResidentBrowserWebviewPartition ?? getResidentBrowserWebviewPartitionDefault,
       removeResidentBrowserWebview:
         options.removeResidentBrowserWebview ?? removeResidentBrowserWebviewDefault,
       readHostBrowserRouting: options.readHostBrowserRouting ?? readHostBrowserRoutingDefault,
@@ -141,6 +156,9 @@ async function handleBrowserAutomationRequest(params: {
   request: BrowserAutomationExecuteRequest;
   serverId?: string;
   ensureResidentBrowserWebview: typeof ensureResidentBrowserWebviewDefault;
+  applyInactiveBrowserWebviewViewport: typeof applyInactiveBrowserWebviewViewportDefault;
+  getResidentBrowserWebview: typeof getResidentBrowserWebviewDefault;
+  getResidentBrowserWebviewPartition: typeof getResidentBrowserWebviewPartitionDefault;
   removeResidentBrowserWebview: typeof removeResidentBrowserWebviewDefault;
   readHostBrowserRouting: typeof readHostBrowserRoutingDefault;
   prepareHostBrowserPartition: typeof prepareHostBrowserPartitionDefault;
@@ -153,6 +171,9 @@ async function handleBrowserAutomationRequest(params: {
     request,
     serverId,
     ensureResidentBrowserWebview,
+    applyInactiveBrowserWebviewViewport,
+    getResidentBrowserWebview,
+    getResidentBrowserWebviewPartition,
     removeResidentBrowserWebview,
     readHostBrowserRouting,
     prepareHostBrowserPartition,
@@ -233,6 +254,9 @@ async function handleBrowserAutomationRequest(params: {
       request,
       serverId,
       ensureResidentBrowserWebview,
+      applyInactiveBrowserWebviewViewport,
+      getResidentBrowserWebview,
+      getResidentBrowserWebviewPartition,
       removeResidentBrowserWebview,
       executeAutomationCommand,
       readHostBrowserRouting,
@@ -262,6 +286,9 @@ async function forwardAutomationRequest(params: {
   request: BrowserAutomationExecuteRequest;
   serverId?: string;
   ensureResidentBrowserWebview: typeof ensureResidentBrowserWebviewDefault;
+  applyInactiveBrowserWebviewViewport: typeof applyInactiveBrowserWebviewViewportDefault;
+  getResidentBrowserWebview: typeof getResidentBrowserWebviewDefault;
+  getResidentBrowserWebviewPartition: typeof getResidentBrowserWebviewPartitionDefault;
   removeResidentBrowserWebview: typeof removeResidentBrowserWebviewDefault;
   executeAutomationCommand: NonNullable<DesktopHostBridge["browser"]>["executeAutomationCommand"];
   readHostBrowserRouting: typeof readHostBrowserRoutingDefault;
@@ -273,6 +300,9 @@ async function forwardAutomationRequest(params: {
     request,
     serverId,
     ensureResidentBrowserWebview,
+    applyInactiveBrowserWebviewViewport,
+    getResidentBrowserWebview,
+    getResidentBrowserWebviewPartition,
     removeResidentBrowserWebview,
     executeAutomationCommand,
     readHostBrowserRouting,
@@ -323,6 +353,9 @@ async function forwardAutomationRequest(params: {
           readHostBrowserRouting,
           prepareHostBrowserPartition,
           ensureResidentBrowserWebview,
+          applyInactiveBrowserWebviewViewport,
+          getResidentBrowserWebview,
+          getResidentBrowserWebviewPartition,
           removeResidentBrowserWebview,
           executeAutomationCommand,
           ...(registrationWaitTimeoutMs !== undefined ? { registrationWaitTimeoutMs } : {}),
@@ -333,6 +366,13 @@ async function forwardAutomationRequest(params: {
             requestId: request.requestId,
             code: "browser_unsupported",
             message: outcome.message,
+          });
+        }
+        if (outcome.kind === "missing") {
+          return browserAutomationFailure({
+            requestId: request.requestId,
+            code: "browser_tab_not_found",
+            message: `No browser tab found for ID: ${savedTab.browserId}`,
           });
         }
         if (outcome.kind === "timeout") {
@@ -361,6 +401,7 @@ async function forwardAutomationRequest(params: {
 type SavedTabLoadOutcome =
   | { kind: "loaded" }
   | { kind: "timeout" }
+  | { kind: "missing" }
   | { kind: "failure"; message: string };
 
 const pendingSavedTabLoads = new Map<string, Promise<SavedTabLoadOutcome>>();
@@ -385,6 +426,9 @@ async function loadSavedTabOnce(params: {
   readHostBrowserRouting: typeof readHostBrowserRoutingDefault;
   prepareHostBrowserPartition: typeof prepareHostBrowserPartitionDefault;
   ensureResidentBrowserWebview: typeof ensureResidentBrowserWebviewDefault;
+  applyInactiveBrowserWebviewViewport: typeof applyInactiveBrowserWebviewViewportDefault;
+  getResidentBrowserWebview: typeof getResidentBrowserWebviewDefault;
+  getResidentBrowserWebviewPartition: typeof getResidentBrowserWebviewPartitionDefault;
   removeResidentBrowserWebview: typeof removeResidentBrowserWebviewDefault;
   executeAutomationCommand: NonNullable<
     NonNullable<DesktopHostBridge["browser"]>["executeAutomationCommand"]
@@ -399,8 +443,13 @@ async function loadSavedTabOnce(params: {
   }
   const load = (async (): Promise<SavedTabLoadOutcome> => {
     const { savedTab, serverId } = params;
+    const isRemoteHost = params.readHostBrowserRouting(serverId).kind === "remote";
+    const routingMode = resolveBrowserRoutingMode(
+      { routingMode: savedTab.routingMode },
+      isRemoteHost,
+    );
     let partition: string | undefined;
-    if (params.readHostBrowserRouting(serverId).kind === "remote") {
+    if (routingMode === "host") {
       const prepared = await params.prepareHostBrowserPartition(serverId, {
         profileSlug: savedTab.profileSlug,
       });
@@ -410,6 +459,16 @@ async function loadSavedTabOnce(params: {
       partition = prepared.partition;
     } else {
       partition = getBrowserProfilePartition(savedTab.profileSlug);
+    }
+    const stillExists =
+      getBrowserRecord(savedTab.browserId) !== undefined &&
+      findWorkspaceBrowserTab({
+        serverId,
+        workspaceId: params.workspaceId,
+        browserId: savedTab.browserId,
+      }) !== null;
+    if (!stillExists) {
+      return { kind: "missing" };
     }
     const loaded = await loadSavedBrowserTab({ ...params, partition });
     return loaded ? { kind: "loaded" } : { kind: "timeout" };
@@ -469,6 +528,8 @@ interface SavedBrowserTab {
   url: string;
   title: string;
   profileSlug: string;
+  routingMode?: BrowserRoutingMode;
+  viewport: BrowserViewport;
 }
 
 function listSavedWorkspaceBrowserTabs(input: {
@@ -507,6 +568,8 @@ function listSavedWorkspaceBrowserTabs(input: {
       url: record.url,
       title: record.title,
       profileSlug: record.profileSlug,
+      routingMode: record.routingMode,
+      viewport: record.viewport,
     });
   }
   return tabs;
@@ -581,6 +644,9 @@ async function loadSavedBrowserTab(params: {
   workspaceId: string;
   partition?: string;
   ensureResidentBrowserWebview: typeof ensureResidentBrowserWebviewDefault;
+  applyInactiveBrowserWebviewViewport: typeof applyInactiveBrowserWebviewViewportDefault;
+  getResidentBrowserWebview: typeof getResidentBrowserWebviewDefault;
+  getResidentBrowserWebviewPartition: typeof getResidentBrowserWebviewPartitionDefault;
   removeResidentBrowserWebview: typeof removeResidentBrowserWebviewDefault;
   executeAutomationCommand: NonNullable<
     NonNullable<DesktopHostBridge["browser"]>["executeAutomationCommand"]
@@ -589,15 +655,27 @@ async function loadSavedBrowserTab(params: {
   registrationPollIntervalMs?: number;
 }): Promise<boolean> {
   const { request, savedTab, serverId, workspaceId, partition } = params;
-  const webview = params.ensureResidentBrowserWebview({
-    browserId: savedTab.browserId,
-    serverId,
-    workspaceId,
-    url: savedTab.url,
-    ...(partition ? { partition } : {}),
-  });
+  const existingWebview = params.getResidentBrowserWebview(savedTab.browserId);
+  const existingPartition =
+    existingWebview !== null ? params.getResidentBrowserWebviewPartition(existingWebview) : null;
+  const reusesExistingWebview =
+    existingWebview !== null &&
+    (partition === undefined || existingPartition === null || existingPartition === partition);
+  let webview: HTMLElement | null = existingWebview;
+  if (!reusesExistingWebview) {
+    webview = params.ensureResidentBrowserWebview({
+      browserId: savedTab.browserId,
+      serverId,
+      workspaceId,
+      url: savedTab.url,
+      ...(partition ? { partition } : {}),
+    });
+  }
   if (!webview) {
     return false;
+  }
+  if (savedTab.viewport.mode === "fixed") {
+    params.applyInactiveBrowserWebviewViewport(savedTab.browserId, webview, savedTab.viewport);
   }
   let registered = false;
   try {
@@ -615,10 +693,12 @@ async function loadSavedBrowserTab(params: {
         : {}),
     });
   } catch (error) {
-    params.removeResidentBrowserWebview(savedTab.browserId);
+    if (!reusesExistingWebview) {
+      params.removeResidentBrowserWebview(savedTab.browserId);
+    }
     throw error;
   }
-  if (!registered) {
+  if (!registered && !reusesExistingWebview) {
     params.removeResidentBrowserWebview(savedTab.browserId);
   }
   return registered;
