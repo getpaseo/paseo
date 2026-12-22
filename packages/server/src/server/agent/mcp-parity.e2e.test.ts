@@ -354,10 +354,13 @@ describe("Suite A: Core Fixes", () => {
         childReachedGate = resolve;
       });
       const callerPrompts: string[] = [];
+      const childPrompts: string[] = [];
       const daemon = await createTestPaseoDaemon({
         agentClients: createTestAgentClients({
           onStartTurn(prompt, config) {
-            if (config.title === "Notification caller" && typeof prompt === "string")
+            if (typeof prompt === "string" && config.title === "Notification child")
+              childPrompts.push(prompt);
+            if (config.provider === "claude" && typeof prompt === "string")
               callerPrompts.push(prompt);
           },
           async beforeTurnComplete(prompt) {
@@ -381,6 +384,9 @@ describe("Suite A: Core Fixes", () => {
           title: "Notification caller",
           modeId: "bypassPermissions",
         });
+        const manager = daemon.daemon.agentManager;
+        await manager.setTitle(caller.id, "Renamed caller");
+        await manager.reloadAgentSession(caller.id);
         mcp = await createMcpClient(
           buildExpectedAgentMcpUrl({
             host: "127.0.0.1",
@@ -448,6 +454,9 @@ describe("Suite A: Core Fixes", () => {
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
         expect(callerPrompts).toHaveLength(notifications);
+        expect(parseAgentMessage(childPrompts[0])?.source).toMatchObject({
+          title: "Renamed caller",
+        });
       } finally {
         releaseChild();
         await mcp?.close();
@@ -568,6 +577,47 @@ describe("Suite A: Core Fixes", () => {
     },
     30000,
   );
+
+  test("finish notification reflects a local rename after reload", async () => {
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemonHandle.port}/ws` });
+    await client.connect();
+    try {
+      const child = await client.createAgent({
+        provider: "claude",
+        cwd: parentAgentCwd,
+        title: "Original name",
+        modeId: "bypassPermissions",
+      });
+      await callToolStructured(agentScopedClient, "subscribe_agent", { agentId: child.id });
+      const manager = daemonHandle.daemon.agentManager;
+      await manager.setTitle(child.id, "Renamed child");
+      await manager.reloadAgentSession(child.id);
+      await callToolStructured(agentScopedClient, "send_agent_prompt", {
+        agentId: child.id,
+        prompt: "say done and stop",
+      });
+      const notification = await waitFor({
+        timeoutMs: 10000,
+        label: "finish after reload",
+        check: async () => {
+          for (const item of await manager.getTimeline(parentAgentId)) {
+            if (
+              item.type === "tool_call" &&
+              item.name === "agent_finished" &&
+              item.detail.type === "plain_text" &&
+              item.detail.text.includes(child.id)
+            )
+              return item.detail;
+          }
+          return null;
+        },
+      });
+      expect(notification.label).toBe("Renamed child");
+      expect(notification.text).toContain("(Renamed child) finished.");
+    } finally {
+      await client.close();
+    }
+  });
 
   test.each([
     { outcome: "finished", prompt: "say done and stop", status: "idle" },

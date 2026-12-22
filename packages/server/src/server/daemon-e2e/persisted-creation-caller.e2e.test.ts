@@ -1,16 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 
 test.each(["agent", "workspace"] as const)(
   "%s creation recognizes an unopened persisted caller after restart",
   async (kind) => {
-    const artifacts = path.resolve(".artifacts");
-    await mkdir(artifacts, { recursive: true });
-    const root = await mkdtemp(path.join(artifacts, "persisted-caller-"));
+    const root = await createTempDir("persisted-caller-");
     const cwd = path.join(root, "project");
     await mkdir(cwd);
     let ctx: DaemonTestContext | undefined;
@@ -58,16 +57,13 @@ test.each(["agent", "workspace"] as const)(
       expect(ctx.daemon.daemon.agentManager.getAgent(parent.id)).toBeNull();
     } finally {
       await ctx?.cleanup();
-      await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
   },
   60_000,
 );
 
 test("creation still rejects a caller removed by workspace archive", async () => {
-  const artifacts = path.resolve(".artifacts");
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(path.join(artifacts, "archived-caller-"));
+  const root = await createTempDir("archived-caller-");
   const cwd = path.join(root, "project");
   await mkdir(cwd);
   execFileSync("git", ["init", cwd], { stdio: "pipe" });
@@ -87,6 +83,5 @@ test("creation still rejects a caller removed by workspace archive", async () =>
     ).rejects.toThrow(`Caller agent ${parent.id} not found`);
   } finally {
     await ctx.cleanup();
-    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }, 60_000);

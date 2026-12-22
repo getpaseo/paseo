@@ -587,6 +587,15 @@ export async function openModelPicker(page: Page): Promise<void> {
   await expect(pickerViewport(page)).toBeVisible({ timeout: 30_000 });
 }
 
+/** Compact reaches the model list through the model sheet's Model row. */
+export async function openCompactModelPage(page: Page): Promise<Locator> {
+  await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+  await page.getByTestId("agent-controls-model").click();
+  const modelPage = page.getByTestId("mobile-model-page");
+  await expect(modelPage).toBeVisible({ timeout: 30_000 });
+  return modelPage;
+}
+
 /** Escape clears a typed query first; the next Escape closes the picker. */
 export async function closeModelPicker(page: Page): Promise<void> {
   const search = pickerViewport(page).getByTestId("model-search-input");

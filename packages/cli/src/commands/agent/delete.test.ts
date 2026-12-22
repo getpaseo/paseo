@@ -20,7 +20,7 @@ const archivedOutsideAgent = {
   id: "33333333-3333-4333-8333-333333333333",
   status: "closed",
   archivedAt: "2026-10-01T00:00:00.000Z",
-  cwd: "/tmp/elsewhere",
+  cwd: "/tmp/project\\archive",
 };
 let daemonAgents: (typeof agent)[] = [agent];
 const toEntry = (entry: typeof agent) => ({ agent: entry });
@@ -84,7 +84,7 @@ describe("runDeleteCommand", () => {
     });
   });
 
-  it("deletes archived agents inside the directory with --cwd", async () => {
+  it("deletes descendants with --cwd but keeps a POSIX sibling containing a backslash", async () => {
     daemonAgents = [agent, archivedAgent, archivedOutsideAgent];
 
     const result = await runDeleteCommand(

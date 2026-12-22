@@ -3,14 +3,14 @@ import { useHosts } from "@/runtime/host-runtime";
 import { usePanelStore } from "@/stores/panel-store";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { ScrollView, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
-import { usePathname, useRootNavigationState } from "expo-router";
 import { useIsFocused, useNavigation, type ParamListBase } from "expo-router/react-navigation";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
 import { isWeb } from "@/constants/platform";
+import { useRouteLocationSelector, type RouteLocation } from "@/navigation/route-location";
 import { useStore } from "zustand";
 import {
   useIsLastWorkspaceSelectionHydrated,
-  useLastWorkspaceSelection,
+  useLastWorkspaceServerId,
 } from "@/stores/navigation-active-workspace-store";
 import { settingsPresentation as selection } from "./session";
 import {
@@ -19,6 +19,7 @@ import {
   presentSettingsWebContent,
 } from "./content-presentation";
 export {
+  getSettingsSidebarWorkspace,
   isSettingsPathname,
   resolveSettingsSidebarGesturesEnabled,
   useSettingsSidebarWorkspace,
@@ -38,23 +39,44 @@ function openMobileSidebar(): void {
   usePanelStore.getState().showMobileAgentList();
 }
 
+interface ActiveSettingsRouteEntry {
+  readonly key: string;
+  readonly pathname: string;
+}
+
+function selectActiveSettingsRouteEntry(location: RouteLocation): ActiveSettingsRouteEntry | null {
+  if (!location.isSettingsRoute || !location.rootRouteKey) return null;
+  return { key: location.rootRouteKey, pathname: location.pathname };
+}
+
+function areActiveSettingsRouteEntriesEqual(
+  a: ActiveSettingsRouteEntry | null,
+  b: ActiveSettingsRouteEntry | null,
+): boolean {
+  return a?.key === b?.key && a?.pathname === b?.pathname;
+}
+
+function selectHasRootRoute(location: RouteLocation): boolean {
+  return location.rootRouteKey !== null;
+}
+
 // Mount once above the sibling Settings routes so replacements and Back share
 // one visit, and leaving Settings gives the next workspace entry a fresh default.
 export function useSettingsRouteEntry(): void {
-  const pathname = usePathname();
+  const settingsEntry = useRouteLocationSelector(
+    selectActiveSettingsRouteEntry,
+    areActiveSettingsRouteEntriesEqual,
+  );
+  const hasRootRoute = useRouteLocationSelector(selectHasRootRoute);
   const isCompact = useIsCompactFormFactor();
-  const navigationState = useRootNavigationState();
-  const routeKey = navigationState?.routes[navigationState.index]?.key;
-  const workspace = useLastWorkspaceSelection();
+  const workspaceServerId = useLastWorkspaceServerId();
   const isWorkspaceHydrated = useIsLastWorkspaceSelectionHydrated();
-  const workspaceServerId = workspace?.serverId ?? null;
 
   useLayoutEffect(() => {
-    if (isWorkspaceHydrated && routeKey) {
-      if (!isCompact) selection.clearSidebarVisit();
-      selection.enterRoute({ key: routeKey, pathname }, workspaceServerId);
-    }
-  }, [pathname, routeKey, workspaceServerId, isWorkspaceHydrated, isCompact]);
+    if (!isWorkspaceHydrated || !hasRootRoute) return;
+    if (!isCompact) selection.clearSidebarVisit();
+    selection.enterRoute(settingsEntry, workspaceServerId);
+  }, [settingsEntry, hasRootRoute, workspaceServerId, isWorkspaceHydrated, isCompact]);
 }
 
 export function useSettingsHostSelection(): string | null {
