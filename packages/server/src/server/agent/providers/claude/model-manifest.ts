@@ -600,13 +600,6 @@ export function isClaudeManifestModelId(modelId: string): boolean {
   return CLAUDE_MODEL_MANIFEST.some((model) => model.id === modelId);
 }
 
-function supportsExtraHighEffort(modelId: string | null | undefined): boolean {
-  const normalized = normalizeClaudeRuntimeModelId(modelId);
-  const model: ClaudeModelManifestEntry | undefined = CLAUDE_MODEL_MANIFEST.find(
-    (candidate) => candidate.id === normalized,
-  );
-  return model?.effortLevels?.includes("xhigh") === true;
-}
 /**
  * Normalize first-party Claude model IDs for manifest capability checks. Provider-prefixed
  * runtime IDs intentionally use normalizeClaudeRuntimeModelId instead.
@@ -672,7 +665,8 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
 export function getClaudeCustomModelEffortLevels(
   modelId?: string | null,
 ): readonly ClaudeEffortLevel[] {
-  return supportsExtraHighEffort(modelId)
+  const runtimeEntry = findClaudeManifestEntry(modelId, { allowProviderPrefix: true });
+  return supportsClaudeUltracodeEffort(runtimeEntry?.effortLevels)
     ? CLAUDE_EFFORT_LEVELS.xhigh
     : CLAUDE_EFFORT_LEVELS.standard;
 }

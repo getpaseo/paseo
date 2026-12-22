@@ -661,7 +661,7 @@ function resolveRowEffortLevels(
   if (hasCapabilityMetadata) {
     return undefined;
   }
-  return manifestEntry?.effortLevels ?? getClaudeCustomModelEffortLevels();
+  return manifestEntry?.effortLevels ?? getClaudeCustomModelEffortLevels(row.id);
 }
 
 function resolveRowSupportsThinkingDisabled(
