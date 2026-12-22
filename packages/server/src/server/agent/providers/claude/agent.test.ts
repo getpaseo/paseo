@@ -519,7 +519,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         force: false,
       });
 
-      expect(models.find((model) => model.isDefault)?.id).toBe("claude-opus-5-5");
+      expect(models.find((model) => model.isDefault)?.id).toBe("claude-opus-5-6");
       expect(models.map((model) => model.id)).toContain("claude-fable-5");
     } finally {
       await fs.rm(emptyConfigDir, { recursive: true, force: true });
@@ -2279,6 +2279,8 @@ describe("ClaudeAgentSession features", () => {
 
   test.each([
     ["supported model", "claude-opus-4-8", { type: "disabled" }, undefined],
+    ["Opus 5.6", "claude-opus-5-6", { type: "adaptive", display: "summarized" }, "medium"],
+    ["Sonnet 5.6", "claude-sonnet-5-6", { type: "adaptive", display: "summarized" }, "medium"],
     ["Mythos 5.1", "claude-mythos-5-1", { type: "adaptive", display: "summarized" }, "high"],
     ["Fable 5.2", "claude-fable-5-2", { type: "adaptive", display: "summarized" }, "medium"],
     ["Mythos 5.2", "claude-mythos-5-2", { type: "adaptive", display: "summarized" }, "medium"],
@@ -2329,25 +2331,28 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
-  test("rejects disabled thinking on Sonnet 5.5, which only runs with adaptive thinking", async () => {
-    const { queryFactory } = createQueryMock();
-    const client = new ClaudeAgentClient({
-      logger,
-      queryFactory,
-      resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.createSession({
-      provider: "claude",
-      cwd: process.cwd(),
-      model: "claude-sonnet-5-5",
-    });
+  test.each(["claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5"])(
+    "rejects disabled thinking on %s, which only runs with adaptive thinking",
+    async (model) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model,
+      });
 
-    await expect(session.setThinkingOption?.("off")).rejects.toThrow(
-      "Thinking option 'off' is not available for model 'claude-sonnet-5-5'",
-    );
+      await expect(session.setThinkingOption?.("off")).rejects.toThrow(
+        `Thinking option 'off' is not available for model '${model}'`,
+      );
 
-    await session.close();
-  });
+      await session.close();
+    },
+  );
 
   test("rejects an initial disabled-thinking config for an unsupported model", async () => {
     const { queryFactory } = createQueryMock();
