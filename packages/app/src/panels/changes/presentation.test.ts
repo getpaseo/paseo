@@ -2,21 +2,31 @@ import { expect, it } from "vitest";
 import { resolveChangesPresentation } from "./presentation";
 
 it.each([
-  [true, false, false, "combined"],
-  [true, false, true, "combined"],
   [true, true, false, "combined"],
-  [false, true, false, "combined"],
-  [false, true, true, "combined"],
-  [false, false, false, "tree"],
+  [true, true, true, "combined"],
+  [true, false, false, "combined"],
+  [false, false, false, "combined"],
   [false, false, true, "combined"],
+  [false, true, false, "tree"],
+  [false, true, true, "combined"],
 ] as const)(
-  "Changes compact=%s native=%s inline=%s renders %s",
-  (isCompact, isNative, inlineDiff, expected) => {
-    expect(resolveChangesPresentation({ isTree: true, isCompact, isNative, inlineDiff })).toBe(
-      expected,
-    );
-    expect(resolveChangesPresentation({ isTree: false, isCompact, isNative, inlineDiff })).toBe(
-      "diff",
-    );
+  "Changes compact=%s workspaceViews=%s inline=%s renders %s",
+  (isCompact, opensSupportingViewsInWorkspace, inlineDiff, expected) => {
+    expect(
+      resolveChangesPresentation({
+        isTree: true,
+        isCompact,
+        opensSupportingViewsInWorkspace,
+        inlineDiff,
+      }),
+    ).toBe(expected);
+    expect(
+      resolveChangesPresentation({
+        isTree: false,
+        isCompact,
+        opensSupportingViewsInWorkspace,
+        inlineDiff,
+      }),
+    ).toBe("diff");
   },
 );

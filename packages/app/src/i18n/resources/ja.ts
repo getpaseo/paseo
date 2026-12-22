@@ -495,6 +495,10 @@ export const ja: TranslationResources = {
       insertAndSend: "文字起こしを挿入して送信",
       failed: "音声入力に失敗しました: {{error}}",
       failedRetry: "音声入力に失敗しました。再試行をタップしてください。",
+      empty: {
+        noAudio: "音声が録音されませんでした。別のアプリがマイクを使用していませんか？",
+        noTranscript: "文字起こしが返されませんでした。再試行をタップしてください。",
+      },
     },
     question: {
       responseFailed: "回答を送信できませんでした。もう一度お試しください。",
@@ -2126,6 +2130,19 @@ export const ja: TranslationResources = {
       hostDisconnected: "ホストが接続されていません",
     },
   },
+  accounts: {
+    profile: {
+      edit: "編集",
+      title: "プロフィールを編集",
+      name: "名前",
+      avatar: "アバター",
+      chooseImage: "画像を選択",
+      useInitials: "イニシャルを使用",
+      save: "変更を保存",
+      saved: "プロフィールを更新しました",
+      imageTooLarge: "画像が大きすぎます",
+    },
+  },
   devices: {
     title: "デバイス",
     waysToConnect: "接続方法",
@@ -2152,8 +2169,42 @@ export const ja: TranslationResources = {
       confirmMessage: "このデバイスは Tailscale 経由で接続しているため、ホストとの接続が切れます。",
       confirmAction: "オフにする",
     },
+    invite: {
+      title: "ペアリングまたは招待",
+      addDeviceTitle: "{{name}}のデバイスを追加",
+      shareTitle: "{{name}}を招待",
+      myDevice: "自分のデバイス",
+      someoneElse: "他の人",
+      name: "名前",
+      role: "ロール",
+      roleHint: "オーナーは人を招待してアクセスを管理できます",
+      openRouteWarning:
+        "アクセス制御がオフです。アクセス制御を有効にするまで、このアドレスを知っている人は誰でもオーナーとして接続できます。",
+      connection: "接続",
+      direct: "直接",
+      create: "招待を作成",
+      creating: "作成中...",
+      done: "完了",
+      nameRequired: "名前を入力してください",
+      nameTooLong: "{{max}}文字以内で入力してください",
+      relayOff: "このホストではリレーがオフです",
+      noAddress: "このホストには共有できるアドレスがありません",
+      connectionLost: "{{connection}}は利用できなくなりました。別の接続を選んでください。",
+      shareHint: "Paseoでスキャンするか、リンクを開いてください",
+      shareHintNamed: "{{name}}はPaseoでスキャンするか、リンクを開けます",
+      shareHintAddress: "Paseoでスキャンするか、リンクを「ホストを追加」に貼り付けてください",
+      shareHintAddressNamed:
+        "{{name}}はPaseoでスキャンするか、リンクを「ホストを追加」に貼り付けられます",
+      expiresMinutes: "1回限り · {{count}}分後に期限切れ",
+      expiresHours: "1回限り · {{count}}時間後に期限切れ",
+      expiresDays: "1回限り · {{count}}日後に期限切れ",
+      expired: "招待の有効期限が切れました",
+      createNew: "新しい招待を作成",
+      createFailed: "招待を作成できませんでした",
+      noLink: "招待の作成中にホストのアドレスが変わりました。もう一度お試しください。",
+    },
     access: {
-      title: "アクセス",
+      title: "アクセス制御",
       passwordLabel: "パスワード",
       passwordNotSetSummary: "未設定",
       passwordNotSetHint: "ペアリングリンクを知る誰でも接続できます",
@@ -2161,6 +2212,65 @@ export const ja: TranslationResources = {
       passwordSetHint: "リモート接続に必須",
       passwordEnvSummary: "環境変数で設定",
       passwordEnvHint: "このホストの PASEO_PASSWORD で管理されています",
+      yourAccountTitle: "あなたのアカウント",
+      sharedTitle: "共有アクセス",
+      enableLabel: "アクセス制御を有効にする",
+      enableHint: "招待されたアカウントだけが接続できます",
+      enableHintPassword: "招待されたアカウントとパスワードを知っている人が接続できます",
+      enableEnvHint: "PASEO_PASSWORD で管理されています",
+      relayUpgradeLabel: "古いリレーリンクは今も招待なしで接続できます。",
+      relayUpgradeAction: "リレー経由は招待を必須にする",
+      relayLatchWarning:
+        "後でアクセス制御を無効にしても、リレー経由の接続には引き続き招待が必要です。",
+      roleOwner: "オーナー",
+      roleCollaborator: "コラボレーター",
+      deviceCountNone: "デバイスなし",
+      deviceCount_one: "{{count}} 台のデバイス",
+      deviceCount_other: "{{count}} 台のデバイス",
+      online: "オンライン",
+      revoke: "取り消す",
+      revokeAccess: "アクセスを取り消す",
+      addDevice: "デバイスを追加",
+      inviteExpiresMinutes: "招待は {{count}} 分後に期限切れ",
+      inviteExpiresHours: "招待は {{count}} 時間後に期限切れ",
+      inviteExpiresDays: "招待は {{count}} 日後に期限切れ",
+      inviteeUnnamed: "招待したアカウント",
+      loading: "アクセスを読み込み中...",
+      loadError: "アクセスを読み込めませんでした",
+      disableTitle: "アクセス制御を無効にしますか？",
+      disableMessage: "ネットワーク上の誰でも招待なしで接続できるようになります。",
+      disableRelayNote: "リレー経由の接続には引き続き招待が必要です。",
+      disableConfirm: "無効にする",
+      disableRemovePasswordMessage:
+        "ネットワーク上の誰でも招待なしで接続できるようになり、ホストのパスワードは削除されます。",
+      disabling: "無効にしています...",
+      otherConnectionsTitle: "その他の接続",
+      revokeDeviceTitle: "{{name}} を取り消しますか？",
+      revokeDeviceMessage: "このデバイスは切断され、アクセスが失われます。",
+      revokeAccountTitle: "{{name}} のアクセスを取り消しますか？",
+      revokeAccountMessage: "このアカウントのすべてのデバイスが切断され、アクセスが失われます。",
+      revokeInviteTitle: "{{name}} の招待を取り消しますか？",
+      revokeInviteMessage: "招待リンクは使えなくなります。",
+      revokePasswordNote: "ホストのパスワードを知っている人は引き続き接続できます。",
+      changeError: "アクセス制御を変更できませんでした",
+      revokeError: "取り消せませんでした",
+    },
+    accessImpact: {
+      enableTitle: "アクセス制御を有効にする",
+      enableIntro:
+        "招待されたアカウントだけが接続できます。ほかのユーザーは招待があれば再接続できます。",
+      enableConfirm: "アクセス制御を有効にする",
+      enabling: "有効にしています...",
+      relayTitle: "リレー経由は招待を必須にする",
+      relayIntro:
+        "リレー経由の接続には招待が必要になります。LAN と Tailscale の接続は開放のままです。この操作は元に戻せません。",
+      relayConfirm: "招待を必須にする",
+      relayConfirming: "更新しています...",
+      staysConnected: "接続を維持",
+      disconnects: "切断される",
+      clientsLoading: "接続中の端末を確認しています...",
+      clientsUnavailable:
+        "接続中の端末を確認できませんでした。一部の接続が切断される可能性があります。",
     },
     password: {
       setTitle: "パスワードを設定",
@@ -2176,10 +2286,14 @@ export const ja: TranslationResources = {
       hide: "パスワードを隠す",
       setInfo:
         "他のリモートデバイスは即座に切断され、このパスワードが必要になります。このデバイスは接続を維持します。",
+      setInfoAccessControl:
+        "パスワードを設定するとアクセス制御はオンのままになります。他のリモートデバイスは即座に切断され、パスワードか招待が必要になります。このデバイスは接続を維持します。",
       changeInfo:
         "他のリモートデバイスは即座に切断され、新しいパスワードが必要になります。このデバイスは接続を維持します。",
       removeWarning:
         "ペアリングリンクまたはネットワークアクセスを持つ誰でもパスワードなしで接続できるようになります。",
+      removeWarningKeepsAccessControl:
+        "アクセス制御はオンのままです。新しいデバイスには招待が必要です。",
       fields: {
         current: "現在のパスワード",
         new: "新しいパスワード",
@@ -2302,6 +2416,29 @@ export const ja: TranslationResources = {
       title: "ペアリングが必要です",
       description: "接続するには、このデバイスをホストと再度ペアリングしてください。",
     },
+    inviteRequired: {
+      title: "招待が必要です",
+      description:
+        "{{hostName}} は招待されたアカウントのみ受け付けます。オーナーに招待を依頼してください。",
+    },
+    accessRevoked: {
+      title: "アクセスが取り消されました",
+      description:
+        "オーナーがこのホストへのアクセスを削除しました。新しい招待をオーナーに依頼してください。",
+    },
+    deviceNotRecognized: {
+      title: "デバイスを認識できません",
+      description:
+        "{{hostName}} はこのデバイスを認識できません。新しい招待をオーナーに依頼してください。",
+    },
+    inviteExpired: {
+      title: "招待の期限が切れました",
+      description: "この招待は無効になっています。新しい招待をオーナーに依頼してください。",
+    },
+    invalidInvite: {
+      title: "無効な招待リンク",
+      description: "この招待リンクは使用できません。新しい招待をオーナーに依頼してください。",
+    },
     refusedByHost: {
       title: "{{hostName}} によって接続が拒否されました",
       description: "このホストの設定を確認して、もう一度お試しください。",
@@ -2311,13 +2448,16 @@ export const ja: TranslationResources = {
       passwordRequired: "パスワードが必要",
       updateRequired: "更新が必要",
       pairingRequired: "ペアリングが必要",
+      inviteRequired: "招待が必要",
+      accessRevoked: "アクセス取り消し",
       refused: "拒否されました",
     },
     actions: {
       enterPassword: "パスワードを入力",
-      pairLink: "ペアリングリンクを貼り付け",
+      pairLink: "招待リンクを貼り付け",
       scanQr: "QRコードをスキャン",
       checkForUpdates: "アップデートを確認",
+      openSignIn: "サインイン",
     },
     passwordSheet: {
       title: "{{hostName}} のパスワード",
@@ -2402,6 +2542,7 @@ export const ja: TranslationResources = {
         hostRequired: "ホストは必須です",
         invalidPort: "ポートは1から65535の間である必要があります",
         invalidConnection: "無効な接続",
+        emptyInvite: "招待リンクに招待が含まれていません",
         failedTitle: "接続に失敗しました",
         failedToConnect: "{{endpoint}}への接続に失敗しました。",
         noAdditionalDetails: "{{detail}}（追加の詳細は提供されていません）",
@@ -2519,6 +2660,7 @@ export const ja: TranslationResources = {
       both: "会話とファイルを巻き戻す",
     },
     errors: {
+      missingImages: "一部の画像を復元できませんでした。",
       failed: "エージェントの巻き戻しに失敗しました",
     },
   },
@@ -2884,6 +3026,11 @@ export const ja: TranslationResources = {
         description: "このデバイスでエージェント、ターミナル、プラグインからの通知を受け取ります",
         pausedDescription: "プラグインを含むすべての通知がこのデバイスで一時停止されています",
       },
+      hidePreviews: {
+        label: "通知のプレビューを非表示",
+        description: "メッセージやコマンドを含まない汎用プッシュ通知を送信します",
+        info: "モバイルのプッシュ通知は、Expo および Google または Apple のプッシュサーバーを暗号化なしで経由します。コード、プロンプト、パス、プラグインの詳細をデバイス外に出さない場合は有効にしてください。",
+      },
       events: {
         title: "イベント",
         agentPermission: {
@@ -2918,6 +3065,9 @@ export const ja: TranslationResources = {
       legacyHostTitle: "プッシュ通知設定にはホストの更新が必要です",
       legacyHostHint:
         "このデバイスのカスタムプッシュ通知設定を同期するには、接続中のホストを更新してください",
+      legacyHidePreviewsHostTitle: "プレビューを非表示にするにはホストの更新が必要です",
+      legacyHidePreviewsHostHint:
+        "プッシュ通知がマシンから送信される前にプレビューを削除するため、接続中のホストを更新してください",
       desktop: {
         title: "システム",
       },
