@@ -120,6 +120,8 @@ async function prepareCachedTimeline(input: {
 
 export interface TimelineReplica {
   prepare(agentId: string): Promise<void>;
+  /** True when a synchronous read proves the chat has no history, painted or stored. */
+  hasNoHistory(agentId: string): boolean;
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined;
   readRange(agentId: string): AgentTimelineCursorState | undefined;
   timelineUpdated(agentId: string): void;
@@ -170,6 +172,13 @@ class TimelineReplicaOwner implements TimelineReplica {
       }
     }
     return this.trackPreparation(agentId, () => this.load(agentId));
+  }
+
+  hasNoHistory(agentId: string): boolean {
+    const session = useSessionStore.getState().sessions[this.serverId];
+    if (selectAgentTimelineState(session, agentId).status !== "cold") return false;
+    // `undefined` means only an asynchronous read can tell.
+    return this.storage.readTimelineSync?.(this.serverId, agentId) === null;
   }
 
   private publishRestoredRange(agentId: string, stored: CachedTimeline | undefined): void {
@@ -496,6 +505,8 @@ function buildCurrentTimelinePage(
 
 export interface ViewedTimelineSyncPorts {
   prepare(agentId: string): Promise<void>;
+  /** The chat has nothing to restore, so its fetch need not wait for `prepare`. */
+  hasNoHistory(agentId: string): boolean;
   /**
    * Whether the agent left the active list: it, or its workspace, is archived. A hidden chat
    * of an archived agent leaves the opened chats, so showing it again reads it afresh.
@@ -601,6 +612,7 @@ export interface ViewedTimelineMembership extends ViewedTimelineSync {
 export type ViewedTimelineOwnerPorts = Omit<
   ViewedTimelineSyncPorts,
   | "prepare"
+  | "hasNoHistory"
   | "isArchived"
   | "isInUse"
   | "hiddenTimelineLimit"
@@ -707,6 +719,7 @@ export function createViewedTimelineOwner(input: {
       // A cache read that lands after its chat was released paints a chat nobody keeps.
       releaseHiddenTimelines();
     },
+    hasNoHistory: (agentId) => input.replica.hasNoHistory(agentId),
     readCursor: (agentId) => input.replica.readCursor(agentId) ?? input.ports.readCursor(agentId),
     replaceDemandedAgentIds: input.replaceDemandedAgentIds,
     applyCurrentTimeline: (agentId) => {
@@ -954,6 +967,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   let disposed = false;
   let desired: string[] = [];
   let acknowledged: string[] = [];
+  // Chats with no history whose attach is on the wire: they fetch without waiting for its answer.
+  const attaching = new Set<string>();
   let membershipGeneration = 0;
   let membershipNeedsRetry = false;
   let freshnessCheckOwed = false;
@@ -1008,7 +1023,10 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const isAcknowledged = (agentId: string) => acknowledged.includes(agentId);
   const isDesired = (agentId: string) => desired.includes(agentId);
   const canCatchUp = (agentId: string) =>
-    !disposed && connected && isDesired(agentId) && isAcknowledged(agentId);
+    !disposed &&
+    connected &&
+    isDesired(agentId) &&
+    (isAcknowledged(agentId) || attaching.has(agentId));
   const ownsCatchUp = (agentId: string, generation: number) =>
     canCatchUp(agentId) && catchUps.get(agentId)?.generation === generation;
 
@@ -1089,6 +1107,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     catchUpGenerations.set(agentId, (catchUpGenerations.get(agentId) ?? 0) + 1);
     catchUps.delete(agentId);
     pendingCatchUps.delete(agentId);
+    attaching.delete(agentId);
   };
 
   const fetchUntilCurrent = async (
@@ -1163,7 +1182,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         const pending = pendingCatchUps.get(agentId);
         startCatchUp(agentId, { request: pending, supersede: Boolean(pending) });
       });
-    cacheLoads.set(agentId, load);
+    // With nothing to restore, the chat's fetch does not wait for the rest of its preparation.
+    if (ports.hasNoHistory(agentId)) loadedCache.add(agentId);
+    else cacheLoads.set(agentId, load);
   };
 
   // Existing streams and retries continue; only initial hidden catch-ups wait.
@@ -1205,9 +1226,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (request) pendingCatchUps.set(agentId, request);
       return;
     }
+    if (!loadedCache.has(agentId)) ensureCacheLoaded(agentId);
     if (!loadedCache.has(agentId)) {
       if (request) pendingCatchUps.set(agentId, request);
-      ensureCacheLoaded(agentId);
       return;
     }
     const applied = ports.readCursor(agentId);
@@ -1263,6 +1284,16 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         request: pendingCatchUp,
         supersede: Boolean(pendingCatchUp),
       });
+    }
+  };
+
+  // Only for an attach with no cursors: the daemon answers it in the turn it attaches, so no row
+  // can reach the client on a subscription it does not know yet.
+  const fetchWhileAttaching = (requested: string[]) => {
+    for (const agentId of requested) {
+      if (catchUps.has(agentId) || !ports.hasNoHistory(agentId)) continue;
+      attaching.add(agentId);
+      startCatchUp(agentId);
     }
   };
 
@@ -1342,8 +1373,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     }
     membershipNeedsRetry = false;
     freshnessCheckOwed = false;
-    const cursors = canCheck ? collectFreshnessCursors(requested) : undefined;
-    const checked = Object.keys(cursors ?? {});
+    const compared = canCheck ? collectFreshnessCursors(requested) : {};
+    const checked = Object.keys(compared);
+    const cursors = checked.length > 0 ? compared : undefined;
     askDaemonAboutFreshness(checked);
     notifyListeners();
     let timelines: Record<string, TimelineFreshness> | undefined;
@@ -1351,6 +1383,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       const previous = observation;
       const handle = ports.observe(requested, cursors);
       observation = { handle, generation };
+      // Sent after the attach, so the daemon reads history with live delivery already in place.
+      if (!cursors) fetchWhileAttaching(requested);
       // A subscription routes events only once the daemon accepts it, so the old one delivers until then.
       const answer = await handle.ready.finally(() => {
         void previous?.handle.release().catch(ports.reportError);

@@ -1,5 +1,6 @@
 import { createStreamPresentation } from "@/agent-stream/presentation";
 import { DatabaseSync } from "node:sqlite";
+import { createInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { createDeferred } from "@/test-utils/deferred";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import {
@@ -3501,5 +3502,179 @@ describe("TimelineReplica synchronous preparation", () => {
     expect(
       selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID).status,
     ).toBe("painted");
+  });
+});
+
+/** What the session's fetch port does before fetching a chat that is not synced yet. */
+function beginTailInitialization(): void {
+  const deferred = createInitDeferred(getInitKey(SERVER_ID, AGENT_ID), "tail");
+  void deferred.promise.catch(() => undefined);
+  useSessionStore.getState().setInitializingAgents(SERVER_ID, new Map([[AGENT_ID, true]]));
+}
+
+describe("tail fetch for a chat with no cached history", () => {
+  const reply = (seq: number) => ({
+    type: "assistant_message" as const,
+    text: `reply ${seq}`,
+    messageId: `reply-${seq}`,
+  });
+  const liveReply = (owner: ViewedTimelineOwner, seq: number) => {
+    owner.applyStreamEvent(AGENT_ID, {
+      event: { type: "timeline", provider: "codex", item: reply(seq) } as AgentStreamEventPayload,
+      seq,
+      epoch: "epoch-1",
+      timestamp: new Date("2026-08-26T10:00:00.000Z"),
+    });
+    owner.flushStreamAgent(AGENT_ID);
+  };
+  const page = (
+    direction: "tail" | "after",
+    startSeq: number,
+    endSeq: number,
+  ): TimelineResponsePayload => ({
+    requestId: direction,
+    agentId: AGENT_ID,
+    agent: null,
+    direction,
+    projection: "projected",
+    reset: false,
+    epoch: "epoch-1",
+    window: { minSeq: 1, maxSeq: endSeq, nextSeq: endSeq + 1 },
+    startCursor: { epoch: "epoch-1", seq: startSeq },
+    endCursor: { epoch: "epoch-1", seq: endSeq },
+    entries: Array.from({ length: endSeq - startSeq + 1 }, (_, index) => {
+      const seq = startSeq + index;
+      return {
+        provider: "codex",
+        item: reply(seq),
+        timestamp: "2026-08-26T10:00:00.000Z",
+        seqStart: seq,
+        seqEnd: seq,
+        sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+        collapsed: [],
+      };
+    }),
+    error: null,
+    hasNewer: false,
+    hasOlder: false,
+    staleCursor: false,
+    gap: false,
+  });
+  const replyTexts = () => {
+    const session = useSessionStore.getState().sessions[SERVER_ID];
+    return [
+      ...(session?.agentStreamTail.get(AGENT_ID) ?? []),
+      ...(session?.agentStreamHead.get(AGENT_ID) ?? []),
+    ].flatMap((entry) => (entry.kind === "assistant_message" ? [entry.text] : []));
+  };
+
+  it("shows each live and fetched row once, in order", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const attach = createDeferred();
+    const answer = createDeferred();
+    const directions: string[] = [];
+    const owner: ViewedTimelineOwner = createOwner(
+      {
+        readTimeline: async () => undefined,
+        readTimelineSync: () => null,
+        commitTimeline: () => undefined,
+      },
+      undefined,
+      async (_agentId, request) => {
+        directions.push(request.direction);
+        beginTailInitialization();
+        await answer.promise;
+        const response = request.direction === "tail" ? page("tail", 1, 3) : page("after", 4, 4);
+        owner.applyTimelineResponse(response);
+        return { hasNewer: false, endCursor: response.endCursor, outcome: "applied" };
+      },
+      () => ({ ready: attach.promise, release: async () => undefined }),
+    );
+    try {
+      owner.setConnected(true);
+      owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+      liveReply(owner, 2);
+      expect(directions).toEqual(["tail"]);
+      liveReply(owner, 3);
+      liveReply(owner, 4);
+
+      attach.resolve();
+      answer.resolve();
+      await expect.poll(() => owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
+      expect(replyTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4"]);
+
+      expect(directions).toEqual(["tail", "after"]);
+      liveReply(owner, 5);
+      expect(replyTexts()).toEqual(["reply 1", "reply 2", "reply 3", "reply 4", "reply 5"]);
+    } finally {
+      owner.dispose();
+    }
+  });
+
+  it("waits for an asynchronous cache read and resumes from it", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const read = createDeferred();
+    const directions: string[] = [];
+    const owner = createOwner(
+      {
+        readTimeline: async () => {
+          await read.promise;
+          return cachedTimeline();
+        },
+        readTimelineSync: () => undefined,
+        commitTimeline: () => undefined,
+      },
+      undefined,
+      async (_agentId, request) => {
+        directions.push(request.direction);
+        return { hasNewer: false, endCursor: null, outcome: "applied" };
+      },
+    );
+    try {
+      owner.setConnected(true);
+      owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(directions).toEqual([]);
+
+      read.resolve();
+      await expect.poll(() => directions).toEqual(["after"]);
+    } finally {
+      owner.dispose();
+    }
+  });
+});
+
+describe("restart after a tail page larger than the cache item target", () => {
+  afterEach(() => useSessionStore.getState().clearSession(SERVER_ID));
+
+  it("catches up after the cached end instead of fetching the tail again", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const { cache } = createSqliteCache();
+    cache.setHosts([SERVER_ID]);
+    cache.commitTimeline(SERVER_ID, AGENT_ID, {
+      agentId: AGENT_ID,
+      items: Array.from({ length: 52 }, (_, index) => ({
+        ...item(`row-${index + 1}`, `row ${index + 1}`, index + 1),
+        turnId: "long-turn",
+      })),
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: 52 },
+      hasOlder: true,
+    });
+    await cache.flush();
+    const requests: ProjectedTimelineForwardFetchPlan[] = [];
+    const owner = createOwner(cache, undefined, async (_agentId, request) => {
+      requests.push(request);
+      return { hasNewer: false, endCursor: null, outcome: "applied" };
+    });
+    try {
+      owner.setConnected(true);
+      owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+      await expect
+        .poll(() => requests)
+        .toMatchObject([{ direction: "after", cursor: { epoch: "epoch-1", seq: 52 } }]);
+    } finally {
+      owner.dispose();
+      await cache.flush();
+    }
   });
 });
