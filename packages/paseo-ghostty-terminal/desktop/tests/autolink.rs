@@ -86,8 +86,9 @@ fn one_package_registers_a_view_and_a_binary_module() {
     call("clear", vec![session("a")]);
 
     call("destroySession", vec![session("a")]);
-    // Output still in flight for a destroyed session is dropped.
-    assert!(call("writeOutput", vec![session("a"), bytes(b"late")]).is_empty());
+    // Output still in flight for a destroyed session is dropped. A terminal
+    // that survived would report this mode change.
+    assert!(call("writeOutput", vec![session("a"), bytes(b"\x1b[?2004h")]).is_empty());
 }
 
 fn session(id: &str) -> Value {

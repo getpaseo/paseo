@@ -127,13 +127,19 @@ mod tests {
             settle(cx);
         }
         assert_eq!(repaints.get(), 0);
-        assert!(cx.update(|cx| surface.read(cx).viewer().snapshot_stale()));
 
         cx.update(|cx| surface.read(cx).viewer().set_presented(true));
         settle(cx);
 
         assert_eq!(repaints.get(), 1);
-        assert!(!cx.update(|cx| surface.read(cx).viewer().snapshot_stale()));
+        // Caught up, so showing it again has nothing to add.
+        cx.update(|cx| {
+            let viewer = surface.read(cx).viewer();
+            viewer.set_presented(false);
+            viewer.set_presented(true);
+        });
+        settle(cx);
+        assert_eq!(repaints.get(), 1);
     }
 
     #[gpui::test]

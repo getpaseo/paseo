@@ -80,7 +80,7 @@ impl SessionRegistry {
         lock(&session.state).viewers.push(ViewerSlot {
             id: viewer,
             presented: false,
-            stale: true,
+            snapshot_stale: true,
             wake,
         });
         drop(sessions);
@@ -143,15 +143,6 @@ impl Viewer {
     pub fn claim_repaint(&self) -> bool {
         self.session.claim_repaint(self.id)
     }
-
-    /// Whether the view was hidden when the terminal last changed.
-    #[cfg(test)]
-    pub fn snapshot_stale(&self) -> bool {
-        lock(&self.session.state)
-            .viewers
-            .iter()
-            .any(|viewer| viewer.id == self.id && viewer.stale)
-    }
 }
 
 impl Drop for Viewer {
@@ -184,7 +175,7 @@ struct ViewerSlot {
     id: u64,
     presented: bool,
     /// The view has a change to paint once it is shown.
-    stale: bool,
+    snapshot_stale: bool,
     wake: Sender<()>,
 }
 
@@ -192,7 +183,7 @@ impl ViewerSlot {
     /// Wakes the view if the user can see it, or remembers that it missed a
     /// change.
     fn wake(&mut self) {
-        self.stale = !self.presented;
+        self.snapshot_stale = !self.presented;
         if self.presented {
             // Full means a wakeup is already on its way.
             let _ = self.wake.try_send(());
@@ -320,7 +311,7 @@ impl TerminalSession {
             return;
         };
         viewer.presented = presented;
-        if presented && viewer.stale && !replaying {
+        if presented && viewer.snapshot_stale && !replaying {
             viewer.wake();
         }
     }
@@ -334,7 +325,7 @@ impl TerminalSession {
         let Some(viewer) = state.viewers.iter_mut().find(|viewer| viewer.id == id) else {
             return false;
         };
-        viewer.stale = !viewer.presented;
+        viewer.snapshot_stale = !viewer.presented;
         viewer.presented
     }
 }
@@ -398,14 +389,16 @@ pub(crate) mod tests {
         session.clear();
 
         assert!(wakeups.try_recv().is_err());
-        assert!(viewer.snapshot_stale());
         session.write(b"\x1b]2;latest\x07");
         assert_eq!(title(&session), "latest");
 
         viewer.set_presented(true);
 
         assert!(wakeups.try_recv().is_ok());
-        assert!(!viewer.snapshot_stale());
+        // Caught up, so showing it again has nothing to add.
+        viewer.set_presented(false);
+        viewer.set_presented(true);
+        assert!(wakeups.try_recv().is_err());
     }
 
     #[test]
@@ -487,6 +480,7 @@ pub(crate) mod tests {
         let registry = Arc::<SessionRegistry>::default();
         let (viewer, wakeups) = registry.attach("a", true);
         assert_eq!(viewer.session().background(), None);
+        wakeups.try_recv().unwrap();
 
         registry.create("a", options()).unwrap();
         wakeups.try_recv().unwrap();
