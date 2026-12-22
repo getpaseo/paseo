@@ -65,17 +65,32 @@ describe("new row estimates", () => {
     expect(estimates.estimate(tool)).toBe(36);
   });
 
-  it("estimates new rows anywhere in the list", () => {
+  it("ignores history mounted ahead of the list when sizing the rows that stream in", () => {
+    const estimates = createNewRowEstimates<Row>();
+    const sliced = [row("c"), row("d")];
+    estimates.noteRows(sliced);
+    const older = row("a");
+    const expanded = [older, row("b"), ...sliced];
+    estimates.noteRows(expanded);
+
+    expect(estimates.estimate(older)).toBeUndefined();
+
+    estimates.noteMeasured(older, 900);
+    const streamed = row("e");
+    estimates.noteRows([...expanded, streamed]);
+
+    expect(estimates.estimate(streamed)).toBeUndefined();
+  });
+
+  it("estimates new rows after the first row the list already had", () => {
     const estimates = createNewRowEstimates<Row>();
     estimates.noteRows([row("b"), row("d")]);
     const appendedTool = row("e", "tool_call");
     estimates.noteRows([row("b"), row("d"), appendedTool]);
     estimates.noteMeasured(appendedTool, 36);
-    const older = row("a", "tool_call");
     const revealed = row("c", "tool_call");
-    estimates.noteRows([older, row("b"), revealed, row("d"), appendedTool]);
+    estimates.noteRows([row("b"), revealed, row("d"), appendedTool]);
 
-    expect(estimates.estimate(older)).toBe(36);
     expect(estimates.estimate(revealed)).toBe(36);
     expect(estimates.estimate(row("b", "tool_call"))).toBeUndefined();
   });

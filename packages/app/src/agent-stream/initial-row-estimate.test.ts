@@ -45,6 +45,13 @@ describe("estimateInitialStreamItemHeight", () => {
     expect(estimate(assistant(text))).toBe(24 + 5 * 21 + 2 * 12);
   });
 
+  it("wraps a reply's link by its label, and a prompt's by the source it shows", () => {
+    const link = `[notes.md](https://example.com/${"a".repeat(200)})`;
+
+    expect(estimate(assistant(link))).toBe(24 + 21);
+    expect(estimate(user(link))).toBeGreaterThan(80 + 21);
+  });
+
   it("does not wrap code or table rows", () => {
     const longLine = "x".repeat(200);
     const code = `\`\`\`ts\n${longLine}\n\n${longLine}\n\`\`\``;

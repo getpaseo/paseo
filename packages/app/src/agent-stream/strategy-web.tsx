@@ -1836,7 +1836,7 @@ export function createWebStreamStrategy(input: CreateWebStreamStrategyInput): St
     render: (renderInput) => (
       <WebStreamViewport {...renderInput} isMobileBreakpoint={input.isMobileBreakpoint} />
     ),
-    getInitialTailSlice: () => null,
+    useInitialTailSlice: () => null,
     orderTailReverse: false,
     orderHeadReverse: false,
     assistantTurnTraversalStep: -1,

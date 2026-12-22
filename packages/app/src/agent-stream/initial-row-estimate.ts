@@ -22,12 +22,27 @@ const PLUGIN_CHARS_PER_DP = 4;
 const PLUGIN_MIN_HEIGHT = 240;
 const PLUGIN_MAX_HEIGHT = 480;
 export const COMPACT_ROW_HEIGHT = 32;
+// `[label](target)`, allowing one level of brackets in the label and of parentheses in the target,
+// as route file paths have. Only the label is drawn.
+const MARKDOWN_LINK = /!?\[((?:[^[\]]|\[[^[\]]*\])*)\]\((?:[^()]|\([^()]*\))*\)/g;
+
+function readMarkdownLine(line: string): string {
+  return line.replace(MARKDOWN_LINK, "$1");
+}
+
+function readPlainLine(line: string): string {
+  return line;
+}
 
 /**
  * Walks the source lines of a message the way they are laid out: prose wraps to the column, a
  * blank line separates two blocks, and code and table rows scroll sideways without wrapping.
  */
-function estimateTextHeight(text: string, width: number): number {
+function estimateTextHeight(
+  text: string,
+  width: number,
+  readLine: (line: string) => string,
+): number {
   const charsPerLine = Math.max(MIN_CHARS_PER_LINE, Math.floor(width / GLYPH_WIDTH));
   let height = 0;
   let inCodeBlock = false;
@@ -53,7 +68,7 @@ function estimateTextHeight(text: string, width: number): number {
     } else if (inCodeBlock || line.startsWith("|")) {
       height += LINE_HEIGHT;
     } else {
-      height += Math.ceil(line.length / charsPerLine) * LINE_HEIGHT;
+      height += Math.ceil(readLine(line).length / charsPerLine) * LINE_HEIGHT;
     }
   }
   return Math.min(MAX_TEXT_HEIGHT, Math.max(LINE_HEIGHT, height));
@@ -61,7 +76,7 @@ function estimateTextHeight(text: string, width: number): number {
 
 /** A long prompt mounts collapsed, so its row is no taller than the preview and its control. */
 function estimateUserBodyHeight(text: string, width: number): number {
-  const height = estimateTextHeight(text, width);
+  const height = estimateTextHeight(text, width, readPlainLine);
   if (height <= USER_MESSAGE_PREVIEW_HEIGHT) return height;
   return USER_MESSAGE_PREVIEW_HEIGHT + USER_SHOW_MORE_HEIGHT;
 }
@@ -78,7 +93,7 @@ export function estimateInitialStreamItemHeight(
   const textWidth = columnWidth - COLUMN_PADDING;
   switch (item.kind) {
     case "assistant_message":
-      return ASSISTANT_PADDING + estimateTextHeight(item.text, textWidth);
+      return ASSISTANT_PADDING + estimateTextHeight(item.text, textWidth, readMarkdownLine);
     case "user_message":
       return (
         USER_CHROME_HEIGHT + estimateUserBodyHeight(item.text, textWidth - USER_BUBBLE_PADDING)

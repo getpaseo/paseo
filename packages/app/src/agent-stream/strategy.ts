@@ -1,6 +1,5 @@
 import type { ComponentType, ReactElement, ReactNode, RefObject } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
-import type { CenterRegionGeometry } from "@/shell-layout";
 import { getAssistantReply, type StreamItem } from "@/types/stream";
 import type { ReadingRowReplacements } from "./reading-anchor";
 import { continuesResponse } from "./turn-membership";
@@ -130,15 +129,10 @@ export interface ResolveStreamRenderStrategyInput {
   isMobileBreakpoint: boolean;
 }
 
-export interface InitialTailSliceInput {
-  centerLayout: CenterRegionGeometry;
-  contentMaxWidth: number | undefined;
-}
-
 export interface StreamStrategy {
   render: (input: StreamRenderInput) => ReactNode;
-  /** Null when the list opens on the whole mounted window. */
-  getInitialTailSlice: (input: InitialTailSliceInput) => InitialTailSlice | null;
+  /** A hook. Null when the list opens on the whole mounted window. */
+  useInitialTailSlice: (contentMaxWidth: number | undefined) => InitialTailSlice | null;
   orderTail: (streamItems: StreamItem[]) => StreamItem[];
   orderHead: (streamHead: StreamItem[]) => StreamItem[];
   getNeighborIndex: (index: number, relation: NeighborRelation) => number;
@@ -167,7 +161,7 @@ export interface StreamStrategy {
 
 interface StreamStrategyConfig {
   render: StreamStrategy["render"];
-  getInitialTailSlice: StreamStrategy["getInitialTailSlice"];
+  useInitialTailSlice: StreamStrategy["useInitialTailSlice"];
   orderTailReverse: boolean;
   orderHeadReverse: boolean;
   assistantTurnTraversalStep: AssistantTurnTraversalStep;
@@ -187,7 +181,7 @@ interface StreamStrategyConfig {
 export function createStreamStrategy(config: StreamStrategyConfig): StreamStrategy {
   return {
     render: config.render,
-    getInitialTailSlice: config.getInitialTailSlice,
+    useInitialTailSlice: config.useInitialTailSlice,
     orderTail: (streamItems) =>
       config.orderTailReverse ? [...streamItems].toReversed() : streamItems,
     orderHead: (streamHead) =>

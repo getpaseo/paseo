@@ -29,6 +29,11 @@ function toolCall(id: string): StreamItem {
   };
 }
 
+// A row kind the height estimate knows nothing about.
+function compaction(id: string): StreamItem {
+  return { kind: "compaction", id, timestamp, status: "completed" };
+}
+
 function turns(count: number): StreamItem[] {
   return Array.from({ length: count }, (_, turn) => [prompt(`u${turn}`), reply(`a${turn}`)]).flat();
 }
@@ -97,6 +102,31 @@ describe("findViewportTailWindowStart", () => {
     });
 
     expect(items.slice(start).map((item) => item.id)).toEqual(["p1", "p2", "p3"]);
+  });
+
+  it("counts a link as the label it draws, not as its target", () => {
+    const url = "file:///home/dev/worktrees/a1b2c3d4/feature-branch/packages/app/app/h/[serverId]";
+    const labels = Array.from({ length: 8 }, (_, i) => `[id]/(tabs)/index-${i}.tsx:12`);
+    const linked = labels.map((label) => `- [${label}](${url}/(tabs)/index.tsx#L12)`).join("\n");
+    const plain = labels.map((label) => `- ${label}`).join("\n");
+
+    const start = sliceStart([...turns(10), reply("links", linked)]);
+
+    expect(start).toBe(sliceStart([...turns(10), reply("links", plain)]));
+  });
+
+  it("counts a row without an estimate as a compact row", () => {
+    const kinds = [compaction, toolCall];
+    const items = Array.from({ length: 12 }, (_, i) => kinds[i % 2](`r${i}`));
+
+    const start = findViewportTailWindowStart({
+      items,
+      floorStart: 0,
+      targetHeight: 32 * 5,
+      columnWidth: COLUMN_WIDTH,
+    });
+
+    expect(start).toBe(items.length - 5);
   });
 
   it("never opens before the mounted window", () => {

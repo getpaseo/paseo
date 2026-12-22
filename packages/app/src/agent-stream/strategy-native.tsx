@@ -52,7 +52,6 @@ import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { createInitialExpansion } from "./initial-expansion";
 import type {
   DisclosureTriggerEdge,
-  InitialTailSliceInput,
   StreamRenderInput,
   StreamStrategy,
   StreamViewportHandle,
@@ -181,7 +180,8 @@ function estimateColumnWidth(listWidth: number, contentMaxWidth: number | undefi
   return Math.min(listWidth, contentMaxWidth ?? listWidth);
 }
 
-function getInitialTailSlice({ centerLayout, contentMaxWidth }: InitialTailSliceInput) {
+function useInitialTailSlice(contentMaxWidth: number | undefined) {
+  const centerLayout = useCenterRegionLayout();
   const { width, height } = computeEstimatedNativeListSize(centerLayout);
   // A region with no height yet says nothing about how many rows fill it.
   if (height <= 0) return null;
@@ -1030,7 +1030,7 @@ export function createNativeStreamStrategy({
     render: (renderInput) => (
       <NativeStreamViewport {...renderInput} strategy={strategy} afterPaint={afterPaint} />
     ),
-    getInitialTailSlice,
+    useInitialTailSlice,
     orderTailReverse: false,
     orderHeadReverse: false,
     assistantTurnTraversalStep: -1,

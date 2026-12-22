@@ -6,12 +6,7 @@ import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
-import {
-  ShellLayoutProvider,
-  solveShellLayout,
-  useCenterRegionLayout,
-  type ShellIntent,
-} from "@/shell-layout";
+import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
@@ -721,14 +716,10 @@ describe("NativeStreamViewport opening on a sliced tail", () => {
     };
 
     function Timeline({ items }: { items: StreamItem[] }) {
-      const centerLayout = useCenterRegionLayout();
       const historyWindow = useStreamHistoryWindow({
         items,
         loadRemoteOlder,
-        initialTailSlice: strategy.getInitialTailSlice({
-          centerLayout,
-          contentMaxWidth: undefined,
-        }),
+        initialTailSlice: strategy.useInitialTailSlice(undefined),
       });
       const rows = useMemo(() => items.slice(historyWindow.start), [items, historyWindow.start]);
       windowIds = rows.map((row) => row.id);
