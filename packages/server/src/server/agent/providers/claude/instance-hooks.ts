@@ -92,6 +92,21 @@ function keychainService(configDir: string): string {
   return `Claude Code-credentials-${hashAccountKey(configDir.normalize("NFC")).slice(0, 8)}`;
 }
 
+/**
+ * The directories of an isolated instance: its config home, and the store Claude keeps the login in.
+ * `CLAUDE_SECURESTORAGE_CONFIG_DIR` picks that store ahead of `CLAUDE_CONFIG_DIR`, so it is the home
+ * unless the instance's own env names another.
+ */
+function resolveDirectories(context: Parameters<typeof resolveInstanceHome>[0]) {
+  const home = resolveInstanceHome(context, "CLAUDE_CONFIG_DIR");
+  if (!home) return undefined;
+  const store = resolveInstanceHome(
+    { ...context, instanceDir: home.path },
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+  );
+  return store && { home, loginStore: store.path };
+}
+
 export interface ClaudeInstanceHookOptions {
   /** The environment that locates the user's own Claude config directory. */
   env?: NodeJS.ProcessEnv;
@@ -114,7 +129,7 @@ export function createClaudeInstanceHooks(
 
     resolveInstance(context) {
       const { instanceDir, settings, secrets } = context;
-      const home = resolveInstanceHome(context, "CLAUDE_CONFIG_DIR");
+      const directories = resolveDirectories(context);
       const { authMode, baseUrl } = settings;
       const env: Record<string, string> = {};
       if (instanceDir) env.CLAUDE_CONFIG_DIR = instanceDir;
@@ -125,12 +140,12 @@ export function createClaudeInstanceHooks(
       if (authMode === "oauth_token" && secrets.oauthToken) {
         env.CLAUDE_CODE_OAUTH_TOKEN = secrets.oauthToken;
       }
-      const usesAmbientLogin = !home && authMode === "subscription";
+      const usesAmbientLogin = !directories && authMode === "subscription";
       return { env, unsetEnv: usesAmbientLogin ? [] : AMBIENT_AUTH_ENV };
     },
 
     async prepareInstance(context) {
-      const home = resolveInstanceHome(context, "CLAUDE_CONFIG_DIR");
+      const home = resolveDirectories(context)?.home;
       if (!home?.managed || !context.settings.shareStaticConfig) return;
       await linkStaticEntries({
         sourceDir: claudeConfigDir(userEnv),
@@ -140,9 +155,16 @@ export function createClaudeInstanceHooks(
     },
 
     signInCommand(context) {
-      const home = resolveInstanceHome(context, "CLAUDE_CONFIG_DIR");
-      if (!home || context.settings.authMode !== "subscription") return undefined;
-      return [`CLAUDE_CONFIG_DIR=${home.path}`, "claude", "auth", "login"];
+      const directories = resolveDirectories(context);
+      if (!directories || context.settings.authMode !== "subscription") return undefined;
+      // The terminal it is pasted into may export either variable, so the command sets both.
+      return [
+        `CLAUDE_CONFIG_DIR=${directories.home.path}`,
+        `CLAUDE_SECURESTORAGE_CONFIG_DIR=${directories.loginStore}`,
+        "claude",
+        "auth",
+        "login",
+      ];
     },
 
     async cleanupInstance({ instanceDir }) {

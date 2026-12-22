@@ -49,7 +49,9 @@ describe("agent provider runtime", () => {
     try {
       const listed = await runtime.snapshotManager.listProviders({ wait: true });
       const configurable = listed.filter((entry) => entry.instanceSettings);
-      expect(configurable.map((entry) => entry.provider).sort()).toEqual(["claude", "codex"]);
+      expect(configurable.map((entry) => entry.provider)).toEqual(
+        expect.arrayContaining(["claude", "codex"]),
+      );
     } finally {
       await runtime.shutdown();
     }

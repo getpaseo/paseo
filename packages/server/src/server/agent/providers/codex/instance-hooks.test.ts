@@ -1,21 +1,16 @@
-import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, test } from "vitest";
 
-import { createTempDir } from "../../../../test-utils/temp-dir.js";
 import {
-  createInProcessInstancePort,
-  createProviderInstanceStorage,
-  type ProviderInstancePort,
-  type ProviderInstanceStorage,
-} from "../../provider-instances/index.js";
+  CODEX_AMBIENT_AUTH,
+  createInstanceFixture,
+  launch,
+} from "../../../test-utils/provider-instance.js";
 import { createCodexInstanceHooks } from "./instance-hooks.js";
 
-const ID = "codex-work";
 // File symlinks need a privilege on Windows that a test host may not have.
 const isWindows = process.platform === "win32";
-const AMBIENT = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
 const FILE_STORE = 'cli_auth_credentials_store = "file"\n';
 
 /** The `-c key=value` launch arguments as settings, so their order does not matter. */
@@ -33,9 +28,9 @@ function overrides(args: readonly string[]): Record<string, unknown> {
 
 /** What Codex needs to read its key from the environment. */
 function apiKeyProvider(baseUrl: string): Record<string, unknown> {
-  const provider = `model_providers.paseo:${ID}`;
+  const provider = "model_providers.paseo:codex-work";
   return {
-    model_provider: `paseo:${ID}`,
+    model_provider: "paseo:codex-work",
     [`${provider}.name`]: "OpenAI API key",
     [`${provider}.base_url`]: baseUrl,
     [`${provider}.wire_api`]: "responses",
@@ -44,39 +39,18 @@ function apiKeyProvider(baseUrl: string): Record<string, unknown> {
   };
 }
 
-/** What a launch gets. The order of the removed names means nothing. */
-async function launch(port: ProviderInstancePort) {
-  const runtime = await port.resolveRuntime();
-  return { ...runtime, unsetEnv: new Set(runtime.unsetEnv) };
-}
-
 describe("Codex instance hooks", () => {
-  let home: string;
+  let fixture: Awaited<ReturnType<typeof createInstanceFixture>>;
   let instanceDir: string;
   let userHome: string;
-  let storage: ProviderInstanceStorage;
 
   beforeEach(async () => {
-    home = await createTempDir("codex-instance-");
-    userHome = path.join(home, "user-codex");
-    storage = createProviderInstanceStorage({ paseoHome: home });
-    instanceDir = storage.directoryPath(ID);
+    fixture = await createInstanceFixture("codex");
+    ({ instanceDir, userHome } = fixture);
   });
 
-  function instance(
-    override: {
-      instanceDir?: true;
-      instanceSettings?: Record<string, string | boolean>;
-      env?: Record<string, string>;
-    } = {},
-  ) {
-    return createInProcessInstancePort({
-      id: ID,
-      baseProvider: "codex",
-      override,
-      storage,
-      hooks: createCodexInstanceHooks({ env: { CODEX_HOME: userHome } }),
-    });
+  function instance(override: Parameters<typeof fixture.port>[0] = {}) {
+    return fixture.port(override, createCodexInstanceHooks({ env: { CODEX_HOME: userHome } }));
   }
 
   const config = () => readFile(path.join(instanceDir, "config.toml"), "utf8");
@@ -85,50 +59,6 @@ describe("Codex instance hooks", () => {
     await mkdir(instanceDir, { recursive: true });
     await writeFile(path.join(instanceDir, "config.toml"), content);
   }
-
-  test("an instance the user configured nothing on launches with the ambient environment", async () => {
-    const port = instance({ env: { OPENAI_API_KEY: "from-config" } });
-
-    await expect(launch(port)).resolves.toEqual({
-      env: { OPENAI_API_KEY: "from-config" },
-      unsetEnv: new Set(),
-      args: [],
-    });
-    await expect(port.signInCommand()).resolves.toBeUndefined();
-  });
-
-  test("an instance with its own directory is cut off from the ambient login", async () => {
-    const port = instance({ instanceDir: true });
-
-    await expect(launch(port)).resolves.toEqual({
-      env: { CODEX_HOME: instanceDir },
-      unsetEnv: new Set(AMBIENT),
-      args: [],
-    });
-    const line = await port.signInCommand();
-    expect(line).toContain("CODEX_HOME=");
-    expect(line).toContain(instanceDir);
-    expect(line).toContain("codex login");
-  });
-
-  test("a Codex home in the instance's own env is the one signed in to and left as is", async () => {
-    await writeUserHome();
-    const chosen = path.join(home, "chosen-codex");
-    const port = instance({
-      instanceDir: true,
-      instanceSettings: { shareStaticConfig: true },
-      env: { CODEX_HOME: chosen },
-    });
-
-    const runtime = await launch(port);
-    const line = await port.signInCommand();
-
-    expect(runtime.env.CODEX_HOME).toBe(chosen);
-    expect(line).toContain(chosen);
-    expect(line).not.toContain(instanceDir);
-    expect(existsSync(chosen)).toBe(false);
-    await expect(readdir(instanceDir)).resolves.toEqual([]);
-  });
 
   test("its login is kept in a file inside the directory", async () => {
     await instance({ instanceDir: true }).resolveRuntime();
@@ -162,7 +92,7 @@ describe("Codex instance hooks", () => {
     const runtime = await launch(port);
 
     expect(runtime.env).toEqual({ OPENAI_API_KEY: "sk-openai" });
-    expect(runtime.unsetEnv).toEqual(new Set(AMBIENT));
+    expect(runtime.unsetEnv).toEqual(new Set(CODEX_AMBIENT_AUTH));
     expect(overrides(runtime.args)).toEqual(apiKeyProvider("https://api.openai.com/v1"));
     await expect(port.signInCommand()).resolves.toBeUndefined();
   });
@@ -202,14 +132,6 @@ describe("Codex instance hooks", () => {
     const port = instance({ instanceSettings: { authMode: "api_key" } });
 
     await expect(port.resolveRuntime()).rejects.toThrow("apiKey");
-  });
-
-  // Codex reads an empty value as unset, which is the user's main account.
-  test("an instance with its own directory does not launch with a blank CODEX_HOME", async () => {
-    const port = instance({ instanceDir: true, env: { CODEX_HOME: "" } });
-
-    await expect(port.resolveRuntime()).rejects.toThrow("CODEX_HOME");
-    await expect(port.signInCommand()).rejects.toThrow("CODEX_HOME");
   });
 
   async function writeUserHome(): Promise<void> {

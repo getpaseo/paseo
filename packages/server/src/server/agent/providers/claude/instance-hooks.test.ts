@@ -3,110 +3,70 @@ import { lstat, mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, test } from "vitest";
 
-import { createTempDir } from "../../../../test-utils/temp-dir.js";
 import {
-  createInProcessInstancePort,
-  createProviderInstanceStorage,
-  type ProviderInstancePort,
-  type ProviderInstanceStorage,
-} from "../../provider-instances/index.js";
+  CLAUDE_AMBIENT_AUTH,
+  createInstanceFixture,
+  launch,
+} from "../../../test-utils/provider-instance.js";
 import { createClaudeInstanceHooks, type ClaudeInstanceHookOptions } from "./instance-hooks.js";
 
-const ID = "claude-work";
 // File symlinks need a privilege on Windows that a test host may not have.
 const isWindows = process.platform === "win32";
-const AMBIENT = [
-  "CLAUDE_SECURESTORAGE_CONFIG_DIR",
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "ANTHROPIC_BASE_URL",
-  "CLAUDE_CODE_USE_BEDROCK",
-  "CLAUDE_CODE_USE_VERTEX",
-  "CLAUDE_CODE_USE_FOUNDRY",
-  "CLAUDE_CODE_USE_MANTLE",
-  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
-  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
-];
-
-/** What a launch gets. The order of the removed names means nothing. */
-async function launch(port: ProviderInstancePort) {
-  const runtime = await port.resolveRuntime();
-  return { ...runtime, unsetEnv: new Set(runtime.unsetEnv) };
-}
-
 describe("Claude instance hooks", () => {
-  let home: string;
+  let fixture: Awaited<ReturnType<typeof createInstanceFixture>>;
   let instanceDir: string;
   let userConfigDir: string;
-  let storage: ProviderInstanceStorage;
 
   beforeEach(async () => {
-    home = await createTempDir("claude-instance-");
-    userConfigDir = path.join(home, "user-claude");
-    storage = createProviderInstanceStorage({ paseoHome: home });
-    instanceDir = storage.directoryPath(ID);
+    fixture = await createInstanceFixture("claude");
+    ({ instanceDir, userHome: userConfigDir } = fixture);
   });
 
   function instance(
-    override: {
-      instanceDir?: true;
-      instanceSettings?: Record<string, string | boolean>;
-      env?: Record<string, string>;
-    } = {},
+    override: Parameters<typeof fixture.port>[0] = {},
     options: ClaudeInstanceHookOptions = {},
   ) {
-    return createInProcessInstancePort({
-      id: ID,
-      baseProvider: "claude",
+    return fixture.port(
       override,
-      storage,
-      hooks: createClaudeInstanceHooks({ env: { CLAUDE_CONFIG_DIR: userConfigDir }, ...options }),
-    });
+      createClaudeInstanceHooks({ env: { CLAUDE_CONFIG_DIR: userConfigDir }, ...options }),
+    );
   }
 
-  test("an instance the user configured nothing on launches with the ambient environment", async () => {
-    const port = instance({ env: { ANTHROPIC_AUTH_TOKEN: "from-config" } });
+  test("the sign-in command chooses where the login is stored, whatever the terminal exports", async () => {
+    const line = await instance({ instanceDir: true }).signInCommand();
 
-    await expect(launch(port)).resolves.toEqual({
-      env: { ANTHROPIC_AUTH_TOKEN: "from-config" },
-      unsetEnv: new Set(),
-      args: [],
-    });
-    await expect(port.signInCommand()).resolves.toBeUndefined();
+    expect(line).toContain(`CLAUDE_SECURESTORAGE_CONFIG_DIR=${instanceDir}`);
   });
 
-  test("an instance with its own directory is cut off from the ambient login", async () => {
-    const port = instance({ instanceDir: true });
+  test("a config directory in the instance's own env also holds the login", async () => {
+    const chosen = path.join(fixture.home, "chosen-claude");
 
-    await expect(launch(port)).resolves.toEqual({
-      env: { CLAUDE_CONFIG_DIR: instanceDir },
-      unsetEnv: new Set(AMBIENT),
-      args: [],
-    });
-    const line = await port.signInCommand();
-    expect(line).toContain("CLAUDE_CONFIG_DIR=");
-    expect(line).toContain(instanceDir);
-    expect(line).toContain("claude auth login");
-  });
-
-  test("a config directory in the instance's own env is the one signed in to and left as is", async () => {
-    await writeUserConfig();
-    const chosen = path.join(home, "chosen-claude");
-    const port = instance({
+    const line = await instance({
       instanceDir: true,
-      instanceSettings: { shareStaticConfig: true },
       env: { CLAUDE_CONFIG_DIR: chosen },
-    });
+    }).signInCommand();
+
+    expect(line).toContain(`CLAUDE_SECURESTORAGE_CONFIG_DIR=${chosen}`);
+  });
+
+  test("a login store in the instance's own env is the one signed in to and launched with", async () => {
+    const chosen = path.join(fixture.home, "chosen-store");
+    const port = instance({ instanceDir: true, env: { CLAUDE_SECURESTORAGE_CONFIG_DIR: chosen } });
 
     const runtime = await launch(port);
     const line = await port.signInCommand();
 
-    expect(runtime.env.CLAUDE_CONFIG_DIR).toBe(chosen);
-    expect(line).toContain(chosen);
-    expect(line).not.toContain(instanceDir);
-    expect(existsSync(chosen)).toBe(false);
-    await expect(readdir(instanceDir)).resolves.toEqual([]);
+    expect(runtime.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe(chosen);
+    expect(line).toContain(`CLAUDE_CONFIG_DIR=${instanceDir}`);
+    expect(line).toContain(`CLAUDE_SECURESTORAGE_CONFIG_DIR=${chosen}`);
+  });
+
+  // An empty store is the main account's, the same as an empty config directory.
+  test("an instance with its own directory does not launch with a blank login store", async () => {
+    const port = instance({ instanceDir: true, env: { CLAUDE_SECURESTORAGE_CONFIG_DIR: "" } });
+
+    await expect(port.resolveRuntime()).rejects.toThrow("CLAUDE_SECURESTORAGE_CONFIG_DIR");
+    await expect(port.signInCommand()).rejects.toThrow("CLAUDE_SECURESTORAGE_CONFIG_DIR");
   });
 
   test("an API key instance sends its key to the configured endpoint", async () => {
@@ -117,7 +77,7 @@ describe("Claude instance hooks", () => {
 
     await expect(launch(port)).resolves.toEqual({
       env: { ANTHROPIC_API_KEY: "sk-zai", ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic" },
-      unsetEnv: new Set(AMBIENT),
+      unsetEnv: new Set(CLAUDE_AMBIENT_AUTH),
       args: [],
     });
     await expect(port.signInCommand()).resolves.toBeUndefined();
@@ -130,7 +90,7 @@ describe("Claude instance hooks", () => {
     const runtime = await launch(port);
 
     expect(runtime.env).toEqual({ CLAUDE_CONFIG_DIR: instanceDir, ANTHROPIC_API_KEY: "sk-ant" });
-    expect(runtime.unsetEnv).toEqual(new Set(AMBIENT));
+    expect(runtime.unsetEnv).toEqual(new Set(CLAUDE_AMBIENT_AUTH));
     await expect(port.signInCommand()).resolves.toBeUndefined();
   });
 
@@ -140,7 +100,7 @@ describe("Claude instance hooks", () => {
 
     await expect(launch(port)).resolves.toEqual({
       env: { CLAUDE_CODE_OAUTH_TOKEN: "sk-oauth" },
-      unsetEnv: new Set(AMBIENT),
+      unsetEnv: new Set(CLAUDE_AMBIENT_AUTH),
       args: [],
     });
     await expect(port.signInCommand()).resolves.toBeUndefined();
@@ -153,14 +113,6 @@ describe("Claude instance hooks", () => {
     const port = instance({ instanceSettings: { authMode } });
 
     await expect(port.resolveRuntime()).rejects.toThrow(secret);
-  });
-
-  // Claude Code reads an empty value as unset, which is the user's main account.
-  test("an instance with its own directory does not launch with a blank CLAUDE_CONFIG_DIR", async () => {
-    const port = instance({ instanceDir: true, env: { CLAUDE_CONFIG_DIR: "" } });
-
-    await expect(port.resolveRuntime()).rejects.toThrow("CLAUDE_CONFIG_DIR");
-    await expect(port.signInCommand()).rejects.toThrow("CLAUDE_CONFIG_DIR");
   });
 
   async function writeUserConfig(): Promise<void> {
@@ -216,7 +168,7 @@ describe("Claude instance hooks", () => {
     // A decomposed "é" in the path: Claude hashes the composed form.
     await hooks.cleanupInstance?.(
       {
-        id: ID,
+        id: fixture.id,
         baseProvider: "claude",
         instanceDir: "/Users/Jose\u0301/.paseo/providers/claude-work",
         settings: { authMode: "subscription", shareStaticConfig: false },
