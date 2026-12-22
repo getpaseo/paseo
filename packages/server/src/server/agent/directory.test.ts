@@ -7,12 +7,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import { AgentStorage } from "./agent-storage.js";
-import {
-  AgentDirectory,
-  candidateSnapshot,
-  candidateStatusPriority,
-  type BackgroundVisibility,
-} from "./directory.js";
+import { AgentDirectory, createFetchAgentsPager, type BackgroundVisibility } from "./directory.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 
 const NOW = "2026-03-01T12:00:00.000Z";
@@ -83,12 +78,10 @@ async function listedIds(includeBackground: BackgroundVisibility): Promise<strin
 
 test("paging candidates only project the selected stored row, once per request", async () => {
   const rows = await directory.listCandidates({ includeBackground: true });
-  expect(rows).toContainEqual(
-    expect.objectContaining({ workspaceId: "open", archivedAt: undefined }),
-  );
+  const row = rows.find((candidate) => candidate.id === "visible")!;
+  expect(row.workspaceId).toBe("open");
   expect(projected).toEqual([]);
-  const row = rows.find((candidate) => "stored" in candidate && candidate.stored.id === "visible")!;
-  expect(candidateSnapshot(row)).toBe(candidateSnapshot(row));
+  expect(row.snapshot()).toBe(row.snapshot());
   expect(projected).toEqual(["visible"]);
 });
 
@@ -110,14 +103,13 @@ test("archived status priorities match projected rows without projecting the arc
       requiresAttention,
     };
     const full = projectTestStoredAgent(stored, { validProviders: ["codex"] });
-    expect(
-      candidateStatusPriority({
-        stored,
-        snapshot() {
-          throw Error("unexpected snapshot");
-        },
-      }),
-    ).toBe(candidateStatusPriority(full));
+    await storage.upsert(stored);
+    const [row] = await directory.listCandidates({ includeArchived: true });
+    expect(row.archivedAt).toBe(NOW);
+    const pager = createFetchAgentsPager();
+    const sort = [{ key: "status_priority", direction: "asc" }] as const;
+    expect(pager.encode(row, sort)).toBe(pager.encode(full, sort));
+    expect(projected).toEqual([]);
   }
 });
 

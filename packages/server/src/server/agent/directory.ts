@@ -8,7 +8,10 @@ import {
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
 import { CursorError } from "../pagination/cursor.js";
 import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
-import { resolveStoredAgentUpdatedAt } from "../persistence-hooks.js";
+import {
+  isStoredAgentProviderAvailable,
+  resolveStoredAgentUpdatedAt,
+} from "../persistence-hooks.js";
 import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
@@ -43,29 +46,52 @@ interface AgentDirectoryFilter {
   includeUnavailablePersisted?: boolean;
 }
 
-export type AgentDirectoryCandidate =
-  | AgentSnapshotPayload
-  | {
-      workspaceId?: string;
-      archivedAt?: string | null;
-      stored: StoredAgentRecord;
-      snapshot(): AgentSnapshotPayload;
-    };
-
-export function candidateSnapshot(candidate: AgentDirectoryCandidate): AgentSnapshotPayload {
-  return "stored" in candidate ? candidate.snapshot() : candidate;
-}
-
-export function candidateStatusPriority(candidate: AgentDirectoryCandidate): number {
-  if ("stored" in candidate && candidate.stored.archivedAt) {
-    // Archived snapshots have no pending permissions or live background work.
-    const record = candidate.stored;
-    return getAgentStatusPriority({
-      status: record.lastStatus,
-      ...projectStoredAttention(record),
-    });
+class DirectoryCandidate {
+  private projected?: AgentSnapshotPayload;
+  constructor(
+    private readonly source: StoredAgentRecord | AgentSnapshotPayload,
+    private readonly project: (record: StoredAgentRecord) => AgentSnapshotPayload,
+  ) {}
+  get id() {
+    return this.source.id;
   }
-  const agent = candidateSnapshot(candidate);
+  get workspaceId() {
+    return this.source.workspaceId;
+  }
+  get archivedAt() {
+    return this.source.archivedAt;
+  }
+  snapshot(): AgentSnapshotPayload {
+    if (!("lastStatus" in this.source)) return this.source;
+    return (this.projected ??= this.project(this.source));
+  }
+  static sortValue(
+    candidate: DirectoryCandidate | AgentSnapshotPayload,
+    key: FetchAgentsSortKey,
+  ): number | string {
+    const row = candidate instanceof DirectoryCandidate ? candidate.source : candidate;
+    switch (key) {
+      case "status_priority":
+        if ("lastStatus" in row && row.archivedAt) {
+          return getAgentStatusPriority({ status: row.lastStatus, ...projectStoredAttention(row) });
+        }
+        return snapshotPriority(
+          candidate instanceof DirectoryCandidate ? candidate.snapshot() : candidate,
+        );
+      case "created_at":
+        return Date.parse(row.createdAt);
+      case "updated_at":
+        return Date.parse("lastStatus" in row ? resolveStoredAgentUpdatedAt(row) : row.updatedAt);
+      case "title":
+        return row.title?.toLocaleLowerCase() ?? "";
+      case "archived_at":
+        return candidate.archivedAt ? Date.parse(candidate.archivedAt) : 0;
+    }
+  }
+}
+export type AgentDirectoryCandidate = DirectoryCandidate;
+
+function snapshotPriority(agent: AgentSnapshotPayload) {
   return getAgentStatusPriority({
     status: agent.status,
     requiresAttention: agent.requiresAttention,
@@ -92,34 +118,13 @@ export const FETCH_AGENTS_SORT_KEYS = [
 
 export type FetchAgentsSortKey = (typeof FETCH_AGENTS_SORT_KEYS)[number];
 
-export function createFetchAgentsPager<
-  T extends AgentDirectoryCandidate = AgentSnapshotPayload,
->(): SortablePager<T, FetchAgentsSortKey> {
-  return new SortablePager<T, FetchAgentsSortKey>({
+export function createFetchAgentsPager() {
+  return new SortablePager<AgentDirectoryCandidate | AgentSnapshotPayload, FetchAgentsSortKey>({
     validKeys: FETCH_AGENTS_SORT_KEYS,
     defaultSort: [{ key: "updated_at", direction: "desc" }],
     label: "fetch_agents",
-    getId: (candidate: AgentDirectoryCandidate) =>
-      ("stored" in candidate ? candidate.stored : candidate).id,
-    getSortValue: (candidate: AgentDirectoryCandidate, key): number | string => {
-      const row = "stored" in candidate ? candidate.stored : candidate;
-      switch (key) {
-        case "status_priority":
-          return candidateStatusPriority(candidate);
-        case "created_at":
-          return Date.parse(row.createdAt);
-        case "updated_at":
-          return Date.parse(
-            "stored" in candidate
-              ? resolveStoredAgentUpdatedAt(candidate.stored)
-              : candidate.updatedAt,
-          );
-        case "title":
-          return row.title?.toLocaleLowerCase() ?? "";
-        case "archived_at":
-          return row.archivedAt ? Date.parse(row.archivedAt) : 0;
-      }
-    },
+    getId: (row) => row.id,
+    getSortValue: DirectoryCandidate.sortValue,
   });
 }
 
@@ -457,7 +462,7 @@ export class AgentDirectory {
   }
 
   async list(filter?: AgentDirectoryFilter): Promise<AgentSnapshotPayload[]> {
-    return (await this.listCandidates(filter)).map(candidateSnapshot);
+    return (await this.listCandidates(filter)).map((row) => row.snapshot());
   }
 
   async listCandidates(filter?: AgentDirectoryFilter): Promise<AgentDirectoryCandidate[]> {
@@ -499,6 +504,7 @@ export class AgentDirectory {
       ) &&
       labels.every(([key, value]) => agent.labels?.[key] === value);
     const providers = new Set(this.deps.registeredProviders());
+    const project = (record: StoredAgentRecord) => this.deps.projectStored(record, providers);
     const stored = records
       .filter(
         (record) =>
@@ -506,21 +512,18 @@ export class AgentDirectory {
           matches(record) &&
           this.deps.isProviderVisible(record.provider),
       )
-      .filter((record) => filter?.includeUnavailablePersisted || providers.has(record.provider))
-      .map((record) => {
-        let snapshot: AgentSnapshotPayload | undefined;
-        return {
-          workspaceId: record.workspaceId,
-          archivedAt: record.archivedAt,
-          stored: record,
-          snapshot: () => (snapshot ??= this.deps.projectStored(record, providers)),
-        };
-      });
+      .filter(
+        (record) =>
+          filter?.includeUnavailablePersisted || isStoredAgentProviderAvailable(record, providers),
+      )
+      .map((record) => new DirectoryCandidate(record, project));
     const active = await Promise.all(
       selectedLive.filter(matches).map((agent) => this.deps.projectLive(agent)),
     );
     return [
-      ...active.filter((agent) => matches(agent) && this.deps.isProviderVisible(agent.provider)),
+      ...active
+        .filter((agent) => matches(agent) && this.deps.isProviderVisible(agent.provider))
+        .map((agent) => new DirectoryCandidate(agent, project)),
       ...stored,
     ];
   }

@@ -8,7 +8,6 @@ import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import {
   AgentDirectory,
-  candidateSnapshot,
   type AgentDirectoryCandidate,
   agentQueryMatchClass,
   createFetchAgentsPager,
@@ -7630,7 +7629,7 @@ export class Session {
         batch.map(async (candidate) => {
           const resolved = await getPlacement(candidate.workspaceId);
           if (!resolved || (!includeProjectless && !resolved.project)) return null;
-          const agent = candidateSnapshot(candidate);
+          const agent = candidate.snapshot();
           const workspace = search ? await this.workspaceForAgentSearch(agent, resolved) : null;
           return { entry: { agent, project: resolved.project }, workspace };
         }),
@@ -7823,7 +7822,7 @@ export class Session {
   }
 
   private async filterSortedAgentCandidates(input: {
-    candidates: AgentSnapshotPayload[];
+    candidates: AgentDirectoryCandidate[];
     filter: AgentUpdatesFilter | undefined;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
     includeProjectless: boolean;
@@ -7831,11 +7830,11 @@ export class Session {
       project: ProjectPlacementPayload | null;
       workspace: PersistedWorkspaceRecord | null;
     } | null>;
-  }): Promise<AgentSnapshotPayload[]> {
+  }): Promise<AgentDirectoryCandidate[]> {
     const { candidates, filter, activePlacementsByWorkspaceId, includeProjectless, getPlacement } =
       input;
     const prefiltered = filter
-      ? candidates.filter((agent) => matchesAgentSnapshotFilters(agent, filter))
+      ? candidates.filter((agent) => matchesAgentSnapshotFilters(agent.snapshot(), filter))
       : candidates;
 
     const projectKeys =
@@ -7865,11 +7864,11 @@ export class Session {
       );
     }
 
-    const matched: AgentSnapshotPayload[] = [];
+    const matched: AgentDirectoryCandidate[] = [];
     for (const agent of prefiltered) {
       if (
         await this.matchesSortedAgentCandidate({
-          agent,
+          agent: agent.snapshot(),
           projectKeys,
           queryText,
           includeProjectless,
@@ -7982,7 +7981,7 @@ export class Session {
     let totalCount: number | undefined;
     if (request.type === "fetch_agents_request") {
       candidates = await this.filterSortedAgentCandidates({
-        candidates: candidates.map(candidateSnapshot),
+        candidates,
         filter,
         activePlacementsByWorkspaceId,
         includeProjectless,
@@ -7991,7 +7990,7 @@ export class Session {
       totalCount = candidates.length;
     } else if (!includeProjectless && !activePlacementsByWorkspaceId) {
       candidates = await this.filterSortedAgentCandidates({
-        candidates: candidates.map(candidateSnapshot),
+        candidates,
         filter,
         activePlacementsByWorkspaceId,
         includeProjectless,
@@ -8029,7 +8028,7 @@ export class Session {
     };
   }
 
-  private readonly agentsPager = createFetchAgentsPager<AgentDirectoryCandidate>();
+  private readonly agentsPager = createFetchAgentsPager();
 
   private decodeAgentCursor(token: string, sort: SortSpec<FetchAgentsRequestSort["key"]>[]) {
     try {
