@@ -7,6 +7,7 @@ import {
 /** An account as its host lists it now. */
 export interface AttributionAccount {
   id: string;
+  service: boolean;
   label: string;
   avatarRevision: string | null;
 }
@@ -59,10 +60,10 @@ export function createThreadAttribution(): ThreadAttribution {
 
 /**
  * Decides which prompts of a thread carry an author line. A thread of one person, on a host with
- * one account, draws none and keeps the spacing it always had. Once several accounts have written
- * in it, every human prompt names its author, your own included. An author is read from the host's
- * list now, so a rename or new image shows on old prompts, and from the stamp the prompt carries
- * when the account is gone.
+ * one person's account, draws none and keeps the spacing it always had. Once several accounts have
+ * written in it, every human prompt names its author, your own included. An author is read from the
+ * host's list now, so a rename or new image shows on old prompts, and from the stamp the prompt
+ * carries when the account is gone.
  */
 function attribute(
   input: UserAttributionInput,
@@ -105,7 +106,9 @@ function attribute(
   }
   const everyAuthorListed =
     accounts === null || [...authorIds].every((accountId) => live.has(accountId));
-  const isShared = (accounts?.length ?? 0) > 1 || authorIds.size > 1 || !everyAuthorListed;
+  // Service accounts do not make a solo daemon shared; one that writes in a thread is an author.
+  const people = accounts?.filter((account) => !account.service).length ?? 0;
+  const isShared = people > 1 || authorIds.size > 1 || !everyAuthorListed;
 
   /** Prompts from one author, or from one agent, read as one run. */
   function runOf(message: UserMessageItem): string {

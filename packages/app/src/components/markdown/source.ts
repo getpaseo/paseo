@@ -77,7 +77,9 @@ const PATH_END = String.raw`(?![a-zA-Z0-9${PATH_NON_ASCII}_@%+:/\\-]|\.${PATH_CH
 // Particles stack (에는, 에서도, 와의) and a copula can follow (입니다, 이다).
 const KOREAN_PARTICLE =
   "(?:에서|에게|한테|으로|부터|까지|처럼|보다|이나|은|는|이|가|을|를|에|로|와|과|의|도|만)";
-const KOREAN_ENDING = String.raw`(?:${KOREAN_PARTICLE}{1,3}(?:입니다|이다)?|입니다|이다)`;
+// Escape the literal endings inside String.raw so minifiers never emit raw UTF-8
+// bytes that defeat V8's zero-copy external one-byte bundle mmap.
+const KOREAN_ENDING = String.raw`(?:${KOREAN_PARTICLE}{1,3}(?:\uC785\uB2C8\uB2E4|\uC774\uB2E4)?|\uC785\uB2C8\uB2E4|\uC774\uB2E4)`;
 const FILE_BEFORE_PARTICLE = String.raw`${PATH_PREFIX}?(?:${PATH_SEGMENT}[\\/])*${FILE_NAME}${LINE_SUFFIX}(?=${KOREAN_ENDING}${PATH_END})`;
 
 function createTextPattern(path: string, forgeReferencePattern?: string): RegExp {

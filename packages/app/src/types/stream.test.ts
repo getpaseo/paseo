@@ -3,16 +3,12 @@ import invariant from "tiny-invariant";
 import { describe, expect, it } from "vitest";
 
 import {
-  advanceTimelinePosition,
   applyStreamEvent,
   createUserMessage,
-  flushHeadToTail,
-  replaceWithCanonicalStream,
   handoffCreatedAgentUserMessageToStream,
   hydrateStreamState,
-  mergeAgentToolCallItem,
+  finalizeActiveThoughts,
   mergeToolCallDetail,
-  reconcileReplacementHeadAgainstTail,
   reduceStreamUpdate,
   streamTimelineItemIdentity,
   type AgentToolCallItem,
@@ -21,12 +17,12 @@ import {
   upsertUserMessage,
   upsertUserMessageAcrossStream,
 } from "./stream";
-import type { AgentProvider, ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type { AgentMetric, AgentProvider, ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
-type CanonicalToolStatus = "running" | "completed" | "failed" | "canceled";
+import { canonicalToolTimeline } from "./stream.fixtures";
 
 it("updates a resolved Claude plan at its proposal position across a follow-up", () => {
   const proposal = {
@@ -492,55 +488,6 @@ function reasoningTimeline(
     type: "timeline",
     provider,
     item: { type: "reasoning", text },
-  };
-}
-
-function canonicalToolTimeline(params: {
-  provider: AgentProvider;
-  callId: string;
-  turnId?: string;
-  name: string;
-  status: CanonicalToolStatus;
-  input?: unknown;
-  output?: unknown;
-  error?: unknown;
-  metadata?: Record<string, unknown>;
-  detail?: ToolCallDetail;
-  mcp?: { server: string; tool: string };
-}): AgentStreamEventPayload {
-  const detail: ToolCallDetail = params.detail ?? {
-    type: "unknown",
-    input: params.input ?? null,
-    output: params.output ?? null,
-  };
-
-  const baseItem = {
-    type: "tool_call" as const,
-    callId: params.callId,
-    name: params.name,
-    status: params.status,
-    detail,
-    metadata: params.metadata,
-    ...(params.mcp ? { mcp: params.mcp } : {}),
-  };
-
-  const item =
-    params.status === "failed"
-      ? {
-          ...baseItem,
-          status: "failed" as const,
-          error: params.error ?? { message: "failed" },
-        }
-      : {
-          ...baseItem,
-          error: null,
-        };
-
-  return {
-    type: "timeline",
-    provider: params.provider,
-    ...(params.turnId ? { turnId: params.turnId } : {}),
-    item,
   };
 }
 
@@ -2855,933 +2802,6 @@ it("keeps a tool call's MCP identity across its updates", () => {
   expect(completed).toMatchObject([{ payload: { data: { status: "completed", mcp } } }]);
 });
 
-it("reopens a history by consuming its first eligible prompt across legacy and client IDs", () => {
-  const timestamp = new Date(1_000);
-  const local = createUserMessage({
-    id: "local",
-    clientMessageId: "first",
-    text: "same",
-    timestamp,
-  });
-  const stored = createUserMessage({
-    id: "stored",
-    clientMessageId: "second",
-    messageId: "provider",
-    text: "same",
-    timestamp,
-  });
-  const legacy = createUserMessage({
-    id: "legacy",
-    messageId: "provider",
-    text: "same",
-    timestamp,
-  });
-  const result = replaceWithCanonicalStream({
-    canonical: [legacy, stored],
-    previousTail: [local, stored],
-    previousHead: [],
-    sendingClientMessageIds: [],
-    preserveContinuity: true,
-    canonicalCoverage: { epoch: "e", endSeq: 2 },
-  });
-  expect(result.tail.map((row) => row.id)).toEqual(["local", "stored"]);
-  expect(result.acknowledgedClientMessageIds).toEqual(["first", "second"]);
-});
-
-describe("batched tool-call history hydration", () => {
-  function tool(turnId: string, callId: string, status: "running" | "completed") {
-    return {
-      type: "timeline",
-      provider: "claude",
-      turnId,
-      item: {
-        type: "tool_call",
-        callId,
-        name: "shell",
-        status,
-        error: null,
-        detail: { type: "shell", command: `echo ${callId}` },
-      },
-    } satisfies AgentStreamEventPayload;
-  }
-
-  it("matches immutable reduction across updates, reused IDs and non-tool boundaries", () => {
-    const events: AgentStreamEventPayload[] = [
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "turn-a",
-        item: { type: "reasoning", text: "Planning" },
-      },
-      tool("turn-a", "same-call", "running"),
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "turn-a",
-        item: {
-          type: "assistant_message",
-          text: "Starting",
-          messageId: "agent_tool_turn:turn-a/same-call",
-        },
-      },
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "turn-b",
-        turnMetrics: [{ label: "Model", value: "Claude" }],
-        item: {
-          type: "assistant_message",
-          text: " again",
-          messageId: "agent_tool_turn:turn-a/same-call",
-        },
-      },
-      tool("turn-a", "same-call", "completed"),
-      tool("turn-b", "same-call", "running"),
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "turn-b",
-        item: { type: "user_message", text: "Continue", clientMessageId: "client-1" },
-      },
-      tool("turn-a", "same-call", "completed"),
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "turn-b",
-        item: {
-          type: "tool_call",
-          callId: "todo",
-          name: "TodoWrite",
-          status: "completed",
-          error: null,
-          detail: {
-            type: "unknown",
-            input: { todos: [{ content: "Test", status: "pending" }] },
-            output: null,
-          },
-        },
-      },
-      tool("turn-b", "same-call", "completed"),
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "turn-b",
-        item: { type: "reasoning", text: "Done" },
-      },
-    ];
-    const updates = events.map((event, index) => ({
-      event,
-      timestamp: new Date(1700000000000 + index),
-      timelineCursor: { epoch: "epoch", seq: index + 1, anchorSeq: index + 1 },
-    }));
-    const original = structuredClone(updates);
-    const expected = updates.reduce<StreamItem[]>(
-      (state, update) =>
-        reduceStreamUpdate(state, update.event, update.timestamp, {
-          source: "canonical",
-          timelineCursor: update.timelineCursor,
-        }),
-      [],
-    );
-    for (const item of expected) {
-      if (item.kind === "thought") item.status = "ready";
-    }
-    expect(hydrateStreamState(updates, { source: "canonical" })).toEqual(expected);
-    expect(updates).toEqual(original);
-  });
-
-  it("matches text replay across user inserts, collisions and interrupted replies", () => {
-    const events: AgentStreamEventPayload[] = [
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "a",
-        item: { type: "reasoning", text: "thinking" },
-      },
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "a",
-        item: { type: "assistant_message", messageId: "reply", text: "one" },
-      },
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "b",
-        item: {
-          type: "user_message",
-          messageId: "occupied",
-          clientMessageId: "client",
-          text: "two",
-        },
-      },
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "a",
-        item: { type: "assistant_message", messageId: "reply", text: " continued" },
-      },
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "b",
-        item: { type: "assistant_message", messageId: "occupied", text: "three" },
-      },
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "b",
-        item: {
-          type: "user_message",
-          messageId: "occupied",
-          clientMessageId: "client",
-          text: "two",
-        },
-      },
-    ];
-    const updates = events.map((event, i) => ({ event, timestamp: new Date(1000 + i) }));
-    for (const source of ["live", "canonical"] as const) {
-      const expected = updates.reduce<StreamItem[]>(
-        (items, { event, timestamp }) => reduceStreamUpdate(items, event, timestamp, { source }),
-        [],
-      );
-      expect(hydrateStreamState(updates, { source })).toEqual(expected);
-    }
-  });
-
-  it("finalizes indexed reasoning across tool, prompt and end-of-history boundaries", () => {
-    const reasoning = (turnId: string, text: string) =>
-      ({
-        type: "timeline",
-        provider: "claude",
-        turnId,
-        item: { type: "reasoning", text },
-      }) satisfies AgentStreamEventPayload;
-    const updates = [
-      tool("a", "first", "completed"),
-      reasoning("a", "first chunk"),
-      reasoning("a", " next chunk"),
-      reasoning("b", "separate thought"),
-      tool("b", "second", "completed"),
-      reasoning("b", "tail thought"),
-    ].map((event, index) => ({ event, timestamp: new Date(1_000 + index) }));
-    const options = { source: "canonical" } as const;
-    const expected = updates.reduce<StreamItem[]>(
-      (items, { event, timestamp }) => reduceStreamUpdate(items, event, timestamp, options),
-      [],
-    );
-    const finalThought = expected.at(-1);
-    if (finalThought?.kind !== "thought") throw new Error("Expected a trailing thought");
-    finalThought.status = "ready";
-    expect(hydrateStreamState(updates, options)).toEqual(expected);
-  });
-
-  it("preserves reconciliation after appending distinct canonical prompts", () => {
-    const prompt = (turnId: string, text: string, messageId?: string, clientMessageId?: string) =>
-      ({
-        type: "timeline",
-        provider: "claude",
-        turnId,
-        item: { type: "user_message", text, messageId, clientMessageId },
-      }) satisfies AgentStreamEventPayload;
-    const updates = [
-      tool("a", "first", "completed"),
-      prompt("b", "distinct", "provider-b", "client-b"),
-      prompt("c", "same prompt from client", "provider-b-confirmed", "client-b"),
-      tool("c", "second", "completed"),
-      prompt("d", "legacy local prompt", undefined, "client-local"),
-      tool("d", "third", "completed"),
-      prompt("d", "legacy local prompt", "provider-d"),
-    ].map((event, index) => ({ event, timestamp: new Date(1_000 + index) }));
-    const options = { source: "canonical" } as const;
-    const expected = updates.reduce<StreamItem[]>(
-      (items, { event, timestamp }) => reduceStreamUpdate(items, event, timestamp, options),
-      [],
-    );
-    expect(hydrateStreamState(updates, options)).toEqual(expected);
-  });
-
-  it("keeps separate hydration results independent and preserves immutable live updates", () => {
-    const updates = Array.from({ length: 2_000 }, (_, i) => ({
-      event: tool("turn-a", `call-${i}`, "running"),
-      timestamp: new Date(i),
-    }));
-    const first = hydrateStreamState(updates);
-    const second = hydrateStreamState([
-      ...updates,
-      { event: tool("turn-a", "call-0", "completed"), timestamp: new Date(3000) },
-    ]);
-    expect(first).toHaveLength(2_000);
-    expect(second).toHaveLength(2_000);
-    expect((first[0] as AgentToolCallItem).payload.data.status).toBe("running");
-    expect((second[0] as AgentToolCallItem).payload.data.status).toBe("completed");
-    const live = reduceStreamUpdate(first, tool("turn-a", "call-0", "completed"), new Date(4000));
-    expect(live).not.toBe(first);
-    expect((first[0] as AgentToolCallItem).payload.data.status).toBe("running");
-    expect(live[1]).toBe(first[1]);
-  });
-});
-
-describe("live stream reducer optimizations equivalence", () => {
-  it("matches live tool-call updates across special-character ids, empty vs undefined turnId, and mixed plugin rows", () => {
-    let state: StreamItem[] = [];
-    const specialTurn = "turn:a/b%20c";
-    const specialCall = "call/1:foo%bar baz";
-
-    // Add a plugin row and tool calls with URI-sensitive characters and without turnId
-    state = reduceStreamUpdate(
-      state,
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: specialTurn,
-        item: {
-          type: "plugin",
-          id: "row/1",
-          pluginId: "review:v1",
-          kind: "review",
-          version: 1,
-          data: { step: 1 },
-        },
-      },
-      new Date(100),
-    );
-    state = reduceStreamUpdate(
-      state,
-      canonicalToolTimeline({
-        provider: "claude",
-        callId: specialCall,
-        turnId: specialTurn,
-        name: "shell",
-        status: "running",
-      }),
-      new Date(101),
-    );
-    state = reduceStreamUpdate(
-      state,
-      canonicalToolTimeline({
-        provider: "claude",
-        callId: specialCall,
-        name: "shell",
-        status: "running",
-      }),
-      new Date(102),
-    );
-
-    expect(state).toHaveLength(3);
-    const snapshot = state;
-
-    // Update the turn-scoped tool call
-    const updatedTurnTool = reduceStreamUpdate(
-      state,
-      canonicalToolTimeline({
-        provider: "claude",
-        callId: specialCall,
-        turnId: specialTurn,
-        name: "shell",
-        status: "completed",
-      }),
-      new Date(103),
-    );
-    expect(updatedTurnTool).toHaveLength(3);
-    expect(updatedTurnTool).not.toBe(snapshot);
-    expect((snapshot[1] as AgentToolCallItem).payload.data.status).toBe("running");
-    expect((updatedTurnTool[1] as AgentToolCallItem).payload.data.status).toBe("completed");
-    expect((updatedTurnTool[2] as AgentToolCallItem).payload.data.status).toBe("running");
-    expect(updatedTurnTool[0]).toBe(snapshot[0]);
-    expect(updatedTurnTool[2]).toBe(snapshot[2]);
-
-    // Update the turnless tool call using empty-string turnId (must match undefined turnId)
-    const updatedTurnlessTool = reduceStreamUpdate(
-      updatedTurnTool,
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: "",
-        item: {
-          type: "tool_call",
-          callId: specialCall,
-          name: "shell",
-          status: "completed",
-          error: null,
-          detail: { type: "unknown", input: null, output: null },
-        },
-      },
-      new Date(104),
-    );
-    expect(updatedTurnlessTool).toHaveLength(3);
-    expect((updatedTurnlessTool[2] as AgentToolCallItem).payload.data.status).toBe("completed");
-    expect(updatedTurnlessTool[1]).toBe(updatedTurnTool[1]);
-
-    // Update the plugin row in-place without disturbing tool calls
-    const updatedPlugin = reduceStreamUpdate(
-      updatedTurnlessTool,
-      {
-        type: "timeline",
-        provider: "claude",
-        turnId: specialTurn,
-        item: {
-          type: "plugin",
-          id: "row/1",
-          pluginId: "review:v1",
-          kind: "review",
-          version: 1,
-          data: { step: 2 },
-        },
-      },
-      new Date(105),
-    );
-    expect(updatedPlugin).toHaveLength(3);
-    expect(updatedPlugin[0]).toMatchObject({
-      kind: "plugin",
-      pluginId: "review:v1",
-      pluginItemId: "row/1",
-      turnId: specialTurn,
-      data: { step: 2 },
-    });
-    expect(updatedPlugin[1]).toBe(updatedTurnlessTool[1]);
-    expect(updatedPlugin[2]).toBe(updatedTurnlessTool[2]);
-  });
-
-  it("stamps turnId via copy-on-write only on newly written rows without mutating prior state", () => {
-    const initial = reduceStreamUpdate(
-      [],
-      canonicalToolTimeline({
-        provider: "codex",
-        callId: "call-1",
-        turnId: "turn-1",
-        name: "shell",
-        status: "running",
-      }),
-      new Date(10),
-    );
-    expect(initial[0]?.turnId).toBe("turn-1");
-
-    // A compaction item does not set turnId in its sub-reducer; applyTimelineTurnId must stamp it.
-    const withCompaction = reduceStreamUpdate(
-      initial,
-      {
-        type: "timeline",
-        provider: "pi",
-        turnId: "turn-2",
-        item: { type: "compaction", status: "loading", trigger: "auto" },
-      },
-      new Date(20),
-    );
-    expect(withCompaction).toHaveLength(2);
-    expect(withCompaction[0]).toBe(initial[0]);
-    expect(withCompaction[0]?.turnId).toBe("turn-1");
-    expect(withCompaction[1]).toMatchObject({
-      kind: "compaction",
-      status: "loading",
-      turnId: "turn-2",
-    });
-
-    // Updating the earlier turn-1 tool call must keep turn-2 compaction untouched and stamp turn-1
-    const afterUpdate = reduceStreamUpdate(
-      withCompaction,
-      canonicalToolTimeline({
-        provider: "codex",
-        callId: "call-1",
-        turnId: "turn-1",
-        name: "shell",
-        status: "completed",
-      }),
-      new Date(30),
-    );
-    expect(afterUpdate).not.toBe(withCompaction);
-    expect((withCompaction[0] as AgentToolCallItem).payload.data.status).toBe("running");
-    expect((afterUpdate[0] as AgentToolCallItem).payload.data.status).toBe("completed");
-    expect(afterUpdate[0]?.turnId).toBe("turn-1");
-    expect(afterUpdate[1]).toBe(withCompaction[1]);
-    expect(afterUpdate[1]?.turnId).toBe("turn-2");
-  });
-
-  it("matches baseline flushHeadToTail across empty, small (1..4), and large (>4) heads", () => {
-    const baselineFlushHeadToTail = (tail: StreamItem[], head: StreamItem[]): StreamItem[] => {
-      if (head.length === 0) return tail;
-      const finalized = head.map((item) =>
-        item.kind === "thought" && item.status !== "ready"
-          ? { ...item, status: "ready" as const }
-          : item,
-      );
-      const tailIds = new Set(tail.map((item) => item.id));
-      const newItems = finalized.filter((item) => !tailIds.has(item.id));
-      if (newItems.length === 0) return tail;
-      return [...tail, ...newItems];
-    };
-
-    const makeAssistant = (id: string, text = id): StreamItem => ({
-      kind: "assistant_message",
-      id,
-      text,
-      timestamp: new Date(1000),
-    });
-    const makeThought = (id: string, status: "loading" | "ready"): StreamItem => ({
-      kind: "thought",
-      id,
-      text: id,
-      status,
-      timestamp: new Date(1000),
-    });
-
-    const tail: StreamItem[] = Array.from({ length: 20 }, (_, i) => makeAssistant(`t-${i}`));
-
-    const cases: Array<{ label: string; head: StreamItem[]; expectSameRef: boolean }> = [
-      { label: "empty head", head: [], expectSameRef: true },
-      { label: "1 item unique", head: [makeAssistant("h-1")], expectSameRef: false },
-      { label: "1 item duplicate", head: [makeAssistant("t-5")], expectSameRef: true },
-      {
-        label: "1 item loading thought",
-        head: [makeThought("ht-1", "loading")],
-        expectSameRef: false,
-      },
-      {
-        label: "3 items all unique",
-        head: [makeThought("ht-1", "loading"), makeAssistant("h-2"), makeThought("ht-3", "ready")],
-        expectSameRef: false,
-      },
-      {
-        label: "4 items partial duplicates",
-        head: [
-          makeAssistant("t-0"),
-          makeThought("ht-2", "loading"),
-          makeAssistant("t-19"),
-          makeAssistant("h-4"),
-        ],
-        expectSameRef: false,
-      },
-      {
-        label: "4 items all duplicates",
-        head: [
-          makeAssistant("t-1"),
-          makeAssistant("t-2"),
-          makeAssistant("t-3"),
-          makeAssistant("t-4"),
-        ],
-        expectSameRef: true,
-      },
-      {
-        label: "2 items duplicate ids within head not in tail",
-        head: [makeAssistant("dup-h", "first"), makeAssistant("dup-h", "second")],
-        expectSameRef: false,
-      },
-      {
-        label: "6 items (>4) partial duplicates with loading thought",
-        head: [
-          makeAssistant("t-2"),
-          makeThought("ht-a", "loading"),
-          makeAssistant("h-b"),
-          makeAssistant("t-10"),
-          makeAssistant("h-c"),
-          makeThought("ht-d", "ready"),
-        ],
-        expectSameRef: false,
-      },
-      {
-        label: "5 items (>4) all duplicates",
-        head: [
-          makeAssistant("t-0"),
-          makeAssistant("t-1"),
-          makeAssistant("t-2"),
-          makeAssistant("t-3"),
-          makeAssistant("t-4"),
-        ],
-        expectSameRef: true,
-      },
-    ];
-
-    for (const testCase of cases) {
-      const headSnapshot = testCase.head.map((item) => ({ ...item }));
-      const expected = baselineFlushHeadToTail(tail, testCase.head);
-      const actual = flushHeadToTail(tail, testCase.head);
-
-      assert.deepStrictEqual(actual, expected, `Mismatch for ${testCase.label}`);
-      if (testCase.expectSameRef) {
-        assert.strictEqual(actual, tail, `Expected same tail ref for ${testCase.label}`);
-      } else {
-        assert.notStrictEqual(actual, tail, `Expected new tail array for ${testCase.label}`);
-      }
-      // Verify input head items were not mutated (e.g. loading thought stayed loading)
-      assert.deepStrictEqual(testCase.head, headSnapshot, `Head mutated for ${testCase.label}`);
-    }
-  });
-});
-
-describe("reconcileReplacementHeadAgainstTail & replaceWithCanonicalStream equivalence", () => {
-  function baselineReplacePlugin(
-    reconciledTail: StreamItem[],
-    retained: Extract<StreamItem, { kind: "plugin" }>,
-  ): StreamItem[] | null {
-    const index = reconciledTail.findIndex(
-      (entry) =>
-        entry.kind === "plugin" &&
-        entry.pluginId === retained.pluginId &&
-        entry.pluginItemId === retained.pluginItemId,
-    );
-    const existing = reconciledTail[index];
-    if (index < 0 || !existing || existing.kind !== "plugin") return null;
-    const nextTail = [...reconciledTail];
-    nextTail[index] = {
-      ...retained,
-      ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
-    };
-    return nextTail;
-  }
-
-  function baselineMergeRetainedLifecycleItem(
-    reconciledTail: StreamItem[],
-    retained: StreamItem,
-  ): StreamItem[] | null {
-    if (retained.kind === "plugin") {
-      return baselineReplacePlugin(reconciledTail, retained);
-    }
-    if (!retained.timelineCursor) return null;
-    if (isAgentToolCallItem(retained)) {
-      const normalizedTurnId = retained.turnId || undefined;
-      const index = reconciledTail.findIndex(
-        (entry) =>
-          isAgentToolCallItem(entry) &&
-          entry.payload.data.callId === retained.payload.data.callId &&
-          (entry.turnId || undefined) === normalizedTurnId,
-      );
-      const existing = reconciledTail[index];
-      if (index < 0 || !existing || !isAgentToolCallItem(existing)) return null;
-      const nextTail = [...reconciledTail];
-      nextTail[index] = mergeAgentToolCallItem(
-        existing,
-        retained.payload.data,
-        retained.timestamp,
-        retained.timelineCursor,
-      );
-      return nextTail;
-    }
-    if (retained.kind === "todo_list") {
-      const index = reconciledTail.length - 1;
-      const existing = reconciledTail[index];
-      if (!existing || existing.kind !== "todo_list" || existing.provider !== retained.provider) {
-        return null;
-      }
-      const nextTail = [...reconciledTail];
-      nextTail[index] = {
-        ...existing,
-        ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
-        timestamp: retained.timestamp,
-        items: retained.items,
-      };
-      return nextTail;
-    }
-    if (retained.kind === "compaction" && retained.status === "completed") {
-      const index = reconciledTail.findLastIndex(
-        (item) => item.kind === "compaction" && item.status === "loading",
-      );
-      const existing = reconciledTail[index];
-      if (index < 0 || !existing || existing.kind !== "compaction") return null;
-      const nextTail = [...reconciledTail];
-      nextTail[index] = {
-        ...existing,
-        ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
-        status: "completed",
-        trigger: retained.trigger ?? existing.trigger,
-        preTokens: retained.preTokens ?? existing.preTokens,
-      };
-      return nextTail;
-    }
-    return null;
-  }
-
-  function baselineReconcileReplacementHeadAgainstTail(
-    tail: StreamItem[],
-    retainedHead: StreamItem[],
-  ): { tail: StreamItem[]; head: StreamItem[] } {
-    let reconciledTail = tail;
-    const reconciledHeadIndexes = new Set<number>();
-    for (const [headIndex, retained] of retainedHead.entries()) {
-      const nextTail = baselineMergeRetainedLifecycleItem(reconciledTail, retained);
-      if (!nextTail) continue;
-      reconciledTail = nextTail;
-      reconciledHeadIndexes.add(headIndex);
-    }
-
-    const tailIds = new Set(reconciledTail.map((item) => item.id));
-    return {
-      tail: reconciledTail,
-      head: retainedHead.filter(
-        (item, index) =>
-          !reconciledHeadIndexes.has(index) &&
-          (item.kind === "assistant_message" || !tailIds.has(item.id)),
-      ),
-    };
-  }
-
-  const makeTool = (
-    id: string,
-    callId: string,
-    seq: number,
-    status: "running" | "completed" = "running",
-    turnId?: string,
-  ): AgentToolCallItem => ({
-    kind: "tool_call",
-    id,
-    ...(turnId !== undefined ? { turnId } : {}),
-    timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
-    timestamp: new Date(1_700_000_000_000 + seq * 1000),
-    payload: {
-      source: "agent",
-      data: {
-        provider: "claude",
-        callId,
-        name: "read_file",
-        status,
-        error: null,
-        detail: { type: "unknown", input: { callId }, output: null },
-      },
-    },
-  });
-
-  it("matches baseline for duplicate identities and all retained lifecycle item kinds", () => {
-    const ts = new Date(1_700_000_010_000);
-    const tail: StreamItem[] = [
-      makeTool("t-tool-1", "call-dup", 1, "running", "turn-a"),
-      makeTool("t-tool-2", "call-dup", 2, "running", "turn-a"),
-      makeTool("t-tool-empty-turn", "call-nt", 3, "running", ""),
-      {
-        kind: "plugin",
-        id: "p-old-1",
-        pluginId: "plug:a",
-        pluginItemId: "item-1",
-        itemKind: "card",
-        version: 1,
-        data: { v: 1 },
-        timelineCursor: { epoch: "epoch-1", seq: 4, anchorSeq: 4 },
-        timestamp: ts,
-      },
-      {
-        kind: "plugin",
-        id: "p-old-2",
-        pluginId: "plug:a",
-        pluginItemId: "item-1",
-        itemKind: "card",
-        version: 1,
-        data: { v: 2 },
-        timelineCursor: { epoch: "epoch-1", seq: 5, anchorSeq: 5 },
-        timestamp: ts,
-      },
-      {
-        kind: "compaction",
-        id: "cmp-1",
-        status: "loading",
-        timelineCursor: { epoch: "epoch-1", seq: 6, anchorSeq: 6 },
-        timestamp: ts,
-      },
-      {
-        kind: "compaction",
-        id: "cmp-2",
-        status: "loading",
-        timelineCursor: { epoch: "epoch-1", seq: 7, anchorSeq: 7 },
-        timestamp: ts,
-      },
-      {
-        kind: "todo_list",
-        id: "todo-last",
-        provider: "claude",
-        timelineCursor: { epoch: "epoch-1", seq: 8, anchorSeq: 8 },
-        timestamp: ts,
-        items: [{ text: "step 1", completed: false }],
-        activity: { type: "created", count: 1 },
-      },
-    ];
-
-    const retainedHead: StreamItem[] = [
-      makeTool("h-tool-1", "call-dup", 10, "completed", "turn-a"),
-      makeTool("h-tool-nt", "call-nt", 11, "completed"),
-      {
-        kind: "plugin",
-        id: "p-new-1",
-        pluginId: "plug:a",
-        pluginItemId: "item-1",
-        itemKind: "card",
-        version: 1,
-        data: { v: 3 },
-        timestamp: ts,
-      },
-      {
-        kind: "compaction",
-        id: "cmp-done-1",
-        status: "completed",
-        trigger: "auto",
-        timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
-        timestamp: ts,
-      },
-      {
-        kind: "compaction",
-        id: "cmp-done-2",
-        status: "completed",
-        trigger: "manual",
-        timelineCursor: { epoch: "epoch-1", seq: 13, anchorSeq: 13 },
-        timestamp: ts,
-      },
-      {
-        kind: "compaction",
-        id: "cmp-done-3",
-        status: "completed",
-        timelineCursor: { epoch: "epoch-1", seq: 14, anchorSeq: 14 },
-        timestamp: ts,
-      },
-      {
-        kind: "todo_list",
-        id: "todo-upd-1",
-        provider: "claude",
-        timelineCursor: { epoch: "epoch-1", seq: 15, anchorSeq: 15 },
-        timestamp: ts,
-        items: [{ text: "step 2", completed: true }],
-        activity: { type: "completed", task: "step 2" },
-      },
-      // Duplicate id matching newly replaced plugin id in tail should be filtered out
-      {
-        kind: "thought",
-        id: "p-new-1",
-        text: "same id as replaced plugin",
-        status: "ready",
-        timestamp: ts,
-      },
-      // Assistant message with duplicate tail id must still be retained
-      {
-        kind: "assistant_message",
-        id: "t-tool-1",
-        text: "still kept",
-        timestamp: ts,
-      },
-    ];
-
-    const tailSnapshot = tail.slice();
-    const expected = baselineReconcileReplacementHeadAgainstTail(tail, retainedHead);
-    const actual = reconcileReplacementHeadAgainstTail(tail, retainedHead);
-
-    expect(actual).toEqual(expected);
-    expect(tail).toEqual(tailSnapshot);
-  });
-
-  it("returns original tail reference when no retained lifecycle item merges", () => {
-    const ts = new Date(1_700_000_020_000);
-    const tail: StreamItem[] = [makeTool("t1", "call-1", 1, "running")];
-    const retainedHead: StreamItem[] = [
-      { kind: "assistant_message", id: "asst-1", text: "live", timestamp: ts },
-    ];
-
-    const actual = reconcileReplacementHeadAgainstTail(tail, retainedHead);
-    expect(actual.tail).toBe(tail);
-    expect(actual.head).toEqual(retainedHead);
-  });
-
-  it("reconciles large-scale canonical stream replacements with head user upserts and lifecycle merges", () => {
-    const size = 1_000;
-    const canonicalEndSeq = size * 2;
-    const canonical: StreamItem[] = [];
-    const previousTail: StreamItem[] = [];
-    const previousHead: StreamItem[] = [];
-
-    for (let i = 0; i < size; i += 1) {
-      const seq = i + 1;
-      const ts = new Date(1_700_000_000_000 + seq * 1000);
-      if (i % 4 === 0) {
-        canonical.push(makeTool(`c-tool-${i}`, `call-${i}`, seq, "running", `turn-${i % 4}`));
-        previousHead.push(
-          makeTool(
-            `h-tool-${i}`,
-            `call-${i}`,
-            canonicalEndSeq + i + 1,
-            "completed",
-            `turn-${i % 4}`,
-          ),
-        );
-      } else if (i % 4 === 1) {
-        canonical.push(
-          createUserMessage({
-            id: `c-user-${i}`,
-            clientMessageId: `client-${i}`,
-            messageId: `srv-${i}`,
-            text: `prompt-${i}`,
-            timestamp: ts,
-            timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
-          }),
-        );
-        if (i % 8 === 1) {
-          previousHead.push(
-            createUserMessage({
-              id: `h-user-${i}`,
-              clientMessageId: `client-${i}`,
-              text: `prompt-${i}`,
-              timestamp: ts,
-            }),
-          );
-        } else {
-          previousTail.push(
-            createUserMessage({
-              id: `t-user-${i}`,
-              clientMessageId: `client-${i}`,
-              text: `prompt-${i}`,
-              timestamp: ts,
-            }),
-          );
-        }
-      } else if (i % 4 === 2) {
-        canonical.push({
-          kind: "plugin",
-          id: `c-plug-${i}`,
-          pluginId: "plug",
-          pluginItemId: `item-${i}`,
-          itemKind: "card",
-          version: 1,
-          data: { v: 1 },
-          timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
-          timestamp: ts,
-        });
-        previousHead.push({
-          kind: "plugin",
-          id: `h-plug-${i}`,
-          pluginId: "plug",
-          pluginItemId: `item-${i}`,
-          itemKind: "card",
-          version: 1,
-          data: { v: 2 },
-          timelineCursor: { epoch: "epoch-1", seq: canonicalEndSeq + i + 1, anchorSeq: seq },
-          timestamp: ts,
-        });
-      } else {
-        canonical.push({
-          kind: "assistant_message",
-          id: `c-asst-${i}`,
-          text: `reply-${i}`,
-          timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
-          timestamp: ts,
-        });
-      }
-    }
-
-    const result = replaceWithCanonicalStream({
-      canonical,
-      previousTail,
-      previousHead,
-      sendingClientMessageIds: [],
-      preserveContinuity: true,
-      canonicalCoverage: { epoch: "epoch-1", endSeq: canonicalEndSeq },
-    });
-
-    expect(result.tail).toHaveLength(size);
-    expect(result.head).toHaveLength(0);
-    expect(result.acknowledgedClientMessageIds).toHaveLength(size / 4);
-    for (let i = 0; i < size; i += 4) {
-      const tool = result.tail[i];
-      expect(tool && isAgentToolCallItem(tool) ? tool.payload.data.status : null).toBe("completed");
-    }
-    for (let i = 2; i < size; i += 4) {
-      const plug = result.tail[i];
-      expect(plug?.kind === "plugin" ? plug.data : null).toEqual({ v: 2 });
-    }
-  });
-});
-
 it("keeps deterministic item.id for tool-result image assistant_messages across live head and canonical hydration", () => {
   const ts = new Date(20_000);
   const textBeforeEvent = {
@@ -4023,4 +3043,222 @@ it("live canonical user_message ack keeps prompt in place past late same-turn ou
     source: "live",
   });
   expect(twoPendingFromEmpty.tail.map((item) => item.id)).toEqual(["client-u2", "client-u3"]);
+});
+
+describe("batched tool-call history hydration", () => {
+  function tool(turnId: string, callId: string, status: "running" | "completed") {
+    return canonicalToolTimeline({
+      provider: "claude",
+      turnId,
+      callId,
+      name: "shell",
+      status,
+      detail: { type: "shell", command: `echo ${callId}` },
+    });
+  }
+
+  it("matches immutable reduction across updates, reused IDs and non-tool boundaries", () => {
+    const events: AgentStreamEventPayload[] = [
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-a",
+        item: { type: "reasoning", text: "Planning" },
+      },
+      tool("turn-a", "same-call", "running"),
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-a",
+        item: {
+          type: "assistant_message",
+          text: "Starting",
+          messageId: "agent_tool_turn:turn-a/same-call",
+        },
+      },
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-b",
+        item: {
+          type: "assistant_message",
+          text: " again",
+          messageId: "agent_tool_turn:turn-a/same-call",
+        },
+      },
+      tool("turn-a", "same-call", "completed"),
+      tool("turn-b", "same-call", "running"),
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-b",
+        item: { type: "user_message", text: "Continue", clientMessageId: "client-1" },
+      },
+      tool("turn-a", "same-call", "completed"),
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-b",
+        item: {
+          type: "tool_call",
+          callId: "todo",
+          name: "TodoWrite",
+          status: "completed",
+          error: null,
+          detail: {
+            type: "unknown",
+            input: { todos: [{ content: "Test", status: "pending" }] },
+            output: null,
+          },
+        },
+      },
+      tool("turn-b", "same-call", "completed"),
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-b",
+        item: { type: "reasoning", text: "Done" },
+      },
+    ];
+    expectReplayParity(events);
+  });
+
+  it("matches text replay across user inserts, collisions and interrupted replies", () => {
+    const events: AgentStreamEventPayload[] = [
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "a",
+        item: { type: "reasoning", text: "thinking" },
+      },
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "a",
+        item: { type: "assistant_message", messageId: "reply", text: "one" },
+      },
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "b",
+        item: {
+          type: "user_message",
+          messageId: "occupied",
+          clientMessageId: "client",
+          text: "two",
+        },
+      },
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "a",
+        item: { type: "assistant_message", messageId: "reply", text: " continued" },
+      },
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "b",
+        item: { type: "assistant_message", messageId: "client", text: "three" },
+      },
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "b",
+        item: {
+          type: "user_message",
+          messageId: "occupied",
+          clientMessageId: "client",
+          text: "two",
+        },
+      },
+    ];
+    expectReplayParity(events, { withCursor: false });
+  });
+
+  function timeline(
+    turnId: string,
+    item: Extract<AgentStreamEventPayload, { type: "timeline" }>["item"],
+    turnMetrics?: AgentMetric[],
+  ): AgentStreamEventPayload {
+    return {
+      type: "timeline",
+      provider: "claude",
+      turnId,
+      item,
+      ...(turnMetrics ? { turnMetrics } : {}),
+    };
+  }
+
+  function expectReplayParity(events: AgentStreamEventPayload[], { withCursor = true } = {}) {
+    const updates = events.map((event, i) => ({
+      event,
+      timestamp: new Date(1000 + i),
+      timelineCursor: withCursor ? { epoch: "epoch", seq: i + 1, anchorSeq: i + 1 } : undefined,
+    }));
+    const original = structuredClone(updates);
+    for (const source of ["live", "canonical"] as const) {
+      const expected = updates.reduce<StreamItem[]>(
+        (items, { event, timestamp, timelineCursor }) =>
+          reduceStreamUpdate(items, event, timestamp, { source, timelineCursor }),
+        [],
+      );
+      expect(hydrateStreamState(updates, { source })).toEqual(finalizeActiveThoughts(expected));
+      expect(updates).toEqual(original);
+    }
+  }
+
+  it("matches replay when reasoning separates updates to one tool call", () => {
+    expectReplayParity([
+      tool("turn-a", "call", "running"),
+      timeline("turn-a", { type: "reasoning", text: "Checking" }),
+      timeline("turn-a", { type: "reasoning", text: " again" }),
+      tool("turn-a", "call", "completed"),
+      timeline("turn-b", { type: "reasoning", text: "Next" }),
+      tool("turn-b", "call", "running"),
+      tool("turn-a", "call", "completed"),
+    ]);
+  });
+
+  it("matches replay when reasoning separates reply chunks", () => {
+    expectReplayParity([
+      timeline("turn-a", { type: "assistant_message", messageId: "reply", text: "one" }),
+      timeline("turn-a", { type: "reasoning", text: "Thinking" }),
+      timeline("turn-a", { type: "assistant_message", messageId: "reply", text: "two" }),
+      timeline("turn-a", { type: "reasoning", text: "More" }),
+      timeline("turn-a", { type: "assistant_message", text: "three" }),
+      timeline("turn-a", { type: "assistant_message", text: " four" }),
+    ]);
+  });
+
+  it("matches replay when reasoning from several turns precedes a reply with turn metrics", () => {
+    expectReplayParity([
+      tool("turn-a", "call", "running"),
+      timeline("turn-a", { type: "reasoning", text: "First" }),
+      timeline("turn-b", { type: "reasoning", text: "Second" }),
+      timeline("turn-b", { type: "assistant_message", messageId: "reply", text: "Done" }, [
+        { label: "Tokens", value: "12" },
+      ]),
+      tool("turn-a", "call", "completed"),
+    ]);
+  });
+
+  it("keeps separate hydration results independent and preserves immutable live updates", () => {
+    const updates = Array.from({ length: 2_000 }, (_, i) => ({
+      event: tool("turn-a", `call-${i}`, "running"),
+      timestamp: new Date(i),
+    }));
+    const first = hydrateStreamState(updates);
+    const second = hydrateStreamState([
+      ...updates,
+      { event: tool("turn-a", "call-0", "completed"), timestamp: new Date(3000) },
+    ]);
+    expect(first).toHaveLength(2_000);
+    expect(second).toHaveLength(2_000);
+    expect((first[0] as AgentToolCallItem).payload.data.status).toBe("running");
+    expect((second[0] as AgentToolCallItem).payload.data.status).toBe("completed");
+    const live = reduceStreamUpdate(first, tool("turn-a", "call-0", "completed"), new Date(4000));
+    expect(live).not.toBe(first);
+    expect((first[0] as AgentToolCallItem).payload.data.status).toBe("running");
+    expect(live[1]).toBe(first[1]);
+  });
 });

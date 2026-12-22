@@ -1,4 +1,5 @@
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import { isSettingsPathname } from "@/utils/host-routes";
 import { createStore } from "zustand/vanilla";
 
 interface SettingsRouteEntry {
@@ -70,9 +71,8 @@ export function createSettingsPresentation() {
     };
   }
 
-  function enterRoute({ key, pathname }: SettingsRouteEntry, workspaceServerId: string | null) {
-    const isSettings = pathname === "/settings" || pathname.startsWith("/settings/");
-    if (!isSettings) {
+  function enterRoute(entry: SettingsRouteEntry | null, workspaceServerId: string | null) {
+    if (!entry || !isSettingsPathname(entry.pathname)) {
       clearSidebarVisit();
       sidebarOffset = 0;
       sidebarOwner = null;
@@ -80,6 +80,7 @@ export function createSettingsPresentation() {
       enteredRoutes.clear();
       return;
     }
+    const { key, pathname } = entry;
     // A retained route returning through Back must not replay its old host intent.
     if (enteredRoutes.get(key) === pathname) return;
     const isNewVisit = !inSettings;

@@ -260,6 +260,30 @@ const CASES = [
     native: path.join(APP_DIR, "src/git/diff-document/surface.native.tsx"),
     web: path.join(APP_DIR, "src/git/diff-document/surface.web.tsx"),
   },
+  {
+    label: "zoomable viewport",
+    origin: path.join(APP_DIR, "src/components/zoomable-viewport/image.tsx"),
+    specifier: "./index",
+    gpui: path.join(APP_DIR, "src/components/zoomable-viewport/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/zoomable-viewport/index.tsx"),
+    web: path.join(APP_DIR, "src/components/zoomable-viewport/index.web.tsx"),
+  },
+  {
+    label: "file drop zone",
+    origin: path.join(APP_DIR, "src/panels/agent-panel.tsx"),
+    specifier: "../components/file-drop/file-drop-zone",
+    gpui: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.tsx"),
+    web: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.tsx"),
+  },
+  {
+    label: "read desktop file bytes",
+    origin: path.join(APP_DIR, "src/attachments/selected-file.ts"),
+    specifier: "./read-desktop-file-bytes",
+    gpui: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.gpui.ts"),
+    native: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.ts"),
+    web: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -304,6 +328,10 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/components/desktop/caption-button",
         path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
+      ],
+      [
+        "@/components/file-drop/file-drop-zone",
+        path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
       ],
     ] as const) {
       const ctx = createResolutionContext(
@@ -363,15 +391,14 @@ describe("GPUI Metro platform rule", () => {
     }
   });
 
-  test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
+  function walkGpuiImportGraph(entry: string) {
     const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
     const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
       resolve: (...args: unknown[]) => unknown;
     };
-    const entry = path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx");
     const sourceRoot = path.join(APP_DIR, "src") + path.sep;
     const visited = new Set<string>();
-    const bareSpecifiers = new Set<string>();
+    const bareImports: Array<{ origin: string; specifier: string }> = [];
     const pending = [entry];
     while (pending.length > 0) {
       const file = pending.pop()!;
@@ -380,7 +407,7 @@ describe("GPUI Metro platform rule", () => {
       const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
       for (const { fileName: specifier } of importedFiles) {
         if (!specifier.startsWith(".") && !specifier.startsWith("@/")) {
-          bareSpecifiers.add(specifier);
+          bareImports.push({ origin: file, specifier });
           continue;
         }
         const ctx = createResolutionContext(file, config.resolver.sourceExts, true, resolver);
@@ -390,11 +417,44 @@ describe("GPUI Metro platform rule", () => {
         }
       }
     }
+    return {
+      visited,
+      bareImports,
+      resolve(origin: string, specifier: string) {
+        const ctx = createResolutionContext(origin, config.resolver.sourceExts, true, resolver);
+        return config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+      },
+    };
+  }
+
+  test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
+    const { visited, bareImports } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx"),
+    );
 
     expect(visited.size).toBeGreaterThan(1);
-    expect([...bareSpecifiers].filter((name) => name.includes("react-native-skia"))).toEqual([]);
+    expect(
+      bareImports
+        .map((entry) => entry.specifier)
+        .filter((name) => name.includes("react-native-skia")),
+    ).toEqual([]);
     expect(
       [...visited].filter((file) => /diff-document[\\/](text|paint)\.native\./.test(file)),
     ).toEqual([]);
+  });
+
+  test("the GPUI AttachmentLightbox import graph resolves expo-image to the GPUI adapter", () => {
+    const graph = walkGpuiImportGraph(path.join(APP_DIR, "src/components/attachment-lightbox.tsx"));
+    const expoImageResolutions = graph.bareImports
+      .filter((entry) => entry.specifier === "expo-image")
+      .map((entry) => graph.resolve(entry.origin, entry.specifier));
+
+    expect(expoImageResolutions.length).toBeGreaterThanOrEqual(1);
+    for (const resolved of expoImageResolutions) {
+      expect(resolved).toBe(path.join(GPUI_DIR, "adapters/expo-image.js"));
+    }
+    expect(
+      graph.visited.has(path.join(APP_DIR, "src/components/zoomable-viewport/index.gpui.tsx")),
+    ).toBe(true);
   });
 });

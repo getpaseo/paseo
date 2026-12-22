@@ -1,8 +1,10 @@
 import { beforeEach, afterEach, describe, expect, test } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync, existsSync, realpathSync } from "fs";
-import { tmpdir } from "os";
+import { writeFileSync, existsSync, realpathSync } from "fs";
 import path from "path";
 import { execSync } from "child_process";
+
+import { createGitFixture } from "../../test-utils/git-fixture.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 
 import {
   createDaemonTestContext,
@@ -47,10 +49,6 @@ function createLegacyWorktreeForTest(
 const CODEX_TEST_MODEL = "gpt-5.4-mini";
 const CODEX_TEST_THINKING_OPTION_ID = "low";
 
-function tmpCwd(prefix: string): string {
-  return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
-}
-
 function hasGitHubCliAuth(): boolean {
   try {
     execSync("gh auth status -h github.com", { stdio: "pipe" });
@@ -61,24 +59,6 @@ function hasGitHubCliAuth(): boolean {
 }
 
 const testWithGitHubCliAuth = hasGitHubCliAuth() ? test : test.skip;
-
-function initGitRepo(repoDir: string): void {
-  execSync("git init -b main", { cwd: repoDir, stdio: "pipe" });
-  execSync("git config user.email 'paseo-test@example.com'", {
-    cwd: repoDir,
-    stdio: "pipe",
-  });
-  execSync("git config user.name 'Paseo Test'", {
-    cwd: repoDir,
-    stdio: "pipe",
-  });
-  writeFileSync(path.join(repoDir, "README.md"), "init\n");
-  execSync("git add README.md", { cwd: repoDir, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd: repoDir,
-    stdio: "pipe",
-  });
-}
 
 function getGhLogin(): string {
   return execSync("gh api user --jq .login", { stdio: "pipe" }).toString().trim();
@@ -119,13 +99,12 @@ describe("daemon checkout ship loop", () => {
   testWithGitHubCliAuth(
     "runs the full checkout ship loop via checkout RPCs",
     async () => {
-      const repoDir = tmpCwd("checkout-ship-");
+      const fixture = await createGitFixture();
+      const repoDir = fixture.dir;
       let repoFullName: string | null = null;
       let agentId: string | null = null;
 
       try {
-        initGitRepo(repoDir);
-
         const owner = getGhLogin();
         const repoName = createTempGithubRepoName("checkout-ship");
         repoFullName = `${owner}/${repoName}`;
@@ -275,24 +254,17 @@ describe("daemon checkout ship loop", () => {
           await ctx.client.deleteAgent(agentId).catch(() => undefined);
         }
         deleteRepoBestEffort(repoFullName);
-        rmSync(repoDir, { recursive: true, force: true });
       }
     },
     180000,
   );
 
   test("merge-from-base and push RPCs work with a local origin remote", async () => {
-    const repoDir = tmpCwd("checkout-merge-from-base-");
+    const fixture = await createGitFixture({ withRemote: true });
+    const repoDir = fixture.dir;
     let agentId: string | null = null;
 
     try {
-      initGitRepo(repoDir);
-
-      const remoteDir = path.join(repoDir, "remote.git");
-      execSync(`git init --bare -b main ${remoteDir}`, { stdio: "pipe" });
-      execSync(`git remote add origin ${remoteDir}`, { cwd: repoDir, stdio: "pipe" });
-      execSync("git push -u origin main", { cwd: repoDir, stdio: "pipe" });
-
       const worktree = await createLegacyWorktreeForTest({
         branchName: "merge-from-base",
         cwd: repoDir,
@@ -358,12 +330,11 @@ describe("daemon checkout ship loop", () => {
       if (agentId) {
         await ctx.client.deleteAgent(agentId).catch(() => undefined);
       }
-      rmSync(repoDir, { recursive: true, force: true });
     }
   }, 90000);
 
   test("checkout RPCs return NOT_GIT_REPO for non-git directories", async () => {
-    const cwd = tmpCwd("checkout-ship-non-git-");
+    const cwd = createTempDirSync("checkout-ship-non-git-");
     let agentId: string | null = null;
 
     try {
@@ -393,7 +364,6 @@ describe("daemon checkout ship loop", () => {
       if (agentId) {
         await ctx.client.deleteAgent(agentId).catch(() => undefined);
       }
-      rmSync(cwd, { recursive: true, force: true });
     }
   }, 60000);
 });

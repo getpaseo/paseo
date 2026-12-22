@@ -76,6 +76,7 @@ export const EnrichedMarkdownText = ({
   containerStyle,
   onLinkPress,
   onLinkLongPress,
+  onLinkContextMenu,
   onImagePress,
   onTaskListItemPress,
   enableTaskListItemToggle = true,
@@ -223,6 +224,20 @@ export const EnrichedMarkdownText = ({
       url
     });
   }, [onLinkLongPress]);
+  const handleLinkContextMenu = useCallback(e => {
+    const {
+      url,
+      sourceType,
+      pageX,
+      pageY
+    } = e.nativeEvent;
+    onLinkContextMenu?.({
+      url,
+      sourceType: sourceType,
+      pageX,
+      pageY
+    });
+  }, [onLinkContextMenu]);
   const handleImagePress = useCallback(e => {
     const {
       url,
@@ -308,6 +323,7 @@ export const EnrichedMarkdownText = ({
     markdownStyle: normalizedStyle,
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
+    onLinkContextMenu: handleLinkContextMenu,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
     onTaskListItemPress: handleTaskListItemPress,

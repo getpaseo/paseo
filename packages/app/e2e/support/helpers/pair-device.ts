@@ -608,9 +608,9 @@ export async function chooseSomeoneElseAsCollaborator(page: Page, name: string):
   await page.getByRole("button", { name: "Collaborator", exact: true }).click();
 }
 
-/** Protection is off on the host, so the address being shared admits anyone as an owner. */
+/** Access control is off on the host, so the address being shared admits anyone as an owner. */
 export async function expectOpenRouteWarning(page: Page): Promise<void> {
-  await expect(page.getByText(/^Protection is off\. Anyone with this address/)).toBeVisible();
+  await expect(page.getByText(/^Access control is off\. Anyone with this address/)).toBeVisible();
 }
 
 /** A created invite waits under Shared access, by the name it was made for. */
