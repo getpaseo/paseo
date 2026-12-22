@@ -205,6 +205,14 @@ async function startAgentRunWithPluginRecovery(
   }
 }
 
+/** How message delivery learns that a turn was stopped, and tells that a prompt got through. */
+export function agentTakeoverHooks(agentManager: AgentManager) {
+  return {
+    onStop: (notify: (agentId: string) => void) => agentManager.onStop(notify),
+    onPrompt: (agentId: string) => agentManager.supersedePendingResume(agentId),
+  };
+}
+
 export async function startAgentRun(
   agentManager: AgentRunController,
   agentId: string,

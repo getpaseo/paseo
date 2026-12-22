@@ -409,6 +409,7 @@ function resolveSessionAgentDeps(options: SessionForTestOptions): {
         getAgentWaitingOn: () => 0,
         getAgentLocalWaitingOn: () => 0,
         subscribe: vi.fn(() => () => {}),
+        stopPendingResume: async () => {},
         ...options.agentManager,
       }),
     agentStorage:

@@ -1,7 +1,7 @@
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
-import { createRestartRecovery } from "./agent/restart-recovery/index.js";
-import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
+import { createAgentRestartRecovery } from "./agent/restart-recovery/index.js";
+import { unarchiveAgentState } from "./agent/agent-prompt.js";
 import { createChangeRequestWatches } from "./agent/change-request-watches/index.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
@@ -1351,31 +1351,18 @@ async function assemblePaseoDaemon({
   );
 
   await agentStorage.initialize();
-  const restartRecovery = createRestartRecovery({
-    storage: agentStorage,
+  const restartRecovery = createAgentRestartRecovery({
+    agentManager,
+    agentStorage,
+    agentMessages: () => wsServer?.agentMessages,
     settings: () => ({
       enabled: daemonConfigStore.get().resumeOnStartup === true,
       prompt: daemonConfigStore.get().resumePrompt ?? "Resume working.",
     }),
     eligible: async (record) =>
       !record.workspaceId || !(await workspaceRegistry?.get(record.workspaceId))?.archivedAt,
-    dispatch: (agentId, prompt) => {
-      if (!wsServer) throw new Error("Daemon is not accepting agent messages");
-      return sendPromptToAgent({
-        agentMessages: wsServer.agentMessages,
-        agentId,
-        prompt,
-        agentManager,
-        agentStorage,
-        logger,
-        unarchive: false,
-        resumesTurn: true,
-        idleOnly: true,
-      });
-    },
-    report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
+    logger,
   });
-  agentManager.setPendingResumes(restartRecovery);
   await restartRecovery.prepareStartup();
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   await bootstrapWorkspaceRegistries({

@@ -277,7 +277,7 @@ type ScheduleAgentManager = Pick<
     | "waitForAgentEvent"
     | "setDaemonBackgroundWork"
     | "removeDaemonBackgroundWork"
-    | "cancelPendingResume"
+    | "supersedePendingResume"
   >;
 
 interface ScheduleWorkspaceCreateInput {
@@ -1066,7 +1066,6 @@ export class ScheduleService {
         throw new ScheduleTargetGoneError(`Agent ${schedule.target.agentId} is archived`);
       }
 
-      await this.agentManager.cancelPendingResume(schedule.target.agentId);
       const caller = defaultScheduleCaller(schedule.id);
       const agent = await ensureAgentLoaded(schedule.target.agentId, {
         agentManager: this.agentManager,
@@ -1082,6 +1081,7 @@ export class ScheduleService {
         activeTurnBehavior: "steer",
         caller,
       });
+      this.agentManager.supersedePendingResume(agent.id);
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,
       });

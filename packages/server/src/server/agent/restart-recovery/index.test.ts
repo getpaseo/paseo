@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { AgentStorage, parseStoredAgentRecord } from "../agent-storage.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestAgentMessages } from "../../test-utils/agent-messages.js";
+import { createMemoryAgentMessageQueueStore } from "../agent-messages/index.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 import { ensureAgentLoaded } from "../agent-loading.js";
 import { AgentManager } from "../agent-manager.js";
@@ -17,7 +18,7 @@ import {
   closeAgentCommand,
 } from "../lifecycle-command.js";
 import { readPersistedConfig } from "../../persisted-config.js";
-import { createRestartRecovery } from "./index.js";
+import { createAgentRestartRecovery, createRestartRecovery } from "./index.js";
 
 test("recovery saves intent before normalization, clears before dispatch, and resumes each agent independently", async () => {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
@@ -326,6 +327,93 @@ test("stuck providers give up their slots without giving them up twice", async (
   recovery.close();
 });
 
+test("requests that arrive after shutdown began leave queued resumes for the next start", async () => {
+  const storage = await seedRunningAgents(["first", "second", "third"]);
+  const held = heldDispatches();
+  const recovery = createRecovery(storage, held.dispatch, { concurrency: 1 });
+  await recovery.prepareStartup();
+  recovery.resumePending();
+  const signal = new AbortController().signal;
+  const second = recovery.waitForResume("second", signal);
+  const third = recovery.waitForResume("third", signal);
+
+  recovery.close();
+
+  expect(recovery.cancelPending("second")).toBeNull();
+  recovery.supersedePending("third");
+  expect(await isPending(second)).toBe(true);
+  expect(await isPending(third)).toBe(true);
+  expect((await storage.get("second"))?.resumeOnStartup).toBe(true);
+});
+
+test("a daemon that is already closing starts no resumes", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const storage = await seedRunningAgents(["first"]);
+  const held = heldDispatches();
+  const recovery = createRecovery(storage, held.dispatch);
+  await recovery.prepareStartup();
+
+  recovery.close();
+  recovery.resumePending();
+  await drainQueued();
+
+  expect(held.started).toEqual([]);
+  expect(vi.getTimerCount()).toBe(0);
+  expect((await storage.get("first"))?.resumeOnStartup).toBe(true);
+});
+
+test("a second stop of a queued agent waits for the first to be stored", async () => {
+  const storage = await seedRunningAgents(["first", "second"]);
+  const recovery = createRecovery(storage, heldDispatches().dispatch, { concurrency: 1 });
+  await recovery.prepareStartup();
+
+  const first = recovery.cancelPending("second");
+  const again = recovery.cancelPending("second");
+
+  expect(again).not.toBeNull();
+  await again;
+  expect((await storage.get("second"))?.resumeOnStartup).toBe(false);
+  await first;
+});
+
+test("cancelling a queued resume keeps a change still being written to the record", async () => {
+  const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  let finishWrite!: () => void;
+  const written = new Promise<void>((resolve) => {
+    finishWrite = resolve;
+  });
+  const storage = new AgentStorage(root, createTestLogger(), {
+    writeRecord: async (_path, record) => {
+      if (record.title === "Renamed") await written;
+    },
+  });
+  await storage.upsert(
+    parseStoredAgentRecord({
+      id: "agent",
+      lastStatus: "running",
+      provider: "codex",
+      cwd: root,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }),
+  );
+  const recovery = createRecovery(storage, heldDispatches().dispatch);
+  await recovery.prepareStartup();
+  const renamed = storage.setTitle("agent", "Renamed");
+  await drainQueued();
+
+  const cancelled = recovery.cancelPending("agent");
+  await drainQueued();
+  finishWrite();
+  await Promise.all([renamed, cancelled]);
+
+  expect(await storage.get("agent")).toMatchObject({ title: "Renamed", resumeOnStartup: false });
+});
+
 test("a caller can stop waiting on a queued resume", async () => {
   const storage = await seedRunningAgents(["first", "second"]);
   const held = heldDispatches();
@@ -354,10 +442,11 @@ test("rejects a slot lease a timer cannot honour", async () => {
 });
 
 /**
- * A restarted daemon with two interrupted agents and one resume slot, wired as bootstrap wires
- * it. "blocker" holds the slot so "queued" is still waiting.
+ * A restarted daemon with two interrupted agents and one resume slot, recovered the way the
+ * daemon does it. "blocker" holds the slot so "queued" is still waiting.
+ * `restoredMessage` is one "queued" had not received when the daemon stopped.
  */
-async function restartWithQueuedAgent() {
+async function restartWithQueuedAgent(options: { restoredMessage?: string } = {}) {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
   const logger = createTestLogger();
   const agentStorage = new AgentStorage(join(root, "agents"), logger);
@@ -366,53 +455,70 @@ async function restartWithQueuedAgent() {
     registry: agentStorage,
     logger,
   });
-  const blocker = await previous.createAgent({ provider: "codex", cwd: root }, undefined, {
-    workspaceId: undefined,
-  });
-  const queued = await previous.createAgent({ provider: "codex", cwd: root }, undefined, {
-    workspaceId: undefined,
-  });
+  // The provider only learns an agent's directory, so each agent gets its own.
+  const createIn = async (name: string) => {
+    const cwd = join(root, name);
+    await mkdir(cwd);
+    return previous.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+  };
+  const blocker = await createIn("blocker");
+  const queued = await createIn("queued");
   for (const id of [blocker.id, queued.id]) {
     await previous.closeAgent(id);
     await agentStorage.upsert({ ...(await agentStorage.get(id))!, lastStatus: "running" });
   }
 
+  // The agents whose provider was actually given the resume prompt.
+  const resumed: string[] = [];
   const agentManager = new AgentManager({
-    clients: createTestAgentClients(),
+    clients: createTestAgentClients({
+      onStartTurn: (prompt, config) => {
+        if (prompt !== "Resume working.") return;
+        resumed.push(config.cwd === blocker.cwd ? blocker.id : queued.id);
+      },
+    }),
     registry: agentStorage,
     logger,
   });
-  const agentMessages = createTestAgentMessages({ agentManager, agentStorage, logger });
-  const resumed: string[] = [];
+  const store = createMemoryAgentMessageQueueStore();
+  if (options.restoredMessage) {
+    await store.enqueue({
+      id: "restored",
+      recipientId: queued.id,
+      enqueuedAt: new Date().toISOString(),
+      text: options.restoredMessage,
+      attachments: [],
+      source: null,
+      unarchive: true,
+      clearPendingPermissions: false,
+      urgency: null,
+      held: false,
+    });
+  }
+  const agentMessages = createTestAgentMessages({ agentManager, agentStorage, logger, store });
+  let holding = false;
   let releaseBlocker!: () => void;
   const blocked = new Promise<void>((resolve) => {
     releaseBlocker = resolve;
   });
-  const recovery = createRestartRecovery({
-    storage: agentStorage,
+  const recovery = createAgentRestartRecovery({
+    agentManager,
+    agentStorage,
+    agentMessages: () => agentMessages,
+    logger,
     settings: () => ({ enabled: true, prompt: "Resume working." }),
-    eligible: async () => true,
-    dispatch: async (agentId, prompt) => {
-      if (agentId === blocker.id) await blocked;
-      await sendPromptToAgent({
-        agentMessages,
-        agentId,
-        prompt,
-        agentManager,
-        agentStorage,
-        logger,
-        unarchive: false,
-        resumesTurn: true,
-        idleOnly: true,
-      });
-      resumed.push(agentId);
-    },
-    report: (agentId, error) => {
-      throw new Error(`Resume of ${agentId} failed`, { cause: error });
+    eligible: async ({ id }) => {
+      // Only the resume itself waits; shutdown asks about eligibility again.
+      if (holding && id === blocker.id) {
+        holding = false;
+        await blocked;
+      }
+      return true;
     },
     concurrency: 1,
   });
-  agentManager.setPendingResumes(recovery);
   onTestFinished(async () => {
     recovery.close();
     await agentMessages.close();
@@ -424,8 +530,12 @@ async function restartWithQueuedAgent() {
   const stopped: string[] = [];
   agentManager.onStop((agentId) => stopped.push(agentId));
   await recovery.prepareStartup();
+  holding = true;
   recovery.resumePending();
   const signal = new AbortController().signal;
+  await agentMessages.start({
+    waitForResume: (id) => recovery.waitForResume(id, signal),
+  });
   const load = () =>
     ensureAgentLoaded(queued.id, { agentManager, agentStorage, logger, purpose: "interactive" });
   return {
@@ -442,10 +552,15 @@ async function restartWithQueuedAgent() {
     blockerId: blocker.id,
     queuedId: queued.id,
     dependencies: { agentManager, agentStorage, logger },
+    /** Run both resumes to the end of whatever turn they leave behind. */
     async drain() {
       releaseBlocker();
-      await recovery.waitForResume(blocker.id, signal);
-      await recovery.waitForResume(queued.id, signal);
+      for (const id of [blocker.id, queued.id]) {
+        await recovery.waitForResume(id, signal);
+        if (agentManager.getAgent(id)) {
+          await agentManager.waitForAgentEvent(id, { waitForActive: true });
+        }
+      }
     },
   };
 }
@@ -457,7 +572,7 @@ test("opening a queued agent does not lose its resume", async () => {
   expect((await daemon.agentStorage.get(daemon.queuedId))?.resumeOnStartup).toBe(false);
   await daemon.drain();
 
-  expect(daemon.resumed).toEqual([daemon.blockerId, daemon.queuedId]);
+  expect(daemon.resumed.sort()).toEqual([daemon.blockerId, daemon.queuedId].sort());
 });
 
 test("a queued agent opened before a clean shutdown still resumes on the next start", async () => {
@@ -525,6 +640,56 @@ test.each([
   expect(daemon.stopped).toEqual(stops ? [daemon.queuedId] : []);
 });
 
+test("Send now takes a queued agent over and releases what it had queued", async () => {
+  const daemon = await restartWithQueuedAgent({ restoredMessage: "Report from before" });
+
+  const result = await daemon.agentMessages.promote(daemon.queuedId, "restored", "interrupt");
+
+  expect(result.status).toBe("promoted");
+  if (result.status !== "promoted") return;
+  expect(await result.dispatched).toEqual(["restored"]);
+  await daemon.drain();
+  expect(daemon.resumed).toEqual([daemon.blockerId]);
+});
+
+test("an urgent message to a queued agent is sent, not held for the replaced resume", async () => {
+  const daemon = await restartWithQueuedAgent({ restoredMessage: "Report from before" });
+
+  const receipt = await daemon.agentMessages.enqueue({
+    recipientId: daemon.queuedId,
+    text: "Do this now",
+    activeTurnBehavior: "interrupt",
+  });
+
+  expect(receipt.status).toBe("dispatched");
+  await daemon.drain();
+  expect(daemon.resumed).toEqual([daemon.blockerId]);
+});
+
+test.each([
+  {
+    action: "archive",
+    act: (daemon: Awaited<ReturnType<typeof restartWithQueuedAgent>>) =>
+      archiveAgentCommand(daemon.dependencies, daemon.queuedId),
+  },
+  {
+    action: "archiving a stored record",
+    act: (daemon: Awaited<ReturnType<typeof restartWithQueuedAgent>>) =>
+      daemon.agentManager.archiveSnapshot(daemon.queuedId, new Date().toISOString()),
+  },
+])("$action counts a queued resume as unfinished work", async ({ act }) => {
+  const daemon = await restartWithQueuedAgent();
+  const archivedWhileActive: boolean[] = [];
+  daemon.agentManager.setAgentArchivedCallback((_agentId, context) => {
+    archivedWhileActive.push(context?.wasActive === true);
+  });
+
+  await act(daemon);
+
+  expect(archivedWhileActive).toEqual([true]);
+  await daemon.drain();
+});
+
 test("a daemon notice does not take a queued agent over from its resume", async () => {
   const daemon = await restartWithQueuedAgent();
   const notice = await daemon.agentMessages.enqueue({
@@ -537,21 +702,24 @@ test("a daemon notice does not take a queued agent over from its resume", async 
 
   await daemon.drain();
 
-  expect(daemon.resumed).toEqual([daemon.blockerId, daemon.queuedId]);
+  expect(daemon.resumed.sort()).toEqual([daemon.blockerId, daemon.queuedId].sort());
 });
 
 test("a resume leaves a turn the daemon started meanwhile running", async () => {
   const daemon = await restartWithQueuedAgent();
+  // The notice's turn asks for permission, so it stays running until the test ends.
   const notice = await daemon.agentMessages.enqueue({
     recipientId: daemon.queuedId,
-    text: "A child finished, now sleep",
+    text: 'A child finished, now run printf "ok" > permission.txt',
     source: { kind: "agent-notification", agentId: daemon.blockerId, event: "finished" },
     activeTurnBehavior: "interrupt",
   });
   await notice.dispatched;
-  expect(daemon.agentManager.hasInFlightRun(daemon.queuedId)).toBe(true);
+  const waiting = await daemon.agentManager.waitForAgentEvent(daemon.queuedId, {
+    waitForActive: true,
+  });
+  expect(waiting.permission).not.toBeNull();
 
-  // A failed resume is reported, and this suite's report throws.
   await daemon.drain();
 
   expect(daemon.resumed).toEqual([daemon.blockerId]);

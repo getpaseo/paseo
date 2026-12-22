@@ -289,8 +289,8 @@ interface Dependencies {
   hasPendingPermission?: (recipientId: string) => boolean;
   /** Notify when recipient state changes; admission still checks whether it is idle. */
   subscribe?: (listener: (recipientId: string) => void) => () => void;
-  /** A person or an agent sent the recipient a prompt. Daemon notices do not count. */
-  onPrompt?: (recipientId: string) => void;
+  /** The recipient accepted a person's or an agent's prompt. Daemon notices do not count. */
+  onPrompt?: (recipientId: string) => boolean;
   /** Notify before a recipient's turn is stopped with no prompt replacing it. */
   onStop?: (listener: (recipientId: string) => void) => () => void;
   /** Notify whenever a recipient no longer has a ready follow-up so a pending turn claim can release. */
@@ -1436,12 +1436,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (inbox.restoring) {
         return { kind: "restoring" };
       }
-      let resolveDone!: () => void;
-      const done = new Promise<void>((resolve) => {
-        resolveDone = resolve;
-      });
-      lineUp(item.recipientId, inbox, { onDone: resolveDone });
-      return { kind: "scheduled", done };
+      return { kind: "scheduled", done: lineUpAttempt(item.recipientId, inbox) };
     }
     if (!item.source) {
       // A non-agent queued message skips the coalescing quiet window: it starts a turn now if the
@@ -1694,9 +1689,31 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await Promise.all(writes);
   }
 
+  /**
+   * The recipient takes a new turn's request. A queue restored for after its restart resume
+   * stops waiting when the request replaces that resume, which the caller then sees at once.
+   */
+  function takeOver(recipientId: string): boolean {
+    if (!dependencies.onPrompt?.(recipientId)) return false;
+    const inbox = inboxes.get(recipientId);
+    if (inbox) inbox.restoring = false;
+    return true;
+  }
+
   /** Restart resumes and the daemon's own notices do not take the recipient over. */
-  function announcePrompt(recipientId: string, source: AgentPromptSource | undefined): void {
-    if (!source || source.kind === "agent-message") dependencies.onPrompt?.(recipientId);
+  function announcePrompt(
+    recipientId: string,
+    source: AgentPromptSource | null | undefined,
+  ): boolean {
+    if (source && source.kind !== "agent-message") return false;
+    return takeOver(recipientId);
+  }
+
+  /** Reserve the recipient's next queue step; resolves when that step is over. */
+  function lineUpAttempt(recipientId: string, inbox: Inbox): Promise<void> {
+    return new Promise<void>((resolve) => {
+      lineUp(recipientId, inbox, { onDone: resolve });
+    });
   }
 
   const isDispatched = (message: Admitted): boolean => message.receipt.status === "dispatched";
@@ -1864,10 +1881,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
     await item.saved;
     announceEnqueued(recipientId, id, item.source);
+    const replacedResume = announcePrompt(recipientId, item.source);
     if (isDispatched(item)) {
       return item.receipt;
     }
-    if (waitForImmediateAttempt && admitted.kind === "restoring") {
+    const inbox = inboxes.get(recipientId);
+    if (admitted.kind === "restoring" && replacedResume && inbox) {
+      // It was held for the resume it has just replaced, so it goes now.
+      const done = lineUpAttempt(recipientId, inbox);
+      if (waitForImmediateAttempt) startImmediateAttempt(item, done);
+    } else if (admitted.kind === "restoring" && waitForImmediateAttempt) {
       const receipt = queuedReceiptFor(item, {
         reason: "restoring",
         activeTurnBehavior: "queue",
@@ -1949,7 +1972,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       }
     },
     enqueue(message) {
-      announcePrompt(message.recipientId, message.source);
       return enqueueMessage(message);
     },
     async sendDirect<Result extends PromptDispatchResult>(
@@ -1966,7 +1988,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         }
       }
 
-      if (!direct.resumesTurn) announcePrompt(recipientId, direct.source);
       const stopsBefore = inboxes.get(recipientId)?.stops ?? 0;
       const stopped = () => (inboxes.get(recipientId)?.stops ?? 0) !== stopsBefore;
       const hasHeldMessages = (): boolean =>
@@ -2004,6 +2025,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             reject(error);
             return;
           }
+          if (!direct.resumesTurn) announcePrompt(recipientId, direct.source);
           resolve(result);
           const mayReopenHeld = !direct.resumesTurn && !isCommand(direct.prompt);
           if (mayReopenHeld && hasHeldMessages() && result.disposition === "turn_started") {
@@ -2051,7 +2073,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const result = await store.promote(recipientId, messageId, urgency);
       if (result.status !== "promoted") return { status: result.status };
       // Send now is a person asking for the turn, whoever wrote the message.
-      dependencies.onPrompt?.(recipientId);
+      takeOver(recipientId);
       const inbox = inboxes.get(recipientId);
       // A Stop that arrived during the write holds the queue it just released.
       if (!inbox || stopped()) {

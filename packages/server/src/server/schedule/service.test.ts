@@ -1004,10 +1004,12 @@ describe("ScheduleService", () => {
       workspaceId: undefined,
     });
     manager.setPendingResumes({
-      cancelPending(agentId) {
+      hasPending: () => true,
+      supersedePending(agentId) {
         takenOver.push(agentId);
-        return null;
+        return true;
       },
+      cancelPending: () => null,
     });
     const steerOrReplace = vi.spyOn(manager, "steerOrReplaceActiveTurn");
     const service = createScheduleService({

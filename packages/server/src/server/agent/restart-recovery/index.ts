@@ -1,5 +1,8 @@
 import pLimit from "p-limit";
-import { AgentTurnBusyError } from "../agent-prompt.js";
+import type { Logger } from "pino";
+import type { AgentManager } from "../agent-manager.js";
+import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import { AgentTurnBusyError, sendPromptToAgent } from "../agent-prompt.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
 
 const DEFAULT_CONCURRENCY = 4;
@@ -35,6 +38,46 @@ function createPendingResume(): PendingResume {
   return { sent: false, settled, settle };
 }
 
+interface AgentDependencies extends Pick<Dependencies, "settings" | "eligible" | "concurrency"> {
+  agentManager: AgentManager;
+  agentStorage: AgentStorage;
+  /** Undefined until the daemon accepts agent messages. */
+  agentMessages(): AgentMessageDelivery | undefined;
+  logger: Logger;
+}
+
+/** Recovery of the daemon's agents: a resume is a prompt that never replaces a running turn. */
+export function createAgentRestartRecovery({
+  agentManager,
+  agentStorage,
+  agentMessages,
+  logger,
+  ...options
+}: AgentDependencies) {
+  const recovery = createRestartRecovery({
+    ...options,
+    storage: agentStorage,
+    dispatch: (agentId, prompt) => {
+      const delivery = agentMessages();
+      if (!delivery) throw new Error("Daemon is not accepting agent messages");
+      return sendPromptToAgent({
+        agentMessages: delivery,
+        agentId,
+        prompt,
+        agentManager,
+        agentStorage,
+        logger,
+        unarchive: false,
+        resumesTurn: true,
+        idleOnly: true,
+      });
+    },
+    report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
+  });
+  agentManager.setPendingResumes(recovery);
+  return recovery;
+}
+
 export function createRestartRecovery(deps: Dependencies) {
   const slotLeaseMs = deps.slotLeaseMs ?? DEFAULT_SLOT_LEASE_MS;
   if (!(slotLeaseMs > 0 && slotLeaseMs <= MAX_TIMER_MS)) {
@@ -45,10 +88,18 @@ export function createRestartRecovery(deps: Dependencies) {
   // Candidates are chosen at startup. The intent is kept here because loading an agent that is
   // still waiting clears its flag on disk.
   const pending = new Map<string, PendingResume>();
+  // Cancellations still being stored, so a second Stop or archive waits for the same write.
+  const cancelling = new Map<string, Promise<void>>();
   let closed = false;
 
   const eligible = async (record: StoredAgentRecord) =>
     !record.archivedAt && !record.internal && !record.owner && (await deps.eligible(record));
+
+  /** The record with queued writes applied, so writing it back does not undo them. */
+  async function storedRecord(agentId: string) {
+    await deps.storage.flush();
+    return deps.storage.get(agentId);
+  }
 
   async function clearIntent(record: StoredAgentRecord | null) {
     if (record?.resumeOnStartup) {
@@ -59,7 +110,7 @@ export function createRestartRecovery(deps: Dependencies) {
   async function send(agentId: string, resume: PendingResume) {
     // A shutdown or a takeover can arrive during any of these awaits.
     const dropped = () => closed || pending.get(agentId) !== resume;
-    const record = await deps.storage.get(agentId);
+    const record = await storedRecord(agentId);
     if (!record || dropped()) return;
     // Cleared only now that the resume has a slot, so a shutdown leaves queued agents marked.
     await clearIntent(record);
@@ -96,6 +147,18 @@ export function createRestartRecovery(deps: Dependencies) {
     }
   }
 
+  /** The resume still waiting for a slot. Shutdown freezes these for the next start. */
+  function queued(agentId: string): PendingResume | null {
+    const resume = pending.get(agentId);
+    return closed || !resume || resume.sent ? null : resume;
+  }
+
+  function drop(agentId: string): PendingResume | null {
+    const resume = queued(agentId);
+    if (resume) pending.delete(agentId);
+    return resume;
+  }
+
   return {
     /** Choose candidates before anything else reads or repairs persisted running status. */
     async prepareStartup() {
@@ -124,30 +187,44 @@ export function createRestartRecovery(deps: Dependencies) {
       for (const record of await deps.storage.listAll()) {
         const interrupted =
           record.lastStatus === "running" || pending.get(record.id)?.sent === false;
-        if (interrupted && record.resumeOnStartup !== resumeOnStartup && (await eligible(record)))
+        const changes = Boolean(record.resumeOnStartup) !== resumeOnStartup;
+        if (interrupted && changes && (await eligible(record)))
           await deps.storage.upsert({ ...record, resumeOnStartup });
       }
     },
     /** Resume every candidate in the background, a few at a time. */
     resumePending() {
+      if (closed) return;
       for (const [agentId, resume] of pending) {
         void slots(() => holdSlot(run(agentId, resume)));
       }
     },
+    hasPending: (agentId: string) => queued(agentId) !== null,
     /**
-     * Something else took the agent over, so drop the resume it is still waiting for.
-     * Null when there is none: it was already sent, or the agent was never a candidate.
-     * Otherwise resolves once the record no longer asks for it.
+     * A prompt reached the agent. Its own turn now decides what the record asks for.
+     * True when that replaced a queued resume.
+     */
+    supersedePending(agentId: string): boolean {
+      const resume = drop(agentId);
+      resume?.settle();
+      return resume !== null;
+    },
+    /**
+     * The agent was stopped or put away, so its record must not ask for a resume either.
+     * Null when there is none to drop. Otherwise resolves once that is stored.
      */
     cancelPending(agentId: string): Promise<void> | null {
-      const resume = pending.get(agentId);
-      if (!resume || resume.sent) return null;
-      pending.delete(agentId);
-      return deps.storage
-        .get(agentId)
+      const resume = drop(agentId);
+      if (!resume) return cancelling.get(agentId) ?? null;
+      const stored = storedRecord(agentId)
         .then(clearIntent)
         .catch((error) => deps.report(agentId, error))
-        .finally(resume.settle);
+        .finally(() => {
+          cancelling.delete(agentId);
+          resume.settle();
+        });
+      cancelling.set(agentId, stored);
+      return stored;
     },
     /** Stop starting resumes. Those not sent stay pending, on disk and for their waiters. */
     close() {
