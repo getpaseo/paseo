@@ -8438,21 +8438,44 @@ describe("session agent_update and agent_stream ordering", () => {
     }
   });
 
-  test("agent-originated send_agent_message defaults omitted activeTurnBehavior to steer for modern clients and keeps explicit queue", async () => {
-    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-agent-default-steer-"));
-    const dispatched: Array<{ activeTurnBehavior: string; idleOnly: boolean }> = [];
+  function createModernAgentSteerFixture(options: {
+    prefix: string;
+    dispatch: Parameters<typeof createAgentMessageDelivery>[0]["dispatch"];
+    onDelivered?: (input: {
+      recipientId: string;
+      id: string;
+      fingerprint?: string;
+      messageReceipts: MessageReceipts;
+    }) => Promise<void>;
+  }) {
+    const receiptDir = mkdtempSync(join(tmpdir(), options.prefix));
+    const messageReceipts = new MessageReceipts(receiptDir);
+    const records = new Map<string, StoredAgentRecord>([
+      [
+        "agent-1",
+        createStoredAgentRecord({ id: "agent-1", cwd: receiptDir, lastStatus: "running" }),
+      ],
+      [
+        "sender-1",
+        createStoredAgentRecord({
+          id: "sender-1",
+          cwd: receiptDir,
+          title: "Sender",
+          lastStatus: "running",
+        }),
+      ],
+    ]);
     const agentMessages = createAgentMessageDelivery({
       store: createMemoryAgentMessageQueueStore(),
       paseoHome: receiptDir,
       isRunning: () => true,
       canSteer: () => true,
-      dispatch: async (request) => {
-        dispatched.push({
-          activeTurnBehavior: request.activeTurnBehavior,
-          idleOnly: request.idleOnly,
-        });
-        return "steered";
-      },
+      ...(options.onDelivered
+        ? {
+            onDelivered: (delivered) => options.onDelivered!({ ...delivered, messageReceipts }),
+          }
+        : {}),
+      dispatch: options.dispatch,
       onError: (error) => {
         throw error;
       },
@@ -8461,25 +8484,51 @@ describe("session agent_update and agent_stream ordering", () => {
     const session = createSessionForTest({
       messages,
       agentMessages,
-      messageReceipts: new MessageReceipts(receiptDir),
+      messageReceipts,
       paseoHome: receiptDir,
       agentManager: {
-        getAgent: (id: string) =>
-          ({
-            id,
-            status: "running",
-            config: { title: id === "sender-1" ? "Sender" : null },
-          }) as never,
+        getAgent: (id: string) => {
+          const record = records.get(id);
+          return record
+            ? {
+                ...makeRaceManagedAgent(record),
+                lifecycle: "running",
+                config: { provider: "codex", cwd: record.cwd, title: record.title ?? undefined },
+              }
+            : undefined;
+        },
       },
       agentStorage: {
-        get: async (id: string) =>
-          ({ id, title: id === "sender-1" ? "Sender" : null, lastUserMessageAt: null }) as never,
+        get: async (id: string) => records.get(id),
       },
     });
     session.updateClientCapabilities({ agent_active_turn_behaviors: true });
+    return {
+      session,
+      messages,
+      async cleanup() {
+        await session.cleanup();
+        await agentMessages.close();
+        rmSync(receiptDir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("agent-originated send_agent_message defaults omitted activeTurnBehavior to steer for modern clients and keeps explicit queue", async () => {
+    const dispatched: Array<{ activeTurnBehavior: string; idleOnly: boolean }> = [];
+    const fixture = createModernAgentSteerFixture({
+      prefix: "paseo-agent-default-steer-",
+      dispatch: async (request) => {
+        dispatched.push({
+          activeTurnBehavior: request.activeTurnBehavior,
+          idleOnly: request.idleOnly,
+        });
+        return "steered";
+      },
+    });
 
     try {
-      await session.handleMessage({
+      await fixture.session.handleMessage({
         type: "send_agent_message_request",
         requestId: "req-default",
         agentId: "agent-1",
@@ -8487,7 +8536,7 @@ describe("session agent_update and agent_stream ordering", () => {
         text: "Steer by default",
         messageId: "msg-steer-default",
       });
-      const defaultResponse = findByType(messages, "send_agent_message_response");
+      const defaultResponse = findByType(fixture.messages, "send_agent_message_response");
       expect(defaultResponse).toMatchObject({
         payload: {
           requestId: "req-default",
@@ -8500,8 +8549,8 @@ describe("session agent_update and agent_stream ordering", () => {
       expect(defaultResponse?.payload).not.toHaveProperty("deliveryStatus");
       expect(dispatched).toEqual([{ activeTurnBehavior: "steer", idleOnly: false }]);
 
-      messages.length = 0;
-      await session.handleMessage({
+      fixture.messages.length = 0;
+      await fixture.session.handleMessage({
         type: "send_agent_message_request",
         requestId: "req-explicit-queue",
         agentId: "agent-1",
@@ -8510,7 +8559,7 @@ describe("session agent_update and agent_stream ordering", () => {
         messageId: "msg-explicit-queue",
         activeTurnBehavior: "queue",
       });
-      expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+      expect(findByType(fixture.messages, "send_agent_message_response")).toMatchObject({
         payload: {
           requestId: "req-explicit-queue",
           accepted: true,
@@ -8519,24 +8568,17 @@ describe("session agent_update and agent_stream ordering", () => {
         },
       });
     } finally {
-      await session.cleanup();
-      await agentMessages.close();
-      rmSync(receiptDir, { recursive: true, force: true });
+      await fixture.cleanup();
     }
   });
 
-  test("concurrent idempotent send_agent_message_request retries share the in-flight steer attempt without deadlocking MessageReceipts", async () => {
-    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-steer-retry-"));
-    const messageReceipts = new MessageReceipts(receiptDir);
+  test("concurrent idempotent send_agent_message_request retries receive the steered receipt while completion is pending without deadlocking MessageReceipts", async () => {
     const gate = deferred<void>();
     const deliveredGate = deferred<void>();
     let dispatchCount = 0;
-    const agentMessages = createAgentMessageDelivery({
-      store: createMemoryAgentMessageQueueStore(),
-      paseoHome: receiptDir,
-      isRunning: () => true,
-      canSteer: () => true,
-      onDelivered: async ({ recipientId, id, fingerprint }) => {
+    const fixture = createModernAgentSteerFixture({
+      prefix: "paseo-steer-retry-",
+      onDelivered: async ({ recipientId, id, fingerprint, messageReceipts }) => {
         await deliveredGate.promise;
         if (fingerprint) {
           await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
@@ -8548,33 +8590,10 @@ describe("session agent_update and agent_stream ordering", () => {
         if (!request.admit()) throw new Error("not admitted");
         return "steered";
       },
-      onError: (error) => {
-        throw error;
-      },
     });
-    const messages: SessionOutboundMessage[] = [];
-    const session = createSessionForTest({
-      messages,
-      agentMessages,
-      messageReceipts,
-      paseoHome: receiptDir,
-      agentManager: {
-        getAgent: (id: string) =>
-          ({
-            id,
-            status: "running",
-            config: { title: id === "sender-1" ? "Sender" : null },
-          }) as never,
-      },
-      agentStorage: {
-        get: async (id: string) =>
-          ({ id, title: id === "sender-1" ? "Sender" : null, lastUserMessageAt: null }) as never,
-      },
-    });
-    session.updateClientCapabilities({ agent_active_turn_behaviors: true });
 
     try {
-      const first = session.handleMessage({
+      const first = fixture.session.handleMessage({
         type: "send_agent_message_request",
         requestId: "req-retry-1",
         agentId: "agent-1",
@@ -8582,7 +8601,7 @@ describe("session agent_update and agent_stream ordering", () => {
         text: "Steer once",
         messageId: "msg-idem-steer",
       });
-      const second = session.handleMessage({
+      const second = fixture.session.handleMessage({
         type: "send_agent_message_request",
         requestId: "req-retry-2",
         agentId: "agent-1",
@@ -8594,7 +8613,7 @@ describe("session agent_update and agent_stream ordering", () => {
       gate.resolve();
       await Promise.all([first, second]);
 
-      const responses = messages.filter(
+      const responses = fixture.messages.filter(
         (m): m is Extract<SessionOutboundMessage, { type: "send_agent_message_response" }> =>
           m.type === "send_agent_message_response",
       );
@@ -8615,9 +8634,7 @@ describe("session agent_update and agent_stream ordering", () => {
       expect(dispatchCount).toBe(1);
     } finally {
       deliveredGate.resolve();
-      await session.cleanup();
-      await agentMessages.close();
-      rmSync(receiptDir, { recursive: true, force: true });
+      await fixture.cleanup();
     }
   });
 

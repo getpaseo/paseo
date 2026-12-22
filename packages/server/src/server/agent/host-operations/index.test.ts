@@ -1474,18 +1474,62 @@ test.each([
 );
 
 test("remote sendPrompt relays disposition, refreshed running status, and post-attempt guidance without overwriting dispatched guidance", async () => {
-  const hostClient = {
-    fetchAgent: async () => ({ agent: { id: "remote-agent", status: "idle" } }),
-    sendMessage: async () => ({
-      disposition: "steered",
-      messageId: "msg-remote-1",
-      activeTurnBehavior: "steer",
-      guidance:
-        "Steered the running turn. The agent reads your message at its next step and keeps working.",
-    }),
-  } as unknown as DaemonClient;
+  const hosts = createToolHosts(
+    {
+      list: async () => ({
+        self: { serverId: "origin", label: "Origin" },
+        hosts: [{ serverId: "srv_modern", label: "Modern", status: "connected" }],
+      }),
+      openRoute: remoteRoute(
+        {
+          agentMessageProvenance: true,
+          agentMessageBatching: true,
+          agentActiveTurnBehaviors: true,
+        },
+        (msg, reply) => {
+          if (msg.type === "fetch_agent_request") {
+            reply({
+              type: "fetch_agent_response",
+              payload: {
+                requestId: msg.requestId,
+                agent: makeCompatAgentRecord({ id: "remote-agent" }),
+                error: null,
+              },
+            });
+            return;
+          }
+          if (msg.type === "send_agent_message_request") {
+            reply({
+              type: "send_agent_message_response",
+              payload: {
+                requestId: msg.requestId,
+                agentId: "remote-agent",
+                accepted: true,
+                disposition: "steered",
+                messageId: "msg-remote-1",
+                activeTurnBehavior: "steer",
+                guidance:
+                  "Steered the running turn. The agent reads your message at its next step and keeps working.",
+                error: null,
+              },
+            });
+          }
+        },
+      ),
+    },
+    [],
+  );
 
-  const response = await resolverFor(hostClient, visibleCodexCaller).use("srv_modern", (host) =>
+  const routedResolver = createHostResolver({
+    serverId: "origin",
+    callerAgentId: "caller-agent",
+    caller: () => visibleCodexCaller,
+    callerPolicy: { assertMutableLabels() {} },
+    local: {} as HostOperations,
+    hosts: () => hosts,
+  });
+
+  const response = await routedResolver.use("srv_modern", (host) =>
     host.sendPrompt(
       { agentId: "remote-agent", prompt: "Adjust approach" },
       { remoteCaller: { canSteer: true, isSubscribed: () => true } },

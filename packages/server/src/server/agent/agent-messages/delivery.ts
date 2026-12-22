@@ -809,8 +809,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     notifyIfFollowUpCleared(message.recipientId);
   }
 
-  function claim(message: Admitted, disposition: PromptDispatchDisposition): void {
-    if (isWithdrawn(message)) return;
+  function claim(
+    message: Admitted,
+    disposition: PromptDispatchDisposition,
+  ): Extract<AgentMessageReceipt, { status: "dispatched" }> | null {
+    if (isWithdrawn(message)) return null;
+    const receipt = dispatchedReceiptFor(message, disposition);
+    message.receipt = receipt;
     settle(message, "claimed");
     try {
       message.onDispatch?.(disposition);
@@ -818,6 +823,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       report(error, message.recipientId, [message.id]);
     }
     message.resolve(disposition);
+    return receipt;
   }
 
   function fail(message: Admitted, error: unknown): void {
@@ -968,9 +974,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       entry: { fingerprint: string | undefined; receipt: AgentMessageReceipt };
     }> = [];
     for (const message of messages) {
-      if (isWithdrawn(message)) continue;
-      const receipt = dispatchedReceiptFor(message, disposition);
-      message.receipt = receipt;
+      const receipt = claim(message, disposition);
+      if (!receipt) continue;
       const key = completionKey(recipientId, message.id);
       const entry = { fingerprint: message.fingerprint, receipt };
       completingReceipts.set(key, entry);
@@ -987,7 +992,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         if (completingReceipts.get(key) === entry) completingReceipts.delete(key);
       }
     });
-    for (const message of messages) claim(message, disposition);
     await removed;
   }
 
@@ -1518,7 +1522,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       }
       // A dispatch the store never saw removed already reached the recipient.
       if (result.status === "duplicate" && result.record.state === "dispatching") {
-        item.receipt = dispatchedReceiptFor(item, "turn_started");
         claim(item, "turn_started");
       }
       changed(recipientId);

@@ -2569,10 +2569,22 @@ test("releasing a switch behind another message sends that one first and switche
 });
 
 test("an agent's steer behind a queued switch does not cut the running turn to switch", async () => {
-  const recipient = createRecipient();
+  const recipient = createRecipient({ steerDisposition: "steered" });
   await recipient.queueSwitch("switch");
 
-  recipient.send("steer", "nudge");
+  const behindSwitch = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "nudge",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "nudge",
+    activeTurnBehavior: "steer",
+  });
+  expect(behindSwitch).toMatchObject({
+    status: "queued",
+    activeTurnBehavior: "queue",
+    guidance: expect.stringContaining("waits behind earlier queued work"),
+  });
+  expect(behindSwitch.guidance).not.toContain("Steer");
   await recipient.settle();
   await recipient.tick();
   expect(recipient.sent).toEqual([]);
@@ -4528,24 +4540,8 @@ test("urgent steer refused with AgentTurnBusyError returns queued receipt with r
   await recipient.delivery.close();
 });
 
-test("urgent steer blocked by providerSwitch, conflicting sessionMode, restoring, or Stop reports honest queued guidance", async () => {
-  // 1. Blocked behind queued providerSwitch
-  const switchRecipient = createRecipient({ running: true, steerDisposition: "steered" });
-  await switchRecipient.queueSwitch("switch-1", "codex");
-  const behindSwitch = await switchRecipient.delivery.enqueue({
-    recipientId: "recipient",
-    messageId: "steer-behind-switch",
-    source: { kind: "agent-message", agentId: "sender" },
-    text: "Steer behind switch",
-    activeTurnBehavior: "steer",
-  });
-  expect(behindSwitch.status).toBe("queued");
-  expect(behindSwitch.activeTurnBehavior).toBe("queue");
-  expect(behindSwitch.guidance).toContain("Queued, not delivered yet.");
-  expect(behindSwitch.guidance).not.toContain("Steer");
-  await switchRecipient.delivery.close();
-
-  // 2. Blocked behind conflicting sessionMode
+test("urgent steer blocked by conflicting sessionMode, restoring, or Stop reports honest queued guidance", async () => {
+  // 1. Blocked behind conflicting sessionMode
   const modeRecipient = createRecipient({ running: true, steerDisposition: "steered" });
   await modeRecipient.delivery.enqueue({
     recipientId: "recipient",
@@ -4563,13 +4559,15 @@ test("urgent steer blocked by providerSwitch, conflicting sessionMode, restoring
     sessionMode: "default",
     activeTurnBehavior: "steer",
   });
-  expect(behindMode.status).toBe("queued");
-  expect(behindMode.activeTurnBehavior).toBe("queue");
-  expect(behindMode.guidance).toContain("Queued, not delivered yet.");
+  expect(behindMode).toMatchObject({
+    status: "queued",
+    activeTurnBehavior: "queue",
+    guidance: expect.stringContaining("waits behind earlier queued work"),
+  });
   expect(behindMode.guidance).not.toContain("Steer");
   await modeRecipient.delivery.close();
 
-  // 3. Blocked behind Stop during dispatch
+  // 2. Blocked behind Stop during dispatch
   const stopRecipient = createRecipient({ running: true, steerDisposition: "steered" });
   const provider = stopRecipient.holdProviderAnswer();
   const stopSteerPromise = stopRecipient.delivery.enqueue({
