@@ -3039,12 +3039,15 @@ export class HostRuntimeStore {
   private async updateHost(
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
+    adopted?: AdoptedConnection,
   ): Promise<void> {
     const updatedAt = new Date().toISOString();
     const next = this.hosts.map((host) =>
       host.serverId === serverId ? { ...apply(host), updatedAt } : host,
     );
-    this.setHostsAndSync(next);
+    this.setHostsAndSync(next, {
+      initialConnectionByServerId: adopted && new Map([[serverId, adopted]]),
+    });
     await this.persistHosts();
   }
 
@@ -3086,14 +3089,10 @@ export class HostRuntimeStore {
     }
 
     const kept = passwordToKeep(client, password);
-    const updatedAt = new Date().toISOString();
-    const next = this.hosts.map((host) =>
-      host.serverId === serverId ? { ...withPassword(host, kept), updatedAt } : host,
-    );
-    this.setHostsAndSync(next, {
-      initialConnectionByServerId: new Map([[serverId, { connectionId, existingClient: client }]]),
+    await this.updateHost(serverId, (host) => withPassword(host, kept), {
+      connectionId,
+      existingClient: client,
     });
-    await this.persistHosts();
     await waitWithTimeout(controller.waitForHostUpdate(), timeoutMs);
     const snapshot = controller.getSnapshot();
     return snapshot.connectionStatus === "online"

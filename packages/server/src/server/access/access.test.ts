@@ -10,6 +10,7 @@ import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/messages";
 import { hashDaemonPasswordAsync } from "../auth.js";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS, type DaemonPermission } from "../authorization/index.js";
+import { gate } from "../test-utils/gate.js";
 import {
   DatabaseSchemaTooNewError,
   openDaemonDatabase,
@@ -95,6 +96,7 @@ describe("AccessService", () => {
     daemonPublicKeyB64?: string;
     password?: string;
     passwordFromEnv?: boolean;
+    passwordStore?: DaemonPasswordStore;
     now?: () => Date;
   }) {
     const dir = await createTempDir("paseo-access-test-", { cleanup: "manual" });
@@ -115,10 +117,14 @@ describe("AccessService", () => {
       },
       close: () => realDatabase.close(),
     };
-    const passwordStore = new DaemonPasswordStore({
-      initialHash: options?.password ? await hashDaemonPasswordAsync(options.password) : undefined,
-      managedByEnv: options?.passwordFromEnv,
-    });
+    const passwordStore =
+      options?.passwordStore ??
+      new DaemonPasswordStore({
+        initialHash: options?.password
+          ? await hashDaemonPasswordAsync(options.password)
+          : undefined,
+        managedByEnv: options?.passwordFromEnv,
+      });
     const serverId = options?.serverId ?? `srv_${randomBytes(6).toString("hex")}`;
     const daemonPublicKeyB64 = options?.daemonPublicKeyB64 ?? makeDeviceKeyPair().publicKeyB64;
     const service = new AccessService({
@@ -134,6 +140,16 @@ describe("AccessService", () => {
       await removeTempDir(dir);
     });
     return { dir, database, writes, passwordStore, serverId, daemonPublicKeyB64, service };
+  }
+
+  /** Holds each password check until the test lets it through. */
+  class HeldPasswordStore extends DaemonPasswordStore {
+    readonly check = gate();
+
+    override async verify(candidate: string) {
+      await this.check.pass();
+      return super.verify(candidate);
+    }
   }
 
   async function admitNewAccount(
@@ -640,7 +656,10 @@ describe("AccessService", () => {
   });
 
   test("reports the credential that a password sign-in replaces, so its sessions close", async () => {
-    const { service } = await createHarness({ password: "secret-pass" });
+    const passwordStore = new HeldPasswordStore({
+      initialHash: await hashDaemonPasswordAsync("secret-pass"),
+    });
+    const { service } = await createHarness({ passwordStore });
     const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
     const { token } = service.createInvitation(ownerCaller, {
       targetKind: "new_account",
@@ -662,7 +681,7 @@ describe("AccessService", () => {
       capabilities: { device_auth: true },
     };
 
-    // The password check is slow enough for the same key to redeem an invitation meanwhile.
+    // The same key redeems an invitation while its password is still being checked.
     const passwordSignIn = service.resolveHello({
       hello: {
         ...hello,
@@ -671,10 +690,12 @@ describe("AccessService", () => {
       },
       provenDevice,
     });
+    await passwordStore.check.entered;
     const invited = await service.resolveHello({
       hello: { ...hello, clientId: "cid-invite", invite: token },
       provenDevice,
     });
+    passwordStore.check.release();
     const signedIn = await passwordSignIn;
 
     if (invited.kind !== "admitted" || signedIn.kind !== "admitted") {

@@ -497,12 +497,13 @@ function enrollmentFixture() {
     /** How a current daemon answers a probe: one that carries an invitation redeems it. */
     async answerProbe(
       probe: Parameters<HostRuntimeControllerDeps["connectToDaemon"]>[0],
-      result: DaemonProbeResult<DaemonClient>,
+      found: { client: FakeDaemonClient; serverId: string; hostname: string | null },
     ): Promise<DaemonProbeResult<DaemonClient>> {
-      if (!probe.invite) return result;
-      await keys.saveKeypair(result.serverId, keys.createKeypair());
-      (result.client as unknown as FakeDaemonClient).signedInAnew = true;
-      return result;
+      if (probe.invite) {
+        await keys.saveKeypair(found.serverId, keys.createKeypair());
+        found.client.signedInAnew = true;
+      }
+      return { ...found, client: found.client as unknown as DaemonClient };
     },
   };
 }
@@ -7970,7 +7971,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           const { host, invite } = probe;
           capturedInvites.push(invite);
           return enrollment.answerProbe(probe, {
-            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            client: makeConnectedProbeClient(0),
             serverId: host.serverId || "srv_invited",
             hostname: "invited-host",
           });
@@ -8036,7 +8037,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           invites.push(invite);
           connectionIds.push(connection.id);
           return enrollment.answerProbe(probe, {
-            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            client: makeConnectedProbeClient(0),
             serverId: "srv_invite_probe",
             hostname: "tailnet-host",
           });
@@ -8092,7 +8093,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           capturedProbes.push({ serverId: host.serverId, invite });
           if (nextProbeError) throw nextProbeError;
           return enrollment.answerProbe(probe, {
-            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            client: makeConnectedProbeClient(0),
             serverId: host.serverId,
             hostname: "invited-deep-host",
           });
@@ -8229,7 +8230,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           });
         }
         return enrollment.answerProbe(probe, {
-          client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+          client: makeConnectedProbeClient(0),
           serverId: host.serverId || "srv_offer",
           hostname: "Saved Host",
         });
@@ -8313,12 +8314,14 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           createClient: () => saved as unknown as DaemonClient,
           connectToDaemon: async (probe) => {
             const found = {
-              client: (probe.invite ? invited : saved) as unknown as DaemonClient,
+              client: probe.invite ? invited : saved,
               serverId: "srv_offer",
               hostname: "Saved Host",
             };
             // A daemon that admits without redeeming leaves the invitation unused.
-            return redeemedInvite ? enrollment.answerProbe(probe, found) : found;
+            return redeemedInvite
+              ? enrollment.answerProbe(probe, found)
+              : { ...found, client: found.client as unknown as DaemonClient };
           },
           getClientId: async () => "cid_online_invite",
         },
@@ -8340,7 +8343,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
   it("pairing a new host by invitation connects with the client that redeemed it", async () => {
     let connectAttempts = 0;
-    const invitedClient = makeConnectedProbeClient(0) as unknown as DaemonClient;
+    const invitedClient = makeConnectedProbeClient(0);
     const enrollment = enrollmentFixture();
     const store = new HostRuntimeStore({
       deviceKeys: enrollment.deviceKeys,
@@ -8403,7 +8406,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     >();
     const directProbeStarted = createDeferred<void>();
     let paired = false;
-    const invitedClient = makeConnectedProbeClient(0) as unknown as DaemonClient;
+    const invitedClient = makeConnectedProbeClient(0);
     const enrollment = enrollmentFixture();
     const store = new HostRuntimeStore({
       deviceKeys: enrollment.deviceKeys,
@@ -8497,7 +8500,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           }
           enrolled = true;
           return enrollment.answerProbe(probe, {
-            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            client: makeConnectedProbeClient(0),
             serverId: host.serverId || "srv_offer",
             hostname: "Saved Host",
           });
@@ -8561,7 +8564,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           }
           enrolled = true;
           return enrollment.answerProbe(probe, {
-            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            client: makeConnectedProbeClient(0),
             serverId: host.serverId || "srv_offer",
             hostname: "Saved Host",
           });
@@ -8625,7 +8628,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           const { host, invite } = probe;
           if (invite) {
             return enrollment.answerProbe(probe, {
-              client: enrolledClient as unknown as DaemonClient,
+              client: enrolledClient,
               serverId: host.serverId || "srv_offer",
               hostname: "Saved Host",
             });
