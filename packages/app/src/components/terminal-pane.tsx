@@ -1260,7 +1260,6 @@ export function TerminalPane({
         <View style={styles.terminalGestureContainer}>
           <TerminalEmulator
             ref={emulatorRef}
-            dom={TERMINAL_EMULATOR_DOM_PROPS}
             streamKey={terminalStreamKey}
             supportsTerminalInputModeReplay={supportsTerminalInputModeReplay}
             characterWidths={characterWidths}
@@ -1446,14 +1445,3 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: "center",
   },
 }));
-
-const TERMINAL_EMULATOR_DOM_PROPS = {
-  style: { flex: 1 },
-  matchContents: false,
-  scrollEnabled: true,
-  nestedScrollEnabled: true,
-  overScrollMode: "never" as const,
-  bounces: false,
-  automaticallyAdjustContentInsets: false,
-  contentInsetAdjustmentBehavior: "never" as const,
-};

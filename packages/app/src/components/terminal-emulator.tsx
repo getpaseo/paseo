@@ -1,5 +1,3 @@
-"use dom";
-
 import {
   useCallback,
   useEffect,
@@ -10,7 +8,6 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useDOMImperativeHandle, type DOMImperativeFactory } from "expo/dom";
 import "@xterm/xterm/css/xterm.css";
 import type { ITheme } from "@xterm/xterm";
 import type { TerminalEmulatorHandle, TerminalEmulatorProps } from "./terminal-emulator-contract";
@@ -153,7 +150,6 @@ export default function TerminalEmulator({
   const pendingModifiersRef = useRef(pendingModifiers);
   pendingModifiersRef.current = pendingModifiers;
 
-  const domBridgeRef = useRef<DOMImperativeFactory | null>(null);
   const pasteText = useCallback((text: string) => {
     if (text.length === 0) {
       return;
@@ -166,48 +162,6 @@ export default function TerminalEmulator({
     );
   }, []);
 
-  useDOMImperativeHandle(
-    domBridgeRef,
-    (): DOMImperativeFactory => ({
-      writeOutput: (...args) => {
-        const data = args[0];
-        if (data instanceof Uint8Array) runtimeRef.current?.write({ data });
-      },
-      replay: (event) => {
-        if (!event || typeof event !== "object" || Array.isArray(event)) return;
-        if (event.type === "end") runtimeRef.current?.replay({ type: "end" });
-        if (event.type === "data" && event.data instanceof Uint8Array)
-          runtimeRef.current?.replay({ type: "data", data: event.data });
-        if (event.type === "begin")
-          runtimeRef.current?.replay({
-            type: "begin",
-            rows: typeof event.rows === "number" ? event.rows : undefined,
-            cols: typeof event.cols === "number" ? event.cols : undefined,
-          });
-      },
-      paste: (...args) => {
-        const text = args[0];
-        if (typeof text === "string" && text.length > 0) {
-          pasteText(text);
-        }
-      },
-      copySelection: async () => "",
-      clear: () => {
-        runtimeRef.current?.clear();
-      },
-      claimSize: () => {
-        runtimeRef.current?.resize({ forceClaim: true, shouldClaim: true });
-      },
-      showKeyboard: () => {
-        runtimeRef.current?.resize({ forceClaim: true, shouldClaim: true });
-        runtimeRef.current?.focus();
-      },
-      blur: () => {
-        runtimeRef.current?.blur();
-      },
-    }),
-    [pasteText],
-  );
   useImperativeHandle(
     ref,
     (): TerminalEmulatorHandle => ({

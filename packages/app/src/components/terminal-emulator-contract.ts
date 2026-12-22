@@ -3,9 +3,8 @@
  * Keep this free of any emulator library's types so a new target can implement it alone.
  */
 import type { Ref } from "react";
-import type { DOMProps } from "expo/dom";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
-import type { InlinePathTarget } from "@/assistant-file-links/parse";
+import type { InlinePathTarget } from "@/assistant-file-links";
 import type { TerminalFile } from "../terminal/file-paste";
 import type { TerminalCharacterWidths } from "../terminal/character-widths";
 import type { PendingTerminalModifiers, TerminalDataInput } from "../utils/terminal-keys";
@@ -93,7 +92,6 @@ export interface TerminalEmulatorHandle {
 }
 
 export interface TerminalEmulatorProps {
-  dom?: DOMProps;
   ref: Ref<TerminalEmulatorHandle>;
   streamKey: string;
   supportsTerminalInputModeReplay: boolean;

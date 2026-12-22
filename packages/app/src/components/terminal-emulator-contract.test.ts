@@ -1,44 +1,31 @@
-import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { expect, test } from "vitest";
 
-const SRC = path.resolve(import.meta.dirname, "..");
+const APP = path.resolve(import.meta.dirname, "../..");
 
-function resolveAppImport(from: string, specifier: string): string {
-  const base = specifier.startsWith("@/")
-    ? path.join(SRC, specifier.slice(2))
-    : path.resolve(path.dirname(from), specifier);
-  const file = [".ts", ".tsx", "/index.ts", "/index.tsx"]
-    .map((suffix) => `${base}${suffix}`)
-    .find((candidate) => existsSync(candidate));
-  if (!file) throw new Error(`Cannot resolve "${specifier}" from ${from}`);
-  return file;
-}
-
-// Follows type imports too: a type borrowed from an emulator library couples every target to it.
-function walkImports(entry: string) {
-  const files = new Set<string>();
-  const packages = new Set<string>();
-  const pending = [entry];
-  while (pending.length > 0) {
-    const file = pending.pop()!;
-    if (files.has(file)) continue;
-    files.add(file);
-    for (const { fileName } of ts.preProcessFile(readFileSync(file, "utf8")).importedFiles) {
-      if (fileName.startsWith(".") || fileName.startsWith("@/")) {
-        if (!fileName.endsWith(".json")) pending.push(resolveAppImport(file, fileName));
-      } else {
-        packages.add(fileName);
-      }
-    }
-  }
-  return { files: [...files], packages: [...packages] };
+// Every file TypeScript needs to check `entry`, resolved with the app's own compiler options.
+// Type imports count: a type borrowed from an emulator library couples every target to it.
+function typeDependencies(entry: string): string[] {
+  const config = ts.getParsedCommandLineOfConfigFile(path.join(APP, "tsconfig.json"), undefined, {
+    ...ts.sys,
+    onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+      throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+    },
+  });
+  if (!config) throw new Error("Cannot read the app tsconfig");
+  return ts
+    .createProgram([path.join(APP, entry)], config.options)
+    .getSourceFiles()
+    .map((file) => path.resolve(file.fileName));
 }
 
 test("the terminal emulator contract never reaches xterm or the xterm runtime", () => {
-  const graph = walkImports(path.join(SRC, "components/terminal-emulator-contract.ts"));
+  const files = typeDependencies("src/components/terminal-emulator-contract.ts");
 
-  expect(graph.packages.filter((name) => name.startsWith("@xterm/"))).toEqual([]);
-  expect(graph.files.filter((file) => file.includes("terminal-emulator-runtime"))).toEqual([]);
-});
+  // Proves relative and aliased imports resolved, so the checks below are not vacuous.
+  expect(files).toContain(path.join(APP, "src/utils/terminal-keys.ts"));
+  expect(files).toContain(path.join(APP, "src/assistant-file-links/index.ts"));
+  expect(files.filter((file) => file.includes(`${path.sep}@xterm${path.sep}`))).toEqual([]);
+  expect(files).not.toContain(path.join(APP, "src/terminal/runtime/terminal-emulator-runtime.ts"));
+}, 60_000);

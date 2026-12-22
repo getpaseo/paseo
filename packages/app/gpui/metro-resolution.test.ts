@@ -292,6 +292,23 @@ const CASES = [
     native: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
     web: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
   },
+  // No .gpui.* file yet, so GPUI takes the native default.
+  {
+    label: "terminal autofocus",
+    origin: path.join(APP_DIR, "src/components/terminal-pane.tsx"),
+    specifier: "./terminal-autofocus",
+    gpui: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
+    native: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
+    web: path.join(APP_DIR, "src/components/terminal-autofocus.web.ts"),
+  },
+  {
+    label: "terminal find shortcut",
+    origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
+    specifier: "./terminal-find-shortcut",
+    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
+  },
   {
     label: "startup splash logo",
     origin: path.join(APP_DIR, "src/screens/startup-splash-screen.tsx"),
@@ -299,24 +316,6 @@ const CASES = [
     gpui: path.join(APP_DIR, "src/screens/startup-splash-logo/index.gpui.tsx"),
     native: path.join(APP_DIR, "src/screens/startup-splash-logo/index.tsx"),
     web: path.join(APP_DIR, "src/screens/startup-splash-logo/index.web.tsx"),
-  },
-];
-
-// Seams with no .gpui.* file yet, so GPUI takes the base file like iOS and Android do.
-const BASE_AND_WEB_CASES = [
-  {
-    label: "terminal autofocus",
-    origin: path.join(APP_DIR, "src/components/terminal-pane.tsx"),
-    specifier: "./terminal-autofocus",
-    base: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
-    web: path.join(APP_DIR, "src/components/terminal-autofocus.web.ts"),
-  },
-  {
-    label: "terminal find shortcut",
-    origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
-    specifier: "./terminal-find-shortcut",
-    base: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
-    web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
   },
 ];
 
@@ -421,39 +420,6 @@ describe("GPUI Metro platform rule", () => {
         const expected = expectedFile(item, target);
         expect(filePath, `${target.platform}: ${item.label}`).toBe(expected);
         expect(filePath).not.toContain(".gpui.");
-      }
-    }
-  });
-
-  test("web-only seams reach web and Electron, never native or GPUI", () => {
-    const gpui = {
-      config: require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig,
-      resolver: require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
-        resolve: (...args: unknown[]) => unknown;
-      },
-    };
-    const standard = loadAppMetroConfig();
-    const electron = loadAppMetroConfig("electron");
-    const targets = [
-      { ...gpui, platform: "desktop", preferNative: true, expected: "base" as const },
-      { ...standard, platform: "ios", preferNative: true, expected: "base" as const },
-      { ...standard, platform: "android", preferNative: true, expected: "base" as const },
-      { ...standard, platform: "web", preferNative: false, expected: "web" as const },
-      { ...electron, platform: "web", preferNative: false, expected: "web" as const },
-    ];
-
-    for (const target of targets) {
-      for (const item of BASE_AND_WEB_CASES) {
-        const ctx = createResolutionContext(
-          item.origin,
-          target.config.resolver.sourceExts,
-          target.preferNative,
-          target.resolver,
-        );
-        expect(
-          target.config.resolver.resolveRequest(ctx, item.specifier, target.platform).filePath,
-          `${target.platform}: ${item.label}`,
-        ).toBe(item[target.expected]);
       }
     }
   });

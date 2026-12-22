@@ -41,10 +41,11 @@ export const TerminalFind = forwardRef<
     placement: "top",
   });
   const show = useCallback(() => {
-    if (!active || !terminal.current?.find) return;
+    if (!active || !terminal.current?.find) return false;
     if (!open && query) terminal.current.find.search(query);
     setOpen(true);
     widget.current?.focus();
+    return true;
   }, [active, open, query, terminal]);
   useImperativeHandle(
     ref,
@@ -58,7 +59,7 @@ export const TerminalFind = forwardRef<
     }),
     [show],
   );
-  useTerminalFindShortcut({ active, terminal, onShortcut: show });
+  useTerminalFindShortcut({ active, onShortcut: show });
   const search = useCallback(
     (text: string) => {
       setQuery(text);
