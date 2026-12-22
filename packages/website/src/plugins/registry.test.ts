@@ -24,6 +24,7 @@ import {
 import { readInstallCounts, recordInstall } from "./installs";
 import {
   handlePluginRegistryRequest,
+  loadInstallCounts,
   loadPluginShowcase,
   loadRegistryIndex,
   loadRegistryPlugin,
@@ -534,37 +535,42 @@ describe("plugin registry", () => {
       featured: ["eve", "gone", "bea", "dot", "ada", "cat"].map((owner) => `${owner}/example`),
       generatedAt: "2026-10-03",
     };
-    const cache = memoryKv();
+    const context = { cache: memoryKv(), waitUntil: () => undefined };
     for (const [owner, total] of Object.entries(installs)) {
       for (let install = 0; install < total; install += 1) {
-        await recordInstall(cache, `${owner}/example`, new Date());
+        await recordInstall(context.cache, `${owner}/example`, new Date());
       }
     }
     const registry = await startRegistry((response) => response.end(JSON.stringify(index)));
-    const pending: Promise<unknown>[] = [];
-    const visit = async () => {
-      const showcase = await loadPluginShowcase(registry.base, {
-        cache,
-        waitUntil: (promise) => pending.push(promise),
-      });
-      await Promise.all(pending);
-      return showcase?.featured.map((entry) => [entry.plugin.id, entry.installs]);
-    };
     try {
-      expect(await visit()).toBeUndefined();
-      // The first visit warmed the index, and this one warms the counts.
-      expect(await visit()).toEqual([
-        ["eve/example", null],
-        ["bea/example", null],
-        ["dot/example", null],
-        ["ada/example", null],
-      ]);
-      expect(await visit()).toEqual([
+      await loadInstallCounts(registry.base, context);
+      const showcase = await loadPluginShowcase(registry.base, context);
+      expect(showcase?.featured.map((entry) => [entry.plugin.id, entry.installs])).toEqual([
         ["eve/example", 5],
         ["bea/example", 2],
         ["dot/example", 4],
         ["ada/example", 1],
       ]);
+    } finally {
+      await registry.stop();
+    }
+  });
+
+  it("lists the featured plugins without installs until the counts are cached", async () => {
+    const index = {
+      schemaVersion: 1,
+      registry: { name: "Test", url: "https://registry.example.test" },
+      categories: [],
+      plugins: [plugin],
+      featured: [plugin.id],
+      generatedAt: "2026-10-03",
+    };
+    const context = { cache: memoryKv(), waitUntil: () => undefined };
+    const registry = await startRegistry((response) => response.end(JSON.stringify(index)));
+    try {
+      await loadRegistryIndex(registry.base, context);
+      const showcase = await loadPluginShowcase(registry.base, context);
+      expect(showcase?.featured).toEqual([{ plugin, installs: null }]);
     } finally {
       await registry.stop();
     }

@@ -21,7 +21,6 @@ export function PrinciplesSection() {
       mirrored
     >
       <div className="mt-10 lg:mt-18">
-        {" "}
         <PointGrid>
           {PRINCIPLES.map((principle) => (
             <Point

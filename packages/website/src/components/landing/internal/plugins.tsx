@@ -1,14 +1,7 @@
 import { Await } from "@tanstack/react-router";
 import { Suspense, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  createMockupPlayer,
-  DESIGN_HEIGHT,
-  DESIGN_WIDTH,
-  MockupWindow,
-  ScaledMockup,
-  usePlayOnScreen,
-} from "~/components/mockup";
+import { createMockupPlayer, DesktopMockup, usePlayOnScreen } from "~/components/mockup";
 import { QuietLink } from "~/components/quiet-link";
 import {
   PART_GAP_CLASS,
@@ -79,15 +72,7 @@ function PluginScene() {
       />
       <div className="absolute top-5 right-5 left-0 flex justify-end sm:top-8 sm:right-8 lg:top-11 lg:right-11">
         <div className="w-[760px] shrink-0 sm:w-[125.5%]">
-          <ScaledMockup
-            width={DESIGN_WIDTH}
-            height={DESIGN_HEIGHT}
-            borderRadius={18}
-            label={t("landing.plugins.pictureLabel")}
-            className="ring-1 ring-mockup-ring shadow-[0_24px_64px_-24px_var(--color-mockup-shadow)]"
-          >
-            <MockupWindow player={player} />
-          </ScaledMockup>
+          <DesktopMockup player={player} label={t("landing.plugins.pictureLabel")} />
         </div>
       </div>
     </Stage>

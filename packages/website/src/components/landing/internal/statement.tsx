@@ -18,7 +18,7 @@ export function Statement({
   children?: ReactNode;
 }) {
   return (
-    <Section className="relative isolate min-[1101px]:pt-34">
+    <Section className="relative isolate">
       <FoliageClearing mirrored={mirrored} crop={crop} />
       <SectionTitle className="mx-auto max-w-[17ch] text-center font-display text-[32px] leading-[1.12] font-semibold tracking-[-0.028em] text-balance text-foreground [&:lang(zh)]:max-w-none md:text-[44px] md:leading-[1.1]">
         {title}

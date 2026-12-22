@@ -3,12 +3,9 @@ import { type RefObject, useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   createMockupPlayer,
-  DESIGN_HEIGHT,
-  DESIGN_WIDTH,
+  DesktopMockup,
   MOCKUP_STATES,
   type MockupStateId,
-  MockupWindow,
-  ScaledMockup,
   useMockupScene,
   usePlayOnScreen,
 } from "~/components/mockup";
@@ -72,15 +69,7 @@ export function HeroMockup({ windowRef }: { windowRef: RefObject<HTMLDivElement 
             style={START_LINE_STYLE}
             className="pointer-events-none absolute inset-x-0 h-px"
           />
-          <ScaledMockup
-            width={DESIGN_WIDTH}
-            height={DESIGN_HEIGHT}
-            borderRadius={18}
-            label={t("landing.mockup.alt")}
-            className="ring-1 ring-mockup-ring shadow-[0_24px_64px_-24px_var(--color-mockup-shadow)]"
-          >
-            <MockupWindow player={player} />
-          </ScaledMockup>
+          <DesktopMockup player={player} label={t("landing.mockup.alt")} />
         </div>
       </div>
     </div>

@@ -19,6 +19,11 @@ const WIDE_QUERY = "(min-width: 1101px)";
  * of its values, and must still show the scene.
  */
 const FORCED_COLORS_QUERY = "(forced-colors: active)";
+/**
+ * The room a clearing takes above its statement, under the same two conditions. It is in the
+ * styles so the server's page has it already, and nothing moves when the foliage arrives.
+ */
+const CLEARING_ROOM_CLASS = "hidden h-34 min-[1101px]:block forced-colors:hidden";
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
 interface HeroAtmosphereProps {
@@ -55,7 +60,8 @@ const NEAR_VIEW = { once: true, margin: "600px" } as const;
 
 /**
  * The hero's foliage again, still, behind a short centered statement further down the page. Render
- * it as the first child of a `relative isolate` element. It is drawn once the visitor is near it.
+ * it as the first child of a `relative isolate` element: it pushes the statement down to make room
+ * for itself where it shows. It is drawn once the visitor is near it.
  */
 export function FoliageClearing({
   mirrored = false,
@@ -69,19 +75,22 @@ export function FoliageClearing({
   const isNear = useInView(hostRef, NEAR_VIEW);
   const hasRoom = useSceneRoom();
   return (
-    <div
-      ref={hostRef}
-      aria-hidden="true"
-      className={`understory-clearing ${mirrored ? "understory-clearing-mirrored" : ""}`}
-    >
-      {isNear && hasRoom ? (
-        <Suspense fallback={null}>
-          <div className={`understory understory-still understory-still-${crop}`}>
-            <StillFoliage />
-          </div>
-        </Suspense>
-      ) : null}
-    </div>
+    <>
+      <div
+        ref={hostRef}
+        aria-hidden="true"
+        className={`understory-clearing ${mirrored ? "understory-clearing-mirrored" : ""}`}
+      >
+        {isNear && hasRoom ? (
+          <Suspense fallback={null}>
+            <div className={`understory understory-still understory-still-${crop}`}>
+              <StillFoliage />
+            </div>
+          </Suspense>
+        ) : null}
+      </div>
+      <div aria-hidden="true" className={CLEARING_ROOM_CLASS} />
+    </>
   );
 }
 
