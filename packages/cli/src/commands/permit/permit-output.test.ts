@@ -20,6 +20,23 @@ const agent = {
 } as AgentSnapshotPayload;
 
 describe("permit ls output", () => {
+  it("shows a Pi select question when the request only has a title", () => {
+    const question: AgentPermissionRequest = {
+      id: "select-request",
+      provider: "pi",
+      name: "Pi select",
+      kind: "question",
+      title: "Allow the diagnostic echo?",
+    };
+
+    const result = listPendingPermissions([{ ...agent, pendingPermissions: [question] }]);
+
+    expect(render(result, { format: "table" })).toContain("Allow the diagnostic echo?");
+    expect(JSON.parse(render(result, { format: "json" }))).toMatchObject([
+      { description: "Allow the diagnostic echo?" },
+    ]);
+  });
+
   it("emits full request ids that permit allow accepts", () => {
     const result = listPendingPermissions([agent]);
 

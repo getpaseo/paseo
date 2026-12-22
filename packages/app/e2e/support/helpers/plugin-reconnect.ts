@@ -7,6 +7,7 @@ import { expect, type Page } from "../fixtures";
 import { gotoAppShell } from "./app";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { connectDaemonClient } from "./daemon-client-loader";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample, pluginRequirements } from "./plugin-fixture";
 
 const PLUGIN_ID = "retained-plugin-e2e";
@@ -76,6 +77,7 @@ async function createProbe(page: Page) {
     async open() {
       await page.setViewportSize({ width: 1100, height: 800 });
       await gotoAppShell(page);
+      await approveClientPluginsInUi(page, [PLUGIN_ID]);
       await page.getByRole("button", { name: "Reconnect probe", exact: true }).click();
       await expect(page.getByText("Stored title: Agent monitor", { exact: true })).toBeVisible();
     },

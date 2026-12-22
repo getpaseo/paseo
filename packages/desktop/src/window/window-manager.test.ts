@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   applyMacWindowControlsUpdate,
+  buildStandardContextMenuItems,
   DEFAULT_WINDOW_HEIGHT,
   DEFAULT_WINDOW_WIDTH,
   getMainWindowChromeOptions,
@@ -10,6 +11,10 @@ import {
   readWindowTheme,
   resolveWindowBounds,
 } from "./window-manager";
+
+function hasOpenLinkAction(items: ReturnType<typeof buildStandardContextMenuItems>): boolean {
+  return items.some((item) => item.label?.startsWith("Open Link"));
+}
 
 describe("window-manager", () => {
   describe("readBadgeCount", () => {
@@ -143,6 +148,89 @@ describe("window-manager", () => {
         width: 1024,
         height: 720,
       });
+    });
+  });
+
+  describe("buildStandardContextMenuItems", () => {
+    const fakeContents = {} as never;
+    const baseParams = {
+      misspelledWord: "",
+      dictionarySuggestions: [],
+      linkURL: "",
+      hasImageContents: false,
+      srcURL: "",
+      x: 0,
+      y: 0,
+      isEditable: false,
+      selectionText: "",
+      editFlags: { canCut: false },
+    } as never;
+
+    it("routes web, custom-scheme, and internal paseo:// links through onOpenLink in main window", () => {
+      const opened: string[] = [];
+      const onOpenLink = (url: string) => opened.push(url);
+
+      const webItems = buildStandardContextMenuItems(
+        fakeContents,
+        { ...(baseParams as object), linkURL: "https://example.com" } as never,
+        { onOpenLink },
+      );
+      expect(webItems[0]?.label).toBe("Open Link in Browser");
+      (webItems[0]?.click as (() => void) | undefined)?.();
+
+      const customItems = buildStandardContextMenuItems(
+        fakeContents,
+        { ...(baseParams as object), linkURL: "vscode://file/a.ts" } as never,
+        { onOpenLink },
+      );
+      expect(customItems[0]?.label).toBe("Open Link in External App");
+      (customItems[0]?.click as (() => void) | undefined)?.();
+
+      const internalItems = buildStandardContextMenuItems(
+        fakeContents,
+        { ...(baseParams as object), linkURL: "paseo://h/s1/agent/a1" } as never,
+        { onOpenLink },
+      );
+      expect(internalItems[0]?.label).toBe("Open Link in Paseo");
+      (internalItems[0]?.click as (() => void) | undefined)?.();
+
+      expect(opened).toEqual([
+        "https://example.com/",
+        "vscode://file/a.ts",
+        "paseo://h/s1/agent/a1",
+      ]);
+    });
+
+    it("omits link actions for blocked schemes and restricts httpOnlyLinks to HTTP(S)", () => {
+      const onOpenLink = vi.fn();
+
+      for (const linkURL of [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "ms-msdt:/id",
+        "paseo://pair#offer=abc",
+      ]) {
+        const items = buildStandardContextMenuItems(
+          fakeContents,
+          { ...(baseParams as object), linkURL } as never,
+          { onOpenLink },
+        );
+        expect(hasOpenLinkAction(items)).toBe(false);
+      }
+
+      const webviewCustom = buildStandardContextMenuItems(
+        fakeContents,
+        { ...(baseParams as object), linkURL: "vscode://file/a.ts" } as never,
+        { onOpenLink, httpOnlyLinks: true },
+      );
+      expect(hasOpenLinkAction(webviewCustom)).toBe(false);
+
+      const webviewInternal = buildStandardContextMenuItems(
+        fakeContents,
+        { ...(baseParams as object), linkURL: "paseo://h/s1/agent/a1" } as never,
+        { onOpenLink, httpOnlyLinks: true },
+      );
+      expect(hasOpenLinkAction(webviewInternal)).toBe(false);
     });
   });
 });

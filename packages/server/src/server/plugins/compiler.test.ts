@@ -1,11 +1,16 @@
+import { execFile, fork, type ForkOptions } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
 import {
+  PluginCompiler,
   compilePlugin,
   compileDirectoryPlugin,
   resolveExistingAsarUnpackedEsbuildBinary,
@@ -141,6 +146,29 @@ async function createRootAlias(directory: string): Promise<string> {
 }
 
 describe("plugin runtime entries", () => {
+  it("builds the same server bundle from unrelated launch directories", async () => {
+    const { directory, server } = await createSplitPlugin();
+    const launchDirectory = path.join(directory, "unrelated", "cli");
+    await mkdir(launchDirectory, { recursive: true });
+
+    const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+    const compiler = new URL("./compiler.ts", import.meta.url).href;
+    const script = `
+      const { compilePlugin } = await import(${JSON.stringify(compiler)});
+      const { serverBundle } = await compilePlugin({ client: null, server: process.argv[1] });
+      process.stdout.write(serverBundle);
+    `;
+    const args = ["--import", tsx, "--input-type=module", "--eval", script, server];
+    const run = promisify(execFile);
+    const [fromPlugin, fromUnrelated] = await Promise.all([
+      run(process.execPath, args, { cwd: directory }),
+      run(process.execPath, args, { cwd: launchDirectory }),
+    ]);
+
+    expect(fromPlugin.stdout).toContain("Server contribution");
+    expect(fromUnrelated.stdout).toBe(fromPlugin.stdout);
+  }, 15_000);
+
   it.each([
     'import type { AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types"; export type Detail = ToolCallDetail; export type Item = AgentTimelineItem;',
     'import { type AgentTimelineItem } from "@getpaseo/protocol/agent-types"; export type Item = AgentTimelineItem;',
@@ -683,38 +711,41 @@ export default function contribute() { return title(" plugin "); }`;
     expect(Buffer.byteLength(clientBundle)).toBeLessThan(Buffer.byteLength(serverBundle) * 0.9);
   });
 
-  it("keeps distinct host exports lazy with per-key closures when minifying in the worker", async () => {
-    const entries = await createSplitPlugin();
-    await writeFile(
-      entries.client,
-      `import * as host from "react-native";
+  it.each(["", "export const key = {};", "export const key = 1, key2 = 2, key3 = 3, from = {};"])(
+    "keeps distinct host exports lazy with per-key closures for %s",
+    async (bindings) => {
+      const entries = await createSplitPlugin();
+      await writeFile(
+        entries.client,
+        `import * as host from "react-native";
+${bindings}
 export default function contribute() { return [host.first, host.second]; }`,
-    );
-    const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
-    expect(clientBundle).toContain("(k=>()=>from[k])(key)");
-    expect(clientBundle).not.toContain("value:from[key]");
+      );
+      const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
+      expect(clientBundle).toMatch(/\(k=>\(\)=>from\d*\[k\]\)\(key\d*\)/);
 
-    let throwingReads = 0;
-    const host = {
-      first: "first export",
-      second: "second export",
-      get PushNotificationIOS() {
-        throwingReads += 1;
-        throw new Error("`new NativeEventEmitter()` requires a non-null argument.");
-      },
-    };
-    const factory = new Function(`return ${clientBundle}`)() as (
-      require: (specifier: string) => typeof host,
-    ) => { default: () => unknown };
-    function requireHost(specifier: string): typeof host {
-      expect(specifier).toBe("react-native");
-      return host;
-    }
-    const exports = factory(requireHost);
-    expect(throwingReads).toBe(0);
-    expect(exports.default()).toEqual(["first export", "second export"]);
-    expect(throwingReads).toBe(0);
-  });
+      let throwingReads = 0;
+      const host = {
+        first: "first export",
+        second: "second export",
+        get PushNotificationIOS() {
+          throwingReads += 1;
+          throw new Error("`new NativeEventEmitter()` requires a non-null argument.");
+        },
+      };
+      const factory = new Function(`return ${clientBundle}`)() as (
+        require: (specifier: string) => typeof host,
+      ) => { default: () => unknown };
+      function requireHost(specifier: string): typeof host {
+        expect(specifier).toBe("react-native");
+        return host;
+      }
+      const exports = factory(requireHost);
+      expect(throwingReads).toBe(0);
+      expect(exports.default()).toEqual(["first export", "second export"]);
+      expect(throwingReads).toBe(0);
+    },
+  );
 
   it("rejects node imports from the client entry", async () => {
     const entries = await createSplitPlugin();
@@ -1172,4 +1203,26 @@ it("preserves filesystem error metadata for a missing entry", async () => {
     syscall: "realpath",
     path: server,
   });
+});
+
+it("forks the compiler worker with windowsHide enabled", async () => {
+  const entries = await createSplitPlugin();
+  const observedOptions: Array<ForkOptions | undefined> = [];
+  const isolatedCompiler = new PluginCompiler((modulePath, args, options) => {
+    observedOptions.push(options);
+    return fork(modulePath, args, options);
+  });
+
+  const { clientBundle } = await isolatedCompiler.run({
+    kind: "entries",
+    entries: { client: entries.client, server: null },
+  });
+
+  expect(clientBundle).toContain("Client contribution");
+  expect(observedOptions).toEqual([
+    expect.objectContaining({
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+      windowsHide: true,
+    }),
+  ]);
 });

@@ -164,4 +164,73 @@ describe("checkout query keys", () => {
 
     queryClient.clear();
   });
+
+  it("matches equivalent Windows checkout paths during manual invalidation without touching distinct checkouts", async () => {
+    const queryClient = new QueryClient();
+    const canonical = "F:/repo";
+    const backslashLower = "f:\\repo";
+    const backslashTrailing = "F:\\repo\\";
+    const otherWorktree = "F:\\repo\\.paseo\\worktrees\\other";
+
+    queryClient.setQueryData(checkoutStatusQueryKey(serverId, canonical), { isGit: true });
+    queryClient.setQueryData(checkoutDiffQueryKey(serverId, canonical, "base", "main", true), {
+      files: [],
+    });
+    queryClient.setQueryData(checkoutPrStatusQueryKey(serverId, canonical), {
+      status: { number: 12 },
+    });
+    queryClient.setQueryData(checkoutCommitsQueryKey(serverId, canonical), { commits: [] });
+    queryClient.setQueryData(prPaneTimelineQueryKey({ serverId, cwd: canonical, prNumber: 12 }), {
+      items: [],
+    });
+    queryClient.setQueryData(
+      prPanePipelineQueryKey({
+        serverId,
+        cwd: canonical,
+        pipelineId: 9001,
+        changeRequestNumber: 1,
+      }),
+      { stages: [] },
+    );
+    queryClient.setQueryData(checkoutStatusQueryKey(serverId, otherWorktree), { isGit: true });
+
+    await invalidateCheckoutGitQueriesForClient(queryClient, { serverId, cwd: backslashLower });
+
+    expect(
+      queryClient.getQueryState(checkoutStatusQueryKey(serverId, backslashTrailing))?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(
+        checkoutDiffQueryKey(serverId, backslashTrailing, "base", "main", true),
+      )?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(checkoutPrStatusQueryKey(serverId, backslashTrailing))
+        ?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(checkoutCommitsQueryKey(serverId, backslashTrailing))
+        ?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(
+        prPaneTimelineQueryKey({ serverId, cwd: backslashTrailing, prNumber: 12 }),
+      )?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(
+        prPanePipelineQueryKey({
+          serverId,
+          cwd: backslashTrailing,
+          pipelineId: 9001,
+          changeRequestNumber: 1,
+        }),
+      )?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(checkoutStatusQueryKey(serverId, otherWorktree))?.isInvalidated,
+    ).toBe(false);
+
+    queryClient.clear();
+  });
 });

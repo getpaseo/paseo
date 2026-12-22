@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { acceptWorkspaceRowPress, type WorkspaceRowPress } from "./accept";
+import {
+  acceptWorkspaceRowPress,
+  acceptsWorkspaceRowPressDown,
+  type WorkspaceRowPress,
+} from "./accept";
 
 function rowPress(overrides: Partial<WorkspaceRowPress> = {}) {
   const visible: string[] = [];
@@ -65,20 +69,6 @@ it.each([
   },
   { name: "hidden sidebar", sidebar: "hidden", target: "agent", native: true, accepted: false },
   {
-    name: "suspended open overlay",
-    sidebar: "suspended",
-    target: "agent-list",
-    native: true,
-    accepted: true,
-  },
-  {
-    name: "suspended closed overlay",
-    sidebar: "suspended",
-    target: "agent",
-    native: true,
-    accepted: false,
-  },
-  {
     name: "web sidebar independent of native panel target",
     sidebar: "overlay",
     target: "agent",
@@ -101,4 +91,25 @@ it("still acknowledges a selected overlay row before the sidebar leaves", () => 
   const { press, visible } = rowPress({ selected: true });
   expect(acceptWorkspaceRowPress(press)).toBe(true);
   expect(visible).toEqual(["row", "workspace"]);
+});
+
+it.each([
+  { name: "mouse press on the docked sidebar", sidebar: "dock", accepted: true },
+  { name: "mouse press on the open overlay", sidebar: "overlay", accepted: false },
+  { name: "mouse press with the sidebar hidden", sidebar: "hidden", accepted: false },
+  {
+    name: "touch or keyboard press on the docked sidebar",
+    sidebar: "dock",
+    mouse: false,
+    accepted: false,
+  },
+  {
+    name: "press from a platform that commits on release",
+    sidebar: "dock",
+    commitsOnPointerDown: false,
+    accepted: false,
+  },
+] as const)("press-down: $name", ({ accepted, name: _, ...overrides }) => {
+  const defaults = { commitsOnPointerDown: true, mouse: true, sidebar: "dock" } as const;
+  expect(acceptsWorkspaceRowPressDown({ ...defaults, ...overrides })).toBe(accepted);
 });

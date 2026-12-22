@@ -89,11 +89,14 @@ export interface StreamRenderInput {
   boundary: StreamHistoryBoundary;
   renderers: StreamSegmentRenderers;
   listEmptyComponent: ReactNode;
+  pluginFooters?: ReactNode;
   viewportRef: RefObject<StreamViewportHandle | null>;
   routeBottomAnchorRequest: BottomAnchorRouteRequest | null;
   isAuthoritativeHistoryReady: boolean;
   isInitialHistoryLoading?: boolean;
   revealInitialHistory?: boolean;
+  /** An opaque cover is up over the stream, so a native list need not hide while it places. */
+  suppressInitialHide?: boolean;
   /** When supplied, the host pane owns the full-pane initial-fill loading overlay. */
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   onNearBottomChange: (value: boolean) => void;

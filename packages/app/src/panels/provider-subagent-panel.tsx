@@ -1,3 +1,4 @@
+import { getProviderSubagentDescriptor } from "@/subagents/provider-index";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -12,10 +13,11 @@ import {
 import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTarget } from "@/panels/pane-context";
 import { PaneSubtitle } from "@/panels/pane-subtitle";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { providerSubagentTabLabel } from "@/panels/tab-labels";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import { ParentAgentCallout } from "@/subagents/parent";
@@ -29,14 +31,20 @@ import {
   observeProviderSubagentTimeline,
   loadOlderProviderSubagentTimeline,
   useProviderSubagentStore,
+  type ProviderSubagentTimelineState,
 } from "@/subagents/provider-store";
 import { useTranslation } from "react-i18next";
 import type { PendingPermission } from "@/types/shared";
 import type { StreamItem } from "@/types/stream";
-import { deriveSubagentStatusBucket } from "@/subagents";
+import {
+  deriveSubagentStatusBucket,
+  useArchiveFinishedSubagents,
+  useArchiveProviderSubagent,
+} from "@/subagents";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
+import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 
 const EMPTY_PERMISSIONS = new Map<string, PendingPermission>();
 const EMPTY_STREAM_ITEMS: StreamItem[] = [];
@@ -52,25 +60,42 @@ function resolveChildTrackClearance(childCount: number, isCompact: boolean) {
 
 function ProviderSubagentChildTrack({
   serverId,
+  workspaceId,
+  parentAgentId,
+  parentSubagentId,
   rows,
   onOpenProviderSubagent,
   sheetTabFor,
 }: {
   serverId: string;
+  workspaceId: string;
+  parentAgentId: string;
+  parentSubagentId: string;
   rows: ReturnType<typeof useSubagentsForParent>;
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
   sheetTabFor: (row: SubagentRow) => SheetTab | null;
 }) {
+  const archiveFinishedSubagents = useArchiveFinishedSubagents({
+    serverId,
+    parentAgentId,
+    parentSubagentId,
+    rows,
+  });
+  const archiveProviderSubagent = useArchiveProviderSubagent(serverId);
   if (rows.length === 0) return null;
   return (
     <ComposerTrackBar>
       <SubagentsTrack
         serverId={serverId}
+        workspaceId={workspaceId}
         rows={rows}
         onOpenSubagent={NOOP_SUBAGENT}
         onOpenProviderSubagent={onOpenProviderSubagent}
         sheetTabFor={sheetTabFor}
         onArchiveSubagent={NOOP_SUBAGENT}
+        onArchiveProviderSubagent={archiveProviderSubagent}
+        onArchiveFinished={archiveFinishedSubagents.archiveFinished}
+        archiveFinishedStatus={archiveFinishedSubagents.status}
       />
     </ComposerTrackBar>
   );
@@ -89,7 +114,8 @@ function useProviderSubagentDescriptor(
   context: { serverId: string },
 ): PanelDescriptor {
   const descriptor = useProviderSubagentStore((state) =>
-    state.descriptors.get(
+    getProviderSubagentDescriptor(
+      state.descriptors,
       providerSubagentKey(context.serverId, target.parentAgentId, target.subagentId),
     ),
   );
@@ -113,70 +139,41 @@ function useProviderSubagentDescriptor(
   };
 }
 
-function ProviderSubagentPanel() {
-  const { t } = useTranslation();
-  const { serverId, workspaceId, tabId, target, openFileInWorkspace, openTab } = usePaneContext();
-  invariant(target.kind === "provider_subagent", "ProviderSubagentPanel requires provider target");
-  const key = providerSubagentKey(serverId, target.parentAgentId, target.subagentId);
-  const streamId = `provider:${encodeURIComponent(target.parentAgentId)}:${encodeURIComponent(target.subagentId)}`;
-  const { descriptor, timeline } = useProviderSubagentStore(
-    useShallow((state) => ({
-      descriptor: state.descriptors.get(key) ?? null,
-      timeline: state.timelines.get(key) ?? null,
-    })),
-  );
-  const parent = useSessionStore(
-    (state) =>
-      state.sessions[serverId]?.agents.get(target.parentAgentId) ??
-      state.sessions[serverId]?.agentDetails.get(target.parentAgentId) ??
-      null,
-  );
-  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
-  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove after 2027-03-14.
-  const supported = serverInfo?.features?.projectedSubagentTimeline === true;
+function useProviderSubagentTimelineState(input: {
+  client: ReturnType<typeof useHostRuntimeClient>;
+  isConnected: boolean;
+  supported: boolean;
+  serverId: string;
+  parentAgentId: string;
+  subagentId: string;
+  timeline: ProviderSubagentTimelineState | null;
+}) {
+  const { client, isConnected, supported, serverId, parentAgentId, subagentId, timeline } = input;
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
-  const isCompact = useIsCompactFormFactor();
-  const childRows = useSubagentsForParent({
-    serverId,
-    parentAgentId: target.parentAgentId,
-    providerParentSubagentId: target.subagentId,
-  });
-  const childTrackClearance = resolveChildTrackClearance(childRows.length, isCompact);
-  const sheetTabFor = useSubagentSheetTab(
-    buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
-    tabId,
-  );
-  const openProviderChild = useCallback(
-    (parentAgentId: string, subagentId: string) => {
-      openTab({ kind: "provider_subagent", parentAgentId, subagentId });
-    },
-    [openTab],
-  );
 
   useEffect(() => {
-    if (!client || !supported) return;
-    void refreshProviderSubagents(client, serverId, target.parentAgentId).catch(() => undefined);
-  }, [client, serverId, supported, target.parentAgentId]);
+    if (!client || !isConnected || !supported) return;
+    void refreshProviderSubagents(client, serverId, parentAgentId).catch(() => undefined);
+  }, [client, isConnected, serverId, supported, parentAgentId]);
 
   useEffect(() => {
-    if (!client || !supported) return;
+    if (!client || !isConnected || !supported) return;
     return observeProviderSubagentTimeline({
       client,
       serverId,
-      parentAgentId: target.parentAgentId,
-      subagentId: target.subagentId,
+      parentAgentId,
+      subagentId,
       limit: TIMELINE_FETCH_PAGE_SIZE,
       reportError: (error) => {
         console.error("[ProviderSubagentTimeline] Failed to refresh child history", {
           error,
           serverId,
-          parentAgentId: target.parentAgentId,
-          subagentId: target.subagentId,
+          parentAgentId,
+          subagentId,
         });
       },
     });
-  }, [client, supported, serverId, target.parentAgentId, target.subagentId]);
+  }, [client, isConnected, supported, serverId, parentAgentId, subagentId]);
 
   const loadOlder = useCallback(async (): Promise<boolean> => {
     if (!client || !supported || isLoadingOlder || !timeline?.hasOlder || !timeline.epoch) {
@@ -187,8 +184,8 @@ function ProviderSubagentPanel() {
       return await loadOlderProviderSubagentTimeline({
         client,
         serverId,
-        parentAgentId: target.parentAgentId,
-        subagentId: target.subagentId,
+        parentAgentId,
+        subagentId,
         limit: TIMELINE_FETCH_PAGE_SIZE,
       });
     } catch {
@@ -196,18 +193,84 @@ function ProviderSubagentPanel() {
     } finally {
       setIsLoadingOlder(false);
     }
-  }, [
-    client,
-    isLoadingOlder,
-    serverId,
-    supported,
-    target.parentAgentId,
-    target.subagentId,
-    timeline,
-  ]);
+  }, [client, isLoadingOlder, parentAgentId, serverId, subagentId, supported, timeline]);
+
   const firstTimelineSeq = timeline?.cursor?.startSeq ?? null;
   const progressKey =
     timeline?.epoch && firstTimelineSeq !== null ? `${timeline.epoch}:${firstTimelineSeq}` : null;
+
+  return useMemo(
+    () => ({
+      hasOlder: timeline?.hasOlder === true,
+      isLoadingOlder,
+      progressKey,
+      onLoadOlder: loadOlder,
+    }),
+    [isLoadingOlder, loadOlder, progressKey, timeline?.hasOlder],
+  );
+}
+
+function ProviderSubagentPanel() {
+  const { t } = useTranslation();
+  const { workspace, tabId, commands } = usePaneContext();
+  const { openFileInWorkspace, openTab } = commands;
+  const target = usePaneTarget();
+  const { serverId, workspaceId } = workspace;
+  invariant(target.kind === "provider_subagent", "ProviderSubagentPanel requires provider target");
+  const key = providerSubagentKey(serverId, target.parentAgentId, target.subagentId);
+  const streamId = `provider:${encodeURIComponent(target.parentAgentId)}:${encodeURIComponent(target.subagentId)}`;
+  const { descriptor, timeline } = useProviderSubagentStore(
+    useShallow((state) => ({
+      descriptor: getProviderSubagentDescriptor(state.descriptors, key) ?? null,
+      timeline: state.timelines.get(key) ?? null,
+    })),
+  );
+  const parent = useSessionStore(
+    (state) =>
+      state.sessions[serverId]?.agents.get(target.parentAgentId) ??
+      state.sessions[serverId]?.agentDetails.get(target.parentAgentId) ??
+      null,
+  );
+  const client = useHostRuntimeClient(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
+  // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove after 2027-03-14.
+  const supported = serverInfo?.features?.projectedSubagentTimeline === true;
+  const isCompact = useIsCompactFormFactor();
+  const childRows = useSubagentsForParent({
+    serverId,
+    parentAgentId: target.parentAgentId,
+    providerParentSubagentId: target.subagentId,
+  });
+  const childTrackClearance = resolveChildTrackClearance(childRows.length, isCompact);
+  const sheetTabFor = useSubagentSheetTab(workspace.key, tabId);
+  const openOutsideDirectory = useOpenOutsideWorkspaceFolder(workspace.serverId);
+  const openWorkspaceDirectory = useCallback(
+    (directoryPath: string) => {
+      openWorkspaceExplorerDirectory({
+        workspace,
+        directoryPath,
+        isCompact,
+        onOutsideDirectory: openOutsideDirectory,
+      });
+    },
+    [isCompact, openOutsideDirectory, workspace],
+  );
+  const openProviderChild = useCallback(
+    (parentAgentId: string, subagentId: string) => {
+      openTab({ kind: "provider_subagent", parentAgentId, subagentId });
+    },
+    [openTab],
+  );
+  const historyPagination = useProviderSubagentTimelineState({
+    client,
+    isConnected,
+    supported,
+    serverId,
+    parentAgentId: target.parentAgentId,
+    subagentId: target.subagentId,
+    timeline,
+  });
   const subtitle = descriptor?.subtitle?.trim();
 
   const streamContext = useMemo<AgentScreenAgent>(
@@ -221,15 +284,6 @@ function ProviderSubagentPanel() {
       projectPlacement: parent?.projectPlacement,
     }),
     [descriptor, parent, serverId, streamId],
-  );
-  const historyPagination = useMemo(
-    () => ({
-      hasOlder: timeline?.hasOlder === true,
-      isLoadingOlder,
-      progressKey,
-      onLoadOlder: loadOlder,
-    }),
-    [isLoadingOlder, loadOlder, progressKey, timeline?.hasOlder],
   );
   const turnPresentation = useMemo<TurnPresentation>(
     () => ({
@@ -256,6 +310,7 @@ function ProviderSubagentPanel() {
         <AgentStreamView
           agentId={streamId}
           serverId={serverId}
+          workspace={workspace}
           context={streamContext}
           streamItems={timeline?.tail ?? EMPTY_STREAM_ITEMS}
           streamHead={timeline?.head ?? EMPTY_STREAM_ITEMS}
@@ -263,6 +318,7 @@ function ProviderSubagentPanel() {
           pendingPermissions={EMPTY_PERMISSIONS}
           isAuthoritativeHistoryReady
           onOpenWorkspaceFile={openFileInWorkspace}
+          onOpenWorkspaceDirectory={openWorkspaceDirectory}
           readOnly
           historyPagination={historyPagination}
           bottomOverlayTailClearance={childTrackClearance.tail}
@@ -270,6 +326,9 @@ function ProviderSubagentPanel() {
         />
         <ProviderSubagentChildTrack
           serverId={serverId}
+          workspaceId={workspaceId}
+          parentAgentId={target.parentAgentId}
+          parentSubagentId={target.subagentId}
           rows={childRows}
           onOpenProviderSubagent={openProviderChild}
           sheetTabFor={sheetTabFor}

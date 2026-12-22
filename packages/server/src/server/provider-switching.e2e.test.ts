@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -11,6 +8,7 @@ import {
   type WebSocketLike,
 } from "@getpaseo/client/internal/daemon-client";
 import { WebSocket } from "ws";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import type {
   AgentClient,
@@ -241,8 +239,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("handles switch RPC, idempotent retry, post-commit start failure, and gates provider_switch items for legacy clients", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-e2e-switch-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-e2e-switch-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -350,8 +347,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("delivers the original switch request after a restart between switch commit and dispatch, and keeps archived switched chats archived when resuming a prior native handle", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-recovery-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-recovery-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -423,8 +419,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("rejects an overlapping provider switch from a second client instead of cutting off the first switch's running turn", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-overlap-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-overlap-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -509,8 +504,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("aborts a provider switch cleanly when a concurrent plain message starts a turn during target session creation", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-plain-race-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-plain-race-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -591,8 +585,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("excludes turns rewound during target session startup from the switch handoff", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-rewind-race-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-rewind-race-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -668,8 +661,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("rejects stale expectedProvider model edits that arrive during a provider switch instead of applying them to the new provider", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-expected-provider-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-expected-provider-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -769,8 +761,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
   });
 
   it("keeps waitForFinish following a provider switch started while the target session is still opening", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-wait-startup-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-wait-startup-e2e-");
 
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
@@ -863,8 +854,7 @@ describe("Provider switching with the daemon message queue", () => {
 
   /** A Claude chat whose first turn finished, with Codex available to switch to. */
   async function startClaudeChat() {
-    const cwd = mkdtempSync(join(tmpdir(), "paseo-provider-switch-queue-e2e-"));
-    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const cwd = createTempDirSync("paseo-provider-switch-queue-e2e-");
     const claude = new E2EFakeClient("claude");
     const codex = new E2EFakeClient("codex", true);
     const started = await createTestPaseoDaemon({ agentClients: { claude, codex } });
@@ -940,7 +930,7 @@ describe("Provider switching with the daemon message queue", () => {
     expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
   });
 
-  it("takes a queue held by Stop along with the prompt that switches", async () => {
+  it("runs a Stop-held message on the source before switching with the target options", async () => {
     const chat = await startClaudeChat();
     const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
     await chat.startLongClaudeTurn();
@@ -962,13 +952,18 @@ describe("Provider switching with the daemon message queue", () => {
       provider: "codex",
       text: "Carry on here",
       messageId: "msg-carry",
+      providerOptions: { plan_mode: true },
     });
 
     await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
+    expect(promptsOn(claude)).toEqual(["First turn", "Long turn", "Held before Stop"]);
     expect(promptsOn(codex)).toHaveLength(1);
-    expect(promptsOn(codex)[0]).toContain("Held before Stop");
-    expect(promptsOn(codex)[0]).toContain("Carry on here");
-    expect(promptsOn(claude).join("\n")).not.toContain("Held before Stop");
+    const [history, prompt] = promptsOn(codex)[0].split("</chat-history-summary>");
+    expect(history).toContain("Held before Stop");
+    expect(prompt.trim()).toBe("Carry on here");
+    expect(daemon!.daemon.agentManager.getAgent(agentId)?.config.providerOptions).toEqual({
+      plan_mode: true,
+    });
   });
 
   it("holds a switch queued mid-turn until the turn ends, then runs it on the target", async () => {

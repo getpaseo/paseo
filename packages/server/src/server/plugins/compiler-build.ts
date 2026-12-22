@@ -269,7 +269,11 @@ function fixHermesInteropLoopBinding(code: string): string {
   // the final loop binding, so every named import can resolve to the last export.
   // Bind each key in its own closure while keeping host module getters lazy so
   // enumerating a host namespace (such as react-native) never triggers unrelated getters.
-  return code.replaceAll("get: () => from[key]", "get: ((k) => () => from[k])(key)");
+  // esbuild suffixes both bindings when plugin globals collide. Match only its helper.
+  return code.replace(
+    /^([ \t]+__defProp\d*\(to\d*, (key\d*), \{ get: )\(\) => (from\d*)\[\2\](?=, enumerable:)/m,
+    "$1((k) => () => $3[k])($2)",
+  );
 }
 
 async function minifyClientBundle(code: string): Promise<string> {
@@ -326,7 +330,7 @@ function runtimeSpecifierError(
 
 function checkSharedDependencies(inputs: Metafile["inputs"], pluginDirectory: string): void {
   function inputLocation(file: string): PluginModuleLocation | null {
-    const absolutePath = path.resolve(file);
+    const absolutePath = path.resolve(pluginDirectory, file);
     // Metafile keys must stay unchanged for graph traversal. Only filesystem
     // inputs have canonical paths; data URLs and external specifiers do not.
     return directoryTarget(
@@ -363,6 +367,8 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
   // when resolving type references, while the JS realpath implementation retains them.
   const pluginDirectory = realpathSync.native(path.dirname(entryPath));
   const result = await build({
+    // Keep esbuild's resolver independent of the daemon's launch directory.
+    absWorkingDir: pluginDirectory,
     entryPoints: [realpathSync.native(entryPath)],
     bundle: true,
     format: "cjs",

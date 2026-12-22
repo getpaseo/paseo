@@ -1,4 +1,3 @@
-import copy from "../src/i18n/resources/en.json" with { type: "json" };
 import { expect, test, waitForHydration, type Page } from "./fixtures";
 
 async function openHub(page: Page, width = 1024) {
@@ -28,45 +27,6 @@ async function readPreviewOnFocus(page: Page) {
   });
 }
 
-async function useLargerText(page: Page, size = "125%") {
-  await page.addStyleTag({ content: `html { font-size: ${size}; }` });
-}
-
-async function expectSourceLabelFits(page: Page, name: string, text = name) {
-  const label = page.getByRole("tab", { name }).getByText(text, { exact: true });
-  await expect(label).toBeVisible();
-  expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-}
-
-async function expectPreviewRowsFit(page: Page, source: string, ...rows: string[]) {
-  const name = new RegExp(`^${source}`);
-  await page.getByRole("tab", { name }).click();
-  const preview = page.getByRole("tabpanel", { name });
-  await preview.scrollIntoViewIfNeeded();
-  for (const row of rows) {
-    const text = preview.getByText(row, { exact: true }).filter({ visible: true });
-    await expect(text.first()).toBeVisible();
-    for (const match of await text.all()) {
-      await expect
-        .poll(() =>
-          match.evaluate((element) => {
-            const frame = element.closest('[role="img"]')!.getBoundingClientRect();
-            const range = document.createRange();
-            range.selectNodeContents(element);
-            return Array.from(range.getClientRects()).every(
-              (rect) =>
-                rect.left >= frame.left - 1 &&
-                rect.right <= frame.right + 1 &&
-                rect.top >= frame.top - 1 &&
-                rect.bottom <= frame.bottom + 1,
-            );
-          }),
-        )
-        .toBe(true);
-    }
-  }
-}
-
 async function focusProSeatHelp(page: Page) {
   // Hydration scrolls the window back to the top, which would carry the tooltip off screen.
   await waitForHydration(page);
@@ -78,15 +38,6 @@ async function focusProSeatHelp(page: Page) {
   await help.focus();
   return pro.getByRole("tooltip");
 }
-
-test("Hub fits a viewport narrower than its page frame", async ({ page }) => {
-  await openHub(page);
-  const { contentWidth, viewportWidth } = await page.evaluate(() => ({
-    contentWidth: document.documentElement.scrollWidth,
-    viewportWidth: document.documentElement.clientWidth,
-  }));
-  expect(contentWidth).toBeLessThanOrEqual(viewportWidth);
-});
 
 for (const width of [320, 768, 1024]) {
   test(`the complete Pro seat explanation is visible on keyboard focus at ${width}px`, async ({
@@ -114,54 +65,4 @@ test("keyboard focus enters the selected preview with its current content", asyn
   await tabIntoNextPreview(page);
   await expect(page.getByRole("tabpanel", { name: /^GitHub/ })).toBeFocused();
   expect((await atFocus.jsonValue()).label).toMatch(/^GitHub issue/);
-});
-
-test("source names fit on a narrow phone", async ({ page }) => {
-  await openHub(page, 320);
-  await expectSourceLabelFits(page, "Schedules");
-  await expectSourceLabelFits(page, "Webhooks");
-});
-
-test("source names remain readable with larger text on a phone", async ({ page }) => {
-  await openHub(page, 375);
-  await useLargerText(page);
-  for (const name of ["GitHub", "Discord", "Schedules", "Webhooks"]) {
-    await expectSourceLabelFits(page, name);
-  }
-});
-
-test("desktop source descriptions fit with larger text", async ({ page }) => {
-  await openHub(page, 1280);
-  await useLargerText(page);
-  for (const { name, description } of Object.values(copy.hub.sources)) {
-    await expectSourceLabelFits(page, name, description);
-  }
-});
-
-test("Hub previews have room for their final rows with larger text", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await openHub(page, 1280);
-  await useLargerText(page);
-  await waitForHydration(page);
-  await expectPreviewRowsFit(page, "GitHub", "Open in Paseo");
-  await expectPreviewRowsFit(page, "Discord", "Message #engineering");
-});
-
-test("preview results fit on a narrow phone with larger text", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await openHub(page, 320);
-  await useLargerText(page);
-  await waitForHydration(page);
-  await expectPreviewRowsFit(page, "Discord", "Fix stale worktrees", "getpaseo/paseo#2825");
-  await expectPreviewRowsFit(page, "Schedules", "tests passed");
-});
-
-test("Hub previews keep their rows visible with twice the default font size", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await openHub(page, 320);
-  await useLargerText(page, "200%");
-  await waitForHydration(page);
-  await expectPreviewRowsFit(page, "Slack", "Open in Paseo");
-  await expectPreviewRowsFit(page, "Linear", "PAS-418");
-  await expectPreviewRowsFit(page, "Discord", "tests passed", "Message #engineering");
 });

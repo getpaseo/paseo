@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NavigationContainerRefWithCurrent } from "expo-router/react-navigation";
+import { encodeWorkspaceIdForPathSegment } from "@/utils/host-routes";
 import {
+  getCurrentRouteLocation,
   getFocusedWorkspaceSelection,
   navigateToHostWorkspaceRoute,
   registerWorkspaceRouteNavigationRef,
@@ -8,7 +10,11 @@ import {
 
 function createNavigationRef(
   rootState: unknown,
-  options: { ready?: boolean; currentRoute?: { name: string; params?: object } } = {},
+  options: {
+    ready?: boolean;
+    state?: unknown;
+    currentRoute?: { name: string; params?: object };
+  } = {},
 ) {
   const dispatch = vi.fn();
   let ready = options.ready ?? true;
@@ -16,6 +22,7 @@ function createNavigationRef(
   const navigation = {
     isReady: () => ready,
     getRootState: () => rootState,
+    getState: () => options.state,
     getCurrentRoute: () => options.currentRoute,
     dispatch,
     addListener: (event: string, listener: () => void) => {
@@ -59,7 +66,228 @@ describe("navigateToHostWorkspaceRoute", () => {
     expect(dismissTo).toHaveBeenCalledWith("/h/server-1/workspace/workspace-a");
   });
 
-  it("pops to the mounted host route and targets the requested workspace", () => {
+  it("dispatches direct REPLACE_PARAMS on same-host workspace-to-workspace switches", () => {
+    const { navigationRef, dispatch } = createNavigationRef({
+      key: "root-stack",
+      index: 0,
+      routes: [
+        {
+          key: "host-server-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            index: 0,
+            routes: [
+              {
+                key: "ws-route-1",
+                name: "workspace/[workspaceId]/index",
+                params: {
+                  serverId: "server-1",
+                  workspaceId: "workspace-a",
+                  open: "agent:stale",
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    registerWorkspaceRouteNavigationRef(navigationRef);
+    const dismissTo = vi.fn();
+
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b", { dismissTo });
+
+    expect(dismissTo).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "REPLACE_PARAMS",
+      target: "host-stack-1",
+      source: "ws-route-1",
+      payload: {
+        params: {
+          serverId: "server-1",
+          workspaceId: "workspace-b",
+        },
+      },
+    });
+  });
+
+  it("skips redundant REPLACE_PARAMS when already at the exact same workspace and open param", () => {
+    const { navigationRef, dispatch } = createNavigationRef({
+      key: "root-stack",
+      index: 0,
+      routes: [
+        {
+          key: "host-server-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            index: 0,
+            routes: [
+              {
+                key: "ws-route-1",
+                name: "workspace/[workspaceId]/index",
+                params: {
+                  serverId: "server-1",
+                  workspaceId: "workspace-a",
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    registerWorkspaceRouteNavigationRef(navigationRef);
+    const dismissTo = vi.fn();
+
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-a", { dismissTo });
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(dismissTo).not.toHaveBeenCalled();
+  });
+
+  it("encodes opaque workspace IDs when dispatching REPLACE_PARAMS", () => {
+    const encoded = encodeWorkspaceIdForPathSegment("/repo/space dir");
+    const { navigationRef, dispatch } = createNavigationRef({
+      key: "root-stack",
+      index: 0,
+      routes: [
+        {
+          key: "host-server-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            index: 0,
+            routes: [
+              {
+                key: "ws-route-1",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-a" },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    registerWorkspaceRouteNavigationRef(navigationRef);
+
+    navigateToHostWorkspaceRoute(`/h/server-1/workspace/${encoded}`);
+
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "REPLACE_PARAMS",
+      target: "host-stack-1",
+      source: "ws-route-1",
+      payload: {
+        params: {
+          serverId: "server-1",
+          workspaceId: encoded,
+        },
+      },
+    });
+  });
+
+  it("dispatches POP_TO inside hostStack when focused on another same-host leaf", () => {
+    const { navigationRef, dispatch } = createNavigationRef({
+      key: "root-stack",
+      index: 0,
+      routes: [
+        {
+          key: "host-server-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            index: 1,
+            routes: [
+              {
+                key: "ws-route-1",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-a" },
+              },
+              {
+                key: "plugin-route-1",
+                name: "plugin/[pluginId]/[contributionKind]/[contributionId]",
+                params: {
+                  serverId: "server-1",
+                  pluginId: "git",
+                  contributionKind: "surface",
+                  contributionId: "status",
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    registerWorkspaceRouteNavigationRef(navigationRef);
+    const dismissTo = vi.fn();
+
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b", { dismissTo });
+
+    expect(dismissTo).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "POP_TO",
+      target: "host-stack-1",
+      payload: {
+        name: "workspace/[workspaceId]/index",
+        params: {
+          serverId: "server-1",
+          workspaceId: "workspace-b",
+        },
+      },
+    });
+  });
+
+  it("dispatches POP_TO on rootStack for cross-host switches so HostRouteLayout updates first", () => {
+    const { navigationRef, dispatch } = createNavigationRef({
+      key: "root-stack",
+      index: 0,
+      routes: [
+        {
+          key: "host-server-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            index: 0,
+            routes: [
+              {
+                key: "ws-route-1",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-a" },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    registerWorkspaceRouteNavigationRef(navigationRef);
+    const dismissTo = vi.fn();
+
+    navigateToHostWorkspaceRoute("/h/server-2/workspace/workspace-b", { dismissTo });
+
+    expect(dismissTo).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "POP_TO",
+      target: "root-stack",
+      payload: {
+        name: "h/[serverId]",
+        params: {
+          serverId: "server-2",
+          screen: "workspace/[workspaceId]/index",
+          params: {
+            serverId: "server-2",
+            workspaceId: "workspace-b",
+          },
+          pop: true,
+        },
+      },
+    });
+  });
+
+  it("pops to the mounted host route when returning from an app-wide route", () => {
     const { navigationRef, dispatch } = createNavigationRef({
       key: "root-stack",
       index: 1,
@@ -95,27 +323,6 @@ describe("navigateToHostWorkspaceRoute", () => {
         },
       },
     });
-  });
-
-  it("uses route navigation when the mounted host route is already focused", () => {
-    const { navigationRef, dispatch } = createNavigationRef({
-      key: "root-stack",
-      index: 0,
-      routes: [
-        {
-          key: "host-server-1",
-          name: "h/[serverId]",
-          params: { serverId: "server-1" },
-        },
-      ],
-    });
-    registerWorkspaceRouteNavigationRef(navigationRef);
-    const dismissTo = vi.fn();
-
-    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b", { dismissTo });
-
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(dismissTo).toHaveBeenCalledWith("/h/server-1/workspace/workspace-b");
   });
 
   it("preserves a workspace open intent in the POP_TO target", () => {
@@ -222,14 +429,32 @@ describe("navigateToHostWorkspaceRoute", () => {
 });
 
 describe("getFocusedWorkspaceSelection", () => {
-  function focus(currentRoute?: { name: string; params?: object }) {
-    registerWorkspaceRouteNavigationRef(createNavigationRef({}, { currentRoute }).navigationRef);
+  function focusRootState(rootState: unknown) {
+    registerWorkspaceRouteNavigationRef(createNavigationRef(rootState).navigationRef);
   }
 
-  it("returns the workspace on screen", () => {
-    focus({
-      name: "workspace/[workspaceId]/index",
-      params: { serverId: "server-1", workspaceId: "workspace-a" },
+  it("returns the workspace on screen from rootState", () => {
+    focusRootState({
+      key: "root-stack",
+      index: 0,
+      routes: [
+        {
+          key: "host-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            index: 0,
+            routes: [
+              {
+                key: "ws-1",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-a" },
+              },
+            ],
+          },
+        },
+      ],
     });
 
     expect(getFocusedWorkspaceSelection()).toEqual({
@@ -238,9 +463,110 @@ describe("getFocusedWorkspaceSelection", () => {
     });
   });
 
+  it("agrees with deriveRouteLocationFromRootState when index is omitted on multi-route state", () => {
+    const rootState = {
+      key: "root-stack",
+      routes: [
+        {
+          key: "host-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            routes: [
+              {
+                key: "ws-1",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-first" },
+              },
+              {
+                key: "ws-2",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-second" },
+              },
+            ],
+          },
+        },
+        { key: "settings-general", name: "settings/[section]", params: { section: "general" } },
+      ],
+    };
+    const { navigationRef, dispatch } = createNavigationRef(rootState);
+    registerWorkspaceRouteNavigationRef(navigationRef);
+
+    expect(getFocusedWorkspaceSelection()).toEqual({
+      serverId: "server-1",
+      workspaceId: "workspace-first",
+    });
+
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-next");
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "REPLACE_PARAMS",
+      target: "host-stack-1",
+      source: "ws-1",
+      payload: {
+        params: {
+          serverId: "server-1",
+          workspaceId: "workspace-next",
+        },
+      },
+    });
+  });
+
   it("returns null when a non-workspace screen is focused", () => {
-    focus({ name: "settings/[section]", params: { section: "general" } });
+    focusRootState({
+      key: "root-stack",
+      index: 1,
+      routes: [
+        {
+          key: "host-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            index: 0,
+            routes: [
+              {
+                key: "ws-1",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-a" },
+              },
+            ],
+          },
+        },
+        { key: "settings-general", name: "settings/[section]", params: { section: "general" } },
+      ],
+    });
 
     expect(getFocusedWorkspaceSelection()).toBeNull();
+  });
+});
+
+describe("getCurrentRouteLocation", () => {
+  it("falls back to navigation.getState() when getRootState() is undefined", () => {
+    const { navigationRef } = createNavigationRef(undefined, {
+      state: {
+        index: 0,
+        routes: [
+          {
+            key: "host-1",
+            name: "h/[serverId]",
+            params: {
+              serverId: "server-1",
+              screen: "workspace/[workspaceId]/index",
+              params: { serverId: "server-1", workspaceId: "workspace-a" },
+            },
+          },
+        ],
+      },
+    });
+    const unregister = registerWorkspaceRouteNavigationRef(navigationRef);
+
+    expect(getCurrentRouteLocation()).toMatchObject({
+      pathname: "/h/server-1/workspace/workspace-a",
+      activeWorkspace: { serverId: "server-1", workspaceId: "workspace-a" },
+      isWorkspaceRoute: true,
+    });
+
+    unregister();
   });
 });

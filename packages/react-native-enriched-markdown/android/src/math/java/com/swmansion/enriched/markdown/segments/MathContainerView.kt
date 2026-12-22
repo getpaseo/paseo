@@ -59,7 +59,11 @@ class MathContainerView(
 
     val paddingPx = mathStyle.padding.toInt()
 
-    RaTeXFontLoader.ensureLoaded(context)
+    try {
+      RaTeXFontLoader.ensureLoaded(context)
+    } catch (e: Throwable) {
+      Log.w(TAG, "Failed to load RaTeX fonts; math will fall back to raw LaTeX", e)
+    }
 
     val mathLayoutParams =
       FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
@@ -97,7 +101,7 @@ class MathContainerView(
       val displayList = RaTeXEngine.parseBlocking(latex, displayMode = true, color = mathStyle.color)
       mathView.renderer = RaTeXRenderer(displayList, mathStyle.fontSize) { RaTeXFontLoader.getTypeface(it) }
       mathView.fallbackText = null
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.e(TAG, "Failed to render LaTeX", e)
       mathView.renderer = null
       mathView.fallbackText = "\$\$" + latex + "\$\$"

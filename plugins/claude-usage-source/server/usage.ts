@@ -1,8 +1,8 @@
-import { discoverOmp, piAuthPath, readHarness, type StoreLookup } from "./stores.js";
+import { piAuthPath, readHarness, type StoreLookup } from "./stores.js";
 import type { UsageInput } from "../shared/input.js";
 import {
   assertNotRateLimited,
-  clearRateLimit,
+  decayRateLimit,
   RateLimitedError,
   recordRateLimit,
 } from "./rate-limit.js";
@@ -14,8 +14,10 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import {
   hashAccountKey,
+  isWrapperLaunch,
   toneFromUsedPct,
   unavailable,
+  usedPctOf,
   type UsageAccount,
   type UsageScope,
   windowFromUsedPct,
@@ -39,6 +41,8 @@ const ClaudeCredentialsSchema = z.object({
       refreshToken: z.string().optional(),
       subscriptionType: z.string().optional(),
       rateLimitTier: z.string().optional(),
+      accountUuid: z.string().min(1).optional(),
+      organizationUuid: z.string().min(1).optional(),
     })
     .optional(),
 });
@@ -81,25 +85,55 @@ const ClaudeUsageResponseSchema = z.object({
     .nullish(),
 });
 
+const ClaudeProfileResponseSchema = z.object({
+  account: z.object({
+    uuid: z.string().min(1),
+    email: z.string().optional(),
+  }),
+  organization: z.object({
+    uuid: z.string().min(1),
+    organization_type: z.string().nullish(),
+    rate_limit_tier: z.string().nullish(),
+    plan_display_name: z.string().nullish(),
+  }),
+});
+
 type ClaudeCredentials = z.infer<typeof ClaudeCredentialsSchema>;
 type ClaudeUsageResponse = z.infer<typeof ClaudeUsageResponseSchema>;
 type ClaudeLimit = z.infer<typeof ClaudeLimitSchema>;
 
 const SCOPED_WEEKLY_KIND = "weekly_scoped";
+const CLAUDE_PLAN_PREFIX = "claude_";
+const RATE_LIMIT_MULTIPLIER = /^\d+x$/i;
 
 interface ClaudeCredentialRecord {
   expires?: number;
   oauth: { accessToken: string } & NonNullable<ClaudeCredentials["claudeAiOauth"]>;
 }
 
+function subscriptionTypeFromOrganization(
+  organizationType: string | null | undefined,
+): string | undefined {
+  const trimmed = organizationType?.trim();
+  if (!trimmed?.startsWith(CLAUDE_PLAN_PREFIX)) return undefined;
+  return trimmed.slice(CLAUDE_PLAN_PREFIX.length) || undefined;
+}
+
 function buildClaudePlan(
   subscriptionType: string | undefined,
-  rateLimitTier: string | undefined,
+  rateLimitTier: string | null | undefined,
 ): string | null {
   if (!subscriptionType) return null;
   const label = subscriptionType.charAt(0).toUpperCase() + subscriptionType.slice(1);
   const tier = rateLimitTier?.split("_").pop();
-  return tier ? `${label} ${tier}` : label;
+  return tier && RATE_LIMIT_MULTIPLIER.test(tier) ? `${label} ${tier}` : label;
+}
+
+function resolvePlanLabel(
+  profile: ClaudeAccountIdentity | undefined,
+  oauth: ClaudeCredentialRecord["oauth"],
+): string | undefined {
+  return profile?.plan ?? buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier) ?? undefined;
 }
 
 /**
@@ -352,6 +386,7 @@ export async function readClaudeKeychainCredentials(
 interface ClaudeCredentialLookup extends StoreLookup {
   readKeychainCredentials?: (service: string, account: string) => Promise<unknown | null>;
   claudeHome?: string;
+  random?: () => number;
 }
 
 function claudeCredentialPath(lookup: ClaudeCredentialLookup): string {
@@ -393,9 +428,7 @@ export async function discover(
   for (const input of candidates) {
     const credentials = await resolveClaudeCredentials(input, lookup);
     if (!credentials) continue;
-    const harness = { pi: "Pi", omp: "OMP", claude: "Claude", keychain: "Claude" }[
-      input.route.store
-    ];
+    const harness = { pi: "Pi", claude: "Claude", keychain: "Claude" }[input.route.store];
     const provider = input.route.store === "keychain" ? "claude" : input.route.store;
     const fallback = { key: hashAccountKey(JSON.stringify(input.route)), harness, provider, input };
     if (credentials.expires !== undefined && credentials.expires <= (lookup.now ?? Date.now)()) {
@@ -403,33 +436,76 @@ export async function discover(
       continue;
     }
     const login = loginKey(input);
-    const identified = (profile: ClaudeAccountIdentity) => ({
-      ...profile,
+    const identified = (profile: ClaudeAccountIdentity): UsageAccount => ({
+      key: profile.key,
+      ...(profile.label ? { label: profile.label } : {}),
       harness,
       provider,
       input: { ...input, accountKey: profile.key },
     });
-    try {
-      const profile = await readProfile(
-        credentials.oauth.accessToken,
-        login,
-        fetchApi,
-        lookup.now ?? Date.now,
-      );
-      if ("status" in profile) {
-        accounts.push(fallback);
-        continue;
-      }
-      knownIdentities.set(login, profile);
-      accounts.push(identified(profile));
-    } catch {
-      // Keep the login visible, as the account it last belonged to so its report keeps its
-      // identity while the profile API is rate limited or down; fetching usage reports the failure.
-      const known = knownIdentities.get(login);
-      accounts.push(known ? identified(known) : fallback);
-    }
+    const offline = scope.kind === "session" && Boolean(scope.offline);
+    const profile = await discoverProfile({
+      credentials,
+      login,
+      offline,
+      lookup,
+      fetchApi,
+    });
+    // Offline discovery (live observation routing) only emits an account when the current
+    // credentials prove who owns it; never fall back to a locator hash or prior login identity.
+    if (offline && !profile) continue;
+    accounts.push(profile ? identified(profile) : fallback);
   }
   return accounts;
+}
+
+async function discoverProfile({
+  credentials,
+  login,
+  offline,
+  lookup,
+  fetchApi,
+}: {
+  credentials: ClaudeCredentialRecord;
+  login: string;
+  offline: boolean;
+  lookup: ClaudeCredentialLookup;
+  fetchApi: typeof fetch;
+}): Promise<ClaudeAccountIdentity | null> {
+  const now = lookup.now ?? Date.now;
+  const localKey = localAccountKey(credentials.oauth);
+  if (localKey) {
+    const cached = await cachedProfile(credentials.oauth.accessToken, now());
+    const known = knownIdentities.get(login);
+    const label =
+      (cached && !("status" in cached) && cached.key === localKey ? cached.label : undefined) ??
+      (known?.key === localKey ? known.label : undefined);
+    return { key: localKey, ...(label ? { label } : {}) };
+  }
+  if (offline) {
+    const cached = await cachedProfile(credentials.oauth.accessToken, now());
+    if (cached && !("status" in cached)) {
+      knownIdentities.set(login, cached);
+      return cached;
+    }
+    return null;
+  }
+  try {
+    const profile = await readProfile(
+      credentials.oauth.accessToken,
+      login,
+      fetchApi,
+      now,
+      lookup.random,
+    );
+    if ("status" in profile) return null;
+    knownIdentities.set(login, profile);
+    return profile;
+  } catch {
+    // Keep the login visible, as the account it last belonged to so its report keeps its
+    // identity while the profile API is rate limited or down; fetching usage reports the failure.
+    return knownIdentities.get(login) ?? null;
+  }
 }
 
 function claudeKeychainRoute(lookup: ClaudeCredentialLookup) {
@@ -475,10 +551,7 @@ async function globalRoutes(
   if (!shouldSuppressLocalClaudeAuth(claudeEnv, scope.launch)) {
     routes.push(await claudeRoute(claudeLookup));
   }
-  routes.push(
-    { route: { store: "pi", path: piAuthPath(lookup) } },
-    ...discoverOmp(lookup).map((route) => ({ route })),
-  );
+  routes.push({ route: { store: "pi", path: piAuthPath(lookup) } });
   return routes;
 }
 
@@ -487,12 +560,19 @@ async function sessionRoutes(
   lookup: ClaudeCredentialLookup,
 ): Promise<UsageInput[]> {
   if (scope.provider === "claude") {
-    if (shouldSuppressLocalClaudeAuth(scope.env, scope.launch)) return [];
-    return [await claudeRoute(lookup)];
+    const claudeEnv = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
+    if (shouldSuppressLocalClaudeAuth(claudeEnv, scope.launch)) return [];
+    const claudeLookup = scope.launch
+      ? {
+          ...lookup,
+          env: claudeEnv,
+          home: claudeEnv.HOME || claudeEnv.USERPROFILE || lookup.home,
+        }
+      : lookup;
+    return [await claudeRoute(claudeLookup)];
   }
-  if (!scope.model?.startsWith("anthropic/")) return [];
+  if (scope.model && !scope.model.startsWith("anthropic/")) return [];
   if (scope.provider === "pi") return [{ route: { store: "pi", path: piAuthPath(lookup) } }];
-  if (scope.provider === "omp") return discoverOmp(lookup).map((route) => ({ route }));
   return [];
 }
 
@@ -500,29 +580,26 @@ function hasNonEmpty(value: string | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function isWrapperLaunch(
-  launch: UsageScope["launch"] | undefined,
-  expectedBinary: string,
-): boolean {
-  if (!launch) return false;
-  if (launch.args.length > 0) return true;
-  const command = launch.command.trim();
-  if (!command) return false;
-  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
-  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
-  return stem !== expectedBinary;
-}
+export const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"] as const;
 
 /**
  * Suppresses reading default local `~/.claude` / Keychain credentials when the provider or session
- * authenticates through explicit env tokens, a non-Anthropic endpoint, or a wrapper command.
- * Custom `CLAUDE_CONFIG_DIR` profiles on the default CLI binary are unaffected.
+ * authenticates through explicit env tokens, a non-Anthropic endpoint, or a wrapper/isolated launch.
+ * Custom `CLAUDE_CONFIG_DIR` profiles and harmless flags (e.g. `--chrome`) on the stock CLI binary
+ * are unaffected.
  */
 function shouldSuppressLocalClaudeAuth(
   env: NodeJS.ProcessEnv,
   launch: UsageScope["launch"] | undefined,
 ): boolean {
-  if (isWrapperLaunch(launch, "claude")) return true;
+  if (
+    isWrapperLaunch({
+      launch,
+      expectedBinary: "claude",
+      isolatingFlags: CLAUDE_ISOLATING_FLAGS,
+    })
+  )
+    return true;
   if (
     hasNonEmpty(env.CLAUDE_CODE_OAUTH_TOKEN) ||
     hasNonEmpty(env.ANTHROPIC_API_KEY) ||
@@ -558,7 +635,7 @@ export async function resolveClaudeCredentials(
       service: route.service ?? CLAUDE_KEYCHAIN_SERVICE,
       account: route.account ?? claudeKeychainAccount(),
     });
-  const oauth = await readHarness(route, lookup);
+  const oauth = await readHarness(route);
   return oauth ? { oauth: { accessToken: oauth.access }, expires: oauth.expires } : null;
 }
 
@@ -580,6 +657,23 @@ function toCredentialRecord(credentials: ClaudeCredentials): ClaudeCredentialRec
     : null;
 }
 
+function extraUsageSummaryWindow(
+  extraUsage: ClaudeUsageResponse["extra_usage"],
+): UsageWindow | null {
+  if (!extraUsage || extraUsage.is_enabled === false) return null;
+  const usedPct = usedPctOf(extraUsage.used_credits, extraUsage.monthly_limit);
+  if (usedPct === null) return null;
+  return windowFromUsedPct({
+    id: "extra_usage_monthly",
+    label: "Monthly spend",
+    shortLabel: "mo",
+    summary: true,
+    utilizationPct: usedPct,
+    resetsAt: null,
+    tone: toneFromUsedPct(usedPct),
+  });
+}
+
 function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
   if (extraUsage?.currency?.toUpperCase() !== "USD") return [];
   const used = extraUsage.used_credits == null ? undefined : extraUsage.used_credits / 100;
@@ -589,6 +683,7 @@ function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
     {
       id: "extra_usage_monthly",
       label: "Extra usage",
+      shortLabel: "extra",
       used,
       remaining: used != null && limit != null ? Math.max(0, limit - used) : undefined,
       limit,
@@ -600,48 +695,77 @@ function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
   ];
 }
 
+/**
+ * Scoped limits carried by `limits[]`.
+ *
+ * Entries are validated one at a time so a single malformed or newly-shaped entry
+ * cannot fail the whole response and take the windows that already parsed with it.
+ */
+function scopedLimitsFromResponse(limits: ClaudeUsageResponse["limits"]): ScopedLimit[] {
+  if (!limits) return [];
+
+  const parsed: ScopedLimit[] = [];
+  for (const entry of limits) {
+    const result = ClaudeLimitSchema.safeParse(entry);
+    if (!result.success) {
+      console.warn({ err: result.error }, "Skipping unparseable Claude usage limit entry");
+      continue;
+    }
+    if (result.data.kind !== SCOPED_WEEKLY_KIND) continue;
+
+    const limit = scopedLimitFromEntry(result.data);
+    if (!limit) {
+      console.warn("Skipping scoped Claude usage limit with no resolvable scope name");
+      continue;
+    }
+    parsed.push(limit);
+  }
+  return parsed;
+}
+
+function usageWindows(resp: ClaudeUsageResponse): UsageWindow[] {
+  const scoped = reconcileScopedLimits(
+    legacyScopedLimits(resp),
+    scopedLimitsFromResponse(resp.limits),
+  );
+  const windows = [...unscopedWindows(resp), ...scopedWindows(scoped)];
+  if (windows.length > 0) return windows;
+  const summaryWindow = extraUsageSummaryWindow(resp.extra_usage);
+  return summaryWindow ? [summaryWindow] : [];
+}
+
+function extraUsageDetails(extraUsage: ClaudeUsageResponse["extra_usage"]): UsageDetail[] {
+  if (extraUsage?.is_enabled === undefined) return [];
+  return [
+    {
+      id: "extra_usage",
+      label: "Extra usage",
+      value: extraUsage.is_enabled ? "Enabled" : "Disabled",
+    },
+  ];
+}
+
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
   credentialLookup: ClaudeCredentialLookup = {},
 ): Promise<UsageReport> {
-  /**
-   * Scoped limits carried by `limits[]`.
-   *
-   * Entries are validated one at a time so a single malformed or newly-shaped entry
-   * cannot fail the whole response and take the windows that already parsed with it.
-   */
-  function scopedLimitsFromResponse(limits: ClaudeUsageResponse["limits"]): ScopedLimit[] {
-    if (!limits) return [];
-
-    const parsed: ScopedLimit[] = [];
-    for (const entry of limits) {
-      const result = ClaudeLimitSchema.safeParse(entry);
-      if (!result.success) {
-        console.warn({ err: result.error }, "Skipping unparseable Claude usage limit entry");
-        continue;
-      }
-      if (result.data.kind !== SCOPED_WEEKLY_KIND) continue;
-
-      const limit = scopedLimitFromEntry(result.data);
-      if (!limit) {
-        console.warn("Skipping scoped Claude usage limit with no resolvable scope name");
-        continue;
-      }
-      parsed.push(limit);
-    }
-    return parsed;
-  }
-
   async function callClaudeApi(
     token: string,
     login: string,
     now: number,
   ): Promise<ClaudeUsageResponse | number> {
-    const res = await callOAuthApi({ path: "usage", token, login, fetchApi, now });
+    const res = await callOAuthApi({
+      path: "usage",
+      token,
+      login,
+      fetchApi,
+      now,
+      random: credentialLookup.random,
+    });
     if (res.status === 401 || res.status === 403) return res.status;
     if (!res.ok) throw new Error(`Claude usage API returned ${res.status}`);
-    clearRateLimit(login);
+    decayRateLimit(login);
     return ClaudeUsageResponseSchema.parse(await res.json());
   }
 
@@ -663,17 +787,19 @@ export async function fetchUsage(
   const { oauth } = credentials;
   const now = credentialLookup.now ?? Date.now;
   const login = loginKey(input);
+  let verification: LoginVerification;
   let resp: ClaudeUsageResponse | number;
   try {
-    const rejected = await verifyLoginAccount({
-      token: oauth.accessToken,
+    verification = await verifyLoginAccount({
+      oauth,
       login,
       accountKey: input.accountKey,
       fetchApi,
       now,
+      random: credentialLookup.random,
     });
-    if (rejected !== undefined)
-      return unavailable({ kind: "rejected", status: rejected, refreshedBy });
+    if (!verification.ok)
+      return unavailable({ kind: "rejected", status: verification.status, refreshedBy });
     resp = await callClaudeApi(oauth.accessToken, login, now());
   } catch (error) {
     if (!(error instanceof RateLimitedError)) throw error;
@@ -684,39 +810,25 @@ export async function fetchUsage(
     };
   }
 
-  const plan = buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier);
   if (typeof resp === "number") return unavailable({ kind: "rejected", status: resp, refreshedBy });
+  const planLabel = resolvePlanLabel(verification.profile, oauth);
 
-  const scoped = reconcileScopedLimits(
-    legacyScopedLimits(resp),
-    scopedLimitsFromResponse(resp.limits),
-  );
-  const windows = [...unscopedWindows(resp), ...scopedWindows(scoped)];
+  const windows = usageWindows(resp);
+  const balances = extraUsageBalances(resp.extra_usage);
 
-  if (windows.length === 0) {
+  if (windows.length === 0 && balances.length === 0) {
     // The response parsed but described nothing. That silence is how the previous
     // shape change went unnoticed, so make it greppable. `warn` and not `debug`
     // because file logging defaults to `info`.
     console.warn("Claude usage response parsed but produced no windows");
   }
 
-  const details: UsageDetail[] = [];
-  const extraUsage = resp.extra_usage;
-  if (extraUsage?.is_enabled !== undefined) {
-    details.push({
-      id: "extra_usage",
-      label: "Extra usage",
-      value: extraUsage.is_enabled ? "Enabled" : "Disabled",
-    });
-  }
-  const balances = extraUsageBalances(extraUsage);
-
   return {
     status: "available",
-    planLabel: plan ?? undefined,
+    planLabel,
     windows,
     balances,
-    details,
+    details: extraUsageDetails(resp.extra_usage),
   };
 }
 
@@ -731,6 +843,7 @@ interface OAuthApiCall {
   login: string;
   fetchApi: typeof fetch;
   now: number;
+  random?: () => number;
 }
 
 /** Calls a Claude OAuth endpoint, unless the login waits after a 429; a 429 starts a wait. */
@@ -740,6 +853,7 @@ async function callOAuthApi({
   login,
   fetchApi,
   now,
+  random,
 }: OAuthApiCall): Promise<Response> {
   assertNotRateLimited(login, now);
   const response = await fetchApi(`https://api.anthropic.com/api/oauth/${path}`, {
@@ -751,17 +865,27 @@ async function callOAuthApi({
     },
   });
   if (response.status === 429)
-    throw recordRateLimit(login, response.headers.get("retry-after"), now);
+    throw recordRateLimit(login, response.headers.get("retry-after"), now, random);
   return response;
+}
+
+function localAccountKey(oauth: ClaudeCredentialRecord["oauth"]): string | undefined {
+  return oauth.accountUuid && oauth.organizationUuid
+    ? `${oauth.accountUuid}.${oauth.organizationUuid}`
+    : undefined;
 }
 
 // The OAuth usage endpoint meters the active organization selected by the token.
 interface ClaudeAccountIdentity {
   key: string;
   label?: string;
+  plan?: string;
 }
 type ClaudeIdentity = ClaudeAccountIdentity | { status: number };
-const PROFILE_TTL_MS = 300_000;
+type LoginVerification =
+  | { ok: true; profile?: ClaudeAccountIdentity }
+  | { ok: false; status: number };
+const PROFILE_TTL_MS = 24 * 60 * 60_000;
 const PROFILE_CACHE_LIMIT = 128;
 const profileCache = new Map<string, { at: number; result: Promise<ClaudeIdentity> }>();
 // The account each login last resolved to, by login. Discovery answers with it when the profile
@@ -769,29 +893,40 @@ const profileCache = new Map<string, { at: number; result: Promise<ClaudeIdentit
 const knownIdentities = new Map<string, ClaudeAccountIdentity>();
 
 interface VerifyLoginAccount {
-  token: string;
+  oauth: ClaudeCredentialRecord["oauth"];
   login: string;
   accountKey: string | undefined;
   fetchApi: typeof fetch;
   now: () => number;
+  random?: () => number;
 }
 
 async function verifyLoginAccount({
-  token,
+  oauth,
   login,
   accountKey,
   fetchApi,
   now,
-}: VerifyLoginAccount): Promise<number | undefined> {
-  pruneProfileCache(now());
-  const profile = accountKey
-    ? await readProfile(token, login, fetchApi, now)
-    : await profileCache.get(hashAccountKey(token))?.result;
-  if (profile && "status" in profile) return profile.status;
-  if (accountKey && profile?.key !== accountKey)
+  random,
+}: VerifyLoginAccount): Promise<LoginVerification> {
+  const localKey = localAccountKey(oauth);
+  if (localKey && accountKey && localKey !== accountKey)
     throw new Error(
       "This Claude login now belongs to a different account. Refresh the usage list.",
     );
+  pruneProfileCache(now());
+  const token = oauth.accessToken;
+  const profile = accountKey
+    ? await readProfile(token, login, fetchApi, now, random)
+    : await cachedProfile(token, now());
+  if (!profile) return { ok: true };
+  if ("status" in profile) return { ok: false, status: profile.status };
+  knownIdentities.set(login, profile);
+  if (accountKey && profile.key !== accountKey)
+    throw new Error(
+      "This Claude login now belongs to a different account. Refresh the usage list.",
+    );
+  return { ok: true, profile };
 }
 
 function pruneProfileCache(now: number): void {
@@ -800,11 +935,23 @@ function pruneProfileCache(now: number): void {
   }
 }
 
+async function cachedProfile(token: string, now: number): Promise<ClaudeIdentity | undefined> {
+  pruneProfileCache(now);
+  const pending = profileCache.get(hashAccountKey(token));
+  if (!pending) return undefined;
+  try {
+    return await pending.result;
+  } catch {
+    return undefined;
+  }
+}
+
 async function readProfile(
   token: string,
   login: string,
   fetchApi: typeof fetch,
   now: () => number,
+  random?: () => number,
 ): Promise<ClaudeIdentity> {
   const tokenHash = hashAccountKey(token);
   pruneProfileCache(now());
@@ -816,19 +963,30 @@ async function readProfile(
     profileCache.delete(oldest);
   }
   const request = (async () => {
-    const response = await callOAuthApi({ path: "profile", token, login, fetchApi, now: now() });
+    const response = await callOAuthApi({
+      path: "profile",
+      token,
+      login,
+      fetchApi,
+      now: now(),
+      random,
+    });
     if (response.status === 401 || response.status === 403) return { status: response.status };
     if (!response.ok) throw new Error(`Claude profile API returned ${response.status}`);
-    const profile = z
-      .object({
-        account: z.object({ uuid: z.string().min(1), email: z.string().optional() }),
-        organization: z.object({ uuid: z.string().min(1) }),
-      })
-      .parse(await response.json());
+    const profile = ClaudeProfileResponseSchema.parse(await response.json());
     const account = profile.account;
+    // Plans such as Ultra keep the organization_type and rate_limit_tier of the plan they build on
+    // (claude_max, default_claude_max_20x), so only plan_display_name names them correctly.
+    const plan =
+      profile.organization.plan_display_name?.trim() ||
+      buildClaudePlan(
+        subscriptionTypeFromOrganization(profile.organization.organization_type),
+        profile.organization.rate_limit_tier,
+      );
     return {
       key: `${account.uuid}.${profile.organization.uuid}`,
       ...(account.email ? { label: account.email } : {}),
+      ...(plan ? { plan } : {}),
     };
   })();
   profileCache.set(tokenHash, { at: now(), result: request });

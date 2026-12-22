@@ -75,10 +75,16 @@ class ObservedProjectRegistry extends FileBackedProjectRegistry {
 
 class ObservedWorkspaceRegistry extends FileBackedWorkspaceRegistry {
   private nextRead: ReturnType<typeof createGate> | null = null;
+  private nextResult: ReturnType<typeof createGate> | null = null;
   private nextError: Error | null = null;
 
   holdNextRead(): Gate {
     return (this.nextRead = createGate());
+  }
+
+  /** Holds the next read after it has seen the registry, so its snapshot can go stale. */
+  holdNextResult(): Gate {
+    return (this.nextResult = createGate());
   }
 
   failNextRead(error: Error): void {
@@ -96,7 +102,13 @@ class ObservedWorkspaceRegistry extends FileBackedWorkspaceRegistry {
       this.nextError = null;
       throw error;
     }
-    return super.listActive();
+    const workspaces = await super.listActive();
+    if (this.nextResult) {
+      const pending = this.nextResult;
+      this.nextResult = null;
+      await pending.arrive();
+    }
+    return workspaces;
   }
 }
 
@@ -246,6 +258,39 @@ class ObservedPlacements {
     await this.projects.archive(projectId, TIMESTAMP);
   }
 
+  /** Creates a workspace in its own managed directory, the way `paseo workspace create` does with no project. */
+  async addWorkspaceWithoutProject(workspace: { id: string; cwd: string }): Promise<void> {
+    const cwd = this.absolute(workspace.cwd);
+    mkdirSync(cwd, { recursive: true });
+    await this.workspaces.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: workspace.id,
+        projectId: null,
+        cwd,
+        kind: "directory",
+        isPaseoOwnedDirectory: true,
+        displayName: `Durable ${workspace.id}`,
+        createdAt: TIMESTAMP,
+        updatedAt: TIMESTAMP,
+      }),
+    );
+  }
+
+  async archiveWorkspace(workspaceId: string): Promise<void> {
+    await this.workspaces.archive(workspaceId, TIMESTAMP);
+  }
+
+  /** Resolves once the registry announces the archive, alongside the service hearing of it. */
+  workspaceArchiveAnnounced(workspaceId: string): Promise<void> {
+    return new Promise((resolve) => {
+      const unsubscribe = this.workspaces.subscribeToMutations((mutation) => {
+        if (mutation.kind !== "archive" || mutation.workspaceId !== workspaceId) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
+
   async remove(projectId: string): Promise<void> {
     await this.projects.remove(projectId);
   }
@@ -290,6 +335,14 @@ class ObservedPlacements {
   makeProjectGit(projectId: string, branch = "main"): void {
     const rootPath = this.rootByProjectId.get(projectId);
     if (!rootPath) throw new Error(`Unknown project: ${projectId}`);
+    this.makeDirectoryGit(rootPath, branch);
+  }
+
+  makeGit(directory: string, branch = "main"): void {
+    this.makeDirectoryGit(this.absolute(directory), branch);
+  }
+
+  private makeDirectoryGit(rootPath: string, branch: string): void {
     this.checkoutByCwd.set(rootPath, {
       cwd: rootPath,
       isGit: true,
@@ -313,6 +366,10 @@ class ObservedPlacements {
     return this.workspaces.holdNextRead();
   }
 
+  holdNextWorkspaceSnapshot(): Gate {
+    return this.workspaces.holdNextResult();
+  }
+
   async advanceBy(elapsedMs: number): Promise<void> {
     await this.clock.advanceBy(elapsedMs);
   }
@@ -324,13 +381,18 @@ class ObservedPlacements {
   watchedRoots(): string[] {
     return this.watches
       .filter((watch) => !watch.closed)
-      .map((watch) => path.relative(this.home, watch.rootPath));
+      .map((watch) => this.homeRelative(watch.rootPath));
   }
 
   closedRoots(): string[] {
     return this.watches
       .filter((watch) => watch.closed)
-      .map((watch) => path.relative(this.home, watch.rootPath));
+      .map((watch) => this.homeRelative(watch.rootPath));
+  }
+
+  /** A path under the test home, with `/` separators on every platform. */
+  private homeRelative(absolutePath: string): string {
+    return path.relative(this.home, absolutePath).split(path.sep).join("/");
   }
 
   async placement(workspaceId: string): Promise<PersistedWorkspaceRecord | null> {
@@ -417,7 +479,7 @@ class ObservedPlacements {
     options?: WorkspaceGitCheckoutReadOptions,
   ): Promise<ProjectCheckoutLitePayload> {
     this.checkoutReadCount += 1;
-    this.checkoutReadCwds.push(path.relative(this.home, cwd).split(path.sep).join("/"));
+    this.checkoutReadCwds.push(this.homeRelative(cwd));
     if (this.gitService) return this.gitService.getCheckout(cwd, options);
     const configured = [...this.checkoutByCwd.entries()].find(([root]) =>
       areEquivalentPaths(root, cwd),
@@ -477,6 +539,52 @@ describe("observed workspace placement", () => {
       "registry mutation resolved:project-new",
     ]);
     expect(observed.gitReads).toBe(0);
+    observed.dispose();
+  });
+
+  test("watches a workspace with no project so git init there updates it without a full pass", async () => {
+    const observed = new ObservedPlacements([]);
+    await observed.start();
+
+    await observed.addWorkspaceWithoutProject({ id: "scratch", cwd: "workspaces/scratch" });
+    expect(observed.watchedRoots()).toEqual(["workspaces/scratch"]);
+
+    observed.makeGit("workspaces/scratch");
+    observed.change("workspaces/scratch", ".git");
+    await observed.advanceBy(DEBOUNCE_MS);
+
+    expect(await observed.placement("scratch")).toMatchObject({
+      projectId: null,
+      kind: "local_checkout",
+      branch: "main",
+    });
+    expect(observed.workspaceBatches).toEqual([["scratch"]]);
+
+    await observed.archiveWorkspace("scratch");
+    expect(observed.watchedRoots()).toEqual([]);
+    expect(observed.closedRoots()).toEqual(["workspaces/scratch"]);
+    observed.dispose();
+  });
+
+  test("an archive during an older root sync leaves the archived workspace unwatched", async () => {
+    const observed = new ObservedPlacements([]);
+    await observed.start();
+    await observed.addWorkspaceWithoutProject({ id: "scratch", cwd: "workspaces/scratch" });
+
+    const staleSnapshot = observed.holdNextWorkspaceSnapshot();
+    observed.change("workspaces/scratch", ".git");
+    const pass = observed.advanceBy(DEBOUNCE_MS);
+    await staleSnapshot.started;
+    const announced = observed.workspaceArchiveAnnounced("scratch");
+    const archived = observed.archiveWorkspace("scratch");
+    await announced;
+    // Let any root sync that the archive started run as far as it can before the older one ends.
+    await new Promise((resolve) => setImmediate(resolve));
+    staleSnapshot.release();
+    await archived;
+    await pass;
+
+    expect(observed.watchedRoots()).toEqual([]);
     observed.dispose();
   });
 

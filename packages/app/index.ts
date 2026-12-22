@@ -14,5 +14,8 @@ import { renderRootComponent } from "expo-router/build/renderRootComponent";
 import { startWatchdog } from "./src/watchdog";
 import { RootApp } from "./src/root-app";
 
+import { startAppRuntime } from "./src/bootstrap-app-runtime";
+
 startWatchdog();
+startAppRuntime();
 renderRootComponent(RootApp);

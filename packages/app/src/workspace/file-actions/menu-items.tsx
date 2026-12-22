@@ -1,7 +1,11 @@
 import { useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
-import { AppWindow, Copy, Download, FolderOpen, FolderTree } from "lucide-react-native";
+import AppWindow from "lucide-react-native/icons/app-window";
+import Copy from "lucide-react-native/icons/copy";
+import Download from "lucide-react-native/icons/download";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import FolderTree from "lucide-react-native/icons/folder-tree";
 import { MenuItem } from "@/components/ui/menu";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { WorkspaceFileAction, WorkspaceFileActionId } from "./internal/commands";

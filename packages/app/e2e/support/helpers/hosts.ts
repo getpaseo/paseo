@@ -1,7 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { identityForeground, type IdentityColorName } from "@/styles/identity-colors";
 import { openSettings } from "./app";
 import { buildSeededHost } from "./daemon-registry";
+import { expectAppRoute } from "./route-assertions";
 import { clickSettingsBackToWorkspace, openClientHostSettings } from "./settings";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
@@ -148,6 +150,18 @@ export async function waitForConnectedHost(
   await expect(host).toContainText(/\d+(?:\.\d+)?(?:µs|ms|s)/, { timeout: 30_000 });
   await page.keyboard.press("Escape");
   await expect(host).not.toBeVisible();
+}
+
+/** The cog beside Add host in the sidebar host picker. */
+export function manageHostsButton(page: Page): Locator {
+  return page.getByRole("button", { name: "Manage hosts", exact: true });
+}
+
+/** Settings is on the Hosts screen and the picker that led there is gone. */
+export async function expectHostsSettingsOpen(page: Page): Promise<void> {
+  await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
+  await expect(page.getByTestId("client-hosts-section")).toBeVisible();
+  await expect(manageHostsButton(page)).toHaveCount(0);
 }
 
 export async function openSidebarDisplayPreferences(page: Page): Promise<void> {
@@ -303,10 +317,9 @@ export async function expectHostSelectorStatusIcon(
   }
 }
 
-// The auto-seed fixture rewrites the host registry on every navigation. Setting the
-// disable-once flag to the current nonce makes it skip exactly one reload, which is what proves
-// the appearance survived rather than being reseeded.
-export async function reloadPreservingHostRegistry(page: Page): Promise<void> {
+// The auto-seed fixture rewrites storage on every navigation. Setting the disable-once flag to
+// the current nonce makes it skip exactly one document load.
+export async function keepStorageOnNextLoad(page: Page): Promise<void> {
   await page.evaluate(
     (keys) => {
       const nonce = localStorage.getItem(keys.nonce);
@@ -317,6 +330,11 @@ export async function reloadPreservingHostRegistry(page: Page): Promise<void> {
     },
     { nonce: SEED_NONCE_KEY, disableSeedOnce: DISABLE_DEFAULT_SEED_ONCE_KEY },
   );
+}
+
+// What survives this reload was persisted by the app rather than reseeded.
+export async function reloadPreservingHostRegistry(page: Page): Promise<void> {
+  await keepStorageOnNextLoad(page);
   await page.reload();
 }
 

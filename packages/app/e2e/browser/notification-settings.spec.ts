@@ -11,9 +11,14 @@ import {
   installBrowserNotificationRecorder,
   openNotificationSettings,
   readRecordedBrowserNotifications,
+  reloadAndWaitForDevicePresence,
   setNotificationSwitch,
   setPluginNotificationSwitch,
+  watchReportedAgentFocus,
+  writeNotifyPlugin,
 } from "../support/helpers/notification-settings";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { seedWorkspace, type SeedDaemonClient } from "../support/helpers/seed-client";
 
@@ -107,7 +112,7 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
 
       await test.step("enabling Agent finished persists across page reload and allows finished notifications", async () => {
         await setNotificationSwitch(page, "Agent finished", true);
-        await page.reload();
+        await reloadAndWaitForDevicePresence(page);
         await expectNotificationSwitchState(page, "Agent finished", {
           checked: true,
           disabled: false,
@@ -137,7 +142,7 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
         ).toBeVisible();
         await expectNotificationSubControlsDisabled(page, true);
 
-        await page.reload();
+        await reloadAndWaitForDevicePresence(page);
         await expectNotificationSwitchState(page, "Enable notifications", {
           checked: false,
           disabled: false,
@@ -172,6 +177,7 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
         await seeded.client.patchDaemonConfig({ pluginsEnabled: true });
         await seeded.client.installDirectoryPlugin(pluginExample.directory);
         installedPlugin = true;
+        await approveClientPluginsInUi(page, ["notifications-example"]);
 
         const pluginToggle = page.getByRole("switch", { name: "Build alerts", exact: true });
         await expect(pluginToggle).toBeVisible();
@@ -240,6 +246,48 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
       }
       await pluginExample.cleanup().catch(() => undefined);
       await seeded.cleanup();
+    }
+  });
+
+  test("tells a plugin its notification was suppressed while the agent is on screen", async ({
+    page,
+  }) => {
+    await installBrowserNotificationRecorder(page);
+    const reportedFocus = watchReportedAgentFocus(page);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "notification-focus-",
+      title: "Watched agent",
+    });
+    const plugin = await writeNotifyPlugin("focus-alerts");
+    const notify = () =>
+      agent.client.invokePluginRpc("focus-alerts", "notify", {
+        title: "Review is ready",
+        body: "Open the agent",
+        key: "review",
+        open: { type: "agent", agentId: agent.agentId },
+      });
+
+    try {
+      await agent.client.patchDaemonConfig({ pluginsEnabled: true });
+      await agent.client.installDirectoryPlugin(plugin.directory);
+      await openAgentRoute(page, agent);
+      await expect.poll(reportedFocus).toBe(agent.agentId);
+      await clearRecordedBrowserNotifications(page);
+
+      expect(await notify()).toEqual({ status: "suppressed", reason: "focused" });
+      expect(await readRecordedBrowserNotifications(page)).toEqual([]);
+
+      await openSettings(page);
+      await expect.poll(reportedFocus).toBeNull();
+
+      expect(await notify()).toMatchObject({ status: "sent" });
+      await expectRecordedPluginNotifications(page, [
+        { pluginId: "focus-alerts", title: "Review is ready", body: "Open the agent" },
+      ]);
+    } finally {
+      await agent.client.removePlugin("focus-alerts").catch(() => undefined);
+      await plugin.cleanup();
+      await agent.cleanup();
     }
   });
 });

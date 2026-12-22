@@ -21,6 +21,10 @@ vi.mock("openai", () => ({
 
 import { OpenAITTS } from "./tts.js";
 
+function createMockSpeechResponse(contentType: string): Response {
+  return new Response(new ArrayBuffer(4), { headers: { "Content-Type": contentType } });
+}
+
 describe("OpenAITTS", () => {
   afterEach(() => {
     openAiConstructorOptionsMock.mockReset();
@@ -38,5 +42,38 @@ describe("OpenAITTS", () => {
       apiKey: "sk-test",
       baseURL: "https://speech.example.com/v1",
     });
+  });
+
+  test("preserves PCM sample rate from response Content-Type header", async () => {
+    const response = createMockSpeechResponse("audio/pcm;rate=44100;channels=1");
+    speechCreateMock.mockResolvedValue(response);
+    const provider = new OpenAITTS({ apiKey: "sk-test" }, pino({ level: "silent" }));
+
+    const result = await provider.synthesizeSpeech("hello");
+
+    expect(result.format).toBe("pcm;rate=44100");
+  });
+
+  test("returns plain pcm format when Content-Type has no sample rate", async () => {
+    const response = createMockSpeechResponse("audio/pcm");
+    speechCreateMock.mockResolvedValue(response);
+    const provider = new OpenAITTS({ apiKey: "sk-test" }, pino({ level: "silent" }));
+
+    const result = await provider.synthesizeSpeech("hello");
+
+    expect(result.format).toBe("pcm");
+  });
+
+  test("does not rewrite non-pcm response formats", async () => {
+    const response = createMockSpeechResponse("audio/mpeg;rate=44100");
+    speechCreateMock.mockResolvedValue(response);
+    const provider = new OpenAITTS(
+      { apiKey: "sk-test", responseFormat: "mp3" },
+      pino({ level: "silent" }),
+    );
+
+    const result = await provider.synthesizeSpeech("hello");
+
+    expect(result.format).toBe("mp3");
   });
 });
