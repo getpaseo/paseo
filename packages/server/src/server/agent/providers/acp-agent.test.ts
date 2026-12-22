@@ -4981,12 +4981,28 @@ describe("ACPAgentSession", () => {
     const agent = await connectInMemoryACPAgent(fakeACPAgent(() => new Promise(() => {})));
     const session = createSession();
     const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
+    let startDuringClose: Promise<string> | undefined;
+    const tryStart = async (): Promise<string> => {
+      try {
+        await session.startTurn("during close");
+        return "started";
+      } catch (error) {
+        return String(error);
+      }
+    };
+    session.subscribe((event) => {
+      events.push(event);
+      if (event.type === "turn_failed") {
+        startDuringClose = tryStart();
+      }
+    });
     asInternals<ACPSessionInternals>(session).sessionId = agent.sessionId;
     asInternals<ACPSessionInternals>(session).connection = agent.connection;
 
     const { turnId } = await session.startTurn("hello");
     await session.close();
+
+    expect(await startDuringClose).toContain("session is closed");
 
     expect(terminalEvents(events)).toEqual([
       expect.objectContaining({

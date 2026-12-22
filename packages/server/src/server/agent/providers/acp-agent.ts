@@ -3256,6 +3256,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
     const abandonedTurnId = this.activeForegroundTurnId;
+    // Refuse new turns first: subscribers run synchronously on the event below.
+    this.closed = true;
     if (abandonedTurnId) {
       this.synthesizeCanceledToolCalls();
       this.finishTurn({
@@ -3265,7 +3267,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         turnId: abandonedTurnId,
       });
     }
-    this.closed = true;
     this.activeTurn?.resolveSettled();
     this.activeTurn = null;
 
