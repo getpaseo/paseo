@@ -156,7 +156,7 @@ export function SharedAccessSection({
   );
 }
 
-/** Live sessions admitted without a device credential: local, hub, password or legacy. */
+/** Live sessions no account card stands for: local, hub, password, legacy and service accounts. */
 export function OtherConnectionsSection({
   sessions,
 }: {

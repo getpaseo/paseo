@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { AgentTabTooltipBody, toSingleLineTitle } from "@/screens/workspace/tabs/agent-tab-tooltip";
@@ -9,7 +9,7 @@ import {
   type TabStripItem,
   type TabStripProps,
 } from "@/screens/workspace/tabs/tab-strip";
-import { useReloadAgent } from "@/screens/workspace/use-reload-agent";
+import { useReloadAgent } from "@/workspace/use-reload-agent";
 import { WorkspaceNewTabMenuContent } from "@/screens/workspace/workspace-new-tab-menu";
 import {
   WorkspaceTabPresentationResolver,
@@ -21,7 +21,6 @@ import { usePanelStore } from "@/stores/panel-store";
 import { useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
 import type { WorkspaceTabLaunchPurpose } from "@/workspace-tabs/launcher";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
-import type { WorkspaceRef } from "@/workspace/ref";
 
 export interface WorkspaceTabsProps extends Pick<
   TabStripProps,
@@ -60,35 +59,39 @@ export function WorkspaceTabs({
   const { t } = useTranslation();
   const workspace = useWorkspaceRef();
   const centerChrome = useCenterChromeLayout();
-  const { commands, tabMeasurements } = useWorkspaceScreenModel();
+  const { commands } = useWorkspaceScreenModel();
   const closingTabIds = useClosingWorkspaceTabIds(workspace.key);
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
   const reloadAgent = useReloadAgent(workspace.serverId);
-  const { presentations, handlePresentation } = useTabPresentations(tabs);
 
   const loadingName = t("common.states.loading");
-  // A tab joins the strip once its panel has described it.
-  const { items, pendingTabKeys } = useMemo(() => {
-    const ready: TabStripItem[] = [];
-    const pending: string[] = [];
-    for (const tab of tabs) {
-      const presentation = presentations.get(tab.key);
-      if (!presentation) {
-        pending.push(tab.key);
-        continue;
-      }
-      const name = presentation.titleState === "loading" ? loadingName : presentation.tooltip;
-      ready.push({
+  const items = useMemo<TabStripItem[]>(
+    () =>
+      tabs.map((tab) => ({
         tab,
-        presentation,
-        name: tab.target.kind === "agent" ? toSingleLineTitle(name) : name,
         isActive: tab.tabId === activeTabId,
         isClosing: closingTabIds.has(tab.tabId),
-      });
-    }
-    return { items: ready, pendingTabKeys: pending };
-  }, [activeTabId, closingTabIds, loadingName, presentations, tabs]);
-  const panePanelKinds = useMemo(() => items.map((item) => item.tab.kind), [items]);
+      })),
+    [activeTabId, closingTabIds, tabs],
+  );
+  const panePanelKinds = useMemo(() => tabs.map((tab) => tab.kind), [tabs]);
+
+  const resolvePresentation = useCallback(
+    (
+      tab: WorkspaceTabDescriptor,
+      render: (presentation: WorkspaceTabPresentation, name: string) => ReactElement,
+    ) => (
+      <WorkspaceTabPresentationResolver tab={tab} workspace={workspace}>
+        {(presentation) => {
+          const rawName =
+            presentation.titleState === "loading" ? loadingName : presentation.tooltip;
+          const name = tab.target.kind === "agent" ? toSingleLineTitle(rawName) : rawName;
+          return render(presentation, name);
+        }}
+      </WorkspaceTabPresentationResolver>
+    ),
+    [loadingName, workspace],
+  );
 
   const handleSelect = useCallback(
     (tabId: string) => {
@@ -140,102 +143,20 @@ export function WorkspaceTabs({
   );
 
   return (
-    <>
-      <TabStrip
-        {...stripProps}
-        tabs={items}
-        pendingTabKeys={pendingTabKeys}
-        paneId={paneId}
-        availableWidth={availableWidth ?? centerChrome.tabRailWidth}
-        rail={host === "explorer" ? "sidebar" : "surface"}
-        measurements={tabMeasurements}
-        onSelect={handleSelect}
-        onClose={commands.tabs.close}
-        onReorder={handleReorder}
-        onExitFocusMode={toggleFocusMode}
-        renderMenu={renderMenu}
-        renderTooltip={renderTooltip}
-        renderNewTabMenu={renderNewTabMenu}
-      />
-      {tabs.map((tab) => (
-        <TabPresentationContainer
-          key={`${tab.key}:${tab.kind}`}
-          tab={tab}
-          workspace={workspace}
-          onResolve={handlePresentation}
-        />
-      ))}
-    </>
+    <TabStrip
+      {...stripProps}
+      tabs={items}
+      resolvePresentation={resolvePresentation}
+      paneId={paneId}
+      availableWidth={availableWidth ?? centerChrome.tabRailWidth}
+      rail={host === "explorer" ? "sidebar" : "surface"}
+      onSelect={handleSelect}
+      onClose={commands.tabs.close}
+      onReorder={handleReorder}
+      onExitFocusMode={toggleFocusMode}
+      renderMenu={renderMenu}
+      renderTooltip={renderTooltip}
+      renderNewTabMenu={renderNewTabMenu}
+    />
   );
-}
-
-/**
- * Describing a tab takes its panel's hooks, so each tab needs a component of its own. The strip
- * needs every label to size any chip, so the descriptions are collected here, above it.
- */
-function useTabPresentations(tabs: readonly WorkspaceTabDescriptor[]) {
-  const [presentations, setPresentations] = useState(
-    () => new Map<string, WorkspaceTabPresentation>(),
-  );
-  const handlePresentation = useCallback(
-    (tabKey: string, presentation: WorkspaceTabPresentation) => {
-      setPresentations((current) => {
-        if (current.get(tabKey) === presentation) {
-          return current;
-        }
-        const next = new Map(current);
-        next.set(tabKey, presentation);
-        return next;
-      });
-    },
-    [],
-  );
-  useEffect(() => {
-    const currentTabKeys = new Set(tabs.map((tab) => tab.key));
-    setPresentations((current) => {
-      const removedKeys = [...current.keys()].filter((key) => !currentTabKeys.has(key));
-      if (removedKeys.length === 0) {
-        return current;
-      }
-      const next = new Map(current);
-      for (const key of removedKeys) {
-        next.delete(key);
-      }
-      return next;
-    });
-  }, [tabs]);
-  return { presentations, handlePresentation };
-}
-
-function TabPresentationContainer({
-  tab,
-  workspace,
-  onResolve,
-}: {
-  tab: WorkspaceTabDescriptor;
-  workspace: WorkspaceRef;
-  onResolve: (tabKey: string, presentation: WorkspaceTabPresentation) => void;
-}) {
-  return (
-    <WorkspaceTabPresentationResolver tab={tab} workspace={workspace}>
-      {(presentation) => (
-        <TabPresentationCommit tabKey={tab.key} presentation={presentation} onResolve={onResolve} />
-      )}
-    </WorkspaceTabPresentationResolver>
-  );
-}
-
-function TabPresentationCommit({
-  tabKey,
-  presentation,
-  onResolve,
-}: {
-  tabKey: string;
-  presentation: WorkspaceTabPresentation;
-  onResolve: (tabKey: string, presentation: WorkspaceTabPresentation) => void;
-}) {
-  useLayoutEffect(() => {
-    onResolve(tabKey, presentation);
-  }, [onResolve, presentation, tabKey]);
-  return null;
 }

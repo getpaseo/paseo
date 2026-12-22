@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -81,6 +82,31 @@ export function stageLinuxDesktopAssets(pkgDir, resourceDir, repoRoot = root) {
   const desktopEntryPath = path.join(pkgDir, "share/applications", LINUX_DESKTOP_ENTRY_NAME);
   mkdirSync(path.dirname(desktopEntryPath), { recursive: true });
   writeFileSync(desktopEntryPath, renderLinuxDesktopEntry());
+}
+
+/**
+ * V8 can zero-copy mmap a JS bundle as an external one-byte string only when
+ * every byte is 7-bit ASCII. Any byte >= 0x80 forces a two-byte copy into V8
+ * old space (~2x bundle size in dirty heap).
+ */
+export function verifyAsciiBundle(bundlePath) {
+  assert.ok(existsSync(bundlePath), `Missing GPUI JS bundle: ${bundlePath}`);
+  const buffer = readFileSync(bundlePath);
+  for (let offset = 0; offset < buffer.length; offset++) {
+    const byte = buffer[offset];
+    if (byte >= 0x80) {
+      const start = Math.max(0, offset - 32);
+      const end = Math.min(buffer.length, offset + 32);
+      const snippet = buffer
+        .subarray(start, end)
+        .toString("utf8")
+        .replace(/[\r\n\t]/g, " ");
+      assert.fail(
+        `GPUI JS bundle must be pure ASCII for zero-copy V8 mmap; found byte 0x${byte.toString(16).toUpperCase()} at offset ${offset} in ${bundlePath}: ${JSON.stringify(snippet)}`,
+      );
+    }
+  }
+  return buffer.length;
 }
 
 export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = root) {
@@ -600,6 +626,9 @@ function bundleApp(artifacts, sourceBundle, extra) {
     if (!sources.some((source) => source.endsWith(route)))
       throw new Error(`GPUI bundle is missing Paseo route: ${route}`);
   }
+  if (isProductionBundle(extra)) {
+    verifyAsciiBundle(sourceBundle);
+  }
   compileBundle(artifacts, sourceBundle, extra);
 }
 
@@ -649,6 +678,7 @@ function verifyExtractedLinuxArchive(archivePath, verifyRoot, packageName, binar
       throw new Error(`Extracted Linux package missing required file: ${required}`);
     }
   }
+  verifyAsciiBundle(path.join(extracted, "lib", binaryName, "index.bundle"));
   verifyLinuxDesktopAssets(extracted, binaryName);
 
   // Verify symlinked PATH invocation (e.g. ~/.local/bin/paseo-gpui -> <extracted>/paseo-gpui).

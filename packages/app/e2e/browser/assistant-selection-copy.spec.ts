@@ -659,7 +659,9 @@ test("copying an assistant selection preserves Markdown structure and links", as
     await typescriptFence.hover();
     await typescriptFence.locator("[data-paseo-markdown-ignore]").click();
 
-    expect(await readPlainClipboard(page)).toBe('const answer = "yes";\n  return answer;');
+    await expect
+      .poll(() => readPlainClipboard(page))
+      .toBe('const answer = "yes";\n  return answer;');
 
     // A blank line before the closing fence leaves the body ending in two newlines,
     // so stripping only the terminal one still hands the terminal an executable line.
@@ -667,7 +669,7 @@ test("copying an assistant selection preserves Markdown structure and links", as
     await bashFence.hover();
     await bashFence.locator("[data-paseo-markdown-ignore]").click();
 
-    expect(await readPlainClipboard(page)).toBe("echo trailing");
+    await expect.poll(() => readPlainClipboard(page)).toBe("echo trailing");
   } finally {
     await agent.cleanup();
   }
@@ -776,9 +778,12 @@ function assistantQuote(page: Page, index: number): Locator {
   return assistantMessageBlocks(page).getByRole("blockquote").nth(index);
 }
 
-/** A quote's own control is its first, ahead of any nested quote's. */
+/**
+ * A quote's own control is its first, ahead of any nested quote's or code block's. Both
+ * names match so that it still resolves to the same control after a copy.
+ */
 function quoteCopyControl(quote: Locator): Locator {
-  return quote.getByRole("button", { name: "Copy quote" }).first();
+  return quote.getByRole("button", { name: /^(Copy quote|Copied)$/ }).first();
 }
 
 async function copyQuote(quote: Locator): Promise<void> {
@@ -886,6 +891,8 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
       await page.mouse.move(0, 0);
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(quote.getByRole("button", { name: "Copy quote" })).toHaveCount(2);
+      // The code block's control from the previous step shows "Copied" for a moment too.
+      await expect(quote.getByRole("button", { name: "Copied" })).toHaveCount(0);
       await page.evaluate(() => navigator.clipboard.writeText(""));
       await quoteCopyControl(quote).click();
       await expect(quote.getByRole("button", { name: "Copied" })).toBeVisible();
