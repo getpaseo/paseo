@@ -12,6 +12,7 @@ import { useSessionStore } from "@/stores/session-store";
 import type { ResolvedAuthor } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isNative } from "@/constants/platform";
+import { LRUCache } from "@/utils/lru-cache";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { useUserMessageExpanded } from "./expansion-context";
 import { USER_MESSAGE_COLLAPSED_HEIGHT, USER_MESSAGE_PREVIEW_HEIGHT } from "./preview-height";
@@ -25,16 +26,26 @@ const previewStyle: ViewStyle = {
   overflow: isNative ? "scroll" : "hidden",
 };
 
+// Mount the control with the prompt on revisits. A changed width or edited
+// message can invalidate the hint, so layout still checks it before paint.
+const previewOverflow = new LRUCache<string, boolean>(128);
+
 /** Caps a long message at the preview height, with a control to read the rest. */
 export function MessagePreview({ itemId, children }: { itemId: string; children: ReactNode }) {
   const { t } = useTranslation();
   const { expanded, toggle: toggleExpanded } = useUserMessageExpanded(itemId);
   const bodyRef = useRef<View>(null);
-  const [overflowing, setOverflowing] = useState(false);
+  const [overflowing, setOverflowing] = useState(() => previewOverflow.peek(itemId) ?? false);
   // A hidden panel lays out at zero height, which says nothing about the message.
-  const applyBodyHeight = useCallback((height: number) => {
-    if (height > 0) setOverflowing(height > USER_MESSAGE_PREVIEW_HEIGHT);
-  }, []);
+  const applyBodyHeight = useCallback(
+    (height: number) => {
+      if (height <= 0) return;
+      const next = height > USER_MESSAGE_PREVIEW_HEIGHT;
+      previewOverflow.set(itemId, next);
+      setOverflowing(next);
+    },
+    [itemId],
+  );
   // Measure in the commit that mounts the body: an update from a layout effect paints with it, so
   // the first frame already shows the fade and the control. `onLayout` only lands after paint.
   useLayoutEffect(() => {
