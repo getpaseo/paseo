@@ -1509,7 +1509,7 @@ describe("file upload preparation", () => {
   it("uploads a file over the relay limit when the client is not relayed", async () => {
     const client = createFakeSendClient();
 
-    await uploadFileAttachments({
+    const uploaded = await uploadFileAttachments({
       client,
       files: [
         {
@@ -1518,8 +1518,17 @@ describe("file upload preparation", () => {
           readBytes: async () => new Uint8Array(RELAY_UPLOAD_MAX_BYTES + 1),
         },
       ],
-    }).catch(() => undefined);
+    });
 
+    expect(uploaded).toEqual([
+      {
+        kind: "file",
+        attachment: expect.objectContaining({
+          fileName: "large.bin",
+          size: RELAY_UPLOAD_MAX_BYTES + 1,
+        }),
+      },
+    ]);
     expect(client.uploadCalls.map((call) => call.bytes.byteLength)).toEqual([
       RELAY_UPLOAD_MAX_BYTES + 1,
     ]);

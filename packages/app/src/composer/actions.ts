@@ -1,5 +1,10 @@
 import type { SelectedFile } from "@/attachments/selected-file";
-import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
+import {
+  type ImageSendClient,
+  type ImageUploadClient,
+  prepareImageAttachmentsForSend,
+  withRetainedAttachments,
+} from "@/attachments/service";
 import { assertUploadSize, getUploadMaxBytes } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
@@ -55,8 +60,7 @@ export interface AttachmentPersister {
   deleteAttachments: (metadata: AttachmentMetadata[]) => Promise<void> | void;
 }
 
-export interface ComposerSendClient {
-  readonly isRelayed: boolean;
+export interface ComposerSendClient extends ImageSendClient {
   sendAgentMessage: (
     agentId: string,
     text: string,
@@ -82,12 +86,6 @@ export interface ComposerSendClient {
       activeTurnBehavior?: "queue";
     },
   ) => Promise<{ agent?: AgentSnapshotPayload }>;
-  uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
-    requestId: string;
-    file: UploadedFileAttachment | null;
-    error: string | null;
-  }>;
-  getLastServerInfoMessage: () => { features?: { uploadedImageAttachments?: boolean } } | null;
   sync?: SyncClient["sync"];
 }
 
@@ -142,7 +140,7 @@ export async function pickAndPersistImages(input: {
 }
 
 export async function uploadFileAttachments(input: {
-  client: Pick<ComposerSendClient, "uploadFile" | "isRelayed">;
+  client: ImageUploadClient;
   files: SelectedFile[];
 }): Promise<Extract<ComposerAttachment, { kind: "file" }>[]> {
   const result: Extract<ComposerAttachment, { kind: "file" }>[] = [];

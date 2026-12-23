@@ -29,10 +29,13 @@ async function readDesktopFile(path: string, maxBytes: number | null): Promise<T
   return { fileName, mimeType, bytes: await readBytes(maxBytes) };
 }
 
+/** Reads a file for upload, refusing one over `maxBytes` before loading it where it can. */
+export type TerminalFileReader = (maxBytes: number | null) => Promise<TerminalFile | null>;
+
 /** How a dropped item reaches the terminal. */
 export type TerminalDropDelivery =
   | { kind: "path"; path: string }
-  | { kind: "upload"; read: (maxBytes: number | null) => Promise<TerminalFile> };
+  | { kind: "upload"; read: TerminalFileReader };
 
 /**
  * A dropped file pastes its own path only when the host is the machine the file

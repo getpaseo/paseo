@@ -60,7 +60,7 @@ import { useFileDrop } from "@/components/file-drop/use-file-drop";
 import type { DroppedItem } from "@/components/file-drop/types";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { getDesktopHost } from "@/desktop/host";
-import { routeTerminalDrop } from "@/terminal/drop/terminal-file-drop";
+import { routeTerminalDrop, type TerminalFileReader } from "@/terminal/drop/terminal-file-drop";
 import { prepareDroppedPathsForTerminal } from "@/terminal/drop/terminal-path";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
@@ -953,9 +953,10 @@ export function TerminalPane({
     }
   });
 
-  const handleFilePaste = useStableEvent((file: Promise<TerminalFile | null>) => {
-    filePastes.add(file, {
-      maxUploadBytes: getUploadMaxBytes(client),
+  const pasteFile = useStableEvent((read: TerminalFileReader) => {
+    const maxUploadBytes = getUploadMaxBytes(client);
+    filePastes.add(read(maxUploadBytes), {
+      maxUploadBytes,
       upload: async (upload) => {
         if (!client || !isConnected) {
           throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -970,6 +971,10 @@ export function TerminalPane({
     });
   });
 
+  const handleFilePaste = useStableEvent((file: Promise<TerminalFile | null>) => {
+    pasteFile(() => file);
+  });
+
   const handleDroppedFiles = useStableEvent((items: DroppedItem[]) => {
     const bridge = getDesktopHost();
     const paths: string[] = [];
@@ -978,7 +983,7 @@ export function TerminalPane({
       if (delivery.kind === "path") {
         paths.push(delivery.path);
       } else {
-        handleFilePaste(delivery.read(getUploadMaxBytes(client)));
+        pasteFile(delivery.read);
       }
     }
     if (paths.length > 0) {
