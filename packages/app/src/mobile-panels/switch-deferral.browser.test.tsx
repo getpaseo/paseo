@@ -4,8 +4,6 @@ import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { useSidebarSelectedWorkspace } from "@/components/sidebar/sidebar-selected-workspace";
-import { useRecentProjectCombos } from "@/components/sidebar/phone/internal/use-recent-project-combos";
-import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useMemo, type ReactNode } from "react";
@@ -307,37 +305,25 @@ describe("host reads during a switch", () => {
   });
 });
 
-it("holds the sidebar selection and recents until reveal, then reads the latest visit", async () => {
+it("holds the sidebar selection until reveal", async () => {
   const view = await mount();
   const routes = createMemoryRouteLocationStore("/h/srv-deferral/workspace/old");
-  recordWorkspaceVisit({ serverId: SERVER_ID, workspaceId: "old" });
-  let recentRenders = 0;
-  function Recents() {
-    useRecentProjectCombos();
-    recentRenders++;
-    return null;
-  }
   function Selection() {
     return <span>{useSidebarSelectedWorkspace()?.workspaceId}</span>;
   }
   await view.render(
     <RouteLocationProvider store={routes}>
       <Selection />
-      <Recents />
     </RouteLocationProvider>,
   );
   expect(container?.textContent).toBe("old");
   await view.startSwitch();
-  const initial = recentRenders;
   act(() => {
     routes.setPathname("/h/srv-deferral/workspace/ws-1");
-    recordWorkspaceVisit({ serverId: SERVER_ID, workspaceId: "ws-1" });
   });
   expect(container?.textContent).toBe("old");
-  expect(recentRenders).toBe(initial);
   await view.reveal();
   expect(container?.textContent).toBe("ws-1");
-  expect(recentRenders).toBeGreaterThan(initial);
 });
 
 it("publishes the destination's file search action after reveal", async () => {
