@@ -17,6 +17,7 @@ import {
   confirmNewRouteToHost,
   createInviteLinkFor,
   createOwnDeviceInviteLink,
+  expectHostPageAccount,
   expectInviteRefused,
   expectPastedLinkAccepted,
   expectSignedInAs,
@@ -71,6 +72,7 @@ test("an already paired device switches accounts by pasting invite links", async
       await expectSignedInAs(page, "Owner");
       demoLink = await createInviteLinkFor(page, "demo");
       reviewerLink = await createInviteLinkFor(page, "reviewer");
+      await expectHostPageAccount(page, daemon, { name: "Owner", role: "Owner" });
     });
 
     await test.step("pastes the demo invite and becomes demo at once", async () => {
@@ -80,6 +82,7 @@ test("an already paired device switches accounts by pasting invite links", async
       await expectPastedLinkAccepted(page);
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "demo");
+      await expectHostPageAccount(page, daemon, { name: "demo", role: "Collaborator" });
     });
 
     await test.step("is told the demo invite is spent, then accepts a fresh one", async () => {

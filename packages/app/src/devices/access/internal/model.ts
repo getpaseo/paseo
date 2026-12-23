@@ -66,12 +66,16 @@ export interface DeviceView {
   canRevoke: boolean;
 }
 
-export interface AccountView {
+/** What names an account on screen. */
+export interface AccountIdentity {
   id: string;
   label: string;
   /** Names the account's image; null when it has none. */
   avatarRevision: string | null;
   role: AccountRole;
+}
+
+export interface AccountView extends AccountIdentity {
   devices: DeviceView[];
   onlineCount: number;
   canAddDevice: boolean;
@@ -129,6 +133,23 @@ export type DevicesScreenModel =
       /** Live sessions no account card stands for: local, hub, password, legacy and service. */
       otherConnections: DaemonSessionSummary[];
     };
+
+/**
+ * Who this connection is signed in as, from `server_info` alone. Null while disconnected, where the
+ * last answer may no longer hold, and on a host that names no account.
+ */
+export function describeSignedInAccount(input: {
+  isConnected: boolean;
+  /** `server_info.currentAccount`. */
+  currentAccount: Omit<AccountIdentity, "role"> | undefined;
+  /** `server_info.permissions`. */
+  serverPermissions: readonly DaemonPermission[] | undefined;
+}): AccountIdentity | null {
+  const { isConnected, currentAccount, serverPermissions } = input;
+  if (!isConnected || !currentAccount) return null;
+  const role = roleOfEntry({ id: currentAccount.id, permissions: serverPermissions });
+  return { ...currentAccount, role };
+}
 
 /** Null while the host has not answered, which is neither a mode nor a failure. */
 export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScreenModel | null {
@@ -192,7 +213,10 @@ function holdsAllOf(entry: AccessAccountEntry, context: Context): boolean {
   return (entry.permissions ?? []).every((permission) => held.includes(permission));
 }
 
-function roleOfEntry(entry: Pick<AccessAccountEntry, "id" | "permissions">): AccountRole {
+function roleOfEntry(entry: {
+  id: string;
+  permissions?: readonly DaemonPermission[];
+}): AccountRole {
   return entry.id === BUILT_IN_OWNER_ID || entry.permissions?.includes("access.manage")
     ? "owner"
     : "collaborator";

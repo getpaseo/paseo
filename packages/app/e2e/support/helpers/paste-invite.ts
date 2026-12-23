@@ -11,6 +11,7 @@ import {
 } from "./pair-device";
 import {
   openAddHostFlow,
+  openClientHostSettings,
   openSettingsHostSection,
   selectHostConnectionType,
   selectSettingsHost,
@@ -28,6 +29,21 @@ export async function expectSignedInAs(page: Page, account: string): Promise<voi
   // The name comes first in the row; the owner's role badge repeats the same word.
   await expect(card.getByText(account, { exact: true }).first()).toBeVisible();
   await expectThisDeviceListedOnce(page);
+}
+
+/** The host page names who this browser is signed in as, followed by that account's role. */
+export async function expectHostPageAccount(
+  page: Page,
+  host: { serverId: string },
+  account: { name: string; role: "Owner" | "Collaborator" },
+): Promise<void> {
+  await openClientHostSettings(page, host.serverId);
+  // The owner account is named like its role, so both labels have to show, not just one of them.
+  const labels = page
+    .getByTestId("host-page-account-card")
+    .getByText(new RegExp(`^(${account.name}|${account.role})$`))
+    .filter({ visible: true });
+  await expect(labels).toHaveText([account.name, account.role]);
 }
 
 /** Submits the open invite sheet and returns the link the owner would send. */
