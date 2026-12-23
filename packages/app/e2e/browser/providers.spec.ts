@@ -810,6 +810,8 @@ authTest.describe("Provider authentication", () => {
     "client browser policy failures keep actionable link and clipboard errors visible",
     async ({ authentication }) => {
       await signIn(authentication, "browser");
+      // The reload below recovers the attempt from storage, so wait for the save.
+      await expect.poll(() => recoveryId(authentication)).not.toBeNull();
       await blockBrowserActions(authentication);
       await authentication.page.getByRole("button", { name: "Browser", exact: true }).click();
       await expect(authentication.page.getByText(/Unable to open link/)).toBeVisible();
