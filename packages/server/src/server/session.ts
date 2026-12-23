@@ -324,6 +324,7 @@ import {
 } from "./session/git-mutation/git-mutation-service.js";
 import {
   createWorkspaceProvisioningService,
+  type CreateAgentWorkspace,
   type WorkspaceProvisioningService,
 } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import {
@@ -6416,6 +6417,9 @@ export class Session {
     );
 
     let createdWorktreeForCleanup: CreatePaseoWorktreeWorkflowResult | null = null;
+    const createdWorkspaceForCleanup: { workspace: CreateAgentWorkspace | null } = {
+      workspace: null,
+    };
     let createdAgentId: string | null = null;
     try {
       const requestedCwd = resolve(config.cwd);
@@ -6459,6 +6463,9 @@ export class Session {
         request: msg,
         createdWorktree,
         workspacePromptTitle,
+        onWorkspaceCreated: (workspace) => {
+          createdWorkspaceForCleanup.workspace = workspace;
+        },
       });
       const resolvedCwd = resolve(resolvedIntent.config.cwd);
       if (!(await this.filesystem.isDirectory(resolvedCwd))) {
@@ -6533,11 +6540,27 @@ export class Session {
       );
       return { agent: await this.buildAgentPayload(liveSnapshot), initialPromptStarted };
     } catch (error) {
-      await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
+      await this.cleanupAfterFailedAgentCreate({
         createdWorktree: createdWorktreeForCleanup,
+        createdWorkspace: createdWorkspaceForCleanup.workspace,
         createdAgentId,
       });
       throw error;
+    }
+  }
+
+  /** Undoes the worktree or directory workspace a failed create allocated for its agent. */
+  private async cleanupAfterFailedAgentCreate(input: {
+    createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
+    createdWorkspace: CreateAgentWorkspace | null;
+    createdAgentId: string | null;
+  }): Promise<void> {
+    await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
+      createdWorktree: input.createdWorktree,
+      createdAgentId: input.createdAgentId,
+    });
+    if (!input.createdAgentId) {
+      await input.createdWorkspace?.rollback();
     }
   }
 
@@ -6545,6 +6568,7 @@ export class Session {
     request: CreateAgentRequestMessage;
     createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
     workspacePromptTitle: string | null;
+    onWorkspaceCreated: (workspace: CreateAgentWorkspace) => void;
   }): Promise<ResolvedSessionCreateAgentIntent> {
     const { request, createdWorktree } = input;
     const callerAgent = await this.resolveCreationCaller(request.callerAgentId);
@@ -6565,16 +6589,17 @@ export class Session {
         }
         return { workspaceId, cwd: workspace.cwd };
       },
-      createWorkspace: async () => ({
-        workspaceId: await this.workspaceProvisioning.resolveOrCreateWorkspaceIdForCreateAgent({
+      createWorkspace: async () => {
+        const workspace = await this.workspaceProvisioning.resolveOrCreateWorkspaceForCreateAgent({
           createdWorktree: null,
           cwd: config.cwd,
           initialTitle: input.workspacePromptTitle,
           background: inheritWorkspaceBackground(request.background, callerAgent),
           callerWorkspaceId: callerAgent?.workspaceId,
-        }),
-        cwd: config.cwd,
-      }),
+        });
+        input.onWorkspaceCreated(workspace);
+        return { workspaceId: workspace.workspaceId, cwd: config.cwd };
+      },
     });
     config = { ...config, cwd: intent.cwd };
 

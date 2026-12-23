@@ -968,6 +968,13 @@ test.each(
         config: { provider: "codex", cwd: directory },
       });
       expect(failedCreationErrorCode(result)).toBe(errorCode);
+      // The workspace and project allocated for the agent are rolled back with it.
+      expect(
+        await peer.request({ type: "fetch_workspaces_request", requestId: "after-failure" }),
+      ).toMatchObject({
+        type: "fetch_workspaces_response",
+        payload: { entries: [], emptyProjects: [] },
+      });
     } finally {
       peer.close();
       await daemon.close();
