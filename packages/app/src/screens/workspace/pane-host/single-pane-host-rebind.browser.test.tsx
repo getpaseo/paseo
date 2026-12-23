@@ -30,6 +30,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { createDeferred } from "@/test-utils/deferred";
+import { buildPcm16Wav } from "@/test-utils/pcm16-wav";
 import { createTestIdleAgent } from "@/test/agent";
 import {
   connectHostRuntime,
@@ -388,32 +389,6 @@ function fakeDictationDaemon() {
   return { answers, started, chunkStreams, finishing, cancelled };
 }
 
-/** One second of silence, as the recorder's WAV. */
-function silentWav(): ArrayBuffer {
-  const sampleRate = 16_000;
-  const bytes = new ArrayBuffer(44 + sampleRate * 2);
-  const view = new DataView(bytes);
-  const tag = (offset: number, text: string) => {
-    for (const [index, char] of [...text].entries()) {
-      view.setUint8(offset + index, char.charCodeAt(0));
-    }
-  };
-  tag(0, "RIFF");
-  view.setUint32(4, bytes.byteLength - 8, true);
-  tag(8, "WAVE");
-  tag(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  tag(36, "data");
-  view.setUint32(40, sampleRate * 2, true);
-  return bytes;
-}
-
 /**
  * A recorder that keeps its audio until the test hands it over, so the last of it arrives
  * when the test says. Stands in until the test ends.
@@ -423,6 +398,7 @@ function fakeRecorder() {
   const realRecorder = window.MediaRecorder;
   const delivered = createDeferred();
   const recordings: HeldRecorder[] = [];
+  const recordingContexts: AudioContext[] = [];
 
   class HeldRecorder extends EventTarget {
     readonly mimeType = "audio/wav";
@@ -438,12 +414,13 @@ function fakeRecorder() {
   }
 
   // Without a stream source, dictation records through MediaRecorder.
-  AudioContext.prototype.createMediaStreamSource = () => {
+  AudioContext.prototype.createMediaStreamSource = function () {
+    recordingContexts.push(this);
     throw new Error("No stream source");
   };
-  // Dictation closes its context once it has passed on everything the recorder gave it.
+  // Dictation closes that context once it has passed on everything the recorder gave it.
   AudioContext.prototype.close = function () {
-    delivered.resolve();
+    if (recordingContexts.includes(this)) delivered.resolve();
     return close.call(this);
   };
   Object.defineProperty(window, "MediaRecorder", { configurable: true, value: HeldRecorder });
@@ -455,7 +432,9 @@ function fakeRecorder() {
   return {
     async handOver() {
       const [recording] = recordings;
-      recording.ondataavailable?.({ data: new Blob([silentWav()]) });
+      // One second of silence.
+      const wav = buildPcm16Wav({ sampleRate: 16_000, samples: Array<number>(16_000).fill(0) });
+      recording.ondataavailable?.({ data: new Blob([wav]) });
       recording.dispatchEvent(new Event("stop"));
       await delivered.promise;
     },
