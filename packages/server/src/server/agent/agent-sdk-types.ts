@@ -850,10 +850,23 @@ export interface AgentCreateSessionOptions {
 /** What a resumed session is for: driving the agent, or reading what it already did. */
 export type AgentResumePurpose = "interactive" | "history";
 
+/** A provider child whose history Paseo already holds for the resumed agent. */
+export interface HeldProviderSubagent {
+  id: string;
+  /** The newest provider message ID in the child's recorded history. */
+  lastMessageId: string;
+}
+
 /** Runtime-only intent for a persisted-session resume. Never persist this option. */
 export interface AgentResumeSessionOptions {
   /** Defaults to interactive. History loading may be read-only for archived native sessions. */
   purpose?: AgentResumePurpose;
+  /**
+   * Children Paseo already holds. A provider that rebuilds its child state on resume continues
+   * these from what Paseo recorded instead of replaying their history, which Paseo would append
+   * again. Providers without child history ignore it.
+   */
+  heldSubagents?: readonly HeldProviderSubagent[];
   /**
    * When true, `overrides` is the complete desired config (omitted fields mean cleared back to
    * provider defaults) rather than a partial patch over persistence metadata.

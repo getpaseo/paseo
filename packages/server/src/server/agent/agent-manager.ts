@@ -3270,6 +3270,7 @@ export class AgentManager {
     const currentResumeOptions: AgentResumeSessionOptions = {
       purpose,
       ...(authoritativeConfig ? { authoritativeConfig: true } : {}),
+      ...(await this.heldSubagentResumeOptions(resolvedAgentId, purpose)),
     };
 
     const launchEnv = record?.launchEnv;
@@ -4144,7 +4145,12 @@ export class AgentManager {
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
       session = handle
-        ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
+        ? await client.resumeSession(
+            handle,
+            providerLaunchConfig,
+            launchContext,
+            await this.heldSubagentResumeOptions(agentId),
+          )
         : await client.createSession(providerLaunchConfig, launchContext);
       await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
       this.assertVoiceSpeakSupportIfRequired(session, providerLaunchConfig, launchContext, options);
@@ -8261,6 +8267,19 @@ export class AgentManager {
       }
     }
     return history;
+  }
+
+  /**
+   * Lets an interactive resume continue the children Paseo holds instead of replaying them. A
+   * history read records nothing, so it needs none.
+   */
+  private async heldSubagentResumeOptions(
+    agentId: string,
+    purpose: AgentResumePurpose = "interactive",
+  ): Promise<Pick<AgentResumeSessionOptions, "heldSubagents">> {
+    if (purpose !== "interactive") return {};
+    const heldSubagents = await this.providerSubagents.held(agentId);
+    return heldSubagents.length > 0 ? { heldSubagents } : {};
   }
 
   private async applyProviderSubagentHistory(

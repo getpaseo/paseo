@@ -21,6 +21,7 @@ import {
   AgentSession,
   AgentSessionConfig,
   FetchCatalogOptions,
+  HeldProviderSubagent,
   ImportableProviderSession,
   ImportProviderSessionInput,
   ImportProviderSessionContext,
@@ -53,6 +54,7 @@ interface ResumeTarget {
   overrides: Partial<AgentSessionConfig> | undefined;
   launch: AgentLaunchContext | undefined;
   historyOnly: boolean;
+  heldSubagents?: readonly HeldProviderSubagent[];
 }
 interface PreparedLaunch {
   launch: AgentLaunchContext | undefined;
@@ -177,6 +179,7 @@ export class OpenCodeV2AgentClient implements AgentClient {
         launch,
         historyOnly: options?.purpose === "history",
         authoritativeConfig: options?.authoritativeConfig === true,
+        heldSubagents: options?.heldSubagents,
       },
     );
   }
@@ -187,6 +190,7 @@ export class OpenCodeV2AgentClient implements AgentClient {
       overrides,
       launch,
       historyOnly,
+      heldSubagents,
       authoritativeConfig = false,
     }: ResumeTarget & {
       authoritativeConfig?: boolean;
@@ -216,7 +220,10 @@ export class OpenCodeV2AgentClient implements AgentClient {
             authoritativeConfig,
           });
         }
-        return await this.attach(connection, info, config, prepared, true, historyOnly);
+        return await this.attach(connection, info, config, prepared, true, {
+          historyOnly,
+          heldSubagents,
+        });
       } catch (error) {
         await connection.release();
         throw error;
@@ -259,7 +266,9 @@ export class OpenCodeV2AgentClient implements AgentClient {
     config: AgentSessionConfig,
     { launch, environment, harnessEnvironment, mcp }: PreparedLaunch,
     persist: boolean,
-    historyOnly = false,
+    resume: { historyOnly: boolean; heldSubagents?: readonly HeldProviderSubagent[] } = {
+      historyOnly: false,
+    },
   ) {
     let ownedConnection = connection;
     const bridge = this.options.bridge;
@@ -313,7 +322,8 @@ export class OpenCodeV2AgentClient implements AgentClient {
       bindChild,
       acquire: () => this.runtime.acquire({ dedicated: dedicatedLaunch(launch) }),
       moved,
-      historyOnly,
+      historyOnly: resume.historyOnly,
+      heldSubagents: resume.heldSubagents,
     });
     try {
       await session.initialize();

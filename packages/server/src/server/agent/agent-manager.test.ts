@@ -29,6 +29,7 @@ import { openDaemonDatabase } from "../database/index.js";
 import { interceptDatabase } from "../test-utils/database.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
+import { ProviderSubagentStore } from "./provider-subagents/store.js";
 import { seedCommittedProviderSwitch } from "./test-utils/agent-loading.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
@@ -22686,6 +22687,36 @@ describe("AgentManager.applyAgentConfig", () => {
     const historySession = fixture.createdSessions.at(-1)!;
     return { created, agentCwd, historySession };
   }
+
+  test("resume and reload pass the provider children the agent holds to the provider", async () => {
+    const fixture = createConfigFixture();
+    const created = await fixture.manager.createAgent(
+      { provider: fixture.provider, cwd: fixture.workdir, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    // What the daemon recorded for a provider child before it stopped.
+    const recorded = new ProviderSubagentStore(fixture.timeline);
+    await recorded.apply(created.id, fixture.provider, {
+      type: "upsert",
+      id: "child",
+      status: "completed",
+    });
+    await recorded.apply(created.id, fixture.provider, {
+      type: "timeline",
+      id: "child",
+      item: { type: "assistant_message", text: "Done", messageId: "provider-message-7" },
+    });
+    await fixture.manager.closeAgent(created.id);
+    const held = [{ id: "child", lastMessageId: "provider-message-7" }];
+
+    await fixture.manager.loadAgentFromRecord(created.id);
+    expect(fixture.resumeCalls.at(-1)?.resumeOptions?.heldSubagents).toEqual(held);
+
+    await fixture.manager.reloadAgentSession(created.id);
+    expect(fixture.resumeCalls).toHaveLength(2);
+    expect(fixture.resumeCalls.at(-1)?.resumeOptions?.heldSubagents).toEqual(held);
+  });
 
   test("asleep edit evicts resident history-only session without stale overwrite", async () => {
     const fixture = createConfigFixture({

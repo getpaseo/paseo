@@ -25,6 +25,7 @@ import type {
   AgentStreamEvent,
   AgentUsageSession,
   ConversationRewindCut,
+  HeldProviderSubagent,
   SteerActiveTurnOptions,
   SteerResult,
 } from "../../../agent-sdk-types.js";
@@ -82,6 +83,8 @@ export interface OpenCodeV2SessionOptions {
   acquire?: () => Promise<V2Connection>;
   moved?: (connection: V2Connection) => void;
   historyOnly?: boolean;
+  /** Children Paseo already holds, continued instead of replayed. */
+  heldSubagents?: readonly HeldProviderSubagent[];
   streamIdleTimeoutMs?: number;
 }
 
@@ -169,6 +172,7 @@ export class OpenCodeV2Session implements AgentSession {
       client: () => this.client,
       id: info.id,
       emit: (event) => this.emit(event),
+      held: options.heldSubagents,
       reconcilePermissions: (id) => this.permissions.reconcile(id),
       hasPendingPermissions: (id) => this.permissions.hasPendingForSession(id),
       adoptChild: async (id) => {

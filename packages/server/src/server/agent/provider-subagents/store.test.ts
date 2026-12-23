@@ -420,3 +420,39 @@ describe("ProviderSubagentStore", () => {
     database.close();
   });
 });
+
+describe("ProviderSubagentStore.held", () => {
+  test("reports each child's newest recorded message past trailing tool rows", async () => {
+    const subagents = new ProviderSubagentStore(
+      new AgentTimeline(
+        new SqliteTimelineBackend(openTestTimelineDatabase(nextTestDatabasePath())),
+      ),
+    );
+    const record = (id: string, item: AgentTimelineItem, parent = "parent") =>
+      subagents.apply(parent, "opencode", { type: "timeline", id, item });
+    await subagents.apply("parent", "opencode", {
+      type: "upsert",
+      id: "answered",
+      status: "completed",
+    });
+    await record("answered", { type: "user_message", text: "Read it", messageId: "u1" });
+    await record("answered", { type: "assistant_message", text: "Done", messageId: "a1" });
+    await record("answered", spawningCall("trailing-tool"));
+    await subagents.apply("parent", "opencode", { type: "upsert", id: "asked", status: "running" });
+    await record("asked", { type: "user_message", text: "Look", messageId: "u2" });
+    await subagents.apply("parent", "opencode", { type: "upsert", id: "empty", status: "running" });
+    await subagents.apply("other", "opencode", {
+      type: "upsert",
+      id: "elsewhere",
+      status: "running",
+    });
+    await record("elsewhere", { type: "user_message", text: "Not mine", messageId: "u3" }, "other");
+
+    expect(
+      (await subagents.held("parent")).sort((left, right) => left.id.localeCompare(right.id)),
+    ).toEqual([
+      { id: "answered", lastMessageId: "a1" },
+      { id: "asked", lastMessageId: "u2" },
+    ]);
+  });
+});
