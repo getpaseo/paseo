@@ -1525,6 +1525,8 @@ export class HostRuntimeController {
             ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
             helloRejection: probeHelloRejection,
           });
+        } else {
+          this.updateSnapshot({ hasEverSettledConnection: true });
         }
         return;
       }

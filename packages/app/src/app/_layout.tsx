@@ -904,7 +904,7 @@ function AppShell() {
   useEffect(() => {
     if (getDesktopHost()) void ensureOsNotificationPermission();
   }, []);
-  const { routeServerId, isNewOrSchedules, isSettings } = useAppChromeRouteSlice();
+  const { routeServerId, isAppWide, isSettings } = useAppChromeRouteSlice();
   const hosts = useHosts();
   const storeReady = useStoreReady();
   const isCompactLayout = useIsCompactFormFactor();
@@ -912,7 +912,7 @@ function AppShell() {
     routeServerId !== null && hosts.some((host) => host.serverId === routeServerId);
   const isCompactSettingsRoute = isCompactLayout && hosts.length > 0 && isSettings;
   const shouldShowAppChrome =
-    storeReady && (isNewOrSchedules || isCompactSettingsRoute || routeHasKnownHost);
+    storeReady && (isAppWide || isCompactSettingsRoute || routeHasKnownHost);
   return (
     <AppShellLayoutProvider chromeEnabled={shouldShowAppChrome}>
       <MobilePanelsProvider>

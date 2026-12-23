@@ -138,6 +138,36 @@ export async function addConnectedHostsAndReload(
   else await page.reload();
 }
 
+/** Replaces every configured host, the seeded one included. A host without a port stays offline. */
+export async function replaceHostsAndReload(
+  page: Page,
+  inputs: Array<{ serverId: string; label: string; port?: number }>,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const hosts = inputs.map(({ serverId, label, port = 59999 }) =>
+    buildSeededHost({ serverId, label, endpoint: `127.0.0.1:${port}`, nowIso }),
+  );
+  await page.evaluate(
+    ({ registry, keys }) => {
+      const nonce = localStorage.getItem(keys.nonce);
+      if (!nonce) {
+        throw new Error("Expected the e2e seed nonce before overriding the host registry.");
+      }
+      localStorage.setItem(keys.registry, JSON.stringify(registry));
+      localStorage.setItem(keys.disableSeedOnce, nonce);
+    },
+    {
+      registry: hosts,
+      keys: {
+        registry: REGISTRY_KEY,
+        nonce: SEED_NONCE_KEY,
+        disableSeedOnce: DISABLE_DEFAULT_SEED_ONCE_KEY,
+      },
+    },
+  );
+  await page.reload();
+}
+
 export async function waitForConnectedHost(
   page: Page,
   input: { serverId: string; endpoint: string },

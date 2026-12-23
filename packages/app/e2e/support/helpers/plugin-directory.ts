@@ -12,16 +12,17 @@ import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 import {
   expectToast,
+  openHostPlugins,
   openPluginPage,
   pluginPageName,
   selectInstalledTab,
   selectPluginPageAction,
 } from "./plugin-gallery";
-import { openHostSection, openSettingsSection, selectSettingsHost } from "./settings";
+import { openSettingsSection, selectSettingsHost } from "./settings";
 import { startHostDaemon } from "./versioned-host-daemon";
 
 /**
- * Settings → Plugins → Browse against a host whose registry is a local server. The one listing
+ * Plugins → Browse against a host whose registry is a local server. The one listing
  * installs from a local Git repository, so installing needs no network.
  */
 
@@ -32,35 +33,55 @@ export const LISTING = {
   overview: "Directory example keeps a checklist beside your agents.",
 };
 
+interface DirectoryHost {
+  serverId: string;
+  port: number;
+  waitForDetailServed: (listingId: string) => Promise<void>;
+}
+
+type Registry = Awaited<ReturnType<typeof startRegistry>>;
+
+async function provideDirectoryHost(
+  registry: Registry,
+  provide: (host: DirectoryHost) => Promise<void>,
+): Promise<void> {
+  const host = await startHostDaemon({
+    version: appPackage.version,
+    pluginRegistryUrl: registry.url,
+  });
+  try {
+    await provide({
+      serverId: host.serverId,
+      port: host.port,
+      waitForDetailServed: registry.waitForDetailServed,
+    });
+  } finally {
+    await host.dispose();
+  }
+}
+
 export const test = base.extend<{
-  directoryHost: {
-    serverId: string;
-    port: number;
-    waitForDetailServed: (listingId: string) => Promise<void>;
-  };
+  pluginRegistry: Registry;
+  directoryHost: DirectoryHost;
+  /** Another host on the same registry. */
+  otherDirectoryHost: DirectoryHost;
 }>({
-  directoryHost: async ({ e2eWorker }, provide) => {
+  pluginRegistry: async ({ e2eWorker }, provide) => {
     void e2eWorker;
     const root = await mkdtemp(path.join(tmpdir(), "paseo-plugin-directory-"));
     const registry = await startRegistry(await createListedPlugin(root));
     try {
-      const host = await startHostDaemon({
-        version: appPackage.version,
-        pluginRegistryUrl: registry.url,
-      });
-      try {
-        await provide({
-          serverId: host.serverId,
-          port: host.port,
-          waitForDetailServed: registry.waitForDetailServed,
-        });
-      } finally {
-        await host.dispose();
-      }
+      await provide(registry);
     } finally {
       await registry.close();
       await rm(root, { recursive: true, force: true });
     }
+  },
+  directoryHost: async ({ pluginRegistry }, provide) => {
+    await provideDirectoryHost(pluginRegistry, provide);
+  },
+  otherDirectoryHost: async ({ pluginRegistry }, provide) => {
+    await provideDirectoryHost(pluginRegistry, provide);
   },
 });
 
@@ -396,7 +417,7 @@ export async function openDirectory(page: Page, host: { serverId: string; port: 
   await addConnectedHostAndReload(page, { ...host, label: "Plugin directory" });
   await openSettings(page);
   await selectSettingsHost(page, host.serverId);
-  await openHostSection(page, host.serverId, "plugins");
+  await openHostPlugins(page);
   await expect(browseTab(page)).toHaveAttribute("aria-selected", "true");
   await expect(listingRow(page)).toContainText(LISTING.description);
 }
@@ -509,12 +530,14 @@ export async function verifyLocalizedMediaInDirectory(
     .getByRole("button", { name: "Back to plugins", exact: true })
     .filter({ visible: true })
     .click();
+  await openSettings(page);
   await openSettingsSection(page, "general");
   await page.getByRole("button", { name: "System", exact: true }).click();
   await page.getByRole("menuitem", { name: "简体中文 - Simplified Chinese", exact: true }).click();
   await expect(page.getByText("语言", { exact: true }).first()).toBeVisible();
 
-  await openHostSection(page, host.serverId, "plugins");
+  await selectSettingsHost(page, host.serverId);
+  await openHostPlugins(page);
   await page.getByTestId("plugin-tab-browse").filter({ visible: true }).click();
 
   const zhCard = page.getByTestId("plugin-featured-acme/pr-radar").filter({ visible: true });
