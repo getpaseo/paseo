@@ -1,6 +1,11 @@
 import { PROVIDER_ID_PATTERN } from "@getpaseo/protocol/provider-config";
 import { describe, expect, it } from "vitest";
-import { createInstanceId, newInstanceConfig, readBaseProviderId } from "./instance";
+import {
+  createInstanceId,
+  newInstanceConfig,
+  readBaseProviderId,
+  readRemovalCopy,
+} from "./instance";
 
 const taken = (...ids: string[]) => new Set(ids);
 
@@ -54,5 +59,15 @@ describe("newInstanceConfig", () => {
       extends: "claude",
       label: "Work",
     });
+  });
+});
+
+it("explains managed folder ownership regardless of the current selection", () => {
+  const entry = { extends: "base", instanceSettings: { fields: [{ type: "directory" }] } };
+  const copy = "settings.providers.instance.removeDirectory";
+  expect(readRemovalCopy(entry, undefined)).toEqual({ hint: copy, message: copy });
+  expect(readRemovalCopy({ extends: "base" }, { instanceDir: true })).toEqual({
+    hint: "settings.providers.instance.removeHint",
+    message: "settings.providers.instance.removeMessage",
   });
 });

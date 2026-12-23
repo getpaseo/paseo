@@ -17,17 +17,23 @@ export async function readHomeFile(name: string): Promise<string> {
   });
 }
 
-export async function duplicateProvider(
-  page: Page,
-  input: { base: string; name: string },
-): Promise<void> {
+export async function openDuplicateSheet(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Duplicate a provider", exact: true }).click();
+}
+
+/** Picks the provider to copy, which the Name example then follows. */
+export async function chooseProviderToCopy(page: Page, base: string): Promise<void> {
   const sheet = page.getByTestId("provider-instance-sheet");
   await sheet.getByRole("button", { name: /^Provider \(/ }).click();
-  await page
-    .getByTestId("combobox-desktop-container")
-    .getByText(input.base, { exact: true })
-    .click();
+  await page.getByTestId("combobox-desktop-container").getByText(base, { exact: true }).click();
+  await expect(sheet.getByRole("textbox", { name: "Name", exact: true })).toHaveAttribute(
+    "placeholder",
+    `e.g. ${base} (Work)`,
+  );
+}
+
+export async function createDuplicate(page: Page, input: { name: string }): Promise<void> {
+  const sheet = page.getByTestId("provider-instance-sheet");
   const name = sheet.getByRole("textbox", { name: "Name", exact: true });
   await name.fill(input.name);
   await name.press("Enter");
