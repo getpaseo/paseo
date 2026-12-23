@@ -9,9 +9,9 @@ import {
   expectHostIdentityChangedWarning,
   expectHostInHostPicker,
   hostConfirmation,
+  keyFingerprintOf,
   openPairingLink,
   PAIRING_LANDING_ROUTE,
-  readKeyFingerprint,
   reopenPairingLinkWithSavedHosts,
   replaceHostIdentity,
 } from "../support/helpers/host-confirmation";
@@ -70,18 +70,22 @@ test("a pairing link with a different key for a saved host warns before replacin
   const home = buildNewWorkspaceRoute({ serverId });
 
   try {
+    const savedLink = await pairingLinkFor(saved.daemon);
     const rotatedLink = await pairingLinkFor(rotated.daemon);
-    let savedKey = "";
 
     await test.step("save the host", async () => {
-      await openPairingLink(page, await pairingLinkFor(saved.daemon));
+      await openPairingLink(page, savedLink);
       await expectHostConfirmationFor(page, { serverId, relayEndpoint: saved.relayEndpoint });
-      savedKey = await readKeyFingerprint(page);
       await connectToConfirmedHost(page);
       await expectAppRoute(page, home, { timeout: 30_000 });
     });
 
-    const warning = { savedHost: serverId, savedKey, relayEndpoint: rotated.relayEndpoint };
+    const warning = {
+      savedHost: serverId,
+      savedKey: keyFingerprintOf(savedLink),
+      newKey: keyFingerprintOf(rotatedLink),
+      relayEndpoint: rotated.relayEndpoint,
+    };
 
     await test.step("Cancel keeps the saved identity", async () => {
       await reopenPairingLinkWithSavedHosts(page, rotatedLink);

@@ -1,5 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { LinkPairing, PairingOutcome } from "@/runtime/host-runtime";
+import type { LinkPairing } from "@/runtime/host-runtime";
+import { openPairLink, type PairLink } from "./pair-link-model";
 
 export type AddHostMethod = "direct" | "ssh" | "link" | "scan";
 export interface AddHostOptions {
@@ -10,16 +11,10 @@ export interface AddHostOptions {
   onDismiss?: () => void;
 }
 
-/** The session's attempt at its opened link. A password retry continues `pairing`. */
-export interface OpenedLinkPairing {
-  link: string;
-  pairing: LinkPairing;
-  outcome: Promise<PairingOutcome>;
-}
-
 export interface AddHostSession {
   id: number;
-  opened: OpenedLinkPairing | null;
+  /** The pairing of the link the app was opened with. */
+  opened: PairLink | null;
   step: StoreApi<{ method: AddHostMethod | null }>;
   choose(method: AddHostMethod | null): void;
   close(): void;
@@ -73,9 +68,13 @@ export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing })
       running?.abort();
     });
     if (openedLink) {
-      const pairing = deps.beginLinkPairing();
-      const outcome = session.attempt((signal) => pairing.submitExternal(openedLink, signal));
-      session.opened = { link: openedLink, pairing, outcome };
+      session.opened = openPairLink({
+        pairing: deps.beginLinkPairing(),
+        attempt: session.attempt,
+        openedLink,
+        onConnected: (serverId) => session.complete({ serverId }),
+        onDeclined: session.close,
+      });
     }
     return session;
   }

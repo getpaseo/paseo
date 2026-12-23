@@ -123,12 +123,14 @@ test("a second link opened in the same tab cancels the one still connecting", as
       await silent.dialed;
       await expectPairingSheetFor(page, slowLink);
       await expect(page.getByTestId("pair-link-submit")).toBeDisabled();
+      // The password asked for next must belong to the link on screen.
+      await expect(page.getByTestId("pair-link-input")).not.toBeEditable();
     });
 
     await test.step("the second link takes over and connects", async () => {
       await page.goto(nextLink);
-      // Well inside the relay's connect timeout, so only cancelling can have closed it.
-      await expect.poll(() => silent.openConnections(), { timeout: 5_000 }).toBe(0);
+      // The app gives a relay 10 seconds, so a connection this short was cancelled.
+      expect(await silent.firstConnectionLifetimeMs).toBeLessThan(8_000);
       await expectPairingSheetFor(page, nextLink);
       await connectToConfirmedHost(page);
       await expectAppRoute(page, buildNewWorkspaceRoute({ serverId: next.daemon.serverId }), {

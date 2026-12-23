@@ -1,26 +1,62 @@
 import { describe, expect, it } from "vitest";
-import type { LinkPairing } from "@/runtime/host-runtime";
-import { createAddHostFlow as createFlow, type AddHostSession } from "./model";
+import { defaultHostAppearance } from "@/hosts/appearance";
+import type { LinkPairing, PairingOutcome } from "@/runtime/host-runtime";
+import { createAddHostFlow as createFlow, type AddHostOptions, type AddHostSession } from "./model";
 
 type AddHostFlow = ReturnType<typeof createFlow>;
 
-/** A runtime whose attempts at opened links stay under way. */
+interface Attempt {
+  link: string;
+  password: string | undefined;
+  signal: AbortSignal | undefined;
+  settle: (outcome: PairingOutcome) => void;
+}
+
+/** A runtime whose attempts stay under way until the test settles them. */
 function createAddHostFlow() {
-  const attempts: Array<{ link: string; signal: AbortSignal | undefined }> = [];
-  const unused = () => Promise.reject(new Error("The flow only pairs opened links"));
+  const attempts: Attempt[] = [];
+  const attempt = (link: string, password?: string, signal?: AbortSignal) =>
+    new Promise<PairingOutcome>((settle) => attempts.push({ link, password, signal, settle }));
   const beginLinkPairing = (): LinkPairing => ({
-    submit: unused,
-    submitDirect: unused,
-    submitExternal: (link, signal) => {
-      attempts.push({ link, signal });
-      return new Promise(() => undefined);
-    },
+    submit: attempt,
+    submitExternal: (link, signal) => attempt(link, undefined, signal),
+    submitDirect: () => Promise.reject(new Error("The flow only pairs links")),
   });
   return {
     ...createFlow({ beginLinkPairing }),
+    attempts,
     pairedLinks: () => attempts.map(({ link, signal }) => [link, signal?.aborted]),
   };
 }
+
+/** An opened link's session, with its attempt still under way. */
+function openLink(options: Omit<AddHostOptions, "openedLink"> = {}) {
+  const flow = createAddHostFlow();
+  flow.open({ ...options, openedLink: "relay://opened" });
+  const session = flow.store.getState().session!;
+  const sheet = session.opened!;
+  const settle = async (outcome: PairingOutcome) => {
+    flow.attempts.at(-1)!.settle(outcome);
+    await new Promise((resolve) => setTimeout(resolve));
+  };
+  return { flow, session, sheet, settle };
+}
+
+const connected: PairingOutcome = {
+  status: "connected",
+  serverId: "host-1",
+  hostname: null,
+  profile: {
+    serverId: "host-1",
+    label: "host-1",
+    appearance: defaultHostAppearance(),
+    lifecycle: {},
+    connections: [],
+    preferredConnectionId: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  },
+};
 
 describe("add host flow", () => {
   it("closes before notifying the consumer and ignores duplicate completion", () => {
@@ -101,13 +137,74 @@ describe("add host flow", () => {
   });
 
   it("starts an opened link's request on the pairing sheet, already pairing it", () => {
-    const flow = createAddHostFlow();
-    flow.open({ openedLink: "relay://first" });
-    const session = flow.store.getState().session!;
+    const { flow, session, sheet } = openLink();
 
     expect(session.step.getState()).toEqual({ method: "link" });
-    expect(session.opened?.link).toBe("relay://first");
-    expect(flow.pairedLinks()).toEqual([["relay://first", false]]);
+    expect(sheet.initialLink).toBe("relay://opened");
+    expect(sheet.state.getState()).toEqual({
+      isPairing: true,
+      needsPassword: false,
+      problem: null,
+    });
+    expect(flow.pairedLinks()).toEqual([["relay://opened", false]]);
+  });
+
+  it("completes an opened link's request once its host connects", async () => {
+    const added: string[] = [];
+    const { flow, settle } = openLink({ onAdded: (serverId) => added.push(serverId) });
+
+    await settle(connected);
+
+    expect(added).toEqual(["host-1"]);
+    expect(flow.store.getState().session).toBeNull();
+  });
+
+  it("closes an opened link's request when its host is declined", async () => {
+    let dismissed = 0;
+    const { flow, settle } = openLink({ onDismiss: () => dismissed++ });
+
+    await settle({ status: "cancelled" });
+
+    expect(dismissed).toBe(1);
+    expect(flow.store.getState().session).toBeNull();
+  });
+
+  it("asks an opened link's host password and pairs again with it", async () => {
+    const added: string[] = [];
+    const rejection = { reason: "password_required" as const, accepts: [] };
+    const { flow, sheet, settle } = openLink({ onAdded: (serverId) => added.push(serverId) });
+
+    await settle({ status: "password_required", rejection });
+    expect(sheet.state.getState()).toEqual({
+      isPairing: false,
+      needsPassword: true,
+      problem: { kind: "rejected", link: "relay://opened", rejection },
+    });
+
+    void sheet.submit("relay://opened", "secret");
+    expect(flow.attempts.at(-1)).toMatchObject({ link: "relay://opened", password: "secret" });
+    await settle(connected);
+    expect(added).toEqual(["host-1"]);
+  });
+
+  it.each<[string, PairingOutcome, object]>([
+    [
+      "refused",
+      { status: "refused", rejection: { reason: "invalid_invite", accepts: [] } },
+      {
+        kind: "rejected",
+        link: "relay://opened",
+        rejection: { reason: "invalid_invite", accepts: [] },
+      },
+    ],
+    ["unreachable", { status: "failed", error: "offline" }, { kind: "failed", error: "offline" }],
+  ])("keeps the sheet open when an opened link's host is %s", async (_case, outcome, problem) => {
+    const { flow, session, sheet, settle } = openLink();
+
+    await settle(outcome);
+
+    expect(flow.store.getState().session).toBe(session);
+    expect(sheet.state.getState()).toEqual({ isPairing: false, needsPassword: false, problem });
   });
 
   it("cancels an opened link's attempt when another link is opened or the sheet closes", () => {

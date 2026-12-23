@@ -37,7 +37,11 @@ export function AddHostFlowHost() {
   return session ? <AddHostSessionView key={session.id} session={session} /> : null;
 }
 
-export function useAddHost({ method, onAdded, onDismiss }: AddHostOptions = {}) {
+export function useAddHost({
+  method,
+  onAdded,
+  onDismiss,
+}: Omit<AddHostOptions, "openedLink"> = {}) {
   const flow = useContext(Context);
   if (!flow) throw new Error("useAddHost requires AddHostProvider");
   return useCallback(

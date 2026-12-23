@@ -64,6 +64,10 @@ Overview. Do not send callers to Settings with an `addHost` query parameter: a
 retained route replays that request when appearance changes remount its content.
 The flow provider and sheet host stay outside appearance keys so open drafts survive.
 
+A connection link opened on native names no route. `+native-intent` keeps the router away
+from it: routing it would replace the app, and the pairing in progress, with the
+unmatched-route screen.
+
 When app-wide routes such as `/new`, `/settings`, or `/schedules` navigate back
 into a host workspace, use `navigateToWorkspace()`. Do not make the caller
 branch on its current route.

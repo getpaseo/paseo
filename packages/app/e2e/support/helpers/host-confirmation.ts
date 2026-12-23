@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 
 export interface LinkedHost {
   serverId: string;
@@ -64,10 +65,18 @@ export async function expectHostConfirmationFor(
   await expect(sheet.getByTestId("host-confirmation-relay")).toHaveText(host.relayEndpoint);
 }
 
+/** What the app shows for a pairing link's daemon key: its first and last eight characters. */
+export function keyFingerprintOf(pairingLink: string): string {
+  const offer = parseConnectionOfferFromUrl(new URL(pairingLink, "http://app").href);
+  if (!offer) throw new Error("Expected a pairing link");
+  const key = offer.daemonPublicKeyB64.replace(/[^A-Za-z0-9]/g, "");
+  return `${key.slice(0, 4)} ${key.slice(4, 8)} … ${key.slice(-8, -4)} ${key.slice(-4)}`;
+}
+
 /** The warning shown when a link names a saved host but carries a different daemon key. */
 export async function expectHostIdentityChangedWarning(
   page: Page,
-  expected: { savedHost: string; savedKey: string; relayEndpoint: string },
+  expected: { savedHost: string; savedKey: string; newKey: string; relayEndpoint: string },
 ): Promise<void> {
   const sheet = hostConfirmation(page);
   await expect(sheet.getByText("Host identity changed", { exact: true })).toBeVisible({
@@ -77,9 +86,7 @@ export async function expectHostIdentityChangedWarning(
   await expect(sheet.getByTestId("host-confirmation-saved-fingerprint")).toHaveText(
     expected.savedKey,
   );
-  await expect(sheet.getByTestId("host-confirmation-fingerprint")).not.toHaveText(
-    expected.savedKey,
-  );
+  await expect(sheet.getByTestId("host-confirmation-fingerprint")).toHaveText(expected.newKey);
   await expect(sheet.getByTestId("host-confirmation-relay")).toHaveText(expected.relayEndpoint);
   await expect(sheet.getByText(/clears any saved password for this host/)).toBeVisible();
 }
@@ -111,11 +118,6 @@ export async function replaceHostIdentity(page: Page): Promise<void> {
 export async function cancelHostConfirmation(page: Page): Promise<void> {
   await hostConfirmation(page).getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(hostConfirmation(page)).toHaveCount(0);
-}
-
-/** The key fingerprint the open question shows. */
-export async function readKeyFingerprint(page: Page): Promise<string> {
-  return hostConfirmation(page).getByTestId("host-confirmation-fingerprint").innerText();
 }
 
 export async function connectToConfirmedHost(page: Page): Promise<void> {
