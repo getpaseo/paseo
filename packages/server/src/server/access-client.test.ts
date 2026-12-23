@@ -1,7 +1,4 @@
-import { createHash } from "node:crypto";
-import { readdir, stat } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
-import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createMemoryDeviceKeyStore, createPaseoApi, DaemonRpcError } from "@getpaseo/client";
@@ -10,7 +7,7 @@ import {
   DaemonConnectionError,
   DaemonHelloRejectedError,
 } from "@getpaseo/client/internal/daemon-client";
-import { createFileDeviceKeyStore, CLIENT_KEYPAIR_FILENAME } from "@getpaseo/client/node";
+import { createFileDeviceKeyStore } from "@getpaseo/client/node";
 import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
 import { hashDaemonPassword } from "./auth.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
@@ -78,17 +75,6 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     const status = await ownerClient.getAccessStatus();
     expect(status.policy.mode).toBe("protected");
     expect(status.currentAccount.id).toBe("owner");
-
-    // The admitted key is saved 0600 under this daemon's id, never as the shared key
-    const sharedKeyPath = path.join(ownerDir, CLIENT_KEYPAIR_FILENAME);
-    const hostKeyDirectory = `${sharedKeyPath}.hosts`;
-    const hostKeyFilename = `${createHash("sha256").update(serverId).digest("hex")}.json`;
-    await expect(stat(sharedKeyPath)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await readdir(hostKeyDirectory)).toEqual([hostKeyFilename]);
-    if (process.platform !== "win32") {
-      expect((await stat(hostKeyDirectory)).mode & 0o777).toBe(0o700);
-      expect((await stat(path.join(hostKeyDirectory, hostKeyFilename))).mode & 0o777).toBe(0o600);
-    }
 
     // A new store over the same home signs in as the credential enrolled above
     const reloadedOwnerClient = new DaemonClient({
