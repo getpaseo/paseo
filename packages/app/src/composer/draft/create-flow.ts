@@ -28,7 +28,7 @@ type DraftAgentMachineEvent<TDraftAgent> =
   | { type: "DRAFT_SET_ERROR"; message: string }
   | { type: "DISMISS_ERROR" }
   | { type: "SUBMIT"; attempt: CreateAttempt; draftAgent: TDraftAgent }
-  | { type: "CREATE_FAILED"; message: string };
+  | { type: "CREATE_FAILED" };
 
 function assertNever(value: never): never {
   throw new Error(`Unhandled state: ${JSON.stringify(value)}`);
@@ -56,7 +56,8 @@ function reducer<TDraftAgent>(
       if (state.tag !== "creating") {
         return state;
       }
-      return { tag: "draft", errorMessage: event.message };
+      // The shared attempt holds the request failure.
+      return { tag: "draft", errorMessage: "" };
     }
     default:
       return assertNever(event);
@@ -137,8 +138,10 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   // Remounts can precede model hydration. Rebuild the preview when its inputs
   // arrive, and observe the original request's failure through shared state.
   const machine = useMemo<DraftAgentMachineState<TDraftAgent>>(() => {
-    if (pending?.lifecycle === "abandoned" && pending.errorMessage !== undefined) {
-      return { tag: "draft", errorMessage: pending.errorMessage };
+    if (pending?.lifecycle === "abandoned") {
+      // Request failures live on the attempt; input errors raised since then are local.
+      const localError = localMachine.tag === "draft" ? localMachine.errorMessage : "";
+      return { tag: "draft", errorMessage: pending.errorMessage ?? localError };
     }
     if (pending?.lifecycle === "active" && localMachine.tag === "draft" && initialAttempt) {
       return prepareCreateAttempt(initialAttempt, buildDraftAgent);
@@ -216,7 +219,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       } catch (error) {
         const resolved =
           error instanceof Error ? error : new Error(t("composer.errors.failedToCreateAgent"));
-        dispatch({ type: "CREATE_FAILED", message: resolved.message });
+        dispatch({ type: "CREATE_FAILED" });
         markPendingCreateLifecycle({
           draftId,
           lifecycle: "abandoned",

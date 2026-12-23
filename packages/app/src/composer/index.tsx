@@ -568,7 +568,13 @@ function resolveMessageInputPassthroughAction(
   }
 }
 
-interface ComposerBaseProps {
+/** A message for the composer's error slot, with the way to clear it from whoever holds it. */
+export interface ComposerError {
+  message: string;
+  dismiss: () => void;
+}
+
+interface ComposerProps {
   agentId: string;
   serverId: string;
   workspaceId?: string | null;
@@ -642,17 +648,9 @@ interface ComposerBaseProps {
    * `inputMode`.
    */
   editingSession?: ComposerEditingSession;
+  /** Caller-owned submission error rendered in the composer's shared error slot. */
+  error?: ComposerError | null;
 }
-
-/**
- * A caller-owned submission error, rendered in the composer's shared error slot. The caller holds
- * the message, so it also has to clear it when the user dismisses it.
- */
-type ComposerExternalErrorProps =
-  | { error?: undefined; onDismissError?: undefined }
-  | { error: string | null; onDismissError: () => void };
-
-type ComposerProps = ComposerBaseProps & ComposerExternalErrorProps;
 
 const StableMessageInput = memo(MessageInput);
 
@@ -966,7 +964,6 @@ function ComposerContentImpl({
   inputMode = "chat",
   editingSession: providedEditingSession,
   error: externalError,
-  onDismissError: dismissExternalError,
   readOnly = false,
   submitLabel,
   placeholder,
@@ -1043,14 +1040,7 @@ function ComposerContentImpl({
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "discard");
   }, [agentId, serverId]);
 
-  // Clears the message on screen. The caller's error takes precedence over the composer's own.
-  const handleDismissError = useCallback(() => {
-    if (externalError) {
-      dismissExternalError?.();
-      return;
-    }
-    setSendError(null);
-  }, [dismissExternalError, externalError, setSendError]);
+  const dismissSendError = useCallback(() => setSendError(null), [setSendError]);
 
   const isCompactFormFactor = useIsCompactFormFactor();
   const { width: viewportWidth } = useViewportSnapshot();
@@ -2335,8 +2325,11 @@ function ComposerContentImpl({
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
   // The message and its buttons come from one source. A command error is shown first; dismissing
   // it reveals any failed startup settings with their Retry and Dismiss.
-  const commandError = externalError || sendError;
-  const displayError = commandError || failedStartupSettings?.errorMessage;
+  const commandError = useMemo<ComposerError | null>(
+    () => externalError ?? (sendError ? { message: sendError, dismiss: dismissSendError } : null),
+    [dismissSendError, externalError, sendError],
+  );
+  const displayError = commandError?.message ?? failedStartupSettings?.errorMessage;
   const sendErrorNode = useMemo(
     () =>
       displayError ? (
@@ -2344,7 +2337,7 @@ function ComposerContentImpl({
           variant="error"
           size="sm"
           description={displayError}
-          onDismiss={commandError ? handleDismissError : undefined}
+          onDismiss={commandError?.dismiss}
           testID="composer-error"
         >
           {!commandError && failedStartupSettings ? (
@@ -2373,7 +2366,6 @@ function ComposerContentImpl({
       commandError,
       displayError,
       failedStartupSettings,
-      handleDismissError,
       handleDismissFailedStartupSettings,
       handleRetryFailedStartupSettings,
       t,

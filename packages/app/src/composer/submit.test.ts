@@ -61,7 +61,7 @@ describe("submitAgentInput", () => {
 
   it("restores the draft without copying an error the caller already shows", async () => {
     let draft = "hello";
-    const setSendError = vi.fn();
+    let sendError: string | null = "Earlier send failure";
     const result = await submitAgentInput({
       message: draft,
       attachments: [],
@@ -77,13 +77,15 @@ describe("submitAgentInput", () => {
         draft = text;
       },
       setAttachments: vi.fn(),
-      setSendError,
+      setSendError: (message) => {
+        sendError = message;
+      },
       setIsProcessing: vi.fn(),
     });
 
     expect(result).toBe("failed");
     expect(draft).toBe("hello");
-    expect(setSendError.mock.calls).toEqual([[null]]);
+    expect(sendError).toBeNull();
   });
 
   it("clears the composer before an in-flight submit resolves", async () => {
