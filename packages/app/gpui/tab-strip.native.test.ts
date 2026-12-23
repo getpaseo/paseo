@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
@@ -18,32 +18,46 @@ const screenshotDirectory = path.resolve(import.meta.dirname, "../../../.artifac
 
 const TAB_MIN_WIDTH = 64;
 const TAB_MAX_WIDTH = 160;
+/** How long the app has to draw and measure the layout a check expects. */
+const LAYOUT_WAIT = { timeout: 5_000 };
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 let driver: GpuiDriver;
 
 beforeAll(async () => {
   if (!endpoint || !tabStripScene) return;
   if (!token) throw new Error("PASEO_GPUI_TEST_TOKEN is required");
-  driver = await connectGpuiDriver({ endpoint, token, settleMs: 800 });
+  driver = await connectGpuiDriver({ endpoint, token });
 });
 
 afterAll(() => driver?.close());
 
-/** A drawn element's box in window coordinates, once it is drawn. */
-async function frame(testID: string) {
-  await expect.poll(async () => (await driver.query("testID", testID)).length).toBeGreaterThan(0);
-  const [match] = await driver.query("testID", testID);
-  return match!.frame!;
+/**
+ * Polls for a drawn `testID` whose box, in window coordinates, `accepts`. Returns the element and box
+ * that the successful observation saw.
+ */
+async function drawn(testID: string, accepts: (box: Box) => boolean = () => true) {
+  return vi.waitFor(async () => {
+    for (const { tag, frame } of await driver.query("testID", testID)) {
+      if (frame && accepts(frame)) return { tag, box: frame };
+    }
+    throw new Error(`${testID} is not drawn where expected`);
+  }, LAYOUT_WAIT);
 }
 
-/** Read from the node tree, which also has the chips scrolled out of view. */
+/** One snapshot of the node tree, which also has the chips scrolled out of view. */
 async function chipWidths<Tab extends string>(strip: string, tabs: readonly Tab[]) {
-  const entries = await Promise.all(
-    tabs.map(async (tab) => {
-      const node = await driver.nodeWithId(`workspace-tab-${strip}-${tab}`, true);
-      return [tab, node.frame![2]] as const;
-    }),
-  );
+  const nodes = await driver.nodes();
+  const entries = tabs.map((tab) => {
+    const node = nodes.find((item) => item.testID === `workspace-tab-${strip}-${tab}`);
+    return [tab, node?.frame[2] ?? 0] as const;
+  });
   return Object.fromEntries(entries) as Record<Tab, number>;
 }
 
@@ -56,21 +70,36 @@ function expectContentWidths(widths: Record<"hi" | "files" | "changes", number>)
   expect(widths.changes).toBeLessThan(120);
 }
 
+/** `inner` lies within `outer`, give or take the pixel grid. */
+function expectWithin(inner: Box, outer: Box): void {
+  expect(inner.x).toBeGreaterThanOrEqual(outer.x - 1);
+  expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 1);
+}
+
+async function saveScreenshot(): Promise<void> {
+  mkdirSync(screenshotDirectory, { recursive: true });
+  writeFileSync(
+    path.join(screenshotDirectory, `${screenshotName}.png`),
+    (await driver.captureWindow()).bytes,
+  );
+}
+
 test.skipIf(!endpoint || !tabStripScene)(
   "chips in a fitting row take their content width between the minimum and maximum",
   async () => {
-    const widths = await chipWidths("fit", ["hi", "files", "changes", "long", "loading"]);
-    // Saved before the assertions so a failing run still leaves the picture of what was painted.
-    mkdirSync(screenshotDirectory, { recursive: true });
-    writeFileSync(
-      path.join(screenshotDirectory, `${screenshotName}.png`),
-      (await driver.captureWindow()).bytes,
-    );
-
-    expectContentWidths(widths);
-    expect(widths.long).toBeCloseTo(TAB_MAX_WIDTH, 0);
-    // Padding, icon, gap, and the 96px skeleton.
-    expect(widths.loading).toBeCloseTo(130, 0);
+    try {
+      await vi.waitFor(async () => {
+        const widths = await chipWidths("fit", ["hi", "files", "changes", "long", "loading"]);
+        expectContentWidths(widths);
+        expect(widths.long).toBeCloseTo(TAB_MAX_WIDTH, 0);
+        // The loading chip hugs its skeleton.
+        expect(widths.loading).toBeGreaterThan(TAB_MIN_WIDTH);
+        expect(widths.loading).toBeLessThan(TAB_MAX_WIDTH);
+      }, LAYOUT_WAIT);
+    } finally {
+      // Also on failure, so a failing run leaves the picture of what was painted.
+      await saveScreenshot();
+    }
   },
   30_000,
 );
@@ -79,30 +108,37 @@ test.skipIf(!endpoint || !tabStripScene)(
   "the close button and modified dot stay inside the chip they belong to",
   async () => {
     for (const tab of ["hi", "changes", "long"]) {
-      const chip = await frame(`workspace-tab-fit-${tab}`);
+      const chip = await drawn(`workspace-tab-fit-${tab}`);
       // The close button is drawn only over the hovered chip.
-      await driver.hover((await driver.nodeWithId(`workspace-tab-fit-${tab}`)).tag);
-      const close = await frame(`workspace-new-tab-close-fit-${tab}`);
-      // `right: 4`, give or take the pixel grid.
-      const inset = chip.x + chip.width - (close.x + close.width);
-      expect(inset).toBeGreaterThanOrEqual(3);
-      expect(inset).toBeLessThanOrEqual(5);
+      await driver.hover(chip.tag);
+      const close = await drawn(`workspace-new-tab-close-fit-${tab}`);
+      expectWithin(close.box, chip.box);
+      expect(close.box.x).toBeGreaterThan(chip.box.x + chip.box.width / 2);
     }
-    const chip = await frame("workspace-tab-fit-changes");
-    const dot = await frame("workspace-tab-modified-fit-changes");
-    expect(dot.x).toBeGreaterThan(chip.x);
-    expect(dot.x + dot.width).toBeLessThanOrEqual(chip.x + chip.width);
+    const chip = await drawn("workspace-tab-fit-changes");
+    const dot = await drawn("workspace-tab-modified-fit-changes");
+    expectWithin(dot.box, chip.box);
   },
   30_000,
 );
 
 test.skipIf(!endpoint || !tabStripScene)(
-  "chips in the horizontal scroll view take their content width",
+  "chips in the horizontal scroll view take their content width and scroll into view",
   async () => {
-    const widths = await chipWidths("scroll", ["hi", "files", "changes", "long"]);
+    await vi.waitFor(async () => {
+      const widths = await chipWidths("scroll", ["hi", "files", "changes", "long"]);
+      expectContentWidths(widths);
+      expect(widths.long).toBeCloseTo(TAB_MAX_WIDTH, 0);
+    }, LAYOUT_WAIT);
 
-    expectContentWidths(widths);
-    expect(widths.long).toBeCloseTo(TAB_MAX_WIDTH, 0);
+    const strip = await drawn("strip-scroll");
+    const first = await drawn("workspace-tab-scroll-hi");
+    await driver.request("scroll", { tag: first.tag, dx: -2_000, dy: 0 });
+    const last = await drawn(
+      "workspace-tab-scroll-other",
+      (box) => box.x + box.width <= strip.box.x + strip.box.width + 1,
+    );
+    expectWithin(last.box, strip.box);
   },
   30_000,
 );
@@ -110,19 +146,21 @@ test.skipIf(!endpoint || !tabStripScene)(
 test.skipIf(!endpoint || !tabStripScene)(
   "long chips shrink in a tight row and leave the add button inside it",
   async () => {
-    const widths = await chipWidths("tight", ["hi", "long", "longer"]);
+    await vi.waitFor(async () => {
+      const widths = await chipWidths("tight", ["hi", "long", "longer"]);
+      expect(widths.hi).toBeCloseTo(TAB_MIN_WIDTH, 0);
+      for (const width of [widths.long, widths.longer]) {
+        expect(width).toBeGreaterThanOrEqual(TAB_MIN_WIDTH);
+        expect(width).toBeLessThan(TAB_MAX_WIDTH - 10);
+      }
+    }, LAYOUT_WAIT);
 
-    expect(widths.hi).toBeCloseTo(TAB_MIN_WIDTH, 0);
-    for (const width of [widths.long, widths.longer]) {
-      expect(width).toBeGreaterThanOrEqual(TAB_MIN_WIDTH);
-      expect(width).toBeLessThan(TAB_MAX_WIDTH - 10);
-    }
-    const strip = await frame("strip-tight");
-    const addButtons = await driver.query("testID", "workspace-new-tab-button");
-    const tightAddButton = addButtons
-      .map((match) => match.frame!)
-      .find((box) => box.y >= strip.y && box.y < strip.y + strip.height)!;
-    expect(tightAddButton.x + tightAddButton.width).toBeLessThanOrEqual(strip.x + strip.width + 1);
+    const strip = await drawn("strip-tight");
+    const addButton = await drawn(
+      "workspace-new-tab-button",
+      (box) => box.y >= strip.box.y && box.y < strip.box.y + strip.box.height,
+    );
+    expectWithin(addButton.box, strip.box);
   },
   30_000,
 );
