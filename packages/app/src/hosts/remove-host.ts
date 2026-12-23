@@ -32,16 +32,15 @@ export interface HostRemovalDecision {
 export interface HostRemovalInput {
   serverId: string;
   localDaemon: LocalDaemonServerIdState;
-  isOnline: boolean;
-  /** The credential this device is signed in with, when the host has said. */
-  credentialId: string | null;
+  /** The host can be asked to revoke this device's credential. */
+  canRevokeCredential: boolean;
 }
 
 export function decideHostRemoval(input: HostRemovalInput): HostRemovalDecision {
   const serverId = input.serverId.trim();
   const localDaemon = input.localDaemon.status === "resolved" ? input.localDaemon : null;
   const isLocalDaemon = localDaemon?.serverId === serverId;
-  const revokesAccess = input.isOnline && input.credentialId !== null;
+  const revokesAccess = input.canRevokeCredential;
   const stopsOwnedDaemon = isLocalDaemon && localDaemon?.runsOwnedDaemon === true;
   const isUndecided = !localDaemon || (isLocalDaemon && localDaemon.runsOwnedDaemon === null);
   return {

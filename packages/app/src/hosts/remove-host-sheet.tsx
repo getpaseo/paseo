@@ -19,8 +19,7 @@ import {
   showHostRemoval,
   type ShownHostRemoval,
 } from "@/hosts/remove-host";
-import { useHostMutations, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
+import { useHostMutations, useHostRuntimeCanRevokeCredential } from "@/runtime/host-runtime";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 
 const FLEX_1_STYLE = { flex: 1 };
@@ -52,11 +51,8 @@ export function useHostRemoval(
   const queryClient = useQueryClient();
   const serverId = host.serverId.trim();
   const localDaemon = useLocalDaemonServerIdState({ readAgain });
-  const isOnline = useHostRuntimeIsConnected(serverId);
-  const credentialId = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.currentCredentialId ?? null,
-  );
-  const decision = decideHostRemoval({ serverId, localDaemon, isOnline, credentialId });
+  const canRevokeCredential = useHostRuntimeCanRevokeCredential(serverId);
+  const decision = decideHostRemoval({ serverId, localDaemon, canRevokeCredential });
   const [prompt] = useState(createHostRemovalPrompt);
   const { asked, isRemoving } = useStore(prompt.store);
   const { question, ...shown } = showHostRemoval(asked, host, decision);

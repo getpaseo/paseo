@@ -27,7 +27,7 @@ import {
   type HostProfile,
 } from "@/types/host-connection";
 import { defaultHostAppearance } from "@/hosts/appearance";
-import { useSessionStore, type Agent } from "@/stores/session-store";
+import { toDaemonServerInfo, useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { queryClient } from "@/data/query-client";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
@@ -3845,6 +3845,61 @@ describe("HostRuntimeStore", () => {
     await removal;
 
     expect(store.getHosts()).toEqual([]);
+  });
+
+  async function onlineHostFixture() {
+    const host = makeHost({ connections: [makeHost().connections[0]!] });
+    const clients: FakeDaemonClient[] = [];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([host]),
+        "@paseo:e2e": "1",
+      }),
+      deps: makeDeps({ [host.connections[0]!.id]: 5 }, clients),
+      revokePushNotifications: async () => {},
+    });
+    await store.boot();
+    await waitForHostOnline(store, host.serverId);
+    return { store, clients, serverId: host.serverId };
+  }
+
+  it.each([
+    { session: "signed in", credentialId: "cred_saved", online: true, revoked: ["cred_saved"] },
+    { session: "without a credential", credentialId: undefined, online: true, revoked: [] },
+    { session: "disconnected", credentialId: "cred_saved", online: false, revoked: [] },
+  ])(
+    "offers to revoke exactly when removing the host does, $session",
+    async ({ credentialId, online, revoked }) => {
+      const { store, clients, serverId } = await onlineHostFixture();
+      for (const client of clients) {
+        client.currentCredentialId = credentialId;
+        if (!online) client.setConnectionState({ status: "disconnected", reason: "Lost" });
+      }
+
+      expect(store.canRevokeCredential(serverId)).toBe(revoked.length > 0);
+      await store.removeHost(serverId);
+
+      expect(clients.flatMap((client) => client.revokedCredentials)).toEqual(revoked);
+    },
+  );
+
+  it("says when a new credential or a lost connection changes what it can revoke", async () => {
+    const { store, clients, serverId } = await onlineHostFixture();
+    const offered: boolean[] = [];
+    const unsubscribe = store.subscribeCredentialRevocation(serverId, () =>
+      offered.push(store.canRevokeCredential(serverId)),
+    );
+
+    for (const client of clients) client.currentCredentialId = "cred_new";
+    const serverInfo = store.getClient(serverId)!.getLastServerInfoMessage()!;
+    useSessionStore.getState().updateSessionServerInfo(serverId, toDaemonServerInfo(serverInfo));
+    expect(offered).toEqual([true]);
+
+    for (const client of clients) {
+      client.setConnectionState({ status: "disconnected", reason: "Lost" });
+    }
+    expect(offered.at(-1)).toBe(false);
+    unsubscribe();
   });
 
   it("resets host trust when a host's final connection is removed", async () => {

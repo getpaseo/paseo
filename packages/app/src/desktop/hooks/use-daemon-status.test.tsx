@@ -8,21 +8,10 @@ import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import type { DesktopDaemonStatus } from "@/desktop/daemon/desktop-daemon";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
+import { desktopDaemonStatus } from "@/test/desktop-daemon-status";
 import { useDaemonStatus, type DesktopDaemonSource } from "./use-daemon-status";
 
-const running: DesktopDaemonStatus = {
-  serverId: "srv_mine",
-  status: "running",
-  listen: null,
-  hostname: null,
-  pid: null,
-  home: "",
-  version: null,
-  desktopManaged: true,
-  ownedByDesktop: true,
-  startedAt: null,
-  error: null,
-};
+const running = desktopDaemonStatus();
 
 /** A desktop app answering status reads as told. */
 function desktopApp(readStatus: () => Promise<DesktopDaemonStatus>): DesktopDaemonSource {

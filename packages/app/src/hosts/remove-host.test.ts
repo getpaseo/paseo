@@ -105,18 +105,17 @@ function reading(runsOwnedDaemon: boolean | null) {
 function decide(
   serverId: string,
   localDaemon: HostRemovalInput["localDaemon"],
-  session: Partial<Pick<HostRemovalInput, "isOnline" | "credentialId">> = {},
+  session: Partial<Pick<HostRemovalInput, "canRevokeCredential">> = {},
 ) {
   return decideHostRemoval({
     serverId,
     localDaemon,
-    isOnline: false,
-    credentialId: null,
+    canRevokeCredential: false,
     ...session,
   });
 }
 
-const signedIn = { isOnline: true, credentialId: "cred_1" };
+const signedIn = { canRevokeCredential: true };
 
 const askedRemoteHost = {
   plan: remoteHost,
@@ -177,7 +176,7 @@ describe("decideHostRemoval", () => {
       revokesAccess: true,
       leaves: false,
     });
-    expect(decide("srv_studio", reading(true), { ...signedIn, isOnline: false })).toMatchObject({
+    expect(decide("srv_studio", reading(true))).toMatchObject({
       revokesAccess: false,
       leaves: false,
     });
@@ -207,7 +206,7 @@ describe("createHostRemovalPrompt", () => {
 
     // The desktop starts its daemon, the connection drops, and the host is renamed.
     daemon = reading(true);
-    session = { ...signedIn, isOnline: false };
+    session = { canRevokeCredential: false };
     label = "Renamed";
 
     expect(questionNow()).toEqual({ ...askedOwnDaemon, hostLabel: "Renamed" });
@@ -253,7 +252,7 @@ describe("createHostRemovalPrompt", () => {
 });
 
 describe("showHostRemoval", () => {
-  const offline = { isOnline: false, credentialId: null };
+  const offline = { canRevokeCredential: false };
 
   it("keeps what it asked about this host, and shows it on no other", async () => {
     const desktop = createDesktop();

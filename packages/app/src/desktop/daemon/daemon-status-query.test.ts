@@ -1,27 +1,11 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { desktopDaemonStatus } from "@/test/desktop-daemon-status";
 import { desktopDaemonStatusQuery, recordDesktopDaemonStatus } from "./daemon-status-query";
 import type { DesktopDaemonStatus } from "./desktop-daemon";
 
-function daemonStatus(overrides: Partial<DesktopDaemonStatus>): DesktopDaemonStatus {
-  return {
-    serverId: "srv_mine",
-    status: "running",
-    listen: null,
-    hostname: null,
-    pid: null,
-    home: "",
-    version: null,
-    desktopManaged: true,
-    ownedByDesktop: true,
-    startedAt: null,
-    error: null,
-    ...overrides,
-  };
-}
-
-const running = daemonStatus({ serverId: " srv_mine " });
-const stopped = daemonStatus({ status: "stopped", serverId: "" });
+const running = desktopDaemonStatus({ serverId: " srv_mine " });
+const stopped = desktopDaemonStatus({ status: "stopped", serverId: "" });
 
 describe("desktopDaemonStatusQuery", () => {
   let queryClient: QueryClient;

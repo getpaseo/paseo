@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DesktopDaemonStatus } from "@/desktop/daemon/desktop-daemon";
+import { desktopDaemonStatus } from "@/test/desktop-daemon-status";
 import { readLocalDaemonIdentity } from "./use-is-local-daemon";
 
 /** A reading of an external daemon that answered, naming `knownServerId`. */
@@ -7,20 +8,11 @@ function reading(
   daemon: Partial<Pick<DesktopDaemonStatus, "status" | "ownedByDesktop">>,
   knownServerId: string | null = "srv_mine",
 ) {
-  const status: DesktopDaemonStatus = {
+  const status = desktopDaemonStatus({
     serverId: knownServerId ?? "",
-    status: "running",
-    listen: null,
-    hostname: null,
-    pid: null,
-    home: "",
-    version: null,
-    desktopManaged: true,
     ownedByDesktop: false,
-    startedAt: null,
-    error: null,
     ...daemon,
-  };
+  });
   return { status, failure: null, knownServerId };
 }
 

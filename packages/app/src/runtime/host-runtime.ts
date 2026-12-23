@@ -82,7 +82,7 @@ import {
 } from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
 import { keepsSavedPassword } from "@/hosts/saved-password";
-import { revokeCredentialAndClose } from "./revoke-credential";
+import { revocableCredentialId, revokeCredentialAndClose } from "./revoke-credential";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
 import { readValidatedString } from "@/storage/validated-storage";
@@ -3874,6 +3874,25 @@ export class HostRuntimeStore {
     };
   }
 
+  /** Whether removing the host now would ask it to revoke this device's credential. */
+  canRevokeCredential(serverId: string): boolean {
+    return revocableCredentialId(this.getClient(serverId)) !== null;
+  }
+
+  /** Calls `listener` when the connection or the session's credential changes. */
+  subscribeCredentialRevocation(serverId: string, listener: () => void): () => void {
+    const unsubscribeConnection = this.subscribe(serverId, listener);
+    // The credential is named by server_info, which can arrive without a connection change.
+    const unsubscribeSession = useSessionStore.subscribe((state, previous) => {
+      const credentialId = state.sessions[serverId]?.serverInfo?.currentCredentialId;
+      if (credentialId !== previous.sessions[serverId]?.serverInfo?.currentCredentialId) listener();
+    });
+    return () => {
+      unsubscribeConnection();
+      unsubscribeSession();
+    };
+  }
+
   subscribeAll(listener: () => void): () => void {
     this.globalListeners.add(listener);
     return () => {
@@ -4131,6 +4150,16 @@ export function useHostRuntimeIsConnected(serverId: string): boolean {
     (onStoreChange) => store.subscribe(serverId, onStoreChange),
     () => isHostRuntimeConnected(store.getSnapshot(serverId)),
     () => isHostRuntimeConnected(store.getSnapshot(serverId)),
+  );
+}
+
+export function useHostRuntimeCanRevokeCredential(serverId: string): boolean {
+  const store = useHostRuntimeStore();
+  const read = () => store.canRevokeCredential(serverId);
+  return useSyncExternalStore(
+    (onStoreChange) => store.subscribeCredentialRevocation(serverId, onStoreChange),
+    read,
+    read,
   );
 }
 
