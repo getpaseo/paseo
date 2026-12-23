@@ -18,6 +18,7 @@ import { useStableEvent } from "../../hooks/use-stable-event";
 import type { ClaimedShortcut } from "../../keyboard";
 import type { TerminalAppShortcut } from "../../../../paseo-ghostty-terminal/src";
 import { resolveTerminalFontFamily, resolveTerminalFontSize } from "../runtime/terminal-font";
+import { findAppShortcut } from "./find";
 import { toTerminalPalette } from "./palette";
 import { type GhosttyTerminalNative, type TerminalGridSize, TerminalSession } from "./session";
 
@@ -47,6 +48,8 @@ export interface GhosttySurfaceProps {
   onGridResize(size: TerminalGridSize): void;
   /** Whether anything is selected, when that changes. */
   onSelectionChange(hasSelection: boolean): void;
+  /** The view's size in logical pixels, when it changes. */
+  onViewResize(size: { width: number; height: number }): void;
 }
 
 /** The native terminal and what it needs from the app. */
@@ -65,15 +68,16 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
     useEffect(
       () =>
         subscribeAppShortcuts((claimed) =>
-          setShortcuts(
-            claimed.map(({ code, shift, alt, ctrl, meta }) => ({
+          setShortcuts([
+            findAppShortcut(),
+            ...claimed.map(({ code, shift, alt, ctrl, meta }) => ({
               code,
               shift,
               alt,
               ctrl: ctrl === true,
               meta: meta === true,
             })),
-          ),
+          ]),
         ),
       [],
     );
@@ -104,6 +108,7 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
       props.onRendererReadyChange?.(change),
     );
     const handleInputModeChange = useStableEvent(props.onInputModeChange ?? (() => {}));
+    const handleFindResult = useStableEvent(props.onFindResult ?? (() => {}));
 
     // A terminal keeps these for life, so changing one takes a new terminal.
     const session = useMemo(
@@ -118,6 +123,7 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
             onResize: (event) => void handleResize(event),
             onReady: (isReady) => handleReady({ streamKey, isReady }),
             onInputModeChange: (state) => void handleInputModeChange(state),
+            onFindResult: handleFindResult,
           },
         }),
       [
@@ -128,6 +134,7 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
         handleResize,
         handleReady,
         handleInputModeChange,
+        handleFindResult,
       ],
     );
 
@@ -155,6 +162,7 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
     useImperativeHandle(
       ref,
       (): TerminalEmulatorHandle => ({
+        find: session.find,
         writeOutput: (data) => session.writeOutput(data),
         replay: (event) => session.replay(event),
         paste: (text) => surfaceRef.current?.paste(text),
@@ -180,6 +188,10 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
       (hasSelection: boolean) => void props.onSelectionChange?.(hasSelection),
     );
 
+    const handleViewResize = useStableEvent((size: { width: number; height: number }) =>
+      session.find.setViewSize(size),
+    );
+
     const style = useMemo(
       () => [styles.surface, { backgroundColor: terminalTheme.background }],
       [terminalTheme.background],
@@ -199,6 +211,7 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
         onInput={handleSurfaceInput}
         onGridResize={handleGridResize}
         onSelectionChange={handleSelectionChange}
+        onViewResize={handleViewResize}
       />
     );
   }

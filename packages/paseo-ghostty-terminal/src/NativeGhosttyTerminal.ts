@@ -30,6 +30,24 @@ export interface InputModeChange {
   kittyKeyboardFlags: number;
 }
 
+/** What a search has found so far. */
+export interface SearchResult {
+  sessionId: string;
+  query: string;
+  resultCount: number;
+  /** The current match, counting from the oldest, or -1. */
+  resultIndex: number;
+  /**
+   * The current match in the viewport, in cells: its top row and the column
+   * after its right end. Both are -1 while it is out of view.
+   */
+  matchRow: number;
+  matchEndColumn: number;
+  /** The grid the match is in. */
+  columns: number;
+  rows: number;
+}
+
 /** Calls run in order off the JS thread. Calls for a session that does not exist do nothing. */
 export interface Spec extends TurboModule {
   createSession(sessionId: string, config: SessionConfig): Promise<void>;
@@ -44,7 +62,16 @@ export interface Spec extends TurboModule {
   clear(sessionId: string): void;
   /** The selected text, or an empty string. */
   getSelection(sessionId: string): Promise<string>;
+  /**
+   * Highlights every match of `query` and moves between them. `current` stays on
+   * the current match, or takes the newest one of a new query; `next` moves
+   * towards newer output and `previous` into the scrollback. The search runs in
+   * the background and follows new output until `clearSearch`.
+   */
+  search(sessionId: string, query: string, step: "current" | "next" | "previous"): void;
+  clearSearch(sessionId: string): void;
   readonly onInputModeChange: CodegenTypes.EventEmitter<InputModeChange>;
+  readonly onSearchResult: CodegenTypes.EventEmitter<SearchResult>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>("NativeGhosttyTerminal");

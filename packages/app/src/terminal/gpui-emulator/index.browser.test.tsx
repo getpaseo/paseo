@@ -6,11 +6,16 @@ import { RetainedPanelActivity } from "@/components/retained-panel";
 import type {
   TerminalEmulatorHandle,
   TerminalEmulatorProps,
+  TerminalFindHandle,
   TerminalTheme,
 } from "@/components/terminal-emulator-contract";
 import { i18n } from "@/i18n/i18next";
 import type { ClaimedShortcut } from "@/keyboard";
-import type { InputModeChange, SessionConfig } from "../../../../paseo-ghostty-terminal/src";
+import type {
+  InputModeChange,
+  SearchResult,
+  SessionConfig,
+} from "../../../../paseo-ghostty-terminal/src";
 import { createGpuiTerminalEmulator, type GhosttySurfaceHandle, type GhosttySurfaceProps } from ".";
 
 // A different color for each, so that one in another's place shows.
@@ -43,6 +48,7 @@ const THEME = {
 function createTerminalHost() {
   const calls: unknown[][] = [];
   const modeListeners = new Set<(change: InputModeChange) => void>();
+  const searchListeners = new Set<(result: SearchResult) => void>();
   const shortcutListeners = new Set<(shortcuts: readonly ClaimedShortcut[]) => void>();
   let surface: GhosttySurfaceProps | null = null;
   let selection = "";
@@ -94,6 +100,12 @@ function createTerminalHost() {
       setTheme: record("setTheme"),
       clear: record("clear"),
       getSelection: async () => selection,
+      search: record("search"),
+      clearSearch: record("clearSearch"),
+      onSearchResult: (listener) => {
+        searchListeners.add(listener);
+        return () => void searchListeners.delete(listener);
+      },
       onInputModeChange: (listener) => {
         modeListeners.add(listener);
         return () => void modeListeners.delete(listener);
@@ -142,10 +154,25 @@ function createTerminalHost() {
         });
       }
     },
+    reportSearch(result: Partial<SearchResult>) {
+      for (const listener of searchListeners) {
+        listener({
+          sessionId: surface?.sessionId ?? "",
+          query: "",
+          resultCount: 0,
+          resultIndex: -1,
+          matchRow: -1,
+          matchEndColumn: -1,
+          columns: 80,
+          rows: 24,
+          ...result,
+        });
+      }
+    },
     bindShortcuts(shortcuts: readonly ClaimedShortcut[]) {
       for (const listener of shortcutListeners) listener(shortcuts);
     },
-    listeners: () => modeListeners.size + shortcutListeners.size,
+    listeners: () => modeListeners.size + shortcutListeners.size + searchListeners.size,
   };
 }
 
@@ -183,6 +210,7 @@ function mount(initial: Partial<TerminalEmulatorProps> = {}) {
     onFocus: () => void events.push(["focus"]),
     onInputModeChange: (state) => void events.push(["modes", state]),
     onSelectionChange: (hasSelection) => void events.push(["selection", hasSelection]),
+    onFindResult: (result) => void events.push(["find", result]),
     ...initial,
   };
   let active = true;
@@ -204,6 +232,10 @@ function mount(initial: Partial<TerminalEmulatorProps> = {}) {
       return ref.current;
     },
     render,
+    find(): TerminalFindHandle {
+      if (!ref.current?.find) throw new Error("The terminal cannot be searched");
+      return ref.current.find;
+    },
     async update(next: Partial<TerminalEmulatorProps>) {
       props = { ...props, ...next };
       await render();
@@ -445,6 +477,7 @@ describe("GPUI terminal emulator", () => {
     );
 
     expect(terminal.host.surface().appShortcuts).toEqual([
+      { code: "KeyF", shift: false, alt: false, ctrl: true, meta: false },
       { code: "KeyK", shift: false, alt: false, ctrl: false, meta: true },
       { code: "KeyT", shift: true, alt: false, ctrl: true, meta: false },
     ]);
@@ -473,5 +506,114 @@ describe("GPUI terminal emulator", () => {
     expect(container.textContent).toBe(i18n.t("workspace.terminal.updateHost"));
     expect(terminal.named("ready")).toEqual([{ streamKey: "one", isReady: false }]);
     expect(terminal.host.calls).toEqual([]);
+  });
+
+  it("searches its terminal as the find bar asks", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+    const id = terminal.host.surface().sessionId;
+
+    act(() => {
+      terminal.find().search("err");
+      terminal.find().search("err", "previous");
+      terminal.find().search("err", "next");
+      terminal.find().clear();
+    });
+
+    expect(terminal.host.named("search")).toEqual([
+      ["search", id, "err", "current"],
+      ["search", id, "err", "previous"],
+      ["search", id, "err", "next"],
+    ]);
+    expect(terminal.host.named("clearSearch")).toEqual([["clearSearch", id]]);
+    expect(terminal.named("find")).toEqual([
+      { resultIndex: -1, resultCount: 0, limited: false, placement: "top" },
+    ]);
+  });
+
+  it("ends the search when the query is emptied", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    act(() => {
+      terminal.find().search("err");
+      terminal.find().search("");
+    });
+    act(() => terminal.host.reportSearch({ query: "err", resultCount: 3, resultIndex: 2 }));
+
+    expect(terminal.host.named("search")).toHaveLength(1);
+    expect(terminal.host.named("clearSearch")).toHaveLength(1);
+    expect(terminal.named("find")).toEqual([
+      { resultIndex: -1, resultCount: 0, limited: false, placement: "top" },
+    ]);
+  });
+
+  it("reports only the results of its own terminal's current query", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    act(() => {
+      terminal.find().search("e");
+      terminal.find().search("er");
+    });
+    act(() => {
+      terminal.host.reportSearch({ query: "e", resultCount: 9, resultIndex: 8 });
+      terminal.host.reportSearch({ sessionId: "another", query: "er", resultCount: 5 });
+      terminal.host.reportSearch({ query: "er", resultCount: 3, resultIndex: 2 });
+    });
+
+    expect(terminal.named("find")).toEqual([
+      { resultIndex: 2, resultCount: 3, limited: false, placement: "top" },
+    ]);
+  });
+
+  it("moves the find bar down while it would cover the current match", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+    act(() => {
+      // Cells of 10 by 20, and a bar over the four top rows' right 30 columns.
+      terminal.host.surface().onViewResize({ width: 800, height: 480 });
+      terminal.find().setWidgetSize({ width: 300, height: 80 });
+      terminal.find().search("err");
+    });
+    const report = (matchRow: number, matchEndColumn: number) =>
+      act(() =>
+        terminal.host.reportSearch({
+          query: "err",
+          resultCount: 1,
+          resultIndex: 0,
+          matchRow,
+          matchEndColumn,
+        }),
+      );
+
+    report(3, 51);
+    report(4, 51);
+    report(3, 50);
+    report(-1, -1);
+
+    expect(terminal.named("find")).toMatchObject([
+      { placement: "bottom" },
+      { placement: "top" },
+      { placement: "top" },
+      { placement: "top" },
+    ]);
+  });
+
+  it("stops listening for results once its stream is replaced", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+    act(() => terminal.find().search("err"));
+    const first = terminal.host.surface().sessionId;
+
+    await terminal.update({ streamKey: "two" });
+    act(() => terminal.host.reportSearch({ sessionId: first, query: "err", resultCount: 3 }));
+
+    expect(terminal.named("find")).toEqual([]);
   });
 });

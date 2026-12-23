@@ -9,6 +9,11 @@ use paseo_ghostty_vt::{Error, MouseTracking, Palette, Selection, Terminal, Termi
 
 use crate::screen::{Highlight, Screen};
 
+mod find;
+
+use find::Find;
+pub use find::{FindReport, FindStep};
+
 /// The most output parsed under one lock, so that a large write never holds up
 /// a view for long.
 const WRITE_SLICE: usize = 64 * 1024;
@@ -221,6 +226,7 @@ struct State {
     highlight: Highlight,
     modes: ReportedModes,
     viewers: Vec<ViewerSlot>,
+    find: Option<Find>,
 }
 
 struct ViewerSlot {
@@ -244,8 +250,20 @@ impl ViewerSlot {
 }
 
 impl State {
-    /// Wakes the viewers, unless a replay is still building the screen up.
+    /// Shows a change to the terminal: wakes the viewers and tells a search
+    /// to look again.
     fn repaint(&mut self) {
+        if self.replaying {
+            return;
+        }
+        if let Some(find) = &mut self.find {
+            find.look_again();
+        }
+        self.wake_viewers();
+    }
+
+    /// Wakes the viewers, unless a replay is still building the screen up.
+    fn wake_viewers(&mut self) {
         if !self.replaying {
             self.viewers.iter_mut().for_each(ViewerSlot::wake);
         }
@@ -278,12 +296,20 @@ impl State {
             return;
         };
         let has_selection = terminal.selection().is_active();
+        // A held frame is the one from before, and so are its matches.
+        let held = terminal.render_hold().is_some();
+        let matches = match &self.find {
+            _ if held => None,
+            Some(_) => Some(terminal.search().results().viewport),
+            None => Some(Vec::new()),
+        };
         if let Ok(mut frame) = terminal.frame() {
             self.screen = Some(Screen::capture(
                 &mut frame,
                 self.screen.as_ref(),
                 self.highlight,
                 has_selection,
+                matches.as_deref(),
             ));
         }
     }
@@ -304,7 +330,14 @@ impl TerminalSession {
     /// Feeds pty output. Sequences may be split across calls.
     pub fn write(&self, output: &[u8]) -> Option<ReportedModes> {
         for slice in output.chunks(WRITE_SLICE) {
-            lock(&self.state).terminal.as_mut()?.write(slice);
+            let mut state = lock(&self.state);
+            let hold_view = !state.replaying && state.find.as_ref().is_some_and(Find::holds_view);
+            let terminal = state.terminal.as_mut()?;
+            if hold_view {
+                terminal.write_in_place(slice);
+            } else {
+                terminal.write(slice);
+            }
         }
         lock(&self.state).publish()
     }
@@ -321,12 +354,23 @@ impl TerminalSession {
 
     pub fn replay_end(&self) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
-        state.replaying = false;
+        if std::mem::replace(&mut state.replaying, false) {
+            state.restart_find();
+        }
         state.publish()
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<Option<ReportedModes>, Error> {
-        self.change(|terminal| terminal.resize(cols, rows))
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_mut() else {
+            return Ok(None);
+        };
+        let reflowed = (terminal.cols(), terminal.rows()) != (cols, rows);
+        terminal.resize(cols, rows)?;
+        if reflowed {
+            state.restart_find();
+        }
+        Ok(state.publish())
     }
 
     pub fn set_theme(
@@ -457,21 +501,10 @@ impl TerminalSession {
         state.repaint();
     }
 
-    fn change(
-        &self,
-        change: impl FnOnce(&mut Terminal) -> Result<(), Error>,
-    ) -> Result<Option<ReportedModes>, Error> {
-        let mut state = lock(&self.state);
-        let Some(terminal) = state.terminal.as_mut() else {
-            return Ok(None);
-        };
-        change(terminal)?;
-        Ok(state.publish())
-    }
-
     fn install(&self, terminal: Terminal, highlight: Highlight) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
         state.terminal = Some(terminal);
+        state.find = None;
         state.highlight = highlight;
         state.installed += 1;
         state.erased += 1;
@@ -484,6 +517,7 @@ impl TerminalSession {
     fn close(&self) -> bool {
         let mut state = lock(&self.state);
         state.terminal = None;
+        state.find = None;
         state.replaying = false;
         state.screen = None;
         state.modes = ReportedModes::default();

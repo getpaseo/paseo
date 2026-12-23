@@ -4,8 +4,8 @@
 use std::ops::Range;
 
 use gpui::{
-    fill, point, px, rgba, size, App, Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point,
-    ShapedLine, TextAlign, UnderlineStyle, Window,
+    fill, outline, point, px, rgba, size, App, BorderStyle, Bounds, ContentMask, Hsla, PathBuilder,
+    Pixels, Point, ShapedLine, TextAlign, UnderlineStyle, Window,
 };
 use paseo_ghostty_vt::{CursorStyle, Underline};
 
@@ -38,6 +38,16 @@ impl Prepared {
             let highlight = argb(self.screen.highlight.background);
             for (columns, line) in self.selection_quads() {
                 window.paint_quad(fill(grid.bounds(grid.cells(columns, line)), highlight));
+            }
+            // Outlines, so that a match keeps the colors of its text.
+            for found in &self.screen.matches {
+                let ink = color(if found.current {
+                    self.screen.highlight.current
+                } else {
+                    self.screen.highlight.found
+                });
+                let area = grid.bounds(grid.cells(found.columns.clone(), found.line));
+                window.paint_quad(outline(area, ink, BorderStyle::Solid));
             }
             for (line, row) in self.rows.iter().enumerate() {
                 match (&self.screen.selected[line], &row.selected) {
