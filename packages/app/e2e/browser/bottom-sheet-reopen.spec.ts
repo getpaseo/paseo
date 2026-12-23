@@ -67,12 +67,31 @@ async function openAndCloseModelSelectorTwice(page: Page) {
   await closeBottomSheetWithBackdrop(page);
 }
 
+async function expectScrollIntoViewLeavesSheetUnscrolled(page: Page) {
+  const target = page.getByRole("button", { name: "New terminal", exact: true });
+  const scrolledAncestors = await target.evaluate((element) => {
+    element.scrollIntoView({ block: "end" });
+    const scrolled: number[] = [];
+    for (let cur = element.parentElement; cur; cur = cur.parentElement) {
+      if (cur.scrollTop !== 0) scrolled.push(cur.scrollTop);
+    }
+    return scrolled;
+  });
+  expect(scrolledAncestors).toEqual([]);
+}
+
 test.describe("mobile bottom sheet reopen", () => {
   test("sheets reopen and a model pick returns to Home", async ({ page }) => {
     const session = await openMockAgentAtMobileBreakpoint(page);
     try {
       await test.step("tab switcher opens, closes, and reopens", async () => {
         await openAndCloseTabSwitcherTwice(page);
+      });
+
+      await test.step("scrolling a sheet control into view does not shift the sheet over its backdrop", async () => {
+        await openTabSwitcher(page);
+        await expectScrollIntoViewLeavesSheetUnscrolled(page);
+        await closeBottomSheetWithBackdrop(page);
       });
 
       await test.step("model selector opens, closes, and reopens", async () => {
