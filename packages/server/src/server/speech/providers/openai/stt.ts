@@ -46,6 +46,10 @@ function isLogprobTokenArray(value: unknown): value is LogprobToken[] {
   return Array.isArray(value) && value.every((entry) => isLogprobToken(entry));
 }
 
+// The SDK default is a 10 minute timeout with two retries. A dictation or voice turn has long given up by
+// then, while the request keeps the connection (and a self-hosted server's decode) busy.
+const STT_REQUEST_OPTIONS = { timeout: 60_000, maxRetries: 0 };
+
 export class OpenAISTT implements SpeechToTextProvider {
   private readonly openaiClient: OpenAI;
   private readonly config: STTConfig;
@@ -203,14 +207,17 @@ export class OpenAISTT implements SpeechToTextProvider {
         modelToUse === "gpt-4o-transcribe" || modelToUse === "gpt-4o-mini-transcribe";
       const includeLogprobs: ["logprobs"] = ["logprobs"];
 
-      const response = await this.openaiClient.audio.transcriptions.create({
-        file: await import("fs").then((fs) => fs.createReadStream(tempFilePath!)),
-        ...(language ? { language } : {}),
-        model: modelToUse,
-        ...(prompt ? { prompt } : {}),
-        ...(supportsLogprobs ? { include: includeLogprobs } : {}),
-        response_format: "json",
-      });
+      const response = await this.openaiClient.audio.transcriptions.create(
+        {
+          file: await import("fs").then((fs) => fs.createReadStream(tempFilePath!)),
+          ...(language ? { language } : {}),
+          model: modelToUse,
+          ...(prompt ? { prompt } : {}),
+          ...(supportsLogprobs ? { include: includeLogprobs } : {}),
+          response_format: "json",
+        },
+        STT_REQUEST_OPTIONS,
+      );
 
       const duration = Date.now() - startTime;
       const confidenceThreshold = this.config.confidenceThreshold ?? -3.0;

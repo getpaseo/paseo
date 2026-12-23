@@ -40,6 +40,32 @@ describe("OpenAISTT", () => {
     });
   });
 
+  test("bounds each transcription request and does not retry it", async () => {
+    transcriptionsCreateMock.mockImplementation(
+      async (request: { file: NodeJS.ReadableStream }) => {
+        await new Promise<void>((resolve, reject) => {
+          request.file.once("error", reject);
+          request.file.once("end", resolve);
+          request.file.resume();
+        });
+        return { text: "hello" };
+      },
+    );
+    const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
+    const session = provider.createSession({ logger: pino({ level: "silent" }) });
+    const done = new Promise((resolve) => session.on("transcript", resolve));
+
+    await session.connect();
+    session.appendPcm16(Buffer.alloc(48_000, 1));
+    session.commit();
+    await done;
+
+    expect(transcriptionsCreateMock).toHaveBeenCalledWith(expect.anything(), {
+      timeout: 60_000,
+      maxRetries: 0,
+    });
+  });
+
   test.each([
     { language: "pt", prompt: "Only transcribe the speaker." },
     { language: undefined, prompt: "" },
@@ -86,6 +112,7 @@ describe("OpenAISTT", () => {
         model: "gpt-4o-transcribe",
         response_format: "json",
       }),
+      expect.anything(),
     );
     const request = transcriptionsCreateMock.mock.calls[0][0];
     if (language) {
