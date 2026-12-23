@@ -2,12 +2,17 @@ import { motion, useReducedMotion } from "framer-motion";
 import { type RefObject, useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  BehindPhone,
   createMockupPlayer,
   DesktopMockup,
   MOCKUP_STATES,
   type MockupStateId,
+  PhoneReveal,
+  PluginPhone,
+  RevealCaption,
   useMockupScene,
   usePlayOnScreen,
+  WindowEdge,
 } from "~/components/mockup";
 import { PAGE_CONTAINER_CLASS, PAGE_INSET_CLASS } from "~/components/page-frame";
 import { layoutRect } from "~/layout-rect";
@@ -69,7 +74,19 @@ export function HeroMockup({ windowRef }: { windowRef: RefObject<HTMLDivElement 
             style={START_LINE_STYLE}
             className="pointer-events-none absolute inset-x-0 h-px"
           />
-          <DesktopMockup player={player} label={t("landing.mockup.alt")} />
+          <WindowEdge>
+            <BehindPhone player={player}>
+              <DesktopMockup player={player} label={t("landing.mockup.alt")} />
+            </BehindPhone>
+            <PhoneReveal player={player} replayLabel={t("landing.mockup.replay")}>
+              <div className="flex h-full justify-center gap-[7%] pt-[5%]">
+                <RevealCaption className="max-w-[6.8em] self-center pb-[5%] font-display text-lg leading-[1.15] font-medium tracking-[-0.02em] text-balance text-foreground sm:text-3xl lg:text-[42px]">
+                  {t("landing.mockup.onPhone")}
+                </RevealCaption>
+                <PluginPhone className="w-[38%] shrink-0 sm:w-[28%] sm:max-w-[350px]" />
+              </div>
+            </PhoneReveal>
+          </WindowEdge>
         </div>
       </div>
     </div>

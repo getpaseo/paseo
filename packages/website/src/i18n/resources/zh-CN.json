@@ -427,7 +427,7 @@
     "plugins": {
       "title": "让 Paseo 修改 Paseo",
       "description": "你的 Agent 可以改变应用本身。它们构建的内容会作为插件安装到桌面端、Web 端和移动端，无需重启。",
-      "pictureLabel": "Agent 添加了一个面板之后的 Paseo 桌面应用",
+      "pictureLabel": "Agent 添加了一个面板之后的 Paseo 桌面应用，随后手机上显示同一个面板",
       "communityTitle": "社区插件",
       "communityDescription": "Provider、面板、主题和命令，与你的 Agent 使用同一套插件 API。",
       "browse": "浏览插件",
@@ -523,6 +523,8 @@
       "review": "代码审查",
       "ship": "Pull Request",
       "extend": "插件",
+      "onPhone": "插件在手机上也能用",
+      "replay": "重新播放演示",
       "app": {
         "newWorkspace": "新建工作区",
         "history": "历史",

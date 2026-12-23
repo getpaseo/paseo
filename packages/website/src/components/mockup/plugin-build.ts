@@ -9,6 +9,7 @@ const CHANGE_REQUEST: UserMessage = { text: "Show which check is failing." };
 /**
  * The plugins scene: the user invokes the plugin skill and asks for a panel, the agent builds and installs a plugin, and the
  * panel opens. Then the user asks for a change and the open panel shows it.
+ * Last, the homepage shows the same panel on a phone.
  */
 export const PLUGIN_BUILD = script([
   { kind: "wait", ms: 200 },
@@ -45,6 +46,8 @@ export const PLUGIN_BUILD = script([
   { kind: "mark", name: "revised", ms: 500 },
   { kind: "agent", text: "Reloaded. The radar now lists the failing check under the tiles." },
   { kind: "turnEnd" },
+  { kind: "wait", ms: 1600 },
+  { kind: "mark", name: "onPhone", ms: 800 },
 ]);
 
 /** Whether the plugin is installed: its panel is open and its item is in the sidebar. */
@@ -55,4 +58,9 @@ export function pluginInstalled(ms: number): boolean {
 /** Whether the reloaded plugin lists the failing check. */
 export function failingCheckListed(ms: number): boolean {
   return PLUGIN_BUILD.reached("revised", ms);
+}
+
+/** Whether the scene has moved on to the plugin on a phone. */
+export function pluginOnPhone(ms: number): boolean {
+  return PLUGIN_BUILD.reached("onPhone", ms);
 }

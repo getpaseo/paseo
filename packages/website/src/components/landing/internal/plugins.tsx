@@ -1,7 +1,14 @@
 import { Await } from "@tanstack/react-router";
 import { Suspense, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { createMockupPlayer, DesktopMockup, usePlayOnScreen } from "~/components/mockup";
+import {
+  BehindPhone,
+  createMockupPlayer,
+  DesktopMockup,
+  PhoneReveal,
+  PluginPhone,
+  usePlayOnScreen,
+} from "~/components/mockup";
 import { QuietLink } from "~/components/quiet-link";
 import {
   PART_GAP_CLASS,
@@ -72,9 +79,16 @@ function PluginScene() {
       />
       <div className="absolute top-5 right-5 left-0 flex justify-end sm:top-8 sm:right-8 lg:top-11 lg:right-11">
         <div className="w-[760px] shrink-0 sm:w-[125.5%]">
-          <DesktopMockup player={player} label={t("landing.plugins.pictureLabel")} />
+          <BehindPhone player={player}>
+            <DesktopMockup player={player} label={t("landing.plugins.pictureLabel")} />
+          </BehindPhone>
         </div>
       </div>
+      <PhoneReveal player={player} replayLabel={t("landing.mockup.replay")}>
+        <div className="flex justify-center pt-[8%]">
+          <PluginPhone className="w-[190px] shrink-0 sm:w-[31%] sm:max-w-[330px]" />
+        </div>
+      </PhoneReveal>
     </Stage>
   );
 }

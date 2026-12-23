@@ -16,4 +16,6 @@ export const ITEM_IN_PLACE = { opacity: 1, y: 0 };
 const EASE_OUT: [number, number, number, number] = [0.22, 0.61, 0.36, 1];
 
 export const MOCKUP_TRANSITION = { duration: 0.34, ease: EASE_OUT };
+/** A phone has further to travel than anything inside the window. */
+export const PHONE_TRANSITION = { duration: 0.8, ease: EASE_OUT };
 export const INSTANT_TRANSITION = { duration: 0 };

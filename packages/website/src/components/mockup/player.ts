@@ -16,6 +16,8 @@ export interface ScenePlayer {
    * come before the page decides to start, and that scene keeps its place.
    */
   start(): void;
+  /** Plays the scene on screen again, from where it opened. */
+  replay(): void;
   /** Stops the clock. A scene that is playing holds its last frame. */
   stop(): void;
   subscribe(listener: () => void): () => void;
@@ -105,6 +107,9 @@ export function createScenePlayer(
     },
     start() {
       if (!played) play(openAt);
+    },
+    replay() {
+      play(scene === initial ? openAt : 0);
     },
     stop,
     subscribe(listener) {

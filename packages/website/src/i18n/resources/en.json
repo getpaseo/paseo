@@ -427,7 +427,7 @@
     "plugins": {
       "title": "Ask Paseo to change Paseo",
       "description": "Your agents can change the app itself. What they build installs as a plugin on desktop, web and mobile, with no restart.",
-      "pictureLabel": "Paseo desktop app after an agent added a panel to it",
+      "pictureLabel": "Paseo desktop app after an agent added a panel to it, then the same panel on a phone",
       "communityTitle": "Community plugins",
       "communityDescription": "Providers, panels, themes and commands, built on the same plugin API your agents use.",
       "browse": "Browse plugins",
@@ -523,6 +523,8 @@
       "review": "Code review",
       "ship": "Pull requests",
       "extend": "Plugins",
+      "onPhone": "Plugins work on mobile too",
+      "replay": "Play the demo again",
       "app": {
         "newWorkspace": "New workspace",
         "history": "History",

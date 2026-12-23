@@ -4,21 +4,12 @@
 // an addition, so the whole gutter runs green). Reuses the shared `Code`
 // highlighter and the `--color-mock-diff-*` tokens.
 
-import {
-  ChevronDown,
-  FileDiff,
-  Files,
-  GitBranch,
-  GitPullRequest,
-  MoreHorizontal,
-  RefreshCw,
-  SquareDot,
-  X,
-} from "lucide-react";
+import { ChevronDown, GitBranch, MoreHorizontal, RefreshCw, SquareDot } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Code } from "../atoms";
 import { HOMEPAGE_PR } from "../homepage-pr";
 import { ReactFileIcon } from "../icons";
+import { MobileExplorerTabs } from "./explorer-tabs";
 
 type MobileDiffMark = "add" | "remove" | "context";
 
@@ -73,28 +64,6 @@ const DIFF_LINES: MobileDiffLine[] = [
   { n: 33, text: "  );", mark: "add" },
   { n: 34, text: "}", mark: "context" },
 ];
-
-function Tabs() {
-  const { t } = useTranslation();
-  return (
-    <div className="flex shrink-0 items-center gap-[5px] px-[18px] pt-[4px] pb-[14px]">
-      <span className="flex items-center gap-[7px] rounded-[8px] px-[10px] py-[6px] text-[16px] text-mock-fg-muted">
-        <Files size={17} strokeWidth={1.8} />
-        {t("landing.mockup.app.files")}
-      </span>
-      <span className="flex items-center gap-[7px] rounded-[8px] bg-mock-surface2 px-[10px] py-[6px] text-[16px] text-mock-fg">
-        <FileDiff size={17} strokeWidth={1.8} />
-        {t("landing.mockup.app.changes")}
-      </span>
-      <span className="flex items-center gap-[7px] rounded-[8px] px-[10px] py-[6px] text-[16px] text-mock-fg-muted tabular-nums">
-        <GitPullRequest size={17} strokeWidth={1.8} />
-        {HOMEPAGE_PR.number}
-      </span>
-      <span className="flex-1" />
-      <X size={22} className="text-mock-fg-muted" strokeWidth={1.9} />
-    </div>
-  );
-}
 
 function BranchRow() {
   return (
@@ -177,7 +146,7 @@ export function MobileDiff() {
   const { t } = useTranslation();
   return (
     <>
-      <Tabs />
+      <MobileExplorerTabs active="changes" />
       <BranchRow />
       <ScopeRow />
       <FileHeader />
