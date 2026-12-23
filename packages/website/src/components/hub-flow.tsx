@@ -42,23 +42,21 @@ const DIAGRAM_DAEMONS = [
 
 const DIAGRAM_CLIENTS = ["desktop", "web", "mobile", "cli"] as const;
 
-/** Compact flow diagram for the homepage Paseo Hub section, sitting directly on the page background. */
+const FLOW_BOX_CLASS = "flex items-center gap-2 rounded-lg bg-surface-hover px-3 py-2";
+const FLOW_LABEL_CLASS = "text-[13px] text-muted-foreground";
+
+/** The homepage's flow from a trigger to an agent, on one recessed block. */
 export function HubLandingFlow() {
   const { t } = useTranslation();
   return (
-    <div className="grid items-center gap-5 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,12rem)_auto_minmax(0,1fr)]">
-      <div className="space-y-2.5">
-        <p className="text-[11px] uppercase tracking-wide text-white/35">
-          {t("landing.hubSection.flowTriggers")}
-        </p>
+    <div className="grid items-center gap-6 rounded-[20px] bg-surface-code px-5 py-7 sm:px-10 sm:py-9 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,12rem)_auto_minmax(0,1fr)]">
+      <div className="space-y-3">
+        <p className={FLOW_LABEL_CLASS}>{t("landing.hubSection.flowTriggers")}</p>
         <div className="grid grid-cols-2 gap-2">
           {HUB_TRIGGER_SOURCES.map(({ id, Icon }) => (
-            <div
-              key={id}
-              className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
-            >
-              <Icon className="h-3.5 w-3.5 shrink-0 text-white/70" />
-              <span className="truncate text-xs font-medium text-white/85">
+            <div key={id} className={FLOW_BOX_CLASS}>
+              <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate text-[13px] font-medium text-foreground">
                 {t(`hub.sources.${id}.name`)}
               </span>
             </div>
@@ -68,26 +66,38 @@ export function HubLandingFlow() {
 
       <FlowArrow />
 
-      <div className="rounded-xl border border-brand-green/50 bg-brand-green/[0.12] px-5 py-5 text-center">
+      <div className="rounded-xl bg-surface-active px-5 py-5 text-center">
         <p className="flex justify-center">
           <HubLockup className="h-5 w-auto text-foreground" />
           <span className="sr-only">{t("hub.shape.hub")}</span>
         </p>
-        <p className="mt-2 text-xs text-white/70">{t("hub.shape.hubHosting")}</p>
+        <p className="mt-2 text-[13px] text-muted-foreground">{t("hub.shape.hubHosting")}</p>
       </div>
 
       <FlowArrow />
 
-      <div className="space-y-2.5">
-        <p className="text-[11px] uppercase tracking-wide text-white/35">
-          {t("landing.hubSection.flowDaemons")}
-        </p>
+      <div className="space-y-3">
+        <p className={FLOW_LABEL_CLASS}>{t("landing.hubSection.flowMachines")}</p>
         <div className="space-y-2">
           {DIAGRAM_DAEMONS.map((daemon) => (
-            <CompactDaemonRow key={daemon.name} name={daemon.name} agents={daemon.agents} />
+            <div key={daemon.name} className={`${FLOW_BOX_CLASS} justify-between`}>
+              <span className="flex min-w-0 items-center gap-2">
+                <MachineIcon className="size-4 shrink-0 text-muted-foreground" />
+                <span className="truncate text-[13px] font-medium text-foreground">
+                  {daemon.name}
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                {daemon.agents.map(({ name, Icon }) => (
+                  <span key={name} title={name}>
+                    <Icon className="size-3.5" />
+                  </span>
+                ))}
+              </span>
+            </div>
           ))}
-          <div className="flex items-center gap-2 rounded-lg border border-dashed border-white/10 bg-white/[0.015] px-3 py-2 text-xs text-white/60">
-            <PaseoMark className="h-3.5 w-3.5 shrink-0 text-white/75" />
+          <div className={`${FLOW_BOX_CLASS} text-[13px] text-muted-foreground`}>
+            <PaseoMark className="size-3.5 shrink-0 text-foreground/80" />
             <span className="truncate">{t("landing.hubSection.flowOpenSession")}</span>
           </div>
         </div>
@@ -96,35 +106,11 @@ export function HubLandingFlow() {
   );
 }
 
-function CompactDaemonRow({
-  name,
-  agents,
-}: {
-  name: string;
-  agents: readonly { name: string; Icon: React.ComponentType<{ className?: string }> }[];
-}) {
-  return (
-    <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2">
-      <span className="flex min-w-0 items-center gap-2">
-        <MachineIcon className="h-4 w-4 shrink-0 text-white/60" />
-        <span className="truncate text-xs font-medium text-white/85">{name}</span>
-      </span>
-      <span className="flex shrink-0 items-center gap-1.5 text-white/45">
-        {agents.map(({ name: agentName, Icon }) => (
-          <span key={agentName} title={agentName}>
-            <Icon className="h-3.5 w-3.5" />
-          </span>
-        ))}
-      </span>
-    </div>
-  );
-}
-
 /** Full vertical infrastructure diagram for the /hub page. */
 export function HubArchitectureDiagram() {
   const { t } = useTranslation();
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-white/[0.015] p-6 md:p-8">
+    <div className="rounded-xl border border-hairline bg-surface-subtle p-6 md:p-8">
       <div className="flex flex-col items-center">
         <DiagramRow label={t("hub.shape.triggersRow")}>
           {HUB_TRIGGER_SOURCES.map(({ id, Icon }) => (
@@ -134,12 +120,12 @@ export function HubArchitectureDiagram() {
 
         <Connector label={t("hub.shape.webhooks")} />
 
-        <div className="w-full max-w-xs rounded-xl border border-brand-green/50 bg-brand-green/[0.12] px-6 py-5 text-center">
+        <div className="w-full max-w-xs rounded-xl border border-emphasis/50 bg-emphasis/[0.10] px-6 py-5 text-center">
           <p className="flex justify-center">
             <HubLockup className="h-[22px] w-auto text-foreground" />
             <span className="sr-only">{t("hub.shape.hub")}</span>
           </p>
-          <p className="mt-1.5 text-xs text-white/70">{t("hub.shape.hubHosting")}</p>
+          <p className="mt-1.5 text-xs text-muted-foreground">{t("hub.shape.hubHosting")}</p>
         </div>
 
         <Connector label={t("hub.shape.sameRpcs")} />
@@ -148,13 +134,13 @@ export function HubArchitectureDiagram() {
           {DIAGRAM_DAEMONS.map((daemon) => (
             <div
               key={daemon.name}
-              className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3"
+              className="flex items-center gap-3 rounded-xl border border-hairline bg-background px-4 py-3"
             >
-              <span className="text-white/70">
+              <span className="text-muted-foreground">
                 <MachineIcon className="h-5 w-5" />
               </span>
-              <span className="text-sm font-medium">{daemon.name}</span>
-              <span className="flex items-center gap-2 border-l border-white/10 pl-3 text-white/45">
+              <span className="text-sm font-medium text-foreground">{daemon.name}</span>
+              <span className="flex items-center gap-2 border-l border-hairline pl-3 text-muted-foreground">
                 {daemon.agents.map(({ name, Icon }) => (
                   <span key={name} title={name}>
                     <Icon className="h-4 w-4" />
@@ -179,7 +165,10 @@ export function HubArchitectureDiagram() {
 
 function FlowArrow() {
   return (
-    <div className="flex items-center justify-center text-white/30" aria-hidden="true">
+    <div
+      className="flex items-center justify-center text-extra-muted-foreground"
+      aria-hidden="true"
+    >
       <ArrowRight className="hidden h-4 w-4 lg:block" />
       <ArrowDown className="h-4 w-4 lg:hidden" />
     </div>
@@ -189,7 +178,9 @@ function FlowArrow() {
 function DiagramRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="w-full space-y-2.5">
-      <p className="text-center text-xs uppercase tracking-wide text-white/30">{label}</p>
+      <p className="text-center text-xs uppercase tracking-wide text-extra-muted-foreground">
+        {label}
+      </p>
       <div className="flex flex-wrap justify-center gap-2.5">{children}</div>
     </div>
   );
@@ -203,13 +194,13 @@ function DiagramCard({
   Icon?: React.ComponentType<{ className?: string }>;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
+    <div className="flex items-center gap-2 rounded-xl border border-hairline bg-background px-3.5 py-2.5">
       {Icon ? (
-        <span className="text-white/70">
+        <span className="text-muted-foreground">
           <Icon className="h-4 w-4" />
         </span>
       ) : null}
-      <span className="text-sm font-medium">{name}</span>
+      <span className="text-sm font-medium text-foreground">{name}</span>
     </div>
   );
 }
@@ -217,9 +208,9 @@ function DiagramCard({
 function Connector({ label }: { label: string }) {
   return (
     <div className="flex flex-col items-center gap-2 py-4">
-      <div className="h-5 w-px border-l border-dashed border-white/25" />
-      <p className="text-center text-[11px] text-white/35">{label}</p>
-      <div className="h-5 w-px border-l border-dashed border-white/25" />
+      <div className="h-5 w-px border-l border-dashed border-tick" />
+      <p className="text-center text-[11px] text-extra-muted-foreground">{label}</p>
+      <div className="h-5 w-px border-l border-dashed border-tick" />
     </div>
   );
 }

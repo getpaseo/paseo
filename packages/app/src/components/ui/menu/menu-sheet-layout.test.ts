@@ -35,6 +35,7 @@ describe("resolveSheetCanvasScrollContentHeight", () => {
         scrollLayoutHeight: 400,
         scrollContentHeight: 1100,
         intrinsicScrollHeight: false,
+        measuring: true,
       }),
     ).toEqual({ height: 1300, intrinsicScrollHeight: false });
   });
@@ -48,8 +49,34 @@ describe("resolveSheetCanvasScrollContentHeight", () => {
         scrollLayoutHeight: 400,
         scrollContentHeight: 90,
         intrinsicScrollHeight: false,
+        measuring: true,
       }),
     ).toEqual({ height: 290, intrinsicScrollHeight: false });
+  });
+
+  it("keeps a flex scroller when the content end moves before the sheet body reports its new height", () => {
+    const initial = resolveSheetCanvasScrollContentHeight({
+      frameHeight: 675,
+      bodyHeight: 643,
+      contentEndY: 643,
+      scrollLayoutHeight: 545,
+      scrollContentHeight: 888,
+      intrinsicScrollHeight: false,
+      measuring: true,
+    });
+    expect(initial.intrinsicScrollHeight).toBe(false);
+
+    expect(
+      resolveSheetCanvasScrollContentHeight({
+        frameHeight: 675,
+        bodyHeight: 643,
+        contentEndY: 619,
+        scrollLayoutHeight: 545,
+        scrollContentHeight: 888,
+        intrinsicScrollHeight: initial.intrinsicScrollHeight,
+        measuring: false,
+      }),
+    ).toEqual(initial);
   });
 
   it("hugs fixed-height scrollers without counting unused maxHeight space", () => {
@@ -60,6 +87,7 @@ describe("resolveSheetCanvasScrollContentHeight", () => {
       scrollLayoutHeight: 120,
       scrollContentHeight: 400,
       intrinsicScrollHeight: false,
+      measuring: true,
     });
     expect(initial).toEqual({ height: 200, intrinsicScrollHeight: true });
 
@@ -71,6 +99,7 @@ describe("resolveSheetCanvasScrollContentHeight", () => {
       scrollLayoutHeight: 120,
       scrollContentHeight: 400,
       intrinsicScrollHeight: initial.intrinsicScrollHeight,
+      measuring: false,
     });
     expect(settled).toEqual({ height: 200, intrinsicScrollHeight: true });
 

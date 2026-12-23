@@ -3,9 +3,11 @@ import type {
   AgentToolDefinition,
   AgentToolResult,
   PluginHookContext,
+  PluginNotifications,
   PluginSessionOpenRequest,
   PluginHookAgent,
 } from "@getpaseo/plugin/server";
+import type { DaemonCaller } from "../authorization/index.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 
 export const agentToolMetadataSchema = z
@@ -51,7 +53,10 @@ export interface PluginSessionsRuntime {
    * Runs every `agent.open.before` callback for a session open and records what each plugin attached. The result
    * replaces the running session's record once `sessionLaunched` reports that its provider launch took over.
    */
-  openSession(request: SessionOpenWireRequest): Promise<PluginSessionOpenResult>;
+  openSession(
+    request: SessionOpenWireRequest,
+    caller?: DaemonCaller,
+  ): Promise<PluginSessionOpenResult>;
   /** The provider session launched with the last open's result. */
   sessionLaunched(agentId: string): void;
   /** The last open's result did not launch; the session still running keeps its tools. */
@@ -119,13 +124,15 @@ export class PluginAgentTools {
     this.agents.clear();
   }
 
-  async call(
-    requestId: string,
-    agent: PluginHookAgent,
-    name: string,
-    input: unknown,
-    paseo: PluginHookContext["paseo"],
-  ): Promise<AgentToolResult> {
+  async call(options: {
+    requestId: string;
+    agent: PluginHookAgent;
+    name: string;
+    input: unknown;
+    paseo: PluginHookContext["paseo"];
+    notifications: PluginNotifications;
+  }): Promise<AgentToolResult> {
+    const { requestId, agent, name, input, paseo, notifications } = options;
     const controller = new AbortController();
     this.calls.set(requestId, { agentId: agent.id, controller });
     try {
@@ -133,7 +140,12 @@ export class PluginAgentTools {
       if (!tool) throw new Error(`Agent tool not attached: ${name}`);
       const parsed = await tool.input.parseAsync(input);
       controller.signal.throwIfAborted();
-      const result = await tool.execute(parsed, { agent, paseo, signal: controller.signal });
+      const result = await tool.execute(parsed, {
+        agent,
+        paseo,
+        notifications,
+        signal: controller.signal,
+      });
       controller.signal.throwIfAborted();
       return result;
     } catch (error) {

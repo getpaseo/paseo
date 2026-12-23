@@ -5,11 +5,10 @@ import {
 } from "@/components/sidebar/sidebar-toast-region";
 import type { ToastState } from "@/components/toast-host";
 import { useToast } from "@/contexts/toast-context";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
+import { useActionHandler, useActionScope } from "@/actions";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useOverlayRegistration } from "@/keyboard";
-import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { archiveSelectedWorkspaces, createDefaultBulkArchiveDeps } from "./archive-selected";
 import {
   useIsSidebarSelectionMode,
@@ -21,7 +20,6 @@ import { WorkspaceSelectionToast } from "./workspace-selection-toast";
 
 const SELECTION_TOAST_ID = -1;
 const ESCAPE_OVERLAY_KEYS = ["Escape"] as const;
-const WORKSPACE_ARCHIVE_ACTIONS: readonly KeyboardActionId[] = ["workspace.archive"];
 
 /**
  * Coordinates sidebar workspace select mode: reconciles removed workspaces, binds Escape and
@@ -36,15 +34,13 @@ export function SidebarSelectionHost({
 }): null {
   const toast = useToast();
   const appToast = useSidebarAppToast();
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const getRouteLocation = useGetCurrentRouteLocation();
   const selectionMode = useIsSidebarSelectionMode();
   const selectedCount = useSidebarSelectionCount();
   const isArchiving = useSidebarSelectionArchiving();
 
   const entriesRef = useRef(workspaceEntriesByKey);
   entriesRef.current = workspaceEntriesByKey;
-  const activeSelectionRef = useRef(activeWorkspaceSelection);
-  activeSelectionRef.current = activeWorkspaceSelection;
   const archiveAttemptRef = useRef(0);
 
   useEffect(() => {
@@ -92,7 +88,7 @@ export function SidebarSelectionHost({
       onArchiveStarted: () => {
         useSidebarSelectionStore.getState().exit();
       },
-      deps: createDefaultBulkArchiveDeps(() => activeSelectionRef.current),
+      deps: createDefaultBulkArchiveDeps(() => getRouteLocation().activeWorkspace),
     }).finally(() => {
       if (archiveAttemptRef.current !== attemptId) return;
       const current = useSidebarSelectionStore.getState();
@@ -100,7 +96,7 @@ export function SidebarSelectionHost({
         current.setArchiving(false);
       }
     });
-  }, [appToast, toast]);
+  }, [appToast, getRouteLocation, toast]);
 
   useOverlayRegistration({
     keys: ESCAPE_OVERLAY_KEYS,
@@ -118,18 +114,12 @@ export function SidebarSelectionHost({
     },
   });
 
-  useKeyboardActionHandler({
-    handlerId: "sidebar-selection-archive",
-    actions: WORKSPACE_ARCHIVE_ACTIONS,
-    // Keep ownership of workspace.archive for the entire lifetime of select mode so pressing it
-    // at 0 selected or during a worktree check never falls through to archive the open workspace.
-    enabled: selectionMode && active,
-    priority: 10,
-    handle: () => {
-      handleArchiveSelected();
-      return true;
-    },
+  // Select mode is its own scope, so it keeps the archive action for its whole lifetime: pressing
+  // it at 0 selected or during a worktree check never falls through to archive the open workspace.
+  const actionScope = useActionScope("paseo/sidebar-selection", {
+    active: selectionMode && active,
   });
+  useActionHandler("paseo/workspace.archive", handleArchiveSelected, { scope: actionScope });
 
   const persistentToast = useMemo<ToastState | null>(() => {
     if (!selectionMode || !active) return null;

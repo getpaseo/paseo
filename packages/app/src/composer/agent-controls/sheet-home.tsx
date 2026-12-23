@@ -2,9 +2,9 @@ import { useCallback, useMemo, useState, type ReactElement, type ReactNode } fro
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check } from "lucide-react-native";
-import { getModeVisuals, type AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
+import Check from "lucide-react-native/icons/check";
 import type { AgentMode } from "@getpaseo/protocol/agent-types";
+import { isUnattendedMode } from "./mode";
 import { getAgentModeOptionIcon } from "@/agent-controls/icons";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import {
@@ -419,16 +419,6 @@ function findSelectedMode(modeControl: AgentModeControlValue): AgentMode | null 
     modeControl.modeOptions[0] ??
     null
   );
-}
-
-/** A mode that runs tools without asking reads in the warning colour, so it is never picked by accident. */
-function isUnattendedMode(
-  mode: AgentMode,
-  provider: string,
-  providerDefinitions: AgentProviderDefinition[],
-): boolean {
-  const tier = getModeVisuals(provider, mode.id, providerDefinitions)?.colorTier ?? mode.colorTier;
-  return tier === "dangerous";
 }
 
 /** One of the agent's modes, picked in place. */

@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/server",
-  "version": "0.19.1",
+  "version": "0.22.4",
   "description": "Paseo backend server",
   "license": "Apache-2.0",
   "repository": {
@@ -39,6 +39,11 @@
       "source": "./src/server/daemon-instance.ts",
       "default": "./dist/server/server/daemon-instance.js"
     },
+    "./source-loader": {
+      "types": "./dist/server/server/source-loader.d.ts",
+      "source": "./src/server/source-loader.ts",
+      "default": "./dist/server/server/source-loader.js"
+    },
     "./daemon-files": {
       "types": "./dist/server/server/daemon-files.d.ts",
       "source": "./src/server/daemon-files.ts",
@@ -49,6 +54,11 @@
       "source": "./src/server/config.ts",
       "default": "./dist/server/server/config.js"
     },
+    "./git-launch-args": {
+      "types": "./dist/server/server/git-launch-args.d.ts",
+      "source": "./src/server/git-launch-args.ts",
+      "default": "./dist/server/server/git-launch-args.js"
+    },
     "./process": {
       "types": "./dist/server/utils/spawn.d.ts",
       "source": "./src/utils/spawn.ts",
@@ -58,6 +68,11 @@
       "types": "./dist/server/server/auth.d.ts",
       "source": "./src/server/auth.ts",
       "default": "./dist/server/server/auth.js"
+    },
+    "./access-offline": {
+      "types": "./dist/server/server/access/offline.d.ts",
+      "source": "./src/server/access/offline.ts",
+      "default": "./dist/server/server/access/offline.js"
     },
     "./pairing": {
       "types": "./dist/server/server/pairing-offer.d.ts",
@@ -84,15 +99,16 @@
     "clean": "node ../../scripts/clean-package-dist.mjs",
     "build": "npm run build:lib && npm run build:scripts",
     "build:clean": "npm run clean && npm run build",
-    "build:lib": "tsc -p tsconfig.server.json --incremental false && node scripts/build-opencode-bridge-plugin.mjs && node scripts/build-terminal-worker.mjs && node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/server/server/speech/providers/local/sherpa/assets',{recursive:true}); fs.copyFileSync('src/server/speech/providers/local/sherpa/assets/silero_vad.onnx','dist/server/server/speech/providers/local/sherpa/assets/silero_vad.onnx'); fs.cpSync('src/terminal/shell-integration','dist/server/terminal/shell-integration',{recursive:true}); fs.cpSync('src/terminal/shell-integration','dist/src/terminal/shell-integration',{recursive:true}); fs.copyFileSync('src/terminal/terminal-ts-loader.mjs','dist/server/terminal/terminal-ts-loader.mjs'); fs.rmSync('dist/server/skills',{recursive:true,force:true}); fs.cpSync('../../skills','dist/server/skills',{recursive:true}); fs.rmSync('dist/server/builtin-plugins',{recursive:true,force:true}); fs.cpSync('../../plugins','dist/server/builtin-plugins',{recursive:true,filter:(source)=>!source.split(require('node:path').sep).some((segment)=>segment==='node_modules'||segment==='test')&&!/\\.(test|spec)\\.[cm]?[jt]sx?$/.test(source)&&!source.endsWith('.tsbuildinfo')});\"",
+    "build:lib": "tsc -p tsconfig.server.json --incremental false && node scripts/build-opencode-bridge-plugin.mjs && node scripts/build-terminal-worker.mjs && node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/server/server/speech/providers/local/sherpa/assets',{recursive:true}); fs.copyFileSync('src/server/speech/providers/local/sherpa/assets/silero_vad.onnx','dist/server/server/speech/providers/local/sherpa/assets/silero_vad.onnx'); fs.cpSync('src/terminal/shell-integration','dist/server/terminal/shell-integration',{recursive:true}); fs.cpSync('src/terminal/shell-integration','dist/src/terminal/shell-integration',{recursive:true}); fs.cpSync('src/terminal/ghostty-vt/wasm','dist/server/terminal/ghostty-vt/wasm',{recursive:true}); fs.cpSync('src/terminal/ghostty-vt/wasm','dist/src/terminal/ghostty-vt/wasm',{recursive:true}); fs.copyFileSync('src/terminal/terminal-ts-loader.mjs','dist/server/terminal/terminal-ts-loader.mjs'); fs.rmSync('dist/server/skills',{recursive:true,force:true}); fs.cpSync('../../skills','dist/server/skills',{recursive:true});\" && node scripts/build-builtin-plugins.mjs",
     "build:scripts": "tsc -p tsconfig.scripts.json --incremental false && node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/scripts',{recursive:true}); fs.copyFileSync('scripts/mcp-stdio-socket-bridge-cli.mjs','dist/scripts/mcp-stdio-socket-bridge-cli.mjs');\"",
     "prepack": "npm run build:clean && npm --prefix ../.. run build:daemon-web-ui",
     "start": "node dist/scripts/supervisor-entrypoint.js",
-    "typecheck": "tsgo -p tsconfig.server.typecheck.json --noEmit",
+    "typecheck": "tsgo -p tsconfig.server.typecheck.json --noEmit && tsgo -p tsconfig.server.schema-tests.json --noEmit",
     "generate:config-schema": "tsx scripts/generate-config-schema.ts",
     "measure:agent-tools": "tsx scripts/measure-agent-tools-context.ts",
     "measure:git-observation": "tsx scripts/measure-git-observation.ts",
     "measure:file-observer": "tsx scripts/measure-file-observer.ts",
+    "measure:process-launcher": "tsx scripts/measure-process-launcher.ts",
     "analyze:observer-metrics": "tsx scripts/analyze-observer-metrics.ts",
     "repro:file-observer-teardown": "tsx scripts/reproduce-file-observer-teardown.ts",
     "speech:models": "tsx scripts/list-speech-models.ts",
@@ -100,7 +116,7 @@
     "speech:transcribe:local": "tsx scripts/transcribe-local-wav.ts",
     "test": "npm run test:unit && npm run test:integration",
     "test:unit": "vitest run --fileParallelism --exclude \"**/*.e2e.test.ts\"",
-    "test:integration": "vitest run --fileParallelism --maxWorkers=3 src/server/daemon-e2e/daemon-shutdown.e2e.test.ts src/server/git-filename-diffs.e2e.test.ts src/server/daemon-e2e/checkout-diff-content.e2e.test.ts src/server/daemon-e2e/concurrent-agent-refresh.e2e.test.ts src/server/daemon-e2e/agent-archive-overlap.e2e.test.ts src/server/daemon-e2e/create-agent-mode.e2e.test.ts src/server/daemon-e2e/filesystem.e2e.test.ts src/server/daemon-e2e/file-download.e2e.test.ts src/server/daemon-e2e/frame-compression.e2e.test.ts src/server/daemon-e2e/cli-logs-follow.e2e.test.ts src/server/creation/creation.e2e.test.ts src/server/daemon-e2e/creation-status.e2e.test.ts src/server/daemon-e2e/persisted-creation-caller.e2e.test.ts src/server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts src/server/daemon-e2e/terminal-worker-lifecycle.e2e.test.ts src/server/workspace-create-worktree-source.e2e.test.ts src/server/daemon-e2e/models.e2e.test.ts src/server/daemon-e2e/acp-child-exit-recovery.e2e.test.ts src/server/daemon-e2e/live-preferences.e2e.test.ts src/server/daemon-e2e/oversized-message.e2e.test.ts src/server/agent/model-catalog.e2e.test.ts src/server/plugins/plugin-paseo-api.e2e.test.ts src/server/plugins/usage-sources.e2e.test.ts src/server/plugins/lifecycle.e2e.test.ts src/server/plugins/agent-configuration.e2e.test.ts src/server/plugins/worktree-manager.e2e.test.ts src/server/connected-hosts/hosts.e2e.test.ts src/server/owned-subscriptions.e2e.test.ts && vitest run --fileParallelism --maxWorkers=3 src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t \"agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security\"",
+    "test:integration": "vitest run --fileParallelism src/server/daemon-e2e/daemon-shutdown.e2e.test.ts src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts src/server/git-filename-diffs.e2e.test.ts src/server/daemon-e2e/checkout-diff-content.e2e.test.ts src/server/daemon-e2e/concurrent-agent-refresh.e2e.test.ts src/server/daemon-e2e/agent-archive-overlap.e2e.test.ts src/server/daemon-e2e/create-agent-mode.e2e.test.ts src/server/daemon-e2e/filesystem.e2e.test.ts src/server/daemon-e2e/file-download.e2e.test.ts src/server/daemon-e2e/frame-compression.e2e.test.ts src/server/daemon-e2e/cli-logs-follow.e2e.test.ts src/server/creation/creation.e2e.test.ts src/server/daemon-e2e/creation-status.e2e.test.ts src/server/daemon-e2e/persisted-creation-caller.e2e.test.ts src/server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts src/server/schedule-run-lifecycle.e2e.test.ts src/server/daemon-e2e/terminal-worker-lifecycle.e2e.test.ts src/server/workspace-create-worktree-source.e2e.test.ts src/server/daemon-e2e/models.e2e.test.ts src/server/daemon-e2e/acp-child-exit-recovery.e2e.test.ts src/server/daemon-e2e/live-preferences.e2e.test.ts src/server/daemon-e2e/oversized-message.e2e.test.ts src/server/agent/model-catalog.e2e.test.ts src/server/plugins/managed-update.e2e.test.ts src/server/plugins/plugin-paseo-api.e2e.test.ts src/server/plugins/plugin-subscriptions.e2e.test.ts src/server/plugins/usage-sources.e2e.test.ts src/server/plugins/lifecycle.e2e.test.ts src/server/plugins/closed-provider-session.e2e.test.ts src/server/plugins/agent-configuration.e2e.test.ts src/server/plugins/worktree-manager.e2e.test.ts src/server/connected-hosts/hosts.e2e.test.ts src/server/daemon-e2e/mcp-server.e2e.test.ts src/server/owned-subscriptions.e2e.test.ts && vitest run --fileParallelism src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t \"agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security\"",
     "test:hub-cli-contract": "vitest run --maxWorkers=1 src/server/hub/hub-cli-contract.test.ts",
     "test:integration:all": "npm run test:e2e",
     "test:integration:real": "vitest run real.e2e.test.ts",
@@ -117,16 +133,16 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "0.17.1",
-    "@anthropic-ai/claude-agent-sdk": "0.3.326",
+    "@anthropic-ai/claude-agent-sdk": "0.3.354",
     "@anthropic-ai/sdk": "0.104.2",
-    "@getpaseo/client": "0.19.1",
-    "@getpaseo/highlight": "0.19.1",
-    "@getpaseo/plugin": "0.19.1",
-    "@getpaseo/protocol": "0.19.1",
-    "@getpaseo/relay": "0.19.1",
+    "@getpaseo/client": "0.22.4",
+    "@getpaseo/highlight": "0.22.4",
+    "@getpaseo/plugin": "0.22.4",
+    "@getpaseo/protocol": "0.22.4",
+    "@getpaseo/relay": "0.22.4",
     "@isaacs/ttlcache": "2.1.4",
     "@modelcontextprotocol/node": "2.1.2",
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@modelcontextprotocol/server": "2.4.0",
     "@opencode-ai/sdk": "1.14.46",
     "@opencode/client": "2.0.10",
@@ -160,26 +176,27 @@
     "strip-ansi": "7.1.2",
     "tree-kill": "1.2.2",
     "typescript": "5.9.3",
-    "undici": "7.24.8",
+    "undici": "7.30.5",
     "uuid": "9.0.1",
     "which": "5.0.0",
-    "ws": "8.20.0",
+    "ws": "8.23.2",
     "yaml": "2.9.1",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.4.0",
-    "@playwright/test": "^1.56.1",
-    "@types/express": "^4.17.20",
-    "@types/markdown-it": "^14.2.0",
-    "@types/node": "^22.16.0",
-    "@types/qrcode": "^1.5.6",
-    "@types/uuid": "^9.0.7",
-    "@types/ws": "^8.5.8",
-    "@vitest/ui": "^4.1.6",
-    "cross-env": "^10.1.0",
-    "tsx": "^4.6.0",
-    "vitest": "^4.1.6"
+    "@playwright/test": "1.58.2",
+    "@types/express": "4.17.25",
+    "@types/markdown-it": "14.2.0",
+    "@types/node": "22.20.5",
+    "@types/qrcode": "1.5.6",
+    "@types/uuid": "9.0.8",
+    "@types/ws": "8.18.1",
+    "@vitest/ui": "4.1.12",
+    "cross-env": "10.1.0",
+    "tsx": "4.21.0",
+    "vitest": "4.1.12",
+    "wrangler": "4.90.0"
   },
   "overrides": {
     "lightningcss": "1.30.1"

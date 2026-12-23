@@ -14,8 +14,10 @@ import DraggableFlatList, {
   type RenderItemParams,
 } from "react-native-draggable-flatlist";
 import type { GestureType } from "react-native-gesture-handler";
-import { useUnistyles } from "react-native-unistyles";
+import { withUnistyles } from "react-native-unistyles";
+import { RetainedPanelActiveContext } from "./retained-panel";
 import { useContentDrag } from "@/components/ui/content-drag";
+import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { createDragHold } from "./drag-reorder/drag-hold";
 import { movedItemKey } from "./drag-reorder/native-drop";
 import type {
@@ -52,7 +54,7 @@ export function DraggableListHandle({ testID, style, children }: DraggableListHa
             delayMs: HANDLE_HOLD_MS,
             slopPx: HANDLE_HOLD_SLOP_PX,
             onArm: () => {
-              void Haptics.selectionAsync().catch(() => {});
+              if (supportsTouchHaptics) void Haptics.selectionAsync().catch(() => {});
               drag();
             },
           })
@@ -88,6 +90,11 @@ const SCROLL_ENABLED_FLEX_STYLE = { flex: 1 };
 // two below. FlatList's default of 21 would still render a long sidebar in full.
 const NESTED_WINDOW_SIZE = 5;
 
+const ThemedRefreshControl = withUnistyles(RefreshControl, (theme) => ({
+  tintColor: theme.colors.foregroundMuted,
+  colors: [theme.colors.foregroundMuted],
+}));
+
 // A drop remounts every row between the drag's start and end slots (see the draggable-flatlist
 // patch), so state held inside a rendered row resets when a drop moves it. Keep state that must
 // survive a reorder in the list's owner, keyed by row.
@@ -111,12 +118,11 @@ export function DraggableList<T>({
   onRefresh,
   extraData,
   simultaneousGestureRef,
-  gestureHostPresented,
+  retainedGestureHost,
   waitFor,
   onDragBegin: onDragBeginProp,
   nestable = false,
 }: DraggableListProps<T>) {
-  const { theme } = useUnistyles();
   const [isDragging, setIsDragging] = useState(false);
   // Inside a sheet the sheet would otherwise take the vertical move from an armed row.
   const contentDrag = useContentDrag();
@@ -130,11 +136,6 @@ export function DraggableList<T>({
   const simultaneousHandlers = useMemo(
     () => (simultaneousGestureRef ? [simultaneousGestureRef] : undefined),
     [simultaneousGestureRef],
-  );
-
-  const refreshColors = useMemo(
-    () => [theme.colors.foregroundMuted],
-    [theme.colors.foregroundMuted],
   );
 
   const handleRenderItem = useCallback(
@@ -183,14 +184,9 @@ export function DraggableList<T>({
   const refreshControl = useMemo(
     () =>
       shouldShowRefreshControl ? (
-        <RefreshControl
-          refreshing={refreshing ?? false}
-          onRefresh={onRefresh}
-          tintColor={theme.colors.foregroundMuted}
-          colors={refreshColors}
-        />
+        <ThemedRefreshControl refreshing={refreshing ?? false} onRefresh={onRefresh} />
       ) : undefined,
-    [shouldShowRefreshControl, refreshing, onRefresh, theme.colors.foregroundMuted, refreshColors],
+    [shouldShowRefreshControl, refreshing, onRefresh],
   );
 
   return (
@@ -217,7 +213,7 @@ export function DraggableList<T>({
       windowSize={nestable ? NESTED_WINDOW_SIZE : undefined}
       extraData={extraData}
       simultaneousHandlers={simultaneousHandlers}
-      dragGestureHostPresented={gestureHostPresented}
+      dragGestureHostContext={retainedGestureHost ? RetainedPanelActiveContext : undefined}
       dragGestureRef={attachContentDrag ? dragGestureRef : undefined}
       // Higher activation distance reduces accidental drag capture while nested
       // lists are inside a scroll container.

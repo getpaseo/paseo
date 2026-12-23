@@ -110,6 +110,70 @@ describe("wire schemas never reject unknown keys", () => {
   });
 });
 
+describe("checkout status base fields", () => {
+  function checkoutStatus(fields: Record<string, unknown>) {
+    return session({
+      type: "checkout_status_response",
+      payload: {
+        cwd: "/repo/.paseo/worktrees/on-main",
+        error: null,
+        requestId: "request-1",
+        isGit: true,
+        isPaseoOwnedWorktree: true,
+        repoRoot: "/repo/.paseo/worktrees/on-main",
+        mainRepoRoot: "/repo",
+        currentBranch: "main",
+        isDirty: false,
+        baseRef: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        aheadBehind: null,
+        aheadOfOrigin: 0,
+        behindOfOrigin: 0,
+        hasRemote: true,
+        remoteUrl: "https://github.com/acme/repo.git",
+        ...fields,
+      },
+    });
+  }
+
+  function payloadOf(envelope: unknown): Record<string, unknown> {
+    const parsed = WSOutboundMessageSchema.parse(envelope);
+    if (parsed.type !== "session" || parsed.message.type !== "checkout_status_response") {
+      throw new Error("expected a checkout status response");
+    }
+    return parsed.message.payload;
+  }
+
+  it("reads the default base and base branch a newer daemon reports", () => {
+    const envelope = checkoutStatus({
+      defaultBaseRef: "refs/remotes/origin/main",
+      baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+    });
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    expect(payloadOf(envelope)).toMatchObject({
+      defaultBaseRef: "refs/remotes/origin/main",
+      baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+    });
+  });
+
+  it("reads a status from a daemon that predates them", () => {
+    const envelope = checkoutStatus({});
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    const payload = payloadOf(envelope);
+    expect(payload.defaultBaseRef).toBeUndefined();
+    expect(payload.baseRefBranch).toBeUndefined();
+  });
+
+  it("reads a repository without a default and a tag base", () => {
+    const envelope = checkoutStatus({ defaultBaseRef: null, baseRefBranch: null });
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    expect(payloadOf(envelope)).toMatchObject({ defaultBaseRef: null, baseRefBranch: null });
+  });
+});
+
 describe("unknown list variants degrade to one skipped element", () => {
   it("keeps a timeline page when one entry has an unknown item type", () => {
     const result = validateWSOutboundMessage(
@@ -338,5 +402,172 @@ describe("evolvable hello.rejected refusals", () => {
       expect(WSHelloRejectedMessageSchema.safeParse(frame).success).toBe(false);
       expect(validateWSOutboundMessage(frame).success).toBe(false);
     }
+  });
+});
+
+describe("AgentMode isUnattended wire field", () => {
+  function listModesResponse(modes: unknown[]) {
+    return session({
+      type: "list_provider_modes_response",
+      payload: {
+        provider: "antigravity",
+        modes,
+        error: null,
+        fetchedAt: "2026-12-06T00:00:00.000Z",
+        requestId: "request-1",
+      },
+    });
+  }
+
+  it("preserves optional boolean isUnattended and accepts omitted values from older daemons", () => {
+    const envelope = listModesResponse([
+      { id: "plan", label: "Plan", colorTier: "planning" },
+      { id: "auto", label: "Auto", colorTier: "moderate", isUnattended: false },
+      { id: "full-access", label: "Full access", colorTier: "dangerous", isUnattended: true },
+    ]);
+
+    const zodResult = WSOutboundMessageSchema.safeParse(envelope);
+    const aotResult = validateWSOutboundMessage(envelope);
+
+    expect(zodResult.success).toBe(true);
+    expect(aotResult.success).toBe(true);
+    if (
+      zodResult.success &&
+      zodResult.data.type === "session" &&
+      zodResult.data.message.type === "list_provider_modes_response"
+    ) {
+      expect(zodResult.data.message.payload.modes).toEqual([
+        { id: "plan", label: "Plan", colorTier: "planning" },
+        { id: "auto", label: "Auto", colorTier: "moderate", isUnattended: false },
+        { id: "full-access", label: "Full access", colorTier: "dangerous", isUnattended: true },
+      ]);
+    }
+  });
+
+  it("rejects non-boolean isUnattended values in Zod and AOT", () => {
+    const envelope = listModesResponse([
+      { id: "full-access", label: "Full access", isUnattended: "yes" },
+    ]);
+
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(false);
+    expect(validateWSOutboundMessage(envelope).success).toBe(false);
+  });
+});
+
+describe("plugin.notification open target evolvability", () => {
+  function notificationEnvelope(open: unknown) {
+    return session({
+      type: "plugin.notification",
+      payload: {
+        pluginId: "review",
+        notificationId: "notif-1",
+        title: "Done",
+        body: "Check result",
+        open,
+        shouldNotify: true,
+      },
+    });
+  }
+
+  it("accepts unrecognized future open.type values without dropping the notification in Zod and AOT", () => {
+    const envelope = notificationEnvelope({ type: "terminal", terminalId: "term-1" });
+
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(true);
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+  });
+
+  it("still rejects malformed known open target variants in Zod and AOT", () => {
+    const malformed = notificationEnvelope({ type: "agent", agentId: 123 });
+
+    expect(WSOutboundMessageSchema.safeParse(malformed).success).toBe(false);
+    expect(validateWSOutboundMessage(malformed).success).toBe(false);
+  });
+});
+
+describe("authentication protocol evolvability (Phase 1B)", () => {
+  it("accepts login-only sources and links without credentialType, plus env_override status", () => {
+    const sourcesEnvelope = session({
+      type: "authentication.list_sources.response",
+      payload: {
+        requestId: "req-1",
+        sources: [
+          {
+            id: "login-only",
+            label: "Login only",
+            methods: [{ id: "browser", label: "Browser" }],
+            supportsRevoke: false,
+            status: { status: "connected", via: "env_override", envKey: "VENDOR_API_KEY" },
+          },
+        ],
+      },
+    });
+    const snapshotEnvelope = session({
+      type: "get_providers_snapshot_response",
+      payload: {
+        requestId: "req-2",
+        cwd: "/tmp",
+        generatedAt: "2026-12-15T12:00:00.000Z",
+        entries: [
+          {
+            provider: "custom-login",
+            status: "ready",
+            enabled: true,
+            authentication: { sourceId: "login-only" },
+          },
+        ],
+      },
+    });
+
+    expect(WSOutboundMessageSchema.safeParse(sourcesEnvelope).success).toBe(true);
+    expect(validateWSOutboundMessage(sourcesEnvelope).success).toBe(true);
+    expect(WSOutboundMessageSchema.safeParse(snapshotEnvelope).success).toBe(true);
+    expect(validateWSOutboundMessage(snapshotEnvelope).success).toBe(true);
+  });
+
+  it("accepts copy_command and skips unknown future AuthAction variants without dropping the attempt", () => {
+    const attemptEnvelope = session({
+      type: "authentication.attempt.update",
+      payload: {
+        subscriptionId: "sub-1",
+        attempt: {
+          id: "att-1",
+          sourceId: "login-only",
+          methodId: "browser",
+          state: "waiting",
+          deadline: "2026-12-15T12:00:00.000Z",
+          step: {
+            message: "Follow steps",
+            actions: [
+              { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
+              { type: "future_action", payload: 42 },
+            ],
+          },
+        },
+      },
+    });
+
+    const parsed = validateWSOutboundMessage(attemptEnvelope);
+    expect(parsed.success).toBe(true);
+    if (
+      parsed.success &&
+      parsed.data.type === "session" &&
+      parsed.data.message.type === "authentication.attempt.update"
+    ) {
+      expect(parsed.data.message.payload.attempt.step?.actions).toEqual([
+        { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
+      ]);
+    }
+  });
+
+  it("accepts optional isLocalClient on authentication.start.request", () => {
+    const request = {
+      type: "authentication.start.request",
+      requestId: "req-1",
+      sourceId: "login-only",
+      methodId: "browser",
+      isLocalClient: false,
+    };
+
+    expect(SessionInboundMessageSchema.safeParse(request).success).toBe(true);
   });
 });

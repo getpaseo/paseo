@@ -3,7 +3,7 @@ title: GitHub triggers
 description: Start Hub agents from GitHub issues, pull requests, comments, pushes, and labels.
 nav: GitHub
 order: 65
-category: Hub
+category: Triggers
 ---
 
 # GitHub triggers

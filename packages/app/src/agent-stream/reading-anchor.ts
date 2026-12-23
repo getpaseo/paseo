@@ -80,10 +80,18 @@ export function createReadingAnchor() {
     scrollTop: number,
     row: RowGeometry | undefined,
     replacements = NO_REPLACEMENTS,
-  ) =>
-    anchor && row && row.id === getRowId(replacements)
-      ? (anchor.pinnedScrollTop ?? scrollTop) + edgeOf(row, anchor.edge) - anchor.position
-      : scrollTop;
+  ) => {
+    if (!anchor || !row) return scrollTop;
+    const replacementId = getRowId(replacements);
+    if (row.id !== replacementId) return scrollTop;
+    const baseScrollTop = anchor.pinnedScrollTop ?? scrollTop;
+    if (replacementId !== anchor.id) {
+      // A collapsed or merged row maps to a different host row: anchor cleanly to the
+      // host's top edge instead of subtracting the hidden row's offset from the host's top.
+      return Math.max(0, row.top + Math.min(0, baseScrollTop - anchor.position));
+    }
+    return baseScrollTop + edgeOf(row, anchor.edge) - anchor.position;
+  };
   return {
     getRowId,
     getReadingRowId: (scrollTop: number) =>

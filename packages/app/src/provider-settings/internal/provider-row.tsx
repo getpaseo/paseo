@@ -102,6 +102,11 @@ function describeRowSummary(
         text: summary.message ?? t("settings.providers.diagnostic.unknownError"),
         status: "error",
       };
+    case "secretRequired":
+      return {
+        text: t("settings.providers.instance.secretRequiredTitle", { field: summary.field }),
+        status: "error",
+      };
     case "notInstalled":
       return { text: t("settings.providers.statuses.notInstalled"), status: undefined };
     case "disabled":

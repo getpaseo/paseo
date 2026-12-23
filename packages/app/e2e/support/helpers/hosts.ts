@@ -1,23 +1,83 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { identityForeground, type IdentityColorName } from "@/styles/identity-colors";
 import { openSettings } from "./app";
 import { buildSeededHost } from "./daemon-registry";
+import { expectAppRoute } from "./route-assertions";
 import { clickSettingsBackToWorkspace, openClientHostSettings } from "./settings";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const SEED_NONCE_KEY = "@paseo:e2e-seed-nonce";
 const DISABLE_DEFAULT_SEED_ONCE_KEY = "@paseo:e2e-disable-default-seed-once";
+const UNREACHABLE_ENDPOINT = "127.0.0.1:59999";
+
+type SeededHost = ReturnType<typeof buildSeededHost>;
+
+interface HostInput {
+  serverId: string;
+  label: string;
+  /** Without one the host is unreachable. */
+  port?: number;
+}
+
+function seededHost({ serverId, label, port }: HostInput): SeededHost {
+  const endpoint = port === undefined ? UNREACHABLE_ENDPOINT : `127.0.0.1:${port}`;
+  return buildSeededHost({ serverId, label, endpoint, nowIso: new Date().toISOString() });
+}
+
+/** The registry with these hosts too. `primaryLabel` renames the first one already there. */
+function addHosts(
+  registry: SeededHost[],
+  hosts: readonly HostInput[],
+  primaryLabel?: string,
+): SeededHost[] {
+  const [primary, ...others] = registry;
+  const renamed =
+    primary && primaryLabel ? [{ ...primary, label: primaryLabel }, ...others] : registry;
+  const added = hosts.filter(
+    ({ serverId }) => !registry.some((entry) => entry.serverId === serverId),
+  );
+  return [...renamed, ...added.map(seededHost)];
+}
+
+// The auto-seed fixture writes the registry and a nonce on every navigation. Setting the
+// disable-once flag to that nonce makes it skip one document load, so what is in storage now
+// survives the next one. This avoids depending on the (unspecified) ordering of multiple Playwright
+// init scripts, and needs a first navigation to have happened.
+export async function keepStorageOnNextLoad(page: Page): Promise<void> {
+  await page.evaluate(
+    (keys) => {
+      const nonce = localStorage.getItem(keys.nonce);
+      if (!nonce) {
+        throw new Error("Expected the e2e seed nonce before reloading.");
+      }
+      localStorage.setItem(keys.disableSeedOnce, nonce);
+    },
+    { nonce: SEED_NONCE_KEY, disableSeedOnce: DISABLE_DEFAULT_SEED_ONCE_KEY },
+  );
+}
+
+/** Edits the configured hosts. The app reads them on the next load. */
+async function editHostRegistry(
+  page: Page,
+  edit: (registry: SeededHost[]) => SeededHost[],
+): Promise<void> {
+  const saved = await page.evaluate((key) => localStorage.getItem(key), REGISTRY_KEY);
+  const registry = JSON.stringify(edit(saved ? JSON.parse(saved) : []));
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value), [
+    REGISTRY_KEY,
+    registry,
+  ] as const);
+  await keepStorageOnNextLoad(page);
+}
 
 // The multi-host UI (the command-center host label, the sidebar host filter) only renders once
 // more than one host exists. The e2e harness runs a single real daemon, so we add an extra registry
 // entry pointing at an unreachable endpoint: it stays offline, which is enough to make the UI treat
 // the view as multi-host without standing up a second daemon.
 //
-// Must run AFTER the first navigation: the auto-seed fixture writes the registry + nonce on load,
-// and reseeds on every navigation. We write the full registry here and set the fixture's
-// disable-once flag, then reload — so the fixture skips its reset and the registry survives. This
-// avoids depending on the (unspecified) ordering of multiple Playwright init scripts. Optionally
-// relabels the seeded primary host so assertions can target a distinctive name.
+// Must run AFTER the first navigation; see `editHostRegistry`. Optionally relabels the seeded primary
+// host so assertions can target a distinctive name.
 export async function addOfflineHostAndReload(
   page: Page,
   input: { serverId: string; label: string; primaryLabel?: string },
@@ -28,49 +88,10 @@ export async function addOfflineHostAndReload(
 /** Adds several unreachable hosts with one reload. See `addOfflineHostAndReload`. */
 export async function addOfflineHostsAndReload(
   page: Page,
-  hosts: Array<{ serverId: string; label: string }>,
+  hosts: HostInput[],
   options: { primaryLabel?: string } = {},
 ): Promise<void> {
-  const nowIso = new Date().toISOString();
-  const offlineHosts = hosts.map((host) =>
-    buildSeededHost({
-      serverId: host.serverId,
-      label: host.label,
-      endpoint: "127.0.0.1:59999",
-      nowIso,
-    }),
-  );
-
-  await page.evaluate(
-    ({ hosts: added, keys, primaryLabel }) => {
-      const nonce = localStorage.getItem(keys.nonce);
-      if (!nonce) {
-        throw new Error("Expected the e2e seed nonce before overriding the host registry.");
-      }
-      const raw = localStorage.getItem(keys.registry);
-      const registry: Array<{ serverId: string; label?: string }> = raw ? JSON.parse(raw) : [];
-      if (primaryLabel && registry[0]) {
-        registry[0].label = primaryLabel;
-      }
-      for (const host of added) {
-        if (!registry.some((entry) => entry.serverId === host.serverId)) {
-          registry.push(host);
-        }
-      }
-      localStorage.setItem(keys.registry, JSON.stringify(registry));
-      localStorage.setItem(keys.disableSeedOnce, nonce);
-    },
-    {
-      hosts: offlineHosts,
-      keys: {
-        registry: REGISTRY_KEY,
-        nonce: SEED_NONCE_KEY,
-        disableSeedOnce: DISABLE_DEFAULT_SEED_ONCE_KEY,
-      },
-      primaryLabel: options.primaryLabel,
-    },
-  );
-
+  await editHostRegistry(page, (registry) => addHosts(registry, hosts, options.primaryLabel));
   await page.reload();
 }
 
@@ -92,48 +113,18 @@ export async function addConnectedHostAndReload(
 
 export async function addConnectedHostsAndReload(
   page: Page,
-  inputs: Array<{ serverId: string; label: string; port: number }>,
+  hosts: Array<HostInput & { port: number }>,
   options?: { primaryLabel?: string; destination?: string },
 ): Promise<void> {
-  const connectedHosts = inputs.map((input) =>
-    buildSeededHost({
-      serverId: input.serverId,
-      label: input.label,
-      endpoint: `127.0.0.1:${input.port}`,
-      nowIso: new Date().toISOString(),
-    }),
-  );
-
-  await page.evaluate(
-    ({ hosts, keys, primaryLabel }) => {
-      const nonce = localStorage.getItem(keys.nonce);
-      if (!nonce) {
-        throw new Error("Expected the e2e seed nonce before overriding the host registry.");
-      }
-      const raw = localStorage.getItem(keys.registry);
-      const registry: Array<{ serverId: string; label?: string }> = raw ? JSON.parse(raw) : [];
-      if (primaryLabel && registry[0]) registry[0].label = primaryLabel;
-      for (const host of hosts) {
-        if (!registry.some((entry) => entry.serverId === host.serverId)) {
-          registry.push(host);
-        }
-      }
-      localStorage.setItem(keys.registry, JSON.stringify(registry));
-      localStorage.setItem(keys.disableSeedOnce, nonce);
-    },
-    {
-      hosts: connectedHosts,
-      keys: {
-        registry: REGISTRY_KEY,
-        nonce: SEED_NONCE_KEY,
-        disableSeedOnce: DISABLE_DEFAULT_SEED_ONCE_KEY,
-      },
-      primaryLabel: options?.primaryLabel,
-    },
-  );
-
+  await editHostRegistry(page, (registry) => addHosts(registry, hosts, options?.primaryLabel));
   if (options?.destination) await page.goto(options.destination);
   else await page.reload();
+}
+
+/** Replaces every configured host, the seeded one included. A host without a port stays offline. */
+export async function replaceHostsAndReload(page: Page, hosts: HostInput[]): Promise<void> {
+  await editHostRegistry(page, () => hosts.map(seededHost));
+  await page.reload();
 }
 
 export async function waitForConnectedHost(
@@ -148,6 +139,18 @@ export async function waitForConnectedHost(
   await expect(host).toContainText(/\d+(?:\.\d+)?(?:µs|ms|s)/, { timeout: 30_000 });
   await page.keyboard.press("Escape");
   await expect(host).not.toBeVisible();
+}
+
+/** The cog beside Add host in the sidebar host picker. */
+export function manageHostsButton(page: Page): Locator {
+  return page.getByRole("button", { name: "Manage hosts", exact: true });
+}
+
+/** Settings is on the Hosts screen and the picker that led there is gone. */
+export async function expectHostsSettingsOpen(page: Page): Promise<void> {
+  await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
+  await expect(page.getByTestId("client-hosts-section")).toBeVisible();
+  await expect(manageHostsButton(page)).toHaveCount(0);
 }
 
 export async function openSidebarDisplayPreferences(page: Page): Promise<void> {
@@ -303,41 +306,19 @@ export async function expectHostSelectorStatusIcon(
   }
 }
 
-// The auto-seed fixture rewrites the host registry on every navigation. Setting the
-// disable-once flag to the current nonce makes it skip exactly one reload, which is what proves
-// the appearance survived rather than being reseeded.
+// What survives this reload was persisted by the app rather than reseeded.
 export async function reloadPreservingHostRegistry(page: Page): Promise<void> {
-  await page.evaluate(
-    (keys) => {
-      const nonce = localStorage.getItem(keys.nonce);
-      if (!nonce) {
-        throw new Error("Expected the e2e seed nonce before reloading.");
-      }
-      localStorage.setItem(keys.disableSeedOnce, nonce);
-    },
-    { nonce: SEED_NONCE_KEY, disableSeedOnce: DISABLE_DEFAULT_SEED_ONCE_KEY },
-  );
+  await keepStorageOnNextLoad(page);
   await page.reload();
 }
 
 export async function disconnectAllHostsAndReload(page: Page): Promise<void> {
-  await page.evaluate(
-    ({ registryKey, nonceKey, disableSeedKey }) => {
-      const nonce = localStorage.getItem(nonceKey);
-      if (!nonce) throw new Error("Expected the e2e seed nonce");
-      const hosts = JSON.parse(localStorage.getItem(registryKey) ?? "[]");
-      for (const host of hosts) {
-        host.connections = [{ id: "offline", type: "directTcp", endpoint: "127.0.0.1:59999" }];
-        host.preferredConnectionId = "offline";
-      }
-      localStorage.setItem(registryKey, JSON.stringify(hosts));
-      localStorage.setItem(disableSeedKey, nonce);
-    },
-    {
-      registryKey: REGISTRY_KEY,
-      nonceKey: SEED_NONCE_KEY,
-      disableSeedKey: DISABLE_DEFAULT_SEED_ONCE_KEY,
-    },
+  await editHostRegistry(page, (registry) =>
+    registry.map((host) => ({
+      ...host,
+      connections: [{ id: "offline", type: "directTcp", endpoint: UNREACHABLE_ENDPOINT }],
+      preferredConnectionId: "offline",
+    })),
   );
   await page.reload();
 }

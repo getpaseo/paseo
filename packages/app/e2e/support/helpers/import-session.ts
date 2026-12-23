@@ -226,7 +226,7 @@ export class ImportSessionFlow {
     const panel = await openCommandCenter(this.page);
     await panel.getByTestId("command-center-input").fill("import");
     await panel.getByText("Import session", { exact: true }).click();
-    await this.page.getByRole("dialog").getByRole("button", { name: hostLabel }).click();
+    await this.page.getByRole("dialog").getByRole("option", { name: hostLabel }).click();
     await this.expectScope(`Sessions on ${hostLabel}`);
   }
   async expectCommandCenterMatch() {

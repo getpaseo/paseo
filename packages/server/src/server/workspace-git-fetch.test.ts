@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, writeFile, rm, chmod } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
+import { readFile, writeFile, chmod } from "node:fs/promises";
 import { join } from "node:path";
+import { createTempDir } from "../test-utils/temp-dir.js";
 
 import {
   buildBackgroundFetchEnvOverlay,
@@ -12,7 +13,13 @@ import {
   isGitFetchAuthError,
   parseWorkspaceGitRefs,
 } from "./workspace-git-fetch.js";
+import { isGitVersionAtLeast, readGitVersion } from "../utils/git-version.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
+import { execFileSync } from "node:child_process";
+import { readdir } from "node:fs/promises";
+
+// Git 2.41 added `fetch --porcelain`, which enables the 1-spawn dry-run no-op fast path.
+const SUPPORTS_FETCH_PORCELAIN = isGitVersionAtLeast(await readGitVersion(), [2, 41]);
 
 describe("buildBackgroundFetchEnvOverlay", () => {
   test("disables terminal and GUI prompts while guarding Linux headless D-Bus autolaunch", async () => {
@@ -138,38 +145,40 @@ describe("buildBackgroundFetchEnvOverlay", () => {
 
 describe("workspace Git remote refs", () => {
   test("runs the complete fetch through the supplied Git runner", async () => {
+    const objectsDir = await createTempDir("paseo-fetch-objects-");
     const commands: string[][] = [];
+    const fetchOverlays: Array<Record<string, string | undefined> | undefined> = [];
     let refRead = 0;
     const expectedOverlay = await buildBackgroundFetchEnvOverlay();
+    const oldOid = "a".repeat(40);
+    const newOid = "b".repeat(40);
     const run: RunGitCommand = async (args, options) => {
       commands.push(args);
-      if (args[0] === "fetch") {
-        expect(options.envOverlay).toEqual(expectedOverlay);
+      let stdout = "";
+      if (args[0] === "for-each-ref") {
+        stdout = `refs/remotes/origin/main\0${refRead++ === 0 ? oldOid : newOid}`;
+      } else if (args[0] === "rev-parse") {
+        stdout = `${objectsDir}\n`;
+      } else if (args.includes("fetch")) {
+        expect(options.envOverlay).toMatchObject(expectedOverlay);
+        fetchOverlays.push(options.envOverlay);
+        stdout = `  ${oldOid} ${newOid} refs/remotes/origin/main\n`;
       }
-      const stdout =
-        args[0] === "for-each-ref"
-          ? `refs/remotes/origin/main\0${refRead++ === 0 ? "aaaaaaaa" : "bbbbbbbb"}`
-          : "";
       return { stdout, stderr: "", truncated: false, exitCode: 0, signal: null };
     };
 
     await expect(
       fetchWorkspaceGitRemote("/repo", { onRefSnapshot() {} }, run),
     ).resolves.toMatchObject({
-      changes: [
-        {
-          kind: "moved",
-          ref: "origin/main",
-          beforeOid: "aaaaaaaa",
-          afterOid: "bbbbbbbb",
-        },
-      ],
+      changes: [{ kind: "moved", ref: "origin/main", beforeOid: oldOid, afterOid: newOid }],
+      error: null,
     });
-    expect(commands).toEqual([
-      ["for-each-ref", "--format=%(refname)%00%(objectname)"],
-      ["fetch", "origin", "--prune"],
-      ["for-each-ref", "--format=%(refname)%00%(objectname)"],
-    ]);
+    // The command sequence after the first fetch depends on the installed Git (see
+    // git-quarantined-fetch.test.ts); every Git stages the first transfer.
+    expect(fetchOverlays[0]?.GIT_OBJECT_DIRECTORY).toContain("tmp_objdir-paseo-fetch-");
+    const subcommands = commands.map(gitSubcommand);
+    expect(subcommands[0]).toBe("for-each-ref");
+    expect(subcommands.at(-1)).toBe("for-each-ref");
   });
 
   test("parses refs for semantic before/after comparison", () => {
@@ -253,7 +262,7 @@ async function withAuthenticatedRemote(
     expectedOid: string;
   }) => Promise<void>,
 ): Promise<void> {
-  const root = await mkdtemp(join(tmpdir(), "paseo-fetch-auth-"));
+  const root = await createTempDir("paseo-fetch-auth-");
   const cwd = join(root, "checkout");
   const remote = join(root, "remote.git");
   const emptyConfig = join(root, "gitconfig");
@@ -324,7 +333,6 @@ async function withAuthenticatedRemote(
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -478,3 +486,247 @@ describe("isGitFetchAuthError", () => {
     expect(isGitFetchAuthError(error)).toBe(false);
   });
 });
+
+// Real-Git fixtures: a local remote plus a clone that the background fetch maintains.
+interface LocalRemoteFixture {
+  root: string;
+  clone: string;
+  remote: string;
+  work: string;
+  git: (cwd: string, args: string[]) => string;
+  run: RunGitCommand;
+}
+
+async function withLocalRemote(
+  verify: (fixture: LocalRemoteFixture) => Promise<void>,
+): Promise<void> {
+  const root = await createTempDir("paseo-fetch-local-");
+  const config = join(root, "gitconfig");
+  await writeFile(
+    config,
+    "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[init]\n\tdefaultBranch = main\n[fetch]\n\tunpackLimit = 1\n[gc]\n\tauto = 0\n",
+  );
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (cwd: string, args: string[]) =>
+    execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  const remote = join(root, "remote.git");
+  const work = join(root, "work");
+  const clone = join(root, "clone");
+  git(root, ["init", "--bare", remote]);
+  git(root, ["init", work]);
+  git(work, ["remote", "add", "origin", remote]);
+  await writeFile(join(work, "a.txt"), "one\n");
+  git(work, ["add", "a.txt"]);
+  git(work, ["commit", "-m", "one"]);
+  git(work, ["push", "origin", "main"]);
+  git(root, ["clone", remote, clone]);
+  const run: RunGitCommand = (args, options) =>
+    runGitCommand(args, {
+      ...options,
+      env: { ...options.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  await verify({ root, clone, remote, work, git, run });
+}
+
+async function expectObjectStoreClean(clone: string): Promise<void> {
+  const objects = join(clone, ".git", "objects");
+  expect((await readdir(objects)).filter((name) => name.startsWith("tmp_"))).toEqual([]);
+  expect((await readdir(join(objects, "pack"))).filter((name) => name.startsWith("tmp_"))).toEqual(
+    [],
+  );
+}
+
+describe("fetchWorkspaceGitRemote against a real remote", () => {
+  test.skipIf(process.platform === "win32")(
+    "a timed-out fetch reports the error and leaves the object store clean",
+    async () => {
+      await withLocalRemote(async ({ root, clone, work, git, run }) => {
+        await writeFile(join(work, "big.bin"), randomBytes(1_500_000));
+        git(work, ["add", "big.bin"]);
+        git(work, ["commit", "-m", "big"]);
+        git(work, ["push", "origin", "main"]);
+        const script = join(root, "stall.sh");
+        await writeFile(script, '#!/bin/sh\ngit upload-pack "$@" | head -c 524288\nsleep 30\n');
+        await chmod(script, 0o755);
+        git(clone, ["config", "remote.origin.uploadpack", script]);
+        const before = git(clone, ["rev-parse", "refs/remotes/origin/main"]);
+        const quickTimeout: RunGitCommand = (args, options) =>
+          run(args, { ...options, timeout: options.timeout === 120_000 ? 1_500 : options.timeout });
+
+        const result = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, quickTimeout);
+
+        expect(String(result.error)).toContain("timed out");
+        expect(result.changes).toEqual([]);
+        expect(git(clone, ["rev-parse", "refs/remotes/origin/main"])).toBe(before);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await expectObjectStoreClean(clone);
+
+        // The next refresh after the transfer recovers advances the tracked ref.
+        git(clone, ["config", "--unset", "remote.origin.uploadpack"]);
+        const recovered = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+        expect(recovered.error).toBeNull();
+        expect(recovered.changes).toContainEqual(
+          expect.objectContaining({ kind: "moved", ref: "origin/main", beforeOid: before }),
+        );
+        await expectObjectStoreClean(clone);
+      });
+    },
+    30_000,
+  );
+
+  test("a partly rejected fetch still reports the refs that did move", async () => {
+    await withLocalRemote(async ({ clone, work, git, run }) => {
+      git(work, ["checkout", "-b", "feat"]);
+      await writeFile(join(work, "f.txt"), "f\n");
+      git(work, ["add", "f.txt"]);
+      git(work, ["commit", "-m", "feat"]);
+      git(work, ["push", "origin", "feat"]);
+      git(work, ["checkout", "main"]);
+      git(clone, ["config", "remote.origin.fetch", "refs/heads/*:refs/remotes/origin/*"]);
+      await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+      await writeFile(join(work, "b.txt"), "b\n");
+      git(work, ["add", "b.txt"]);
+      git(work, ["commit", "-m", "two"]);
+      git(work, ["checkout", "feat"]);
+      git(work, ["reset", "--hard", "HEAD~1"]);
+      await writeFile(join(work, "g.txt"), "g\n");
+      git(work, ["add", "g.txt"]);
+      git(work, ["commit", "-m", "rewritten"]);
+      git(work, ["push", "--force", "origin", "main", "feat"]);
+
+      const result = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+
+      expect(String(result.error)).toContain("origin/feat");
+      expect(result.changes).toContainEqual(
+        expect.objectContaining({ kind: "moved", ref: "origin/main" }),
+      );
+      expect(changedRefs(result)).not.toContain("origin/feat");
+      await expectObjectStoreClean(clone);
+    });
+  });
+
+  test("warm fetch with memoized objectsDir skips rev-parse and detects subsequent remote updates accurately", async () => {
+    await withLocalRemote(async ({ clone, work, git, run }) => {
+      // Cold fetch resolves objectsDir and warms knownRefs.
+      const coldResult = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+      expect(coldResult.error).toBeNull();
+      expect(coldResult.objectsDir).toBeTruthy();
+
+      // Warm no-op fetch reports no changes and skips rev-parse.
+      const noOpCommands: string[][] = [];
+      const countingRun: RunGitCommand = (args, opts) => {
+        noOpCommands.push(args);
+        return run(args, opts);
+      };
+      const noOpResult = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, countingRun, {
+        objectsDir: coldResult.objectsDir,
+        skipRefSnapshotsWhenNoOp: true,
+      });
+      expect(noOpResult.error).toBeNull();
+      expect(noOpResult.changes).toEqual([]);
+      expect(noOpResult.nonRemoteRefsChanged).toBe(false);
+      expect(noOpCommands.map(gitSubcommand)).not.toContain("rev-parse");
+
+      // Make a local commit on clone (must NOT be misclassified as nonRemoteRefsChanged on the next remote update).
+      await writeFile(join(clone, "local-only.txt"), "local\n");
+      git(clone, ["add", "local-only.txt"]);
+      git(clone, ["commit", "-m", "local commit"]);
+
+      // Advance origin/main on the remote, then run another warm fetch with memoized objectsDir.
+      const beforeOriginMain = git(clone, ["rev-parse", "refs/remotes/origin/main"]);
+      await writeFile(join(work, "remote-advance.txt"), "remote\n");
+      git(work, ["add", "remote-advance.txt"]);
+      git(work, ["commit", "-m", "remote advance"]);
+      git(work, ["push", "origin", "main"]);
+      const expectedAfterOriginMain = git(work, ["rev-parse", "HEAD"]);
+
+      const updateCommands: string[][] = [];
+      const updatePhases: Array<"before" | "after"> = [];
+      const updateRun: RunGitCommand = (args, opts) => {
+        updateCommands.push(args);
+        return run(args, opts);
+      };
+      const updateResult = await fetchWorkspaceGitRemote(
+        clone,
+        {
+          onRefSnapshot(phase) {
+            updatePhases.push(phase);
+          },
+        },
+        updateRun,
+        {
+          objectsDir: coldResult.objectsDir,
+          skipRefSnapshotsWhenNoOp: true,
+        },
+      );
+      expect(updateResult.error).toBeNull();
+      expect(updateResult.nonRemoteRefsChanged).toBe(false);
+      expect(updateResult.changes).toContainEqual({
+        kind: "moved",
+        ref: "origin/main",
+        beforeOid: beforeOriginMain,
+        afterOid: expectedAfterOriginMain,
+      });
+      expect(updatePhases).toEqual(["before", "after"]);
+      // Skipped rev-parse --git-path objects, captured exact before/after snapshots around publishRefs.
+      const updateSubcommands = updateCommands.map(gitSubcommand);
+      expect(updateSubcommands).not.toContain("rev-parse");
+      expect(countGitSubcommand(updateSubcommands, "for-each-ref")).toBe(2);
+      await expectObjectStoreClean(clone);
+    });
+  });
+
+  test.skipIf(!SUPPORTS_FETCH_PORCELAIN)(
+    "warm no-op fetch with memoized objectsDir executes 1 git spawn on Git 2.41+",
+    async () => {
+      await withLocalRemote(async ({ clone, run }) => {
+        const coldResult = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+        expect(coldResult.error).toBeNull();
+        expect(coldResult.objectsDir).toBeTruthy();
+
+        const noOpCommands: string[][] = [];
+        const noOpPhases: Array<"before" | "after"> = [];
+        const countingRun: RunGitCommand = (args, opts) => {
+          noOpCommands.push(args);
+          return run(args, opts);
+        };
+        const noOpResult = await fetchWorkspaceGitRemote(
+          clone,
+          {
+            onRefSnapshot(phase) {
+              noOpPhases.push(phase);
+            },
+          },
+          countingRun,
+          {
+            objectsDir: coldResult.objectsDir,
+            skipRefSnapshotsWhenNoOp: true,
+          },
+        );
+        expect(noOpResult.error).toBeNull();
+        expect(noOpResult.changes).toEqual([]);
+        expect(noOpResult.nonRemoteRefsChanged).toBe(false);
+        expect(noOpPhases).toEqual([]);
+        expect(noOpCommands.map(gitSubcommand)).toEqual(["fetch"]);
+      });
+    },
+  );
+});
+
+function countGitSubcommand(subcommands: readonly (string | undefined)[], target: string): number {
+  let count = 0;
+  for (const cmd of subcommands) {
+    if (cmd === target) count += 1;
+  }
+  return count;
+}
+
+function gitSubcommand(args: readonly string[]): string | undefined {
+  let index = 0;
+  while (args[index] === "-c") index += 2;
+  return args[index];
+}
+
+function changedRefs(result: { changes: readonly { ref: string }[] | null }): string[] {
+  return (result.changes ?? []).map((change) => change.ref);
+}

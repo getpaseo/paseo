@@ -1030,6 +1030,40 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
     rmSync(cwd, { recursive: true, force: true });
   }, 60_000);
 
+  test("getAvailableModes and listCommands throw on SDK errors while preserving built-ins for drafts and /compact", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCodeClient = new TestOpenCodeClient();
+    openCodeClient.appAgentsResponse = { error: new Error("agents endpoint down") };
+    openCodeClient.commandListResponse = { error: new Error("commands endpoint down") };
+    openCodeClient.sessionSummarizeEvents = manualCompactEvents();
+    runtime.enqueueClient(openCodeClient);
+    runtime.enqueueClient(openCodeClient);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const config = buildConfig(cwd);
+    const session = await client.createSession(config);
+    try {
+      await expect(session.getAvailableModes()).rejects.toThrow("Failed to list OpenCode agents");
+      await expect(session.listCommands()).rejects.toThrow("Failed to list OpenCode commands");
+
+      // Draft command menus still keep built-in /compact and /summarize on discovery failure.
+      const draftCommands = await client.listCommands(config);
+      expect(draftCommands.map((cmd) => cmd.name)).toEqual(["compact", "summarize"]);
+
+      // Executing /compact still routes through session.summarize, not promptAsync.
+      const result = await session.run("/compact");
+      expect(result.sessionId).toBe(session.id);
+      expect(openCodeClient.calls.sessionSummarize).toHaveLength(1);
+      expect(openCodeClient.calls.sessionPromptAsync).toHaveLength(0);
+    } finally {
+      await session.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("custom agents defined in opencode.json appear in available modes", async () => {
     const cwd = tmpCwd();
     const runtime = new TestOpenCodeHarness();
@@ -1497,7 +1531,7 @@ describe("OpenCode adapter startTurn error handling", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
           },
         },
       });
@@ -1510,7 +1544,7 @@ describe("OpenCode adapter startTurn error handling", () => {
           name: "paseo",
           config: {
             type: "remote",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
             enabled: true,
           },
         },
@@ -1548,7 +1582,7 @@ describe("OpenCode adapter startTurn error handling", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
           },
         },
       });
@@ -2842,9 +2876,9 @@ describe("OpenCode adapter startTurn error handling", () => {
           permission?: Array<{ permission: string; pattern: string; action: string }>;
         };
         expect(created.permission).toEqual([
-          { permission: "hub_finish_execution", pattern: "*", action: "allow" },
           { permission: "bash", pattern: "*", action: "ask" },
           { permission: "question", pattern: "*", action: "deny" },
+          { permission: "hub_finish_execution", pattern: "*", action: "allow" },
         ]);
         expect(created.permission).not.toContainEqual(
           expect.objectContaining({ permission: "bash", action: "allow" }),
@@ -4441,8 +4475,63 @@ describe("OpenCodeAgentClient env", () => {
 });
 
 describe("OpenCode persisted sessions", () => {
-  test("replay hides summaries produced by manual compact", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  test("shows the screenshot after the tool summary live and in history", async () => {
+    const sessionID = "ses_screenshot";
+    const { parent, openCode } = await createParentSession(sessionID);
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const info = { id: "msg_capture", sessionID, role: "assistant" };
+    const part = {
+      type: "tool",
+      id: "part_capture",
+      sessionID,
+      messageID: info.id,
+      callID: "call_capture",
+      tool: "paseo_browser_screenshot",
+      state: {
+        status: "completed",
+        input: {},
+        output: "Captured browser screenshot.",
+        attachments: [{ type: "file", mime: "image/png", url: `data:image/png;base64,${png}` }],
+      },
+    };
+    openCode.sessionMessagesResponse = { data: [{ info, parts: [part] }] };
+    const live: AgentStreamEvent[] = [];
+    try {
+      openCode.sessionPromptAsyncEvents = [];
+      await parent.startTurn("Capture the page");
+      parent.subscribe((event) => {
+        if (event.type === "timeline") live.push(event);
+      });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      const history = await Array.fromAsync(parent.streamHistory());
+      expect(history).toMatchObject([
+        { item: { type: "tool_call", detail: { output: part.state.output } } },
+        {
+          item: {
+            type: "assistant_message",
+            messageId: "tool-image:call_capture:0",
+            text: expect.stringMatching(/!\[Image\]\(file:.*paseo-attachments.*\.png\)/),
+          },
+        },
+      ]);
+      expect(JSON.stringify(history)).not.toContain(png);
+      const liveItemCount = (type: string) =>
+        live.filter((e) => e.type === "timeline" && e.item.type === type).length;
+      await vi.waitFor(() => expect(liveItemCount("tool_call")).toBe(2));
+      expect(liveItemCount("assistant_message")).toBe(1);
+      expect(live[0]).toMatchObject(history[0]);
+      expect(
+        live.find((e) => e.type === "timeline" && e.item.type === "assistant_message"),
+      ).toMatchObject(history[1]);
+    } finally {
+      await parent.close();
+    }
+  });
+
+  test("replay hides summaries produced by manual compact", async () => {
+    const timeline = await __openCodeInternals.buildOpenCodeSessionTimeline([
       {
         info: {
           id: "msg_compact_user",
@@ -4516,8 +4605,8 @@ describe("OpenCode persisted sessions", () => {
     ]);
   });
 
-  test("replay suppresses OpenCode compaction summary messages", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  test("replay suppresses OpenCode compaction summary messages", async () => {
+    const timeline = await __openCodeInternals.buildOpenCodeSessionTimeline([
       {
         info: {
           id: "msg_compaction_user",
@@ -7274,9 +7363,9 @@ describe("OpenCode session permission rules", () => {
   // drops an unknown `permission` field on prompt_async, so rules sent with a prompt never
   // reach the server.
   const expectedRules = [
-    { permission: "hub_finish_execution", pattern: "*", action: "allow" },
     { permission: "bash", pattern: "*", action: "ask" },
     { permission: "external_directory", pattern: "*", action: "allow" },
+    { permission: "hub_finish_execution", pattern: "*", action: "allow" },
   ];
 
   test("creates the session with the agent's permission rules", async () => {
@@ -7323,6 +7412,73 @@ describe("OpenCode session permission rules", () => {
             permission: expectedRules,
           }),
         );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  // OpenCode appends PATCH /session/{id} permission rules to the session's list, so resending
+  // rules the session already ends with only grows it.
+  test("does not resend rules a resumed session already ends with", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCode = new TestOpenCodeClient();
+    openCode.sessionGetResponse = {
+      data: { id: "ses_resumed_again", directory: cwd, title: null, permission: expectedRules },
+    };
+    runtime.enqueueClient(openCode);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    try {
+      const session = await client.resumeSession(
+        { provider: "opencode", sessionId: "ses_resumed_again", metadata: { cwd } },
+        permissionConfig(cwd),
+      );
+      try {
+        expect(openCode.calls.sessionUpdate).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("resends the rules when later rules follow them on the session", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCode = new TestOpenCodeClient();
+    // OpenCode applies the last matching rule, so the agent's rules must end the list again.
+    openCode.sessionGetResponse = {
+      data: {
+        id: "ses_resumed_changed",
+        directory: cwd,
+        title: null,
+        permission: [...expectedRules, { permission: "bash", pattern: "*", action: "allow" }],
+      },
+    };
+    runtime.enqueueClient(openCode);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    try {
+      const session = await client.resumeSession(
+        { provider: "opencode", sessionId: "ses_resumed_changed", metadata: { cwd } },
+        permissionConfig(cwd),
+      );
+      try {
+        expect(openCode.calls.sessionUpdate).toEqual([
+          expect.objectContaining({
+            sessionID: "ses_resumed_changed",
+            permission: expectedRules,
+          }),
+        ]);
       } finally {
         await session.close();
       }

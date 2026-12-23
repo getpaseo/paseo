@@ -166,60 +166,31 @@ test("expired Pi tokens are unavailable without calling usage or refreshing", as
   ).toBe("unavailable");
 });
 
-for (const location of ["default", "profile", "xdg", "override", "config"]) {
-  test(`OMP discovers enabled live OAuth rows in ${location} store read-only`, async () => {
-    let path = join(home, ".omp", "agent", "agent.db");
-    let env: NodeJS.ProcessEnv = { OMP_AUTH_BROKER_URL: "https://broker.test" };
-    if (location === "profile") {
-      env.OMP_PROFILE = "work";
-      path = join(home, ".omp", "profiles", "work", "agent", "agent.db");
-    }
-    if (location === "xdg") {
-      env.XDG_DATA_HOME = join(home, "data");
-      env.PI_PROFILE = "work";
-      path = join(home, "data", "omp", "profiles", "work", "agent.db");
-    }
-    if (location === "override") {
-      env.PI_CODING_AGENT_DIR = join(home, "custom");
-      path = join(home, "custom", "agent.db");
-    }
-    if (location === "config") {
-      env.PI_CONFIG_DIR = "custom-config";
-      path = join(home, "custom-config", "agent", "agent.db");
-    }
-    await database(path);
-    const before = await readFile(path);
-    const inputs = await logins(lookup(env));
-    expect(inputs).toEqual([
-      { route: { store: "omp", path, credentialId: 1 } },
-      { route: { store: "omp", path, credentialId: 2 } },
-    ]);
-    expect(await accountIdentity(inputs[0]!, env)).toEqual({ key: "omp-account" });
-    expect(
-      (
-        await fetchUsage(
-          inputs[0]!,
-          async (_url, init) => {
-            expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer fixture-omp");
-            return new Response("{}", { status: 401 });
-          },
-          lookup(env),
-        )
-      ).status,
-    ).toBe("unavailable");
-    expect(await readFile(path)).toEqual(before);
-  });
-}
-
-test("missing SQLite skips only OMP", async () => {
+test("OMP SQLite stores and sessions are ignored (owned by omp-usage-source)", async () => {
   await database(join(home, ".omp", "agent", "agent.db"));
-  await json(join(home, ".pi", "agent", "auth.json"), {
-    "openai-codex": { type: "oauth", access: "fixture-pi" },
-  });
-  const inputs = await logins({ ...lookup(), sqlite: () => undefined });
-  expect(inputs).toEqual([
-    { route: { store: "pi", path: join(home, ".pi", "agent", "auth.json") } },
-  ]);
+  expect(await logins(lookup())).toEqual([]);
+  expect(
+    await discover(
+      {
+        kind: "session",
+        provider: "omp",
+        model: "openai-codex/gpt-5.4",
+        env: { HOME: home },
+      },
+      lookup(),
+    ),
+  ).toEqual([]);
+  expect(
+    await discover(
+      {
+        kind: "session",
+        provider: "omp",
+        model: "openai/gpt-5.4",
+        env: { HOME: home },
+      },
+      lookup(),
+    ),
+  ).toEqual([]);
 });
 
 test("Codex and OpenCode discover accounts in preference order with XDG and CODEX_HOME", async () => {
@@ -244,42 +215,6 @@ test("Codex and OpenCode discover accounts in preference order with XDG and CODE
   for (const input of inputs) expect(await accountIdentity(input, env)).toEqual({ key: "same" });
   await json(join(data, "opencode", "auth.json"), { openai: { type: "api", key: "fixture-key" } });
   expect(await logins(lookup(env))).toHaveLength(2);
-});
-
-test("OMP fetch re-reads its row after rotation and skips a newly disabled login", async () => {
-  const path = join(home, ".omp", "agent", "agent.db");
-  await database(path);
-  const [input] = await logins(lookup());
-  const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(path);
-  db.prepare("UPDATE auth_credentials SET data = ? WHERE id = 1").run(
-    JSON.stringify({ access: "fixture-rotated-omp", accountId: "omp-account", expires: 2000 }),
-  );
-  expect(
-    (
-      await fetchUsage(
-        input!,
-        async (_url, init) => {
-          expect(new Headers(init?.headers).get("Authorization")).toBe(
-            "Bearer fixture-rotated-omp",
-          );
-          return new Response("{}", { status: 401 });
-        },
-        lookup(),
-      )
-    ).status,
-  ).toBe("unavailable");
-  db.prepare("UPDATE auth_credentials SET disabled_cause = 'revoked' WHERE id = 1").run();
-  db.close();
-  await expect(
-    fetchUsage(
-      input!,
-      async () => {
-        throw new Error("must not fetch");
-      },
-      lookup(),
-    ),
-  ).rejects.toThrow("login store no longer exists");
 });
 
 function opencodeUsageResponse() {

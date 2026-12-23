@@ -1,6 +1,6 @@
+import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
 import type { TerminalReplaySink, TerminalReplayMetadata } from "./terminal-replay.js";
 import { randomBytes, randomUUID } from "node:crypto";
-import { access } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import { createExternalProcessEnv } from "../server/paseo-env.js";
@@ -22,11 +22,15 @@ import type { CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { connectTerminalWorker, type TerminalWorkerConnection } from "./terminal-worker-client.js";
 import { launchTerminalWorker } from "./terminal-worker-launch.js";
 import { identifyTerminalWorker } from "./terminal-worker-ownership.js";
-import { createTerminalWorkerProcessInspector } from "./terminal-worker-processes.js";
+import {
+  createTerminalWorkerProcessInspector,
+  type TerminalWorkerProcessInspector,
+} from "./terminal-worker-processes.js";
 import { reapTerminalWorkers } from "./terminal-worker-reaper.js";
 import {
   listTerminalWorkerRecords,
   terminalWorkerRecordPath,
+  waitForTerminalWorkerRecordRemoval,
   type TerminalWorkerRecord,
 } from "./terminal-worker-record.js";
 import {
@@ -48,8 +52,6 @@ import type {
 } from "./terminal-manager.js";
 import {
   classifyTerminalWorkerProtocol,
-  isUnsupportedForWorkerProtocol,
-  TERMINAL_WORKER_PROTOCOL_VERSION,
   type TerminalWorkerProtocolFit,
 } from "./terminal-worker-protocol.js";
 import type {
@@ -283,10 +285,6 @@ export function createWorkerTerminalManager(
         return record.info.workspaceId;
       },
       send(message: ClientMessage): void {
-        const workerProtocolVersion = worker.protocolVersion ?? TERMINAL_WORKER_PROTOCOL_VERSION;
-        if (isUnsupportedForWorkerProtocol({ type: "send", message }, workerProtocolVersion)) {
-          return;
-        }
         if (message.type === "resize") {
           record.state = {
             ...record.state,
@@ -377,20 +375,6 @@ export function createWorkerTerminalManager(
       },
       getTitle(): string | undefined {
         return record.info.title;
-      },
-      setTitle(nextTitle: string): void {
-        const manualTitle = nextTitle.trim();
-        if (!manualTitle) {
-          return;
-        }
-        record.info = { ...record.info, title: manualTitle };
-        for (const listener of Array.from(record.titleChangeListeners)) {
-          listener(manualTitle);
-        }
-        emitTerminalsChanged({
-          cwd: record.info.cwd,
-          terminals: listTerminalItemsForCwd(record.info.cwd),
-        });
       },
       getExitInfo(): TerminalExitInfo | null {
         return record.exitInfo;
@@ -736,6 +720,21 @@ export function createWorkerTerminalManager(
     });
   }
 
+  async function setTerminalTitle(id: string, title: string): Promise<boolean> {
+    if (!recordsById.has(id)) return false;
+    const manualTitle = title.trim();
+    if (!manualTitle) return true;
+    // COMPAT(terminal-worker-title): added in protocol 8; remove once protocol 7 no longer drains.
+    // A v7 worker cannot retain manual titles or answer this request. Its other operations stay usable.
+    if (worker.protocolVersion < 8) {
+      throw new TerminalRenameUnsupportedError(
+        "This terminal was started by an older Paseo worker. Open a new terminal to rename it.",
+      );
+    }
+    const renamed = await sendRequest({ type: "setTitle", terminalId: id, title: manualTitle });
+    return renamed === true;
+  }
+
   function clearRecords(): void {
     for (const terminalId of Array.from(recordsById.keys())) {
       removeRecord(terminalId);
@@ -899,14 +898,7 @@ export function createWorkerTerminalManager(
       return metadata;
     },
 
-    setTerminalTitle(id: string, title: string): boolean {
-      const session = recordsById.get(id)?.session;
-      if (!session) {
-        return false;
-      }
-      session.setTitle(title);
-      return true;
-    },
+    setTerminalTitle,
 
     async setTerminalActivity(id: string, state: TerminalActivityState): Promise<boolean> {
       const record = recordsById.get(id);
@@ -1016,6 +1008,8 @@ export interface StartWorkerTerminalManagerOptions {
    * is created (existing workers are still adopted). Production leaves this true.
    */
   eagerLaunch?: boolean;
+  /** Probes whether a drained worker's record is still there. Defaults to `fs.access`. */
+  checkRecordAccess?: (recordPath: string) => Promise<void>;
 }
 
 // The current worker plus one draining a previous protocol. Every live worker counts,
@@ -1061,11 +1055,11 @@ export async function startWorkerTerminalManager(
       toReap.push(file.path);
       continue;
     }
-    const worker = await identifyTerminalWorker(record);
+    const worker = await identifyTerminalWorker(record, { inspector });
     if (worker.status === "owned" || worker.status === "unknown") {
       if (worker.status === "unknown") {
         // Its secret still proves it: only the worker that wrote the record can answer the
-        // hello below. An inconclusive probe does not authorize a signal.
+        // hello below. An inconclusive socket probe does not authorize a signal.
         logger.warn(
           { recordPath: file.path, pid: record.pid, reason: worker.reason },
           "Terminal worker socket probe inconclusive; attempting authentication",
@@ -1077,7 +1071,7 @@ export async function startWorkerTerminalManager(
         fit: classifyTerminalWorkerProtocol(record.protocolVersion),
       });
     } else {
-      // Its programs lost their PTY with the worker and cannot be adopted.
+      // Stranded, gone, unrelated, or unverified refused-socket workers cannot be adopted.
       toReap.push(file.path);
     }
   }
@@ -1131,7 +1125,12 @@ export async function startWorkerTerminalManager(
   };
 
   const pruneAfterExit = async (workerPid: number) => {
-    if (await waitForWorkerRecordRemoval(options.paseoHome, workerPid)) {
+    const removed = await waitForTerminalWorkerRecordRemoval({
+      recordPath: terminalWorkerRecordPath(options.paseoHome, workerPid),
+      timeoutMs: DRAINED_WORKER_EXIT_TIMEOUT_MS,
+      checkRecordAccess: options.checkRecordAccess,
+    });
+    if (removed) {
       await prune();
       return;
     }
@@ -1168,8 +1167,13 @@ export async function startWorkerTerminalManager(
     const reconnect = () => {
       recovery ??= (async () => {
         while (!recoveryState.stopped) {
-          const ownership = await identifyTerminalWorker(record);
-          if (ownership.status === "gone" || ownership.status === "unrelated") {
+          const ownership = await identifyTerminalWorker(record, { inspector });
+          if (
+            ownership.status === "gone" ||
+            ownership.status === "unrelated" ||
+            ownership.status === "stranded" ||
+            ownership.status === "unverified"
+          ) {
             await reapTerminalWorkers({
               paseoHome: options.paseoHome,
               recordPaths: [terminalWorkerRecordPath(options.paseoHome, record.pid)],
@@ -1266,7 +1270,7 @@ export async function startWorkerTerminalManager(
   // Counted from the records rather than from what startup drove: a worker a cleanup could not
   // confirm gone keeps running, and a draining one exits on its own.
   const startCurrent = async (): Promise<TerminalWorkerPoolMember> => {
-    const running = await countRunningTerminalWorkers(options.paseoHome);
+    const running = await countRunningTerminalWorkers(options.paseoHome, inspector);
     if (running >= MAX_TERMINAL_WORKERS) {
       throw new NoTerminalWorkerAvailableError(
         `${running} terminal workers are already running in ${options.paseoHome}; new terminals can open once one of them exits`,
@@ -1314,16 +1318,24 @@ export async function startWorkerTerminalManager(
     closeAll,
     onDrained: (member) => {
       log("Released drained terminal worker", { pid: member.workerPid });
-      void pruneAfterExit(member.workerPid);
+      void pruneAfterExit(member.workerPid).catch((error: unknown) => {
+        logger.warn(
+          { pid: member.workerPid, err: error },
+          "Cannot clean up after a drained terminal worker",
+        );
+      });
     },
   });
 }
 
 // Every worker that may still run in this home, one per record: a worker and its cleanup record
-// are listed as one. Unreadable records and workers that cannot be identified count; a worker
-// confirmed gone, or a pid now running something else (another birth time, or nothing listening
-// on the worker's socket), does not.
-async function countRunningTerminalWorkers(paseoHome: string): Promise<number> {
+// are listed as one. Unreadable records, live workers (accepting or stranded), and workers
+// whose socket probe was inconclusive count; a worker confirmed gone, a pid proven to belong to
+// another process, or an unverified refused-socket record does not.
+async function countRunningTerminalWorkers(
+  paseoHome: string,
+  inspector: TerminalWorkerProcessInspector,
+): Promise<number> {
   let running = 0;
   for (const file of await listTerminalWorkerRecords(paseoHome)) {
     if ("error" in file) {
@@ -1332,27 +1344,10 @@ async function countRunningTerminalWorkers(paseoHome: string): Promise<number> {
     }
     const { record } = file;
     if (!writtenDuringThisBoot({ startedAt: record.createdAt, bootId: record.bootId })) continue;
-    const worker = await identifyTerminalWorker(record);
-    if (worker.status === "owned" || worker.status === "unknown") running += 1;
+    const worker = await identifyTerminalWorker(record, { inspector });
+    if (worker.status === "owned" || worker.status === "stranded" || worker.status === "unknown") {
+      running += 1;
+    }
   }
   return running;
-}
-
-// A worker deletes its own record as it exits.
-async function waitForWorkerRecordRemoval(paseoHome: string, workerPid: number): Promise<boolean> {
-  const recordPath = terminalWorkerRecordPath(paseoHome, workerPid);
-  const deadline = Date.now() + DRAINED_WORKER_EXIT_TIMEOUT_MS;
-  while (
-    await access(recordPath).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return false;
-        throw error;
-      },
-    )
-  ) {
-    if (Date.now() >= deadline) return false;
-    await delay(100);
-  }
-  return true;
 }
