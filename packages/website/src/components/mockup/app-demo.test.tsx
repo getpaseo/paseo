@@ -36,6 +36,15 @@ async function openDemo() {
   return { clock, player };
 }
 
+/** The request is in the chat from the first frame, so the picture never starts empty. */
+function expectRequestOnFirstFrame(clock: ReturnType<typeof handTurnedFrames>) {
+  act(() => {
+    clock.turn();
+  });
+  expect(screen.getByText("/paseo-plugin")).toBeTruthy();
+  expect(screen.getByText("Build a release radar for PRs and failing checks.")).toBeTruthy();
+}
+
 describe("AppDemo", () => {
   it(
     "shows the plugin on a phone when the plugins demo ends, and not before",
@@ -58,11 +67,13 @@ describe("AppDemo", () => {
     async () => {
       const { clock, player } = await openDemo();
       const opening = player.elapsed("extend");
+      expectRequestOnFirstFrame(clock);
       await clock.playToEnd();
 
       fireEvent.click(screen.getByRole("button", { name: "Play again" }));
 
       expect(player.elapsed("extend")).toBe(opening);
+      expectRequestOnFirstFrame(clock);
       await waitFor(() => expect(screen.queryByText("On a phone")).toBeNull());
       await clock.playToEnd();
       expect(screen.getByText("On a phone")).toBeTruthy();
