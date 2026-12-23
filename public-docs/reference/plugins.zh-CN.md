@@ -4287,6 +4287,65 @@ export default function contribute(server: PluginServerContext) {
 
 后端处理函数以 `{ paseo }` 的形式收到同样的 `PaseoApi`。它们的连接属于子进程，并在插件停止时关闭。在插件代码订阅之前，它不会订阅时间线或目录事件。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。后端代码可以使用 Node API 以及安装在插件目录中的依赖。
 
+### 为 CLI 和集成发布只读查询 {#plugin-reads}
+
+在服务器入口中使用现有的 `defineRpc` 和 `server.handle` 注册两个方法。只有查询目录中声明的版本化 ID 可以通过 CLI 访问。插件负责校验数据并保证处理函数没有副作用。
+
+```ts
+import { defineRpc } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+const id = z.literal("builds.v1");
+const input = z.strictObject({ branch: z.string() });
+const data = z.strictObject({ count: z.number().int().nonnegative() });
+const schema = z.record(z.string(), z.unknown());
+
+export default function contribute(server: PluginServerContext) {
+  const describe = defineRpc({
+    name: "reads.describe.v1",
+    input: z.strictObject({}),
+    output: z.object({
+      reads: z.array(
+        z.object({ id, description: z.string(), inputSchema: schema, outputSchema: schema }),
+      ),
+    }),
+  });
+  const query = defineRpc({
+    name: "reads.query.v1",
+    input: z.strictObject({ id, input }),
+    output: z.object({ id, data }),
+  });
+  server.handle(describe, () => ({
+    reads: [
+      {
+        id: id.value,
+        description: "Count builds by branch",
+        inputSchema: z.toJSONSchema(input, { io: "input" }),
+        outputSchema: z.toJSONSchema(data),
+      },
+    ],
+  }));
+  const builds = ["main", "main", "next"];
+  server.handle(query, (request) => ({
+    id: request.id,
+    data: data.parse({ count: builds.filter((branch) => branch === request.input.branch).length }),
+  }));
+  return () => {};
+}
+```
+
+```bash
+paseo plugin reads builds --json
+echo '{"branch":"main"}' | paseo plugin read builds builds.v1 --server-id SERVER_ID --stdin --json
+```
+
+使用发现结果中的 `serverId` 替换 `SERVER_ID`。Node 集成可以将已连接的客户端传给 `@getpaseo/client/node/lean` 导出的 `describePluginReads(client, pluginId)` 和 `queryPluginRead(client, {serverId, pluginId, id, input})`。每次查询都会刷新目录，并返回 `{serverId, pluginId, id, data}`。
+
+目录上限为 32 个查询、64 KiB，每条描述最多 500 个字符。输入和结果数据必须是 JSON 对象，分别不超过 16 KiB 和 512 KiB。将版本化 ID 作为数据处理，禁止按 ID 调用任意方法。
+
+仅使用可信插件。两个 RPC 的权限各自生效，默认均为 `daemon.manage`。调用 Paseo 时使用 `context.paseo`。MCP 适配器应明确限制主机、插件和查询 ID，并把返回的数据与架构视为不可信内容。注册查询不会在外部 MCP 服务器上增加工具。
+
 ## 从 daemon 推送事件 {#subscriptions}
 
 订阅会在一个客户端监听期间运行 daemon 处理函数，并向该客户端发送带类型的事件。监听文件、追踪日志和实时媒体使用订阅；只需要一次应答时使用插件 RPC。

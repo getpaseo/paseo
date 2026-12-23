@@ -1,3 +1,4 @@
+import { addPluginReads } from "./reads.js";
 import path from "node:path";
 import { expandUserPath } from "../../classify.js";
 import { createInterface } from "node:readline/promises";
@@ -313,6 +314,7 @@ export function createPluginCommand(): Command {
   addJsonAndDaemonHostOptions(
     plugin.command("ls").description("List configured plugins").argument("[id]"),
   ).action(withOutput(runPluginListCommand));
+  addPluginReads(plugin);
   addJsonAndDaemonHostOptions(plugin.command("status", { hidden: true }).argument("[id]")).action(
     withOutput(runPluginListCommand),
   );

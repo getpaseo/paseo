@@ -1,3 +1,4 @@
+import { listReads, readPluginInput, runRead } from "./reads.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,6 +7,18 @@ import { readPersistedConfig } from "@getpaseo/server/configuration";
 
 const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 
+const descriptor = {
+  id: "builds.v1",
+  description: "Build count",
+  inputSchema: { type: "object" },
+  outputSchema: { type: "object" },
+};
+const invokePluginRpc = vi.fn(
+  async (_pluginId: string, method: string, _input: unknown): Promise<unknown> =>
+    method === "reads.describe.v1"
+      ? { reads: [descriptor] }
+      : { id: descriptor.id, data: { count: 1 } },
+);
 const listPlugins = vi.fn(async () => [
   {
     id: "git-plugin",
@@ -72,7 +85,8 @@ const features: {
 
 vi.mock("../../utils/client.js", () => ({
   connectToDaemon: vi.fn(async () => ({
-    getLastServerInfoMessage: () => ({ features }),
+    getLastServerInfoMessage: () => ({ features, serverId: "srv" }),
+    invokePluginRpc,
     listPlugins,
     getPluginLogs,
     installDirectoryPlugin,
@@ -102,6 +116,78 @@ describe("plugin management commands", () => {
     features.pluginSourceInstallation = false;
     features.pluginSourceUpdates = false;
     vi.clearAllMocks();
+  });
+
+  it("discovers only the selected plugin and keeps read IDs out of the RPC method", async () => {
+    features.pluginManagement = true;
+    const catalog = await listReads("build", { daemonTarget });
+    expect(catalog.data).toEqual({ serverId: "srv", pluginId: "build", reads: [descriptor] });
+    expect(render(catalog)).toContain("builds.v1");
+    const result = await runRead("build", descriptor.id, { daemonTarget, serverId: "srv" });
+    expect(JSON.parse(render(result, { format: "json" }))).toEqual({
+      serverId: "srv",
+      pluginId: "build",
+      id: descriptor.id,
+      data: { count: 1 },
+    });
+    expect(invokePluginRpc.mock.calls).toEqual([
+      ["build", "reads.describe.v1", {}],
+      ["build", "reads.describe.v1", {}],
+      ["build", "reads.query.v1", { id: descriptor.id, input: {} }],
+    ]);
+    expect(listPlugins).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a different host before discovery and undeclared IDs before dispatch", async () => {
+    features.pluginManagement = true;
+    await expect(
+      runRead("build", descriptor.id, { daemonTarget, serverId: "other" }),
+    ).rejects.toThrow("Host changed");
+    expect(invokePluginRpc).not.toHaveBeenCalled();
+    await expect(runRead("build", "delete.v1", { daemonTarget, serverId: "srv" })).rejects.toThrow(
+      "unavailable",
+    );
+    expect(invokePluginRpc).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects duplicate, unversioned, incomplete and oversized catalogs", async () => {
+    features.pluginManagement = true;
+    for (const reads of [
+      [descriptor, descriptor],
+      [{ ...descriptor, id: "unversioned" }],
+      [{ ...descriptor, inputSchema: {} }],
+      Array(33).fill(descriptor),
+    ]) {
+      invokePluginRpc.mockResolvedValueOnce({ reads });
+      await expect(listReads("build", { daemonTarget })).rejects.toThrow("Invalid plugin read");
+    }
+  });
+
+  it("rejects substituted or oversized responses and hides plugin error text", async () => {
+    features.pluginManagement = true;
+    const read = () => runRead("build", descriptor.id, { daemonTarget, serverId: "srv" });
+    for (const result of [
+      { id: "other.v1", data: {} },
+      { id: descriptor.id, data: { huge: "a".repeat(524288) } },
+    ]) {
+      invokePluginRpc.mockResolvedValueOnce({ reads: [descriptor] }).mockResolvedValueOnce(result);
+      await expect(read()).rejects.toThrow("Invalid plugin read response");
+    }
+    invokePluginRpc
+      .mockResolvedValueOnce({ reads: [descriptor] })
+      .mockRejectedValueOnce(new Error("private"));
+    await expect(read()).rejects.toThrow(/^Plugin read failed\. Check your access and input\.$/);
+  });
+
+  it("accepts chunked input and rejects malformed or oversized stdin", async () => {
+    async function* source(...chunks: string[]) {
+      for (const chunk of chunks) yield Buffer.from(chunk);
+    }
+    await expect(readPluginInput(source('{"limit":', "3}"))).resolves.toEqual({ limit: 3 });
+    await expect(readPluginInput(source("{"))).rejects.toThrow("Expected JSON");
+    await expect(readPluginInput(source("é".repeat(8193)))).rejects.toThrow("16 KiB");
   });
 
   it("requires host support before attempting a management RPC", async () => {
