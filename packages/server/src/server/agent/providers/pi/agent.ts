@@ -234,6 +234,7 @@ const PI_THINKING_OPTIONS: ReadonlyArray<{
   id: PiThinkingLevel;
   label: string;
   description: string;
+  mode?: true;
 }> = [
   { id: "off", label: "Off", description: "No extra reasoning" },
   { id: "minimal", label: "Minimal", description: "Light reasoning" },
@@ -242,6 +243,9 @@ const PI_THINKING_OPTIONS: ReadonlyArray<{
   { id: "high", label: "High", description: "Deeper reasoning" },
   { id: "xhigh", label: "XHigh", description: "Very deep reasoning" },
   { id: "max", label: "Max", description: "Extreme reasoning" },
+  { id: "ultra", label: "Ultra", description: "Delegates work to subagents", mode: true },
+  { id: "ultracode", label: "Ultracode", description: "Orchestrates workflows", mode: true },
+  { id: "persistent", label: "Persistent", description: "Works for up to 24 hours", mode: true },
 ] as const;
 
 export interface PiRpcAgentClientOptions {
@@ -364,23 +368,8 @@ interface PiSlashCommandInvocation {
 
 type AutoCompactMode = boolean | "toggle" | "unknown";
 
-function isPiThinkingLevel(value: string | null | undefined): value is PiThinkingLevel {
-  return (
-    value === "off" ||
-    value === "minimal" ||
-    value === "low" ||
-    value === "medium" ||
-    value === "high" ||
-    value === "xhigh" ||
-    value === "max"
-  );
-}
-
 function normalizePiThinkingOption(value: string | null | undefined): PiThinkingLevel | null {
-  if (!value) {
-    return null;
-  }
-  return isPiThinkingLevel(value) ? value : null;
+  return PI_THINKING_OPTIONS.find((option) => option.id === value)?.id ?? null;
 }
 
 function parseAutoCompactMode(value: string | undefined): AutoCompactMode {
@@ -1159,6 +1148,10 @@ function resolvePiThinkingConfig(
   }
 
   const supportedOptions = PI_THINKING_OPTIONS.filter((option) => {
+    if (Array.isArray(model.thinkingLevels)) {
+      return model.thinkingLevels.includes(option.id);
+    }
+    if (option.mode) return false;
     const mapped = model.thinkingLevelMap?.[option.id];
     if (mapped === null) {
       return false;
@@ -1171,11 +1164,12 @@ function resolvePiThinkingConfig(
   const defaultIndex = PI_THINKING_OPTIONS.findIndex(
     (option) => option.id === DEFAULT_PI_THINKING_LEVEL,
   );
-  // Pi clamps upward first, then falls back to the highest remaining lower level.
-  const higherDefault = supportedOptions.find(
+  // Pi clamps upward, then down, but never turns an effort into an opt-in mode.
+  const efforts = supportedOptions.filter((option) => !option.mode);
+  const higherDefault = efforts.find(
     (option) => PI_THINKING_OPTIONS.indexOf(option) >= defaultIndex,
   );
-  const defaultOption = higherDefault ?? supportedOptions.at(-1);
+  const defaultOption = higherDefault ?? efforts.at(-1);
   const defaultThinkingOptionId = defaultOption?.id ?? "off";
   return {
     thinkingOptions: supportedOptions.map((option) => {

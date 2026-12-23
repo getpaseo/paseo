@@ -24,6 +24,7 @@ import type {
   PiRuntimeEvent,
   PiSessionState,
   PiSessionStats,
+  PiThinkingLevel,
 } from "./rpc-types.js";
 
 const DEFAULT_PI_COMMAND: [string, ...string[]] = [
@@ -223,8 +224,8 @@ class PiCliRuntimeSession implements PiRuntimeSession {
     return (await this.request({ type: "set_model", provider, modelId })) as PiModel;
   }
 
-  async setThinkingLevel(level: string): Promise<void> {
-    await this.request({ type: "set_thinking_level", level: level as never });
+  async setThinkingLevel(level: PiThinkingLevel): Promise<void> {
+    await this.request({ type: "set_thinking_level", level });
   }
 
   async getSessionStats(): Promise<PiSessionStats> {

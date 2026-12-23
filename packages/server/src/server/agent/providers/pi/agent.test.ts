@@ -52,6 +52,14 @@ const RESTRICTED_THINKING_MODEL: PiModel = {
   },
 };
 
+const ASTRA_THINKING_MODEL: PiModel = {
+  provider: "openai-codex",
+  id: "gpt-6.3-astra",
+  reasoning: true,
+  thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" },
+  thinkingLevels: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+};
+
 interface PiThinkingCatalogCase {
   name: string;
   model: PiModel;
@@ -2747,6 +2755,34 @@ describe("PiRpcAgentSession", () => {
     },
   );
 
+  test("passes Pi modes through launch, live changes and resume", async () => {
+    const pi = new FakePi();
+    pi.setSessionSetup((runtime, input) => {
+      runtime.state.model = ASTRA_THINKING_MODEL;
+      runtime.state.thinkingLevel = input.session ? "persistent" : "ultra";
+    });
+    const client = createClient(pi);
+    const session = await client.createSession(
+      createConfig({ model: "openai-codex/gpt-6.3-astra", thinkingOptionId: "ultra" }),
+    );
+    expect(pi.recordedLaunches[0]?.thinkingOptionId).toBe("ultra");
+
+    const runtime = pi.latestSession();
+    runtime.state.thinkingLevel = "persistent";
+    await session.setThinkingOption?.("persistent");
+    expect(runtime.setThinkingLevelRequests).toEqual(["persistent"]);
+    const handle = session.describePersistence()!;
+    expect(handle.metadata?.thinkingOptionId).toBe("persistent");
+    await session.close();
+
+    const resumed = await client.resumeSession(handle);
+    onTestFinished(() => resumed.close());
+    expect(pi.recordedLaunches[1]?.thinkingOptionId).toBe("persistent");
+    await expect(resumed.getRuntimeInfo()).resolves.toMatchObject({
+      thinkingOptionId: "persistent",
+    });
+  });
+
   test("refreshes Pi's thinking level after changing models", async () => {
     const { pi, session } = await createSession();
     onTestFinished(() => session.close());
@@ -2778,7 +2814,7 @@ describe("PiRpcAgentSession", () => {
     expect(session.describePersistence()?.metadata?.thinkingOptionId).toBe("off");
   });
 
-  test.each(["high", "off", "max"] as const)(
+  test.each(["high", "off", "max", "ultra", "ultracode", "persistent"] as const)(
     "publishes an extension's thinking change to %s before refreshing state",
     async (level) => {
       const { pi, session } = await createSession();
@@ -3963,6 +3999,29 @@ describe("PiRpcAgentClient", () => {
   });
 
   test.each<PiThinkingCatalogCase>([
+    {
+      name: "Astra on a Pi provider that offers Persistent",
+      model: ASTRA_THINKING_MODEL,
+      optionIds: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+      defaultThinkingOptionId: "medium",
+    },
+    {
+      name: "Astra on a Pi provider without Persistent",
+      model: {
+        provider: "github-copilot",
+        id: "gpt-6.3-astra",
+        reasoning: true,
+        thinkingLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      },
+      optionIds: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      defaultThinkingOptionId: "medium",
+    },
+    {
+      name: "a Pi mode above the only supported effort",
+      model: { ...RESTRICTED_THINKING_MODEL, thinkingLevels: ["low", "ultracode"] },
+      optionIds: ["low", "ultracode"],
+      defaultThinkingOptionId: "low",
+    },
     {
       name: "no thinking map",
       model: { ...RESTRICTED_THINKING_MODEL, thinkingLevelMap: undefined },

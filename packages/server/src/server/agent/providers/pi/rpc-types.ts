@@ -1,4 +1,14 @@
-export type PiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type PiThinkingLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max"
+  | "ultra"
+  | "ultracode"
+  | "persistent";
 
 export interface PiImageContent {
   type: "image";
@@ -75,6 +85,7 @@ export interface PiModel {
   name?: string;
   reasoning?: boolean;
   thinkingLevelMap?: Record<string, string | null>;
+  thinkingLevels?: PiThinkingLevel[];
   contextWindow?: number;
   maxTokens?: number;
   api?: string;
