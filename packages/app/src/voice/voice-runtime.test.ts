@@ -283,6 +283,21 @@ describe("voice runtime", () => {
     expect(engine.play).toHaveBeenCalled();
   });
 
+  it("sounds the thinking tone as soon as the user stops talking", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime, engine } = createRuntime();
+    runtime.registerSession(adapter);
+
+    await runtime.startVoice("server-1", "agent-1");
+    runtime.onServerSpeechStateChanged("server-1", true);
+    await vi.advanceTimersByTimeAsync(THINKING_TONE_MIN_SILENCE_MS);
+    expect(engine.play).not.toHaveBeenCalled();
+
+    runtime.onServerSpeechStateChanged("server-1", false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(engine.play).toHaveBeenCalledTimes(1);
+  });
+
   it("does not restart the thinking tone from local detection jitter while waiting", async () => {
     const adapter = createSessionAdapter();
     let resolvePlay!: (duration: number) => void;
