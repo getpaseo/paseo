@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -541,8 +542,8 @@ test.runIf(process.platform === "win32")(
   },
 );
 
-test("Windows taskkill retries a partial-tree race until the tree is gone", async () => {
-  const calls: unknown[] = [];
+test("Windows tree termination retries a transient enumeration failure until the tree is gone", async () => {
+  const calls: Array<[string, string[], unknown]> = [];
   const child = {
     pid: 123,
     exitCode: null,
@@ -553,19 +554,27 @@ test("Windows taskkill retries a partial-tree race until the tree is gone", asyn
   };
   const exec: typeof execCommand = async (command, args, options) => {
     calls.push([command, args, options]);
-    throw Object.assign(new Error("taskkill failed"), { code: calls.length === 1 ? 1 : 128 });
+    throw Object.assign(new Error("teardown failed"), { code: calls.length === 1 ? 1 : 128 });
   };
   await expect(
     terminateProcessWith(child, "SIGTERM", { platform: "win32", exec }),
   ).resolves.toBeUndefined();
-  expect(calls).toEqual(
-    Array(2).fill(["taskkill.exe", ["/PID", "123", "/T", "/F"], { shell: false, timeout: 5000 }]),
-  );
+  expect(calls).toHaveLength(2);
+  for (const [command, args, options] of calls) {
+    expect(command).toMatch(/[\\/]powershell\.exe$/iu);
+    expect(args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+    expect(options).toEqual({ shell: false, timeout: 5000 });
+    const decoded = Buffer.from(args[3]!, "base64").toString("utf16le");
+    expect(decoded).toContain("$RootPid = 123");
+    expect(decoded).toContain('$RootMode = "live"');
+    expect(decoded).toContain(".WaitForExit(");
+  }
 });
 
-test("Windows taskkill timeout and persistent failures do not kill only the launcher", async () => {
+test("Windows tree termination timeout and persistent failures do not kill only the launcher", async () => {
   for (const [code, killed] of [
     [1, false],
+    [2, false],
     ["ETIMEDOUT", true],
     [1, true],
   ] as const) {
@@ -580,7 +589,7 @@ test("Windows taskkill timeout and persistent failures do not kill only the laun
         return true;
       },
     };
-    const failure = Object.assign(new Error("taskkill failed"), { code, killed });
+    const failure = Object.assign(new Error("teardown failed"), { code, killed });
     const exec: typeof execCommand = async () => {
       attempts++;
       throw failure;
@@ -593,7 +602,7 @@ test("Windows taskkill timeout and persistent failures do not kill only the laun
   }
 });
 
-test("Windows termination skips a child that already exited", async () => {
+test("Windows termination skips an untracked child that already exited", async () => {
   const calls: string[] = [];
   const child = {
     pid: 123,
@@ -605,8 +614,8 @@ test("Windows termination skips a child that already exited", async () => {
     },
   };
   const exec: typeof execCommand = async () => {
-    calls.push("taskkill");
-    throw new Error("unexpected taskkill");
+    calls.push("powershell");
+    throw new Error("unexpected powershell");
   };
   await expect(
     terminateProcessWith(child, "SIGKILL", { platform: "win32", exec }),
@@ -691,4 +700,234 @@ test.runIf(process.platform === "win32")(
     await expect(terminateProcess(child)).resolves.toBeUndefined();
   },
   15_000,
+);
+
+// Uses a live PowerShell P/Invoke probe holding a SYNCHRONIZE handle opened BEFORE teardown so
+// WaitForSingleObject(handle, 0) checks the real kernel signaled state rather than libuv's
+// process.kill(pid, 0) / GetExitCodeProcess (which flips before ObKillProcess drains handles).
+async function startWindowsHandleProbe(pid: number): Promise<{
+  checkSignaled(): Promise<boolean>;
+  close(): Promise<void>;
+}> {
+  const probeScript = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinWaitProbe {
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool CloseHandle(IntPtr handle);
+}
+"@
+$h = [WinWaitProbe]::OpenProcess(0x00100000, $false, ${pid})
+if ($h -eq [IntPtr]::Zero) {
+  [Console]::Out.WriteLine("OPEN_FAILED")
+  [Console]::Out.Flush()
+  exit 1
+}
+[Console]::Out.WriteLine("READY")
+[Console]::Out.Flush()
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  if ($line -eq "CHECK") {
+    $wr = [WinWaitProbe]::WaitForSingleObject($h, 0)
+    [Console]::Out.WriteLine($(if ($wr -eq 0) { "SIGNALED" } else { "UNSIGNALED:$wr" }))
+    [Console]::Out.Flush()
+  } elseif ($line -eq "QUIT") {
+    break
+  }
+}
+[void][WinWaitProbe]::CloseHandle($h)
+`;
+  const psPath = path.win32.join(
+    process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  const probe = spawnProcess(
+    psPath,
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      Buffer.from(probeScript, "utf16le").toString("base64"),
+    ],
+    { stdio: "pipe" },
+  );
+  const readLine = () =>
+    new Promise<string>((resolve, reject) => {
+      let buf = "";
+      const onData = (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        const nl = buf.indexOf("\n");
+        if (nl >= 0) {
+          probe.stdout.off("data", onData);
+          probe.off("exit", onExit);
+          resolve(buf.slice(0, nl).trim());
+        }
+      };
+      const onExit = (code: number | null) => {
+        probe.stdout.off("data", onData);
+        reject(new Error(`handle probe exited early with code ${code}`));
+      };
+      probe.stdout.on("data", onData);
+      probe.once("exit", onExit);
+    });
+  const ready = await readLine();
+  if (ready !== "READY") {
+    probe.kill();
+    throw new Error(`handle probe failed to open PID ${pid}: ${ready}`);
+  }
+  return {
+    async checkSignaled() {
+      const replyPromise = readLine();
+      probe.stdin.write("CHECK\n");
+      const reply = await replyPromise;
+      return reply === "SIGNALED";
+    },
+    async close() {
+      if (probe.exitCode === null && probe.signalCode === null) {
+        const exited = new Promise<void>((resolve) => probe.once("exit", () => resolve()));
+        probe.stdin.end("QUIT\n");
+        await exited;
+      }
+    },
+  };
+}
+
+test.runIf(process.platform === "win32")(
+  "terminateProcess waits until a killed Windows grandchild handle is signaled before resolving",
+  async () => {
+    const scriptDir = await mkdtemp(path.join(os.tmpdir(), "plugin-gc-scripts-"));
+    const cwdDir = await mkdtemp(path.join(os.tmpdir(), "plugin-gc-cwd-"));
+    roots.push(scriptDir, cwdDir);
+    const dummyFile = path.join(scriptDir, "dummy.txt");
+    const gcScript = path.join(scriptDir, "gc.cjs");
+    const launcherScript = path.join(scriptDir, "launcher.cjs");
+    await writeFile(dummyFile, "x");
+    await writeFile(
+      gcScript,
+      `const fs = require("node:fs");
+const fds = [];
+for (let i = 0; i < 4000; i++) fds.push(fs.openSync(process.argv[2], "r"));
+console.log("GC:" + process.pid);
+setInterval(() => {}, 1000);
+`,
+    );
+    await writeFile(
+      launcherScript,
+      `const { spawn } = require("node:child_process");
+const gc = spawn(process.execPath, [process.argv[2], process.argv[3]], { stdio: "inherit" });
+gc.on("exit", () => process.exit(0));
+setInterval(() => {}, 1000);
+`,
+    );
+
+    const unsignaledRuns: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const child = spawnProcess(process.execPath, [launcherScript, gcScript, dummyFile], {
+        cwd: cwdDir,
+        stdio: "pipe",
+      });
+      let probe: Awaited<ReturnType<typeof startWindowsHandleProbe>> | undefined;
+      let gcPid: number | undefined;
+      try {
+        gcPid = await new Promise<number>((resolve, reject) => {
+          let buf = "";
+          child.once("error", reject);
+          child.stdout.on("data", (chunk: Buffer) => {
+            buf += chunk.toString("utf8");
+            const match = /GC:(\d+)/u.exec(buf);
+            if (match) resolve(Number(match[1]));
+          });
+          child.once("exit", () => reject(new Error("launcher exited before grandchild started")));
+        });
+        probe = await startWindowsHandleProbe(gcPid);
+        await terminateProcess(child, "SIGTERM");
+        const signaled = await probe.checkSignaled();
+        if (!signaled) unsignaledRuns.push(i);
+      } finally {
+        await probe?.close();
+        if (child.exitCode === null && child.signalCode === null) {
+          await terminateProcess(child).catch(() => undefined);
+        }
+        if (gcPid) {
+          await new Promise<void>((resolve) =>
+            execFile("taskkill.exe", ["/PID", String(gcPid), "/F"], { windowsHide: true }, () =>
+              resolve(),
+            ),
+          );
+        }
+      }
+    }
+    expect(unsignaledRuns).toEqual([]);
+    await rm(cwdDir, { recursive: true });
+  },
+  60_000,
+);
+
+test.runIf(process.platform === "win32")(
+  "terminateProcess stops a grandchild left behind when its Windows wrapper exits first",
+  async () => {
+    const scriptDir = await mkdtemp(path.join(os.tmpdir(), "plugin-orphan-scripts-"));
+    const cwdDir = await mkdtemp(path.join(os.tmpdir(), "plugin-orphan-cwd-"));
+    roots.push(scriptDir, cwdDir);
+    const gcScript = path.join(scriptDir, "gc.cjs");
+    const launcherScript = path.join(scriptDir, "launcher.cjs");
+    const pidFile = path.join(scriptDir, "gc.pid");
+    await writeFile(
+      gcScript,
+      `const fs = require("node:fs");
+fs.writeFileSync(process.argv[2], String(process.pid));
+setInterval(() => {}, 1000);
+`,
+    );
+    await writeFile(
+      launcherScript,
+      `const { spawn } = require("node:child_process");
+const gc = spawn(process.execPath, [process.argv[2], process.argv[3]], {
+  stdio: "ignore",
+  detached: true,
+});
+gc.unref();
+setTimeout(() => process.exit(0), 200);
+`,
+    );
+
+    const child = spawnProcess(process.execPath, [launcherScript, gcScript, pidFile], {
+      cwd: cwdDir,
+      stdio: "ignore",
+    });
+    let probe: Awaited<ReturnType<typeof startWindowsHandleProbe>> | undefined;
+    let gcPid: number | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("exit", () => resolve());
+      });
+      const { readFile } = await import("node:fs/promises");
+      gcPid = Number((await readFile(pidFile, "utf8")).trim());
+      expect(gcPid).toBeGreaterThan(0);
+      probe = await startWindowsHandleProbe(gcPid);
+      expect(await probe.checkSignaled()).toBe(false);
+
+      await terminateProcess(child, "SIGTERM");
+      expect(await probe.checkSignaled()).toBe(true);
+      await rm(cwdDir, { recursive: true });
+    } finally {
+      await probe?.close();
+      if (gcPid) {
+        await new Promise<void>((resolve) =>
+          execFile("taskkill.exe", ["/PID", String(gcPid), "/F"], { windowsHide: true }, () =>
+            resolve(),
+          ),
+        );
+      }
+    }
+  },
+  30_000,
 );

@@ -1628,6 +1628,7 @@ class AcpRuntime {
     const child = this.child;
     if (!child || this.processFailed) return;
     if (child.exitCode !== null || child.signalCode !== null) {
+      await terminateProcess(child, "SIGTERM");
       destroyChildStreams(child);
       return;
     }

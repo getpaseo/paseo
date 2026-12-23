@@ -8385,10 +8385,10 @@ lines.on("line", (line) => {
         requestId: "open-one",
         error: { message: expect.stringMatching(/ENOENT/u) },
       });
-      // Closing the connection's idle capability probe on Windows spawns taskkill.exe.
+      // Closing the connection's idle capability probe on Windows runs PowerShell tree teardown.
       const launchedArgs = spawned
         .map((child) => child.spawnargs)
-        .filter((args) => args[0]?.toLowerCase() !== "taskkill.exe");
+        .filter((args) => !/[\\/]powershell\.exe$/iu.test(args[0] ?? ""));
       expect(launchedArgs).toEqual([
         [missing, "--profile", "a b", process.execPath, fixture.agent],
       ]);
