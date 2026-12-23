@@ -23,6 +23,7 @@ import {
 import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
+import { openWorkspaceFromSidebar } from "../support/helpers/sidebar";
 import { seedCorruptedWorkspaceLayout } from "../support/helpers/workspace-layout";
 import {
   dragChipTo,
@@ -1054,6 +1055,16 @@ test.describe("explorer pane tab placement", () => {
     await seedCorruptedWorkspaceLayout(page, workspace.workspaceId);
     await page.reload();
     await expectNewLauncher(page);
+    // Building every saved tab for a closed Explorer froze the reload for seconds.
+    const savedDraftTabs = page.locator('[data-testid^="workspace-tab-draft_saved_"]');
+    await expect(savedDraftTabs).toHaveCount(0);
+    // Arriving from a workspace with its Explorer open must not build them either.
+    await openWorkspaceFromSidebar(page, otherWorkspace.workspaceId);
+    await visible(page, "workspace-explorer-toggle").first().click();
+    await expect(explorerSidebar(page)).toBeVisible();
+    await openWorkspaceFromSidebar(page, workspace.workspaceId);
+    await expectNewLauncher(page);
+    await expect(savedDraftTabs).toHaveCount(0);
     await gotoWorkspace(page, otherWorkspace.workspaceId);
     await expect(draftTabChip(page)).toHaveCount(1);
   });
