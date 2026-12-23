@@ -8,6 +8,7 @@ import {
 } from "./codex/test-utils/fake-app-server.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { RewindNotAppliedError, type AgentStreamEvent } from "../agent-sdk-types.js";
+import { respondToAgentPermission } from "../permission-response.js";
 import { AgentManager } from "../agent-manager.js";
 
 const questionItem = {
@@ -19,7 +20,7 @@ const questionItem = {
   questions: [{ title: "Which color?", options: ["Blue", "Green"] }],
 };
 
-async function setup(metadata?: Record<string, unknown>, rejectSteer = false) {
+async function setup(metadata?: Record<string, unknown>, rejectSteer = false, planMode = false) {
   const appServer = createFakeCodexAppServer({
     "turn/interrupt": () => ({}),
     "turn/steer": () => {
@@ -29,7 +30,13 @@ async function setup(metadata?: Record<string, unknown>, rejectSteer = false) {
     "thread/read": () => ({ thread: { id: "thread-1", turns: [] } }),
   });
   const session = new CodexAppServerAgentSession(
-    { provider: "codex", cwd: tmpdir(), model: "gpt-5.4", modeId: "full-access" },
+    {
+      provider: "codex",
+      cwd: tmpdir(),
+      model: "gpt-5.4",
+      modeId: "full-access",
+      providerOptions: { plan_mode: planMode },
+    },
     metadata ? { sessionId: "thread-1", metadata } : null,
     createTestLogger(),
     async () => appServer.child,
@@ -74,6 +81,77 @@ async function setup(metadata?: Record<string, unknown>, rejectSteer = false) {
 }
 
 const answer = { behavior: "allow" as const, updatedInput: { answers: { "Question 1": "Green" } } };
+
+test.each(["unchanged", "revised", "interrupted"] as const)(
+  "answering an async question suspends plan approval without rejecting it (%s)",
+  async (outcome) => {
+    const { session, appServer, events, ask, finish } = await setup(undefined, false, true);
+    const { manager, agent } = await manage(session);
+    function propose(step: string) {
+      appServer.child.stdout.write(
+        JSON.stringify({
+          method: "turn/plan/updated",
+          params: { threadId: "thread-1", plan: [{ step, status: "pending" }] },
+        }) + "\n",
+      );
+    }
+    try {
+      await ask();
+      propose("Paint the wall");
+      await finish();
+      const plan = session.getPendingPermissions().find((request) => request.kind === "plan");
+      expect(plan?.input).toEqual({ plan: "- Paint the wall" });
+      await manager.flush();
+      await respondToAgentPermission({
+        agentManager: manager,
+        agentId: agent.id,
+        requestId: "permission-async-question-1",
+        response: answer,
+        logger: createTestLogger(),
+      });
+      await manager.flush();
+      expect(manager.getAgent(agent.id)?.pendingPermissions.size).toBe(0);
+      expect(session.getPendingPermissions()).toEqual([]);
+      await expect(session.respondToPermission(plan!.id, { behavior: "allow" })).rejects.toThrow(
+        /No pending/,
+      );
+      const started = waitForNextEvent(session, "turn_started");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "answer-turn" });
+      await started;
+      if (outcome === "revised") propose("Paint the wall green");
+      await finish(outcome === "interrupted" ? "interrupted" : "completed");
+      expect(events).not.toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            callId: plan!.id,
+            metadata: expect.objectContaining({ approved: false }),
+          }),
+        }),
+      );
+      await manager.flush();
+      const pending = Array.from(manager.getAgent(agent.id)!.pendingPermissions.values());
+      if (outcome === "interrupted") {
+        expect(pending).toEqual([]);
+      } else {
+        expect(pending).toMatchObject([
+          {
+            kind: "plan",
+            input: { plan: outcome === "revised" ? "- Paint the wall green" : "- Paint the wall" },
+          },
+        ]);
+        const implementation = await session.respondToPermission(pending[0]!.id, {
+          behavior: "allow",
+        });
+        expect(implementation?.followUpPrompt).toContain(
+          outcome === "revised" ? "Paint the wall green" : "Paint the wall",
+        );
+      }
+    } finally {
+      await manager.closeAgent(agent.id);
+    }
+  },
+);
 
 async function setupRewind(fail = false) {
   const records = [
