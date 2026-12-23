@@ -1678,7 +1678,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [showDictationOverlay]);
     const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
     const showOverlay = showDictationOverlay || showRealtimeOverlay;
-    const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);
+    const splitVoice = showRealtimeOverlay && !showDictationOverlay;
+    const surfacePresentation = resolveComposerSurfacePresentation(showOverlay, splitVoice);
 
     useEffect(() => {
       if (isDictating || isDictationProcessing) {
@@ -2054,6 +2055,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         inputWrapperStyle,
         hasEmptyResult && { display: "none" as const },
         { opacity: surfacePresentation.input.opacity },
+        splitVoice && styles.inputWrapperSplit,
       ],
       [
         inputWrapperStyle,
@@ -2063,6 +2065,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         showFocusBorder,
         hasEmptyResult,
         surfacePresentation.input.opacity,
+        splitVoice,
       ],
     );
     // Static content grows with its own text instead of the editor's height bounds.
@@ -2095,8 +2098,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       () => [
         !hasEmptyResult && styles.overlayContainer,
         { opacity: surfacePresentation.overlay.opacity },
+        splitVoice && styles.overlayContainerSplit,
       ],
-      [hasEmptyResult, surfacePresentation.overlay.opacity],
+      [hasEmptyResult, surfacePresentation.overlay.opacity, splitVoice],
     );
 
     const renderAttachButtonIcon = useCallback(
@@ -2626,6 +2630,15 @@ const styles = StyleSheet.create((theme: Theme) => ({
     height: "100%",
     right: 0,
     bottom: 0,
+  },
+  inputWrapperSplit: {
+    width: "50%",
+    alignSelf: "flex-start",
+  },
+  overlayContainerSplit: {
+    left: "50%",
+    width: "50%",
+    paddingLeft: theme.spacing[2],
   },
 })) as unknown as Record<string, object>;
 

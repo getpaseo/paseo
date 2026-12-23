@@ -101,7 +101,7 @@ const styles = StyleSheet.create((theme) => ({
     height: FOOTER_HEIGHT,
     borderRadius: theme.borderRadius["2xl"],
     justifyContent: "space-between",
-    paddingHorizontal: theme.spacing[4],
+    paddingHorizontal: { xs: theme.spacing[2], md: theme.spacing[4] },
     paddingVertical: OVERLAY_VERTICAL_PADDING,
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
@@ -115,7 +115,7 @@ const styles = StyleSheet.create((theme) => ({
   actionsContainer: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: { xs: theme.spacing[1], md: theme.spacing[2] },
   },
   actionButton: {
     width: OVERLAY_BUTTON_SIZE,

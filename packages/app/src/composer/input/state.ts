@@ -37,10 +37,18 @@ const OVERLAY_PRESENTATION: ComposerSurfacePresentation = {
   overlay: { opacity: 1, pointerEvents: "auto" },
 };
 
+/** Voice mode shares the composer: the text field on the left, the voice controls on the right. */
+const SPLIT_PRESENTATION: ComposerSurfacePresentation = {
+  input: { opacity: 1, pointerEvents: "auto" },
+  overlay: { opacity: 1, pointerEvents: "auto" },
+};
+
 export function resolveComposerSurfacePresentation(
   showOverlay: boolean,
+  splitWithInput = false,
 ): ComposerSurfacePresentation {
-  return showOverlay ? OVERLAY_PRESENTATION : INPUT_PRESENTATION;
+  if (!showOverlay) return INPUT_PRESENTATION;
+  return splitWithInput ? SPLIT_PRESENTATION : OVERLAY_PRESENTATION;
 }
 
 interface StopRealtimeVoiceContext {
