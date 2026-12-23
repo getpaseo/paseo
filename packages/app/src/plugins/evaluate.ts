@@ -372,7 +372,7 @@ export function runPluginClientBundle(
     const title = normalizePluginText(contribution.title);
     if (!title) throw new Error(`Workspace panel ${normalizedId} has no title`);
     const icon = parsePluginIcon(`Workspace panel ${normalizedId}`, contribution.icon);
-    if (typeof contribution.Component !== "function") {
+    if (!isComponentType(contribution.Component)) {
       throw new Error(`Workspace panel ${normalizedId} is not a component`);
     }
     let paramsSchema: PluginPanelParamsSchema | undefined;
@@ -620,7 +620,7 @@ export function runPluginClientBundle(
         }
         throw new Error(`File panel ${panelId} has invalid selector`);
       }
-      if (typeof contribution.Component !== "function")
+      if (!isComponentType(contribution.Component))
         throw new Error(`File panel ${panelId} is not a component`);
       const minWidth = normalizePanelMinWidth(`File panel ${panelId}`, contribution.minWidth);
       filePanelIds.add(panelId);
@@ -945,7 +945,7 @@ export function runPluginClientBundle(
       if (!contribution.schema || typeof contribution.schema.safeParse !== "function") {
         throw new Error(`Timeline renderer ${rendererId} has no schema`);
       }
-      if (typeof contribution.Component !== "function") {
+      if (!isComponentType(contribution.Component)) {
         throw new Error(`Timeline renderer ${rendererId} is not a component`);
       }
       timelineRendererIds.add(rendererId);
