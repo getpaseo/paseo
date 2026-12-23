@@ -116,3 +116,19 @@ test("an install only reaches the hosts whose directory lists the plugin shown",
   await confirmInstall(page, "on laptop");
   await expectPluginHosts(page, "1 of 2 hosts");
 });
+
+test("the install sheet shows what the directory has now, not what was browsed", async ({
+  page,
+  directoryHost,
+  pluginRegistry,
+}) => {
+  await openPluginsWithHosts(page, [{ ...directoryHost, label: "laptop" }]);
+  await openListingInstall(page);
+  await expect(installSheet(page).getByTestId("plugin-install-confirm")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(installSheet(page)).toHaveCount(0);
+
+  pluginRegistry.publish("f".repeat(40));
+  await openListingInstall(page);
+  await expect(installSheet(page)).toContainText("fffffff");
+});

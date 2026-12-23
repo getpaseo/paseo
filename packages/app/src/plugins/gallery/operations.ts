@@ -185,7 +185,7 @@ function writePlugin(access: PluginHostAccess, serverId: string, plugin: PluginL
 export interface PluginInstall {
   /** A registry ID such as `acme/example`, or any source the CLI accepts. */
   source: string;
-  /** Where the run shows: the listing ID or plugin ID, or a fixed key for a typed source. */
+  /** Where the run shows: the listing ID or plugin ID. */
   subject: string;
 }
 
@@ -203,8 +203,27 @@ export async function installPlugins(
   const outcomes = await Promise.all(
     hosts.map((host) => {
       const queued = plugins.filter(({ subject }) => start(host.serverId, subject, "install"));
-      return installInOrder(access, host, queued);
+      return installInOrder(access, host, queued, (outcome) =>
+        finish(
+          host.serverId,
+          outcome.subject,
+          outcome.status === "failed"
+            ? { kind: "install", status: "failed", error: outcome.error }
+            : undefined,
+        ),
+      );
     }),
+  );
+  return outcomes.flat();
+}
+
+/** Installs a source on every host at once. No row shows it, so its caller keeps track of it. */
+export async function installSource(
+  access: PluginHostAccess,
+  { source, hosts }: { source: string; hosts: readonly InstallHost[] },
+): Promise<HostOutcome[]> {
+  const outcomes = await Promise.all(
+    hosts.map((host) => installInOrder(access, host, [{ source, subject: source }])),
   );
   return outcomes.flat();
 }
@@ -213,9 +232,14 @@ async function installInOrder(
   access: PluginHostAccess,
   { serverId, enablePlugins }: InstallHost,
   plugins: readonly PluginInstall[],
+  onOutcome?: (outcome: HostOutcome) => void,
 ): Promise<HostOutcome[]> {
   const outcomes: HostOutcome[] = [];
   let mustEnable = enablePlugins;
+  function settle(outcome: HostOutcome) {
+    outcomes.push(outcome);
+    onOutcome?.(outcome);
+  }
   for (const { source, subject } of plugins) {
     try {
       const client = requireClient(access, serverId);
@@ -225,14 +249,11 @@ async function installInOrder(
         mustEnable = false;
       }
       const plugin = await client.installPluginSource({ source });
-      // Write the result before clearing the run, so the row goes straight to Installed.
+      // Write the result before saying it is done, so the row goes straight to Installed.
       writePlugin(access, serverId, plugin);
-      finish(serverId, subject);
-      outcomes.push({ serverId, subject, status: "done", plugin });
+      settle({ serverId, subject, status: "done", plugin });
     } catch (cause) {
-      const error = pluginErrorText(cause);
-      finish(serverId, subject, { kind: "install", status: "failed", error });
-      outcomes.push({ serverId, subject, status: "failed", error });
+      settle({ serverId, subject, status: "failed", error: pluginErrorText(cause) });
     }
   }
   return outcomes;

@@ -186,8 +186,9 @@ export function installHostState(
 }
 
 /**
- * The hosts an install starts with: the shown one, or every host that lacks the plugin. A retry
- * starts with the ones that failed, so a host left out the first time stays out.
+ * The hosts an install starts with: the shown one, or every host that lacks the plugin. When it
+ * failed on a shown host this is a retry, which starts with only the hosts that failed. Those can
+ * all be offline by then, and it starts with none: the others were left out the first time.
  */
 export function defaultInstallHosts({
   hosts,
@@ -202,12 +203,12 @@ export function defaultInstallHosts({
   entry: PluginAcrossHosts | undefined;
   failedOn?: readonly string[];
 }): string[] {
-  const wanted = scope.kind === "host" ? [scope.host] : hosts;
-  const available = wanted
+  const shown = (scope.kind === "host" ? [scope.host] : hosts).map((host) => host.serverId);
+  const wanted = shown.some((serverId) => failedOn.includes(serverId)) ? failedOn : shown;
+  return hosts
     .filter((host) => installHostState(host, installable, entry) === "available")
-    .map((host) => host.serverId);
-  const retry = available.filter((serverId) => failedOn.includes(serverId));
-  return retry.length > 0 ? retry : available;
+    .map((host) => host.serverId)
+    .filter((serverId) => wanted.includes(serverId));
 }
 
 /** Plugins the host lacks and could install from where another host got them. */

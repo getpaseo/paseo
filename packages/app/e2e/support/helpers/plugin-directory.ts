@@ -405,6 +405,11 @@ async function startRegistry(listing: Record<string, unknown>) {
     prRadar.translations;
   return {
     url: origin,
+    /** Puts another commit of the listing in the directory, as a maintainer would. */
+    publish: (nextCommit: string) => {
+      const artifact = { ...(listing.artifact as object), commit: nextCommit };
+      documents[`/plugins/${LISTING.id}.json`] = { ...detailDocument, artifact };
+    },
     waitForDetailServed: (listingId: string) => {
       if (servedDetails.has(listingId)) return Promise.resolve();
       return new Promise<void>((resolve) => {

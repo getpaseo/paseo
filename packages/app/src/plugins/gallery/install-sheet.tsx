@@ -13,8 +13,8 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { useWhere } from "./host-copy";
 import {
-  listingInstallChoice,
-  matchListing,
+  confirmChoice,
+  type ConfirmedChoice,
   type InstallChoice,
   type InstallTarget,
   type ListingMatch,
@@ -27,7 +27,7 @@ import {
   type InstallHostState,
   type PluginHost,
 } from "./plugin-hosts";
-import { useListingOnHosts } from "./queries";
+import { useFreshListings } from "./queries";
 import { createSourceInstall } from "./source-install";
 import type { PluginGallery } from "./use-plugin-gallery";
 
@@ -36,7 +36,14 @@ const PLUGIN_SOURCE_DOCS_URL = "https://paseo.sh/docs/plugins/reference#plugin-s
 const TYPED_SOURCE = { source: "typed", subject: undefined, listingId: undefined };
 
 /** One plugin's facts, or the list when several install together. */
-function PluginFacts({ plugins }: { plugins: readonly InstallChoice[] }) {
+function PluginFacts({
+  plugins,
+  installs,
+}: {
+  plugins: readonly InstallChoice[];
+  /** The ones the host's directory has. */
+  installs: readonly InstallChoice[];
+}) {
   const { t } = useTranslation();
   const [only] = plugins;
   if (plugins.length > 1 || !only)
@@ -45,7 +52,9 @@ function PluginFacts({ plugins }: { plugins: readonly InstallChoice[] }) {
         {plugins.map((plugin) => (
           <SettingsRow key={plugin.subject} label={plugin.name}>
             <Text style={styles.value} numberOfLines={1}>
-              {plugin.author ?? plugin.sourceLabel}
+              {installs.includes(plugin)
+                ? (plugin.author ?? plugin.sourceLabel)
+                : t("settings.plugins.gallery.hosts.listingMissing")}
             </Text>
           </SettingsRow>
         ))}
@@ -143,12 +152,17 @@ function HostChoice({
   );
 }
 
-/** The hosts the sheet starts with and offers, for the plugin it installs. */
-function useInstallHosts(gallery: PluginGallery, target: InstallTarget) {
+function stateOn(plugin: ConfirmedChoice, serverId: string): HostChoiceState {
+  return plugin.matches.get(serverId) ?? "available";
+}
+
+/** The hosts to pick from, and what the picked ones would install. */
+function useInstallPlan(gallery: PluginGallery, target: InstallTarget) {
+  const { i18n } = useTranslation();
   const { hosts, plugins: installed, scope } = gallery;
-  const plugins = target.kind === "plugins" ? target.plugins : [];
-  const installable = plugins[0] ?? TYPED_SOURCE;
-  const single = plugins.length === 1 ? plugins[0] : undefined;
+  const targets = target.kind === "plugins" ? target.plugins : [];
+  const installable = targets[0] ?? TYPED_SOURCE;
+  const single = targets.length === 1 ? targets[0] : undefined;
   const entry =
     single && installed.find(({ id, listingId }) => [id, listingId].includes(single.subject));
   const [chosen, setChosen] = useState<readonly string[]>(
@@ -173,54 +187,58 @@ function useInstallHosts(gallery: PluginGallery, target: InstallTarget) {
       ),
     [],
   );
-  const states = hosts.map((host) => installHostState(host, installable, entry));
-  // The host the listing was read from needs no check, so one host never waits for any.
-  const toCheck = hosts.filter(
-    (host, index) => states[index] === "available" && host.serverId !== single?.listing?.serverId,
+  const states = new Map(
+    hosts.map((host) => [host.serverId, installHostState(host, installable, entry)]),
   );
-  const answers = useListingOnHosts(single?.listingId, toCheck.map((host) => host.serverId));
-  const { listing, matches } = matchListing(single?.listing, answers);
-  const choices = hosts.map((host, index): { host: PluginHost; state: HostChoiceState } => {
-    const match = single?.listingId ? matches.get(host.serverId) : undefined;
-    return { host, state: match ?? states[index]! };
+  // Several plugins go to the hosts already picked, so no other host has to answer.
+  const candidates = hosts
+    .map((host) => host.serverId)
+    .filter((id) => states.get(id) === "available" && (targets.length <= 1 || chosen.includes(id)));
+  const answers = useFreshListings(
+    targets.flatMap(({ listingId, readerId }) =>
+      listingId
+        ? [...new Set([readerId, ...candidates])].flatMap((serverId) =>
+            serverId ? [{ serverId, listingId }] : [],
+          )
+        : [],
+    ),
+  );
+  const confirmed = targets.map((plugin) => confirmChoice(plugin, answers, i18n.language));
+  const choices = hosts.map((host): { host: PluginHost; state: HostChoiceState } => {
+    const state = states.get(host.serverId)!;
+    const [only] = confirmed;
+    if (state !== "available" || !only || !single) return { host, state };
+    return { host, state: stateOn(only, host.serverId) };
   });
   // A host can go offline, or get the plugin from elsewhere, while the sheet is open.
-  const selected = choices.filter(
-    ({ host, state }) => isOffered(state) && chosen.includes(host.serverId),
+  const selected = choices.flatMap(({ host, state }) =>
+    isOffered(state) && chosen.includes(host.serverId) ? [host] : [],
+  );
+  const installs = confirmed.filter(
+    (plugin) =>
+      candidates.length === 0 ||
+      candidates.some((serverId) => isOffered(stateOn(plugin, serverId))),
   );
   return {
     choices,
-    selected: selected.map(({ host }) => host),
-    checking: selected.some(({ state }) => state === "checking"),
-    listing,
+    selected,
+    plugins: confirmed.map(({ choice }) => choice),
+    installs: installs.map(({ choice }) => choice),
+    checking: selected.some((host) =>
+      confirmed.some((plugin) => stateOn(plugin, host.serverId) === "checking"),
+    ),
     setChosen,
     toggle,
   };
 }
 
-function useInstallTitle(target: InstallTarget): string {
+function useInstallTitle(target: InstallTarget, plugins: readonly InstallChoice[]): string {
   const { t } = useTranslation();
   if (target.kind === "source") return t("settings.plugins.gallery.install.sourceTitle");
-  const [first] = target.plugins;
-  if (target.plugins.length === 1 && first)
+  const [first] = plugins;
+  if (plugins.length === 1 && first)
     return t("settings.plugins.gallery.install.title", { name: first.name });
-  return t("settings.plugins.gallery.hosts.installTitleMany", { count: target.plugins.length });
-}
-
-/** The plugins as the sheet confirms them, with the facts of a listing found after it opened. */
-function useConfirmedPlugins(
-  target: InstallTarget,
-  listing: InstallChoice["listing"],
-): readonly InstallChoice[] {
-  const { i18n } = useTranslation();
-  return useMemo(() => {
-    if (target.kind === "source") return [];
-    const [first] = target.plugins;
-    if (target.plugins.length > 1 || !first || first.listing || !listing) return target.plugins;
-    return [
-      listingInstallChoice({ serverId: listing.serverId, listing: listing.value }, i18n.language),
-    ];
-  }, [i18n.language, listing, target]);
+  return t("settings.plugins.gallery.hosts.installTitleMany", { count: plugins.length });
 }
 
 /** Where the code will run, and that nothing contains it there. */
@@ -263,11 +281,10 @@ export function InstallPluginSheet({
   const { t } = useTranslation();
   const where = useWhere();
   const { commands, hosts, shown } = gallery;
-  const { choices, selected, checking, listing, setChosen, toggle } = useInstallHosts(
+  const { choices, selected, plugins, installs, checking, setChosen, toggle } = useInstallPlan(
     gallery,
     target,
   );
-  const plugins = useConfirmedPlugins(target, listing);
   const [source, setSource] = useState("");
   const [sourceInstall] = useState(createSourceInstall);
   const { running, failures } = useSyncExternalStore(
@@ -282,7 +299,7 @@ export function InstallPluginSheet({
       enablePlugins: pluginsEnabled === false,
     }));
     if (target.kind === "plugins") {
-      void commands.install(target.plugins, targets);
+      void commands.install(installs, targets);
       onClose();
       return;
     }
@@ -290,9 +307,9 @@ export function InstallPluginSheet({
     if (retry === null) return;
     if (retry.length === 0) onClose();
     else setChosen(retry);
-  }, [commands, onClose, selected, setChosen, source, sourceInstall, target]);
+  }, [commands, installs, onClose, selected, setChosen, source, sourceInstall, target]);
 
-  const title = useInstallTitle(target);
+  const title = useInstallTitle(target, installs.length > 0 ? installs : plugins);
   const header = useMemo<SheetHeader>(() => ({ title }), [title]);
 
   const picksHosts = hosts.length > 1 && plugins.length <= 1;
@@ -305,7 +322,7 @@ export function InstallPluginSheet({
     !checking &&
     // Until a host's settings are read, the sheet cannot say whether installing turns plugins on.
     selected.every((host) => host.pluginsEnabled !== undefined) &&
-    (target.kind === "plugins" || source.trim().length > 0);
+    (target.kind === "plugins" ? installs.length > 0 : source.trim().length > 0);
   const footer = useMemo(
     () => (
       <View style={styles.actions}>
@@ -316,20 +333,20 @@ export function InstallPluginSheet({
           variant="default"
           onPress={confirm}
           disabled={!canInstall}
-          loading={running}
+          loading={running || checking}
           testID="plugin-install-confirm"
         >
           {confirmLabel}
         </Button>
       </View>
     ),
-    [canInstall, confirm, confirmLabel, onClose, running, t],
+    [canInstall, checking, confirm, confirmLabel, onClose, running, t],
   );
   const docsLink = useMemo(
     () => <ExternalLink href={PLUGIN_SOURCE_DOCS_URL} label={t("settings.plugins.docs")} />,
     [t],
   );
-  const reviewNotes = plugins.reduce((count, plugin) => count + plugin.reviewNotes, 0);
+  const reviewNotes = installs.reduce((count, plugin) => count + plugin.reviewNotes, 0);
 
   return (
     <AdaptiveModalSheet
@@ -342,7 +359,7 @@ export function InstallPluginSheet({
     >
       <View style={styles.body}>
         {target.kind === "plugins" ? (
-          <PluginFacts plugins={plugins} />
+          <PluginFacts plugins={plugins} installs={installs} />
         ) : (
           <Field label={t("settings.plugins.sourceLabel")} trailing={docsLink}>
             <FormTextInput
@@ -383,7 +400,15 @@ export function InstallPluginSheet({
             })}
           />
         ) : null}
-        <InstallWarning hosts={picksHosts ? selected : shown} />
+        {!picksHosts && target.kind === "plugins" && installs.length === 0 ? (
+          <Alert
+            size="sm"
+            variant="error"
+            title={t("settings.plugins.gallery.hosts.listingMissing")}
+          />
+        ) : (
+          <InstallWarning hosts={picksHosts ? selected : shown} />
+        )}
         {failures.length > 0 && !running ? (
           <Alert size="sm" variant="error" title={describeHostFailures(failures, hosts)} />
         ) : null}

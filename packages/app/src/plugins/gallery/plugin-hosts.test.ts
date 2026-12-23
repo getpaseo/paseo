@@ -169,6 +169,18 @@ describe("where a plugin can be installed", () => {
     ]);
   });
 
+  it("retries hosts the filter hides, and none when the failed ones are offline", () => {
+    const input = { hosts, installable: listing, entry: undefined };
+    const scope = { kind: "host", host: desk } as const;
+    expect(defaultInstallHosts({ ...input, scope, failedOn: ["desk", "box"] })).toEqual([
+      "desk",
+      "box",
+    ]);
+    expect(defaultInstallHosts({ ...input, scope: { kind: "all" }, failedOn: ["away"] })).toEqual(
+      [],
+    );
+  });
+
   it("lists what the shown host is missing, without local folders", () => {
     const plugins = pluginsAcrossHosts(hosts);
     expect(pluginsOnOtherHosts(plugins, box).map((entry) => entry.id)).toEqual([

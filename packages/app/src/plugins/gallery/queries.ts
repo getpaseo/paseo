@@ -85,24 +85,32 @@ export function usePluginListing(serverId: string, listingId: string | undefined
   );
 }
 
-/** What each host's own directory has for one listing. */
-export function useListingOnHosts(
-  listingId: string | undefined,
-  serverIds: readonly string[],
+/**
+ * What each host's own directory has for a listing right now. A copy cached while browsing does not
+ * count as an answer, because the host installs what its directory has at that moment.
+ */
+export function useFreshListings(
+  lookups: readonly { serverId: string; listingId: string }[],
 ): ListingAnswer[] {
   const queries = useFetchQueries(
-    serverIds.map((serverId) =>
-      pluginListingQueryInput({
+    lookups.map(({ serverId, listingId }) => ({
+      ...pluginListingQueryInput({
         client: getHostRuntimeStore().getClient(serverId),
         serverId,
         listingId,
-        enabled: listingId !== undefined,
+        enabled: true,
       }),
-    ),
+      staleTimeMs: 0,
+      retry: 1,
+    })),
   );
-  return serverIds.map((serverId, index) => {
+  return lookups.map((lookup, index) => {
     const query = queries[index]!;
-    return { serverId, pending: query.isPending, listing: query.data };
+    return {
+      ...lookup,
+      pending: !query.isFetchedAfterMount,
+      listing: query.isError ? undefined : query.data,
+    };
   });
 }
 

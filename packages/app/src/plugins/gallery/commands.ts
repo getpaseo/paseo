@@ -12,6 +12,7 @@ import {
   changePlugin,
   dismissFailedOperation,
   installPlugins,
+  installSource,
   removePlugin,
   updatePlugins,
   type HostOutcome,
@@ -20,8 +21,6 @@ import {
   type PluginInstall,
 } from "./operations";
 import { describeHostFailures, type HostCopy, type PluginHost } from "./plugin-hosts";
-
-let typedSources = 0;
 
 const CHANGE_FEEDBACK: Partial<Record<PluginChange, "reload" | "required" | "unrequired">> = {
   reload: "reload",
@@ -136,10 +135,7 @@ export function usePluginCommands(
         );
       },
       async installSource(source, targets) {
-        const subject = `source:${++typedSources}`;
-        const plugins = [{ source, subject }];
-        const outcomes = await installPlugins(access, { plugins, hosts: targets });
-        for (const { serverId } of targets) dismissFailedOperation(serverId, subject);
+        const outcomes = await installSource(access, { source, hosts: targets });
         reportInstalled(outcomes);
         return outcomes;
       },

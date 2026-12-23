@@ -9,6 +9,7 @@ import {
   getPluginRun,
   IDLE_PLUGIN_RUN,
   installPlugins,
+  installSource,
   removePlugin,
   updatePlugins,
   type PluginHostAccess,
@@ -207,6 +208,26 @@ describe("installPlugins", () => {
     expect(await installPlugins(access, request)).toEqual([]);
     release();
     expect(await first).toHaveLength(1);
+  });
+});
+
+describe("installSource", () => {
+  it("answers for every host and leaves no run behind", async () => {
+    const [good, bad] = [new FakeHost(), new FakeHost()];
+    bad.fail = "No space left on device";
+    const { access, listed } = connect({ good, bad });
+
+    const outcomes = await installSource(access, {
+      source: "npm:typed",
+      hosts: [on("good"), on("bad")],
+    });
+
+    expect(outcomes.map(({ serverId, status }) => [serverId, status])).toEqual([
+      ["good", "done"],
+      ["bad", "failed"],
+    ]);
+    expect(listed("good")).toEqual(["npm:typed"]);
+    expect(getPluginRun("npm:typed")).toBe(IDLE_PLUGIN_RUN);
   });
 });
 

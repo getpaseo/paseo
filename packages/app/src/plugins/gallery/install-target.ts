@@ -11,8 +11,8 @@ import type { InstallablePlugin, PluginAcrossHosts } from "./plugin-hosts";
 /** One plugin to install, with what its confirmation says about it. */
 export interface InstallChoice extends PluginInstall, InstallablePlugin {
   source: string;
-  /** The listing the facts below come from, and the host whose directory has it. */
-  listing?: { serverId: string; value: PluginListing };
+  /** The host whose directory showed the listing. */
+  readerId?: string;
   name: string;
   author?: string;
   sourceLabel: string;
@@ -41,7 +41,7 @@ export function listingInstallChoice(
 ): InstallChoice {
   return {
     listingId: listing.id,
-    listing: { serverId, value: listing },
+    readerId: serverId,
     source: listing.id,
     subject: listing.id,
     name: listingText(listing, language).name,
@@ -67,6 +67,7 @@ export function installedPluginChoice(
   if (!source) return undefined;
   return {
     listingId,
+    readerId: listingId && serverId,
     source,
     subject: listingId ?? entry.id,
     name: pluginDisplayName(plugin),
@@ -75,15 +76,23 @@ export function installedPluginChoice(
   };
 }
 
-/** What a host's own directory answered for a listing. */
+/** What a host's own directory has for a listing, read for this confirmation. */
 export interface ListingAnswer {
   serverId: string;
+  listingId: string;
   pending: boolean;
-  listing?: PluginListing;
+  listing?: PluginListingDetail;
 }
 
 /** Whether a host would install the listing being confirmed: `differs` is another one by that ID. */
 export type ListingMatch = "checking" | "same" | "differs" | "missing";
+
+export interface ConfirmedChoice {
+  /** The plugin with the facts to confirm. */
+  choice: InstallChoice;
+  /** By server ID. Empty for a source, which is the same code on every host. */
+  matches: ReadonlyMap<string, ListingMatch>;
+}
 
 function installsSameCode(left: PluginListing, right: PluginListing): boolean {
   return (
@@ -96,24 +105,37 @@ function installsSameCode(left: PluginListing, right: PluginListing): boolean {
   );
 }
 
+/** The listing the user picked, as its host has it now. Without one there, the first host's. */
+function listingToConfirm(answers: readonly ListingAnswer[], readerId: string | undefined) {
+  const picked = answers.find((answer) => answer.serverId === readerId);
+  if (picked?.pending || picked?.listing) return picked;
+  if (answers.some((answer) => answer.pending)) return undefined;
+  return answers.find((answer) => answer.listing);
+}
+
 /**
- * A host installs a listing from its own directory, and two directories can have different plugins
- * under one ID. This picks the listing to confirm and says which hosts would install exactly that.
- * Without one from the start, it is the first host's.
+ * A host installs a listing from its own directory, as that directory is then. Two directories can
+ * have different plugins under one ID, and one can change after it was browsed. So the facts to
+ * confirm come from the answers, and only hosts that would install exactly that match.
  */
-export function matchListing(
-  confirmed: InstallChoice["listing"],
-  answers: readonly ListingAnswer[],
-): { listing: InstallChoice["listing"]; matches: ReadonlyMap<string, ListingMatch> } {
-  const settled = answers.every((answer) => !answer.pending);
-  const first = settled ? answers.find((answer) => answer.listing) : undefined;
-  const listing =
-    confirmed ?? (first?.listing && { serverId: first.serverId, value: first.listing });
+export function confirmChoice(
+  choice: InstallChoice,
+  allAnswers: readonly ListingAnswer[],
+  language: string,
+): ConfirmedChoice {
+  const answers = allAnswers.filter((answer) => answer.listingId === choice.listingId);
+  const confirmed = listingToConfirm(answers, choice.readerId);
+  const listing = confirmed?.listing;
+  const checking = answers.some((answer) => answer.pending);
   function match(answer: ListingAnswer): ListingMatch {
-    if (answer.serverId === listing?.serverId) return "same";
-    if (answer.pending || (!listing && !settled)) return "checking";
+    if (answer.pending || (!listing && checking)) return "checking";
     if (!answer.listing || !listing) return "missing";
-    return installsSameCode(answer.listing, listing.value) ? "same" : "differs";
+    return installsSameCode(answer.listing, listing) ? "same" : "differs";
   }
-  return { listing, matches: new Map(answers.map((item) => [item.serverId, match(item)])) };
+  return {
+    choice: listing
+      ? listingInstallChoice({ serverId: confirmed.serverId, listing, detail: listing }, language)
+      : choice,
+    matches: new Map(answers.map((answer) => [answer.serverId, match(answer)])),
+  };
 }
