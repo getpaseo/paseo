@@ -5,8 +5,9 @@ import {
   CircleDot,
   CircleHelp,
   GitPullRequest,
-  History,
-  PanelBottom,
+  Archive,
+  ChevronDown,
+  FolderPlus,
   PanelLeft,
   Plus,
   Puzzle,
@@ -14,10 +15,10 @@ import {
   Server,
   Settings,
   Settings2,
-  SquarePlus,
 } from "lucide-react";
 import type * as React from "react";
 import { useMemo } from "react";
+import { SidebarUsage } from "./sidebar-usage";
 import { useTranslation } from "react-i18next";
 import { SIDEBAR_W, TITLEBAR_H } from "./geometry";
 import { HOMEPAGE_PR } from "./homepage-pr";
@@ -31,8 +32,8 @@ import type { MockupStateId } from "./states";
 
 const SIDEBAR_STYLE = { width: SIDEBAR_W };
 const TITLEBAR_STYLE = { height: TITLEBAR_H };
-const NAV_DEFAULT_LAYOUT = { height: 97 };
-const NAV_EXTENDED_LAYOUT = { height: 127 };
+const NAV_DEFAULT_LAYOUT = { height: 0 };
+const NAV_EXTENDED_LAYOUT = { height: 38 };
 
 // --- data -------------------------------------------------------------------
 
@@ -154,9 +155,6 @@ const DONE_ROWS: WorkspaceRow[] = [
 // --- pieces -----------------------------------------------------------------
 
 // Icons passed as props are hoisted so they are not rebuilt on every render.
-const NEW_WORKSPACE_ICON = <Plus size={14} />;
-const HISTORY_ICON = <History size={14} />;
-const SCHEDULES_ICON = <CalendarClock size={14} />;
 const PLUGIN_ICON = <Puzzle size={14} />;
 const WORKING_ICON = <CircleDot size={16} className="text-mock-dot-running" />;
 const READY_TO_REVIEW_ICON = <CircleCheck size={16} className="text-mock-success" />;
@@ -174,7 +172,7 @@ function NavItem({
   return (
     <div
       className={`flex h-[30px] items-center gap-[10px] rounded-[7px] px-[10px] text-[12.5px] text-mock-fg ${
-        active ? "bg-mock-surface1" : ""
+        active ? "bg-mock-sidebar-selected" : ""
       }`}
     >
       <span className="text-mock-fg-muted">{icon}</span>
@@ -249,7 +247,7 @@ function Row({ row, indented = false }: { row: WorkspaceRow; indented?: boolean 
       layout="position"
       className={`flex gap-[8px] rounded-[8px] py-[7px] pr-[9px] ${
         indented ? "pl-[21px]" : "pl-[9px]"
-      } ${row.selected ? "bg-mock-surface1" : ""}`}
+      } ${row.selected ? "bg-mock-sidebar-selected" : ""}`}
     >
       <span className="pt-[1px]">
         <RowAvatar avatar={row.avatar} running={row.running} />
@@ -305,24 +303,21 @@ export function Sidebar({ state }: { state: MockupStateId }) {
         <span className="flex size-[24px] shrink-0 items-center justify-center">
           <PanelLeftGlyph />
         </span>
+        <span className="ml-auto flex items-center gap-[16px] text-mock-fg-muted">
+          <Search size={15} />
+          <Plus size={16} />
+        </span>
       </div>
 
       <motion.div
         initial={false}
         animate={extending ? NAV_EXTENDED_LAYOUT : NAV_DEFAULT_LAYOUT}
-        className="overflow-hidden px-[8px] pt-[7px]"
+        className="shrink-0 overflow-hidden px-[8px]"
       >
-        <NavItem icon={NEW_WORKSPACE_ICON} label={t("landing.mockup.app.newWorkspace")} />
-        <NavItem icon={HISTORY_ICON} label={t("landing.mockup.app.history")} />
-        <NavItem icon={SCHEDULES_ICON} label={t("landing.mockup.app.schedules")} />
-        <motion.div initial={false} animate={extending ? FADE_IN : FADE_OUT}>
-          <NavItem icon={PLUGIN_ICON} label="Release Radar" active />
-        </motion.div>
+        <NavItem icon={PLUGIN_ICON} label="Release Radar" active />
       </motion.div>
 
-      <div className="mt-[9px] h-px bg-mock-border" />
-
-      <div className="min-h-0 flex-1 overflow-hidden px-[8px]">
+      <div className="min-h-0 flex-1 overflow-hidden px-[8px] [mask-image:linear-gradient(black_calc(100%-24px),transparent)]">
         <div className="px-[9px] pt-[8px] text-[11px] text-mock-fg-muted">
           {t("landing.mockup.app.pinned")}
         </div>
@@ -331,9 +326,11 @@ export function Sidebar({ state }: { state: MockupStateId }) {
         ))}
 
         <div className="mt-[16px] flex items-center justify-between px-[9px] pb-[2px]">
-          <span className="text-[11px] text-mock-fg-muted">Workspaces</span>
+          <span className="flex items-center gap-[6px] text-[11px] text-mock-fg-muted">
+            {t("landing.mockup.app.workspaces")}
+            <ChevronDown size={12} />
+          </span>
           <span className="flex items-center gap-[13px] text-mock-fg-muted">
-            <Search size={11} className="text-mock-fg-muted" />
             <Settings2 size={11} className="text-mock-fg-muted" />
           </span>
         </div>
@@ -358,15 +355,17 @@ export function Sidebar({ state }: { state: MockupStateId }) {
         ))}
       </div>
 
-      <div className="h-px shrink-0 bg-mock-border" />
-      <div className="flex h-[44px] shrink-0 items-center gap-[8px] px-[14px] text-[12.5px] text-mock-fg-muted">
-        <SquarePlus size={14} />
-        <span className="text-mock-fg">{t("landing.mockup.app.addProject")}</span>
+      <div className="flex h-[30px] shrink-0 items-center px-[16px]">
+        <SidebarUsage />
+      </div>
+      <div className="flex h-[44px] shrink-0 items-center gap-[18px] px-[18px] text-mock-fg-muted">
+        <FolderPlus size={15} />
+        <Server size={15} className={state === "remote" ? "text-mock-fg" : ""} />
+        <CalendarClock size={15} />
+        <Archive size={15} />
         <span className="flex-1" />
-        <PanelBottom size={14} />
-        <Server size={14} className={state === "remote" ? "text-mock-fg" : ""} />
-        <CircleHelp size={14} />
-        <Settings size={14} />
+        <CircleHelp size={15} />
+        <Settings size={15} />
       </div>
     </div>
   );
