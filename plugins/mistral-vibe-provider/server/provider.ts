@@ -13,6 +13,7 @@ import { z } from "zod";
 import {
   VIBE_DOCS_URL,
   VIBE_INSTALL_URL,
+  VIBE_STARTUP_TIMEOUT_MS,
   checkVibeStatus,
   inspectVibeInstallation,
   mapVibeProviderError,
@@ -109,7 +110,6 @@ const mistralVibe: AcpTransformer = {
 
 export interface MistralVibeProviderOptions {
   initialCommandsTimeoutMs?: number;
-  authProbeTimeoutMs?: number;
 }
 
 // Every ProviderEvent that carries a ProviderError, so no failure path shows Vibe's raw -32000.
@@ -140,6 +140,7 @@ export function createMistralVibeProvider(
     icon: "icon.svg",
     command: ["vibe-acp"],
     acpOptions: {
+      startupTimeoutMs: VIBE_STARTUP_TIMEOUT_MS,
       waitForInitialCommands: true,
       initialCommandsTimeoutMs: options?.initialCommandsTimeoutMs,
       modeMetadata,
@@ -153,8 +154,7 @@ export function createMistralVibeProvider(
       installUrl: VIBE_INSTALL_URL,
       inspect: inspectVibeInstallation,
     },
-    status: (request) =>
-      checkVibeStatus(request, { authProbeTimeoutMs: options?.authProbeTimeoutMs }),
+    status: checkVibeStatus,
     async connect(request) {
       const connection = await provider.connect(request);
       return {
