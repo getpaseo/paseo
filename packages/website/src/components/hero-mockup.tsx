@@ -2,14 +2,11 @@ import { motion, useReducedMotion } from "framer-motion";
 import { type RefObject, useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  BehindPhone,
+  AppDemo,
+  type AppDemoLayout,
   createMockupPlayer,
-  DesktopMockup,
   MOCKUP_STATES,
   type MockupStateId,
-  PhoneReveal,
-  PluginPhone,
-  RevealCaption,
   useMockupScene,
   usePlayOnScreen,
   WindowEdge,
@@ -26,6 +23,13 @@ const PAGE_MARGIN = 16;
 const START_LINE_STYLE = { top: "20%" };
 /** At most 1336px, against the 1048px of the text above it. */
 const WINDOW_WIDTH_CLASS = "mx-auto w-full max-w-[1400px] px-5 sm:px-8";
+/** The whole window, then the phone with a line of text beside it. */
+const DEMO_LAYOUT: AppDemoLayout = {
+  phoneArea: "flex justify-center gap-[7%] pt-[5%]",
+  phone: "w-[38%] shrink-0 sm:w-[28%] sm:max-w-[350px]",
+  caption:
+    "max-w-[6.8em] self-center pb-[5%] font-display text-lg leading-[1.15] font-medium tracking-[-0.02em] text-balance text-foreground sm:text-3xl lg:text-[42px]",
+};
 const PILL_TRANSITION = { duration: 0.34, ease: [0.22, 0.61, 0.36, 1] as const };
 
 /** The scene pills on the text's left rail, and the app window, which runs wider than the text. */
@@ -75,17 +79,13 @@ export function HeroMockup({ windowRef }: { windowRef: RefObject<HTMLDivElement 
             className="pointer-events-none absolute inset-x-0 h-px"
           />
           <WindowEdge>
-            <BehindPhone player={player}>
-              <DesktopMockup player={player} label={t("landing.mockup.alt")} />
-            </BehindPhone>
-            <PhoneReveal player={player} replayLabel={t("landing.mockup.replay")}>
-              <div className="flex h-full justify-center gap-[7%] pt-[5%]">
-                <RevealCaption className="max-w-[6.8em] self-center pb-[5%] font-display text-lg leading-[1.15] font-medium tracking-[-0.02em] text-balance text-foreground sm:text-3xl lg:text-[42px]">
-                  {t("landing.mockup.onPhone")}
-                </RevealCaption>
-                <PluginPhone className="w-[38%] shrink-0 sm:w-[28%] sm:max-w-[350px]" />
-              </div>
-            </PhoneReveal>
+            <AppDemo
+              player={player}
+              label={t("landing.mockup.alt")}
+              replayLabel={t("landing.mockup.replay")}
+              caption={t("landing.mockup.onPhone")}
+              layout={DEMO_LAYOUT}
+            />
           </WindowEdge>
         </div>
       </div>

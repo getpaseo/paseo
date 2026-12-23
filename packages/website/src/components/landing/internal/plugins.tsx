@@ -2,11 +2,9 @@ import { Await } from "@tanstack/react-router";
 import { Suspense, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  BehindPhone,
+  AppDemo,
+  type AppDemoLayout,
   createMockupPlayer,
-  DesktopMockup,
-  PhoneReveal,
-  PluginPhone,
   usePlayOnScreen,
 } from "~/components/mockup";
 import { QuietLink } from "~/components/quiet-link";
@@ -61,10 +59,19 @@ export function PluginsSection({ plugins }: { plugins: Promise<PluginShowcase | 
 }
 
 /**
- * The app while an agent adds a panel to it: the window's top right corner, where the panel lands.
- * The window grows with the block, so the crop keeps the whole chat beside the panel. On a phone
- * that would be too small to read, so the window stays larger there and the crop favors the panel.
+ * The window's top right corner, where the panel lands. The window grows with the block, so the crop
+ * keeps the whole chat beside the panel. On a phone that would be too small to read, so the window
+ * stays larger there and the crop favors the panel.
  */
+const DEMO_LAYOUT: AppDemoLayout = {
+  desktopArea:
+    "absolute top-5 right-5 left-0 flex justify-end sm:top-8 sm:right-8 lg:top-11 lg:right-11",
+  desktop: "w-[760px] shrink-0 sm:w-[125.5%]",
+  phoneArea: "flex items-start justify-center pt-[8%]",
+  phone: "w-[190px] shrink-0 sm:w-[31%] sm:max-w-[330px]",
+};
+
+/** The app while an agent adds a panel to it. */
 function PluginScene() {
   const { t } = useTranslation();
   const [player] = useState(() => createMockupPlayer("extend", { opensOnMessage: true }));
@@ -77,18 +84,12 @@ function PluginScene() {
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-1/2 h-px"
       />
-      <div className="absolute top-5 right-5 left-0 flex justify-end sm:top-8 sm:right-8 lg:top-11 lg:right-11">
-        <div className="w-[760px] shrink-0 sm:w-[125.5%]">
-          <BehindPhone player={player}>
-            <DesktopMockup player={player} label={t("landing.plugins.pictureLabel")} />
-          </BehindPhone>
-        </div>
-      </div>
-      <PhoneReveal player={player} replayLabel={t("landing.mockup.replay")}>
-        <div className="flex justify-center pt-[8%]">
-          <PluginPhone className="w-[190px] shrink-0 sm:w-[31%] sm:max-w-[330px]" />
-        </div>
-      </PhoneReveal>
+      <AppDemo
+        player={player}
+        label={t("landing.plugins.pictureLabel")}
+        replayLabel={t("landing.mockup.replay")}
+        layout={DEMO_LAYOUT}
+      />
     </Stage>
   );
 }
