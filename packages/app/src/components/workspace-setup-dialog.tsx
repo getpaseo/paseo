@@ -172,6 +172,7 @@ export function WorkspaceSetupDialog() {
   );
   const setHasHydratedWorkspaces = useSessionStore((state) => state.setHasHydratedWorkspaces);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const dismissErrorMessage = useCallback(() => setErrorMessage(null), []);
   const [createdWorkspace, setCreatedWorkspace] = useState<ReturnType<
     typeof normalizeWorkspaceDescriptor
   > | null>(null);
@@ -474,6 +475,7 @@ export function WorkspaceSetupDialog() {
             agentControls={agentControlsWithDisabled}
             inputWrapperStyle={styles.composerInputWrapper}
             error={errorMessage}
+            onDismissError={dismissErrorMessage}
           />
         </KeyboardTranslateView>
       </FileDropZone>

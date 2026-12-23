@@ -568,7 +568,7 @@ function resolveMessageInputPassthroughAction(
   }
 }
 
-interface ComposerProps {
+interface ComposerBaseProps {
   agentId: string;
   serverId: string;
   workspaceId?: string | null;
@@ -642,9 +642,17 @@ interface ComposerProps {
    * `inputMode`.
    */
   editingSession?: ComposerEditingSession;
-  /** Caller-owned submission error rendered in the composer's shared error slot. */
-  error?: string | null;
 }
+
+/**
+ * A caller-owned submission error, rendered in the composer's shared error slot. The caller holds
+ * the message, so it also has to clear it when the user dismisses it.
+ */
+type ComposerExternalErrorProps =
+  | { error?: undefined; onDismissError?: undefined }
+  | { error: string | null; onDismissError: () => void };
+
+type ComposerProps = ComposerBaseProps & ComposerExternalErrorProps;
 
 const StableMessageInput = memo(MessageInput);
 
@@ -958,6 +966,7 @@ function ComposerContentImpl({
   inputMode = "chat",
   editingSession: providedEditingSession,
   error: externalError,
+  onDismissError: dismissExternalError,
   readOnly = false,
   submitLabel,
   placeholder,
@@ -1035,6 +1044,13 @@ function ComposerContentImpl({
     setSendError(null);
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "discard");
   }, [agentId, serverId, setSendError]);
+
+  // A failed create reports the same failure to the caller and to this composer, so one press
+  // clears both.
+  const handleDismissError = useCallback(() => {
+    setSendError(null);
+    dismissExternalError?.();
+  }, [dismissExternalError, setSendError]);
 
   const isCompactFormFactor = useIsCompactFormFactor();
   const { width: viewportWidth } = useViewportSnapshot();
@@ -2323,7 +2339,14 @@ function ComposerContentImpl({
   const sendErrorNode = useMemo(
     () =>
       displayError ? (
-        <Alert variant="error" size="sm" description={displayError} testID="composer-error">
+        <Alert
+          variant="error"
+          size="sm"
+          description={displayError}
+          // Failed startup settings bring their own Retry and Dismiss actions.
+          onDismiss={failedStartupSettings ? undefined : handleDismissError}
+          testID="composer-error"
+        >
           {failedStartupSettings ? (
             <>
               <Button
@@ -2349,6 +2372,7 @@ function ComposerContentImpl({
     [
       displayError,
       failedStartupSettings,
+      handleDismissError,
       handleDismissFailedStartupSettings,
       handleRetryFailedStartupSettings,
       t,

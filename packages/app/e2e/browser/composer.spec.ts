@@ -873,6 +873,38 @@ test.describe("Composer whitespace, fullscreen, and viewport", () => {
     }
   });
 
+  test("a dismissed send error stays gone and the next rejection shows", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-dismiss-error-",
+      title: "Dismiss send error",
+      featureValues: { mockPromptRejections: 2 },
+    });
+    const composerError = page.getByTestId("composer-error").filter({ visible: true });
+    const dismiss = composerError.getByRole("button", { name: "Dismiss", exact: true });
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      await fillComposerDraft(page, "Rejected twice, then accepted.");
+
+      await sendComposerWithButton(page);
+      await expect(composerError).toContainText("Requested mock prompt rejection");
+      await dismiss.click();
+      await expect(composerError).toHaveCount(0);
+      await expectComposerText(page, "Rejected twice, then accepted.");
+
+      await sendComposerWithButton(page);
+      await expect(composerError).toContainText("Requested mock prompt rejection");
+      await dismiss.click();
+      await expect(composerError).toHaveCount(0);
+
+      await sendComposerWithButton(page);
+      await expectComposerText(page, "");
+      await expect(composerError).toHaveCount(0);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("fullscreen submit rejection retains the editable draft and supports retry", async ({
     page,
   }) => {

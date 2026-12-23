@@ -36,7 +36,6 @@ export const test = base.extend<{
     const previous = await client.getDaemonConfig();
     try {
       await writeFile(gate, "hold");
-      await writeFile(failure, "fail");
       await writeFile(
         path.join(plugin.directory, "index.server.ts"),
         `
@@ -65,7 +64,10 @@ export default function contribute(server) {
       await provide({
         release: () => rm(gate, { force: true }),
         // Replacing the command must not expose a truncated, empty file to the hook.
-        fail: () => rename(failure, gate),
+        fail: async () => {
+          await writeFile(failure, "fail");
+          await rename(failure, gate);
+        },
       });
     } finally {
       await rm(gate, { force: true });

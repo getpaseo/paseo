@@ -898,6 +898,7 @@ export function NewWorkspaceScreen({
     worktreeSlug: createNameId(),
   }));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const dismissErrorMessage = useCallback(() => setErrorMessage(null), []);
   const [creationResult, setCreationResult] = useState<
     WorkspaceCreationResult | { workspace: null }
   >({ workspace: null });
@@ -1641,6 +1642,7 @@ export function NewWorkspaceScreen({
       autoFocusKey={launchFocusKey}
       onFocusInput={handleComposerFocusInput}
       error={errorMessage}
+      onDismissError={dismissErrorMessage}
     />
   ) : (
     <Composer
@@ -1676,6 +1678,7 @@ export function NewWorkspaceScreen({
       commandDraft={composerState?.commandDraft}
       agentControls={agentControlsWithDisabled}
       error={errorMessage}
+      onDismissError={dismissErrorMessage}
     />
   );
   return (

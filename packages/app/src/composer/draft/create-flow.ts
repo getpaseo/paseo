@@ -25,6 +25,7 @@ type DraftAgentMachineState<TDraftAgent> =
 
 type DraftAgentMachineEvent<TDraftAgent> =
   | { type: "DRAFT_SET_ERROR"; message: string }
+  | { type: "DISMISS_ERROR" }
   | { type: "SUBMIT"; attempt: CreateAttempt; draftAgent: TDraftAgent }
   | { type: "CREATE_FAILED"; message: string };
 
@@ -42,6 +43,10 @@ function reducer<TDraftAgent>(
         return state;
       }
       return { ...state, errorMessage: event.message };
+    }
+    case "DISMISS_ERROR": {
+      // A remounted view can still be "creating" here while it shows the shared failure.
+      return { tag: "draft", errorMessage: "" };
     }
     case "SUBMIT": {
       return { tag: "creating", attempt: event.attempt, draftAgent: event.draftAgent };
@@ -131,8 +136,8 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   // Remounts can precede model hydration. Rebuild the preview when its inputs
   // arrive, and observe the original request's failure through shared state.
   const machine = useMemo<DraftAgentMachineState<TDraftAgent>>(() => {
-    if (pending?.lifecycle === "abandoned") {
-      return { tag: "draft", errorMessage: pending.errorMessage ?? "" };
+    if (pending?.lifecycle === "abandoned" && pending.errorMessage !== undefined) {
+      return { tag: "draft", errorMessage: pending.errorMessage };
     }
     if (pending?.lifecycle === "active" && localMachine.tag === "draft" && initialAttempt) {
       return prepareCreateAttempt(initialAttempt, buildDraftAgent);
@@ -143,6 +148,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   const setPendingCreateAttempt = useCreateFlowStore((state) => state.setPending);
   const updatePendingAgentId = useCreateFlowStore((state) => state.updateAgentId);
   const markPendingCreateLifecycle = useCreateFlowStore((state) => state.markLifecycle);
+  const dismissPendingCreateError = useCreateFlowStore((state) => state.dismissError);
   const formErrorMessage = machine.tag === "draft" ? machine.errorMessage : "";
   const isSubmitting = machine.tag === "creating";
 
@@ -322,9 +328,15 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
     [isSubmitting, runCreateAttempt, startCreateAttempt],
   );
 
+  const dismissFormError = useCallback(() => {
+    dispatch({ type: "DISMISS_ERROR" });
+    dismissPendingCreateError({ draftId });
+  }, [dismissPendingCreateError, draftId]);
+
   return {
     machine,
     formErrorMessage,
+    dismissFormError,
     isSubmitting,
     draftAgent,
     handleCreateFromInput,

@@ -181,6 +181,41 @@ describe("useDraftAgentCreateFlow", () => {
     expect(requestCount).toBe(2);
   });
 
+  it("keeps a dismissed create failure gone across a remount and shows the next one", async () => {
+    let failure = "Provider unavailable";
+    const renderFlow = () =>
+      renderHook(() =>
+        useDraftAgentCreateFlow({
+          draftId: "draft-dismiss",
+          getPendingServerId: () => "server-1",
+          buildDraftAgent: () => ({}),
+          createRequest: async (): Promise<never> => {
+            throw new Error(failure);
+          },
+          onCreateSuccess: () => undefined,
+        }),
+      );
+    const submit = (flow: ReturnType<typeof renderFlow>) =>
+      act(() =>
+        flow.result.current
+          .handleCreateFromInput({ text: "build this", attachments: [], cwd: "/repo" })
+          .catch(String),
+      );
+
+    const first = renderFlow();
+    await submit(first);
+    expect(first.result.current.formErrorMessage).toBe("Provider unavailable");
+    act(() => first.result.current.dismissFormError());
+    expect(first.result.current.formErrorMessage).toBe("");
+    first.unmount();
+
+    const remounted = renderFlow();
+    expect(remounted.result.current.formErrorMessage).toBe("");
+    failure = "Provider still unavailable";
+    await submit(remounted);
+    expect(remounted.result.current.formErrorMessage).toBe("Provider still unavailable");
+  });
+
   it("allows retrying an empty prompt when the draft still has context attachments", async () => {
     const attachment = {
       kind: "chat_history",

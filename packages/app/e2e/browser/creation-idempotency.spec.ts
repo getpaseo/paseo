@@ -245,6 +245,44 @@ test("an edited agent draft starts after its first start failed", async ({
   await expect(page.getByText(/request_key_conflict/)).toHaveCount(0);
 });
 
+test("a dismissed agent draft error stays gone and the next failure shows", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  const composerError = page.getByTestId("composer-error").filter({ visible: true });
+  await creation.openAgentDraft();
+
+  await startup.fail();
+  await creation.submitPrompt("Start the original task.");
+  await expect(composerError).toContainText("Creation startup failed for test");
+  await composerError.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(composerError).toHaveCount(0);
+
+  await startup.fail();
+  await creation.submitPrompt("Start the edited task.");
+  await expect(composerError).toContainText("Creation startup failed for test");
+});
+
+test("a dismissed New workspace error stays gone and the next failure shows", async ({
+  creation,
+  workspaceProvision,
+  page,
+}) => {
+  const composerError = page.getByTestId("composer-error").filter({ visible: true });
+  await creation.openWorkspaceForm("local");
+
+  await workspaceProvision.fail();
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(composerError).toContainText("Workspace provisioning failed for test");
+  await composerError.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(composerError).toHaveCount(0);
+
+  await workspaceProvision.fail();
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(composerError).toContainText("Workspace provisioning failed for test");
+});
+
 test("editing a failed New workspace submission starts without a request key conflict", async ({
   page,
 }) => {
