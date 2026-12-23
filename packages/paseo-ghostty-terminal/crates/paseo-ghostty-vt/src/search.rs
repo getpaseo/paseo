@@ -1,5 +1,9 @@
 //! Finding text on the screen and in the scrollback. Ghostty keeps the query and
 //! its matches; the painter highlights [`SearchResults::viewport`].
+//!
+//! The work is split so that nobody waits on a long scrollback:
+//! [`Search::results`] reads what is on screen, and [`Search::advance`] takes the
+//! rest a step at a time.
 
 use std::ptr;
 
@@ -55,8 +59,7 @@ impl Drop for SearchHandle {
     }
 }
 
-/// Matching ignores the case of ASCII letters only. Results catch up with output
-/// written since the last call, which reads all new scrollback before returning.
+/// Matching ignores the case of ASCII letters only.
 pub struct Search<'a> {
     pub(crate) terminal: &'a mut Terminal,
 }
@@ -83,9 +86,41 @@ impl Search<'_> {
         present(unsafe { ffi::ghostty_search_select_prev(self.handle()) });
     }
 
+    /// Does one bounded piece of the work left over from [`Search::results`],
+    /// and returns whether there is more. Matches further back are counted as
+    /// the steps reach them.
+    pub fn advance(&mut self) -> bool {
+        let mut status = ffi::GHOSTTY_SEARCH_STATUS_COMPLETE;
+        self.read(SearchData::STATUS, &mut status);
+        match status {
+            ffi::GHOSTTY_SEARCH_STATUS_RUNNING => {
+                // SAFETY: the terminal is exclusively borrowed.
+                expect(unsafe { ffi::ghostty_search_tick(self.handle(), ptr::null_mut()) });
+                true
+            }
+            ffi::GHOSTTY_SEARCH_STATUS_FEED_REQUIRED => {
+                self.feed();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Makes the match that navigation is on the terminal's selection, or
+    /// clears the selection if there is none.
+    pub fn select_text(&mut self) {
+        self.feed();
+        let mut found = ffi::GhosttySelection::default();
+        let found = self
+            .read(SearchData::SELECTED_MATCH, &mut found)
+            .then_some(found);
+        self.terminal.select(found.as_ref());
+    }
+
+    /// Catches up with the screen as it is now and reports what is known. The
+    /// cost does not grow with the scrollback.
     pub fn results(&mut self) -> SearchResults {
-        // SAFETY: the terminal is exclusively borrowed.
-        expect(unsafe { ffi::ghostty_search_run(self.handle()) });
+        self.feed();
         let mut total = 0;
         self.read(SearchData::TOTAL_MATCHES, &mut total);
         let mut index = 0;
@@ -97,6 +132,12 @@ impl Search<'_> {
             selected,
             viewport: self.viewport_spans(),
         }
+    }
+
+    /// Reads the terminal, a bounded amount of it.
+    fn feed(&mut self) {
+        // SAFETY: the terminal is exclusively borrowed.
+        expect(unsafe { ffi::ghostty_search_feed(self.handle()) });
     }
 
     fn viewport_spans(&self) -> Vec<MatchSpan> {

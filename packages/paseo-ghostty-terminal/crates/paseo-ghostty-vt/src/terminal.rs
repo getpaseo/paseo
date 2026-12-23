@@ -188,6 +188,42 @@ pub struct Terminal {
     pub(crate) gesture: Gesture,
 }
 
+/// A row the terminal keeps track of while output moves it.
+struct TrackedRow(ffi::GhosttyTrackedGridRef);
+
+impl TrackedRow {
+    fn top_of_viewport(terminal: &Terminal) -> Option<TrackedRow> {
+        let point = ffi::GhosttyPoint {
+            tag: ffi::GHOSTTY_POINT_TAG_VIEWPORT,
+            value: ffi::GhosttyPointValue {
+                coordinate: ffi::GhosttyPointCoordinate { x: 0, y: 0 },
+            },
+        };
+        let mut row = TrackedRow(ptr::null_mut());
+        // SAFETY: the handle is live.
+        check(unsafe { ffi::ghostty_terminal_grid_ref_track(terminal.raw, point, &mut row.0) })
+            .ok()?;
+        Some(row)
+    }
+
+    /// Rows from the top of the scrollback, or `None` once the row is gone.
+    fn row(&self) -> Option<u64> {
+        let mut point = ffi::GhosttyPointCoordinate::default();
+        // SAFETY: owned here.
+        present(unsafe {
+            ffi::ghostty_tracked_grid_ref_point(self.0, ffi::GHOSTTY_POINT_TAG_SCREEN, &mut point)
+        })
+        .then_some(u64::from(point.y))
+    }
+}
+
+impl Drop for TrackedRow {
+    fn drop(&mut self) {
+        // SAFETY: owned here. NULL is a no-op.
+        unsafe { ffi::ghostty_tracked_grid_ref_free(self.0) };
+    }
+}
+
 // SAFETY: libghostty-vt ties no object to a thread. It asks only that calls on
 // one terminal be serialized, which `&mut self` and the `!Sync` handles give.
 unsafe impl Send for Terminal {}
@@ -241,6 +277,32 @@ impl Terminal {
     pub fn write(&mut self, output: &[u8]) {
         // SAFETY: the slice is valid for the duration of the call.
         unsafe { ffi::ghostty_terminal_vt_write(self.raw, output.as_ptr(), output.len()) };
+    }
+
+    /// Like [`Terminal::write`], but the output does not move what is in view:
+    /// a viewport at the bottom stays on the rows it shows instead of following.
+    /// A scrolled viewport stays put without this.
+    pub fn write_in_place(&mut self, output: &[u8]) {
+        let screen = self.active_screen();
+        let top = self
+            .is_at_bottom()
+            .then(|| TrackedRow::top_of_viewport(self));
+        self.write(output);
+        // A program that changed screens decides what is in view.
+        if screen != self.active_screen() {
+            return;
+        }
+        let row = top.flatten().and_then(|top| top.row());
+        if let Some(row) = row.filter(|row| *row < self.scrollbar().offset) {
+            self.scroll(
+                ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW,
+                ffi::GhosttyTerminalScrollViewportValue { row: row as usize },
+            );
+        }
+    }
+
+    fn active_screen(&self) -> ffi::GhosttyTerminalScreen {
+        self.get(TerminalData::ACTIVE_SCREEN)
     }
 
     /// Resizes the grid, reflowing the primary screen. Ends a render hold.

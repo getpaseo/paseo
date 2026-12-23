@@ -45,6 +45,7 @@ the program has set.
 | Pasted text     | `Terminal::encode_paste`                                 |
 | A focus change  | `Terminal::encode_focus`                                 |
 | A find query    | `Terminal::search`, then paint `SearchResults::viewport` |
+| More history    | `Search::advance` until it returns false                 |
 | A pointer drag  | `Terminal::selection`, then paint `Row::selection`       |
 | A copy shortcut | `Terminal::selection`, then `Selection::text`            |
 
@@ -76,6 +77,16 @@ the program has set.
   terminal sends rather than Ghostty's CSI u.
 - The wheel scrolls the history on the normal screen, goes to the program when it tracks the mouse,
   and becomes arrow keys on the alternate screen. Shift keeps it from the program.
+
+### Find
+
+- `search` starts a search or moves through its matches and `clearSearch` ends it. `onSearchResult`
+  reports how many there are, which is current counting from the oldest, and where that one ends on
+  screen.
+- A searched session has a thread of its own. It holds the session's lock for one bounded step of
+  the history at a time, and after output it looks again at most every 50 ms.
+- While something matches, output leaves the rows in view where they are, at the bottom too.
+- Matches are outlined in the theme's yellow. The current one is outlined in blue and selected.
 
 ### Input methods and dead keys
 
@@ -168,6 +179,6 @@ than reading a wrong offset.
 - Kitty graphics are disabled.
 - Option is Alt on macOS. When Option typed a symbol, the host lists Alt in
   `KeyEvent::consumed_mods`.
-- Search ignores the case of ASCII letters only.
+- Search ignores the case of ASCII letters only, and has no regular expression or case options.
 - Selecting a match, or a drag past the top or bottom edge, scrolls the viewport.
 - A highlighted range takes in a cell when the cell's first column is inside it.

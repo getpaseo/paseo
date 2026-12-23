@@ -76,4 +76,26 @@ const LINES = [
 
 const OUTPUT = `${CSI}?25l${LINES.join("\r\n")}`;
 
-module.exports = { CSI, DARK, LIGHT, LINES, OUTPUT, GRADIENT_CELLS, gradient };
+// A 20x5 terminal to search for "needle": one match in the scrollback, one after
+// wide characters, and one that wraps.
+const FIND_GRID = { cols: 20, rows: 5 };
+const FIND_OUTPUT = `${CSI}?25l${[
+  "needle up here",
+  ...Array.from({ length: 6 }, () => "-"),
+  "日本needle ok",
+  "plain",
+  "0123456789012345 needle",
+  "$ ",
+].join("\r\n")}`;
+
+module.exports = {
+  CSI,
+  DARK,
+  LIGHT,
+  LINES,
+  OUTPUT,
+  GRADIENT_CELLS,
+  gradient,
+  FIND_GRID,
+  FIND_OUTPUT,
+};

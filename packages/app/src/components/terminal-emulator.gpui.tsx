@@ -36,6 +36,12 @@ const terminal: GhosttyTerminalNative = {
     const subscription = native.onInputModeChange(listener);
     return () => subscription.remove();
   },
+  search: (id, query, step) => native.search(id, query, step),
+  clearSearch: (id) => native.clearSearch(id),
+  onSearchResult: (listener) => {
+    const subscription = native.onSearchResult(listener);
+    return () => subscription.remove();
+  },
 };
 
 function GhosttySurface({
@@ -43,6 +49,7 @@ function GhosttySurface({
   onInput,
   onGridResize,
   onSelectionChange,
+  onViewResize,
   ...props
 }: GhosttySurfaceProps) {
   const view = useRef<ElementRef<typeof GhosttyTerminalView>>(null);
@@ -76,6 +83,11 @@ function GhosttySurface({
     [onSelectionChange],
   );
 
+  const handleLayout = useCallback<NonNullable<NativeProps["onLayout"]>>(
+    ({ nativeEvent: { layout } }) => onViewResize({ width: layout.width, height: layout.height }),
+    [onViewResize],
+  );
+
   return (
     <GhosttyTerminalView
       {...props}
@@ -83,6 +95,7 @@ function GhosttySurface({
       onTerminalInput={handleInput}
       onTerminalResize={handleResize}
       onTerminalSelectionChange={handleSelectionChange}
+      onLayout={handleLayout}
     />
   );
 }
