@@ -4093,6 +4093,12 @@ export const en = {
           errorMessage: "Unable to remove host",
           localErrorMessage: "Unable to remove localhost connection",
         },
+        leave: {
+          title: "Leave host",
+          hint: "Revokes this device's access and removes its saved connections",
+          confirmMessage:
+            "Leave {{name}}? This revokes this device's access and deletes its saved connections.",
+        },
       },
     },
     providers: {

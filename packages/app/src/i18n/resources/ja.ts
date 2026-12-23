@@ -3964,6 +3964,12 @@ export const ja: TranslationResources = {
           errorMessage: "ホストを削除できません",
           localErrorMessage: "localhost接続を削除できません",
         },
+        leave: {
+          title: "ホストから退出",
+          hint: "このデバイスのアクセス権を取り消し、保存された接続を削除します",
+          confirmMessage:
+            "{{name}}から退出しますか？このデバイスのアクセス権が取り消され、保存された接続が削除されます。",
+        },
       },
     },
     providers: {

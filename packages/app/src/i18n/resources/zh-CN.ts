@@ -3929,6 +3929,11 @@ export const zhCN: TranslationResources = {
           errorMessage: "无法移除主机",
           localErrorMessage: "无法移除 localhost 连接",
         },
+        leave: {
+          title: "退出主机",
+          hint: "撤销此设备的访问权限并移除已保存连接",
+          confirmMessage: "退出 {{name}}？这会撤销此设备的访问权限并删除已保存连接。",
+        },
       },
     },
     providers: {

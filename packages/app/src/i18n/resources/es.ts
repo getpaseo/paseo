@@ -4000,6 +4000,12 @@ export const es: TranslationResources = {
           errorMessage: "No se puede eliminar el host",
           localErrorMessage: "Unable to remove localhost connection",
         },
+        leave: {
+          title: "Salir del host",
+          hint: "Revoca el acceso de este dispositivo y elimina las conexiones guardadas del host",
+          confirmMessage:
+            "¿Salir de {{name}}? Esto revocará el acceso de este dispositivo y eliminará sus conexiones guardadas.",
+        },
       },
     },
     providers: {
