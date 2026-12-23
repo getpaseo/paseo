@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { messageOf } from "@/utils/message-of";
@@ -64,6 +64,15 @@ export interface AccountDirectories {
    * which opens with the first and closes with the last.
    */
   subscribe(key: DirectoryKey, source: DirectorySource, onChange: () => void): () => void;
+  /**
+   * Watches like `subscribe` and hands over every snapshot as it arrives, starting with the one
+   * already read. For a reader that compares one snapshot with the next and must not miss any.
+   */
+  follow(
+    key: DirectoryKey,
+    source: DirectorySource,
+    listener: (snapshot: AccessAccountsSnapshot) => void,
+  ): () => void;
   /** What has arrived for this connection, null until it does and once nobody watches it. */
   read(key: DirectoryKey): Directory | null;
 }
@@ -78,42 +87,59 @@ const keyOf = (key: DirectoryKey) => `${key.serverId}\0${key.epoch}`;
 
 export function createAccountDirectories(): AccountDirectories {
   const entries = new Map<string, Entry>();
-  return {
-    subscribe(key, source, onChange) {
-      const id = keyOf(key);
-      let entry = entries.get(id);
-      if (!entry) {
-        const created: Entry = { directory: null, listeners: new Set(), stop: () => {} };
-        entries.set(id, created);
-        created.stop = watchDirectory(source, key.epoch, (next) => {
-          created.directory = next;
-          for (const listener of created.listeners) listener();
-        });
-        entry = created;
-      }
-      const watcher = entry;
-      watcher.listeners.add(onChange);
-      return () => {
-        watcher.listeners.delete(onChange);
-        if (watcher.listeners.size > 0) return;
-        watcher.stop();
-        entries.delete(id);
-      };
-    },
-    read: (key) => entries.get(keyOf(key))?.directory ?? null,
+
+  const subscribe: AccountDirectories["subscribe"] = (key, source, onChange) => {
+    const id = keyOf(key);
+    let entry = entries.get(id);
+    if (!entry) {
+      const created: Entry = { directory: null, listeners: new Set(), stop: () => {} };
+      entries.set(id, created);
+      created.stop = watchDirectory(source, key.epoch, (next) => {
+        created.directory = next;
+        for (const listener of created.listeners) listener();
+      });
+      entry = created;
+    }
+    const watcher = entry;
+    watcher.listeners.add(onChange);
+    return () => {
+      watcher.listeners.delete(onChange);
+      if (watcher.listeners.size > 0) return;
+      watcher.stop();
+      entries.delete(id);
+    };
   };
+
+  const read: AccountDirectories["read"] = (key) => entries.get(keyOf(key))?.directory ?? null;
+
+  const follow: AccountDirectories["follow"] = (key, source, listener) => {
+    const deliver = () => {
+      const snapshot = read(key)?.snapshot;
+      if (snapshot) listener(snapshot);
+    };
+    const stop = subscribe(key, source, deliver);
+    deliver();
+    return stop;
+  };
+
+  return { subscribe, follow, read };
 }
 
 const directories = createAccountDirectories();
+
+function useDirectoryConnection(serverId: string) {
+  const client = useHostRuntimeClient(serverId);
+  const epoch = useHostRuntimeSnapshot(serverId)?.connectionEpoch ?? 0;
+  const key = useMemo(() => ({ serverId, epoch }), [serverId, epoch]);
+  return { client, key };
+}
 
 /**
  * The accounts directory of a host, shared by every reader on this connection: Devices and every
  * chat read one stream. With `enabled` false (a host without accounts) nothing is opened.
  */
 export function useAccountDirectory(serverId: string, enabled: boolean): Directory | null {
-  const client = useHostRuntimeClient(serverId);
-  const epoch = useHostRuntimeSnapshot(serverId)?.connectionEpoch ?? 0;
-  const key = useMemo(() => ({ serverId, epoch }), [serverId, epoch]);
+  const { client, key } = useDirectoryConnection(serverId);
   const subscribe = useMemo(() => {
     if (!enabled || !client) return () => () => {};
     return (onChange: () => void) => directories.subscribe(key, client, onChange);
@@ -123,4 +149,19 @@ export function useAccountDirectory(serverId: string, enabled: boolean): Directo
     [client, enabled, key],
   );
   return useSyncExternalStore(subscribe, read, read);
+}
+
+/**
+ * Hands `listener` every snapshot of a host's directory, whether or not React rendered between two
+ * of them. Only for a host with accounts, and `listener` must keep its identity.
+ */
+export function useFollowAccountDirectory(
+  serverId: string,
+  listener: (snapshot: AccessAccountsSnapshot) => void,
+): void {
+  const { client, key } = useDirectoryConnection(serverId);
+  useEffect(() => {
+    if (!client) return;
+    return directories.follow(key, client, listener);
+  }, [client, key, listener]);
 }
