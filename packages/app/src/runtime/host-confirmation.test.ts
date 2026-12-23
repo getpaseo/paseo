@@ -8,14 +8,15 @@ describe("HostConfirmations for an opened direct link", () => {
     const confirmations = new HostConfirmations();
     const answered = confirmations.confirmDirectLogin(savedHost, "192.168.1.20:6767");
 
-    expect(confirmations.getPending()).toEqual({
-      id: 1,
+    const pending = confirmations.getPending();
+    expect(pending).toEqual({
+      id: expect.any(Number),
       kind: "replaceLogin",
       serverId: "srv_saved",
       savedLabel: "MacBook Pro",
       directEndpoint: "192.168.1.20:6767",
     });
-    confirmations.answer(1, true);
+    confirmations.answer(pending!.id, true);
 
     await expect(answered).resolves.toBe(true);
   });
