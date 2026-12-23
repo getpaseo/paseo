@@ -71,6 +71,40 @@ export function askHostRemoval(
   return plan && { plan, hostLabel, revokesAccess, leaves };
 }
 
+/** What one host's removal shows: its row, and the question when that is open. */
+export interface ShownHostRemoval extends Omit<HostRemovalDecision, "plan"> {
+  /** The question open about this host, or null when the user has not asked. */
+  question: AskedHostRemoval | null;
+  hostLabel: string;
+  /** False while the desktop cannot say what removing this host would do. */
+  canAsk: boolean;
+  isAsking: boolean;
+}
+
+/**
+ * An open question about this host keeps showing what the user was told, whatever `decision` has
+ * become since. One about another host is not this one's.
+ */
+export function showHostRemoval(
+  asked: AskedHostRemoval | null,
+  host: { serverId: string; label: string },
+  decision: HostRemovalDecision,
+): ShownHostRemoval {
+  const question = asked?.plan.serverId === host.serverId.trim() ? asked : null;
+  return {
+    question,
+    hostLabel: question?.hostLabel ?? host.label,
+    isLocalDaemon: question?.plan.isLocalDaemon ?? decision.isLocalDaemon,
+    stopsOwnedDaemon: question?.plan.stopsOwnedDaemon ?? decision.stopsOwnedDaemon,
+    revokesAccess: question?.revokesAccess ?? decision.revokesAccess,
+    leaves: question?.leaves ?? decision.leaves,
+    // An open question stays on screen whatever the desktop reads next.
+    canOfferInRefusal: question !== null || decision.canOfferInRefusal,
+    canAsk: decision.plan !== null,
+    isAsking: question !== null,
+  };
+}
+
 export interface HostRemovalEffects {
   removeHost(serverId: string): Promise<void>;
   /** Whether the desktop app keeps its own daemon running. */

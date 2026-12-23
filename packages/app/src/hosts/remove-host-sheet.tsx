@@ -16,7 +16,8 @@ import {
   askHostRemoval,
   createHostRemovalPrompt,
   decideHostRemoval,
-  type HostRemovalDecision,
+  showHostRemoval,
+  type ShownHostRemoval,
 } from "@/hosts/remove-host";
 import { useHostMutations, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -24,12 +25,7 @@ import { buildSettingsSectionRoute } from "@/utils/host-routes";
 
 const FLEX_1_STYLE = { flex: 1 };
 
-interface HostRemoval extends Omit<HostRemovalDecision, "plan"> {
-  /** The host's name, as it was when the user was asked. */
-  hostLabel: string;
-  /** False while the desktop cannot say what removing this host would do. */
-  canAsk: boolean;
-  isAsking: boolean;
+interface HostRemoval extends Omit<ShownHostRemoval, "question"> {
   isRemoving: boolean;
   ask(): void;
   dismiss(): void;
@@ -63,8 +59,8 @@ export function useHostRemoval(
   const decision = decideHostRemoval({ serverId, localDaemon, isOnline, credentialId });
   const [prompt] = useState(createHostRemovalPrompt);
   const { asked, isRemoving } = useStore(prompt.store);
-  // A question about another host is not this one's, and is withdrawn unless it is being done.
-  const question = asked?.plan.serverId === serverId ? asked : null;
+  const { question, ...shown } = showHostRemoval(asked, host, decision);
+  // A question left on another host is withdrawn, unless it is being done.
   useEffect(() => () => prompt.dismiss(), [prompt, serverId]);
 
   const ask = () => prompt.ask(askHostRemoval(decision, host.label));
@@ -95,15 +91,7 @@ export function useHostRemoval(
   }, [onRemoved, prompt, queryClient, question, removeHost, t, updateSettings]);
 
   return {
-    hostLabel: question?.hostLabel ?? host.label,
-    isLocalDaemon: question?.plan.isLocalDaemon ?? decision.isLocalDaemon,
-    stopsOwnedDaemon: question?.plan.stopsOwnedDaemon ?? decision.stopsOwnedDaemon,
-    revokesAccess: question?.revokesAccess ?? decision.revokesAccess,
-    leaves: question?.leaves ?? decision.leaves,
-    // An open question stays on screen whatever the desktop reads next.
-    canOfferInRefusal: question !== null || decision.canOfferInRefusal,
-    canAsk: decision.plan !== null,
-    isAsking: question !== null,
+    ...shown,
     isRemoving,
     ask,
     dismiss: prompt.dismiss,

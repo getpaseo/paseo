@@ -4,6 +4,7 @@ import {
   createHostRemovalPrompt,
   decideHostRemoval,
   removeHostFromDevice,
+  showHostRemoval,
   type HostRemovalEffects,
   type HostRemovalInput,
 } from "./remove-host";
@@ -12,13 +13,13 @@ type Step = keyof HostRemovalEffects | "manage" | "unmanage";
 
 /** A desktop whose steps can be made to fail, recording the ones that happened. */
 function createDesktop(failing: Step[] = []) {
-  const done: Step[] = [];
-  async function run(step: Step): Promise<void> {
+  const done: string[] = [];
+  async function run(step: Step, record: string = step): Promise<void> {
     if (failing.includes(step)) throw new Error(`${step} failed`);
-    done.push(step);
+    done.push(record);
   }
   const effects: HostRemovalEffects = {
-    removeHost: () => run("removeHost"),
+    removeHost: (serverId) => run("removeHost", `removeHost ${serverId}`),
     setDaemonManagement: (enabled) => run(enabled ? "manage" : "unmanage"),
     startDaemon: () => run("startDaemon"),
     stopDaemon: () => run("stopDaemon"),
@@ -35,7 +36,7 @@ describe("removeHostFromDevice", () => {
 
     await removeHostFromDevice(remoteHost, desktop.effects);
 
-    expect(desktop.done).toEqual(["removeHost"]);
+    expect(desktop.done).toEqual(["removeHost srv_studio"]);
   });
 
   it("stops managing its own daemon even when it has no daemon to stop", async () => {
@@ -43,7 +44,7 @@ describe("removeHostFromDevice", () => {
 
     await removeHostFromDevice({ ...ownDaemon, stopsOwnedDaemon: false }, desktop.effects);
 
-    expect(desktop.done).toEqual(["unmanage", "removeHost"]);
+    expect(desktop.done).toEqual(["unmanage", "removeHost srv_mine"]);
   });
 
   it("stops managing and stops the desktop's own daemon before removing it", async () => {
@@ -51,7 +52,7 @@ describe("removeHostFromDevice", () => {
 
     await removeHostFromDevice(ownDaemon, desktop.effects);
 
-    expect(desktop.done).toEqual(["unmanage", "stopDaemon", "removeHost"]);
+    expect(desktop.done).toEqual(["unmanage", "stopDaemon", "removeHost srv_mine"]);
   });
 
   it("restarts and manages the daemon again when the removal fails", async () => {
@@ -217,7 +218,7 @@ describe("createHostRemovalPrompt", () => {
       leaves: false,
     });
     await expect(prompt.confirm(desktop.effects)).resolves.toBe(true);
-    expect(desktop.done).toEqual(["unmanage", "removeHost"]);
+    expect(desktop.done).toEqual(["unmanage", "removeHost srv_mine"]);
     expect(prompt.store.getState()).toEqual({ asked: null, isRemoving: false });
   });
 
@@ -237,7 +238,7 @@ describe("createHostRemovalPrompt", () => {
     finishStopping();
 
     await expect(first).resolves.toBe(true);
-    expect(desktop.done).toEqual(["unmanage", "removeHost"]);
+    expect(desktop.done).toEqual(["unmanage", "removeHost srv_mine"]);
   });
 
   it("keeps asking when the removal fails", async () => {
@@ -248,5 +249,60 @@ describe("createHostRemovalPrompt", () => {
     await expect(prompt.confirm(desktop.effects)).rejects.toThrow("removeHost failed");
 
     expect(prompt.store.getState()).toEqual({ asked: askedRemoteHost, isRemoving: false });
+  });
+});
+
+describe("showHostRemoval", () => {
+  const offline = { isOnline: false, credentialId: null };
+
+  it("keeps what it asked about this host, and shows it on no other", async () => {
+    const desktop = createDesktop();
+    const prompt = createHostRemovalPrompt();
+    const thisMac = { serverId: "srv_mine", label: "This Mac" };
+    prompt.ask(askHostRemoval(decide(thisMac.serverId, reading(true), signedIn), thisMac.label));
+    const { asked } = prompt.store.getState();
+
+    // The host is renamed, the daemon stops and the connection drops.
+    const renamed = { ...thisMac, label: "Renamed" };
+    const changed = decide(thisMac.serverId, reading(false), offline);
+    expect(showHostRemoval(asked, renamed, changed)).toMatchObject({
+      isAsking: true,
+      hostLabel: "This Mac",
+      stopsOwnedDaemon: true,
+      revokesAccess: true,
+      leaves: false,
+    });
+
+    const studio = { serverId: "srv_studio", label: "Studio" };
+    const elsewhere = decide(studio.serverId, reading(false), offline);
+    expect(showHostRemoval(asked, studio, elsewhere)).toMatchObject({
+      question: null,
+      isAsking: false,
+      hostLabel: "Studio",
+      stopsOwnedDaemon: false,
+      revokesAccess: false,
+    });
+
+    await prompt.confirm(desktop.effects);
+    expect(desktop.done).toEqual(["unmanage", "stopDaemon", "removeHost srv_mine"]);
+  });
+
+  it("keeps a refused host's question open when the desktop can no longer read its daemon", async () => {
+    const desktop = createDesktop();
+    const prompt = createHostRemovalPrompt();
+    const studio = { serverId: "srv_studio", label: "Studio" };
+    prompt.ask(askHostRemoval(decide(studio.serverId, reading(true), signedIn), studio.label));
+    const { asked } = prompt.store.getState();
+
+    const unreadable = decide(studio.serverId, { status: "error" }, offline);
+    expect(showHostRemoval(asked, studio, unreadable)).toMatchObject({
+      isAsking: true,
+      canOfferInRefusal: true,
+      revokesAccess: true,
+      leaves: true,
+    });
+
+    await prompt.confirm(desktop.effects);
+    expect(desktop.done).toEqual(["removeHost srv_studio"]);
   });
 });
