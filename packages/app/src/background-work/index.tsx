@@ -1,3 +1,4 @@
+import { useWorkspaceSwitchSubscription } from "@/mobile-panels/switch-cover";
 import { useCallback, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -30,8 +31,9 @@ export function BackgroundWorkTrack({
   bucket: "running" | "waiting" | null;
 }) {
   const { t } = useTranslation();
+  const subscribe = useWorkspaceSwitchSubscription(model.subscribe);
   const { items, status, stops } = useSyncExternalStore(
-    model.subscribe,
+    subscribe,
     model.getSnapshot,
     model.getSnapshot,
   );

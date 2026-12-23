@@ -1,3 +1,4 @@
+import { useReadyAfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { useCallback, useMemo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -82,9 +83,10 @@ export function useProvidersSnapshot(
   const retainedPanelActive = useRetainedPanelActive();
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId ?? "");
-  const enabled = (options.enabled ?? true) && retainedPanelActive;
-  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const cwd = normalizeProvidersSnapshotCwd(options.cwd);
+  const settled = useReadyAfterWorkspaceSwitch(cwd ?? undefined);
+  const enabled = (options.enabled ?? true) && retainedPanelActive && settled;
+  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const supportsSnapshot = useSessionStore(
     (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.providersSnapshot === true,
   );

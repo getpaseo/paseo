@@ -30,10 +30,18 @@ export function useScriptStatusDemand(
   { serverId, workspaceId }: WorkspaceRef,
   isFocused: boolean,
 ): void {
+  const runAfterSwitch = useRunAfterWorkspaceSwitch();
   useEffect(() => {
     if (!isFocused) return;
-    return getHostRuntimeStore().acquireScriptStatusDemand(serverId, workspaceId);
-  }, [isFocused, serverId, workspaceId]);
+    let release: (() => void) | undefined;
+    const cancel = runAfterSwitch(() => {
+      release = getHostRuntimeStore().acquireScriptStatusDemand(serverId, workspaceId);
+    });
+    return () => {
+      cancel();
+      release?.();
+    };
+  }, [isFocused, serverId, workspaceId, runAfterSwitch]);
 }
 
 export function usePrefetchWorkspaceProviders(

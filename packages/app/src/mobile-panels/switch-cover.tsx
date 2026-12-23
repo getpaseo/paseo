@@ -315,15 +315,20 @@ export function AfterWorkspaceSwitch({
   needed?: boolean;
   children: ReactNode;
 }) {
+  const settled = useReadyAfterWorkspaceSwitch();
+  return settled || needed ? children : null;
+}
+
+/** Once a resource is needed, keep it live even if the focused tab changes before reveal. */
+export function useReadyAfterWorkspaceSwitch(key?: string, needed = false): boolean {
   const subscribe = useSubscribeToWorkspaceSwitchActivity();
   const getIsActive = useGetIsWorkspaceSwitchActive();
-  const settledRef = useRef(false);
-  const getSettled = useCallback(() => {
-    settledRef.current ||= !getIsActive();
-    return settledRef.current;
-  }, [getIsActive]);
-  const settled = useSyncExternalStore(subscribe, getSettled, getSettled);
-  return settled || needed ? children : null;
+  const readiness = useMemo(() => ({ key, ready: false }), [key]);
+  const read = useCallback(() => {
+    readiness.ready ||= needed || !getIsActive();
+    return readiness.ready;
+  }, [getIsActive, needed, readiness]);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /**
@@ -348,6 +353,32 @@ export function useRunAfterWorkspaceSwitch(): (work: () => void) => () => void {
       return stop;
     },
     [subscribe, getIsActive],
+  );
+}
+
+/** Delay both ends of a host observation until reveal. Stop notifying the old view immediately. */
+export function useWorkspaceSwitchSubscription(subscribe: (notify: () => void) => () => void) {
+  const runAfterSwitch = useRunAfterWorkspaceSwitch();
+  const isSwitching = useGetIsWorkspaceSwitchActive();
+  return useCallback(
+    (notify: () => void) => {
+      let live = true;
+      let stop: (() => void) | undefined;
+      const deferred = isSwitching();
+      const cancel = runAfterSwitch(() => {
+        stop = subscribe(() => {
+          if (live) notify();
+        });
+        // The store may have changed since useSyncExternalStore checked it at commit.
+        if (deferred) notify();
+      });
+      return () => {
+        live = false;
+        cancel();
+        if (stop) runAfterSwitch(stop);
+      };
+    },
+    [subscribe, isSwitching, runAfterSwitch],
   );
 }
 

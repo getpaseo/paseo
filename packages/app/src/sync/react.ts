@@ -1,3 +1,4 @@
+import { useWorkspaceSwitchSubscription } from "@/mobile-panels/switch-cover";
 import type {
   CollectionState,
   SyncCollectionDescriptor,
@@ -49,7 +50,9 @@ interface ActivatableStore {
 export function useActivatedStore<Store extends ActivatableStore>(
   key: string,
   create: (active: boolean) => Store,
-  options: Pick<UseSyncOptions, "enabled" | "pauseWhenHidden"> = {},
+  options: Pick<UseSyncOptions, "enabled" | "pauseWhenHidden"> & {
+    deferDuringSwitch?: boolean;
+  } = {},
 ): { store: Store; snapshot: ReturnType<Store["getSnapshot"]> } {
   const panelActive = useRetainedPanelActive();
   const active = (options.enabled ?? true) && (panelActive || options.pauseWhenHidden === false);
@@ -60,7 +63,12 @@ export function useActivatedStore<Store extends ActivatableStore>(
     store.setActive(active);
   }, [store, active]);
   const getSnapshot = store.getSnapshot as () => ReturnType<Store["getSnapshot"]>;
-  const snapshot = useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+  const deferred = useWorkspaceSwitchSubscription(store.subscribe);
+  const snapshot = useSyncExternalStore(
+    options.deferDuringSwitch ? deferred : store.subscribe,
+    getSnapshot,
+    getSnapshot,
+  );
   return { store, snapshot };
 }
 

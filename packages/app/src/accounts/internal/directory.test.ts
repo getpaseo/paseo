@@ -68,7 +68,7 @@ describe("watchDirectory", () => {
 });
 
 describe("createAccountDirectories", () => {
-  it("serves every watcher of one connection from a single stream", () => {
+  it("serves every watcher of one connection from a single stream", async () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
     const key = { serverId: "host", epoch: 1 };
@@ -91,11 +91,12 @@ describe("createAccountDirectories", () => {
     expect(devicesChanged).toEqual(["d"]);
 
     stopChat();
+    await Promise.resolve();
     expect(host.streams[0].released).toBe(true);
     expect(directories.read(key)).toBeNull();
   });
 
-  it("hands a follower every answer in turn, starting with the one already read", () => {
+  it("hands a follower every answer in turn, starting with the one already read", async () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
     const key = { serverId: "host", epoch: 1 };
@@ -113,15 +114,34 @@ describe("createAccountDirectories", () => {
     expect(seen).toEqual(["a", "b", "c"]);
     stop();
     stopReader();
+    await Promise.resolve();
     expect(stream.released).toBe(true);
   });
 
-  it("opens a new stream when the last watcher left and another arrives", () => {
+  it("keeps the live directory when one chat replaces another in the same commit", async () => {
+    const host = createFakeHost();
+    const directories = createAccountDirectories();
+    const key = { serverId: "host", epoch: 1 };
+    const leave = directories.subscribe(key, host.source, () => {});
+    host.streams[0].send([account("a")]);
+    leave();
+    const close = directories.subscribe(key, host.source, () => {});
+    await Promise.resolve();
+    expect(host.streams).toHaveLength(1);
+    expect(host.streams[0].released).toBe(false);
+    expect(directories.read(key)?.snapshot?.accounts).toEqual([account("a")]);
+    close();
+    await Promise.resolve();
+    expect(host.streams[0].released).toBe(true);
+  });
+
+  it("opens a new stream when the last watcher left and another arrives", async () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
     const key = { serverId: "host", epoch: 1 };
 
     directories.subscribe(key, host.source, () => {})();
+    await Promise.resolve();
     directories.subscribe(key, host.source, () => {});
 
     expect(host.streams).toHaveLength(2);

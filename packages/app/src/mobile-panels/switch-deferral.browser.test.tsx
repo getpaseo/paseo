@@ -1,3 +1,5 @@
+import { useDictation } from "@/hooks/use-dictation";
+import { mountServerDataPushRouter } from "@/data/push-router";
 import { CommandCenterProvider, useCommandCenterContributions } from "@/command-center/provider";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
 import { createCoreRegistries } from "@/core-actions";
@@ -11,7 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
-import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
+import { AfterWorkspaceSwitch, useWorkspaceSwitchSubscription } from "@/mobile-panels/switch-cover";
 import { ToastProvider } from "@/contexts/toast-context";
 import { queryClient } from "@/data/query-client";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
@@ -114,7 +116,7 @@ async function connectRecordingHost() {
       ],
     ]),
   );
-  return { asked };
+  return { asked, client };
 }
 
 function openTab(kind: "agent" | "terminal") {
@@ -147,11 +149,11 @@ function Screen() {
   );
 }
 
-function Workspace() {
-  const model = useMemo(() => createTestWorkspaceScreenModel(WORKSPACE), []);
+function Workspace({ workspace = WORKSPACE }) {
+  const model = useMemo(() => createTestWorkspaceScreenModel(workspace), [workspace]);
   return (
     <ToastProvider>
-      <WorkspaceProvider workspace={WORKSPACE}>
+      <WorkspaceProvider workspace={workspace}>
         <WorkspaceScreenModelProvider model={model}>
           <Screen />
         </WorkspaceScreenModelProvider>
@@ -251,6 +253,53 @@ describe("AfterWorkspaceSwitch", () => {
 
 describe("host reads during a switch", () => {
   const all = ["checkout", "providers", "terminals"];
+
+  it("opens terminal updates only after chat reveal and releases them on exit", async () => {
+    const { client } = await connectRecordingHost();
+    const events: string[] = [];
+    const stop = mountServerDataPushRouter({
+      serverId: SERVER_ID,
+      queryClient,
+      client: {
+        observeEvents: client.observeEvents,
+        observeDiff: client.observeDiff,
+        getProvidersSnapshot: client.getProvidersSnapshot,
+        observeTerminals({ workspaceId }) {
+          events.push("open " + workspaceId);
+          return {
+            subscriptionId: "terminals",
+            ready: new Promise(() => {}),
+            subscribe: () => () => {},
+            release: async () => {
+              events.push("close");
+            },
+          };
+        },
+      },
+    });
+    try {
+      openTab("agent");
+      const view = await mount();
+      await view.render(<Workspace workspace={workspaceRef(SERVER_ID, "previous")} />);
+      await view.startSwitch();
+      await view.render(<Workspace />);
+      expect(events).toEqual([]);
+      await view.reveal();
+      expect(events).toEqual(["open ws-1"]);
+      await view.render(null);
+      expect(events).toEqual(["open ws-1", "close"]);
+      // On a first visit the screen can mount before it knows which tab to show.
+      events.length = 0;
+      useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
+      await view.startSwitch();
+      await view.render(<Workspace />);
+      act(() => openTab("agent"));
+      await view.reveal();
+      expect(events).toEqual(["open ws-1"]);
+    } finally {
+      stop();
+    }
+  });
 
   it("holds a chat's terminal and provider reads until the reveal", async () => {
     const host = await connectRecordingHost();
@@ -356,4 +405,72 @@ it("publishes the destination's file search action after reveal", async () => {
   expect(container?.textContent).toBe("none");
   await view.reveal();
   expect(container?.textContent).toBe("files");
+});
+
+it("switches the idle dictation target in one commit", async () => {
+  const view = await mount();
+  const commits: string[] = [];
+  function Editor({ targetKey }: { targetKey: string }) {
+    const { status } = useDictation({ targetKey, client: null, onTranscript: () => {} });
+    return <span>{status.kind}</span>;
+  }
+  const recordCommit = recordPhases(commits);
+  const editor = (target: string) => (
+    <React.Profiler id="editor" onRender={recordCommit}>
+      <Editor targetKey={target} />
+    </React.Profiler>
+  );
+  await view.render(editor("first"));
+  commits.length = 0;
+  await view.render(editor("second"));
+  expect(container?.textContent).toBe("idle");
+  expect(commits).toEqual(["update"]);
+});
+
+function recordPhases(commits: string[]): React.ProfilerOnRenderCallback {
+  return (_, phase) => commits.push(phase);
+}
+
+it("hands live updates to the final destination and skips abandoned subscriptions", async () => {
+  const events: string[] = [];
+  function source(id: string) {
+    let value = "empty";
+    const listeners = new Set<() => void>();
+    return {
+      read: () => value,
+      publish(next: string) {
+        value = next;
+        for (const listener of listeners) listener();
+      },
+      subscribe(notify: () => void) {
+        events.push("open " + id);
+        listeners.add(notify);
+        return () => {
+          events.push("close " + id);
+          listeners.delete(notify);
+        };
+      },
+    };
+  }
+  function Track({ store }: { store: ReturnType<typeof source> }) {
+    const subscribe = useWorkspaceSwitchSubscription(store.subscribe);
+    return <span>{React.useSyncExternalStore(subscribe, store.read)}</span>;
+  }
+  const view = await mount();
+  const first = source("first");
+  const last = source("last");
+  await view.render(<Track store={first} />);
+  await view.startSwitch();
+  await view.render(<Track store={source("skipped")} />);
+  await view.render(<Track store={last} />);
+  first.publish("old");
+  last.publish("ready");
+  expect(events).toEqual(["open first"]);
+  await view.reveal();
+  expect(events).toEqual(["open first", "close first", "open last"]);
+  expect(container?.textContent).toBe("ready");
+  act(() => last.publish("updated"));
+  expect(container?.textContent).toBe("updated");
+  await view.render(null);
+  expect(events.at(-1)).toBe("close last");
 });

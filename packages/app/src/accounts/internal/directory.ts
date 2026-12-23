@@ -61,7 +61,7 @@ export interface DirectoryKey {
 export interface AccountDirectories {
   /**
    * Watches one connection's directory. Every watcher of the same connection shares one stream,
-   * which opens with the first and closes with the last.
+   * which closes if no reader remains after the current commit.
    */
   subscribe(key: DirectoryKey, source: DirectorySource, onChange: () => void): () => void;
   /**
@@ -105,8 +105,12 @@ export function createAccountDirectories(): AccountDirectories {
     return () => {
       watcher.listeners.delete(onChange);
       if (watcher.listeners.size > 0) return;
-      watcher.stop();
-      entries.delete(id);
+      // React removes the old chat's watcher before subscribing its replacement.
+      queueMicrotask(() => {
+        if (watcher.listeners.size || entries.get(id) !== watcher) return;
+        watcher.stop();
+        entries.delete(id);
+      });
     };
   };
 

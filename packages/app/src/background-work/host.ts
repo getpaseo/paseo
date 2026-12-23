@@ -14,8 +14,51 @@ interface BackgroundWorkClient {
       snapshot(): void;
       update(message: SessionOutboundMessage): void;
       error(error: unknown): void;
-    }): unknown;
+    }): () => void;
     release(): Promise<void>;
+  };
+}
+
+type Feed = ReturnType<BackgroundWorkClient["observeAgentBackgroundWork"]>;
+const feeds = new WeakMap<BackgroundWorkClient, { feed: Feed; readers: number }>();
+
+// The host sends every agent on one feed. Each new reader receives the current snapshot
+// from the client and lists only its own agent.
+function watchBackgroundWork(
+  client: BackgroundWorkClient,
+  observer: Parameters<Feed["subscribe"]>[0],
+) {
+  const entry = feeds.get(client) ?? { feed: client.observeAgentBackgroundWork(), readers: 0 };
+  feeds.set(client, entry);
+  entry.readers++;
+  let live = true;
+  const unsubscribe = entry.feed.subscribe({
+    snapshot() {
+      if (live) observer.snapshot();
+    },
+    update(message) {
+      if (live) observer.update(message);
+    },
+    error(error) {
+      if (!live) return;
+      if (feeds.get(client) === entry) feeds.delete(client);
+      observer.error(error);
+    },
+  });
+  return () => {
+    live = false;
+    unsubscribe();
+    // The outgoing chat unsubscribes before the incoming chat subscribes.
+    queueMicrotask(() => {
+      entry.readers--;
+      if (entry.readers) return;
+      if (feeds.get(client) === entry) feeds.delete(client);
+      void entry.feed
+        .release()
+        .catch((error: unknown) =>
+          console.error("Background work subscription cleanup failed", error),
+        );
+    });
   };
 }
 
@@ -55,9 +98,6 @@ export function createHostBackgroundWorkModel(
     },
     observe: ({ snapshot, update, disconnected, failed }) => {
       let release: (() => void) | undefined;
-      let currentObservation:
-        | ReturnType<BackgroundWorkClient["observeAgentBackgroundWork"]>
-        | undefined;
       const sync = () => {
         const candidate = host.getClient();
         // The runtime keeps the client across reconnects, but clears server info until handshake.
@@ -74,34 +114,17 @@ export function createHostBackgroundWorkModel(
           failed();
           return;
         }
-        const observedClient = client;
-        const observation = client.observeAgentBackgroundWork();
-        currentObservation = observation;
-        observation.subscribe({
-          snapshot: () => {
-            if (client === observedClient && currentObservation === observation) snapshot();
-          },
+        release = watchBackgroundWork(client, {
+          snapshot,
           update: (message) => {
             if (
-              client === observedClient &&
-              currentObservation === observation &&
               message.type === "agent.background_work.update" &&
               message.payload.agentId === agentId
             )
               update(controls(message.payload.items));
           },
-          error: () => {
-            if (client === observedClient && currentObservation === observation) failed();
-          },
+          error: failed,
         });
-        release = () => {
-          if (currentObservation === observation) currentObservation = undefined;
-          void observation
-            .release()
-            .catch((error: unknown) =>
-              console.error("Background work subscription cleanup failed", error),
-            );
-        };
       };
       const unsubscribe = host.subscribe(sync);
       sync();

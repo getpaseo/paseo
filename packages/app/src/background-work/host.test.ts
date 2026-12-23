@@ -23,6 +23,7 @@ test("retries a failed observation and receives subsequent updates", async () =>
     observeAgentBackgroundWork: () => ({
       subscribe: (observer: Observer) => {
         observers.push(observer);
+        return () => {};
       },
       release: async () => {
         releases++;
@@ -42,6 +43,7 @@ test("retries a failed observation and receives subsequent updates", async () =>
   expect(model.getSnapshot()).toEqual({ status: "error", items: [item] });
   model.retry();
   expect(observers).toHaveLength(2);
+  await Promise.resolve();
   expect(releases).toBe(1);
   observers[1].snapshot();
   await Promise.resolve();
@@ -75,6 +77,7 @@ test("starts observing after the same client reconnects", async () => {
     observeAgentBackgroundWork: () => ({
       subscribe: (observer: { snapshot(): void }) => {
         snapshot = observer.snapshot;
+        return () => {};
       },
       release: async () => {},
     }),
@@ -94,4 +97,41 @@ test("starts observing after the same client reconnects", async () => {
   await Promise.resolve();
   expect(model.getSnapshot()).toEqual({ status: "ready", items: [item] });
   unsubscribe();
+});
+
+test("switches agents on one host feed and lists the destination's work", async () => {
+  const listed: string[] = [];
+  let opens = 0;
+  let closes = 0;
+  const client = {
+    getLastServerInfoMessage: () => ({ features: { agentBackgroundWork: true } }),
+    stopAgentBackgroundWork: async () => {},
+    listAgentBackgroundWork: async (id: string) => {
+      listed.push(id);
+      return [];
+    },
+    observeAgentBackgroundWork: () => {
+      opens++;
+      return {
+        subscribe(observer: { snapshot(): void }) {
+          observer.snapshot();
+          return () => {};
+        },
+        release: async () => {
+          closes++;
+        },
+      };
+    },
+  };
+  const host = { getClient: () => client, subscribe: () => () => {} };
+  const open = (id: string) => createHostBackgroundWorkModel("host", id, host).subscribe(() => {});
+  open("old")();
+  const close = open("new");
+  await Promise.resolve();
+  expect(listed).toEqual(["old", "new"]);
+  expect(opens).toBe(1);
+  expect(closes).toBe(0);
+  close();
+  await Promise.resolve();
+  expect(closes).toBe(1);
 });

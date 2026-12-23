@@ -1,6 +1,9 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useWorkspaceSwitchDestination } from "@/mobile-panels/switch-cover";
+import {
+  useReadyAfterWorkspaceSwitch,
+  useWorkspaceSwitchDestination,
+} from "@/mobile-panels/switch-cover";
 import { useWorkspacePullRequestDiscovery } from "@/panels/pull-request/discovery";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -18,7 +21,7 @@ import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
 import { useWorkspaceGate } from "./gate";
 import { deriveWorkspaceHeaderFields } from "./header";
 import { useWorkspaceTerminals } from "./terminals/use-workspace-terminals";
-import { useWaitBeforeChatReads } from "./use-wait-before-chat-reads";
+import { showsChat, useWaitBeforeChatReads } from "./use-wait-before-chat-reads";
 import { useWorkspaceCheckoutStatus } from "./use-workspace-checkout-status";
 import { deriveWorkspacePaneState } from "./workspace-pane-state";
 import {
@@ -67,6 +70,7 @@ export function useWorkspaceScreenState(isFocused: boolean) {
   const waitBeforeChatReads = useWaitBeforeChatReads(focusedPane);
 
   const scriptOperations = useSyncExternalStore(scripts.subscribe, scripts.getSnapshot);
+  const observeTerminals = useReadyAfterWorkspaceSwitch(workspaceKey, !showsChat(focusedPane));
   const terminals = useWorkspaceTerminals({
     client,
     isConnected,
@@ -76,7 +80,7 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     workspaceDirectory,
     workspaceScripts: getWorkspaceScripts(descriptor),
     pendingScriptTerminalIds: scriptOperations.pendingTerminalIds,
-    beforeRead: waitBeforeChatReads,
+    observe: observeTerminals,
   });
   const terminalCreate = useSyncExternalStore(terminalQueue.subscribe, terminalQueue.getSnapshot);
 

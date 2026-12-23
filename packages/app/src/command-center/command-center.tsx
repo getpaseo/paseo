@@ -1,3 +1,4 @@
+import { useOffscreenWorkspaceSelection } from "@/mobile-panels/offscreen-workspace";
 import {
   displayKeysFor,
   getDisplayPlatform,
@@ -1863,7 +1864,7 @@ const TAB_PLACEHOLDER_KEYS = {
 } as const satisfies Record<CommandCenterTab, string>;
 
 function CommandCenterArchiveAgentHeadHold(): null {
-  const activeWorkspace = useActiveWorkspaceSelection();
+  const activeWorkspace = useOffscreenWorkspaceSelection();
   useHoldArchivedAgentHead(activeWorkspace);
   return null;
 }

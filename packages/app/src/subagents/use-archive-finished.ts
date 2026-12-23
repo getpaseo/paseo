@@ -35,7 +35,7 @@ export function useArchiveFinishedSubagents({
   const runtime = useHostRuntimeStore();
   const archiveFinished = useMemo<ArchiveFinishedSubagents>(
     () =>
-      createArchiveFinishedSubagents([], {
+      createArchiveFinishedSubagents(rows, {
         parentAgentId,
         getManagedSubagent: (address) => {
           const agent = useSessionStore
@@ -67,6 +67,8 @@ export function useArchiveFinishedSubagents({
           toast.error(toErrorMessage(error));
         },
       }),
+    // Seed this agent once. Later rows update the same model so a pending archive survives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [parentAgentId, parentSubagentId, runtime, serverId, toast],
   );
   const state = useSyncExternalStore(
