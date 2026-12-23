@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import {
   existsSync,
   lstatSync,
@@ -15,7 +16,10 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { build } from "esbuild";
 import { z } from "zod";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
-import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderInstanceContext,
+  ProviderInstanceHooks,
+} from "@getpaseo/plugin/server/provider";
 import {
   createInProcessInstancePort,
   createInstancePort,
@@ -89,6 +93,53 @@ async function yieldUntil(happened: () => boolean): Promise<void> {
 }
 
 describe("instance directories", () => {
+  test("a failed ownership write leaves the directory available to retry", async () => {
+    const secrets = createInstanceSecrets(home);
+    let fail = true;
+    const state = createProviderInstanceStorage({
+      paseoHome: home,
+      secrets: {
+        ...secrets,
+        async recordDirectory(id) {
+          if (fail) {
+            fail = false;
+            throw new Error("disk full");
+          }
+          await secrets.recordDirectory(id);
+        },
+      },
+    }).forInstance("work", "claude");
+    await expect(state.ensureDirectory()).rejects.toThrow("disk full");
+    expect(existsSync(instanceDir("work"))).toBe(false);
+    await expect(state.ensureDirectory()).resolves.toBe(instanceDir("work"));
+  });
+
+  test.each([
+    { owners: { work: "claude" }, removed: true },
+    { owners: {}, pendingDeletion: ["work"], removed: true },
+    { owners: { work: "claude" }, managedDirectories: [], removed: false },
+  ])("takeover respects persisted directory ownership %o", async ({ removed, ...metadata }) => {
+    mkdirSync(instanceDir("work"), { recursive: true });
+    writeFileSync(secretsFile(), JSON.stringify({ version: 1, instances: {}, ...metadata }));
+    await storage.forInstance("work", "codex").readSecrets();
+    expect(existsSync(instanceDir("work"))).toBe(!removed);
+  });
+
+  test.skipIf(!isPosix)(
+    "legacy instanceDir accepts a linked home while managed fields refuse it",
+    async () => {
+      const target = path.join(home, "target");
+      mkdirSync(target);
+      mkdirSync(path.dirname(instanceDir("work")));
+      symlinkSync(target, instanceDir("work"));
+      const state = storage.forInstance("work", "claude");
+      await expect(state.ensureDirectory({ reuseExisting: true })).resolves.toBe(
+        instanceDir("work"),
+      );
+      await expect(state.ensureDirectory()).rejects.toThrow(/symlink/);
+    },
+  );
+
   test("allocates a private directory under the daemon home", async () => {
     const state = storage.forInstance("claude-work", "claude");
 
@@ -147,6 +198,7 @@ describe("instance secrets", () => {
       version: 1,
       instances: { zai: { apiKey: "sk-1" } },
       owners: { zai: "claude" },
+      managedDirectories: [],
     });
     if (isPosix) expect(mode(secretsFile())).toBe(0o600);
     expect(existsSync(path.join(home, "config.json"))).toBe(false);
@@ -352,6 +404,97 @@ describe("instance port", () => {
       storage,
     });
   }
+
+  test("the schema default applies to directory resolution", async () => {
+    let seen: ProviderInstanceContext["directories"] | undefined;
+    const port = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "claude",
+      storage,
+      override: {},
+      hooks: {
+        instanceSettings: {
+          schema: z.object({
+            config: z.object({ mode: z.literal("managed") }).default({ mode: "managed" }),
+          }),
+          fields: [{ type: "directory", key: "config", label: "Config" }],
+        },
+        resolveInstance(ctx) {
+          seen = ctx.directories;
+          return {};
+        },
+      },
+    });
+    await port.resolveRuntime();
+    expect(seen).toEqual({ config: { mode: "managed", path: instanceDir("work") } });
+  });
+
+  test("a custom directory at the managed location stays user-owned", async () => {
+    const dir = instanceDir("work");
+    mkdirSync(dir, { recursive: true });
+    const port = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "claude",
+      storage,
+      override: { instanceSettings: { config: { mode: "custom", path: dir } } },
+      hooks: {
+        instanceSettings: {
+          schema: z.object({}).passthrough(),
+          fields: [{ type: "directory", key: "config", label: "Home" }],
+        },
+      },
+    });
+    await port.resolveRuntime();
+    await port.cleanup();
+    expect(existsSync(dir)).toBe(true);
+  });
+  test("directory fields share a lazy home retained until deletion and leave custom paths alone", async () => {
+    const dir = instanceDir("work");
+    const custom = path.join(home, "custom");
+    mkdirSync(custom);
+    let seen: ProviderInstanceContext["directories"] | undefined;
+    const portFor = (instanceSettings: Record<string, { mode: string; path?: string }>) =>
+      createInProcessInstancePort({
+        id: "work",
+        baseProvider: "claude",
+        storage,
+        override: { instanceSettings },
+        hooks: {
+          instanceSettings: {
+            schema: z.object({}).passthrough(),
+            fields: ["a", "b"].map((key) => ({ type: "directory", key, label: key })),
+          },
+          resolveInstance(ctx) {
+            seen = ctx.directories;
+            return {};
+          },
+        },
+      });
+    expect(await makePort().describeSettings()).not.toHaveProperty("managedDirPath");
+    const empty = portFor({});
+    expect((await empty.describeSettings())?.managedDirPath).toBe(dir);
+    await empty.resolveRuntime();
+    expect(seen).toEqual({});
+    const managed = portFor({ a: { mode: "managed" }, b: { mode: "managed" } });
+    expect(existsSync(dir)).toBe(false);
+    const entry = { mode: "managed", path: dir };
+    await managed.resolveRuntime();
+    expect(seen).toEqual({ a: entry, b: entry });
+    if (process.platform !== "win32") expect(statSync(dir).mode & 0o777).toBe(0o700);
+    const other = portFor({
+      a: { mode: "custom", path: custom },
+      b: { mode: "custom", path: " ~/test " },
+    });
+    await other.resolveRuntime();
+    expect(seen).toEqual({
+      a: { mode: "custom", path: custom },
+      b: { mode: "custom", path: path.join(homedir(), "test") },
+    });
+    expect(existsSync(dir)).toBe(true);
+    await other.cleanup();
+    expect(existsSync(dir)).toBe(false);
+    expect(existsSync(custom)).toBe(true);
+  });
 
   test("fails closed when a visible required secret is missing", async () => {
     let resolved = 0;
@@ -762,6 +905,8 @@ function storageRecordingChanges(): { observed: ProviderInstanceStorage; changes
       pending.add(id);
     },
     hasPendingDeletion: async (id) => pending.has(id),
+    ownsDirectory: async (id) => existsSync(instanceDir(id)),
+    recordDirectory: async () => {},
     owner: async (id) => owners.get(id),
     setOwner: async (id, baseProvider) => {
       changes.push("owner set");
@@ -834,6 +979,7 @@ describe("removing an instance", () => {
     const removed = createInProcessInstancePort({ ...options, hooks: makeSecretHooks() });
     await storage.forInstance("work", "claude").setSecrets({ apiKey: "old" });
 
+    await storage.forInstance("work", "claude").ensureDirectory();
     await expect(removed.cleanup()).rejects.toThrow(/EBUSY/);
 
     expect(storedSecrets("work")).toEqual({});
@@ -1314,18 +1460,19 @@ describe("removing an instance while it is in use", () => {
     const removing = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const removals: string[] = [];
+    const secrets = createInstanceSecrets(home);
     const restarted = createProviderInstanceStorage({
       paseoHome: home,
-      directories: {
-        ...createInstanceDirectories(home),
-        remove: async (id) => {
+      secrets: {
+        ...secrets,
+        deleteInstance: async (id) => {
           const call = removals.length / 2 + 1;
           removals.push(`remove ${call} starts`);
           if (call === 1) {
             removing.resolve();
             await resume.promise;
           }
-          await createInstanceDirectories(home).remove(id);
+          await secrets.deleteInstance(id);
           removals.push(`remove ${call} ends`);
         },
       },
@@ -1517,6 +1664,7 @@ describe("a request to a plugin's worker", () => {
   const context = {
     id: "work",
     baseProvider: "plugin",
+    directories: {},
     settings: {},
     secrets: {},
     env: {},

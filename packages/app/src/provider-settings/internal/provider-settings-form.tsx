@@ -50,7 +50,7 @@ export function ProviderSettingsForm({
 type SelectConfigField = Extract<ProviderConfigField, { options: unknown }>;
 type ToggleConfigField = Extract<ProviderConfigField, { type: "toggle" }>;
 // The protocol declares text and secret as one shape.
-type TextConfigField = Exclude<ProviderConfigField, SelectConfigField | ToggleConfigField>;
+type TextConfigField = Extract<ProviderConfigField, { type: "text" | "secret" }>;
 
 function SettingField({
   field,
@@ -64,6 +64,8 @@ function SettingField({
   writer: ProviderSettingsWriter;
 }) {
   switch (field.type) {
+    case "directory":
+      return null;
     case "select":
       return <SelectSetting field={field} value={value} writer={writer} />;
     case "toggle":
