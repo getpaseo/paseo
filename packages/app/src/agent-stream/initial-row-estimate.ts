@@ -3,6 +3,7 @@ import {
   USER_MESSAGE_PREVIEW_HEIGHT,
 } from "@/components/user-message/preview-height";
 import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
+import { LRUCache } from "@/utils/lru-cache";
 import type { StreamItem } from "@/types/stream";
 
 // Row geometry as a phone draws it: the message styles in `components/message.tsx` and the markdown
@@ -101,4 +102,25 @@ export function estimateInitialStreamItemHeight(
     default:
       return undefined;
   }
+}
+
+// A row's full height includes its neighbours' spacing and any turn actions. Keep the
+// list's measurement as an estimate only. A revisit still measures every mounted row.
+export function createInitialRowEstimates(capacity: number) {
+  const heights = new LRUCache<string, number>(capacity);
+  function key(agentId: string, width: number, item: StreamItem) {
+    const length =
+      item.kind === "assistant_message" || item.kind === "user_message" ? item.text.length : 0;
+    return `${agentId}:${width}:${item.kind}:${length}:${item.id}`;
+  }
+  return {
+    estimate(agentId: string, width: number, item: StreamItem) {
+      return (
+        heights.peek(key(agentId, width, item)) ?? estimateInitialStreamItemHeight(item, width)
+      );
+    },
+    noteMeasured(agentId: string, width: number, item: StreamItem, height: number) {
+      if (height > 0) heights.set(key(agentId, width, item), height);
+    },
+  };
 }

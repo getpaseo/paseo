@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
-import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
+import { createInitialRowEstimates, estimateInitialStreamItemHeight } from "./initial-row-estimate";
 
 // A 410dp phone column: 49 characters a line.
 const PHONE_WIDTH = 410;
@@ -82,5 +82,30 @@ describe("estimateInitialStreamItemHeight", () => {
     expect(estimate(summary)).toBe(32);
     expect(estimate(tool)).toBe(32);
     expect(estimate(thought)).toBe(32);
+  });
+});
+
+describe("initial row measurements", () => {
+  it("only reuses the same agent, width, row kind and message length", () => {
+    const estimates = createInitialRowEstimates(2);
+    const item = assistant("ok");
+    estimates.noteMeasured("a", PHONE_WIDTH, item, 93.125);
+    expect(estimates.estimate("a", PHONE_WIDTH, assistant("ok"))).toBe(93.125);
+    expect(estimates.estimate("b", PHONE_WIDTH, item)).toBe(45);
+    expect(estimates.estimate("a", 500, item)).toBe(45);
+    expect(estimates.estimate("a", PHONE_WIDTH, assistant("longer"))).toBe(45);
+    expect(estimates.estimate("a", PHONE_WIDTH, { ...user("ok"), id: item.id })).toBe(101);
+  });
+
+  it("evicts old measurements and ignores zero-height layouts", () => {
+    const estimates = createInitialRowEstimates(2);
+    const item = assistant("ok");
+    estimates.noteMeasured("a", PHONE_WIDTH, item, 52);
+    estimates.noteMeasured("b", PHONE_WIDTH, item, 56);
+    estimates.noteMeasured("b", PHONE_WIDTH, item, 0);
+    estimates.noteMeasured("c", PHONE_WIDTH, item, 64);
+    expect(estimates.estimate("a", PHONE_WIDTH, item)).toBe(45);
+    expect(estimates.estimate("b", PHONE_WIDTH, item)).toBe(56);
+    expect(estimates.estimate("c", PHONE_WIDTH, item)).toBe(64);
   });
 });
