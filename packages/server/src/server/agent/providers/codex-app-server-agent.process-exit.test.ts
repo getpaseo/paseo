@@ -690,3 +690,62 @@ test("session close disposes a provider that arrives from an in-flight reconnect
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("a prompt prepared across a Codex exit cannot start on a reconnecting client", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "codex-reconnect-"));
+  const original = createFakeCodexAppServer();
+  const models = Promise.withResolvers<void>();
+  const replacement = createFakeCodexAppServer({
+    "model/list": async () => {
+      await models.promise;
+      throw new Error("reconnect failed");
+    },
+  });
+  const recovered = createFakeCodexAppServer();
+  const servers = [original, replacement, recovered];
+  const preparing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const session = new CodexAppServerAgentSession(
+    { provider: "codex", cwd: workdir, modeId: "auto", model: "gpt-5.4" },
+    null,
+    logger,
+    async () => servers.shift()!.child,
+    {
+      async resolveSlashCommandInvocation(prompt) {
+        if (typeof prompt !== "string") {
+          preparing.resolve();
+          await resume.promise;
+        }
+        return null;
+      },
+    },
+  );
+  try {
+    const initial = session.run("hello");
+    await original.waitForTurnStart();
+    original.startsTurn({ threadId: "thread-1", turnId: "fake-turn-1" });
+    original.completeTurn();
+    await initial;
+
+    const start = session.startTurn([{ type: "image", mimeType: "image/png", data: "YWJj" }]);
+    await preparing.promise;
+    original.child.emit("exit", 17, null);
+    const commands = expect(session.listCommands()).rejects.toThrow("reconnect failed");
+    await replacement.waitForRequest("model/list");
+    resume.resolve();
+    const outcome = await start.catch((error: Error) => error);
+    models.resolve();
+    await commands;
+    expect(outcome).toEqual(new Error("Codex app-server client is closed"));
+
+    const retry = session.run("retry");
+    await recovered.waitForTurnStart();
+    recovered.startsTurn({ threadId: "thread-1", turnId: "fake-turn-1" });
+    recovered.completeTurn();
+    await retry;
+  } finally {
+    models.resolve();
+    await session.close();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
