@@ -1,7 +1,7 @@
 import React, { createContext, memo, type ReactNode, useContext } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 
-const RetainedPanelActiveContext = createContext(true);
+export const RetainedPanelActiveContext = createContext(true);
 
 export function useRetainedPanelActive(): boolean {
   return useContext(RetainedPanelActiveContext);
