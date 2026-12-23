@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
+import { SPLIT_STRIPS } from "./tab-strip-regression-scene";
 
 // Runs the daemon-free tab strip scene in the compiled GPUI app. Bundle
 // tab-strip-regression.fixture.js, start the driver-enabled binary with RN_GPUI_BUNDLE pointing at
@@ -77,13 +78,6 @@ function expectContentWidths(widths: Record<"hi" | "files" | "changes", number>)
 async function drawnIn(strip: Box, testID: string): Promise<Box> {
   const match = await drawn(testID, (box) => box.y >= strip.y && box.y < strip.y + strip.height);
   return match.box;
-}
-
-/** A pointer press and release where the renderer's own hit testing resolves it. */
-async function pressAt(x: number, y: number): Promise<void> {
-  await driver.request("mouseMove", { x, y });
-  await driver.request("mouseDown", { x, y });
-  await driver.request("mouseUp", { x, y });
 }
 
 /** `inner` lies within `outer`, give or take the pixel grid. */
@@ -178,13 +172,9 @@ test.skipIf(!endpoint || !tabStripScene)(
   30_000,
 );
 
-test.skipIf(!endpoint || !tabStripScene).each([
-  { name: "split", tabs: ["lead", "diff", "agent", "path"] },
-  { name: "splitwide", tabs: ["lead", "diff", "agent", "wide"] },
-  { name: "splitshort", tabs: ["hi", "files", "agent", "long"] },
-])(
+test.skipIf(!endpoint || !tabStripScene).each(SPLIT_STRIPS)(
   "a narrow split pane fits its chips and add button beside the pane actions: $name",
-  async ({ name, tabs }) => {
+  async ({ name, tabs, cap }) => {
     await vi.waitFor(async () => {
       const strip = (await drawn(`strip-${name}`)).box;
       const row = await drawnIn(strip, "workspace-tabs-scroll");
@@ -194,13 +184,17 @@ test.skipIf(!endpoint || !tabStripScene).each([
       expect(add.x + add.width).toBeLessThanOrEqual(maximize.x);
 
       let previousEnd = row.x;
+      const widths: number[] = [];
       for (const tab of tabs) {
         const chip = (await drawn(`workspace-tab-${name}-${tab}`)).box;
         expect(chip.width).toBeGreaterThanOrEqual(TAB_MIN_WIDTH - 0.5);
-        expect(chip.width).toBeLessThanOrEqual(TAB_MAX_WIDTH);
+        expect(chip.width).toBeLessThanOrEqual(cap + 0.5);
         expect(chip.x).toBeGreaterThanOrEqual(previousEnd + TAB_GAP - 1);
         previousEnd = chip.x + chip.width;
+        widths.push(chip.width);
       }
+      // A long title takes the whole share.
+      expect(Math.max(...widths)).toBeCloseTo(cap, 0);
       expect(previousEnd).toBeLessThanOrEqual(add.x);
     }, LAYOUT_WAIT);
   },
@@ -217,7 +211,7 @@ test.skipIf(!endpoint || !tabStripScene)(
       { tab: "fit-long", fromRight: 56 },
     ]) {
       const chip = (await drawn(`workspace-tab-${tab}`)).box;
-      await pressAt(chip.x + chip.width - fromRight, chip.y + chip.height / 2);
+      await driver.clickAt({ x: chip.x + chip.width - fromRight, y: chip.y + chip.height / 2 });
       await vi.waitFor(async () => {
         expect(await driver.getText(selected.tag)).toBe(tab);
       }, LAYOUT_WAIT);

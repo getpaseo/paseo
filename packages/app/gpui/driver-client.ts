@@ -123,6 +123,8 @@ export interface GpuiDriver {
   /** Screenshots the entire active window (including modal overlays) and decodes it. */
   captureWindow(): Promise<ElementCapture>;
   click(tag: number): Promise<void>;
+  /** Presses and releases at a window point, where the renderer's own hit testing resolves it. */
+  clickAt(point: { x: number; y: number }): Promise<void>;
   hover(tag: number): Promise<void>;
   pressKey(key: string): Promise<void>;
   typeText(tag: number, text: string): Promise<void>;
@@ -198,6 +200,12 @@ export async function connectGpuiDriver(options: {
 
   async function click(tag: number): Promise<void> {
     await client.click(tag);
+  }
+
+  async function clickAt({ x, y }: { x: number; y: number }): Promise<void> {
+    await request("mouseMove", { x, y });
+    await request("mouseDown", { x, y });
+    await request("mouseUp", { x, y });
   }
 
   async function hover(tag: number): Promise<void> {
@@ -376,6 +384,7 @@ export async function connectGpuiDriver(options: {
     captureElement,
     captureWindow,
     click,
+    clickAt,
     hover,
     pressKey,
     typeText,

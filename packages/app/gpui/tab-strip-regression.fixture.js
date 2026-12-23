@@ -18,12 +18,9 @@ import {
   createTestTabStripItem,
   DEFAULT_TEST_TAB_STRIP_PROPS,
 } from "../src/screens/workspace/tabs/tab-strip-test-fixture";
+import { SPLIT_STRIPS } from "./tab-strip-regression-scene";
 
 const LONG_TITLE = "Performance Lead workspace switching blank frame investigation";
-
-// A split pane with its own actions beside the rail. These label mixes made Yoga under-shrink the
-// row, which pushed the add button under those actions.
-const SPLIT_STRIP = { width: 400, split: true };
 
 // Every chip is sized by Yoga from its own label, so each strip names its tabs after the label.
 const STRIPS = [
@@ -33,11 +30,7 @@ const STRIPS = [
   { name: "scroll", width: 360, tabs: ["hi", "files", "changes", "long", "more", "other"] },
   // Fits only if the long chips shrink.
   { name: "tight", width: 320, tabs: ["hi", "long", "longer"] },
-  { name: "split", ...SPLIT_STRIP, tabs: ["lead", "diff", "agent", "path"] },
-  // The same mix with a title far wider than the maximum tab.
-  { name: "splitwide", ...SPLIT_STRIP, tabs: ["lead", "diff", "agent", "wide"] },
-  // Short chips at or near the minimum beside a long one.
-  { name: "splitshort", ...SPLIT_STRIP, width: 380, tabs: ["hi", "files", "agent", "long"] },
+  ...SPLIT_STRIPS,
 ];
 
 const LABELS = {
@@ -95,7 +88,7 @@ function TabStripRegression() {
         <View key={strip.name} testID={`strip-${strip.name}`} style={{ width: strip.width }}>
           <TabStrip
             {...DEFAULT_TEST_TAB_STRIP_PROPS}
-            {...(strip.split ? SPLIT_PANE_ACTIONS : null)}
+            {...(SPLIT_STRIPS.includes(strip) ? SPLIT_PANE_ACTIONS : null)}
             onSelect={setSelected}
             tabs={strip.tabs.map((tab) =>
               createTestTabStripItem(`${strip.name}-${tab}`, tab === "hi"),
