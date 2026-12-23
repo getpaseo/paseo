@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   generateDeviceKeypair,
@@ -18,6 +20,42 @@ afterEach(async () => {
     await rm(dirs.pop()!, { recursive: true, force: true });
   }
 });
+
+/** A process that creates the key file named on each input line, at the time given with it. */
+const KEY_WRITER = `
+  import { createInterface } from "node:readline";
+  import { createFileDeviceKeyStore } from ${JSON.stringify(
+    new URL("./device-key-store.ts", import.meta.url).href,
+  )};
+  console.log("ready");
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { filePath, startAt } = JSON.parse(line);
+    while (Date.now() < startAt);
+    console.log((await createFileDeviceKeyStore({ filePath }).getOrCreateKeypair()).publicKeyB64);
+  }
+`;
+
+async function startKeyWriter() {
+  const child = spawn(
+    process.execPath,
+    ["--import", "tsx", "--input-type=module", "--eval", KEY_WRITER],
+    { stdio: ["pipe", "pipe", "inherit"] },
+  );
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  async function nextLine(): Promise<string> {
+    const { value, done } = await lines.next();
+    if (done) throw new Error("The key writer exited");
+    return value;
+  }
+  await nextLine();
+  return {
+    create(filePath: string, startAt: number): Promise<string> {
+      child.stdin.write(`${JSON.stringify({ filePath, startAt })}\n`);
+      return nextLine();
+    },
+    stop: () => child.kill(),
+  };
+}
 
 async function makeTempHome(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "paseo-device-key-"));
@@ -74,18 +112,26 @@ describe("createFileDeviceKeyStore with a key file", () => {
     expect(regenerated.privateKeyBytes).toHaveLength(32);
   });
 
-  it("keeps the enrolled key when two independent stores create the first key concurrently", async () => {
+  // One store finishes its file access before another starts, so only processes can race.
+  it("gives processes that create the first key together the one that was saved", async () => {
     const home = await makeTempHome();
-    const filePath = path.join(home, "nested", CLIENT_KEYPAIR_FILENAME);
-    const stores = Array.from({ length: 8 }, () => createFileDeviceKeyStore({ filePath }));
+    const writers = await Promise.all(Array.from({ length: 4 }, startKeyWriter));
+    try {
+      for (let round = 0; round < 20; round += 1) {
+        const filePath = path.join(home, `round-${round}`, CLIENT_KEYPAIR_FILENAME);
+        const startAt = Date.now() + 10;
 
-    const keys = await Promise.all(stores.map((store) => store.getOrCreateKeypair()));
+        const offered = await Promise.all(
+          writers.map((writer) => writer.create(filePath, startAt)),
+        );
 
-    const persisted = JSON.parse(await readFile(filePath, "utf8")) as { publicKeyB64: string };
-    expect(new Set(keys.map((key) => key.publicKeyB64))).toEqual(new Set([persisted.publicKeyB64]));
-    const reloaded = await createFileDeviceKeyStore({ filePath }).getOrCreateKeypair();
-    expect(reloaded.publicKeyB64).toBe(persisted.publicKeyB64);
-  });
+        const saved = await createFileDeviceKeyStore({ filePath }).getOrCreateKeypair();
+        expect(new Set(offered)).toEqual(new Set([saved.publicKeyB64]));
+      }
+    } finally {
+      for (const writer of writers) writer.stop();
+    }
+  }, 60_000);
 
   it.skipIf(process.platform === "win32")(
     "never changes an existing parent directory and makes only directories it creates private",
@@ -138,13 +184,13 @@ describe("createFileDeviceKeyStore with a client home", () => {
   async function admit(home: string, serverId: string): Promise<DeviceKeypair> {
     const store = createFileDeviceKeyStore({ paseoHome: home });
     const keypair = await store.getOrCreateKeypair(serverId);
-    await store.perDaemon!.saveKeypair(serverId, keypair);
+    await store.perDaemon.saveKeypair(serverId, keypair);
     return keypair;
   }
 
   async function savedPublicKey(home: string, serverId: string): Promise<string | undefined> {
     const store = createFileDeviceKeyStore({ paseoHome: home });
-    return (await store.perDaemon!.getKeypair(serverId))?.publicKeyB64;
+    return (await store.perDaemon.getKeypair(serverId))?.publicKeyB64;
   }
 
   it("writes a host's key only once admitted, and has it on disk when saveKeypair returns", async () => {
@@ -153,7 +199,7 @@ describe("createFileDeviceKeyStore with a client home", () => {
     const keypair = await store.getOrCreateKeypair("srv_a");
     expect(await readdir(home)).toEqual([]);
 
-    const saved = store.perDaemon!.saveKeypair("srv_a", keypair);
+    const saved = store.perDaemon.saveKeypair("srv_a", keypair);
     // A command may exit the process without awaiting the save.
     expect(existsSync(hostKeyFile(home, "srv_a"))).toBe(true);
     await saved;
@@ -189,7 +235,7 @@ describe("createFileDeviceKeyStore with a client home", () => {
 
     expect(second.publicKeyB64).toBe(first.publicKeyB64);
     expect(other.publicKeyB64).not.toBe(first.publicKeyB64);
-    await store.perDaemon!.saveKeypair("srv_a", first);
+    await store.perDaemon.saveKeypair("srv_a", first);
     expect(await savedPublicKey(home, "srv_b")).toBeUndefined();
   });
 
@@ -225,8 +271,8 @@ describe("createFileDeviceKeyStore with a client home", () => {
     const unknownHost = createFileDeviceKeyStore({ paseoHome: home });
     const offered = await unknownHost.getOrCreateKeypair();
     expect(offered.publicKeyB64).toBe(shared.keypair.publicKeyB64);
-    expect(await unknownHost.perDaemon!.getKeypair("srv_a")).toBeNull();
-    await unknownHost.perDaemon!.saveKeypair("srv_a", offered);
+    expect(await unknownHost.perDaemon.getKeypair("srv_a")).toBeNull();
+    await unknownHost.perDaemon.saveKeypair("srv_a", offered);
     await admit(home, "srv_b");
 
     expect(await savedPublicKey(home, "srv_a")).toBe(shared.keypair.publicKeyB64);
@@ -239,9 +285,9 @@ describe("createFileDeviceKeyStore with a client home", () => {
     const shared = await writeSharedKey(home);
     await admit(home, "srv_a");
     const store = createFileDeviceKeyStore({ paseoHome: home });
-    const enrolled = store.perDaemon!.createKeypair();
+    const enrolled = store.perDaemon.createKeypair();
 
-    await store.perDaemon!.saveKeypair("srv_a", enrolled);
+    await store.perDaemon.saveKeypair("srv_a", enrolled);
 
     const next = await createFileDeviceKeyStore({ paseoHome: home }).getOrCreateKeypair("srv_a");
     expect(next.publicKeyB64).toBe(enrolled.publicKeyB64);
@@ -254,7 +300,7 @@ describe("createFileDeviceKeyStore with a client home", () => {
     const late = await slower.getOrCreateKeypair("srv_a");
     const winner = await admit(home, "srv_a");
 
-    await slower.perDaemon!.saveKeypair("srv_a", late);
+    await slower.perDaemon.saveKeypair("srv_a", late);
 
     expect(await savedPublicKey(home, "srv_a")).toBe(winner.publicKeyB64);
   });
@@ -266,7 +312,7 @@ describe("createFileDeviceKeyStore with a client home", () => {
     const inFlight = await store.getOrCreateKeypair("srv_a");
     await rm(hostKeyFile(home, "srv_a"));
 
-    await store.perDaemon!.saveKeypair("srv_a", inFlight);
+    await store.perDaemon.saveKeypair("srv_a", inFlight);
 
     expect(await savedPublicKey(home, "srv_a")).toBeUndefined();
   });

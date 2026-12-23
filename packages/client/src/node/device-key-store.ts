@@ -15,6 +15,7 @@ import {
   serializeDeviceKeypairJson,
   type DeviceKeypair,
   type DeviceKeyStore,
+  type PerDaemonDeviceKeys,
 } from "../device-auth.js";
 
 export const CLIENT_KEYPAIR_FILENAME = "client-keypair.json";
@@ -62,35 +63,60 @@ function readKeypair(filePath: string): DeviceKeypair | null {
   return keypair;
 }
 
+/** Hands `publish` a private file that already holds the whole key, and removes what it leaves. */
+function withStagedKeypair(
+  filePath: string,
+  keypair: DeviceKeypair,
+  publish: (stagedPath: string) => void,
+): void {
+  ensurePrivateDirectory(path.dirname(filePath));
+  const stagedPath = `${filePath}.${process.pid}.${randomUUID()}`;
+  try {
+    writeFileSync(stagedPath, serializeDeviceKeypairJson(keypair), { mode: PRIVATE_FILE_MODE });
+    makePrivate(stagedPath, PRIVATE_FILE_MODE);
+    publish(stagedPath);
+  } finally {
+    rmSync(stagedPath, { force: true });
+  }
+}
+
 /** Publishes a fully written private file, so a reader never sees part of a key. */
 function writeKeypair(filePath: string, keypair: DeviceKeypair, mode: WriteMode): void {
-  ensurePrivateDirectory(path.dirname(filePath));
-  const temporary = `${filePath}.${process.pid}.${randomUUID()}`;
-  try {
-    writeFileSync(temporary, serializeDeviceKeypairJson(keypair), { mode: PRIVATE_FILE_MODE });
-    makePrivate(temporary, PRIVATE_FILE_MODE);
+  withStagedKeypair(filePath, keypair, (stagedPath) => {
     if (mode === "create") {
       try {
         // Unlike rename, link fails when another writer got there first.
-        linkSync(temporary, filePath);
+        linkSync(stagedPath, filePath);
         return;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         if (readKeypair(filePath)) return;
       }
     }
-    renameSync(temporary, filePath);
-  } finally {
-    rmSync(temporary, { force: true });
+    renameSync(stagedPath, filePath);
+  });
+}
+
+/** Throws unless a key can be written in `directory`. */
+function assertCanSaveKeypair(directory: string, keypair: DeviceKeypair): void {
+  try {
+    withStagedKeypair(path.join(directory, "probe"), keypair, () => {});
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Cannot save a device key in ${directory}: ${reason}`, { cause: error });
   }
 }
 
 export type FileDeviceKeyStoreInput = { paseoHome: string } | { filePath: string };
 
+type PerDaemonDeviceKeyStore = DeviceKeyStore & { perDaemon: PerDaemonDeviceKeys };
+
 /**
  * `filePath` names one key file, and the store holds that one key for every daemon.
  * `paseoHome` is a client's home, where the store holds one key per daemon.
  */
+export function createFileDeviceKeyStore(input: { paseoHome: string }): PerDaemonDeviceKeyStore;
+export function createFileDeviceKeyStore(input: FileDeviceKeyStoreInput): DeviceKeyStore;
 export function createFileDeviceKeyStore(input: FileDeviceKeyStoreInput): DeviceKeyStore {
   return "filePath" in input
     ? createSingleKeyStore(path.resolve(input.filePath))
@@ -125,7 +151,7 @@ function createSingleKeyStore(filePath: string): DeviceKeyStore {
  * File access is synchronous: a key is on disk when `saveKeypair` returns, so a command that exits
  * the process right after connecting cannot lose it.
  */
-function createPerDaemonKeyStore(sharedKeyPath: string): DeviceKeyStore {
+function createPerDaemonKeyStore(sharedKeyPath: string): PerDaemonDeviceKeyStore {
   // Named after the shared key, a prefix daemons already refuse to serve to their clients.
   const hostKeyDirectory = `${sharedKeyPath}.hosts`;
   // The serverId comes from the remote daemon, so it is hashed and never chooses a path.
@@ -155,7 +181,12 @@ function createPerDaemonKeyStore(sharedKeyPath: string): DeviceKeyStore {
       return keypair;
     },
     perDaemon: {
-      createKeypair: () => pending(generateDeviceKeypair(), "replace"),
+      createKeypair() {
+        const keypair = generateDeviceKeypair();
+        // The daemon spends the invite before the key is saved, so fail while it is still unused.
+        assertCanSaveKeypair(hostKeyDirectory, keypair);
+        return pending(keypair, "replace");
+      },
       async getKeypair(serverId: string): Promise<DeviceKeypair | null> {
         return readKeypair(hostKeyPath(serverId));
       },
