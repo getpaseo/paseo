@@ -105,6 +105,16 @@
             }
           }
         },
+        "notifications": {
+          "type": "object",
+          "properties": {
+            "forceHidePreviews": {
+              "description": "Strip previews from mobile pushes before sending them to Expo, regardless of device preferences. Defaults to false.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
         "browserTools": {
           "type": "object",
           "properties": {

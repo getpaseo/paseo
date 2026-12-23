@@ -933,6 +933,7 @@ function requireWebSocketServices(params: {
 function initPushNotifications(
   logger: pino.Logger,
   paseoHome: string,
+  daemonConfigStore: DaemonConfigStore,
   pushNotifications?: PushNotifications,
   pushNotificationSender?: PushNotificationSender,
 ): { pushNotifications: PushNotifications; pushNotificationSender: PushNotificationSender } {
@@ -941,6 +942,7 @@ function initPushNotifications(
     createPushNotifications({
       logger: logger.child({ module: "push" }),
       filePath: join(paseoHome, "push-tokens.json"),
+      forceHidePreviews: () => daemonConfigStore.get().notifications?.forceHidePreviews === true,
     });
   return {
     pushNotifications: notifications,
@@ -1359,6 +1361,7 @@ export class VoiceAssistantWebSocketServer {
     const push = initPushNotifications(
       this.logger,
       paseoHome,
+      daemonConfigStore,
       pushNotifications,
       pushNotificationSender,
     );

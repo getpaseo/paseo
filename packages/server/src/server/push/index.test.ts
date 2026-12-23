@@ -163,6 +163,44 @@ describe("push notifications", () => {
     expect(deliveries).toEqual([["ExponentPushToken[phone-a]"], ["ExponentPushToken[phone-b]"]]);
   });
 
+  test("the host can force redaction without changing device preferences or enabling muted pushes", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
+    homes.push(home);
+    let forceHidePreviews = true;
+    const deliver = vi.fn(async () => undefined);
+    const push = createPushNotifications({
+      logger: createLogger(),
+      filePath: path.join(home, "push-tokens.json"),
+      forceHidePreviews: () => forceHidePreviews,
+      deliver,
+    });
+    push.renew("legacy");
+    push.renew("full", { hidePreviews: false });
+    push.renew("private", { hidePreviews: true });
+    push.renew("muted", { enabled: false });
+
+    const payload = {
+      title: "Private title",
+      body: "cat /private/report",
+      data: { serverId: "host", agentId: "agent", cwd: "/private" },
+    };
+    const redacted = {
+      title: "Agent needs permission",
+      body: "Open Paseo to view.",
+      data: { serverId: "host", agentId: "agent" },
+    };
+    const kind = { kind: "agent", reason: "permission" } as const;
+    await push.send(payload, kind);
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(["legacy", "full", "private"], redacted);
+
+    forceHidePreviews = false;
+    deliver.mockClear();
+    await push.send(payload, kind);
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver).toHaveBeenCalledWith(["legacy", "full"], payload);
+    expect(deliver).toHaveBeenCalledWith(["private"], redacted);
+  });
+
   test("delivers full and redacted payloads to mixed devices concurrently in one send", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
     homes.push(home);

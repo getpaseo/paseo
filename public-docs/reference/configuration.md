@@ -41,6 +41,7 @@ Stored at `$PASEO_HOME/config.json` (`~/.paseo/config.json` by default). The dae
 | `daemon.tools.groups.changeRequests`       | `boolean`            | `true`                                         | Enable change-request (PR/MR) tools for agents.                                                                                                               |
 | `daemon.tools.groups.browser`              | `boolean`            | `false`                                        | Enable browser automation tools for agents. Replaces deprecated `daemon.browserTools.enabled`.                                                                |
 | `daemon.usage.enabled`                     | `boolean`            | `true`                                         | Enable host-wide plan usage discovery and vendor checks.                                                                                                      |
+| `daemon.notifications.forceHidePreviews`   | `boolean`            | `false`                                        | Hide previews on every mobile push from this daemon, even when a device requests full previews.                                                               |
 | `daemon.git.maxProcessesPerSecond`         | `number`             | `64`                                           | Positive integer limit on Git processes started per second.                                                                                                   |
 | `daemon.git.maxProcessConcurrency`         | `number`             | `8`                                            | Positive integer limit on concurrent Git processes.                                                                                                           |
 | `daemon.autoArchiveAfterMerge`             | `boolean`            | `false`                                        | Automatically archive safe worktree workspaces after their branch is merged.                                                                                  |
@@ -127,6 +128,7 @@ Running `paseo reload` (or `paseo daemon config set`) validates the entire `conf
 - `daemon.tools.enabled` and `daemon.tools.groups.{orchestration,schedules,changeRequests,browser}`
 - `daemon.relay.enabled` and `daemon.relay.requireProtectedSecurity`
 - `daemon.usage.enabled`
+- `daemon.notifications.forceHidePreviews`
 - `daemon.git.maxProcessesPerSecond` and `daemon.git.maxProcessConcurrency`
 - `daemon.autoArchiveAfterMerge`
 - `daemon.enableTerminalAgentHooks`

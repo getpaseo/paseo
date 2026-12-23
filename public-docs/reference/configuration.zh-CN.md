@@ -39,6 +39,7 @@ nav: 配置
 | `daemon.tools.groups.changeRequests`       | `boolean`            | `true`                            | 为 Agent 启用变更请求（PR/MR）工具组。                                                                                                             |
 | `daemon.tools.groups.browser`              | `boolean`            | `false`                           | 为 Agent 启用浏览器自动化工具组。替代已弃用的 `daemon.browserTools.enabled`。                                                                      |
 | `daemon.usage.enabled`                     | `boolean`            | `true`                            | 启用主机级的用量发现与供应商用量检查。                                                                                                             |
+| `daemon.notifications.forceHidePreviews`   | `boolean`            | `false`                           | 强制隐藏此 daemon 发出的所有移动推送的预览内容，即使设备请求显示完整预览。                                                                         |
 | `daemon.git.maxProcessesPerSecond`         | `number`             | `64`                              | 每秒允许启动的 Git 进程数上限（正整数）。                                                                                                          |
 | `daemon.git.maxProcessConcurrency`         | `number`             | `8`                               | 允许并发运行的 Git 进程数上限（正整数）。                                                                                                          |
 | `daemon.autoArchiveAfterMerge`             | `boolean`            | `false`                           | 分支合并后自动归档可安全移除的 worktree 工作区。                                                                                                   |
@@ -125,6 +126,7 @@ nav: 配置
 - `daemon.tools.enabled` 与 `daemon.tools.groups.{orchestration,schedules,changeRequests,browser}`
 - `daemon.relay.enabled` 与 `daemon.relay.requireProtectedSecurity`
 - `daemon.usage.enabled`
+- `daemon.notifications.forceHidePreviews`
 - `daemon.git.maxProcessesPerSecond` 与 `daemon.git.maxProcessConcurrency`
 - `daemon.autoArchiveAfterMerge`
 - `daemon.enableTerminalAgentHooks`

@@ -25,9 +25,10 @@ so the daemon filters Expo pushes per token, while desktop and web clients filte
 in-app OS notifications locally before calling `sendOsNotification`. Notification
 generation and presence remain daemon concerns.
 
-`hidePreviews` is one of those preferences. When it is on, the daemon strips
-previews and paths from that token's push at `packages/server/src/server/push/`
-and keeps only the routing IDs above. Older daemons ignore it, so the app warns
+The daemon strips previews and paths before sending to Expo when the host sets
+`daemon.notifications.forceHidePreviews` or the device sets `hidePreviews`.
+Apply the host setting at delivery so it covers existing tokens and leaves
+device preferences intact. Older daemons ignore the device setting, so the app warns
 when a connected host lacks `server_info.features.pushNotificationHidePreviews`.
 
 ## Native delivery
