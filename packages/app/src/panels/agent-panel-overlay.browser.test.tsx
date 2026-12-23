@@ -8,10 +8,13 @@ import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
+import { RetainedPanelActivity } from "@/components/retained-panel";
+import { hiddenTimelineRetentionLimit } from "@/constants/resource-budget";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
+import { RetainedChatContent as WebChat } from "@/panels/retained-chat-content.web";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
@@ -24,6 +27,8 @@ import {
 } from "@/test/connected-host";
 import { testPane } from "@/test/pane";
 import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
+import { createTimelineReplica, createViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
@@ -297,5 +302,95 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
     await expect.element(page.getByTestId("message-input-root")).toBeVisible();
     await userEvent.click(page.getByTestId("agent-timeline-sync-retry"));
     expect(retried).toEqual([AGENT_ID]);
+  });
+});
+
+/** The real timeline owner on a host that has not connected, so no history ever arrives. */
+function openOfflineTimelines() {
+  let subscribed: string[] = [];
+  const unused = () => {
+    throw new Error("A disconnected timeline owner does not call its host");
+  };
+  const owner = createViewedTimelineOwner({
+    serverId: SERVER_ID,
+    replica: createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: { readTimeline: async () => undefined, commitTimeline: NOOP },
+      prepareAgent: async () => {},
+    }),
+    replaceDemandedAgentIds: (agentIds) => {
+      subscribed = agentIds;
+    },
+    applyTurnLiveness: NOOP,
+    ports: {
+      afterPaint: createManualAfterPaintScheduler(),
+      canCheckFreshness: () => false,
+      observe: unused,
+      readCursor: () => undefined,
+      fetchPage: unused,
+      fetchLatestTail: unused,
+      reportError: unused,
+    },
+  });
+  return { owner, subscribed: () => subscribed };
+}
+
+describe("AgentPanel tab hidden before its history arrives", () => {
+  it("keeps the chat subscribed until the tab closes", async () => {
+    const timelines = openOfflineTimelines();
+    useSessionStore.getState().setViewedTimelineSync(SERVER_ID, timelines.owner);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderTab = (tab: "active" | "hidden" | "closed") =>
+      act(async () => {
+        root?.render(
+          <AppTestProviders queryClient={queryClient} hostRuntime={runtimeStore!}>
+            <WorkspacePaneTestProviders model={workspaceModel!}>
+              {tab === "closed" ? null : (
+                <RetainedPanelActivity active={tab === "active"}>
+                  <WebChat>
+                    <PaneFocusProvider value={PANE_FOCUS_VALUE}>
+                      <PaneProvider
+                        {...testPane({
+                          workspace: WORKSPACE,
+                          tabId: "tab-agent-1",
+                          target: AGENT_TARGET,
+                        })}
+                      >
+                        <AgentPanelContent
+                          serverId={SERVER_ID}
+                          workspace={WORKSPACE}
+                          target={AGENT_TARGET}
+                          surface={SURFACE}
+                          isPaneFocused
+                        />
+                      </PaneProvider>
+                    </PaneFocusProvider>
+                  </WebChat>
+                </RetainedPanelActivity>
+              )}
+            </WorkspacePaneTestProviders>
+          </AppTestProviders>,
+        );
+      });
+    const onScreen = (agentId: string) =>
+      act(async () => timelines.owner.replaceVisibleAgentIds(WORKSPACE.key, [agentId]));
+
+    await onScreen(AGENT_ID);
+    await renderTab("active");
+    await renderTab("hidden");
+    // One more than the hidden limit: the last is on screen, the rest are hidden and unmounted.
+    for (let index = 0; index <= hiddenTimelineRetentionLimit; index++) {
+      await onScreen(`other-${index}`);
+    }
+
+    expect(timelines.subscribed()).toContain(AGENT_ID);
+    expect(timelines.subscribed()).toContain("other-0");
+
+    await renderTab("closed");
+    await onScreen("other-0");
+    await onScreen("another");
+
+    expect(timelines.subscribed()).not.toContain(AGENT_ID);
+    timelines.owner.dispose();
   });
 });
