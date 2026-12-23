@@ -73,9 +73,9 @@ export interface PiModel {
   provider: string;
   id: string;
   name?: string;
+  fastModeAvailable?: boolean;
   reasoning?: boolean;
   thinkingLevelMap?: Record<string, string | null>;
-  fastModeAvailable?: boolean;
   contextWindow?: number;
   maxTokens?: number;
   api?: string;
