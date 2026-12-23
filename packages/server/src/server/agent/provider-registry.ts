@@ -576,7 +576,6 @@ function bindClientDirectMethods(inner: AgentClient) {
     isCreateConfigUnattended: inner.isCreateConfigUnattended?.bind(inner),
     resolveUsageLaunch: inner.resolveUsageLaunch?.bind(inner),
     requireLaunchWrap: inner.requireLaunchWrap?.bind(inner),
-    getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     getCatalogBinaryFingerprint: inner.getCatalogBinaryFingerprint?.bind(inner),
     checkAvailability: inner.checkAvailability?.bind(inner),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
@@ -613,11 +612,12 @@ function wrapClientProvider(
   const wrapped: AgentClient = {
     ...bindClientDirectMethods(inner),
     getCatalogCacheKey: inner.getCatalogCacheKey
-      ? (options) =>
-          inner.getCatalogCacheKey!({
-            ...options,
-            providerOptions: options.providerOptions ?? configuredDefaults(),
-          })
+      ? async (options) => {
+          const providerOptions = withDefaults(options.providerOptions);
+          return await inner.getCatalogCacheKey!(
+            providerOptions === undefined ? options : { ...options, providerOptions },
+          );
+        }
       : undefined,
     provider,
     get capabilities() {

@@ -3735,6 +3735,65 @@ describe("plugin provider launch and status", () => {
       }
     },
   );
+
+  test("projects only ProviderCatalogOptions fields when forwarding getCatalogCacheKey", async () => {
+    const harness = createProviderHarness();
+    const seenOptions: Array<Record<string, unknown>> = [];
+    const registration: ProviderRegistration = {
+      ...harness.registration,
+      command: [process.execPath, "default"],
+      async getCatalogCacheKey(options) {
+        seenOptions.push({ ...options });
+        return options.scope === "workspace" ? `ws:${options.cwd}` : "global";
+      },
+    };
+    const logger = createTestLogger();
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([registration]);
+    try {
+      const registry = buildProviderRegistry(logger, {
+        pluginProviders: plugins.definitions(),
+        providerOverrides: {
+          [registration.id]: {
+            options: { probeModelThinking: true },
+          },
+        },
+      });
+      const client = registry[registration.id]!.createClient(logger);
+      await expect(
+        client.getCatalogCacheKey!({
+          scope: "global",
+          force: false,
+          providerOptions: { extra: "ignored" },
+        }),
+      ).resolves.toBe("global");
+      await expect(
+        client.getCatalogCacheKey!({
+          scope: "workspace",
+          cwd: "/tmp/project",
+          force: true,
+          providerOptions: { extra: "ignored" },
+        }),
+      ).resolves.toBe("ws:/tmp/project");
+
+      expect(seenOptions).toHaveLength(2);
+      expect(seenOptions[0]).toEqual({
+        scope: "global",
+        force: false,
+        launch: expect.objectContaining({ command: process.execPath, args: ["default"] }),
+      });
+      expect("providerOptions" in seenOptions[0]!).toBe(false);
+      expect(seenOptions[1]).toEqual({
+        scope: "workspace",
+        cwd: "/tmp/project",
+        force: true,
+        launch: expect.objectContaining({ command: process.execPath, args: ["default"] }),
+      });
+      expect("providerOptions" in seenOptions[1]!).toBe(false);
+    } finally {
+      await plugins.shutdown();
+    }
+  });
 });
 
 test("config-required plugin membership is independent of enablement and other providers", async () => {

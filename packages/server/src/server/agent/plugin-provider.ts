@@ -15,6 +15,7 @@ import {
   ProviderInputSchema,
   ProviderStatusSchema,
   parseProviderEvent,
+  type ProviderCatalogOptions,
   type ProviderCatalogRefreshMode,
   type ProviderClientInfo,
   type ProviderStatus,
@@ -408,7 +409,23 @@ class ProviderRuntime {
     // A missing executable gets its own catalogue, so refresh reports it unavailable instead of
     // failing the key or reusing a catalogue cached while it was installed.
     if (launch && !launch.resolved) return JSON.stringify(["unresolved", launch.command]);
-    return callback({ ...options, launch: launch && toProviderLaunch(launch) });
+    const resolvedLaunch = launch ? toProviderLaunch(launch) : undefined;
+    // Project only the plugin SDK's ProviderCatalogOptions fields: worker IPC validates
+    // `provider.catalog_key` options with a strict schema and rejects internal FetchCatalogOptions keys.
+    const catalogOptions: ProviderCatalogOptions =
+      options.scope === "workspace"
+        ? {
+            scope: "workspace",
+            cwd: options.cwd,
+            ...(options.force !== undefined ? { force: options.force } : {}),
+            ...(resolvedLaunch !== undefined ? { launch: resolvedLaunch } : {}),
+          }
+        : {
+            scope: "global",
+            ...(options.force !== undefined ? { force: options.force } : {}),
+            ...(resolvedLaunch !== undefined ? { launch: resolvedLaunch } : {}),
+          };
+    return callback(catalogOptions);
   }
 
   get canProbeSessionListing(): boolean {
