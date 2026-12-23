@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.22.5 - 2026-12-23
+
+### 修复
+
+- 修复向运行中的 Antigravity 轮次发送 Steer 时取消正在运行的命令、后台任务与原生子 Agent 而非加入当前轮次的问题 ([#14432](https://github.com/getpaseo/paseo/pull/14432)，贡献者：[@riaqn](https://github.com/riaqn), [@biodigitalfish](https://github.com/biodigitalfish), [@Kh05ifr4nD](https://github.com/Kh05ifr4nD))
+- 修复 Antigravity 返回 `NOT_FOUND (code 404)` 等带框状态错误时仍将轮次标记为已完成的问题 ([#14535](https://github.com/getpaseo/paseo/pull/14535)，贡献者：[@shofel](https://github.com/shofel))
+- 修复 Codex 进程在准备提示词期间退出且后续重连失败后，Agent 持续显示忙碌并拒绝新提示词的问题 ([#14545](https://github.com/getpaseo/paseo/pull/14545)，贡献者：[@thomasvan](https://github.com/thomasvan))
+- 修复较慢主机上 Mistral Vibe 登录检查与连接在 10 秒后超时的问题，现将启动超时延长至 20 秒 ([#14590](https://github.com/getpaseo/paseo/pull/14590))
+- 修复应用重建连接后插件收到空的 Provider 与模型列表的问题 ([#14589](https://github.com/getpaseo/paseo/pull/14589)，贡献者：[@is-pan](https://github.com/is-pan))
+- 修复桌面端紧凑布局下当 **新建工作区** 位于后方时，点击工作区抽屉中的 **显示** 会拖动窗口的问题 ([#14335](https://github.com/getpaseo/paseo/pull/14335)，贡献者：[@GeorgeR](https://github.com/GeorgeR))
+- 修复 Web 端与桌面端在附件标签类型名换行时，附件栏与已发送用户消息气泡在展开与折叠状态间反复抖动的问题 ([#14554](https://github.com/getpaseo/paseo/pull/14554)，贡献者：[@ZionJura](https://github.com/ZionJura))
+- 修复 Web 端与桌面端在小数缩放比例下长 Mermaid 流程图节点标签被裁剪而未能换行的问题 ([#14193](https://github.com/getpaseo/paseo/pull/14193)，贡献者：[@hadarhe](https://github.com/hadarhe), [@jasonhnd](https://github.com/jasonhnd))
+- 修复 Windows 上清理正在排空的终端 worker 时因记录文件短暂被锁定而导致 daemon 退出的问题 ([#14507](https://github.com/getpaseo/paseo/pull/14507))
+- 修复 `paseo stop --all`、`paseo stop --cwd` 与 `paseo worktree ls` 遗漏前 200 条以外 Agent 的问题 ([#14120](https://github.com/getpaseo/paseo/pull/14120)，贡献者：[@KiritoXDone](https://github.com/KiritoXDone))
+- 修复客户端分发在会话帧缺少记录载荷时出错、`uploadFile` 在传入非正或非整数分块大小时陷入死循环，以及传入文件传输接收超过声明大小或读取上限字节的问题 ([#13893](https://github.com/getpaseo/paseo/pull/13893)，贡献者：[@feltrindavide](https://github.com/feltrindavide))
+
 ## 0.22.4 - 2026-12-22
 
 ### 新增
