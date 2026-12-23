@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { buildConnectionOffer, encodeConnectionOffer } from "@getpaseo/protocol/connection-offer";
-import { buildNewWorkspaceRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
   cancelHostConfirmation,
   connectToConfirmedHost,
@@ -10,7 +10,7 @@ import {
 import type { HostInvite } from "./host-access-cli";
 import { openSettings } from "./app";
 import { expectAppRoute } from "./route-assertions";
-import { openClientHostSettings } from "./settings";
+import { confirmOpenHostRemoval, openClientHostSettings } from "./settings";
 
 /**
  * Watches for `text` showing up, however briefly, in the element with `testId` or anywhere on the
@@ -198,11 +198,8 @@ export async function submitLinkOnRefusalRecovery(page: Page, invite: HostInvite
 }
 
 async function confirmHostRemoval(page: Page, host: { serverId: string }): Promise<void> {
-  const confirm = page.getByTestId("remove-host-confirm-modal");
-  await expect(confirm).toContainText("saved connections");
-  await page.getByTestId("remove-host-confirm").click();
-  await expect(confirm).toHaveCount(0, { timeout: 30_000 });
-  await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
+  await expect(page.getByTestId("remove-host-confirm-modal")).toContainText("saved connections");
+  await confirmOpenHostRemoval(page);
   await expect(page.getByTestId(`client-host-row-${host.serverId}`)).toHaveCount(0);
 }
 

@@ -21,7 +21,7 @@ import {
   HostRefusalFollowUps,
   HostRefusalInlineAlert,
 } from "@/hosts/host-refusal-body";
-import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { openExternalUrl } from "@/utils/open-external-url";
 
@@ -30,15 +30,13 @@ export { HostRefusalBody, HostRefusalInlineAlert };
 export function useHostRefusalAction(serverId: string): (action: HostRefusalAction) => void {
   const router = useRouter();
   const openAddHost = useOpenAddHost();
-  const hosts = useHosts();
-  const hostLabel = hosts.find((entry) => entry.serverId === serverId)?.label?.trim() || serverId;
   // A link pasted or scanned from this host's refusal is meant to repair this host.
   const openPairing = useCallback(
     (method: "link" | "scan") => {
-      const scope = serverId ? { expectedServerId: serverId, hostLabel } : undefined;
+      const scope = serverId ? { expectedServerId: serverId } : undefined;
       openAddHost({ method, scope });
     },
-    [hostLabel, openAddHost, serverId],
+    [openAddHost, serverId],
   );
 
   return useCallback(

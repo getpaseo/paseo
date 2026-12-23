@@ -1,36 +1,32 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useStore } from "zustand";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { recordDesktopDaemonStatus } from "@/desktop/daemon/daemon-status-query";
 import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import {
+  askHostRemoval,
   createHostRemovalPrompt,
-  planHostRemoval,
-  type HostRemovalPlan,
+  decideHostRemoval,
+  type HostRemovalDecision,
 } from "@/hosts/remove-host";
 import { useHostMutations, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import type { HostProfile } from "@/types/host-connection";
+import { buildSettingsSectionRoute } from "@/utils/host-routes";
 
 const FLEX_1_STYLE = { flex: 1 };
 
-interface HostRemovalFacts {
-  isLocalDaemon: boolean;
-  /** It also tries to revoke the credential this device is signed in with. */
-  revokesAccess: boolean;
-  stopsOwnedDaemon: boolean;
-  /** The user reads it as leaving someone else's host. */
-  leaves: boolean;
-}
-
-interface HostRemoval extends HostRemovalFacts {
+interface HostRemoval extends Omit<HostRemovalDecision, "plan"> {
+  /** The host's name, as it was when the user was asked. */
+  hostLabel: string;
   /** False while the desktop cannot say what removing this host would do. */
   canAsk: boolean;
   isAsking: boolean;
@@ -40,37 +36,40 @@ interface HostRemoval extends HostRemovalFacts {
   confirm(): void;
 }
 
+interface UseHostRemovalOptions {
+  onRemoved?: () => void;
+  /** Read the desktop's daemon again first, for a surface that can remove the desktop's own host. */
+  readAgain?: boolean;
+}
+
 /**
  * Removing one host: what it does, whether the user is being asked, and doing it. From the moment
  * they are asked the facts hold still, because removing drops the connection they are read from.
  */
-export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRemoval {
+export function useHostRemoval(
+  host: { serverId: string; label: string },
+  { onRemoved, readAgain }: UseHostRemovalOptions = {},
+): HostRemoval {
   const { t } = useTranslation();
   const { removeHost } = useHostMutations();
   const { updateSettings } = useDesktopSettings();
   const queryClient = useQueryClient();
-  const localDaemon = useLocalDaemonServerIdState({ readAgain: true });
-  const isLocalDaemon =
-    localDaemon.status === "resolved" && localDaemon.serverId === serverId.trim();
+  const serverId = host.serverId.trim();
+  const localDaemon = useLocalDaemonServerIdState({ readAgain });
   const isOnline = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
   const credentialId = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.currentCredentialId ?? null,
   );
-  const revokesAccess = isOnline && credentialId !== null;
-  const plan = planHostRemoval(serverId, localDaemon);
-  const current: HostRemovalFacts = {
-    isLocalDaemon,
-    revokesAccess,
-    stopsOwnedDaemon: plan?.stopsOwnedDaemon ?? false,
-    leaves: revokesAccess && !isLocalDaemon,
-  };
-  const [prompt] = useState(() => createHostRemovalPrompt<HostRemovalPlan & HostRemovalFacts>());
+  const decision = decideHostRemoval({ serverId, localDaemon, isOnline, credentialId });
+  const [prompt] = useState(createHostRemovalPrompt);
   const { asked, isRemoving } = useStore(prompt.store);
-  const facts = asked ?? current;
+  // A question about another host is not this one's, and is withdrawn unless it is being done.
+  const question = asked?.plan.serverId === serverId ? asked : null;
+  useEffect(() => () => prompt.dismiss(), [prompt, serverId]);
 
-  const ask = () => prompt.ask(plan && { ...current, ...plan });
+  const ask = () => prompt.ask(askHostRemoval(decision, host.label));
   const confirm = useCallback(() => {
-    if (!asked) return;
+    if (!question) return;
     void prompt
       .confirm({
         removeHost,
@@ -88,17 +87,23 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
         console.error("[RemoveHost] Failed to remove host", error);
         Alert.alert(
           t("settings.host.daemon.remove.errorTitle"),
-          asked.isLocalDaemon
+          question.plan.isLocalDaemon
             ? t("settings.host.daemon.remove.localErrorMessage")
             : t("settings.host.daemon.remove.errorMessage"),
         );
       });
-  }, [asked, onRemoved, prompt, queryClient, removeHost, t, updateSettings]);
+  }, [onRemoved, prompt, queryClient, question, removeHost, t, updateSettings]);
 
   return {
-    ...facts,
-    canAsk: plan !== null,
-    isAsking: asked !== null,
+    hostLabel: question?.hostLabel ?? host.label,
+    isLocalDaemon: question?.plan.isLocalDaemon ?? decision.isLocalDaemon,
+    stopsOwnedDaemon: question?.plan.stopsOwnedDaemon ?? decision.stopsOwnedDaemon,
+    revokesAccess: question?.revokesAccess ?? decision.revokesAccess,
+    leaves: question?.leaves ?? decision.leaves,
+    // An open question stays on screen whatever the desktop reads next.
+    canOfferInRefusal: question !== null || decision.canOfferInRefusal,
+    canAsk: decision.plan !== null,
+    isAsking: question !== null,
     isRemoving,
     ask,
     dismiss: prompt.dismiss,
@@ -106,11 +111,22 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
   };
 }
 
+/** Leaves the settings pages of a removed host, which have nothing left to show. */
+export function useShowHostsAfterRemoval(): () => void {
+  const router = useRouter();
+  const isCompact = useIsCompactFormFactor();
+  return useCallback(() => {
+    const hosts = buildSettingsSectionRoute("hosts");
+    if (isCompact) router.dismissTo(hosts);
+    else router.replace(hosts);
+  }, [isCompact, router]);
+}
+
 /** Asks the user to confirm a removal, once they have asked for it. */
-export function RemoveHostSheet({ host, removal }: { host: HostProfile; removal: HostRemoval }) {
+export function RemoveHostSheet({ removal }: { removal: HostRemoval }) {
   const { t } = useTranslation();
-  const { isAsking, isRemoving, revokesAccess, stopsOwnedDaemon, leaves, dismiss, confirm } =
-    removal;
+  const { hostLabel, isAsking, isRemoving, revokesAccess, stopsOwnedDaemon, leaves } = removal;
+  const { dismiss, confirm } = removal;
 
   const actionLabel = leaves
     ? t("settings.host.daemon.remove.leaveAction")
@@ -127,9 +143,9 @@ export function RemoveHostSheet({ host, removal }: { host: HostProfile; removal:
 
   if (!isAsking) return null;
 
-  let message = t("settings.host.daemon.remove.confirmMessage", { name: host.label });
+  let message = t("settings.host.daemon.remove.confirmMessage", { name: hostLabel });
   if (revokesAccess) {
-    message = t("settings.host.daemon.remove.confirmRevokeMessage", { name: host.label });
+    message = t("settings.host.daemon.remove.confirmRevokeMessage", { name: hostLabel });
   }
   if (stopsOwnedDaemon) message = t("settings.host.daemon.remove.localConfirmMessage");
 

@@ -9,32 +9,66 @@ export interface HostRemovalPlan {
   stopsOwnedDaemon: boolean;
 }
 
-/**
- * Null while the desktop cannot say enough: which host is its own, and for that one, whether it runs
- * the daemon.
- */
-export function planHostRemoval(
-  serverId: string,
-  localDaemon: LocalDaemonServerIdState,
-): HostRemovalPlan | null {
-  if (localDaemon.status !== "resolved") return null;
-  const host = { serverId: serverId.trim() };
-  if (host.serverId !== localDaemon.serverId) {
-    return { ...host, isLocalDaemon: false, stopsOwnedDaemon: false };
-  }
-  if (localDaemon.runsOwnedDaemon === null) return null;
-  return { ...host, isLocalDaemon: true, stopsOwnedDaemon: localDaemon.runsOwnedDaemon };
+/** What removing one host looks like to the user, and what it would do. */
+export interface HostRemovalDecision {
+  isLocalDaemon: boolean;
+  /** It also tries to revoke the credential this device is signed in with. */
+  revokesAccess: boolean;
+  stopsOwnedDaemon: boolean;
+  /** The user reads it as leaving someone else's host. */
+  leaves: boolean;
+  /**
+   * A refusal can offer it. The desktop's own daemon is not a saved connection to throw away, and a
+   * refused host cannot say whether it is that daemon, so only the desktop's record counts.
+   */
+  canOfferInRefusal: boolean;
+  /**
+   * What confirming would do. Null while the desktop cannot say enough: which host is its own, and
+   * for that one, whether it runs the daemon.
+   */
+  plan: HostRemovalPlan | null;
 }
 
-/**
- * The desktop's own daemon is not a saved connection to throw away, and a refused host cannot say
- * whether it is that daemon. So hold back until the desktop's own record has.
- */
-export function canOfferHostRemoval(
-  serverId: string,
-  localDaemon: LocalDaemonServerIdState,
-): boolean {
-  return planHostRemoval(serverId, localDaemon)?.isLocalDaemon === false;
+export interface HostRemovalInput {
+  serverId: string;
+  localDaemon: LocalDaemonServerIdState;
+  isOnline: boolean;
+  /** The credential this device is signed in with, when the host has said. */
+  credentialId: string | null;
+}
+
+export function decideHostRemoval(input: HostRemovalInput): HostRemovalDecision {
+  const serverId = input.serverId.trim();
+  const localDaemon = input.localDaemon.status === "resolved" ? input.localDaemon : null;
+  const isLocalDaemon = localDaemon?.serverId === serverId;
+  const revokesAccess = input.isOnline && input.credentialId !== null;
+  const stopsOwnedDaemon = isLocalDaemon && localDaemon?.runsOwnedDaemon === true;
+  const isUndecided = !localDaemon || (isLocalDaemon && localDaemon.runsOwnedDaemon === null);
+  return {
+    isLocalDaemon,
+    revokesAccess,
+    stopsOwnedDaemon,
+    leaves: revokesAccess && !isLocalDaemon,
+    canOfferInRefusal: localDaemon !== null && !isLocalDaemon,
+    plan: isUndecided ? null : { serverId, isLocalDaemon, stopsOwnedDaemon },
+  };
+}
+
+/** A removal the user is being asked about: what it does, and what they were told about it. */
+export interface AskedHostRemoval {
+  plan: HostRemovalPlan;
+  hostLabel: string;
+  revokesAccess: boolean;
+  leaves: boolean;
+}
+
+/** The question one decision puts to the user. Null while there is nothing it could do. */
+export function askHostRemoval(
+  decision: HostRemovalDecision,
+  hostLabel: string,
+): AskedHostRemoval | null {
+  const { plan, revokesAccess, leaves } = decision;
+  return plan && { plan, hostLabel, revokesAccess, leaves };
 }
 
 export interface HostRemovalEffects {
@@ -75,15 +109,15 @@ export async function removeHostFromDevice(
  * One host's removal question. What was asked is what `confirm` does, however the desktop's daemon
  * changes in between. While it is being done, the question can be neither changed nor answered again.
  */
-export function createHostRemovalPrompt<Plan extends HostRemovalPlan = HostRemovalPlan>() {
-  const store = createStore<{ asked: Plan | null; isRemoving: boolean }>(() => ({
+export function createHostRemovalPrompt() {
+  const store = createStore<{ asked: AskedHostRemoval | null; isRemoving: boolean }>(() => ({
     asked: null,
     isRemoving: false,
   }));
   return {
     store,
-    ask(plan: Plan | null): void {
-      if (plan && !store.getState().isRemoving) store.setState({ asked: plan });
+    ask(removal: AskedHostRemoval | null): void {
+      if (removal && !store.getState().isRemoving) store.setState({ asked: removal });
     },
     dismiss(): void {
       if (!store.getState().isRemoving) store.setState({ asked: null });
@@ -94,7 +128,7 @@ export function createHostRemovalPrompt<Plan extends HostRemovalPlan = HostRemov
       if (!asked || isRemoving) return false;
       store.setState({ isRemoving: true });
       try {
-        await removeHostFromDevice(asked, effects);
+        await removeHostFromDevice(asked.plan, effects);
       } catch (error) {
         store.setState({ isRemoving: false });
         throw error;

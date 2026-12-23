@@ -1,8 +1,10 @@
 import { encodeConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { describe, expect, it } from "vitest";
+import { i18n } from "@/i18n/i18next";
 import {
   canSwitchToForm,
   commitHost,
+  describeWrongHostLink,
   editForm,
   editHost,
   editPort,
@@ -782,5 +784,32 @@ describe("the name shown for a link's host", () => {
     expect(resolveFriendlyHostName(OFFER_LINK, [])).toBeNull();
     expect(resolveFriendlyHostName("relay://relay.example:443/srv_abc?key=AAAA", saved)).toBeNull();
     expect(resolveFriendlyHostName("not a link", saved)).toBeNull();
+  });
+});
+
+describe("describeWrongHostLink", () => {
+  const hosts = [
+    { serverId: "srv_wanted", label: "Studio" },
+    { serverId: "srv_other", label: "Laptop" },
+    { serverId: "srv_blank", label: "  " },
+  ];
+
+  function describeLinkTo(serverId: string | null): string {
+    return describeWrongHostLink({
+      serverId,
+      expectedServerId: "srv_wanted",
+      hosts,
+      t: i18n.t,
+    });
+  }
+
+  it("names both hosts when the link's host is saved", () => {
+    expect(describeLinkTo("srv_other")).toBe("This link is for Laptop, not Studio.");
+  });
+
+  it("says another host when the link's host has no name here", () => {
+    for (const serverId of ["srv_blank", "srv_unsaved", null]) {
+      expect(describeLinkTo(serverId)).toBe("This link is for another host, not Studio.");
+    }
   });
 });

@@ -6,7 +6,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import Link from "lucide-react-native/icons/link";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations, type PairingResume } from "@/runtime/host-runtime";
-import { describeWrongHostLink, linkHostName } from "./direct-connection";
+import { describeWrongHostLink, linkHostName, savedHostName } from "./direct-connection";
 import type { PairingHostScope } from "./model";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -37,6 +37,7 @@ export interface PairLinkModalProps {
   visible: boolean;
   /** Starts from a link that already reached the app, and what its host answered. */
   resume?: PairingResume;
+  /** Restricts a fresh pairing to one host. A resumed one already carries its own. */
   scope?: PairingHostScope;
   onClose: () => void;
   onCancel?: () => void;
@@ -83,6 +84,7 @@ function PairLinkModalContent({
   const [pairing] = useState(() => resume?.pairing ?? beginLinkPairing(scope));
   const initialUrl = resume?.link;
   const failure = resume?.failure;
+  const { expectedServerId } = pairing;
   const isMobile = useIsCompactFormFactor();
 
   const offerUrlRef = useRef(initialUrl ?? "");
@@ -126,8 +128,9 @@ function PairLinkModalContent({
   }, [isSaving, clearInput, onCancel, onClose]);
 
   const hostName = useCallback(
-    (link: string) => scope?.hostLabel ?? linkHostName(link, daemons, t),
-    [daemons, scope, t],
+    (link: string) =>
+      expectedServerId ? savedHostName(expectedServerId, daemons) : linkHostName(link, daemons, t),
+    [daemons, expectedServerId, t],
   );
   const refusalPresentation = useMemo(
     () =>
@@ -168,10 +171,7 @@ function PairLinkModalContent({
           return;
         }
         if (result.status === "wrong_host") {
-          const hostLabel = scope?.hostLabel ?? t("pairing.unknownHost");
-          setErrorMessage(
-            describeWrongHostLink({ serverId: result.serverId, hostLabel, hosts: daemons, t }),
-          );
+          setErrorMessage(describeWrongHostLink({ ...result, hosts: daemons, t }));
           return;
         }
         const { profile, serverId, hostname } = result;
@@ -189,7 +189,7 @@ function PairLinkModalContent({
         setIsSaving(false);
       }
     },
-    [daemons, handleClose, isMobile, isSaving, onSaved, password, scope, t, pairing],
+    [daemons, handleClose, isMobile, isSaving, onSaved, password, t, pairing],
   );
 
   const handleChangeOfferUrl = useCallback((next: string) => {

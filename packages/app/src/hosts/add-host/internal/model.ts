@@ -1,20 +1,26 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { PairingResume } from "@/runtime/host-runtime";
+import type { LinkPairingScope, PairingResume } from "@/runtime/host-runtime";
 
 export type AddHostMethod = "direct" | "ssh" | "link" | "scan";
 /** The one saved host this flow may pair, such as the one that refused this device. */
-export interface PairingHostScope {
-  expectedServerId: string;
-  hostLabel: string;
-}
-export interface AddHostOptions {
-  method?: AddHostMethod;
-  scope?: PairingHostScope;
-  /** A link that arrived before the flow opened. */
-  resume?: PairingResume;
+export type PairingHostScope = Required<LinkPairingScope>;
+
+interface AddHostCallbacks {
   onAdded?: (serverId: string) => void;
   onDismiss?: () => void;
 }
+
+/** A flow that starts from nothing, on any step. */
+export type AddHostEntry = AddHostCallbacks & { method?: AddHostMethod };
+
+/** Only a link or a scanned code can be restricted to one host, and a resumed link already is. */
+export type AddHostOptions = AddHostCallbacks &
+  (
+    | { method?: AddHostMethod; scope?: never; resume?: never }
+    | { method: "link" | "scan"; scope?: PairingHostScope; resume?: never }
+    /** Opens on a link that arrived before the flow did. */
+    | { method: "link"; resume: PairingResume; scope?: never }
+  );
 
 export interface AddHostSession {
   id: number;

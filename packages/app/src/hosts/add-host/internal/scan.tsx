@@ -206,7 +206,7 @@ export function PairScanContent({
               {scanState.status === "pairing" ? (
                 <Text style={styles.helperText}>{t("pairing.scan.pairing")}</Text>
               ) : null}
-              <PairScanWrongHost scanState={scanState} scope={scope} />
+              <PairScanWrongHost scanState={scanState} />
               {scanState.status === "stopped" ? (
                 <Button
                   style={styles.scanAgainButton}
@@ -223,7 +223,6 @@ export function PairScanContent({
       <PairLinkModal
         visible={scanState.status === "unpaired"}
         resume={scanState.status === "unpaired" ? scanState.resume : undefined}
-        scope={scope}
         onClose={scan.closeSheet}
         onSaved={savePasswordPairing}
       />
@@ -233,24 +232,13 @@ export function PairScanContent({
 
 const BARCODE_SCANNER_SETTINGS: BarcodeSettings = { barcodeTypes: ["qr"] };
 
-function PairScanWrongHost({
-  scanState,
-  scope,
-}: {
-  scanState: PairScanState;
-  scope?: PairingHostScope;
-}) {
+function PairScanWrongHost({ scanState }: { scanState: PairScanState }) {
   const { t } = useTranslation();
   const hosts = useHosts();
   if (scanState.status !== "stopped" || !scanState.wrongHost) return null;
   return (
     <Text style={styles.helperText} dataDetectorType="none">
-      {describeWrongHostLink({
-        serverId: scanState.wrongHost.serverId,
-        hostLabel: scope?.hostLabel ?? t("pairing.unknownHost"),
-        hosts,
-        t,
-      })}
+      {describeWrongHostLink({ ...scanState.wrongHost, hosts, t })}
     </Text>
   );
 }

@@ -172,6 +172,7 @@ import { returnFromSettings, type SettingsView } from "@/navigation/settings-nav
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
+import { useShowHostsAfterRemoval } from "@/hosts/remove-host-sheet";
 
 // ---------------------------------------------------------------------------
 // View model
@@ -1648,14 +1649,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     [guardNavigation, navigateRoute],
   );
 
-  const handleHostRemoved = useCallback(() => {
-    const target = buildSettingsSectionRoute("hosts");
-    if (isCompactLayout) {
-      router.dismissTo(target);
-    } else {
-      router.replace(target);
-    }
-  }, [isCompactLayout, router]);
+  const handleHostRemoved = useShowHostsAfterRemoval();
 
   const handleBackFromDetail = useCallback(() => {
     guardNavigation(() => {

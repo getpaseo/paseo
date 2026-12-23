@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useReducer, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { usePathname, useRouter } from "expo-router";
+import { usePathname } from "expo-router";
 import AlertTriangle from "lucide-react-native/icons/triangle-alert";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
@@ -25,9 +25,11 @@ import {
 } from "@/hosts/host-refusal";
 import { useHostRefusalAction } from "@/hosts/host-refusal-alert";
 import { HostRefusalFollowUps } from "@/hosts/host-refusal-body";
-import { canOfferHostRemoval } from "@/hosts/remove-host";
-import { RemoveHostSheet, useHostRemoval } from "@/hosts/remove-host-sheet";
-import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
+import {
+  RemoveHostSheet,
+  useHostRemoval,
+  useShowHostsAfterRemoval,
+} from "@/hosts/remove-host-sheet";
 import {
   clearHostRefusalFailed,
   clearManualHostRefusalOpen,
@@ -48,9 +50,8 @@ import {
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
-import type { HostProfile } from "@/types/host-connection";
 import type { ShortcutKey } from "@/utils/format-shortcut";
-import { buildClientHostSettingsRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
+import { isHostSettingsPathname } from "@/utils/host-routes";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 const NO_SHORTCUT: ShortcutKey[] = [];
@@ -476,29 +477,19 @@ interface RefusalRemoveHostProps {
 
 /** Lets the user drop a host that no longer admits this device. */
 function RefusalRemoveHost({ serverId, size, disabled }: RefusalRemoveHostProps) {
-  const host = useHosts().find((entry) => entry.serverId === serverId);
-  const localDaemon = useLocalDaemonServerIdState();
-
-  if (!host || !canOfferHostRemoval(serverId, localDaemon)) return null;
-
-  return <RefusalRemoveHostButton host={host} size={size} disabled={disabled} />;
-}
-
-function RefusalRemoveHostButton({
-  host,
-  size,
-  disabled,
-}: Omit<RefusalRemoveHostProps, "serverId"> & { host: HostProfile }) {
   const { t } = useTranslation();
-  const router = useRouter();
+  const host = useHosts().find((entry) => entry.serverId === serverId);
   const pathname = usePathname();
-  const { serverId } = host;
+  const showHosts = useShowHostsAfterRemoval();
   const handleRemoved = useCallback(() => {
-    // The removed host's own settings page has nothing left to show.
-    if (pathname !== buildClientHostSettingsRoute(serverId)) return;
-    router.replace(buildSettingsSectionRoute("hosts"));
-  }, [pathname, router, serverId]);
-  const removal = useHostRemoval(serverId, handleRemoved);
+    if (isHostSettingsPathname(pathname, serverId)) showHosts();
+  }, [pathname, serverId, showHosts]);
+  const removal = useHostRemoval(
+    { serverId, label: host?.label ?? serverId },
+    { onRemoved: handleRemoved },
+  );
+
+  if (!host || !removal.canOfferInRefusal) return null;
 
   return (
     <>
@@ -512,7 +503,7 @@ function RefusalRemoveHostButton({
       >
         {t("settings.host.daemon.remove.title")}
       </Button>
-      <RemoveHostSheet host={host} removal={removal} />
+      <RemoveHostSheet removal={removal} />
     </>
   );
 }

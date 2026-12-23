@@ -365,17 +365,28 @@ export function linkHostName(
   return resolveFriendlyHostName(uri, hosts) ?? t("pairing.unknownHost");
 }
 
-/** Why a flow scoped to `hostLabel` turned down a link to the host `serverId`. */
+/** What to call a saved host a flow is restricted to. */
+export function savedHostName(
+  serverId: string,
+  hosts: readonly Pick<HostProfile, "serverId" | "label">[],
+): string {
+  return hosts.find((host) => host.serverId === serverId)?.label.trim() || serverId;
+}
+
+/** Why a flow restricted to `expectedServerId` turned down a link to the host `serverId`. */
 export function describeWrongHostLink(input: {
   serverId: string | null;
-  hostLabel: string;
+  expectedServerId: string;
   hosts: readonly Pick<HostProfile, "serverId" | "label">[];
   t: TFunction;
 }): string {
-  const { serverId, hostLabel, hosts, t } = input;
-  const other =
-    hosts.find((host) => host.serverId === serverId)?.label ?? t("pairing.link.errors.anotherHost");
-  return t("pairing.link.errors.wrongHost", { other, host: hostLabel });
+  const { serverId, expectedServerId, hosts, t } = input;
+  const otherLabel = serverId
+    ? hosts.find((host) => host.serverId === serverId)?.label.trim()
+    : undefined;
+  const other = otherLabel || t("pairing.link.errors.anotherHost");
+  const host = savedHostName(expectedServerId, hosts);
+  return t("pairing.link.errors.wrongHost", { other, host });
 }
 
 export function uriHostLabel(uri: string): string | null {

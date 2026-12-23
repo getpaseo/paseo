@@ -3,11 +3,7 @@ import {
   desktopDaemonStatusQuery,
   type DesktopDaemonReading,
 } from "@/desktop/daemon/daemon-status-query";
-import {
-  shouldStopDesktopDaemon,
-  shouldUseDesktopDaemon,
-  type DesktopDaemonStatus,
-} from "@/desktop/daemon/desktop-daemon";
+import { shouldStopDesktopDaemon, shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 
 export type LocalDaemonServerIdState =
   | { status: "loading" }
@@ -15,35 +11,31 @@ export type LocalDaemonServerIdState =
   | {
       status: "resolved";
       serverId: string | null;
-      /** The desktop runs the daemon it started. Null until read for a caller that asked afresh. */
+      /**
+       * The desktop runs the daemon it started. Null when the latest read failed, or has not
+       * answered a caller that asked afresh.
+       */
       runsOwnedDaemon: boolean | null;
     };
 
 /**
  * Which host is the desktop's own, and whether the desktop runs its daemon, from one reading of the
- * desktop's record. It reports a failed or unfinished lookup as a status with no id, which does not
- * mean there is no daemon. Nor does a stopped daemon report its id, so the `knownServerId` of an
- * earlier reading stands.
+ * desktop's record. A failed read keeps the id already known and says nothing about the daemon.
+ * Without a known id, a failed or unfinished lookup does not mean there is no daemon.
  */
-export function readLocalDaemonIdentity(
-  daemon: Pick<DesktopDaemonStatus, "serverId" | "status" | "ownedByDesktop">,
-  knownServerId: string | null = null,
-): LocalDaemonServerIdState {
-  const serverId = daemon.serverId.trim() || knownServerId;
-  if (daemon.status === "errored") return { status: "error" };
-  if (daemon.status === "starting" && !serverId) return { status: "loading" };
-  const runsOwnedDaemon = shouldStopDesktopDaemon(daemon);
-  return { status: "resolved", serverId, runsOwnedDaemon };
-}
-
-function identityOf(reading: DesktopDaemonReading): LocalDaemonServerIdState {
-  if (reading.failure !== null || !reading.status) return { status: "error" };
-  return readLocalDaemonIdentity(reading.status, reading.knownServerId);
+export function readLocalDaemonIdentity(reading: DesktopDaemonReading): LocalDaemonServerIdState {
+  const { status, failure, knownServerId: serverId } = reading;
+  if (failure !== null || !status || status.status === "errored") {
+    if (!serverId) return { status: "error" };
+    return { status: "resolved", serverId, runsOwnedDaemon: null };
+  }
+  if (status.status === "starting" && !serverId) return { status: "loading" };
+  return { status: "resolved", serverId, runsOwnedDaemon: shouldStopDesktopDaemon(status) };
 }
 
 function namesLocalDaemon(reading: DesktopDaemonReading | undefined): boolean {
   if (!reading) return false;
-  const identity = identityOf(reading);
+  const identity = readLocalDaemonIdentity(reading);
   return identity.status === "resolved" && identity.serverId !== null;
 }
 
@@ -88,7 +80,7 @@ export function useLocalDaemonServerIdState(
     return { status: "resolved", serverId: null, runsOwnedDaemon: false };
   }
   const identity: LocalDaemonServerIdState = query.data
-    ? identityOf(query.data)
+    ? readLocalDaemonIdentity(query.data)
     : { status: "loading" };
   if (input.readAgain && !query.isFetchedAfterMount && identity.status === "resolved") {
     return { ...identity, runsOwnedDaemon: null };

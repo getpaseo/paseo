@@ -301,17 +301,22 @@ describe("host-refusal-sheet-state", () => {
     ).toBeNull();
   });
 
-  it("forgets a removed host's sheet and dismissal, and only that host's", () => {
+  it("forgets a removed host's dismissal, and only that host's", () => {
     dismissHostRefusalSheet("srv_kept", 1);
     dismissHostRefusalSheet("srv_gone", 2);
-    openHostRefusalSheet("srv_gone", { episode: 3 });
 
     forgetHostRefusal("srv_gone");
 
-    expect(useHostRefusalSheetStore.getState()).toMatchObject({
-      manualOpen: null,
-      dismissedEpisodes: { srv_kept: 1 },
-    });
+    expect(useHostRefusalSheetStore.getState().dismissedEpisodes).toEqual({ srv_kept: 1 });
+  });
+
+  it("closes a removed host's open sheet, and leaves another host's open", () => {
+    openHostRefusalSheet("srv_kept", { episode: 1 });
+    forgetHostRefusal("srv_gone");
+    expect(useHostRefusalSheetStore.getState().manualOpen?.serverId).toBe("srv_kept");
+
+    forgetHostRefusal("srv_kept");
+    expect(useHostRefusalSheetStore.getState().manualOpen).toBeNull();
   });
 
   it("defers when a HostConfirmationSheet is active and stacks active scopes cleanly", () => {

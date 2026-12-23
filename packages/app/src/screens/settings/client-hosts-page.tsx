@@ -393,7 +393,7 @@ function RemoveClientHostSection({
   onRemoved?: () => void;
 }) {
   const { t } = useTranslation();
-  const removal = useHostRemoval(host.serverId, onRemoved);
+  const removal = useHostRemoval(host, { onRemoved, readAgain: true });
   const { isLocalDaemon, stopsOwnedDaemon, leaves, canAsk, ask } = removal;
 
   let label = t("settings.host.daemon.remove.title");
@@ -419,12 +419,14 @@ function RemoveClientHostSection({
             disabled={!canAsk}
             testID="host-page-remove-host-button"
           >
-            {leaves ? label : t("settings.host.connections.removeAction")}
+            {leaves
+              ? t("settings.host.daemon.remove.leaveAction")
+              : t("settings.host.connections.removeAction")}
           </Button>
         </SettingsRow>
       </SettingsCard>
 
-      <RemoveHostSheet host={host} removal={removal} />
+      <RemoveHostSheet removal={removal} />
     </SettingsSection>
   );
 }

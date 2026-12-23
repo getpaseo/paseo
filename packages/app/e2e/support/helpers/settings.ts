@@ -433,11 +433,18 @@ export async function swipeTouchHorizontal(
   }
 }
 
+/** Confirms the open "remove this host?" question, which lands on the hosts list. */
+export async function confirmOpenHostRemoval(page: Page): Promise<void> {
+  const confirm = page.getByTestId("remove-host-confirm-modal");
+  await expect(confirm).toBeVisible();
+  await page.getByTestId("remove-host-confirm").click();
+  await expect(confirm).toHaveCount(0, { timeout: 30_000 });
+  await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
+}
+
 export async function removeCurrentHostFromSettings(page: Page): Promise<void> {
   await page.getByTestId("host-page-remove-host-button").click();
-  await expect(page.getByTestId("remove-host-confirm-modal")).toBeVisible();
-  await page.getByTestId("remove-host-confirm").click();
-  await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
+  await confirmOpenHostRemoval(page);
 }
 
 export async function expectSettingsBackButton(page: Page): Promise<void> {

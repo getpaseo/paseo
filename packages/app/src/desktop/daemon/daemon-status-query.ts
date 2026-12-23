@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { getDesktopDaemonStatus, type DesktopDaemonStatus } from "./desktop-daemon";
 
-const DESKTOP_DAEMON_STATUS_QUERY_KEY = ["desktop-daemon-status"] as const;
+export const DESKTOP_DAEMON_STATUS_QUERY_KEY = ["desktop-daemon-status"] as const;
 
 /**
  * The latest reading of the desktop's daemon, shared by everything that asks about it. A failed read

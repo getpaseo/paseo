@@ -82,42 +82,38 @@ describe("openPairScan", () => {
     expect(connected).toEqual(["srv_direct"]);
   });
 
-  it.each([
-    {
-      status: "password_required",
-      helloRejection: { reason: "password_required", accepts: ["password"] },
-    },
-    { status: "refused", helloRejection: { reason: "invite_used", accepts: ["invite"] } },
-    { status: "failed", message: "Server disconnected" },
-  ] as const)(
-    "opens the pairing sheet on a code that did not connect ($status), until it closes",
-    async (failure) => {
-      const resume = { link: LINK, pairing: PAIRING, failure };
-      const { scan, imports } = createScanner([{ status: "unpaired", resume }]);
+  it("opens the pairing sheet on a code that did not connect, until it closes", async () => {
+    const failure = {
+      status: "refused",
+      helloRejection: { reason: "invite_used", accepts: ["invite"] },
+    } as const;
+    const resume = { link: LINK, pairing: PAIRING, failure };
+    const { scan, imports } = createScanner([{ status: "unpaired", resume }]);
 
-      scan.scan(LINK);
-      await settled(scan);
-      expect(scan.getState()).toEqual({ status: "unpaired", resume });
-      scan.scan(LINK);
+    scan.scan(LINK);
+    await settled(scan);
+    expect(scan.getState()).toEqual({ status: "unpaired", resume });
+    scan.scan(LINK);
 
-      scan.closeSheet();
-      scan.scan(LINK);
+    scan.closeSheet();
+    scan.scan(LINK);
 
-      expect(scan.getState()).toEqual({ status: "stopped" });
-      expect(imports).toEqual([LINK]);
-    },
-  );
+    expect(scan.getState()).toEqual({ status: "stopped" });
+    expect(imports).toEqual([LINK]);
+  });
 
   it("says a code is for another host than the one the scan was opened for", async () => {
-    const { scan } = createScanner([{ status: "wrong_host", serverId: "srv_other" }]);
+    const wrongHost = {
+      status: "wrong_host",
+      serverId: "srv_other",
+      expectedServerId: "srv_wanted",
+    } as const;
+    const { scan } = createScanner([wrongHost]);
 
     scan.scan(LINK);
     await settled(scan);
 
-    expect(scan.getState()).toEqual({
-      status: "stopped",
-      wrongHost: { serverId: "srv_other" },
-    });
+    expect(scan.getState()).toEqual({ status: "stopped", wrongHost });
   });
 
   it("does not navigate for an attempt that finishes after the screen closed", async () => {

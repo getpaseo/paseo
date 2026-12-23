@@ -1,4 +1,4 @@
-import type { ConnectionLinkImport, PairingResume } from "@/runtime/host-runtime";
+import type { ConnectionLinkImport, PairingResume, WrongHostLink } from "@/runtime/host-runtime";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 
 /**
@@ -16,7 +16,7 @@ export type PairScanState =
   | {
       status: "stopped";
       /** The code names another host than the scan is scoped to. */
-      wrongHost?: { serverId: string | null };
+      wrongHost?: WrongHostLink;
     }
   | { status: "connected" };
 
@@ -64,7 +64,7 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
       return;
     }
     if (outcome.status === "wrong_host") {
-      publish({ status: "stopped", wrongHost: { serverId: outcome.serverId } });
+      publish({ status: "stopped", wrongHost: outcome });
       return;
     }
     publish({ status: "stopped" });

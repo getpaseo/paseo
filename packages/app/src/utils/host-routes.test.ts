@@ -13,6 +13,7 @@ import {
   encodeFilePathForPathSegment,
   encodeWorkspaceIdForPathSegment,
   buildClientHostSettingsRoute,
+  isHostSettingsPathname,
   isSettingsSectionSlug,
   normalizeHostSectionSlug,
   normalizeSettingsSectionSlug,
@@ -205,6 +206,29 @@ describe("provider settings routes", () => {
     expect(buildProviderSettingsRoute("host a", "acp/gemini")).toBe(
       "/settings/hosts/host%20a/providers/acp%2Fgemini",
     );
+  });
+});
+
+describe("isHostSettingsPathname", () => {
+  it("is every settings page that shows only that host", () => {
+    for (const pathname of [
+      "/settings/device-hosts/srv_studio",
+      "/settings/hosts/srv_studio",
+      "/settings/hosts/srv_studio/providers/codex",
+    ]) {
+      expect(isHostSettingsPathname(pathname, "srv_studio")).toBe(true);
+    }
+  });
+
+  it("is not another host's page, the host list, or the host's workspaces", () => {
+    for (const pathname of [
+      "/settings/hosts/srv_studio2",
+      "/settings/device-hosts/srv_studio2",
+      "/settings/hosts",
+      "/h/srv_studio",
+    ]) {
+      expect(isHostSettingsPathname(pathname, "srv_studio")).toBe(false);
+    }
   });
 });
 

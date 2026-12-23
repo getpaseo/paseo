@@ -2,11 +2,13 @@ import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  DESKTOP_DAEMON_STATUS_QUERY_KEY,
   desktopDaemonStatusQuery,
   recordDesktopDaemonStatus,
 } from "@/desktop/daemon/daemon-status-query";
 import {
   getDesktopDaemonLogs,
+  getDesktopDaemonStatus,
   shouldUseDesktopDaemon,
   type DesktopDaemonLogs,
   type DesktopDaemonStatus,
@@ -15,20 +17,34 @@ import { useDesktopIpcQueryErrorToast } from "@/desktop/hooks/desktop-ipc-error"
 
 const DAEMON_LOGS_QUERY_KEY = ["desktop-daemon-logs"] as const;
 
-export function useDaemonStatus() {
+/** What the desktop app answers about its daemon. */
+export interface DesktopDaemonSource {
+  /** False outside the desktop app, where there is nothing to ask. */
+  isAvailable(): boolean;
+  readStatus(): Promise<DesktopDaemonStatus>;
+  readLogs(): Promise<DesktopDaemonLogs>;
+}
+
+const DESKTOP_APP: DesktopDaemonSource = {
+  isAvailable: shouldUseDesktopDaemon,
+  readStatus: getDesktopDaemonStatus,
+  readLogs: getDesktopDaemonLogs,
+};
+
+export function useDaemonStatus(source: DesktopDaemonSource = DESKTOP_APP) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const enabled = shouldUseDesktopDaemon();
+  const enabled = source.isAvailable();
 
   const reading = useQuery({
-    ...desktopDaemonStatusQuery(queryClient),
+    ...desktopDaemonStatusQuery(queryClient, source.readStatus),
     enabled,
     staleTime: 30_000,
     refetchOnMount: "always",
   });
   const logs = useQuery<DesktopDaemonLogs, Error>({
     queryKey: DAEMON_LOGS_QUERY_KEY,
-    queryFn: getDesktopDaemonLogs,
+    queryFn: source.readLogs,
     enabled,
     staleTime: 30_000,
     refetchOnMount: "always",
@@ -49,8 +65,7 @@ export function useDaemonStatus() {
   );
 
   const refetch = useCallback(() => {
-    const { queryKey } = desktopDaemonStatusQuery(queryClient);
-    void queryClient.invalidateQueries({ queryKey });
+    void queryClient.invalidateQueries({ queryKey: DESKTOP_DAEMON_STATUS_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: DAEMON_LOGS_QUERY_KEY });
   }, [queryClient]);
 

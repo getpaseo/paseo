@@ -153,6 +153,8 @@ export type HostRegistryStatus = "loading" | "ready";
 
 /** One pairing flow started with `HostRuntimeStore.beginLinkPairing`. */
 export interface LinkPairing {
+  /** The saved host this flow is restricted to, when it is. */
+  readonly expectedServerId?: string;
   /** Probes the linked host and saves it once it admits this device. Connection errors throw. */
   submit(link: string, password?: string): Promise<LinkPairingResult>;
   /** Connects a direct address the caller already parsed, redeeming its invite if it has one. */
@@ -170,6 +172,15 @@ interface LinkSubmission {
   signal: AbortSignal | undefined;
 }
 
+/** One link from outside, and the sign-ins submitted to its pairing. */
+interface LinkImport {
+  key: string;
+  /** Ends this import's sign-ins, and no other's. */
+  cancellation: AbortController;
+  /** The import until it settles. */
+  running: Promise<ConnectionLinkImport> | null;
+}
+
 /** Restricts a pairing flow to one saved host, such as the one that refused this device. */
 export interface LinkPairingScope {
   expectedServerId?: string;
@@ -183,11 +194,18 @@ export type LinkRejection =
   | { status: "password_required"; helloRejection: DaemonHelloRejection }
   | { status: "refused"; helloRejection: DaemonHelloRejection };
 
+/** A link turned down because the flow is restricted to another host than the one it names. */
+export interface WrongHostLink {
+  status: "wrong_host";
+  /** The host the link names, or null if unknown. */
+  serverId: string | null;
+  expectedServerId: string;
+}
+
 export type LinkPairingResult =
   | { status: "connected"; profile: HostProfile; serverId: string; hostname: string | null }
   | { status: "cancelled" }
-  /** The link names another host than the flow is scoped to. `serverId` is null if unknown. */
-  | { status: "wrong_host"; serverId: string | null }
+  | WrongHostLink
   | LinkRejection;
 
 /** Why a link did not connect: the host turned this device down, or no usable answer came. */
@@ -204,7 +222,7 @@ export interface PairingResume {
 export type ConnectionLinkImport =
   | { status: "connected"; serverId: string }
   | { status: "cancelled" }
-  | { status: "wrong_host"; serverId: string | null }
+  | WrongHostLink
   | { status: "unpaired"; resume: PairingResume };
 
 export type ActiveConnection =
@@ -1076,6 +1094,8 @@ export class HostRuntimeController {
    * another account, so everything learned before it is dropped.
    */
   adopt(host: HostProfile, adopted: AdoptedConnection): Promise<void> {
+    // A password sign-in still dialing was for the login this replaces.
+    this.passwordSignIn?.abort();
     return this.enqueueHostUpdate(host, adopted);
   }
 
@@ -2428,15 +2448,8 @@ export class HostRuntimeStore {
   private bootPromise: Promise<void> | null = null;
   private registryLoad: Promise<void> | null = null;
   private readonly hostConfirmations = new HostConfirmations();
-  /**
-   * The newest link from outside. `cancellation` covers every sign-in submitted under it, and
-   * `running` is its import until that settles.
-   */
-  private linkImport: {
-    key: string;
-    cancellation: AbortController;
-    running: Promise<ConnectionLinkImport> | null;
-  } | null = null;
+  /** The link import in charge: the newest, or an older one whose sheet was submitted since. */
+  private linkImport: LinkImport | null = null;
   private storage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
   private readonly revokePushNotifications: typeof revokePushNotifications;
@@ -3014,7 +3027,7 @@ export class HostRuntimeStore {
       } catch (error) {
         // The invite is only redeemed after the host has named itself.
         if (expectedServerId && isConnectionIdentityMismatch(error)) {
-          return { status: "wrong_host", serverId: null };
+          return { status: "wrong_host", serverId: null, expectedServerId };
         }
         throw error;
       }
@@ -3030,7 +3043,7 @@ export class HostRuntimeStore {
       }
       const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
       if (expectedServerId && offer.serverId !== expectedServerId) {
-        return { status: "wrong_host", serverId: offer.serverId };
+        return { status: "wrong_host", serverId: offer.serverId, expectedServerId };
       }
       const { outside, signal } = submission;
       const effectivePassword = password ?? linkPassword;
@@ -3058,6 +3071,7 @@ export class HostRuntimeStore {
       }
     };
     const pairing: LinkPairing = {
+      expectedServerId,
       submit: (link, password) =>
         cancellable(false, (submission) => submitLink(link, password, submission)),
       submitDirect: (target, password) =>
@@ -3077,31 +3091,40 @@ export class HostRuntimeStore {
    */
   importConnectionLink(link: string, scope?: LinkPairingScope): Promise<ConnectionLinkImport> {
     const key = JSON.stringify([link, scope?.expectedServerId]);
-    const previous = this.linkImport?.key === key ? this.linkImport : null;
+    const latest = this.linkImport;
     // The same link again, as from a second tap, joins the attempt: it may have spent its invite.
-    if (previous?.running) return previous.running;
-    if (!previous) this.linkImport?.cancellation.abort();
+    if (latest?.key === key && latest.running) return latest.running;
+    latest?.cancellation.abort();
     this.hostConfirmations.cancel();
-    const current: NonNullable<typeof this.linkImport> = {
-      key,
-      cancellation: previous?.cancellation ?? new AbortController(),
-      running: null,
-    };
+    const current: LinkImport = { key, cancellation: new AbortController(), running: null };
     this.linkImport = current;
-    const running = this.runLinkImport(link, scope).finally(() => {
+    const running = this.runLinkImport(current, link, scope).finally(() => {
       current.running = null;
     });
     current.running = running;
     return running;
   }
 
+  /**
+   * The signal for one submission to `own`'s pairing. A newer link still at work wins. Once it has
+   * settled, submitting an older sheet is the user's latest word, so that import takes over again.
+   */
+  private linkImportSignal(own: LinkImport): AbortSignal {
+    if (this.linkImport !== own && !this.linkImport?.running) {
+      this.linkImport?.cancellation.abort();
+      own.cancellation = new AbortController();
+      this.linkImport = own;
+    }
+    return own.cancellation.signal;
+  }
+
   private async runLinkImport(
+    current: LinkImport,
     link: string,
     scope: LinkPairingScope = {},
   ): Promise<ConnectionLinkImport> {
-    const { pairing, submitFromOutside } = this.createLinkPairing(
-      scope,
-      () => this.linkImport?.cancellation.signal,
+    const { pairing, submitFromOutside } = this.createLinkPairing(scope, () =>
+      this.linkImportSignal(current),
     );
     const unpaired = (failure: LinkFailure): ConnectionLinkImport => ({
       status: "unpaired",

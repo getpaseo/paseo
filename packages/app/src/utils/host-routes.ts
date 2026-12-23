@@ -568,6 +568,16 @@ export function buildSettingsHostRoute(serverId: string) {
   return `/settings/hosts/${encodeSegment(normalized)}` as const;
 }
 
+/** Whether the pathname is one of the settings pages that show only this host. */
+export function isHostSettingsPathname(pathname: string, serverId: string): boolean {
+  const hostRoute = buildSettingsHostRoute(serverId);
+  return (
+    pathname === buildClientHostSettingsRoute(serverId) ||
+    pathname === hostRoute ||
+    pathname.startsWith(`${hostRoute}/`)
+  );
+}
+
 export function buildSettingsHostSectionRoute(serverId: string, section: HostSectionSlug) {
   const normalized = trimNonEmpty(serverId);
   if (!normalized) {

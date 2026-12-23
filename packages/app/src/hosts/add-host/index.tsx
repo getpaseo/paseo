@@ -7,7 +7,12 @@ import { AddRemoteSshHostModal } from "./internal/add-remote-ssh-host-modal";
 import { PairLinkModal } from "./internal/pair-link-modal";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { PairScanContent } from "./internal/scan";
-import { createAddHostFlow, type AddHostOptions, type AddHostSession } from "./internal/model";
+import {
+  createAddHostFlow,
+  type AddHostEntry,
+  type AddHostOptions,
+  type AddHostSession,
+} from "./internal/model";
 
 const Context = createContext<ReturnType<typeof createAddHostFlow> | null>(null);
 
@@ -24,14 +29,13 @@ export function AddHostFlowHost() {
   return session ? <AddHostSessionView key={session.id} session={session} /> : null;
 }
 
-export type { PairingHostScope } from "./internal/model";
-
-export function useAddHost({ method, scope, resume, onAdded, onDismiss }: AddHostOptions = {}) {
+/** A button that opens an untargeted flow. Use `useOpenAddHost` for a link or one host. */
+export function useAddHost({ method, onAdded, onDismiss }: AddHostEntry = {}) {
   const flow = useContext(Context);
   if (!flow) throw new Error("useAddHost requires AddHostProvider");
   return useCallback(
-    () => flow.open({ method, scope, resume, onAdded, onDismiss }),
-    [flow, method, scope, resume, onAdded, onDismiss],
+    () => flow.open({ method, onAdded, onDismiss }),
+    [flow, method, onAdded, onDismiss],
   );
 }
 

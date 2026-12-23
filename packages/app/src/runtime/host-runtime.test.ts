@@ -629,6 +629,8 @@ function createPairingStore(
     beforeConnect?: (input: { connectionId: string; signal?: AbortSignal }) => Promise<void>;
     /** Every client a sign-in produced, in the order they were admitted. */
     probedClients?: FakeDaemonClient[];
+    /** The client for a sign-in the host's runtime makes itself, when the test drives it. */
+    runtimeClient?: (host: HostProfile) => FakeDaemonClient | null;
   } = {},
 ): HostRuntimeStore {
   const recordRelayDial = (host: HostProfile, connection: HostConnection): void => {
@@ -643,7 +645,7 @@ function createPairingStore(
     deps: {
       createClient: ({ host, connection }) => {
         recordRelayDial(host, connection);
-        return new FakeDaemonClient() as unknown as DaemonClient;
+        return (input.runtimeClient?.(host) ?? new FakeDaemonClient()) as unknown as DaemonClient;
       },
       connectToDaemon: async ({ host, connection, signal }) => {
         input.connectAttempts?.push(connection.id);
@@ -5837,6 +5839,99 @@ describe("HostRuntimeStore", () => {
       store.syncHosts([]);
     });
 
+    /** `olderLink` has been refused for its password, and its sheet is open. */
+    async function createRefusedOlderLink(
+      input: { newer?: Promise<void>; answers?: (index: number) => boolean } = {},
+    ) {
+      let dials = 0;
+      const newerDialed = createDeferred<void>();
+      const store = createPairingStore({
+        beforeConnect: async ({ connectionId }) => {
+          dials += 1;
+          if (dials === 1) throw new DaemonAuthenticationError("password_required");
+          if (connectionId !== slowConnectionId) return;
+          newerDialed.resolve();
+          await input.newer;
+        },
+      });
+      const { answers = () => true } = input;
+      answerHostConfirmations(store, (_request, index) => answers(index));
+      const olderLink = linkVia("older.example:443");
+      const { resume } = requireUnpaired(await store.importConnectionLink(olderLink));
+      return { store, resume, newerDialed: newerDialed.promise };
+    }
+
+    it("keeps an older sheet from signing in while a newer link is connecting", async () => {
+      const slow = createDeferred<void>();
+      const { store, resume, newerDialed } = await createRefusedOlderLink({ newer: slow.promise });
+      const newer = store.importConnectionLink(slowLink);
+      await newerDialed;
+
+      await expect(resume.pairing.submit(resume.link, "secret")).resolves.toEqual({
+        status: "cancelled",
+      });
+      slow.resolve();
+
+      await expect(newer).resolves.toEqual({ status: "connected", serverId: "srv_offer" });
+      expect(savedConnectionIds(store)).toEqual([slowConnectionId]);
+      store.syncHosts([]);
+    });
+
+    it("leaves an older sheet usable when the newer link is turned down", async () => {
+      const { store, resume } = await createRefusedOlderLink({ answers: (index) => index === 0 });
+      await expect(store.importConnectionLink(slowLink)).resolves.toEqual({ status: "cancelled" });
+
+      await expect(resume.pairing.submit(resume.link, "secret")).resolves.toMatchObject({
+        status: "connected",
+      });
+      store.syncHosts([]);
+    });
+
+    it("ends a password retry when the same link is opened again", async () => {
+      const { store, retry, pending, probedClients } = await createPendingPasswordRetry();
+      await expect(store.importConnectionLink(slowLink)).resolves.toMatchObject({
+        status: "connected",
+      });
+      const newerClient = probedClients.at(-1);
+      retry.resolve();
+
+      await expect(pending).resolves.toEqual({ status: "cancelled" });
+      expect(store.getSnapshot("srv_offer")?.client).toBe(newerClient);
+      store.syncHosts([]);
+    });
+
+    it("ends a slow password sign-in once a link signs this device in", async () => {
+      const dialing = createDeferred<void>();
+      const answer = createDeferred<void>();
+      const probedClients: FakeDaemonClient[] = [];
+      const store = createPairingStore({
+        probedClients,
+        runtimeClient: (host) => {
+          if (host.password !== "owner-password") return null;
+          const client = new FakeDaemonClient();
+          client.connect = async () => {
+            dialing.resolve();
+            await answer.promise;
+            client.setConnectionState({ status: "connected" });
+          };
+          return client;
+        },
+      });
+      answerHostConfirmations(store, true);
+      await store.importConnectionLink(linkVia("older.example:443"));
+      const retry = store.submitHostPassword("srv_offer", "owner-password");
+      await dialing.promise;
+
+      // The host's runtime probes through the same seam, so the link's client is the first one after.
+      const linkSignIn = probedClients.length;
+      await store.importConnectionLink(linkVia("fast.example:443"));
+      answer.resolve();
+
+      await expect(retry).resolves.toMatchObject({ status: "failed" });
+      expect(store.getSnapshot("srv_offer")?.client).toBe(probedClients[linkSignIn]);
+      store.syncHosts([]);
+    });
+
     it("joins the attempt already running for the same link", async () => {
       const { store, slow, dialed, connectAttempts } = createSlowStore();
       const requests = answerHostConfirmations(store, true);
@@ -6466,10 +6561,24 @@ describe("HostRuntimeStore", () => {
     await expect(pairing.submit(encodeOfferUrl(makeOffer()))).resolves.toEqual({
       status: "wrong_host",
       serverId: "srv_offer",
+      expectedServerId: "srv_wanted",
     });
     expect(requests).toEqual([]);
     expect(connectAttempts).toEqual([]);
     expect(store.getHosts()).toEqual([]);
+    store.syncHosts([]);
+  });
+
+  it("keeps the host a link import is for on the sheet it opens", async () => {
+    const store = createPairingStore({ password: "correct-password" });
+    answerHostConfirmations(store, true);
+
+    await expect(
+      store.importConnectionLink(encodeOfferUrl(makeOffer()), { expectedServerId: "srv_offer" }),
+    ).resolves.toMatchObject({
+      status: "unpaired",
+      resume: { pairing: { expectedServerId: "srv_offer" } },
+    });
     store.syncHosts([]);
   });
 
