@@ -2,11 +2,17 @@ import { describe, expect, it } from "vitest";
 import { finishSecretSave, followHostValue, openTextDraft, typeText } from "./text-draft";
 
 describe("text draft", () => {
+  it("keeps the previous path retyped during save", () => {
+    expect(
+      followHostValue(typeText(typeText(openTextDraft("/old"), "/new"), "/old"), "/new").text,
+    ).toBe("/old");
+  });
   it("follows the host while the user has not edited", () => {
     expect(followHostValue(openTextDraft("Work"), "Client")).toEqual({
       hostValue: "Client",
       text: "Client",
       revision: 1,
+      edited: false,
     });
   });
 
@@ -23,6 +29,7 @@ describe("text draft", () => {
       hostValue: "Client",
       text: "Client B",
       revision: 0,
+      edited: true,
     });
   });
 

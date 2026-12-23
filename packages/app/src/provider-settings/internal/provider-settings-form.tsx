@@ -17,31 +17,50 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { DraftTextRow } from "./draft-text-row";
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 
-/** The settings a provider declares, drawn from the snapshot alone. */
+import { DirectorySetting, previewValues, type useDirectoryEdits } from "./directory-setting";
 export function ProviderSettingsForm({
   settings,
+  directories,
+  stored = {},
   writer,
 }: {
-  settings: ProviderInstanceSettingsSnapshot;
+  settings: Omit<ProviderInstanceSettingsSnapshot, "values">;
+  stored?: Record<string, unknown>;
+  directories: ReturnType<typeof useDirectoryEdits>;
   writer: ProviderSettingsWriter;
 }) {
   const { t } = useTranslation();
-  const { fields, values, secretStatus } = settings;
-  const shown = visibleProviderConfigFields(fields, values);
+  const { fields, secretStatus } = settings;
+  const values = Object.fromEntries(
+    fields
+      .filter((field) => field.type !== "secret" && Object.hasOwn(stored, field.key))
+      .map(({ key }) => [key, stored[key]]),
+  );
+  const shown = visibleProviderConfigFields(fields, previewValues(values, directories));
   const effective = effectiveProviderSettings(fields, values);
   if (shown.length === 0) return null;
   return (
     <SettingsSection title={t("settings.providers.instance.settings")}>
-      <SettingsCard testID="provider-settings-form">
-        {shown.map((field) => (
-          <SettingField
-            key={field.key}
-            field={field}
-            value={effective[field.key]}
-            secretStored={secretStatus[field.key] === true}
-            writer={writer}
-          />
-        ))}
+      <SettingsCard key={directories.epoch} testID="provider-settings-form">
+        {shown.map((field) =>
+          field.type === "directory" ? (
+            <DirectorySetting
+              key={field.key}
+              field={field}
+              value={values[field.key]}
+              path={settings.managedDirPath}
+              directories={directories}
+            />
+          ) : (
+            <SettingField
+              key={field.key}
+              field={field}
+              value={effective[field.key]}
+              secretStored={secretStatus[field.key] === true}
+              writer={writer}
+            />
+          ),
+        )}
       </SettingsCard>
     </SettingsSection>
   );
@@ -58,14 +77,12 @@ function SettingField({
   secretStored,
   writer,
 }: {
-  field: ProviderConfigField;
+  field: Exclude<ProviderConfigField, { type: "directory" }>;
   value: unknown;
   secretStored: boolean;
   writer: ProviderSettingsWriter;
 }) {
   switch (field.type) {
-    case "directory":
-      return null;
     case "select":
       return <SelectSetting field={field} value={value} writer={writer} />;
     case "toggle":

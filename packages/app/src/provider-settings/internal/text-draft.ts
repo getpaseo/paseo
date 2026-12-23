@@ -5,25 +5,26 @@ export interface TextDraft {
   hostValue: string;
   text: string;
   revision: number;
+  edited: boolean;
 }
 
 export function openTextDraft(hostValue: string): TextDraft {
-  return { hostValue, text: hostValue, revision: 0 };
+  return { hostValue, text: hostValue, revision: 0, edited: false };
 }
 
 export function typeText(draft: TextDraft, text: string): TextDraft {
-  return { ...draft, text };
+  return { ...draft, text, edited: true };
 }
 
 /** A new host value replaces the input's text unless the user has an edit of their own in it. */
 export function followHostValue(draft: TextDraft, hostValue: string): TextDraft {
-  const unedited = draft.text === draft.hostValue || draft.text.trim() === hostValue;
+  const unedited = !draft.edited || draft.text.trim() === hostValue;
   if (!unedited) return { ...draft, hostValue };
-  return { hostValue, text: hostValue, revision: draft.revision + 1 };
+  return { hostValue, text: hostValue, edited: false, revision: draft.revision + 1 };
 }
 
 /** A secret never comes back from the host, so saving it empties the input it was typed in. */
 export function finishSecretSave(draft: TextDraft, saved: string): TextDraft {
   if (draft.text.trim() !== saved) return draft;
-  return { ...draft, text: "", revision: draft.revision + 1 };
+  return { ...draft, text: "", edited: false, revision: draft.revision + 1 };
 }

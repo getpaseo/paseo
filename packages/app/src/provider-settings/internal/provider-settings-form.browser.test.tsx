@@ -1,3 +1,7 @@
+import { useDirectoryEdits } from "./directory-setting";
+import { hostWith } from "./settings-host";
+import { useQuery, QueryClientProvider } from "@tanstack/react-query";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type {
@@ -52,10 +56,29 @@ function recordingWriter() {
   };
 }
 
+function Form({
+  settings,
+  writer,
+  stored = settings.values,
+}: {
+  settings: ProviderInstanceSettingsSnapshot;
+  writer: ProviderSettingsWriter;
+  stored?: Record<string, unknown>;
+}) {
+  const directories = useDirectoryEdits(writer);
+  return (
+    <ProviderSettingsForm
+      settings={settings}
+      stored={stored}
+      writer={writer}
+      directories={directories}
+    />
+  );
+}
 function mount(initial: Partial<ProviderInstanceSettingsSnapshot> = {}) {
   const recording = recordingWriter();
   const form = (change: Partial<ProviderInstanceSettingsSnapshot>) => (
-    <ProviderSettingsForm settings={settingsFor(change)} writer={recording.writer} />
+    <Form settings={settingsFor(change)} writer={recording.writer} />
   );
   const rerender = renderInHost(form(initial));
   return {
@@ -162,5 +185,146 @@ describe("ProviderSettingsForm", () => {
 
     await expect.element(page.getByRole("alert")).toHaveTextContent("Secret store is read-only");
     await expect.element(page.getByLabelText("Token", { exact: true })).toHaveValue("sk-secret");
+  });
+});
+
+const managed = { mode: "managed" };
+const custom = { mode: "custom", path: "/old" };
+function connected(initial: Record<string, unknown> = {}) {
+  const host = hostWith(initial);
+  const settings = settingsFor({
+    fields: [
+      ...FIELDS,
+      { type: "directory", label: "Folder", key: "dir" },
+      {
+        type: "text",
+        key: "extra",
+        label: "Managed only",
+        visibleWhen: { key: "dir", equals: managed },
+      },
+    ],
+    managedDirPath: "/managed",
+  });
+  function Connected({ writer }: { writer: ProviderSettingsWriter }) {
+    const { data } = useQuery<MutableDaemonConfig>({ queryKey: host.key, enabled: false });
+    const directories = useDirectoryEdits(writer);
+    return (
+      <ProviderSettingsForm
+        directories={directories}
+        writer={writer}
+        settings={settings}
+        stored={data?.providers?.["claude-work"]?.instanceSettings}
+      />
+    );
+  }
+  const tree = () => (
+    <QueryClientProvider client={host.queryClient}>
+      <Connected writer={host.writer()} />
+    </QueryClientProvider>
+  );
+  const render = renderInHost(tree());
+  let index = 0;
+  return {
+    ...host,
+    reconnect: () => render(tree()),
+    async answer(error?: string) {
+      await expect.poll(() => host.answers.length).toBe(index + 1);
+      host.answers[index++]?.(error);
+    },
+  };
+}
+
+describe("config-backed settings", () => {
+  it("saves a Custom path only on Save and keeps refused input", async () => {
+    const host = connected();
+    await button("Custom").click();
+    const save = button("Save Folder");
+    await expect.element(save).toBeDisabled();
+    await textbox("Folder").fill(" /new ");
+    expect(host.sent).toEqual([]);
+    await save.click();
+    await host.answer("invalid path");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("invalid path");
+    await expect.element(textbox("Folder")).toHaveValue(" /new ");
+    await save.click();
+    await host.answer();
+    await expect.element(textbox("Folder")).toHaveValue("/new");
+    await expect.element(save).toBeDisabled();
+  });
+  it("queues the final Managed after a pending reset and Custom preview", async () => {
+    const host = connected({ dir: custom });
+    await button("Managed").click();
+    await expect.element(textbox("Managed only")).toBeVisible();
+    await button("Default").click();
+    await button("Custom").click();
+    await expect.element(textbox("Managed only")).not.toBeInTheDocument();
+    await button("Managed").click();
+    await host.answer();
+    await host.answer("superseded");
+    await host.answer();
+    await expect.poll(() => host.sent).toEqual([{ dir: managed }, {}, { dir: managed }]);
+    await expect.element(page.getByText("/managed")).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+  it("follows a remote reset after Managed is accepted", async () => {
+    const host = connected();
+    await button("Managed").click();
+    await host.answer();
+    await expect.poll(() => host.queryClient.isMutating()).toBe(0);
+    host.queryClient.setQueryData(host.key, host.config({}));
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+  });
+  it("reports a refused reset on the restored Custom row", async () => {
+    const host = connected({ dir: custom });
+    await button("Default").click();
+    await host.answer("reset refused");
+    await expect.element(textbox("Folder")).toHaveValue("/old");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("reset refused");
+  });
+  it("restores Managed when the reset fails", async () => {
+    const host = connected();
+    await button("Managed").click();
+    await button("Default").click();
+    await host.answer();
+    await host.answer("refused");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("refused");
+    await expect.element(page.getByText("/managed")).toBeVisible();
+  });
+  it("can preview without writing and drops edits on reconnect", async () => {
+    const host = connected();
+    await button("Custom").click();
+    await textbox("Folder").fill("/draft");
+    await button("Default").click();
+    expect(host.sent).toEqual([]);
+    await button("Managed").click();
+    host.reconnect();
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    await host.answer("old connection");
+    await expect.poll(() => host.queryClient.isMutating()).toBe(0);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+  it.each(["Folder", "Base URL"])("preserves a retyped %s during save", async (label) => {
+    const host = connected({ dir: custom, url: "/old", mode: "key" });
+    await textbox(label).fill("/new");
+    await button("Save " + label).click();
+    await textbox(label).fill("/old");
+    await host.answer();
+    await expect.poll(() => host.queryClient.isMutating()).toBe(0);
+    await expect.element(textbox(label)).toHaveValue("/old");
+    await expect.element(button("Save " + label)).toBeEnabled();
+  });
+  it("reflects select, toggle and text saves without a provider refresh", async () => {
+    const host = connected();
+    await button("Sign-in: Account").click();
+    await page.getByText("API key", { exact: true }).click();
+    await host.answer();
+    await textbox("Base URL").fill("https://example.test");
+    await button("Save Base URL").click();
+    await host.answer();
+    const toggle = page.getByRole("switch", { name: "Share skills" });
+    await toggle.click();
+    await host.answer();
+    await expect.element(toggle).toBeChecked();
+    await expect.element(button("Save Base URL")).toBeDisabled();
   });
 });
