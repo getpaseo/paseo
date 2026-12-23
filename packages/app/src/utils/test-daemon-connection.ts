@@ -305,6 +305,7 @@ export function connectAndProbe<TClient extends DaemonProbeClient>(
   config: DaemonClientConfig,
   timeoutMs: number,
   deps: Pick<DaemonConnectionDependencies<TClient>, "createClient">,
+  signal?: AbortSignal,
 ): Promise<DaemonProbeResult<TClient>>;
 export function connectAndProbe(
   config: DaemonClientConfig,
@@ -313,10 +314,11 @@ export function connectAndProbe(
     DaemonConnectionDependencies<DaemonProbeClient>,
     "createClient"
   > = defaultDaemonConnectionDependencies,
+  signal?: AbortSignal,
 ): Promise<DaemonProbeResult<DaemonProbeClient>> {
   const client = deps.createClient(config);
 
-  return probeClient(client, timeoutMs).then((host) => ({ client, ...host }));
+  return probeClient(client, timeoutMs, signal).then((host) => ({ client, ...host }));
 }
 
 function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
@@ -345,6 +347,9 @@ function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
 /**
  * Connects `client`, giving up after `timeoutMs` or once `signal` aborts. A client that fails is
  * closed, and the error says why.
+ *
+ * `signal` counts only until the host admits the client. By then the client has stored the key the
+ * host took, in place of the saved one, so the sign-in has to be kept.
  */
 export function probeClient(
   client: DaemonProbeClient,
@@ -362,7 +367,11 @@ export function probeClient(
         }),
       );
     }
-    const abort = () => giveUp("Connection attempt ended");
+    const abort = () => {
+      // Server info is the admission; `connect` is about to resolve with it.
+      if (client.getLastServerInfoMessage()) return;
+      giveUp("Connection attempt ended");
+    };
     const timer = setTimeout(() => giveUp("Connection timed out"), timeoutMs);
     function settle() {
       clearTimeout(timer);
@@ -402,6 +411,8 @@ interface ProbeOptions {
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+  /** Ends the sign-in, unless the host has admitted it. See `probeClient`. */
+  signal?: AbortSignal;
 }
 
 function resolveTimeout(connection: HostConnection, options?: ProbeOptions): number {
@@ -428,7 +439,8 @@ export async function connectToDaemon(
   const config = await buildClientConfig(connection, options?.serverId, options, deps);
   let serverId = options?.serverId;
   config.logger = deps.createLogger(() => serverId);
-  const result = await connectAndProbe(config, resolveTimeout(connection, options), deps);
+  const timeoutMs = resolveTimeout(connection, options);
+  const result = await connectAndProbe(config, timeoutMs, deps, options?.signal);
   serverId = result.serverId;
   return result;
 }

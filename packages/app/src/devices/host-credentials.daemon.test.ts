@@ -11,6 +11,10 @@ import {
 } from "@getpaseo/client";
 import { DaemonClient, type DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonProcessOptions } from "../../../server/src/server/test-utils/daemon-process-contract";
+import {
+  startHeldDaemonBridge,
+  type HeldFrame,
+} from "../../../server/src/server/test-utils/held-daemon-bridge";
 import { startLegacyDaemonBridge } from "../../../server/src/server/test-utils/legacy-daemon-bridge";
 import { startLocalRelayBridge } from "../../../server/src/server/test-utils/local-relay";
 import { HostRuntimeStore } from "@/runtime/host-runtime";
@@ -794,6 +798,153 @@ describe("the daemon password as an Owner login", () => {
       expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeTruthy();
       expect(await persistedPublicKey(daemon.serverId)).toBeNull();
       expect(await persistedPassword(daemon.serverId)).toBe("first");
+    },
+    TIMEOUT_MS,
+  );
+});
+
+describe("an ended pairing attempt", () => {
+  /** A protected daemon that answers slowly through `bridge`, and invitations to it. */
+  async function bootSlowInvitingDaemon(stopAt: HeldFrame) {
+    const daemon = await bootDaemon();
+    const admin = await connectClient(daemon.port, {
+      clientId: "cid_admin",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+    });
+    await admin.setAccessPolicy({ mode: "protected" });
+    const bridge = await startHeldDaemonBridge(daemon.port, stopAt);
+    cleanups.push(bridge.close);
+    const invite = (label: string) =>
+      admin.createAccessInvitation({
+        targetKind: "new_account",
+        targetLabel: label,
+        targetPermissions: ["daemon.read", "workspace.read"],
+      });
+    return { daemon, admin, bridge, invite };
+  }
+
+  function submitInvite(
+    app: HostRuntimeStore,
+    endpoint: string,
+    invite: string,
+    signal: AbortSignal,
+  ) {
+    const target = { endpoint, useTls: false, invite };
+    return app.beginLinkPairing().submitDirect(target, undefined, signal);
+  }
+
+  /** Another device tries the invitation. */
+  function redeemElsewhere(port: number, invite: string): Promise<DaemonClient> {
+    return connectClient(port, {
+      clientId: "cid_other_device",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      invite,
+    });
+  }
+
+  it(
+    "keeps nothing and leaves the invitation unspent when ended before the host admits it",
+    async () => {
+      const { daemon, bridge, invite } = await bootSlowInvitingDaemon("hello.challenge");
+      const { token } = await invite("demo");
+      const app = await launchApp();
+      const ended = new AbortController();
+      const attempt = submitInvite(app, bridge.endpoint, token, ended.signal);
+      await bridge.held;
+
+      ended.abort();
+      // A sign-in still listening would carry on with the answer.
+      bridge.release();
+
+      await expect(attempt).resolves.toEqual({ status: "cancelled" });
+      expect(app.getHosts()).toEqual([]);
+      expect(await persistedPublicKey(daemon.serverId)).toBeNull();
+      const other = await redeemElsewhere(daemon.port, token);
+      expect(other.getLastServerInfoMessage()?.currentAccount?.label).toBe("demo");
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "keeps nothing, with the invitation spent, when ended before the admission arrives",
+    async () => {
+      const { daemon, bridge, invite } = await bootSlowInvitingDaemon("server_info");
+      const { token } = await invite("demo");
+      const app = await launchApp();
+      const ended = new AbortController();
+      const attempt = submitInvite(app, bridge.endpoint, token, ended.signal);
+      await bridge.held;
+
+      ended.abort();
+      // A sign-in still listening would carry on with the answer.
+      bridge.release();
+
+      await expect(attempt).resolves.toEqual({ status: "cancelled" });
+      expect(app.getHosts()).toEqual([]);
+      expect(await persistedPublicKey(daemon.serverId)).toBeNull();
+      expect(await rejectionReason(redeemElsewhere(daemon.port, token))).toBe("invite_used");
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "keeps the newer login when the replaced attempt's admission arrives late",
+    async () => {
+      const { daemon, admin, bridge, invite } = await bootSlowInvitingDaemon("server_info");
+      const older = await invite("older");
+      const newer = await invite("newer");
+      const app = await launchApp();
+      const replaced = new AbortController();
+      const first = submitInvite(app, bridge.endpoint, older.token, replaced.signal);
+      await bridge.held;
+
+      replaced.abort();
+      const second = await submitInvite(
+        app,
+        daemon.endpoint,
+        newer.token,
+        new AbortController().signal,
+      );
+      bridge.release();
+
+      await expect(first).resolves.toEqual({ status: "cancelled" });
+      expect(second.status).toBe("connected");
+      const client = await onlineClient(app, daemon.serverId);
+      expect(client.getLastServerInfoMessage()?.currentAccount?.label).toBe("newer");
+      expect(app.getHosts()[0]?.connections).toEqual([directConnection(daemon.endpoint)]);
+      expect(client.getLastServerInfoMessage()?.currentCredentialId).toBe(
+        await credentialIdOf(admin, await persistedPublicKey(daemon.serverId)),
+      );
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "keeps the sign-in when ended as the host admits it",
+    async () => {
+      const { daemon, invite } = await bootSlowInvitingDaemon("server_info");
+      const { token } = await invite("demo");
+      const ended = new AbortController();
+      const keys = createAppDeviceKeyStore({ storage: AsyncStorage });
+      // The client saves its key the moment it reads the admission.
+      const app = await launchApp({
+        ...keys,
+        perDaemon: {
+          ...keys.perDaemon,
+          saveKeypair: (serverId, keypair) => {
+            ended.abort();
+            return keys.perDaemon.saveKeypair(serverId, keypair);
+          },
+        },
+      });
+
+      const outcome = await submitInvite(app, daemon.endpoint, token, ended.signal);
+
+      expect(ended.signal.aborted).toBe(true);
+      expect(outcome).toMatchObject({ status: "connected", serverId: daemon.serverId });
+      const client = await onlineClient(app, daemon.serverId);
+      expect(client.getLastServerInfoMessage()?.currentAccount?.label).toBe("demo");
+      expect(await persistedPublicKey(daemon.serverId)).not.toBeNull();
     },
     TIMEOUT_MS,
   );

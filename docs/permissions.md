@@ -23,6 +23,7 @@ The app keeps one device key per daemon, so hosts cannot correlate a device by i
 
 - On a host with accounts, the password is an Owner sign-in and is never saved. The app sends it once with a new key and keeps only the key. A saved password would sign a revoked device back in as Owner, and would be refused after a rotation. A host without accounts has no device keys, so the app saves its password. A password saved by an older build is removed once the device's key is admitted.
 - Every invitation and password sign-in enrolls a new key, saved only once the daemon admits it. Reusing the saved key would fail with `device_key_conflict` when the invitation names a different account or the key was revoked.
+- A pairing attempt can be cancelled until the daemon admits it. After that the key is saved and the invitation is spent, so the host is kept. A cancel that lands between the daemon redeeming an invitation and the app reading its answer saves nothing and leaves the invitation spent.
 - Removing a host deletes its key. Removing it while connected revokes the credential first; offline, the daemon keeps listing the device.
 - Signing in with a new credential on a saved host revokes the old one, since its key is gone.
 - A refused connection never deletes a key. The relay can refuse a key that a direct connection to the same daemon is using.

@@ -80,16 +80,24 @@ export class HostConfirmations {
 
   /**
    * Resolves true without asking when the link matches a saved host exactly,
-   * unless it is an external link with a login of its own.
+   * unless it is an external link with a login of its own. Once `signal` aborts,
+   * its question is withdrawn, which answers it no, and it asks no other.
    */
   confirmLink(
     offer: ConnectionOffer,
     savedHosts: HostProfile[],
     submission: LinkSubmission,
+    signal?: AbortSignal,
   ): Promise<boolean> {
+    // Asking would cancel the question a newer attempt is waiting on.
+    if (signal?.aborted) return Promise.resolve(false);
     const question = describeLink(offer, savedHosts, submission);
     if (!question) return Promise.resolve(true);
-    return this.ask({ ...question, id: this.nextRequestId++ });
+    const id = this.nextRequestId++;
+    const answered = this.ask({ ...question, id });
+    const withdraw = () => this.answer(id, false);
+    signal?.addEventListener("abort", withdraw, { once: true });
+    return answered.finally(() => signal?.removeEventListener("abort", withdraw));
   }
 
   private ask(request: HostConfirmationRequest): Promise<boolean> {
