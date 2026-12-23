@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { PluginListItem } from "@getpaseo/protocol/messages";
 import { useFetchQueries, useFetchQuery, type FetchQueriesInput } from "@/data/query";
@@ -11,6 +12,19 @@ import {
 
 export function pluginListQueryKey(serverId: string) {
   return ["plugins", serverId] as const;
+}
+
+export function pluginUpdatesQueryKey(serverId: string) {
+  return ["plugin-updates", serverId] as const;
+}
+
+/**
+ * Refetches what a host's plugins look like after another client or the CLI changed one. Updates
+ * go too: their proposals name the revision each plugin had when checked.
+ */
+export function invalidateHostPlugins(queryClient: QueryClient, serverId: string) {
+  void queryClient.invalidateQueries({ queryKey: pluginListQueryKey(serverId) });
+  void queryClient.invalidateQueries({ queryKey: pluginUpdatesQueryKey(serverId) });
 }
 
 /** A host's configured plugins, as listed on the Plugins screen. One cache entry per host. */

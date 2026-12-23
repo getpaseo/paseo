@@ -52,6 +52,8 @@ export interface PluginAcrossHosts {
   /** What to install to get it on another host. Absent for a local folder. */
   source?: string;
   copies: readonly HostCopy[];
+  /** The copies with a newer reviewed version. Everything that counts or applies updates reads this. */
+  outdated: readonly HostCopy[];
 }
 
 /** What the screen shows: every host together, or one. */
@@ -144,6 +146,7 @@ export function pluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHo
         listingId: listed && installedListingId(listed.plugin),
         source: installable && pluginSource(installable.plugin),
         copies,
+        outdated: copies.filter((copy) => copy.update),
       };
     })
     .sort((left, right) => sortName(left).localeCompare(sortName(right)));
@@ -182,22 +185,29 @@ export function installHostState(
   return "offline";
 }
 
-/** The hosts an install starts with: the shown one, or every host that lacks the plugin. */
+/**
+ * The hosts an install starts with: the shown one, or every host that lacks the plugin. A retry
+ * starts with the ones that failed, so a host left out the first time stays out.
+ */
 export function defaultInstallHosts({
   hosts,
   scope,
   installable,
   entry,
+  failedOn = [],
 }: {
   hosts: readonly PluginHost[];
   scope: PluginScope;
   installable: InstallablePlugin;
   entry: PluginAcrossHosts | undefined;
+  failedOn?: readonly string[];
 }): string[] {
   const wanted = scope.kind === "host" ? [scope.host] : hosts;
-  return wanted
+  const available = wanted
     .filter((host) => installHostState(host, installable, entry) === "available")
     .map((host) => host.serverId);
+  const retry = available.filter((serverId) => failedOn.includes(serverId));
+  return retry.length > 0 ? retry : available;
 }
 
 /** Plugins the host lacks and could install from where another host got them. */
@@ -223,7 +233,7 @@ export function pluginExceptions(entry: PluginAcrossHosts) {
 export function pluginHostActions(entry: PluginAcrossHosts, hosts: readonly PluginHost[]) {
   return {
     install: hosts.filter((host) => installHostState(host, entry, entry) === "available"),
-    update: entry.copies.filter((copy) => copy.update),
+    update: entry.outdated,
     turnOn: entry.copies.filter((copy) => !copy.plugin.enabled),
     turnOff: entry.copies.filter((copy) => copy.plugin.enabled),
     remove: entry.copies,

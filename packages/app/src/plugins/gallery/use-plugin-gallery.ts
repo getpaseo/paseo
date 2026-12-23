@@ -32,18 +32,19 @@ export function usePluginGallery(serverId?: string): PluginGallery | null {
   const remembered = useChosenPluginHost();
   const chosen = serverId ?? remembered;
   const hosts = usePluginHosts();
-  const commands = usePluginCommands(hosts);
+  const scope = useMemo(() => resolvePluginScope(hosts, chosen ?? null), [chosen, hosts]);
+  const shown = useMemo(() => (scope.kind === "host" ? [scope.host] : hosts), [hosts, scope]);
+  const commands = usePluginCommands(hosts, shown);
   return useMemo(() => {
     if (chosen === undefined) return null;
     const plugins = pluginsAcrossHosts(hosts);
-    const scope = resolvePluginScope(hosts, chosen);
     return {
       hosts,
       scope,
-      shown: scope.kind === "host" ? [scope.host] : hosts,
+      shown,
       plugins,
       byListing: pluginsByListing(plugins),
       commands,
     };
-  }, [chosen, commands, hosts]);
+  }, [chosen, commands, hosts, scope, shown]);
 }

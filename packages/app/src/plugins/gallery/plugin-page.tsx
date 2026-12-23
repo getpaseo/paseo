@@ -917,10 +917,15 @@ export function PluginPage({
     (target: PluginListing, hosts?: readonly PluginHost[]) =>
       setInstallTarget({
         kind: "plugins",
-        plugins: [listingInstallChoice(target, detail.data, i18n.language)],
+        plugins: [
+          listingInstallChoice(
+            { serverId: reader, listing: target, detail: detail.data },
+            i18n.language,
+          ),
+        ],
         serverIds: hosts?.map((item) => item.serverId),
       }),
-    [detail.data, i18n.language],
+    [detail.data, i18n.language, reader],
   );
   const closeInstall = useCallback(() => setInstallTarget(null), []);
   const onRemoved = useCallback(() => {

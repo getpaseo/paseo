@@ -24,7 +24,7 @@ import {
 } from "./plugin-hosts";
 import { PluginHostFilter } from "./plugin-host-filter";
 import { PluginsOffAlert } from "./plugins-off-alert";
-import { PluginCatalogFeed, usePluginDirectory, usePrefetchPluginListing } from "./queries";
+import { usePluginDirectory, usePrefetchPluginListing } from "./queries";
 import { choosePluginHost } from "./scope-store";
 import { usePluginGallery, type PluginGallery } from "./use-plugin-gallery";
 
@@ -113,15 +113,19 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
     () => new Map((directory.query.data?.plugins ?? []).map((listing) => [listing.id, listing])),
     [directory.query.data],
   );
+  const installedDirectory = useMemo(
+    () => ({ serverId: readerId, listings }),
+    [listings, readerId],
+  );
   const browse = useCallback(() => setChosenTab("browse"), []);
   const installListing = useCallback(
     (listing: PluginListing, targets?: readonly PluginHost[]) =>
       setInstallTarget({
         kind: "plugins",
-        plugins: [listingInstallChoice(listing, undefined, i18n.language)],
+        plugins: [listingInstallChoice({ serverId: readerId, listing }, i18n.language)],
         serverIds: targets?.map((host) => host.serverId),
       }),
-    [i18n.language],
+    [i18n.language, readerId],
   );
   const closeInstall = useCallback(() => setInstallTarget(null), []);
 
@@ -131,7 +135,7 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
       tab === "installed" ? (
         <InstalledTab
           gallery={gallery}
-          listings={listings}
+          directory={installedDirectory}
           query={query}
           onBrowse={browse}
           onInstall={setInstallTarget}
@@ -155,9 +159,6 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
   );
   return (
     <View style={styles.body}>
-      {hosts.map((host) => (
-        <PluginCatalogFeed key={host.serverId} serverId={host.serverId} />
-      ))}
       <View style={[styles.toolbar, gutter]}>
         <View style={styles.toolbarControls}>
           {hosts.length > 1 ? (
@@ -231,8 +232,15 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
   },
   // Ends the row, and takes a row of its own when the filters leave it too little room.
-  search: { flexGrow: 1, flexBasis: 240, maxWidth: 420, marginLeft: "auto" },
-  searchCompact: { width: "100%" },
+  // The field grows along its parent, so its parent is a row. In a column it grows taller.
+  search: {
+    flexDirection: "row",
+    flexGrow: 1,
+    flexBasis: 240,
+    maxWidth: 420,
+    marginLeft: "auto",
+  },
+  searchCompact: { flexDirection: "row", width: "100%" },
   scroll: { flex: 1, minHeight: 0 },
   scrollContent: { flexGrow: 1, paddingTop: theme.spacing[3] },
   alert: { marginBottom: theme.spacing[6] },

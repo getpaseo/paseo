@@ -7,7 +7,7 @@ import type {
   PluginUpdateProposal,
 } from "@getpaseo/protocol/messages";
 import { patchDaemonConfig } from "@/data/daemon-config";
-import { pluginListQueryKey } from "@/plugins/plugin-list";
+import { pluginListQueryKey, pluginUpdatesQueryKey } from "@/plugins/plugin-list";
 import { pluginErrorText } from "./error-text";
 
 export type PluginOperationKind =
@@ -170,10 +170,6 @@ function requireClient(access: PluginHostAccess, serverId: string): PluginHostCl
   const client = access.getClient(serverId);
   if (!client) throw new Error("Plugin host is offline");
   return client;
-}
-
-export function pluginUpdatesQueryKey(serverId: string) {
-  return ["plugin-updates", serverId] as const;
 }
 
 function writePlugin(access: PluginHostAccess, serverId: string, plugin: PluginListItem) {

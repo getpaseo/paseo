@@ -10,7 +10,6 @@ import { buildPluginsRoute } from "@/utils/host-routes";
 import { PluginHostFilter } from "./plugin-host-filter";
 import type { PluginHost } from "./plugin-hosts";
 import { PluginPage, type PluginPageSubject } from "./plugin-page";
-import { PluginCatalogFeed } from "./queries";
 import { buildPluginPageRoute } from "./routes";
 import { choosePluginHost } from "./scope-store";
 import { PluginPageSkeleton } from "./skeletons";
@@ -31,9 +30,6 @@ export function PluginScreen({ subject }: { subject: PluginPageSubject }) {
     ) : null;
   return (
     <PageLayout width="wide" onBack={backToPlugins} testID="plugin-page">
-      {gallery?.hosts.map((host) => (
-        <PluginCatalogFeed key={host.serverId} serverId={host.serverId} />
-      ))}
       {compact ? (
         filter && <View style={styles.compactFilter}>{filter}</View>
       ) : (

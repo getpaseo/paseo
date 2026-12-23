@@ -99,3 +99,20 @@ test("one host's plugins offer what the other hosts have, and an offline host le
   await page.getByTestId("plugin-show-all-hosts").click();
   await expectPluginHosts(page, "2 hosts");
 });
+
+test("an install only reaches the hosts whose directory lists the plugin shown", async ({
+  page,
+  directoryHost,
+  forkedDirectoryHost,
+}) => {
+  const laptop = { ...directoryHost, label: "laptop" };
+  const workstation = { ...forkedDirectoryHost, label: "workstation" };
+  await openPluginsWithHosts(page, [laptop, workstation]);
+
+  await openListingInstall(page);
+  await expect(
+    installSheet(page).getByTestId(`plugin-install-host-${workstation.serverId}`),
+  ).toContainText("Directory differs");
+  await confirmInstall(page, "on laptop");
+  await expectPluginHosts(page, "1 of 2 hosts");
+});

@@ -17,17 +17,34 @@ import { pluginErrorText } from "./error-text";
 import type { PluginCopy, PluginHost, PluginHostState } from "./plugin-hosts";
 import { pluginUpdatesQueryInput } from "./queries";
 
-/** How each plugin runs in this app: its evaluation error, and whether its code is declined. */
+/** How a plugin runs in this app: its evaluation error, and whether its code is declined. */
+interface ClientState {
+  error?: string;
+  declined: boolean;
+}
+
+function readClientState(serverId: string, pluginId: string): ClientState {
+  return {
+    error: pluginRegistry.getEvaluationError(serverId, pluginId),
+    declined: pluginExecutionApprovals.getEffectiveDecision(serverId, pluginId) === "declined",
+  };
+}
+
+/** Each host's plugins in this app, by server ID and then plugin ID. */
+type ClientStates = Partial<Record<string, Partial<Record<string, ClientState>>>>;
+
 function useClientStates(
-  targets: readonly { serverId: string; pluginId: string }[],
-): { error?: string; declined: boolean }[] {
+  hosts: readonly { serverId: string; plugins: readonly PluginListItem[] }[],
+): ClientStates {
   // Serialized so React compares by value; both stores publish for every plugin change.
   const read = () =>
     JSON.stringify(
-      targets.map(({ serverId, pluginId }) => ({
-        error: pluginRegistry.getEvaluationError(serverId, pluginId),
-        declined: pluginExecutionApprovals.getEffectiveDecision(serverId, pluginId) === "declined",
-      })),
+      Object.fromEntries(
+        hosts.map(({ serverId, plugins }) => [
+          serverId,
+          Object.fromEntries(plugins.map(({ id }) => [id, readClientState(serverId, id)])),
+        ]),
+      ),
     );
   const subscribe = useCallback((listener: () => void) => {
     const stopRegistry = pluginRegistry.subscribe(listener);
@@ -44,12 +61,15 @@ function useClientStates(
 function pluginCopy(
   plugin: PluginListItem,
   updates: readonly PluginUpdatePreview[],
-  client: { error?: string; declined: boolean } | undefined,
+  client: ClientState | undefined,
 ): PluginCopy {
   const error = client?.error ?? plugin.error ?? (plugin.status === "failed" ? "" : undefined);
+  const update = updates.find(
+    (preview) => preview.id === plugin.id && preview.outcome === "update",
+  );
   return {
     plugin,
-    update: updates.find((preview) => preview.id === plugin.id && preview.outcome === "update"),
+    update,
     error,
     blocked: error === undefined && plugin.enabled && client?.declined === true,
   };
@@ -84,12 +104,10 @@ export function usePluginHosts(): PluginHost[] {
       pluginUpdatesQueryInput(serverId, online(serverId) && checksUpdates.get(serverId) === true),
     ),
   );
-  const targets = lists.flatMap((list, index) =>
-    (list.data ?? []).map((plugin) => ({ serverId: serverIds[index]!, pluginId: plugin.id })),
+  const clientStates = useClientStates(
+    serverIds.map((serverId, index) => ({ serverId, plugins: lists[index]!.data ?? [] })),
   );
-  const clientStates = useClientStates(targets);
 
-  let next = 0;
   return profiles.map(({ serverId, label }, index): PluginHost => {
     const list = lists[index]!;
     const available = manages.get(serverId);
@@ -100,7 +118,7 @@ export function usePluginHosts(): PluginHost[] {
     else if (available && list.data) state = "ready";
     else if (available && list.isError) state = "failed";
     const copies = (list.data ?? []).map((plugin) =>
-      pluginCopy(plugin, updates[index]!.data ?? [], clientStates[next++]),
+      pluginCopy(plugin, updates[index]!.data ?? [], clientStates[serverId]?.[plugin.id]),
     );
     return {
       serverId,

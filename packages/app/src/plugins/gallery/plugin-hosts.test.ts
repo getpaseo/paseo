@@ -161,6 +161,14 @@ describe("where a plugin can be installed", () => {
     ]);
   });
 
+  it("retries only the hosts that failed, unless another host is shown", () => {
+    const input = { hosts, installable: listing, entry: undefined, failedOn: ["box"] };
+    expect(defaultInstallHosts({ ...input, scope: { kind: "all" } })).toEqual(["box"]);
+    expect(defaultInstallHosts({ ...input, scope: { kind: "host", host: desk } })).toEqual([
+      "desk",
+    ]);
+  });
+
   it("lists what the shown host is missing, without local folders", () => {
     const plugins = pluginsAcrossHosts(hosts);
     expect(pluginsOnOtherHosts(plugins, box).map((entry) => entry.id)).toEqual([

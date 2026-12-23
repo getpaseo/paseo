@@ -62,7 +62,7 @@ export function usePluginActivity(
   const run = scope.kind === "host" ? runOnHost(everywhere, scope.host.serverId) : everywhere;
   const has = (serverId: string) => entry?.copies.some((copy) => copy.host.serverId === serverId);
   const outdated = (serverId: string) =>
-    entry?.copies.some((copy) => copy.host.serverId === serverId && copy.update);
+    entry?.outdated.some((copy) => copy.host.serverId === serverId);
   const describe = (failures: { serverId: string; error: string }[]) => {
     const current = failures.filter(({ serverId }) =>
       hosts.some((host) => host.serverId === serverId),

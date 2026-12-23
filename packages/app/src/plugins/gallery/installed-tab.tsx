@@ -133,13 +133,9 @@ function UpdateRow(props: EntryRowProps) {
   const { gallery, entry } = props;
   const row = useEntryRow(props);
   const { progress, updateError } = usePluginActivity(gallery, { pluginId: entry.id }, entry);
-  const copies = entry.copies.filter((copy) => copy.update);
-  const meta = useUpdateMeta(gallery, copies);
+  const meta = useUpdateMeta(gallery, entry.outdated);
   const { commands } = gallery;
-  const update = useCallback(
-    () => commands.update(entry.copies.filter((copy) => copy.update)),
-    [commands, entry],
-  );
+  const update = useCallback(() => commands.update(entry.outdated), [commands, entry]);
   const label = updateError
     ? t("settings.plugins.gallery.actions.retry")
     : t("settings.plugins.gallery.actions.update");
@@ -362,15 +358,15 @@ function OfflineHosts({ hosts }: { hosts: readonly PluginHost[] }) {
 
 export function InstalledTab({
   gallery,
-  listings,
+  directory,
   query,
   onBrowse,
   onInstall,
   onPrepareOpen,
 }: {
   gallery: PluginGallery;
-  /** Directory listings by ID, for icons and authors. Empty until the directory loads. */
-  listings: ReadonlyMap<string, PluginListing>;
+  /** One host's directory by listing ID, for icons and authors. Empty until it loads. */
+  directory: { serverId: string; listings: ReadonlyMap<string, PluginListing> };
   query: string;
   onBrowse(): void;
   /** Asks before installing. */
@@ -382,8 +378,9 @@ export function InstalledTab({
   const host = scope.kind === "host" ? scope.host : null;
   const normalizedQuery = query.trim().toLowerCase();
   const listingOf = useCallback(
-    (entry: PluginAcrossHosts) => (entry.listingId ? listings.get(entry.listingId) : undefined),
-    [listings],
+    (entry: PluginAcrossHosts) =>
+      entry.listingId ? directory.listings.get(entry.listingId) : undefined,
+    [directory],
   );
   const matching = useCallback(
     (entries: readonly PluginAcrossHosts[]) =>
@@ -393,7 +390,7 @@ export function InstalledTab({
     [i18n.language, listingOf, normalizedQuery],
   );
   const installed = host ? pluginsAcrossHosts([host]) : plugins;
-  const updates = installed.filter((entry) => entry.copies.some((copy) => copy.update));
+  const updates = installed.filter((entry) => entry.outdated.length > 0);
   const shown = matching(installed);
   const missing = useMemo(
     () => (host ? matching(pluginsOnOtherHosts(plugins, host)) : []),
@@ -401,18 +398,23 @@ export function InstalledTab({
   );
 
   const updateAll = useCallback(
-    () => commands.update(updates.flatMap((entry) => entry.copies.filter((copy) => copy.update))),
+    () => commands.update(updates.flatMap((entry) => entry.outdated)),
     [commands, updates],
   );
   const install = useCallback(
     (entries: readonly PluginAcrossHosts[], targets: readonly PluginHost[]) => {
       const choices = entries.flatMap(
-        (entry) => installedPluginChoice(entry, listingOf(entry), i18n.language) ?? [],
+        (entry) =>
+          installedPluginChoice(
+            entry,
+            { serverId: directory.serverId, listing: listingOf(entry) },
+            i18n.language,
+          ) ?? [],
       );
       const serverIds = targets.map((target) => target.serverId);
       onInstall({ kind: "plugins", plugins: choices, serverIds });
     },
-    [i18n.language, listingOf, onInstall],
+    [directory.serverId, i18n.language, listingOf, onInstall],
   );
   const installOn = useCallback(
     (entry: PluginAcrossHosts, targets: readonly PluginHost[]) => install([entry], targets),

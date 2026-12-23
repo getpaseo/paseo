@@ -1,16 +1,21 @@
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { preloadMarkdownParser } from "@/components/markdown/parser-ready";
 import type { PluginUpdatePreview } from "@getpaseo/protocol/messages";
-import { pluginListQueryKey } from "@/plugins/plugin-list";
-import { fetchQueryOptions, useFetchQuery, type FetchQueriesInput } from "@/data/query";
+import { pluginUpdatesQueryKey } from "@/plugins/plugin-list";
+import {
+  fetchQueryOptions,
+  useFetchQueries,
+  useFetchQuery,
+  type FetchQueriesInput,
+} from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
-import { pluginUpdatesQueryKey } from "./operations";
+import type { ListingAnswer } from "./install-target";
 
 // The directory changes when a maintainer publishes, not while someone browses. These queries
 // refetch on mount only once stale, so opening a plugin's page does not fetch them again.
@@ -80,6 +85,27 @@ export function usePluginListing(serverId: string, listingId: string | undefined
   );
 }
 
+/** What each host's own directory has for one listing. */
+export function useListingOnHosts(
+  listingId: string | undefined,
+  serverIds: readonly string[],
+): ListingAnswer[] {
+  const queries = useFetchQueries(
+    serverIds.map((serverId) =>
+      pluginListingQueryInput({
+        client: getHostRuntimeStore().getClient(serverId),
+        serverId,
+        listingId,
+        enabled: listingId !== undefined,
+      }),
+    ),
+  );
+  return serverIds.map((serverId, index) => {
+    const query = queries[index]!;
+    return { serverId, pending: query.isPending, listing: query.data };
+  });
+}
+
 /** Prefetches a listing's overview and warms the Markdown parser before navigation commits. */
 export function usePrefetchPluginListing(serverId: string) {
   const queryClient = useQueryClient();
@@ -115,33 +141,4 @@ export function pluginUpdatesQueryInput(
     staleTimeMs: DIRECTORY_STALE_MS,
     refetchOnMount: true,
   };
-}
-
-/**
- * Refetches a host's plugins when another client or the CLI changes them. A change also re-checks
- * updates, whose proposals name the revision each plugin had when checked.
- */
-export function PluginCatalogFeed({ serverId }: { serverId: string }) {
-  const queryClient = useQueryClient();
-  const { client, ready } = useHostReady(serverId);
-  const supported = useHostFeature(serverId, "pluginManagement");
-  useEffect(() => {
-    if (!client || !ready || !supported) return;
-    const observation = client.observeEvents(["status.plugin_catalog_changed"]);
-    observation.subscribe({
-      snapshot: () => {},
-      update: (message) => {
-        if (message.type !== "status" || message.payload.status !== "plugin_catalog_changed")
-          return;
-        void queryClient.invalidateQueries({ queryKey: pluginUpdatesQueryKey(serverId) });
-        void queryClient.invalidateQueries({ queryKey: pluginListQueryKey(serverId) });
-      },
-    });
-    return () => {
-      void observation
-        .release()
-        .catch((error) => console.warn("[Plugins] Failed to release settings feed", error));
-    };
-  }, [client, queryClient, ready, serverId, supported]);
-  return null;
 }

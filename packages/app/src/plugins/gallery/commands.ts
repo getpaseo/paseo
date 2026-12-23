@@ -21,6 +21,8 @@ import {
 } from "./operations";
 import { describeHostFailures, type HostCopy, type PluginHost } from "./plugin-hosts";
 
+let typedSources = 0;
+
 const CHANGE_FEEDBACK: Partial<Record<PluginChange, "reload" | "required" | "unrequired">> = {
   reload: "reload",
   require: "required",
@@ -28,11 +30,10 @@ const CHANGE_FEEDBACK: Partial<Record<PluginChange, "reload" | "required" | "unr
 };
 
 export interface PluginCommands {
-  /** Resolves with how the install ended on each host. */
-  install(
-    plugins: readonly PluginInstall[],
-    targets: readonly InstallHost[],
-  ): Promise<HostOutcome[]>;
+  /** Installs plugins that have a row, which shows how it goes on the shown hosts. */
+  install(plugins: readonly PluginInstall[], targets: readonly InstallHost[]): Promise<void>;
+  /** Installs a typed source, which has no row. Resolves with how it ended on each host. */
+  installSource(source: string, targets: readonly InstallHost[]): Promise<HostOutcome[]>;
   /** Says which hosts failed and why, for a failure that shows nowhere else. */
   reportFailures(outcomes: readonly HostOutcome[]): void;
   /** Brings each copy to its newer version. */
@@ -59,7 +60,10 @@ function pluginsOf(outcomes: readonly HostOutcome[]): PluginListItem[] {
  * failure on the plugin's row; the other changes have no place of their own, so theirs is a toast.
  * Turning a plugin on or off says nothing when it works: the switch already shows it.
  */
-export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands {
+export function usePluginCommands(
+  hosts: readonly PluginHost[],
+  shown: readonly PluginHost[],
+): PluginCommands {
   const { t } = useTranslation();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -69,6 +73,7 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
       queryClient,
       getClient: (serverId: string) => getHostRuntimeStore().getClient(serverId),
     };
+    // One toast shows at a time, so after a partial failure the failures are reported last.
     const done = (message: string) => toast.show(message, { variant: "success" });
 
     function reportFailures(outcomes: readonly HostOutcome[]) {
@@ -126,6 +131,16 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
       async install(plugins, targets) {
         const outcomes = await installPlugins(access, { plugins, hosts: targets });
         reportInstalled(outcomes);
+        reportFailures(
+          outcomes.filter(({ serverId }) => !shown.some((host) => host.serverId === serverId)),
+        );
+      },
+      async installSource(source, targets) {
+        const subject = `source:${++typedSources}`;
+        const plugins = [{ source, subject }];
+        const outcomes = await installPlugins(access, { plugins, hosts: targets });
+        for (const { serverId } of targets) dismissFailedOperation(serverId, subject);
+        reportInstalled(outcomes);
         return outcomes;
       },
       reportFailures,
@@ -146,10 +161,10 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
         if (!plugin) return;
         const serverIds = copies.map((copy) => copy.host.serverId);
         const outcomes = await changePlugin(access, { pluginId: plugin.id, serverIds, change });
-        reportFailures(outcomes);
         const feedback = CHANGE_FEEDBACK[change];
         if (feedback && pluginsOf(outcomes).length > 0)
           done(t(`settings.plugins.feedback.${feedback}`, { name: pluginDisplayName(plugin) }));
+        reportFailures(outcomes);
       },
       async remove(copies) {
         const plugin = copies[0]?.plugin;
@@ -172,10 +187,10 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
           pluginExecutionApprovals.clearPlugin(serverId, plugin.id);
           dismissFailedOperation(serverId, plugin.id);
         }
-        reportFailures(outcomes);
         if (removed.length > 0) done(t("settings.plugins.feedback.remove", { name }));
+        reportFailures(outcomes);
         return removed.length === copies.length;
       },
     };
-  }, [hosts, queryClient, t, toast, where]);
+  }, [hosts, queryClient, shown, t, toast, where]);
 }

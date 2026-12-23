@@ -41,6 +41,21 @@ interface DirectoryHost {
 
 type Registry = Awaited<ReturnType<typeof startRegistry>>;
 
+/** The commit message is what makes one registry's copy of the plugin differ from another's. */
+async function provideRegistry(
+  commitMessage: string,
+  provide: (registry: Registry) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-plugin-directory-"));
+  const registry = await startRegistry(await createListedPlugin(root, commitMessage));
+  try {
+    await provide(registry);
+  } finally {
+    await registry.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 async function provideDirectoryHost(
   registry: Registry,
   provide: (host: DirectoryHost) => Promise<void>,
@@ -65,17 +80,12 @@ export const test = base.extend<{
   directoryHost: DirectoryHost;
   /** Another host on the same registry. */
   otherDirectoryHost: DirectoryHost;
+  /** A host on a registry of its own, which lists the same plugin at another commit. */
+  forkedDirectoryHost: DirectoryHost;
 }>({
   pluginRegistry: async ({ e2eWorker }, provide) => {
     void e2eWorker;
-    const root = await mkdtemp(path.join(tmpdir(), "paseo-plugin-directory-"));
-    const registry = await startRegistry(await createListedPlugin(root));
-    try {
-      await provide(registry);
-    } finally {
-      await registry.close();
-      await rm(root, { recursive: true, force: true });
-    }
+    await provideRegistry("initial", provide);
   },
   directoryHost: async ({ pluginRegistry }, provide) => {
     await provideDirectoryHost(pluginRegistry, provide);
@@ -83,9 +93,13 @@ export const test = base.extend<{
   otherDirectoryHost: async ({ pluginRegistry }, provide) => {
     await provideDirectoryHost(pluginRegistry, provide);
   },
+  forkedDirectoryHost: async ({ e2eWorker }, provide) => {
+    void e2eWorker;
+    await provideRegistry("forked", (registry) => provideDirectoryHost(registry, provide));
+  },
 });
 
-async function createListedPlugin(root: string) {
+async function createListedPlugin(root: string, commitMessage: string) {
   const repository = path.join(root, "repository");
   execFileSync("git", ["init", "-b", "main", repository], { stdio: "ignore" });
   await writeFile(
@@ -110,7 +124,7 @@ async function createListedPlugin(root: string) {
       },
     ).trim();
   git("add", "-A");
-  git("commit", "-m", "initial");
+  git("commit", "-m", commitMessage);
   const date = "2026-10-03T00:00:00.000Z";
   const commit = git("rev-parse", "HEAD");
   return {
