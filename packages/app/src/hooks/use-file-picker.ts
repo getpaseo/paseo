@@ -4,7 +4,7 @@ import { File } from "expo-file-system";
 import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import { isWeb } from "@/constants/platform";
 import { getMimeTypeFromPath } from "@/attachments/file-types";
-import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { assertUploadSize } from "@/attachments/upload-limit";
 import {
   readDesktopFileBytes,
   selectedFileFromWebFile,
@@ -37,7 +37,11 @@ async function pickFilesWithDesktopDialog(): Promise<SelectedFile[] | null> {
   for (const filePath of paths) {
     const fileName = filePath.split("/").pop() ?? filePath.split("\\").pop() ?? filePath;
     const mimeType = getMimeTypeFromPath(filePath);
-    result.push({ fileName, mimeType, readBytes: () => readDesktopFileBytes(filePath) });
+    result.push({
+      fileName,
+      mimeType,
+      readBytes: (maxBytes) => readDesktopFileBytes(filePath, maxBytes),
+    });
   }
 
   return result;
@@ -105,13 +109,12 @@ export function selectedFileFromPickerAsset(input: {
   return {
     fileName: asset.name,
     mimeType: asset.mimeType ?? getMimeTypeFromPath(asset.name),
-    readBytes: async () => {
+    readBytes: async (maxBytes) => {
       // Android File.bytes() holds the whole file in the Java heap, so an oversized file must be
       // rejected before it is read. The picker reports no size on Android when the provider has
       // none, and 0 on iOS when it cannot stat the file, so fall back to the cached copy.
-      if ((asset.size || files.size(asset.uri)) > FILE_UPLOAD_MAX_BYTES) {
-        throw createFileTooLargeError(asset.name);
-      }
+      const size = asset.size || files.size(asset.uri);
+      assertUploadSize({ fileName: asset.name, size, maxBytes });
       return files.bytes(asset.uri);
     },
   };

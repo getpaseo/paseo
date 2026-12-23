@@ -29,18 +29,18 @@ function fileNameFromPath(path: string): string {
   return path.split(/[/\\]/).findLast((segment) => segment.length > 0) ?? path;
 }
 
-async function readDesktopFile(path: string): Promise<TerminalFile> {
+async function readDesktopFile(path: string, maxBytes: number | null): Promise<TerminalFile> {
   return {
     fileName: fileNameFromPath(path),
     mimeType: getMimeTypeFromPath(path),
-    bytes: await readDesktopFileBytes(path),
+    bytes: await readDesktopFileBytes(path, maxBytes),
   };
 }
 
 /** How a dropped item reaches the terminal. */
 export type TerminalDropDelivery =
   | { kind: "path"; path: string }
-  | { kind: "upload"; read: () => Promise<TerminalFile> };
+  | { kind: "upload"; read: (maxBytes: number | null) => Promise<TerminalFile> };
 
 /**
  * A dropped file pastes its own path only when the host is the machine the file
@@ -54,7 +54,7 @@ export function routeTerminalDrop(
   if (item.kind === "desktop-path") {
     return input.hostIsLocal
       ? { kind: "path", path: item.path }
-      : { kind: "upload", read: () => readDesktopFile(item.path) };
+      : { kind: "upload", read: (maxBytes) => readDesktopFile(item.path, maxBytes) };
   }
   const clientPath = input.hostIsLocal ? getClientFilePath(item.file, input.bridge) : null;
   return clientPath

@@ -318,6 +318,8 @@ export const ja: TranslationResources = {
         "現在のクリップボードに画像がありません。キーボードから貼り付けてみてください。",
       pasteImageFailed: "画像を貼り付けられませんでした",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
+      relayFileTooLarge:
+        "{{fileName}}はリレーのアップロード上限（{{size}}）を超えています。大きいファイルをアップロードするには、直接接続またはTailscaleを使用してください。",
     },
     providerSwitch: {
       switchingNextMessage: "次のメッセージで {{provider}} に切り替えます",

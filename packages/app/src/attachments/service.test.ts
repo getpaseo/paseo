@@ -181,6 +181,7 @@ describe("attachment service", () => {
     };
 
     const uploadPromise = uploadImageAttachments({
+      maxUploadBytes: null,
       client,
       images: [
         createAttachment({ id: "img-1", fileName: "first.jpg", mimeType: "image/jpeg" }),
@@ -252,6 +253,7 @@ describe("attachment service", () => {
     };
 
     const modernResult = await prepareImageAttachmentsForSend({
+      maxUploadBytes: null,
       client: modernClient,
       images: [attachment],
     });
@@ -280,6 +282,7 @@ describe("attachment service", () => {
     };
 
     const legacyResult = await prepareImageAttachmentsForSend({
+      maxUploadBytes: null,
       client: legacyClient,
       images: [attachment],
     });
@@ -333,6 +336,7 @@ describe("attachment service", () => {
       const uploadedFileNames: string[] = [];
 
       const result = await prepareImageAttachmentsForSend({
+        maxUploadBytes: null,
         client: createUploadClient(uploadedFileNames),
         images: [
           createAttachment({ id: "img-1", fileName: "one.png" }),
@@ -350,6 +354,7 @@ describe("attachment service", () => {
       const uploadedFileNames: string[] = [];
 
       const result = await prepareImageAttachmentsForSend({
+        maxUploadBytes: null,
         client: createUploadClient(uploadedFileNames),
         images: [createAttachment({ id: "img-gone", fileName: "gone.png" })],
       });

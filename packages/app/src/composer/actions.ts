@@ -1,6 +1,6 @@
 import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
-import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { assertUploadSize } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
 import type { SyncClient } from "@/sync";
@@ -143,15 +143,18 @@ export async function pickAndPersistImages(input: {
 export async function uploadFileAttachments(input: {
   client: Pick<ComposerSendClient, "uploadFile">;
   files: SelectedFile[];
+  maxUploadBytes: number | null;
 }): Promise<Extract<ComposerAttachment, { kind: "file" }>[]> {
   const result: Extract<ComposerAttachment, { kind: "file" }>[] = [];
   const prepared: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
 
   for (const file of input.files) {
-    const bytes = await file.readBytes();
-    if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-      throw createFileTooLargeError(file.fileName);
-    }
+    const bytes = await file.readBytes(input.maxUploadBytes);
+    assertUploadSize({
+      fileName: file.fileName,
+      size: bytes.byteLength,
+      maxBytes: input.maxUploadBytes,
+    });
     prepared.push({
       fileName: file.fileName,
       mimeType: file.mimeType,
@@ -206,6 +209,7 @@ export interface DispatchComposerAgentMessageInput {
   attachments: ComposerAttachment[];
   attachmentSubmitFormat?: ComposerAttachmentSubmitFormat;
   uploadImages?: (images: AttachmentMetadata[]) => Promise<UploadedFileAttachment[] | undefined>;
+  maxUploadBytes: number | null;
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
   currentProvider?: AgentProvider | null;
@@ -315,12 +319,16 @@ export async function dispatchComposerAgentMessage(
 }
 
 async function prepareImagePayload(
-  input: Pick<DispatchComposerAgentMessageInput, "client" | "uploadImages">,
+  input: Pick<DispatchComposerAgentMessageInput, "client" | "uploadImages" | "maxUploadBytes">,
   images: AttachmentMetadata[],
 ) {
   return await withRetainedAttachments(images, async () => {
     if (input.uploadImages) return { attachments: await input.uploadImages(images) };
-    return await prepareImageAttachmentsForSend({ client: input.client, images });
+    return await prepareImageAttachmentsForSend({
+      client: input.client,
+      images,
+      maxUploadBytes: input.maxUploadBytes,
+    });
   });
 }
 

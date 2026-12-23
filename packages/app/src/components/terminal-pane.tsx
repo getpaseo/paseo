@@ -1,4 +1,5 @@
 import { requestTerminalAutofocus } from "./terminal-autofocus";
+import { getUploadMaxBytes } from "@/attachments/host-upload-limit";
 import { TerminalFind, type TerminalPaneFindHandle } from "@/terminal/find";
 import type { TerminalCharacterWidths } from "@/terminal/character-widths";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -954,6 +955,7 @@ export function TerminalPane({
 
   const handleFilePaste = useStableEvent((file: Promise<TerminalFile | null>) => {
     filePastes.add(file, {
+      maxUploadBytes: getUploadMaxBytes(serverId),
       upload: async (upload) => {
         if (!client || !isConnected) {
           throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -976,7 +978,7 @@ export function TerminalPane({
       if (delivery.kind === "path") {
         paths.push(delivery.path);
       } else {
-        handleFilePaste(delivery.read());
+        handleFilePaste(delivery.read(getUploadMaxBytes(serverId)));
       }
     }
     if (paths.length > 0) {

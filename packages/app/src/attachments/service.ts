@@ -11,7 +11,7 @@ import type {
   SaveAttachmentInput,
 } from "@/attachments/types";
 import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
-import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { assertUploadSize } from "@/attachments/upload-limit";
 
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
 const persistedDuringGarbageCollection = new Set<string>();
@@ -214,6 +214,7 @@ export async function readAttachmentBytes(attachment: AttachmentMetadata): Promi
 export async function uploadImageAttachments(input: {
   client: ImageUploadClient;
   images: readonly AttachmentMetadata[] | undefined;
+  maxUploadBytes: number | null;
 }): Promise<UploadedFileAttachment[] | undefined> {
   if (!input.images || input.images.length === 0) {
     return undefined;
@@ -234,9 +235,7 @@ export async function uploadImageAttachments(input: {
         });
         continue;
       }
-      if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-        throw createFileTooLargeError(fileName);
-      }
+      assertUploadSize({ fileName, size: bytes.byteLength, maxBytes: input.maxUploadBytes });
       const response = await input.client.uploadFile({
         fileName,
         mimeType: attachment.mimeType,
@@ -265,6 +264,7 @@ export async function uploadImageAttachments(input: {
 export async function prepareImageAttachmentsForSend(input: {
   client: ImageSendClient;
   images: readonly AttachmentMetadata[] | undefined;
+  maxUploadBytes: number | null;
 }): Promise<PreparedImagePayload> {
   if (!input.images || input.images.length === 0) {
     return {};
@@ -275,6 +275,7 @@ export async function prepareImageAttachmentsForSend(input: {
     const attachments = await uploadImageAttachments({
       client: input.client,
       images: input.images,
+      maxUploadBytes: input.maxUploadBytes,
     });
     return attachments ? { attachments } : {};
   }

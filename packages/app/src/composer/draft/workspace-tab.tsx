@@ -1,3 +1,4 @@
+import { getUploadMaxBytes } from "@/attachments/host-upload-limit";
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -139,6 +140,7 @@ async function submitDraftCreateRequest(input: {
   attempt: { clientMessageId: string };
   text: string;
   images?: AttachmentMetadata[];
+  maxUploadBytes: number | null;
   attachments?: unknown;
   cwd: string;
   client: DaemonClient | null;
@@ -188,7 +190,11 @@ async function submitDraftCreateRequest(input: {
   });
 
   const attachmentsArray = Array.isArray(attachments) ? attachments : [];
-  const imagePayload = await prepareImageAttachmentsForSend({ client, images });
+  const imagePayload = await prepareImageAttachmentsForSend({
+    client,
+    images,
+    maxUploadBytes: input.maxUploadBytes,
+  });
   const mergedAttachments = [...attachmentsArray, ...(imagePayload.attachments ?? [])];
   const request = {
     config,
@@ -468,6 +474,7 @@ export function WorkspaceDraftComposer({
           attempt,
           text,
           images,
+          maxUploadBytes: getUploadMaxBytes(serverId),
           attachments,
           cwd,
           client,

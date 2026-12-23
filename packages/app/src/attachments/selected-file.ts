@@ -4,7 +4,8 @@ export { readDesktopFileBytes } from "@/attachments/read-desktop-file-bytes";
 export interface SelectedFile {
   fileName: string;
   mimeType: string;
-  readBytes(): Promise<Uint8Array>;
+  /** Readers that can size a file first reject one over `maxBytes` without reading it. */
+  readBytes(maxBytes: number | null): Promise<Uint8Array>;
 }
 
 export function selectedFileFromWebFile(file: File): SelectedFile {

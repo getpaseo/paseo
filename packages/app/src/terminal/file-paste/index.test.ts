@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  FILE_UPLOAD_MAX_BYTES,
-  FileUploadTooLargeError,
-  formatFileTooLargeMessage,
-} from "@/attachments/upload-limit";
+import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import { TerminalFilePasteQueue, type TerminalFile, type TerminalFilePasteTarget } from "./index";
 
 function deferred<T>() {
@@ -25,6 +21,7 @@ function settle(): Promise<void> {
 }
 
 class FakeHost implements TerminalFilePasteTarget {
+  maxUploadBytes: number | null = null;
   readonly uploads: TerminalFile[] = [];
   readonly pasted: string[] = [];
   private readonly results = new Map<string, Promise<string>>();
@@ -131,9 +128,10 @@ describe("terminal file paste queue", () => {
 
   it("reports unreadable and oversized files without uploading them", async () => {
     const { queue, host, events } = createQueue();
+    host.maxUploadBytes = RELAY_UPLOAD_MAX_BYTES;
     const oversized = {
       ...file("big.png"),
-      bytes: new Uint8Array(FILE_UPLOAD_MAX_BYTES + 1),
+      bytes: new Uint8Array(RELAY_UPLOAD_MAX_BYTES + 1),
     };
 
     const unreadable = new Error("unreadable");
@@ -145,10 +143,18 @@ describe("terminal file paste queue", () => {
     expect(events.failures[0]).toBe(unreadable);
     expect(events.failures[1]).toBeInstanceOf(FileUploadTooLargeError);
     expect((events.failures[1] as FileUploadTooLargeError).fileName).toBe("big.png");
-    expect((events.failures[1] as FileUploadTooLargeError).message).toBe(
-      formatFileTooLargeMessage("big.png"),
-    );
     expect(host.uploads).toEqual([]);
+  });
+
+  it("uploads a file over the relay limit when the connection has no limit", async () => {
+    const { queue, host, events } = createQueue();
+    const large = { ...file("big.png"), bytes: new Uint8Array(RELAY_UPLOAD_MAX_BYTES + 1) };
+
+    queue.add(Promise.resolve(large), host);
+    await settle();
+
+    expect(events.failures).toEqual([]);
+    expect(host.pasted).toEqual(["'/host/uploads/big.png' "]);
   });
 
   it("never pastes the path of an upload cancelled mid-flight", async () => {

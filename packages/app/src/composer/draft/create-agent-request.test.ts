@@ -95,6 +95,7 @@ describe("requestWorkspaceDraftAgent", () => {
       text: "Look at these two photos",
       clientMessageId: "draft:initial-message",
       images,
+      maxUploadBytes: null,
     });
 
     expect(uploadFile).toHaveBeenCalledTimes(2);
@@ -147,6 +148,7 @@ describe("requestWorkspaceDraftAgent", () => {
       config: { provider: "claude", cwd: "/repo" },
       text: "Inspect legacy photo",
       clientMessageId: "draft:legacy-image",
+      maxUploadBytes: null,
       images: [
         {
           id: "imgLegacy",

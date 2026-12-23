@@ -11,7 +11,7 @@ import {
 import type { DroppedItem } from "@/components/file-drop/types";
 
 interface DroppedAttachmentsRuntime {
-  readDesktopFileBytes(path: string): Promise<Uint8Array>;
+  readDesktopFileBytes(path: string, maxBytes: number | null): Promise<Uint8Array>;
 }
 
 const defaultRuntime: DroppedAttachmentsRuntime = {
@@ -51,7 +51,7 @@ export function droppedItemsToSelectedFiles(
     files.push({
       fileName: fileNameFromPath(path),
       mimeType: getMimeTypeFromPath(path),
-      readBytes: () => runtime.readDesktopFileBytes(path),
+      readBytes: (maxBytes) => runtime.readDesktopFileBytes(path, maxBytes),
     });
   }
 

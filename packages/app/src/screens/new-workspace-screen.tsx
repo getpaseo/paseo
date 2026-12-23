@@ -1,3 +1,4 @@
+import { getUploadMaxBytes } from "@/attachments/host-upload-limit";
 import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
@@ -436,6 +437,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       ? await prepareImageAttachmentsForSend({
           client: input.resolveClient(),
           images: wirePayload.images,
+          maxUploadBytes: getUploadMaxBytes(serverId),
         })
       : {};
   const mergedAttachments = [
