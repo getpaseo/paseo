@@ -102,9 +102,12 @@ only use local param fallback during cold mount (`/` or empty pathname), or a
 hidden workspace can overwrite the remembered workspace before Settings or
 Schedules returns.
 
-Plugin settings use the distinct `settings/hosts/[serverId]/plugins/[pluginId]/[screenId]` leaf;
-Back returns to that host's Plugins page. Its screen tabs change `screenId` with `router.setParams`,
-so switching tabs adds no stack entries.
+Plugins is an app-wide route like Schedules. A plugin installed on a host has its page at
+`plugins/hosts/[serverId]/[pluginId]`, with its settings screens at the `[screenId]` leaf below it;
+a directory listing's page at `plugins/directory/[owner]/[slug]` names no host. Screen tabs change
+`screenId` with `router.setParams`, so switching tabs adds no stack entries. The older
+`settings/hosts/[serverId]/plugins/...` and `plugin-directory/...` routes stay as redirects, because
+saved links and deep links still point at them.
 
 Settings detail routes are separate siblings on purpose. Keep
 `settings/[section]`, the host routes, the projects index, and project detail as

@@ -3236,7 +3236,6 @@ export const en = {
       removeConfirmMessage: "Its download and settings on this host are deleted.",
       removeConfirmLocalMessage: "Its settings are deleted. Its folder stays on disk.",
       states: {
-        offlineTitle: "Plugin host is offline",
         offlineDescription: "Reconnect to this host to manage its plugins.",
         updateTitle: "Update this host to manage plugins",
         sourceUpdateTitle: "Update this host to install plugins",
