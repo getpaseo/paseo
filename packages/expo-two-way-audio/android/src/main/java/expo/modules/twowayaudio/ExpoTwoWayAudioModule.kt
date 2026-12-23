@@ -77,6 +77,14 @@ class ExpoTwoWayAudioModule : Module() {
              audioEngine?.bypassVoiceProcessing(bypass)
          }
 
+         Function("getAudioOutputs") {
+             audioEngine?.getAudioOutputs() ?: emptyList<Map<String, Any>>()
+         }
+
+         Function("setAudioOutput") { id: Int ->
+             audioEngine?.setAudioOutput(id)
+         }
+
          Function("isPlaying") {
              audioEngine?.isPlaying ?: false
          }

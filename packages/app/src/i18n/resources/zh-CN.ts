@@ -2646,6 +2646,14 @@ export const zhCN: TranslationResources = {
       mute: "静音实时语音",
       unmute: "取消静音实时语音",
       stop: "停止实时语音并中断回合",
+      audioOutput: "音频输出",
+    },
+    outputs: {
+      earpiece: "听筒",
+      speaker: "手机扬声器",
+      bluetooth: "蓝牙",
+      wired: "有线耳机",
+      usb: "USB 耳机",
     },
   },
   rewind: {

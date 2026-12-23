@@ -2699,6 +2699,14 @@ export const ar: TranslationResources = {
       mute: "كتم صوت الوقت الحقيقي",
       unmute: "إلغاء كتم صوت الوقت الحقيقي",
       stop: "إيقاف الصوت في الوقت الحقيقي ومقاطعة الدوران",
+      audioOutput: "إخراج الصوت",
+    },
+    outputs: {
+      earpiece: "سماعة الأذن",
+      speaker: "مكبر صوت الهاتف",
+      bluetooth: "Bluetooth",
+      wired: "سماعة سلكية",
+      usb: "سماعة USB",
     },
   },
   rewind: {

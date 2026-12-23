@@ -2751,6 +2751,14 @@ export const fr: TranslationResources = {
       mute: "Couper la voix en temps réel",
       unmute: "Réactiver la voix en temps réel",
       stop: "Arrêter la voix en temps réel et interrompre le tour",
+      audioOutput: "Sortie audio",
+    },
+    outputs: {
+      earpiece: "Écouteur du téléphone",
+      speaker: "Haut-parleur du téléphone",
+      bluetooth: "Bluetooth",
+      wired: "Casque filaire",
+      usb: "Casque USB",
     },
   },
   rewind: {

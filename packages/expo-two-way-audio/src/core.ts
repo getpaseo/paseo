@@ -13,6 +13,23 @@ export function bypassVoiceProcessing(bypass: boolean) {
   return ExpoTwoWayAudioModule.bypassVoiceProcessing(bypass);
 }
 
+export interface AudioOutput {
+  id: number;
+  type: "earpiece" | "speaker" | "bluetooth" | "wired" | "usb";
+  name: string;
+  selected: boolean;
+}
+
+/** Android: where voice audio can go right now. */
+export function getAudioOutputs(): AudioOutput[] {
+  return ExpoTwoWayAudioModule.getAudioOutputs?.() ?? [];
+}
+
+/** Android: send voice audio (and take the matching microphone) to this output. */
+export function setAudioOutput(id: number) {
+  ExpoTwoWayAudioModule.setAudioOutput?.(id);
+}
+
 export function toggleRecording(val: boolean): boolean {
   return ExpoTwoWayAudioModule.toggleRecording(val);
 }

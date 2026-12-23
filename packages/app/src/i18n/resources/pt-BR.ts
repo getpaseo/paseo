@@ -2713,6 +2713,14 @@ export const ptBR: TranslationResources = {
       mute: "Silenciar voz em tempo real",
       unmute: "Ativar voz em tempo real",
       stop: "Parar voz em tempo real e interromper a resposta",
+      audioOutput: "Saída de áudio",
+    },
+    outputs: {
+      earpiece: "Fone do telefone",
+      speaker: "Alto-falante do telefone",
+      bluetooth: "Bluetooth",
+      wired: "Fone com fio",
+      usb: "Fone USB",
     },
   },
   rewind: {

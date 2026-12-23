@@ -50,13 +50,87 @@ class AudioEngine (context: Context) {
     }
     private val deviceCallback = object : android.media.AudioDeviceCallback() {
         override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) {
+            trackHeadsets(outputDevices())
             if (communicationRouteActive) updateAudioRouting()
         }
         override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) {
+            trackHeadsets(outputDevices())
             if (communicationRouteActive) updateAudioRouting()
         }
     }
     private var communicationRouteActive = false
+
+    companion object {
+        /** The output picked by hand in the app (an AudioDeviceInfo id); null = automatic. */
+        @Volatile private var chosenOutputId: Int? = null
+        /** Connected headsets (AudioDeviceInfo ids), oldest first: the newest one gets the audio. */
+        private val headsets = mutableListOf<Int>()
+    }
+
+    /** Voice audio goes to exactly one of these at a time; `selected` marks the one it uses. */
+    fun getAudioOutputs(): List<Map<String, Any>> {
+        val devices = outputDevices()
+        val selected = selectOutput(devices)?.id
+        return devices.mapNotNull { device ->
+            val type = outputType(device.type) ?: return@mapNotNull null
+            mapOf(
+                "id" to device.id,
+                "type" to type,
+                "name" to device.productName.toString(),
+                "selected" to (device.id == selected),
+            )
+        }
+    }
+
+    fun setAudioOutput(id: Int) {
+        // Count what is connected now as known, so only a later connection overrides this pick.
+        trackHeadsets(outputDevices())
+        chosenOutputId = id
+        if (communicationRouteActive) mainHandler.post { updateAudioRouting() }
+    }
+
+    @SuppressLint("NewApi")
+    private fun outputDevices(): List<AudioDeviceInfo> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            audioManager.availableCommunicationDevices
+        } else {
+            // A2DP and SCO are the same headset here; list it once.
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .filter { outputType(it.type) != null }
+                .distinctBy { outputType(it.type) }
+        }
+
+    private fun outputType(type: Int): String? = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "bluetooth"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired"
+        AudioDeviceInfo.TYPE_USB_HEADSET -> "usb"
+        else -> null
+    }
+
+    /** A headset that connects takes over, also from an output picked by hand. */
+    private fun trackHeadsets(devices: List<AudioDeviceInfo>): Unit = synchronized(headsets) {
+        val present = listOf("wired", "usb", "bluetooth").flatMap { wanted ->
+            devices.filter { outputType(it.type) == wanted }.map { it.id }
+        }
+        headsets.retainAll(present)
+        val added = present - headsets.toSet()
+        if (added.isNotEmpty()) {
+            headsets.addAll(added)
+            chosenOutputId = null
+        }
+    }
+
+    /** The picked output while it is there, else the newest headset, else the phone speaker. */
+    private fun selectOutput(devices: List<AudioDeviceInfo>): AudioDeviceInfo? {
+        trackHeadsets(devices)
+        val newest = synchronized(headsets) { headsets.lastOrNull() }
+        return devices.firstOrNull { it.id == chosenOutputId }
+            ?: devices.firstOrNull { it.id == newest }
+            ?: devices.firstOrNull { outputType(it.type) == "speaker" }
+    }
     private var bridgeWindowStartedAtMs = System.currentTimeMillis()
     private var micEvents = 0
     private var micBytes = 0L
@@ -133,15 +207,9 @@ class AudioEngine (context: Context) {
     @SuppressLint("NewApi")
     private fun updateAudioRouting() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val devices = audioManager.availableCommunicationDevices
             // A2DP is a music output, not a microphone route. Android chooses the matching
             // input for a valid communication sink (including SCO and BLE headsets).
-            val selected = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
-                ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
-                ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            val selected = selectOutput(audioManager.availableCommunicationDevices)
             val routed = try {
                 selected != null && audioManager.setCommunicationDevice(selected)
             } catch (_: IllegalArgumentException) {
@@ -153,16 +221,11 @@ class AudioEngine (context: Context) {
             @Suppress("DEPRECATION")
             val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             // Before Android 12, A2DP signals a connected headset; start SCO to open its mic.
-            val bluetooth = devices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+            val type = selectOutput(outputDevices())?.let { outputType(it.type) }
             @Suppress("DEPRECATION")
-            if (bluetooth) audioManager.startBluetoothSco() else audioManager.stopBluetoothSco()
+            if (type == "bluetooth") audioManager.startBluetoothSco() else audioManager.stopBluetoothSco()
             @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = !bluetooth && !devices.any {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-            }
+            audioManager.isSpeakerphoneOn = type == "speaker"
         }
     }
 

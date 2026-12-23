@@ -8,7 +8,9 @@ import MicOff from "lucide-react-native/icons/mic-off";
 import Square from "lucide-react-native/icons/square";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import { useVoiceTelemetry } from "@/contexts/voice-context";
+import { canChooseAudioOutput } from "@/voice/audio-output";
 import { VolumeMeter } from "./volume-meter";
+import { VoiceOutputMenu } from "./voice-output-menu";
 
 interface RealtimeVoiceOverlayProps {
   isMuted: boolean;
@@ -54,6 +56,8 @@ export function RealtimeVoiceOverlay({
       </View>
 
       <View style={styles.actionsContainer}>
+        {canChooseAudioOutput ? <VoiceOutputMenu size={OVERLAY_BUTTON_SIZE} /> : null}
+
         <Pressable
           onPress={onToggleMute}
           disabled={isSwitching}

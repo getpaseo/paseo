@@ -2697,6 +2697,14 @@ export const ko: TranslationResources = {
       mute: "실시간 음성 음소거",
       unmute: "실시간 음성 음소거 해제",
       stop: "실시간 음성 중지 및 턴 중단",
+      audioOutput: "오디오 출력",
+    },
+    outputs: {
+      earpiece: "수화기",
+      speaker: "휴대전화 스피커",
+      bluetooth: "Bluetooth",
+      wired: "유선 헤드셋",
+      usb: "USB 헤드셋",
     },
   },
   rewind: {
