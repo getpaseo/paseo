@@ -27,8 +27,6 @@ export interface InstanceState {
   track<T>(work: Promise<T>): Promise<T>;
   /** Whether this state was retired or replaced by a newer one for the same ID. Neither accepts further use. */
   isRetired(): boolean;
-  /** The instance's directory path, without creating it. */
-  directoryPath(): string;
   /** Create the directory (mode 0700) if needed and return its path. */
   ensureDirectory(): Promise<string>;
   /** Everything stored for the instance. */
@@ -128,7 +126,7 @@ export function createProviderInstanceStorage(options: {
     directoryPath: (id) => directories.pathFor(id),
     forInstance(id, baseProvider) {
       // An invalid ID never reaches the secrets file or the filesystem.
-      const directoryPath = directories.pathFor(id);
+      directories.pathFor(id);
       generations += 1;
       const generation = generations;
       current.set(id, generation);
@@ -197,7 +195,6 @@ export function createProviderInstanceStorage(options: {
           return work;
         },
         isRetired: () => retired || isSuperseded(),
-        directoryPath: () => directoryPath,
         async ensureDirectory() {
           await open();
           const owned = await secrets.ownsDirectory(id);

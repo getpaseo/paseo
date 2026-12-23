@@ -15,6 +15,7 @@ import { execSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { build } from "esbuild";
 import { z } from "zod";
+import { DirectoryFieldValueSchema } from "@getpaseo/plugin/server/provider";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import type {
   ProviderInstanceContext,
@@ -154,9 +155,9 @@ describe("instance directories", () => {
     const decomposed = await createProviderInstanceStorage({ paseoHome: decomposedHome })
       .forInstance("work", "claude")
       .ensureDirectory();
-    const composed = createProviderInstanceStorage({ paseoHome: composedHome })
-      .forInstance("work", "claude")
-      .directoryPath();
+    const composed = createProviderInstanceStorage({ paseoHome: composedHome }).directoryPath(
+      "work",
+    );
 
     expect(decomposed).toBe(path.join(decomposedHome, "providers", "work"));
     expect(composed).toBe(path.join(composedHome, "providers", "work"));
@@ -345,7 +346,7 @@ describe("static entry links", () => {
 
 describe("instance port", () => {
   const settingsSchema = z.object({
-    config: z.object({ mode: z.string() }).optional(),
+    config: DirectoryFieldValueSchema.optional(),
     credentialSource: z.enum(["login", "api_key"]).default("login"),
     baseUrl: z.string().optional(),
   });
@@ -1537,7 +1538,7 @@ describe("removing an instance while it is in use", () => {
     const cleanedWith: unknown[] = [];
     const hooks: ProviderInstanceHooks = {
       instanceSettings: {
-        schema: z.object({ config: z.object({ mode: z.string() }).optional() }),
+        schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
         fields: [
           { type: "directory", key: "config", label: "Config" },
           { type: "secret", key: "apiKey", label: "API key", required: true },
@@ -1573,7 +1574,7 @@ describe("removing an instance while it is in use", () => {
 function makeSecretHooks(): ProviderInstanceHooks {
   return {
     instanceSettings: {
-      schema: z.object({ config: z.object({ mode: z.string() }).optional() }),
+      schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
       fields: [
         { type: "directory", key: "config", label: "Config" },
         { type: "secret", key: "apiKey", label: "API key" },
@@ -1806,7 +1807,7 @@ describe("an instance runtime client", () => {
       storage,
       hooks: {
         instanceSettings: {
-          schema: z.object({ config: z.object({ mode: z.string() }).optional() }),
+          schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
           fields: [
             { type: "directory", key: "config", label: "Config" },
             { type: "secret", key: "apiKey", label: "Key", required: true },

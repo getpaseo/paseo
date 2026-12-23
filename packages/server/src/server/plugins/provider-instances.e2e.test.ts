@@ -86,7 +86,7 @@ const provider: ProviderRegistration = {
       if (ctx.directories.config?.path) writeFileSync(path.join(ctx.directories.config?.path, "prepared"), "yes");
     },
     cleanupInstance: async (ctx) => {
-      log({ cleanup: ctx.id, dirExisted: ctx.directories.config?.path ? existsSync(ctx.directories.config?.path) : false });
+      log({ cleanup: ctx.id, managedDirPath: ctx.managedDirPath, dirExisted: ctx.managedDirPath ? existsSync(ctx.managedDirPath) : false });
     },
   },
   async connect(request) {
@@ -129,6 +129,7 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
 interface ConnectLog {
   connect?: { command: string; args: string[]; env: Record<string, string> };
   cleanup?: string;
+  managedDirPath?: string;
   dirExisted?: boolean;
 }
 
@@ -285,7 +286,7 @@ test("a plugin provider's instance fails closed without its secret, then launche
     .poll(async () => (await readLog(logPath)).find((entry) => entry.cleanup === WORK_PROVIDER), {
       timeout: 20_000,
     })
-    .toEqual({ cleanup: WORK_PROVIDER, dirExisted: true });
+    .toEqual({ cleanup: WORK_PROVIDER, managedDirPath: managedPath, dirExisted: true });
   await expect
     .poll(
       async () =>

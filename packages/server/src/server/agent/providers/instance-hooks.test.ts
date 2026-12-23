@@ -15,6 +15,8 @@ import { createCodexInstanceHooks } from "./codex/instance-hooks.js";
 const PROVIDERS = [
   {
     baseProvider: "claude",
+    directoryKey: "configDir",
+    prefix: "ANTHROPIC",
     createHooks: (userHome: string) =>
       createClaudeInstanceHooks({ env: { CLAUDE_CONFIG_DIR: userHome } }),
     homeVariable: "CLAUDE_CONFIG_DIR",
@@ -24,6 +26,8 @@ const PROVIDERS = [
   },
   {
     baseProvider: "codex",
+    directoryKey: "codexHome",
+    prefix: "OPENAI",
     createHooks: (userHome: string) => createCodexInstanceHooks({ env: { CODEX_HOME: userHome } }),
     homeVariable: "CODEX_HOME",
     ownKey: "OPENAI_API_KEY",
@@ -34,7 +38,7 @@ const PROVIDERS = [
 
 describe.each(PROVIDERS)("which home a $baseProvider instance uses", (provider) => {
   const { homeVariable, ownKey } = provider;
-  const directoryKey = provider.baseProvider === "claude" ? "configDir" : "codexHome";
+  const { directoryKey, prefix } = provider;
   let fixture: Awaited<ReturnType<typeof createInstanceFixture>>;
 
   beforeEach(async () => {
@@ -81,9 +85,7 @@ describe.each(PROVIDERS)("which home a $baseProvider instance uses", (provider) 
     });
     const runtime = await launch(port);
     expect(runtime.env[homeVariable]).toBe(chosen);
-    expect(
-      runtime.env[provider.baseProvider === "claude" ? "ANTHROPIC_BASE_URL" : "OPENAI_BASE_URL"],
-    ).toBe("https://gateway.test");
+    expect(runtime.env[prefix + "_BASE_URL"]).toBe("https://gateway.test");
     expect(await port.signInCommand()).toContain(chosen);
     expect(existsSync(chosen)).toBe(false);
     await mkdir(chosen);
@@ -106,7 +108,7 @@ describe.each(PROVIDERS)("which home a $baseProvider instance uses", (provider) 
       });
       await port.setSecrets({ apiKey: "sk-test" });
       const { env, unsetEnv } = await launch(port);
-      const prefix = provider.baseProvider === "claude" ? "ANTHROPIC" : "OPENAI";
+
       expect(env[prefix + "_API_KEY"]).toBe("sk-test");
       expect(env[prefix + "_BASE_URL"]).toBe(baseUrl);
       const paths = { default: undefined, managed: fixture.managedPath, custom: fixture.userHome };

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -204,9 +205,8 @@ describe("Claude instance hooks", () => {
       {
         id: fixture.id,
         baseProvider: "claude",
-        directories: {
-          configDir: { mode: "managed", path: "/Users/Jose\u0301/.paseo/providers/claude-work" },
-        },
+        directories: {},
+        managedDirPath: "/Users/Jose\u0301/.paseo/providers/claude-work",
         settings: { credentialSource: "cli_login", shareStaticConfig: false },
         secrets: {},
         env: {},
@@ -217,6 +217,31 @@ describe("Claude instance hooks", () => {
     // The same name the Claude usage plugin's tests expect for this directory.
     expect(calls).toEqual([["delete-generic-password", "-s", "Claude Code-credentials-4f13ce40"]]);
   });
+
+  test.each(["default", "custom"])(
+    "removal after switching from Managed to %s deletes only the owned login",
+    async (mode) => {
+      const { calls, runSecurity } = keychain();
+      const options = { platform: "darwin", runSecurity } as const;
+      await instance(
+        { instanceSettings: { configDir: { mode: "managed" } } },
+        options,
+      ).signInCommand();
+      const settings =
+        mode === "custom" ? { configDir: { mode: "custom", path: userConfigDir } } : {};
+      const switched = instance({ instanceSettings: settings }, options);
+      await switched.resolveRuntime();
+      await switched.cleanup();
+      const digest = createHash("sha256")
+        .update(managedPath.normalize("NFC"))
+        .digest("hex")
+        .slice(0, 8);
+      expect(calls).toEqual([
+        ["delete-generic-password", "-s", "Claude Code-credentials-" + digest],
+      ]);
+      expect(existsSync(managedPath)).toBe(false);
+    },
+  );
 
   test("a refused managed folder never gives Paseo ownership of a custom login", async () => {
     const { calls, runSecurity } = keychain();

@@ -62,6 +62,8 @@ export interface ProviderInstanceRuntime {
 
 export interface ProviderInstancePort {
   readonly directories: ProviderInstanceContext["directories"];
+  readonly hasConfiguredDirectory: boolean;
+  readonly selectedManagedDirPath: string | undefined;
   /** What the user set in this instance's own `env`. Every resolved runtime already ends with it. */
   readonly env: Readonly<Record<string, string>>;
   /**
@@ -330,7 +332,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     const context = contextFrom(view);
     // A managed selection can have failed exclusive creation over a user-owned folder.
     const ctx = (await owned.ownsDirectory())
-      ? context
+      ? { ...context, managedDirPath: storage.directoryPath(id) }
       : {
           ...context,
           directories: Object.fromEntries(
@@ -360,6 +362,14 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   }
 
   return {
+    get hasConfiguredDirectory() {
+      return Object.keys(this.directories).length > 0;
+    },
+    get selectedManagedDirPath() {
+      return Object.values(this.directories).some((dir) => dir?.mode === "managed")
+        ? storage.directoryPath(id)
+        : undefined;
+    },
     get directories() {
       return resolveDirectories(savedSettings(), "saved");
     },

@@ -2,6 +2,7 @@ import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { DirectoryFieldValueSchema } from "@getpaseo/plugin/server/provider";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 
 import { createTempDir } from "../../test-utils/temp-dir.js";
@@ -15,7 +16,7 @@ import { buildProviderRegistry } from "./provider-registry.js";
 
 const HOOKS: ProviderInstanceHooks = {
   instanceSettings: {
-    schema: z.object({ config: z.object({ mode: z.string() }).optional() }),
+    schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
     fields: [
       { type: "directory", key: "config", label: "Config" },
       { type: "secret", key: "apiKey", label: "API key", required: true },
@@ -160,6 +161,12 @@ describe("native session stores", () => {
           instanceSettings: { codexHome: { mode: "managed" } },
         },
         "codex-shared": { extends: "codex", label: "Shared" },
+        "codex-invalid": {
+          extends: "codex",
+          label: "Invalid",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env: { CODEX_HOME: "" },
+        },
       },
     });
     const storeKey = (id: string) => {
@@ -172,6 +179,10 @@ describe("native session stores", () => {
     };
 
     expect(storeKey("codex-shared")).toBe(storeKey("codex"));
+    expect(storeKey("codex-invalid")).toBe(storeKey("codex"));
+    await expect(registry["codex-invalid"]!.instancePort!.resolveRuntime()).rejects.toThrow(
+      "CODEX_HOME",
+    );
     expect(new Set(["codex", "codex-work", "codex-home"].map(storeKey)).size).toBe(3);
   });
 

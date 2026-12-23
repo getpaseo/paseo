@@ -3,6 +3,7 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { DirectoryFieldValueSchema } from "@getpaseo/plugin/server/provider";
 import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 
 import { isPlatform } from "../../test-utils/platform.js";
@@ -23,7 +24,7 @@ describe("provider snapshot manager instances", () => {
   function hooks(overrides: Partial<ProviderInstanceHooks> = {}): ProviderInstanceHooks {
     return {
       instanceSettings: {
-        schema: z.object({ config: z.object({ mode: z.string() }).optional() }),
+        schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
         fields: [
           { type: "directory", key: "config", label: "Config" },
           { type: "secret", key: "apiKey", label: "API key", required: true },
@@ -150,7 +151,7 @@ describe("provider snapshot manager instances", () => {
         "inst",
         hooks({
           instanceSettings: {
-            schema: z.object({ config: z.object({ mode: z.string() }).optional() }),
+            schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
             fields: [{ type: "directory", key: "config", label: "Config" }],
           },
           resolveInstance: ({ directories: { config } }) => ({
@@ -694,7 +695,7 @@ describe("provider snapshot manager instances", () => {
         "inst",
         hooks({
           instanceSettings: {
-            schema: z.object({ config: z.object({ mode: z.string() }).optional() }),
+            schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
             fields: [
               { type: "directory", key: "config", label: "Config" },
               { type: "secret", key: "apiKey", label: "API key" },

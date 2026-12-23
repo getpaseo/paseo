@@ -9,8 +9,11 @@ import {
 } from "@getpaseo/plugin/server/provider";
 
 import { writeFileAtomic } from "../../../atomic-file.js";
-import { linkStaticEntries, resolveInstanceHome } from "../../provider-instances/index.js";
-import { resolveCodexHomeDir } from "./home.js";
+import {
+  linkStaticEntries,
+  ProviderInstanceConfigurationError,
+} from "../../provider-instances/index.js";
+import { codexInstanceHome, resolveCodexHomeDir } from "./home.js";
 import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./model-provider.js";
 
 const SettingsSchema = z.object({
@@ -112,7 +115,13 @@ async function keepLoginInFile(codexHome: string): Promise<void> {
 }
 
 function instanceHome(context: ProviderInstanceContext) {
-  return resolveInstanceHome(context, "CODEX_HOME", context.directories.codexHome);
+  if (!context.directories.codexHome) return undefined;
+  const home = codexInstanceHome(context);
+  if (home?.path === "")
+    throw new ProviderInstanceConfigurationError(
+      `Provider "${context.id}" sets an empty CODEX_HOME in env, which would use your main account. Remove it.`,
+    );
+  return home;
 }
 
 export interface CodexInstanceHookOptions {
@@ -129,17 +138,11 @@ export function createCodexInstanceHooks(
     instanceSettings: { fields: FIELDS, schema: SettingsSchema },
 
     resolveInstance(context) {
-      const {
-        id,
-        directories: { codexHome },
-        settings,
-        secrets,
-        env: instanceEnv,
-      } = context;
+      const { id, settings, secrets, env: instanceEnv } = context;
       const home = instanceHome(context);
       const { credentialSource, baseUrl } = settings;
       const env: Record<string, string> = {};
-      if (codexHome) env.CODEX_HOME = codexHome.path;
+      if (home) env.CODEX_HOME = home.path;
       let args: string[] = [];
       if (baseUrl) env.OPENAI_BASE_URL = baseUrl;
       if (credentialSource === "api_key") {

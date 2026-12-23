@@ -181,11 +181,11 @@ export function createClaudeInstanceHooks(
       ];
     },
 
-    async cleanupInstance({ directories: { configDir } }) {
+    async cleanupInstance({ managedDirPath }) {
       // On macOS the login lives in the Keychain, outside the directory Paseo removes.
-      if (platform !== "darwin" || configDir?.mode !== "managed") return;
+      if (platform !== "darwin" || !managedDirPath) return;
       try {
-        await runSecurity(["delete-generic-password", "-s", keychainService(configDir.path)]);
+        await runSecurity(["delete-generic-password", "-s", keychainService(managedDirPath)]);
       } catch (error) {
         if ((error as { code?: unknown }).code !== KEYCHAIN_ITEM_NOT_FOUND) throw error;
       }

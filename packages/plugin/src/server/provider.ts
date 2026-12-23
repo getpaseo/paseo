@@ -157,12 +157,13 @@ export interface ProviderInstanceHooks<
    */
   prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
   /**
+   * managedDirPath identifies the folder Paseo owns, even after switching to Default or Custom.
    * Remove what the instance left outside its managed directory. Paseo then removes the directory and
    * secrets. It runs even when the instance can no longer launch, such as after its key was
    * cleared; `resolved` is then empty.
    */
   cleanupInstance?(
-    ctx: ProviderInstanceContext<S>,
+    ctx: ProviderInstanceContext<S> & { readonly managedDirPath?: string },
     resolved: ResolvedProviderInstance,
   ): Promise<void>;
   /**
