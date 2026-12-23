@@ -92,7 +92,7 @@ it("leaves the Help menu to the runtime in a dev build", async () => {
 it("keeps the release menu when installed again after a reload", async () => {
   const menu = runtimeMenu();
   await installApplicationMenu(menu, { dev: false });
-  const installed = menu.items;
+  const installed = structuredClone(menu.items);
 
   await installApplicationMenu(menu, { dev: false });
 
