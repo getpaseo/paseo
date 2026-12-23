@@ -100,6 +100,7 @@ async function expectSpentLinkGone(page: Page): Promise<void> {
   await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "Pairing link" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create new invite", exact: true })).toBeVisible();
 }
 
 export async function expectInviteJoined(page: Page, name: string): Promise<void> {

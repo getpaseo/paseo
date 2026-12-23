@@ -97,9 +97,16 @@ function PairOrInviteSheet({
   let footer: React.ReactNode;
   if (sharing) {
     footer = (
-      <Button variant="secondary" onPress={onClose} testID="pair-or-invite-done">
-        {t("devices.invite.done")}
-      </Button>
+      <>
+        <Button variant="secondary" onPress={onClose} testID="pair-or-invite-done">
+          {t("devices.invite.done")}
+        </Button>
+        {state.status !== "live" ? (
+          <Button variant="default" onPress={model.startOver} testID="pair-or-invite-create-new">
+            {t("devices.invite.createNew")}
+          </Button>
+        ) : null}
+      </>
     );
   } else {
     footer = (
@@ -138,7 +145,7 @@ function PairOrInviteSheet({
       testID="pair-or-invite-sheet"
     >
       {state.step === "share" ? (
-        <ShareStep model={model} state={state} />
+        <ShareStep state={state} />
       ) : (
         <FormStep form={form} onSubmit={handleCreate} />
       )}
@@ -367,17 +374,11 @@ function connectionLabel(connection: InviteConnection, t: TFunction): string {
   }
 }
 
-function ShareStep({
-  model,
-  state,
-}: {
-  model: InviteFormModel;
-  state: Extract<InviteFormState, { step: "share" }>;
-}) {
+function ShareStep({ state }: { state: Extract<InviteFormState, { step: "share" }> }) {
   const { t } = useTranslation();
   const { link, linkKind, expiry, status, recipient } = state;
   if (status !== "live") {
-    return <EndedInvite status={status} recipient={recipient} onStartOver={model.startOver} />;
+    return <EndedInvite status={status} recipient={recipient} />;
   }
   let hint: string;
   if (linkKind === "open") {
@@ -405,11 +406,9 @@ function ShareStep({
 function EndedInvite({
   status,
   recipient,
-  onStartOver,
 }: {
   status: Exclude<InviteStatus, "live">;
   recipient: string | null;
-  onStartOver: () => void;
 }) {
   const { t } = useTranslation();
   let message: string;
@@ -422,23 +421,11 @@ function EndedInvite({
       status === "expired" ? t("devices.invite.expired") : t("devices.invite.noLongerActive");
   }
   return (
-    <View style={styles.share}>
-      <Alert
-        size="sm"
-        variant={status === "joined" ? "success" : "warning"}
-        description={message}
-        testID={`pair-or-invite-${status}`}
-      >
-        <Button
-          size="sm"
-          variant="outline"
-          onPress={onStartOver}
-          testID="pair-or-invite-create-new"
-        >
-          {t("devices.invite.createNew")}
-        </Button>
-      </Alert>
-    </View>
+    <Alert
+      variant={status === "joined" ? "success" : "warning"}
+      description={message}
+      testID={`pair-or-invite-${status}`}
+    />
   );
 }
 
