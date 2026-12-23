@@ -179,9 +179,9 @@ export async function connectGpuiDriver(options: {
   async function query(
     by: "testID" | "text",
     value: string,
-    options?: { exact?: boolean },
+    match?: { exact?: boolean },
   ): Promise<QueryMatch[]> {
-    const matches = await client.query(by, value, options);
+    const matches = await client.query(by, value, match);
     return matches.filter((node) => node.visible !== false);
   }
 
