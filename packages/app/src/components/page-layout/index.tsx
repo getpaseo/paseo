@@ -2,7 +2,11 @@ import { AppearanceText as Text } from "@/appearance/text";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useMemo, type ReactNode } from "react";
 import { Platform, ScrollView, View, type PressableStateCallbackType } from "react-native";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import {
+  KeyboardAwareScrollView,
+  KeyboardEvents,
+  type KeyboardAwareScrollViewRef,
+} from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BackHeader } from "@/components/headers/back-header";
@@ -15,10 +19,27 @@ import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 export const PAGE_LAYOUT_WIDE_MAX_WIDTH = 1080;
 
 // Rows on a page drag to reorder, so the page stops scrolling while a drag holds the touch.
-const PageScrollView =
-  Platform.OS === "android"
-    ? withContentDrag(KeyboardAwareScrollView)
-    : withContentDrag(ScrollView);
+const DragKeyboardAwareScrollView = withContentDrag(KeyboardAwareScrollView);
+const DragScrollView = withContentDrag(ScrollView);
+
+// After a deep link, iOS can skip the keyboard movement events that scroll the
+// field into view. Next also fires keyboardDidShow and already scrolls the field.
+function trackKeyboardShow(scroll: KeyboardAwareScrollViewRef | null) {
+  if (!scroll) return;
+  let visible = false;
+  const shown = KeyboardEvents.addListener("keyboardDidShow", () => {
+    if (visible) return;
+    visible = true;
+    scroll.assureFocusedInputVisible();
+  });
+  const hidden = KeyboardEvents.addListener("keyboardDidHide", () => {
+    visible = false;
+  });
+  return () => {
+    shown.remove();
+    hidden.remove();
+  };
+}
 
 interface PageLayoutProps {
   title?: string;
@@ -31,6 +52,8 @@ interface PageLayoutProps {
   descriptionTestID?: string;
   /** Controls for the whole page: right of the title on desktop, in the back header on compact. */
   actions?: ReactNode;
+  /** Enable keyboard-aware scrolling on iOS for pages with editable content. */
+  keyboardAware?: boolean;
   /** `wide` for pages that lay content out in a grid, such as a gallery. Defaults to a reading column. */
   width?: "default" | "wide";
   children: ReactNode;
@@ -49,6 +72,7 @@ export function PageLayout({
   titleTestID,
   descriptionTestID,
   actions,
+  keyboardAware = false,
   width = "default",
   children,
 }: PageLayoutProps) {
@@ -74,6 +98,9 @@ export function PageLayout({
       </Text>
     );
   }
+  const iosKeyboardAware = Platform.OS === "ios" && keyboardAware;
+  const aware = Platform.OS === "android" || iosKeyboardAware;
+  const PageScrollView = aware ? DragKeyboardAwareScrollView : DragScrollView;
 
   return (
     <View style={styles.container}>
@@ -84,7 +111,8 @@ export function PageLayout({
       )}
       <PageScrollView
         // Leave room for field borders and padding around the focused native input.
-        {...(Platform.OS === "android" ? { bottomOffset: SPACING[4] } : {})}
+        {...(aware ? { bottomOffset: SPACING[4] } : {})}
+        ref={iosKeyboardAware ? trackKeyboardShow : undefined}
         style={styles.scroll}
         contentContainerStyle={scrollContentStyle}
         testID={testID}
