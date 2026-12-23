@@ -2498,6 +2498,12 @@ export const ko: TranslationResources = {
       relayLabel: "릴레이",
       connect: "연결",
       savedHostLabel: "저장된 호스트",
+      replaceLogin: {
+        title: "로그인을 교체할까요?",
+        description:
+          "이 링크에는 “{{label}}”에 대한 별도의 로그인이 포함되어 있습니다. 사용하면 이 기기에 저장된 로그인이 교체되며 현재 가진 접근 권한을 잃을 수 있습니다.",
+        replace: "로그인 교체",
+      },
       keyChanged: {
         title: "호스트 식별 정보가 변경되었습니다",
         description:

@@ -2530,6 +2530,12 @@ export const es: TranslationResources = {
       relayLabel: "Relay",
       connect: "Conectar",
       savedHostLabel: "Host guardado",
+      replaceLogin: {
+        title: "¿Reemplazar tu inicio de sesión?",
+        description:
+          "Este enlace trae su propio inicio de sesión para “{{label}}”. Si lo usas, reemplazará el inicio de sesión guardado en este dispositivo y podrías perder el acceso que tienes ahora.",
+        replace: "Reemplazar inicio de sesión",
+      },
       keyChanged: {
         title: "La identidad del host cambió",
         description:

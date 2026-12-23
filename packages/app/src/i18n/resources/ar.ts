@@ -2500,6 +2500,12 @@ export const ar: TranslationResources = {
       relayLabel: "المُرحّل",
       connect: "اتصال",
       savedHostLabel: "المضيف المحفوظ",
+      replaceLogin: {
+        title: "هل تريد استبدال تسجيل دخولك؟",
+        description:
+          "يحمل هذا الرابط تسجيل دخول خاصًا به إلى “{{label}}”. استخدامه يستبدل تسجيل الدخول المحفوظ على هذا الجهاز، وقد تفقد صلاحيات لديك الآن.",
+        replace: "استبدال تسجيل الدخول",
+      },
       keyChanged: {
         title: "تغيّرت هوية المضيف",
         description:

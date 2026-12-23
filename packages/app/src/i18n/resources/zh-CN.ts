@@ -2453,6 +2453,12 @@ export const zhCN: TranslationResources = {
       relayLabel: "中继",
       connect: "连接",
       savedHostLabel: "已保存的主机",
+      replaceLogin: {
+        title: "替换你的登录信息？",
+        description:
+          "此链接带有它自己的“{{label}}”登录信息。使用它会替换此设备上保存的登录信息，你可能会失去现有的访问权限。",
+        replace: "替换登录信息",
+      },
       keyChanged: {
         title: "主机身份已更改",
         description:
