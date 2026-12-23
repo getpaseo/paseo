@@ -90,7 +90,19 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
  import android.view.ViewParent;
  import android.view.accessibility.AccessibilityNodeInfo;
  import com.facebook.react.bridge.Dynamic;
-@@ -131,6 +132,23 @@
+@@ -113,6 +114,11 @@
+
+   @Override
+   public void startViewTransition(View view) {
++    // A screen exit removes the children before the final animation frames. A direct
++    // draw has no cached bitmap to keep, so capture one while the tree is intact.
++    if (!mRemovalTransitionStarted && mRendered && mCanvas == null) {
++      mBitmap = drawOutput();
++    }
+     mRemovalTransitionStarted = true;
+   }
+
+@@ -131,6 +137,23 @@
        return;
      }
      super.onDraw(canvas);
@@ -114,7 +126,7 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
      if (mBitmap == null) {
        mBitmap = drawOutput();
      }
-@@ -150,6 +168,24 @@
+@@ -150,6 +173,24 @@
      }
    }
 
@@ -139,7 +151,7 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
    private Runnable toDataUrlTask = null;
 
    void setToDataUrlTask(Runnable task) {
-@@ -159,6 +195,8 @@
+@@ -159,6 +200,8 @@
    @Override
    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
      super.onSizeChanged(w, h, oldw, oldh);
@@ -148,7 +160,7 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
      this.invalidate();
    }
 
-@@ -176,6 +214,8 @@
+@@ -176,6 +219,8 @@
    private final Map<String, VirtualView> mDefinedFilters = new HashMap<>();
    private final Map<String, Brush> mDefinedBrushes = new HashMap<>();
    private Canvas mCanvas;
@@ -157,7 +169,7 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
    private final float mScale;
    private final Paint mPaint = new Paint();
 
-@@ -284,29 +324,32 @@
+@@ -284,29 +329,32 @@
    }
 
    Rect getCanvasBounds() {
@@ -197,7 +209,7 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
        boolean nested = getParent() instanceof VirtualView;
        if (nested) {
          width = (float) PropHelper.fromRelative(mbbWidth, width, 0f, mScale, 12);
-@@ -319,6 +362,13 @@
+@@ -319,6 +367,13 @@
        mViewBoxMatrix = ViewBox.getTransform(vbRect, eRect, mAlign, mMeetOrSlice);
        mInvertible = mViewBoxMatrix.invert(mInvViewBoxMatrix);
        canvas.concat(mViewBoxMatrix);
@@ -331,16 +343,18 @@ diff --git a/node_modules/react-native-svg/android/src/androidTest/java/com/horc
 new file mode 100644
 --- /dev/null
 +++ b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgResizeTest.java
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,217 @@
 +package com.horcrux.svg;
 +
 +import static org.junit.Assert.assertEquals;
 +import static org.junit.Assert.assertTrue;
 +
 +import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
 +import android.graphics.Canvas;
 +import android.graphics.Color;
 +import android.graphics.RenderNode;
++import android.util.Base64;
 +import android.view.View;
 +import androidx.test.filters.SdkSuppress;
 +import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -391,7 +405,7 @@ new file mode 100644
 +
 +  @Test
 +  @SdkSuppress(minSdkVersion = 29)
-+  public void hardwareIconDefersInheritedStrokeUntilTouchAndStillExports() {
++  public void hardwareIconPreservesInheritedStrokeForTouchAndExport() {
 +    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
 +      BridgeReactContext context = drawingContext();
 +      SvgView svg = new SvgView(context);
@@ -412,10 +426,9 @@ new file mode 100644
 +
 +      record(svg, 120);
 +      assertTrue("No icon bitmap", svg.getCurrentBitmap() == null);
-+      assertTrue("No outline before touch", line.mStrokePath == null);
 +      assertEquals(13, svg.reactTagForTouch(60, 67));
 +      assertEquals(11, svg.reactTagForTouch(60, 80));
-+      assertTrue("Export after hardware draw", !svg.toDataURL(48, 48).isEmpty());
++      assertRedPixel(svg.toDataURL(48, 48), 48, 24, 24);
 +
 +      record(svg, 240);
 +      assertEquals(13, svg.reactTagForTouch(120, 134));
@@ -445,7 +458,7 @@ new file mode 100644
 +        png[0] = svg.toDataURL();
 +      });
 +      record(svg, 120);
-+      assertTrue(!png[0].isEmpty());
++      assertRedPixel(png[0], 120, 115, 115);
 +
 +      rect.setClipPath("clip");
 +      record(svg, 120);
@@ -457,6 +470,42 @@ new file mode 100644
 +      assertEquals(240, svg.getCanvasBounds().width());
 +      assertEquals(240f, rect.getClientRect().right, 0.01f);
 +    });
++  }
++
++  @Test
++  @SdkSuppress(minSdkVersion = 29)
++  public void exitTransitionKeepsTheIconAfterItsChildrenAreRemoved() {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      BridgeReactContext context = drawingContext();
++      SvgView svg = new SvgView(context);
++      PathView path = new PathView(context);
++      path.setD("M0 0 H20 V20 H0 Z");
++      path.setFill(JavaOnlyMap.of("type", 0, "payload", Color.RED));
++      svg.addView(path);
++      record(svg, 120);
++      svg.startViewTransition(path);
++      svg.removeView(path);
++      svg.invalidate();
++      Bitmap frame = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888);
++      try {
++        svg.draw(new Canvas(frame));
++        assertEquals(Color.RED, frame.getPixel(10, 10));
++      } finally {
++        frame.recycle();
++      }
++    });
++  }
++
++  private static void assertRedPixel(String png, int size, int x, int y) {
++    byte[] bytes = Base64.decode(png, Base64.DEFAULT);
++    Bitmap image = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
++    try {
++      assertEquals(size, image.getWidth());
++      assertEquals(size, image.getHeight());
++      assertEquals(Color.RED, image.getPixel(x, y));
++    } finally {
++      image.recycle();
++    }
 +  }
 +
 +  @android.annotation.TargetApi(29)
