@@ -40,7 +40,7 @@ describe("openPairScan", () => {
     scan.scan(LINK);
     await Promise.resolve();
     expect(imports).toEqual([LINK]);
-    expect(scan.getState()).toEqual({ status: "stopped", error: null });
+    expect(scan.getState()).toEqual({ status: "stopped", reason: "cancelled" });
 
     scan.scanAgain();
     scan.scan(LINK);
@@ -103,7 +103,7 @@ describe("openPairScan", () => {
     scan.closePassword();
     scan.scan(LINK);
 
-    expect(scan.getState()).toEqual({ status: "stopped", error: null });
+    expect(scan.getState()).toEqual({ status: "stopped", reason: "cancelled" });
     expect(imports).toEqual([LINK]);
   });
 
@@ -116,7 +116,11 @@ describe("openPairScan", () => {
     await settled(scan);
     scan.scan(LINK);
 
-    expect(scan.getState()).toEqual({ status: "stopped", error: "Server disconnected" });
+    expect(scan.getState()).toEqual({
+      status: "stopped",
+      reason: "failed",
+      error: "Server disconnected",
+    });
     expect(imports).toEqual([LINK]);
   });
 
@@ -133,8 +137,8 @@ describe("openPairScan", () => {
 
     expect(scan.getState()).toEqual({
       status: "stopped",
-      error: null,
-      helloRejection: rejection,
+      reason: "refused",
+      rejection,
       hostName: "srv_alpha",
     });
     expect(imports).toEqual(["relay://relay.example:443/srv_alpha?key=AAAA"]);

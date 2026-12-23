@@ -7523,6 +7523,23 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       },
     );
 
+    it.each(["hostRoot", "openProject"] as const)(
+      "does not confirm again when a link opening %s is retried with a password",
+      async (target) => {
+        const store = createPairingStore({ password: "correct-password" });
+        const requests = answerHostConfirmations(store, true);
+        const link = "relay://relay.example:443/srv_offer?key=AAAA&ssl=true&password=stale";
+
+        const imported = await store.importConnectionLink(link, target);
+        if (imported.status !== "password_required") throw new Error(imported.status);
+        const retried = await imported.pairing.submit(imported.link, "correct-password");
+
+        expect(retried).toMatchObject({ status: "connected", serverId: "srv_offer" });
+        expect(requests).toHaveLength(1);
+        store.syncHosts([]);
+      },
+    );
+
     it("reports cancelled when the user declines the host, then connected with the saved host", async () => {
       const store = createPairingStore({});
       const declineFirst = (_request: HostConfirmationRequest, index: number) => index > 0;

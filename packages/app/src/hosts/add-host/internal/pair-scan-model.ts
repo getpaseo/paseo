@@ -14,12 +14,10 @@ export type PairScanState =
   | { status: "scanning" }
   | { status: "pairing" }
   | { status: "passwordRequired"; passwordRequired: PasswordRequiredPairing }
-  | {
-      status: "stopped";
-      error: string | null;
-      helloRejection?: DaemonHelloRejection;
-      hostName?: string;
-    }
+  /** The user declined the host, or closed the password prompt. */
+  | { status: "stopped"; reason: "cancelled" }
+  | { status: "stopped"; reason: "refused"; rejection: DaemonHelloRejection; hostName: string }
+  | { status: "stopped"; reason: "failed"; error: string }
   | { status: "connected" };
 
 export interface PairScanModel {
@@ -67,22 +65,18 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
         return;
       }
       case "cancelled":
-        publish({ status: "stopped", error: null });
+        publish({ status: "stopped", reason: "cancelled" });
         return;
-      case "refused":
-        publish({
-          status: "stopped",
-          error: null,
-          helloRejection: outcome.rejection,
-          hostName: hostNameFromLink(link),
-        });
+      case "refused": {
+        const { rejection } = outcome;
+        const hostName = hostNameFromLink(link);
+        publish({ status: "stopped", reason: "refused", rejection, hostName });
         return;
+      }
       case "failed": {
         const { error } = outcome;
-        publish({
-          status: "stopped",
-          error: error instanceof Error ? error.message : String(error),
-        });
+        const message = error instanceof Error ? error.message : String(error);
+        publish({ status: "stopped", reason: "failed", error: message });
         return;
       }
       default:
@@ -110,7 +104,7 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
     },
     closePassword() {
       if (state.status !== "passwordRequired") return;
-      publish({ status: "stopped", error: null });
+      publish({ status: "stopped", reason: "cancelled" });
     },
     close() {
       closed = true;

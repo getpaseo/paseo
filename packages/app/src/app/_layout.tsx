@@ -26,7 +26,7 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native/context";
 import * as Linking from "expo-linking";
-import { createHelloRejectedError } from "@getpaseo/client/internal/daemon-client";
+import { getHelloRejectionMessage } from "@/utils/test-daemon-connection";
 import { useNavigationContainerRef, useRouter } from "expo-router";
 import {
   createContext,
@@ -730,13 +730,9 @@ function OfferLinkListener() {
 
   useEffect(() => {
     let cancelled = false;
-    const reportFailure = (error: unknown) => {
-      console.warn("[OfferLinkListener] Pairing link failed", error);
-      if (!cancelled) {
-        toastRef.current.error(
-          error instanceof Error ? error.message : "Could not open the pairing link",
-        );
-      }
+    const reportFailure = (message: string, cause: unknown) => {
+      console.warn("[OfferLinkListener] Pairing link failed", cause);
+      if (!cancelled) toastRef.current.error(message);
     };
     const handleUrl = async (url: string | null) => {
       if (!url) return;
@@ -751,11 +747,15 @@ function OfferLinkListener() {
           return;
         case "password_required":
         case "refused":
-          reportFailure(createHelloRejectedError(outcome.rejection));
+          reportFailure(getHelloRejectionMessage(outcome.rejection), outcome.rejection);
           return;
-        case "failed":
-          reportFailure(outcome.error);
+        case "failed": {
+          const { error } = outcome;
+          const message =
+            error instanceof Error ? error.message : "Could not open the pairing link";
+          reportFailure(message, error);
           return;
+        }
         default:
           outcome satisfies never;
       }

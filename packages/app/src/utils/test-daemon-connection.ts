@@ -175,6 +175,11 @@ export function getConnectionHelloRejection(error: unknown): DaemonHelloRejectio
   return getDaemonHelloRejection(error);
 }
 
+/** What the app says about a refusal where it has only one line to say it in. */
+export function getHelloRejectionMessage(rejection: DaemonHelloRejection): string {
+  return createHelloRejectedError(rejection).message;
+}
+
 export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailureReason | null {
   if (error instanceof DaemonConnectionTestError) return error.authFailureReason;
   return getDaemonAuthFailureReason(error);
@@ -326,7 +331,7 @@ function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
       : null);
   const authFailureReason = deriveAuthFailureReason(helloRejection);
   const message = helloRejection
-    ? createHelloRejectedError(helloRejection).message
+    ? getHelloRejectionMessage(helloRejection)
     : pickBestReason(reason, lastError);
   void client.close().catch(() => undefined);
   return new DaemonConnectionTestError(message, {
