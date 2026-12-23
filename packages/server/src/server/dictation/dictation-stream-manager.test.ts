@@ -77,6 +77,13 @@ class SyncFinalSession extends FakeRealtimeSession {
   }
 }
 
+// Audio that reaches the auto-commit time and then pauses, so the segment can be committed.
+const buildSpeechThenPauseBase64 = (sampleValue: number, sampleCount: number): string =>
+  Buffer.concat([
+    Buffer.from(buildPcmBase64(sampleValue, sampleCount), "base64"),
+    Buffer.alloc(9600 * 2),
+  ]).toString("base64");
+
 const buildPcmBase64 = (sampleValue: number, sampleCount: number): string => {
   const samples = new Int16Array(sampleCount);
   samples.fill(sampleValue);
@@ -285,7 +292,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
       await manager.handleChunk({
         dictationId: "d-segmented",
         seq: 0,
-        audioBase64: buildPcmBase64(2000, 24000),
+        audioBase64: buildSpeechThenPauseBase64(2000, 24000),
         format: "audio/pcm;rate=24000;bits=16",
       });
       expect(session.commitCalls).toBe(1);
@@ -318,6 +325,34 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
     }
   });
 
+  it("waits for a pause before auto-committing, up to four times the auto-commit time", async () => {
+    const session = new FakeRealtimeSession();
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: () => {},
+      sessionId: "s1",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 1,
+    });
+    const format = "audio/pcm;rate=24000;bits=16";
+    const send = (seq: number, audioBase64: string) =>
+      manager.handleChunk({ dictationId: "d-pause", seq, audioBase64, format });
+
+    await manager.handleStart("d-pause", format);
+    await send(0, buildPcmBase64(2000, 24000));
+    expect(session.commitCalls).toBe(0);
+    await send(1, buildPcmBase64(0, 9600));
+    expect(session.commitCalls).toBe(1);
+
+    for (let seq = 2; seq < 5; seq += 1) {
+      await send(seq, buildPcmBase64(2000, 24000));
+    }
+    expect(session.commitCalls).toBe(1);
+    await send(5, buildPcmBase64(2000, 24000));
+    expect(session.commitCalls).toBe(2);
+    manager.cleanupAll();
+  });
+
   it("waits for an in-flight auto-commit before finalizing", async () => {
     const session = new FakeRealtimeSession();
     const emitted: Array<{ type: string; payload: unknown }> = [];
@@ -333,7 +368,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
     await manager.handleChunk({
       dictationId: "d-delayed-auto-commit",
       seq: 0,
-      audioBase64: buildPcmBase64(2000, 24000),
+      audioBase64: buildSpeechThenPauseBase64(2000, 24000),
       format: "audio/pcm;rate=24000;bits=16",
     });
     expect(session.commitCalls).toBe(1);
@@ -368,7 +403,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
     await manager.handleChunk({
       dictationId: "d-tail-during-commit",
       seq: 0,
-      audioBase64: buildPcmBase64(2000, 24000),
+      audioBase64: buildSpeechThenPauseBase64(2000, 24000),
       format: "audio/pcm;rate=24000;bits=16",
     });
     await manager.handleChunk({
@@ -409,7 +444,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
     await manager.handleChunk({
       dictationId: "d-cleared-partial",
       seq: 0,
-      audioBase64: buildPcmBase64(2000, 24000),
+      audioBase64: buildSpeechThenPauseBase64(2000, 24000),
       format: "audio/pcm;rate=24000;bits=16",
     });
     session.emitCommitted("seg-first");
@@ -523,7 +558,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
       await manager.handleChunk({
         dictationId: "d-clear-tail",
         seq: 0,
-        audioBase64: buildPcmBase64(2000, 24000),
+        audioBase64: buildSpeechThenPauseBase64(2000, 24000),
         format: "audio/pcm;rate=24000;bits=16",
       });
 
