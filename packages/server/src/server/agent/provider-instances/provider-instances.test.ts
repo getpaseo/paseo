@@ -115,6 +115,27 @@ describe("instance directories", () => {
     await expect(state.ensureDirectory()).resolves.toBe(managedPath("work"));
   });
 
+  test("launches that overlap on first use share the directory one of them creates", async () => {
+    const state = storage.forInstance("work", "claude");
+
+    const directories = await Promise.all([state.ensureDirectory(), state.ensureDirectory()]);
+
+    expect(directories).toEqual([managedPath("work"), managedPath("work")]);
+    await state.retire(async () => {});
+    expect(existsSync(managedPath("work"))).toBe(false);
+  });
+
+  test("launches that overlap never adopt a folder the user already had there", async () => {
+    mkdirSync(managedPath("work"), { recursive: true });
+    const state = storage.forInstance("work", "claude");
+
+    const launches = await Promise.allSettled([state.ensureDirectory(), state.ensureDirectory()]);
+
+    expect(launches.map((launch) => launch.status)).toEqual(["rejected", "rejected"]);
+    await state.retire(async () => {});
+    expect(existsSync(managedPath("work"))).toBe(true);
+  });
+
   test.each([
     { owners: { work: "claude" }, managedDirectories: ["work"], removed: true },
     { owners: {}, pendingDeletion: ["work"], managedDirectories: ["work"], removed: true },
