@@ -393,7 +393,7 @@ describe("host-refusal-sheet-state", () => {
   });
 
   it("drops a removed host's open request and pending submit, and keeps another host's", () => {
-    const saved = createSavedHosts(["srv_removed", "srv_kept"]);
+    const saved = createSavedHosts(["srv_removed", "srv_kept", "srv_other"]);
     const stop = followHostRemovals(saved);
     openHostRefusalSheet("srv_removed", { episode: 1 });
     setHostRefusalSubmitting("srv_removed");
@@ -409,7 +409,7 @@ describe("host-refusal-sheet-state", () => {
     });
 
     openHostRefusalSheet("srv_kept", { episode: 2 });
-    saved.remove("srv_removed");
+    saved.remove("srv_other");
     expect(useHostRefusalSheetStore.getState().manualOpen).toEqual({
       serverId: "srv_kept",
       episode: 2,

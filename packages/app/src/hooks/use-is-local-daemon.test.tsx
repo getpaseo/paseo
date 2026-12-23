@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   useIsConfirmedNotLocalDaemon,
   useIsLocalDaemon,
@@ -13,7 +13,14 @@ import {
 
 const queryClients: QueryClient[] = [];
 
+// A starting daemon and an unanswered status read the same, so each test runs the answer to the
+// rendered hook on a controlled clock before asserting.
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
 afterEach(() => {
+  vi.useRealTimers();
   for (const client of queryClients.splice(0)) client.clear();
   delete window.paseoDesktop;
 });
@@ -48,8 +55,9 @@ function renderLocalDaemon(serverId = "srv_local") {
   );
 }
 
-async function waitForStatusAnswer(): Promise<void> {
-  await waitFor(() => expect(queryClients[0].isFetching()).toBe(0));
+/** Past the desktop's answer and, for an unresolved daemon, any poll due within `ms`. */
+async function elapse(ms: number): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
 describe("local daemon identity", () => {
@@ -57,7 +65,7 @@ describe("local daemon identity", () => {
     const daemon = installDesktopDaemon({ status: "starting", serverId: "" });
     const { result } = renderLocalDaemon();
 
-    await waitForStatusAnswer();
+    await elapse(1);
     expect(result.current).toEqual({
       state: { status: "loading" },
       serverId: null,
@@ -66,24 +74,21 @@ describe("local daemon identity", () => {
     });
 
     daemon.report({ status: "running", serverId: "srv_local" });
+    await elapse(1_000);
 
-    await waitFor(
-      () =>
-        expect(result.current).toEqual({
-          state: { status: "resolved", serverId: "srv_local" },
-          serverId: "srv_local",
-          isLocal: true,
-          isConfirmedNotLocal: false,
-        }),
-      { timeout: 3_000 },
-    );
+    expect(result.current).toEqual({
+      state: { status: "resolved", serverId: "srv_local" },
+      serverId: "srv_local",
+      isLocal: true,
+      isConfirmedNotLocal: false,
+    });
   });
 
   it("reports an errored status without a server id as unknown, not as no local daemon", async () => {
     installDesktopDaemon({ status: "errored", serverId: "" });
     const { result } = renderLocalDaemon();
 
-    await waitForStatusAnswer();
+    await elapse(1);
     expect(result.current).toEqual({
       state: { status: "error" },
       serverId: null,
@@ -96,7 +101,7 @@ describe("local daemon identity", () => {
     installDesktopDaemon({ status: "stopped", serverId: "" });
     const { result } = renderLocalDaemon();
 
-    await waitForStatusAnswer();
+    await elapse(1);
     expect(result.current).toEqual({
       state: { status: "resolved", serverId: null },
       serverId: null,
@@ -109,7 +114,7 @@ describe("local daemon identity", () => {
     installDesktopDaemon({ status: "stopped", serverId: "srv_local" });
     const { result } = renderLocalDaemon();
 
-    await waitForStatusAnswer();
+    await elapse(1);
     expect(result.current).toEqual({
       state: { status: "resolved", serverId: "srv_local" },
       serverId: "srv_local",
