@@ -1,8 +1,7 @@
 import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
-import { isLeadingSlashCommand } from "@getpaseo/protocol/timeline-turn";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
 import type { SyncClient } from "@/sync";
 import type {
@@ -36,7 +35,6 @@ import {
 } from "@/types/stream";
 import type { MessageSubmissionRejectionOutcome } from "@/composer/submission/model";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
-import { i18n } from "@/i18n/i18next";
 
 export interface AttachmentPersister {
   persistFromBlob: (input: {
@@ -152,9 +150,7 @@ export async function uploadFileAttachments(input: {
   for (const file of input.files) {
     const bytes = await file.readBytes();
     if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-      throw new Error(
-        i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName: file.fileName }),
-      );
+      throw createFileTooLargeError(file.fileName);
     }
     prepared.push({
       fileName: file.fileName,
@@ -212,11 +208,10 @@ export interface DispatchComposerAgentMessageInput {
   uploadImages?: (images: AttachmentMetadata[]) => Promise<UploadedFileAttachment[] | undefined>;
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
-  activeTurnId?: string;
-  supportsActiveTurnSteering?: boolean;
   currentProvider?: AgentProvider | null;
   currentModel?: string | null;
   stagedProviderSwitch?: StagedProviderSwitch | null;
+  waitForAgentArchiveSettled?: () => Promise<void>;
   onProviderSwitchCommitted?: (agent: AgentSnapshotPayload | undefined) => void | Promise<void>;
   onProviderSwitchQueued?: () => void;
 }
@@ -253,22 +248,6 @@ function isQueuedDeliveryResult(result: unknown): boolean {
   );
 }
 
-export function resolveOptimisticSteerTurnId(input: {
-  activeTurnBehavior?: ActiveTurnBehavior;
-  activeTurnId?: string;
-  stagedProviderSwitch?: StagedProviderSwitch | null;
-  supportsActiveTurnSteering?: boolean;
-  text: string;
-}): string | undefined {
-  if (input.activeTurnBehavior !== "steer") return undefined;
-  if (!input.activeTurnId) return undefined;
-  if (input.stagedProviderSwitch) return undefined;
-  // COMPAT(supportsActiveTurnSteering): added in v0.21.1, remove after 2027-06-12 once daemon floor >= v0.21.1.
-  if (input.supportsActiveTurnSteering === false) return undefined;
-  if (isLeadingSlashCommand(input.text)) return undefined;
-  return input.activeTurnId;
-}
-
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
 ): Promise<void> {
@@ -278,20 +257,12 @@ export async function dispatchComposerAgentMessage(
   const clientMessageId = generateMessageId();
   const timestamp = new Date();
   const sent = separateUploadedImages(wirePayload.attachments);
-  const optimisticTurnId = resolveOptimisticSteerTurnId({
-    activeTurnBehavior: input.activeTurnBehavior,
-    activeTurnId: input.activeTurnId,
-    stagedProviderSwitch: input.stagedProviderSwitch,
-    supportsActiveTurnSteering: input.supportsActiveTurnSteering,
-    text: input.text,
-  });
   const userMessage = createUserMessage({
     clientMessageId,
     text: input.text,
     timestamp,
     images: [...wirePayload.images, ...sent.images],
     attachments: sent.attachments,
-    ...(optimisticTurnId ? { turnId: optimisticTurnId } : {}),
   });
   const pendingProviderSwitch = buildPendingProviderSwitch(input, clientMessageId, timestamp);
   input.submission.begin(
@@ -300,6 +271,7 @@ export async function dispatchComposerAgentMessage(
     pendingProviderSwitch ? { providerSwitch: pendingProviderSwitch } : undefined,
   );
   try {
+    await input.waitForAgentArchiveSettled?.();
     const imagePayload = await prepareImagePayload(input, wirePayload.images);
     if (input.stagedProviderSwitch && input.client.switchAgentProvider) {
       const result = await input.client.switchAgentProvider(input.agentId, {
@@ -426,11 +398,7 @@ function buildOptimisticQueueItem(input: {
 export async function enqueueComposerAgentMessage(
   input: Omit<
     DispatchComposerAgentMessageInput,
-    | "submission"
-    | "activeTurnBehavior"
-    | "activeTurnId"
-    | "supportsActiveTurnSteering"
-    | "onProviderSwitchCommitted"
+    "submission" | "activeTurnBehavior" | "onProviderSwitchCommitted"
   > & { onProviderSwitchQueued?: () => void },
 ): Promise<void> {
   const text = input.text.trim();
@@ -453,6 +421,7 @@ export async function enqueueComposerAgentMessage(
       )
     : null;
   try {
+    await input.waitForAgentArchiveSettled?.();
     const imagePayload = await prepareImagePayload(input, wirePayload.images);
     const queued = {
       messageId,

@@ -1,6 +1,10 @@
 import { useCallback } from "react";
 import { useMenuContext, type MenuFillPageDefinition } from "@/components/ui/menu";
-import { usePaneContext } from "@/panels/pane-context";
+import { isNative } from "@/constants/platform";
+import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";
+import { usePaneTarget } from "@/panels/pane-context";
+import { useTabPanelRevision } from "@/screens/workspace/workspace-pane-content";
+import { useWorkspaceRef } from "@/workspace/context";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { useSheetPaneBridge } from "./host";
@@ -13,7 +17,7 @@ import { SheetPane } from "./sheet-pane";
  */
 export function useSheetPanePage(): (sheet: SheetTab) => MenuFillPageDefinition {
   const bridge = useSheetPaneBridge();
-  const { target: opener } = usePaneContext();
+  const opener = usePaneTarget();
   return useCallback(
     (sheet) => ({
       id: sheet.tab.tabId,
@@ -32,7 +36,18 @@ export function useSheetPanePage(): (sheet: SheetTab) => MenuFillPageDefinition 
 }
 
 function MenuSheetPane({ sheet, opener }: { sheet: SheetTab; opener: WorkspaceTabTarget }) {
-  const { setOpen, goBack } = useMenuContext("MenuSheetPane");
+  const { open, setOpen, goBack } = useMenuContext("MenuSheetPane");
+  useBlockMobilePanelOpenGestures(isNative && open);
+  const panelRevision = useTabPanelRevision(useWorkspaceRef().key, sheet.tab.tabId);
   const close = useCallback(() => setOpen(false), [setOpen]);
-  return <SheetPane sheet={sheet} onClose={close} onBack={goBack} opener={opener} isTop />;
+  return (
+    <SheetPane
+      sheet={sheet}
+      panelRevision={panelRevision}
+      onClose={close}
+      onBack={goBack}
+      opener={opener}
+      isTop
+    />
+  );
 }

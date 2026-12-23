@@ -1,15 +1,19 @@
-import { createHash } from "node:crypto";
+import { parseTurnError } from "./turn-error.js";
 import { stat } from "node:fs/promises";
 import { execCommand } from "@getpaseo/plugin/server";
-import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
+import {
+  runAcpProvider,
+  type AcpModeMetadata,
+  type AcpTransformer,
+} from "@getpaseo/plugin/server/acp";
 import type {
   ProviderInstallationLaunch,
   ProviderLaunch,
-  ProviderMode,
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import { mapToolCall } from "./tool-calls.js";
+import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
+import { createAntigravitySubagentObserver } from "./subagents.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -18,14 +22,6 @@ const legacySession = z.object({
 const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
-
-// agy reports an internal executor failure as assistant text framed "\n⚠ <message>\n" and still
-// ends the turn with end_turn (seen on agy 1.5.17 to 1.5.19). The framed form may follow a reply;
-// without the leading newline it only counts when it is the whole message, so quotes stay replies.
-const trailingExecutorError =
-  /\n⚠ ((?:agent executor error|failed to construct executor): [^\r\n]+)\n$/;
-const standaloneExecutorError =
-  /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/;
 
 // agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
 const builtInCommands = new Set([
@@ -40,20 +36,18 @@ const builtInCommands = new Set([
   "boost",
 ]);
 
-type NativeModeMetadata = Pick<ProviderMode, "permissionTier" | "icon" | "isUnattended">;
-
 // ACP modes carry no permission tier, and constrained agents cannot launch an unclassified mode.
 // As of agy 1.5.25, plan only adds planning instructions: it asks before edits and commands like
 // default does and runs them once approved, so it is "safe" rather than the read-only "planning".
 // auto is "dangerous" because it writes files outside the workspace without asking, while staying
 // attended (isUnattended: false) with neutral display color so warning color remains reserved for
 // unattended full-access.
-const nativeModeMetadata = new Map<string, NativeModeMetadata>([
-  ["default", { permissionTier: "safe", icon: "Shield" }],
-  ["plan", { permissionTier: "safe", icon: "ShieldEllipsis" }],
-  ["accept-edits", { permissionTier: "moderate", icon: "ShieldPlus" }],
-  ["auto", { permissionTier: "dangerous", isUnattended: false, icon: "ShieldAlert" }],
-]);
+const modeMetadata: Readonly<Record<string, AcpModeMetadata>> = {
+  default: { permissionTier: "safe", icon: "Shield" },
+  plan: { permissionTier: "safe", icon: "ShieldEllipsis" },
+  "accept-edits": { permissionTier: "moderate", icon: "ShieldPlus" },
+  auto: { permissionTier: "dangerous", isUnattended: false, icon: "ShieldAlert" },
+};
 
 const fullAccessMode = {
   id: "full-access",
@@ -64,35 +58,17 @@ const fullAccessMode = {
   permissionTier: "dangerous",
 } as const;
 
-const modeMetadataFingerprint = createHash("sha256")
-  .update(JSON.stringify([[...nativeModeMetadata.entries()], fullAccessMode]))
-  .digest("hex")
-  .slice(0, 12);
-
-function decorateModes(modes: readonly ProviderMode[]): ProviderMode[] {
-  return modes.map((mode) => {
-    const metadata = nativeModeMetadata.get(mode.id);
-    return metadata ? { ...mode, ...metadata } : mode;
-  });
-}
-
 const antigravity: AcpTransformer = {
-  discover(catalog) {
-    return { ...catalog, modes: decorateModes(catalog.modes) };
-  },
-  config(state) {
-    return { ...state, modes: decorateModes(state.modes) };
-  },
+  createSessionObserver: createAntigravitySubagentObserver,
   command(command) {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
+  toolCallTimeline: mapToolCallTimeline,
   turnEnd({ stopReason, lastAssistantMessage }) {
     if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
-    const match =
-      trailingExecutorError.exec(lastAssistantMessage) ??
-      standaloneExecutorError.exec(lastAssistantMessage);
-    return match ? { state: "failed", error: { message: match[1] } } : null;
+    const message = parseTurnError(lastAssistantMessage);
+    return message ? { state: "failed", error: { message } } : null;
   },
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
@@ -234,6 +210,17 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
 const relayedSubagentToolCallId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
 
+export function antigravityLoadReplayEndsAtResponse(
+  agentInfo: { name: string; version: string } | null | undefined,
+): boolean {
+  if (agentInfo?.name !== "Antigravity ACP Server") return false;
+  // Accept optional semver prerelease/build suffix (e.g. 1.5.30-beta.1) as well as bare x.y.z.
+  const version = /^(\d+)\.(\d+)\.(\d+)(?:[-+].+)?$/.exec(agentInfo.version);
+  if (!version) return false;
+  const [, major, minor, patch] = version.map(Number);
+  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 15)));
+}
+
 export function createAntigravityProvider(): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
@@ -245,7 +232,9 @@ export function createAntigravityProvider(): ProviderRegistration {
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,
       waitForInitialCommands: true,
+      // COMPAT(antigravityLateLoadReplay): added in v0.18.0, remove once agy >=1.5.15 is required.
       loadReplayQuietPeriodMs: 200,
+      loadReplayEndsAtResponse: antigravityLoadReplayEndsAtResponse,
       includeToolCall: (toolCall) => !relayedSubagentToolCallId.test(toolCall.id),
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {
@@ -267,17 +256,12 @@ export function createAntigravityProvider(): ProviderRegistration {
         nativeMode: "default",
         default: true,
       },
+      modeMetadata,
     },
     transformers: [antigravity],
   });
   return {
     ...provider,
-    // An on-demand catalog is reused across Paseo upgrades with its modes as first discovered, so
-    // fold the mode metadata table into the cache key to invalidate stale catalogs automatically.
-    async getCatalogCacheKey(options) {
-      const key = await provider.getCatalogCacheKey?.(options);
-      return key && `mode-metadata:${modeMetadataFingerprint}:${key}`;
-    },
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
     // agy documents no update command and no release source, so there is nothing to check or run.
     installation: {

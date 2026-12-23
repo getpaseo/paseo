@@ -11,7 +11,7 @@ canonical files and are trying to add or change one.
 | ------------------------------------- | ----------------------------------------------------------------- |
 | `components/ui/combobox.tsx`          | Anchored picker with search; mobile falls back to bottom sheet    |
 | `components/ui/tooltip.tsx`           | Non-interactive hover/long-press tooltip                          |
-| `components/ui/hover-card.tsx`        | Desktop-web hover card the pointer can move onto; Portal          |
+| `components/ui/hover-card.tsx`        | Desktop web hover card in the shared `overlay-root`               |
 | `components/ui/autocomplete-popover/` | Slash-command autocomplete anchored to the focused composer input |
 
 Each handles a different mix of concerns: combobox owns input focus, tooltip is
@@ -77,7 +77,7 @@ Two escape hatches in the codebase:
   modal's first frames at the screen size minus the status and navigation bars, then grows it to
   the full edge-to-edge window, so a full-screen backdrop stops short of the bottom and snaps
   down. The wrapper sizes the content to the window from the first frame.
-- **`<Portal>` from `@gorhom/portal`** (hover-card, autocomplete-popover) —
+- **`<Portal>` from `@gorhom/portal`** (autocomplete-popover) —
   hoists the React subtree to a fixed mount point whose bounds cover the
   screen. Same window, same IME, hit-test works because the new parent is
   full-screen. This is the right default when you must keep IME attachment.
@@ -93,9 +93,11 @@ ordinary portals regardless of `z-index`, which would hide app toasts and
 tooltips behind the menu. The shared overlay scale keeps menus below toasts and
 lets tooltip portals paint above both.
 
-Electron browser pages also paint above the app, so anything that must show over
-one renders into `overlay-root` too; see
-[the browser paint planes](browser-capture-harness.md#mechanism).
+Web hover cards use `createPortal` with `getOverlayRoot()` so Context window,
+Turn stats and workspace cards paint above [Electron browser panes](browser-capture-harness.md#mechanism).
+They keep their current floating layer. The workspace portal host name still
+identifies host changes during dismissal, but the web card mounts in
+`overlay-root`.
 
 The shared overlay scale is relative for interactive surfaces: a base floating
 panel is below a base modal, while a floating panel rendered from inside a modal

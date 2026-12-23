@@ -1,18 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { iconSizeFor, type ControlSizing } from "@/components/ui/control-geometry";
+
+import { initialUiBaseFontSize } from "@/constants/presentation";
 import {
+  sidebarMetrics,
   leadingLineGap,
-  sectionBodyLead,
-  sectionBodyTail,
-  SIDEBAR_FOLDED_SECTION_TAIL,
-  SIDEBAR_ITEM_GAP,
-  SIDEBAR_ROW_PADDING,
-  SIDEBAR_ROW_TITLE_LINE,
   SIDEBAR_SECTION_RULE,
-  SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
-  SIDEBAR_SECTION_TITLE_PADDING_TOP,
-  SIDEBAR_TEXT_LINE,
-  sidebarItemHeight,
   type SidebarItemKind,
 } from "./sidebar-metrics";
 
@@ -26,6 +19,7 @@ function at(value: unknown, sizing: ControlSizing): number {
   return (value as Layout)[BREAKPOINT[sizing]];
 }
 
+const metrics = sidebarMetrics(initialUiBaseFontSize);
 const KINDS: SidebarItemKind[] = ["row", "headerRow", "groupHeader", "link"];
 const SIZINGS: ControlSizing[] = ["touch", "pointer"];
 /** The two distances the sidebar spaces sections by. */
@@ -37,17 +31,25 @@ const SECTION_TO_TITLE = { touch: 32, pointer: 29 };
  * workspace row centres its avatar on its title line, and touch-sized ends on its meta line.
  */
 function drawnContent(kind: SidebarItemKind, sizing: ControlSizing) {
-  const height = sidebarItemHeight(kind, sizing);
+  const height = at(
+    {
+      row: metrics.rowHeight,
+      link: metrics.linkHeight,
+      groupHeader: metrics.groupHeight,
+      headerRow: metrics.compactHeight,
+    }[kind],
+    sizing,
+  );
   const glyph = iconSizeFor("md")[sizing];
   if (kind === "link") {
-    const inset = (height - SIDEBAR_TEXT_LINE) / 2;
+    const inset = (height - metrics.textLine) / 2;
     return { top: inset, bottomInset: inset };
   }
   if (kind === "row") {
-    const avatarInset = SIDEBAR_ROW_PADDING + (SIDEBAR_ROW_TITLE_LINE - glyph) / 2;
+    const avatarInset = metrics.rowPadding + (metrics.titleLine - glyph) / 2;
     return {
       top: avatarInset,
-      bottomInset: sizing === "touch" ? SIDEBAR_ROW_PADDING : avatarInset,
+      bottomInset: sizing === "touch" ? metrics.rowPadding : avatarInset,
     };
   }
   const inset = (height - glyph) / 2;
@@ -60,8 +62,8 @@ describe("sidebar section spacing", () => {
       for (const kind of KINDS) {
         it(`puts the first ${kind}'s glyph the same distance under the title line`, () => {
           const titleToGlyph =
-            at(SIDEBAR_SECTION_TITLE_PADDING_BOTTOM, sizing) +
-            at(sectionBodyLead(kind), sizing) +
+            at(metrics.sectionBottom, sizing) +
+            at(metrics.lead(kind), sizing) +
             drawnContent(kind, sizing).top;
           expect(titleToGlyph).toBe(TITLE_TO_CONTENT[sizing]);
         });
@@ -69,10 +71,10 @@ describe("sidebar section spacing", () => {
         it(`puts the next title line the same distance under a last ${kind}`, () => {
           const contentToTitle =
             drawnContent(kind, sizing).bottomInset +
-            SIDEBAR_ITEM_GAP +
-            at(sectionBodyTail(kind), sizing) +
+            metrics.itemGap +
+            at(metrics.tail(kind), sizing) +
             at(SIDEBAR_SECTION_RULE, sizing) +
-            at(SIDEBAR_SECTION_TITLE_PADDING_TOP, sizing);
+            at(metrics.sectionTop, sizing);
           expect(contentToTitle).toBe(SECTION_TO_TITLE[sizing]);
         });
       }
@@ -81,12 +83,12 @@ describe("sidebar section spacing", () => {
 
   it("ends a folded touch section as an open one ends, and stacks folded pointer bars", () => {
     const foldedTitleToNextTitle = (sizing: ControlSizing) =>
-      at(SIDEBAR_SECTION_TITLE_PADDING_BOTTOM, sizing) +
-      at(SIDEBAR_FOLDED_SECTION_TAIL, sizing) +
+      at(metrics.sectionBottom, sizing) +
+      at(metrics.foldedTail, sizing) +
       at(SIDEBAR_SECTION_RULE, sizing) +
-      at(SIDEBAR_SECTION_TITLE_PADDING_TOP, sizing);
+      at(metrics.sectionTop, sizing);
     expect(foldedTitleToNextTitle("touch")).toBe(SECTION_TO_TITLE.touch);
-    expect(at(SIDEBAR_FOLDED_SECTION_TAIL, "pointer")).toBe(0);
+    expect(at(metrics.foldedTail, "pointer")).toBe(0);
   });
 
   it("draws section rules only pointer-sized", () => {
@@ -103,8 +105,33 @@ describe("sidebar section spacing", () => {
         (LINE - glyph[sizing]) / 2 +
         at(gap, sizing) +
         at(SIDEBAR_SECTION_RULE, sizing) +
-        at(SIDEBAR_SECTION_TITLE_PADDING_TOP, sizing);
+        at(metrics.sectionTop, sizing);
       expect(glyphToTitle).toBe(SECTION_TO_TITLE[sizing]);
     }
   });
+});
+
+describe("sidebar rows scale with the interface size", () => {
+  it("uses the current platform default", () => {
+    expect(sidebarMetrics(initialUiBaseFontSize).scale).toBe(1);
+    expect(sidebarMetrics(21).scale).toBe(21 / initialUiBaseFontSize);
+  });
+  it.each([
+    { baseline: 14, title: 30, group: 45, lead: 5.5, tail: 13.5 },
+    { baseline: 15, title: 28, group: 42, lead: 5, tail: 13 },
+  ])("scales geometry from $baseline", ({ baseline: base, title, group, lead, tail }) => {
+    expect(sidebarMetrics(10, base).scale).toBe(1);
+    expect(sidebarMetrics(base, base).scale).toBe(1);
+    const enlarged = sidebarMetrics(21, base);
+    expect(enlarged.itemGap).toBe(3);
+    expect(enlarged.titleLine).toBe(title);
+    expect(at(enlarged.groupHeight, "pointer")).toBe(group);
+    expect(at(enlarged.lead("groupHeader"), "pointer")).toBe(lead);
+    expect(at(enlarged.tail("groupHeader"), "pointer")).toBe(tail);
+  });
+});
+
+it("adds a rule without shrinking the scaled desktop header", () => {
+  const { sectionHeight, ruledHeight } = sidebarMetrics(16, 14);
+  expect(at(ruledHeight, "pointer")).toBe(at(sectionHeight, "pointer") + 1);
 });

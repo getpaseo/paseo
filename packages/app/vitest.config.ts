@@ -187,6 +187,7 @@ export default defineConfig({
             "native-release-version.test.ts",
             "app.config.test.ts",
             "vitest-environment.test.ts",
+            "android-markdown-keep-rules.test.ts",
           ],
           setupFiles: [path.resolve(__dirname, "vitest.setup.ts")],
           exclude: [...configDefaults.exclude, "e2e/**", "src/**/*.browser.{test,spec}.{ts,tsx}"],
@@ -300,6 +301,9 @@ export default defineConfig({
       "katex",
     ],
     exclude: [
+      // Native only, and faked by the one test that loads the native text input. Bundling it fails
+      // on its imports of React Native internals.
+      "@mattermost/react-native-paste-input",
       "react-native-enriched-markdown",
       "react-native-reanimated",
       "react-native-gesture-handler",

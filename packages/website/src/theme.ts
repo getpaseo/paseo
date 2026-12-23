@@ -5,7 +5,7 @@ export type Theme = "light" | "dark";
 export const THEME_STORAGE_KEY = "paseo-theme";
 
 export const THEME_COLOR_META: Record<Theme, string> = {
-  dark: "#101615",
+  dark: "#000000",
   light: "#ffffff",
 };
 

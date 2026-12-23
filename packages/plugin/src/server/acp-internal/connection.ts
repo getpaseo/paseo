@@ -30,6 +30,7 @@ import {
 } from "@agentclientprotocol/sdk";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { renderPromptAttachmentAsText } from "@getpaseo/protocol/prompt-attachment-text";
 import {
   createBoundedNdJsonStream,
   ProviderStreamLimitError,
@@ -39,14 +40,22 @@ import type {
   AcpConfigAccess,
   AcpConfigChange,
   AcpConfigureContext,
+  AcpOptions,
   AcpRequest,
+  AcpSessionObserver,
+  AcpSessionObserverContext,
+  AcpSessionObserverEvent,
+  AcpStreamMessage,
+  AcpToolCallContext,
   AcpToolCallSnapshot,
+  AcpToolCallTimelineResult,
   AcpTransformer,
   AcpTurnEndContext,
   AcpVendorUpdate,
   RunAcpProviderOptions,
 } from "../acp.js";
 import { AcpFormElicitation } from "./elicitation.js";
+import { ObserverSessionTree } from "./observer-session-tree.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
@@ -65,6 +74,7 @@ import {
   type ProviderEvent,
   type ProviderInput,
   type ProviderLaunch,
+  type ProviderMode,
   type ProviderModel,
   type ProviderPermissionResponse,
   type ProviderToolCallDetail,
@@ -141,6 +151,11 @@ export async function createAcpProviderConnection(
   }
   if (options.acpOptions?.deferTurnOnRunningTools) {
     supportedCapabilities.push("prompt.steer");
+  }
+  if (
+    options.transformers?.some((transformer) => transformer.createSessionObserver !== undefined)
+  ) {
+    supportedCapabilities.push("session.subsession");
   }
   const capabilities = negotiateProviderCapabilities(request.capabilities, supportedCapabilities);
   const listeners = new Set<(event: ProviderEvent) => void>();
@@ -313,7 +328,7 @@ function emitOperationFailure(
   emit: (event: ProviderEvent) => void,
   error: unknown,
 ): void {
-  const failure = { message: describeError(error) };
+  const failure = toProviderError(error);
   if (input.type === "session.prompt") {
     emit({
       type: "session.prompt_result",
@@ -626,6 +641,24 @@ interface AcpToolCallPresentation {
 interface AcpToolCallState extends AcpToolCallPresentation {
   /** False when `includeToolCall` kept the call out of the timeline; it still backs permissions. */
   included: boolean;
+  /** True once a standard `tool_call` timeline row has been emitted for this call. */
+  publishedToolRow: boolean;
+}
+
+interface OrderedLoad {
+  requestId?: string | number;
+  responseSequence?: number;
+  historyLane: Promise<void>;
+  liveReady: Promise<boolean>;
+  releaseLive(ready: boolean): void;
+}
+
+function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
+  let releaseLive!: OrderedLoad["releaseLive"];
+  const liveReady = new Promise<boolean>((resolve) => {
+    releaseLive = resolve;
+  });
+  return { historyLane, liveReady, releaseLive };
 }
 
 class AcpRuntime {
@@ -638,6 +671,8 @@ class AcpRuntime {
   private readonly toolCalls = new Map<string, AcpToolCallState>();
   private mcpServerNames: readonly string[] = [];
   private readonly liveOpenToolIds = new Set<string>();
+  /** IDs of calls that were open when `toolCallTimeline` replaced them; also suppressed on cancel. */
+  private readonly replacedOpenToolIds = new Set<string>();
   private readonly canceledToolCallIds = new Set<string>();
   // Running tool rows published by transformers; the turn's terminal closes any left open.
   private readonly vendorToolCalls = new Map<string, ToolCallTimelineItem>();
@@ -665,6 +700,8 @@ class AcpRuntime {
    * Once ready, suppress late replay rows until the first prompt.
    */
   private replayWindow: "replay" | "skip" | null = null;
+  private loadReplayEndsAtResponse = false;
+  private orderedLoad: OrderedLoad | null = null;
   private lastLoadHistoryAt = 0;
   private lastPartialWireAt = 0;
   private closing = false;
@@ -691,12 +728,17 @@ class AcpRuntime {
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
   private lastUsage: ProviderUsage = {};
+  private readonly effectiveLaunch?: ProviderLaunch;
+  private readonly observers: AcpSessionObserver[] = [];
+  private closeObserversPromise: Promise<void> | null = null;
+  private observersClosed = false;
 
   static async start(options: StartRuntimeOptions): Promise<AcpRuntime> {
     options.signal?.throwIfAborted();
     let child: ChildProcessWithoutNullStreams | null = null;
     let spawnFailure: Promise<never> | null = null;
     let stream: Stream;
+    let effectiveLaunch: ProviderLaunch | undefined;
     let closeConnector: (options?: {
       force?: boolean;
       timeoutMs?: number;
@@ -712,10 +754,20 @@ class AcpRuntime {
         args: options.options.command.slice(1),
         env: process.env,
       };
+      const effectiveEnv: Record<string, string> = {};
+      for (const [key, value] of Object.entries(launch.env)) {
+        if (typeof value === "string") effectiveEnv[key] = value;
+      }
+      Object.assign(effectiveEnv, options.env);
+      effectiveLaunch = {
+        command: launch.command,
+        args: [...launch.args],
+        env: effectiveEnv,
+      };
       child = spawnProcess(launch.command, launch.args, {
         wrap: options.wrap,
         cwd: options.cwd,
-        env: { ...launch.env, ...options.env },
+        env: effectiveEnv,
         stdio: "pipe",
       });
       spawnFailure = new Promise<never>((_resolve, reject) => child!.once("error", reject));
@@ -731,7 +783,14 @@ class AcpRuntime {
       closeConnector = owned.close;
       whenConnectorClosed = owned.whenClosed;
     }
-    const runtime = new AcpRuntime(stream, child, closeConnector, whenConnectorClosed, options);
+    const runtime = new AcpRuntime(
+      stream,
+      child,
+      closeConnector,
+      whenConnectorClosed,
+      options,
+      effectiveLaunch,
+    );
     onPartialWireRead = () => runtime.notePartialWireRead();
     onStreamLimit = (error) => runtime.handleStreamLimit(error);
     // Closing ends the transport, which fails the pending initialize below.
@@ -754,6 +813,8 @@ class AcpRuntime {
         : await initialize;
       options.signal?.throwIfAborted();
       runtime.agentCapabilities = initialized.agentCapabilities ?? {};
+      runtime.loadReplayEndsAtResponse =
+        options.options.acpOptions?.loadReplayEndsAtResponse?.(initialized.agentInfo) ?? false;
       return runtime;
     } catch (error) {
       await runtime.close();
@@ -770,10 +831,12 @@ class AcpRuntime {
     closeConnector: (options?: { force?: boolean; timeoutMs?: number }) => Promise<void>,
     whenConnectorClosed: () => Promise<void> | null,
     private readonly options: StartRuntimeOptions,
+    effectiveLaunch?: ProviderLaunch,
   ) {
     this.child = child;
     this.closeConnector = closeConnector;
     this.whenConnectorClosed = whenConnectorClosed;
+    this.effectiveLaunch = effectiveLaunch;
     this.emit = options.emit;
     this.transformers = options.options.transformers ?? [];
     const client: Client = {
@@ -781,7 +844,15 @@ class AcpRuntime {
       createElicitation: (request) => this.createElicitation(request),
       sessionUpdate: (notification) => {
         const wireSeq = this.sessionUpdateWireSeqs.shift() ?? ++this.incomingWireSeq;
-        return this.enqueueNotification(() => this.sessionUpdate(notification, wireSeq));
+        const load = this.orderedLoad;
+        if (load?.responseSequence !== undefined && wireSeq > load.responseSequence) {
+          return this.enqueueNotification(async () => {
+            if (await load.liveReady) this.sessionUpdate(notification, wireSeq);
+          });
+        }
+        const result = this.enqueueNotification(() => this.sessionUpdate(notification, wireSeq));
+        if (load) load.historyLane = this.notificationLane;
+        return result;
       },
     };
     this.connection = new ClientSideConnection(
@@ -790,6 +861,20 @@ class AcpRuntime {
         stream,
         (method, params) => this.vendorNotification(method, params),
         (message) => this.observeWireMessage(message),
+        options.options.acpOptions?.loadReplayEndsAtResponse
+          ? (message) => {
+              const load = this.orderedLoad;
+              if (
+                load &&
+                "method" in message &&
+                message.method === "session/load" &&
+                "id" in message &&
+                message.id !== null
+              ) {
+                load.requestId = message.id;
+              }
+            }
+          : undefined,
       ),
     );
     void this.connection.closed.then(() => {
@@ -852,33 +937,10 @@ class AcpRuntime {
       Object.assign(metadata, prepared?.metadata);
     }
     const meta = Object.keys(metadata).length > 0 ? metadata : undefined;
-    let response: Pick<NewSessionResponse, "modes" | "configOptions">;
-    if (nativeSessionId) {
-      // ACP agents replay the loaded session's updates before session/load resolves,
-      // so the native id must be registered first for them to pass the session filter.
-      this.nativeSessionId = nativeSessionId;
-      this.replayWindow = input.history === "replay" ? "replay" : "skip";
-      response = await this.call(
-        this.connection.loadSession({
-          sessionId: nativeSessionId,
-          cwd: input.config.cwd,
-          mcpServers,
-          ...(meta ? { _meta: meta } : {}),
-        }),
-      );
-      await this.drainNotifications();
-      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) this.replayWindow = null;
-    } else {
-      const newSession = await this.call(
-        this.connection.newSession({
-          cwd: input.config.cwd,
-          mcpServers,
-          ...(meta ? { _meta: meta } : {}),
-        }),
-      );
-      response = newSession;
-      this.nativeSessionId = newSession.sessionId;
-    }
+    const isLoadedReplay = nativeSessionId !== null && input.history === "replay";
+    const response = nativeSessionId
+      ? await this.loadExistingSession(nativeSessionId, input, mcpServers, meta)
+      : await this.createNewSession(input.config.cwd, mcpServers, meta);
     this.modes = response.modes ?? null;
     this.configOptions = response.configOptions ?? [];
     await this.applyInitialConfig(input.config);
@@ -901,12 +963,93 @@ class AcpRuntime {
       cwd: input.config.cwd,
     });
     this.emitConfig();
+    this.startSessionObservers(input, sessionCapabilities, isLoadedReplay);
+    this.orderedLoad?.releaseLive(true);
+    this.orderedLoad = null;
     await this.finishSessionOpen(isConnectionClosed);
+    await this.settleObservers(isConnectionClosed);
     this.canReopen =
       input.config.persist &&
       this.agentCapabilities.loadSession === true &&
       sessionCapabilities.includes("session.persistence");
     return sessionCapabilities;
+  }
+
+  private startSessionObservers(
+    input: Extract<ProviderInput, { type: "session.open" }>,
+    sessionCapabilities: readonly ProviderCapability[],
+    isLoadedReplay: boolean,
+  ): void {
+    if (!sessionCapabilities.includes("session.subsession")) return;
+    this.initializeObservers(input, isLoadedReplay);
+    if (isLoadedReplay && this.observers.length > 0) this.replayToolCallsToObservers();
+  }
+
+  /**
+   * Settles observers before `session.ready`, after any history replay has finished.
+   */
+  private async settleObservers(isConnectionClosed: () => boolean): Promise<void> {
+    if (this.observers.length === 0) return;
+    if (this.closing || this.processFailed || isConnectionClosed()) return;
+    await this.runObserverAsync("onReady", [...this.observers], (observer) => observer.onReady?.());
+  }
+
+  private replayToolCallsToObservers(): void {
+    for (const tool of this.toolCalls.values()) {
+      if (!tool.included) continue;
+      for (const observer of this.observers) {
+        this.runObserverSync("onToolCall", () => observer.onToolCall?.(tool.presentation));
+      }
+    }
+  }
+
+  private async loadExistingSession(
+    nativeSessionId: string,
+    input: Extract<ProviderInput, { type: "session.open" }>,
+    mcpServers: ReturnType<typeof toAcpMcpServers>,
+    meta: Record<string, unknown> | undefined,
+  ): Promise<Pick<NewSessionResponse, "modes" | "configOptions">> {
+    // ACP agents replay the loaded session's updates before session/load resolves,
+    // so the native id must be registered first for them to pass the session filter.
+    this.nativeSessionId = nativeSessionId;
+    this.replayWindow = input.history === "replay" ? "replay" : "skip";
+    const load = this.loadReplayEndsAtResponse ? beginOrderedLoad(this.notificationLane) : null;
+    this.orderedLoad = load;
+    const response = await this.call(
+      this.connection.loadSession({
+        sessionId: nativeSessionId,
+        cwd: input.config.cwd,
+        mcpServers,
+        ...(meta ? { _meta: meta } : {}),
+      }),
+    );
+    if (load) {
+      // The SDK dispatches pre-response notifications before resolving loadSession.
+      // Wait only for those handlers. Later notifications wait for session.opened.
+      await load.historyLane;
+      this.replayWindow = null;
+      this.fallbackChunkIds.clear();
+    } else {
+      await this.drainNotifications();
+      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) this.replayWindow = null;
+    }
+    return response;
+  }
+
+  private async createNewSession(
+    cwd: string,
+    mcpServers: ReturnType<typeof toAcpMcpServers>,
+    meta: Record<string, unknown> | undefined,
+  ): Promise<Pick<NewSessionResponse, "modes" | "configOptions">> {
+    const newSession = await this.call(
+      this.connection.newSession({
+        cwd,
+        mcpServers,
+        ...(meta ? { _meta: meta } : {}),
+      }),
+    );
+    this.nativeSessionId = newSession.sessionId;
+    return newSession;
   }
 
   private async finishSessionOpen(isConnectionClosed: () => boolean): Promise<void> {
@@ -934,15 +1077,16 @@ class AcpRuntime {
     this.modes = response.modes ?? null;
     this.configOptions = response.configOptions ?? [];
     let catalog = toProviderCatalog(this.modes, this.configOptions);
-    if (this.options.options.acpOptions?.perModelThinkingOptions) {
+    const acpOptions = this.options.options.acpOptions;
+    if (acpOptions?.perModelThinkingOptions) {
       catalog = { ...catalog, models: await this.modelsWithOwnThinkingOptions(catalog) };
     }
-    const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
-    if (!autoAcceptMode) return catalog;
     return {
       ...catalog,
-      modes: [...catalog.modes, { ...autoAcceptMode.mode, isUnattended: true }],
-      defaultMode: autoAcceptMode.default ? autoAcceptMode.mode.id : catalog.defaultMode,
+      modes: availableModes(catalog.modes, acpOptions),
+      defaultMode: acpOptions?.autoAcceptMode?.default
+        ? acpOptions.autoAcceptMode.mode.id
+        : catalog.defaultMode,
     };
   }
 
@@ -1072,7 +1216,7 @@ class AcpRuntime {
         await this.drainNotifications();
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
-        this.finishPromptTurn(turnId, "failed", { message: describeError(error) });
+        this.finishPromptTurn(turnId, "failed", toProviderError(error));
         return undefined;
       },
     );
@@ -1211,12 +1355,17 @@ class AcpRuntime {
     return { retired: true, ...(error ? { error } : {}) };
   }
 
+  private markOpenToolsCanceled(): void {
+    for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
+    for (const id of this.replacedOpenToolIds) this.canceledToolCallIds.add(id);
+  }
+
   private async retireUnresponsivePrompt(
     active: ActivePrompt,
     forceClose: boolean,
   ): Promise<InterruptResult> {
     active.retired = true;
-    for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
+    this.markOpenToolsCanceled();
     const killGraceMs =
       this.options.options.acpOptions?.interruptKillGraceMs ?? DEFAULT_INTERRUPT_KILL_GRACE_MS;
     const error: ProviderError | undefined = this.agentCapabilities.loadSession
@@ -1239,7 +1388,7 @@ class AcpRuntime {
     active.retired = true;
     // Record open tools owned by Stop before writing session/cancel so any failure
     // update arriving during cancel preserves their canceled state.
-    for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
+    this.markOpenToolsCanceled();
     let cancelTimedOut = false;
     if (!this.closing) {
       try {
@@ -1420,7 +1569,7 @@ class AcpRuntime {
         this.emit({
           type: "session.runtime_failed",
           sessionId: this.options.boundarySessionId,
-          error: { message: describeError(failure) },
+          error: toProviderError(failure),
         });
         await this.close();
         throw failure;
@@ -1438,6 +1587,8 @@ class AcpRuntime {
   }
 
   async closeSession(): Promise<void> {
+    const closingObservers = this.closeObservers();
+    if (closingObservers) await closingObservers;
     if (this.cancelPendingPermissions()) {
       // Let the ACP SDK flush the cancel response on the wire before closing the session/stream.
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1468,6 +1619,10 @@ class AcpRuntime {
     timeoutMs?: number;
     killGraceMs?: number;
   }): Promise<void> {
+    this.orderedLoad?.releaseLive(false);
+    this.orderedLoad = null;
+    const closingObservers = this.closeObservers();
+    if (closingObservers) await closingObservers;
     this.settlePendingWork();
     await this.closeConnector(options);
     const child = this.child;
@@ -1666,15 +1821,16 @@ class AcpRuntime {
   }
 
   private emitConfigSnapshot(config: ProviderConfigState): void {
-    const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
-    if (autoAcceptMode) {
-      if (this.nativeModeId() !== autoAcceptMode.nativeMode) this.autoAccept = false;
-      config = {
-        ...config,
-        mode: this.autoAccept ? autoAcceptMode.mode.id : config.mode,
-        modes: [...config.modes, { ...autoAcceptMode.mode, isUnattended: true }],
-      };
+    const acpOptions = this.options.options.acpOptions;
+    const autoAcceptMode = acpOptions?.autoAcceptMode;
+    if (autoAcceptMode && this.nativeModeId() !== autoAcceptMode.nativeMode) {
+      this.autoAccept = false;
     }
+    config = {
+      ...config,
+      mode: autoAcceptMode && this.autoAccept ? autoAcceptMode.mode.id : config.mode,
+      modes: availableModes(config.modes, acpOptions),
+    };
     const context = { sessionId: this.options.boundarySessionId };
     for (const transformer of this.transformers) {
       config = transformer.config?.(config, context) ?? config;
@@ -1823,6 +1979,11 @@ class AcpRuntime {
       this.sessionUpdateWireSeqs.push(++this.incomingWireSeq);
       return;
     }
+    const load = this.orderedLoad;
+    if (load?.requestId !== undefined && !("method" in record) && record.id === load.requestId) {
+      load.responseSequence = ++this.incomingWireSeq;
+      return;
+    }
     if (
       !("method" in record) &&
       "id" in record &&
@@ -1842,7 +2003,7 @@ class AcpRuntime {
 
   private sessionUpdate(notification: SessionNotification, wireSeq: number): void {
     if (notification.sessionId !== this.nativeSessionId) return;
-    if (this.replayWindow && isReplayHistoryUpdate(notification.update)) {
+    if (this.replayWindow && !this.orderedLoad && isReplayHistoryUpdate(notification.update)) {
       this.lastLoadHistoryAt = performance.now();
     }
     if (this.replayWindow === "skip") {
@@ -2043,11 +2204,10 @@ class AcpRuntime {
     const preserve = options?.preserveQualifyingOpenTools === true;
     for (const [id, tool] of this.toolCalls) {
       const snapshot = tool.presentation;
-      if (!tool.included) continue;
+      if (!tool.included || !tool.publishedToolRow) continue;
       if (snapshot.status !== "pending" && snapshot.status !== "in_progress") continue;
       if (preserve && this.liveOpenToolIds.has(id) && this.toolKeepsTurnOpen(snapshot)) continue;
       this.liveOpenToolIds.delete(id);
-      if (options?.suppressTrailingToolEcho) this.canceledToolCallIds.add(id);
       const completed: AcpToolCallSnapshot = {
         ...snapshot,
         status: state === "completed" ? "completed" : "failed",
@@ -2056,6 +2216,7 @@ class AcpRuntime {
         source: { ...tool.source, status: completed.status },
         presentation: completed,
         included: true,
+        publishedToolRow: true,
       });
       this.emit({
         type: "timeline.item",
@@ -2082,18 +2243,32 @@ class AcpRuntime {
   }
 
   /** Merges an update into the call's earlier updates and runs it through the transformers. */
-  private presentToolCall(update: ToolCall | ToolCallUpdate): AcpToolCallPresentation {
+  private presentToolCall(
+    update: ToolCall | ToolCallUpdate,
+  ): AcpToolCallPresentation & { context: AcpToolCallContext } {
     const tool = this.toolCalls.get(update.toolCallId);
     const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
-    const context = {
+    const context: AcpToolCallContext = {
       sessionId: this.options.boundarySessionId,
       mcpServerNames: this.mcpServerNames,
       previous: tool?.presentation,
+      contentUpdated: update.content !== undefined,
     };
     let presentation: AcpToolCallSnapshot = source;
     for (const transformer of this.transformers)
       presentation = transformer.toolCall?.(presentation, context) ?? presentation;
-    return { source, presentation };
+    return { source, presentation, context };
+  }
+
+  private transformToolCallTimeline(
+    snapshot: AcpToolCallSnapshot,
+    context: AcpToolCallContext,
+  ): AcpToolCallTimelineResult | undefined {
+    for (const transformer of this.transformers) {
+      const transformed = transformer.toolCallTimeline?.(snapshot, context);
+      if (transformed !== undefined) return transformed;
+    }
+    return undefined;
   }
 
   private reduceToolCall(
@@ -2118,12 +2293,56 @@ class AcpRuntime {
       current !== undefined &&
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
-    const { source, presentation: snapshot } = this.presentToolCall(update);
+    const { source, presentation: snapshot, context } = this.presentToolCall(update);
     const included = tool?.included ?? this.includesToolCall(snapshot);
-    this.toolCalls.set(snapshot.id, { source, presentation: snapshot, included });
-    if (!included) return;
-    if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
+    if (!included) {
+      this.toolCalls.set(snapshot.id, {
+        source,
+        presentation: snapshot,
+        included: false,
+        publishedToolRow: false,
+      });
+      return;
+    }
+    const replacement = this.transformToolCallTimeline(snapshot, context);
+    if (replacement !== undefined) {
+      this.applyToolCallReplacement(
+        source,
+        snapshot,
+        replacement.items,
+        wasOpenQualifying,
+        wireSeq,
+        tool?.publishedToolRow ?? false,
+      );
+      return;
+    }
+    const revealedAfterSuppression = tool?.included === true && !tool.publishedToolRow;
+    this.publishToolCallRow(
+      update.sessionUpdate === "tool_call" || revealedAfterSuppression,
+      source,
+      snapshot,
+      wasOpenQualifying,
+      wireSeq,
+    );
+  }
+
+  /** Publishes a standard tool_call timeline row and updates live open-tool tracking. */
+  private publishToolCallRow(
+    clearsFallbackChunks: boolean,
+    source: AcpToolCallSnapshot,
+    snapshot: AcpToolCallSnapshot,
+    wasOpenQualifying: boolean,
+    wireSeq: number,
+  ): void {
+    this.toolCalls.set(snapshot.id, {
+      source,
+      presentation: snapshot,
+      included: true,
+      publishedToolRow: true,
+    });
+    if (clearsFallbackChunks) this.fallbackChunkIds.clear();
     this.recordLastAssistantMessage(undefined);
+    this.replacedOpenToolIds.delete(snapshot.id);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
     if (this.replayWindow === null) {
       if (isOpen) this.liveOpenToolIds.add(snapshot.id);
@@ -2134,9 +2353,144 @@ class AcpRuntime {
       sessionId: this.options.boundarySessionId,
       item: toolTimelineItem(snapshot),
     });
+    for (const observer of this.observers) {
+      this.runObserverSync("onToolCall", () => observer.onToolCall?.(snapshot));
+    }
     const isOpenQualifying =
       this.liveOpenToolIds.has(snapshot.id) && this.toolKeepsTurnOpen(snapshot);
     this.noteDeferredToolTransition(wasOpenQualifying, isOpenQualifying, isOpen, snapshot, wireSeq);
+  }
+
+  /** Publishes a replaced call's timeline items and keeps its row off the timeline. */
+  private applyToolCallReplacement(
+    source: AcpToolCallSnapshot,
+    snapshot: AcpToolCallSnapshot,
+    replacement: readonly ProviderTimelineItem[],
+    wasOpenQualifying: boolean,
+    wireSeq: number,
+    publishedToolRow: boolean,
+  ): void {
+    this.toolCalls.set(snapshot.id, {
+      source,
+      presentation: snapshot,
+      included: true,
+      publishedToolRow,
+    });
+    const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
+    this.liveOpenToolIds.delete(snapshot.id);
+    if (this.replayWindow === null) {
+      if (isOpen) this.replacedOpenToolIds.add(snapshot.id);
+      else this.replacedOpenToolIds.delete(snapshot.id);
+    }
+    if (publishedToolRow && (snapshot.status === "completed" || snapshot.status === "failed")) {
+      this.emit({
+        type: "timeline.item",
+        sessionId: this.options.boundarySessionId,
+        item: toolTimelineItem(snapshot),
+      });
+    }
+    if (replacement.length > 0) {
+      this.fallbackChunkIds.clear();
+      this.recordLastAssistantMessage(undefined);
+      for (const item of replacement) this.emitVendorTimelineItem(item);
+    }
+    this.noteDeferredToolTransition(wasOpenQualifying, false, false, snapshot, wireSeq);
+  }
+
+  private initializeObservers(
+    input: Extract<ProviderInput, { type: "session.open" }>,
+    isLoadedReplay: boolean,
+  ): void {
+    const sessionTree = new ObserverSessionTree(input.sessionId, (reason) => {
+      this.reportObserverDrop(reason);
+    });
+    const context: AcpSessionObserverContext = {
+      sessionId: input.sessionId,
+      nativeSessionId: this.nativeSessionId,
+      cwd: input.config.cwd,
+      launch: this.effectiveLaunch,
+      wrap: input.config.wrap,
+      history: isLoadedReplay ? "replay" : "skip",
+      emit: (event) => this.emitObserverEvent(event, sessionTree),
+    };
+    for (const transformer of this.transformers) {
+      this.runObserverSync("createSessionObserver", () => {
+        const observer = transformer.createSessionObserver?.(context);
+        if (observer) this.observers.push(observer);
+      });
+    }
+  }
+
+  private emitObserverEvent(
+    event: AcpSessionObserverEvent,
+    sessionTree: ObserverSessionTree,
+  ): void {
+    if (this.observersClosed) return;
+    if (event.type === "session.opened") {
+      if (event.sessionId === this.options.boundarySessionId) {
+        throw new Error("ACP session observer cannot reopen the parent session");
+      }
+      if (event.restoration !== "parent" || !event.parentSessionId) {
+        throw new Error(
+          "ACP session observer session.opened requires parentSessionId and restoration: 'parent'",
+        );
+      }
+    } else if (
+      (event.type === "session.turn" || event.type === "session.closed") &&
+      event.sessionId === this.options.boundarySessionId
+    ) {
+      throw new Error(`ACP session observer cannot emit ${event.type} for the parent session`);
+    }
+    for (const admitted of sessionTree.admit(event)) this.emit(admitted);
+  }
+
+  private closeObservers(): Promise<void> | undefined {
+    if (this.closeObserversPromise) return this.closeObserversPromise;
+    if (this.observers.length === 0) {
+      this.observersClosed = true;
+      return undefined;
+    }
+    const active = this.observers.splice(0);
+    this.closeObserversPromise = (async () => {
+      await this.runObserverAsync("onClose", active, (observer) => observer.onClose?.());
+      this.observersClosed = true;
+    })();
+    return this.closeObserversPromise;
+  }
+
+  private runObserverSync(hook: string, action: () => void): void {
+    try {
+      action();
+    } catch (error) {
+      this.reportObserverError(hook, error);
+    }
+  }
+
+  private async runObserverAsync(
+    hook: string,
+    observers: readonly AcpSessionObserver[],
+    action: (observer: AcpSessionObserver) => Promise<void> | void,
+  ): Promise<void> {
+    const results = await Promise.allSettled(
+      observers.map(async (observer) => {
+        await action(observer);
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        this.reportObserverError(hook, result.reason);
+      }
+    }
+  }
+
+  private reportObserverDrop(reason: string): void {
+    console.error(`[acp:${this.options.options.id}] session observer event dropped: ${reason}`);
+  }
+
+  private reportObserverError(hook: string, error: unknown): void {
+    console.error(
+      `[acp:${this.options.options.id}] session observer ${hook} failed: ${describeError(error)}`,
+    );
   }
 
   private includesToolCall(snapshot: AcpToolCallSnapshot): boolean {
@@ -2165,15 +2519,7 @@ class AcpRuntime {
       if (this.configTransaction) this.stagedTransformerConfig = update.config;
       else this.emitConfigSnapshot(update.config);
     } else if (update.type === "timeline") {
-      if (update.item.type === "tool_call") {
-        if (update.item.status === "running") this.vendorToolCalls.set(update.item.id, update.item);
-        else this.vendorToolCalls.delete(update.item.id);
-      }
-      this.emit({
-        type: "timeline.item",
-        sessionId: this.options.boundarySessionId,
-        item: update.item,
-      });
+      this.emitVendorTimelineItem(update.item);
     } else {
       this.emit({
         type: "session.notice",
@@ -2181,6 +2527,18 @@ class AcpRuntime {
         notice: update.notice,
       });
     }
+  }
+
+  private emitVendorTimelineItem(item: ProviderTimelineItem): void {
+    if (item.type === "tool_call") {
+      if (item.status === "running") this.vendorToolCalls.set(item.id, item);
+      else this.vendorToolCalls.delete(item.id);
+    }
+    this.emit({
+      type: "timeline.item",
+      sessionId: this.options.boundarySessionId,
+      item,
+    });
   }
 
   private call<Value>(operation: Promise<Value>): Promise<Value> {
@@ -2225,6 +2583,7 @@ class AcpRuntime {
     if (this.closing || this.processFailed) return;
     this.processFailed = true;
     this.processFailureMessage = message;
+    if (this.observers.length > 0) void this.closeObservers();
     const wasIdle = !this.hadWorkAtTransportClose && !this.hasPendingWork();
     // A clean close lets the host reopen the session on the next prompt.
     if (
@@ -2280,8 +2639,17 @@ class AcpRuntime {
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
     this.fallbackChunkIds.clear();
+    if (options?.suppressTrailingToolEcho) this.markOpenToolsCanceled();
+    this.replacedOpenToolIds.clear();
     this.terminalizeTransientItems(state, options);
     this.finishTurnPermissions(turnId);
+    const outcome =
+      state === "failed"
+        ? { turnId, state, error: error ?? { message: "ACP turn failed" } }
+        : { turnId, state };
+    for (const observer of this.observers) {
+      this.runObserverSync("onTurnEnd", () => observer.onTurnEnd?.(outcome));
+    }
     if (state === "failed") {
       this.emit({
         type: "session.turn",
@@ -2371,7 +2739,7 @@ class AcpRuntime {
         if (this.processFailed) {
           this.finishDeferredTurn(active, {
             type: "fail",
-            error: { message: describeError(error) },
+            error: toProviderError(error),
           });
         } else {
           this.emitSteerFailure(input.prompt.clientMessageId, describeError(error));
@@ -2623,7 +2991,7 @@ class AcpRuntime {
   }
 
   private notePartialWireRead(): void {
-    if (this.replayWindow) this.lastPartialWireAt = performance.now();
+    if (this.replayWindow && !this.orderedLoad) this.lastPartialWireAt = performance.now();
   }
 
   // An agent that streams history after its session/load response sends no end marker,
@@ -2734,10 +3102,23 @@ function routeIncomingMessages(
   stream: Stream,
   receiveVendor: (method: string, params: unknown) => void,
   observeWire: (message: unknown) => void,
+  observeOutgoing?: (message: AcpStreamMessage) => void,
 ): Stream {
   const clientMethods = new Set<string>(Object.values(CLIENT_METHODS));
   return {
-    writable: stream.writable,
+    writable: observeOutgoing
+      ? new WritableStream({
+          async write(message) {
+            observeOutgoing(message);
+            const writer = stream.writable.getWriter();
+            try {
+              await writer.write(message);
+            } finally {
+              writer.releaseLock();
+            }
+          },
+        })
+      : stream.writable,
     readable: stream.readable.pipeThrough(
       new TransformStream({
         transform(message, controller) {
@@ -2893,8 +3274,9 @@ function toAcpPrompt(
     return [{ type: "text", text: `/${prompt.input.name}${suffix}` }];
   }
   return prompt.input.content.map((content) => {
-    if (content.type === "text" || content.type === "image") return content;
-    return { type: "text", text: JSON.stringify(content) };
+    if (content.type === "image") return content;
+    if (content.type === "text") return { type: "text", text: content.text };
+    return { type: "text", text: renderPromptAttachmentAsText(content) };
   });
 }
 
@@ -2924,7 +3306,12 @@ function toProviderConfigState(
     model: selectedValue(model),
     mode: selectedValue(modeConfig) ?? modes?.currentModeId,
     thinkingOption: selectedValue(thinking),
-    models: selectOptions(model).map((option) => ({ id: option.value, label: option.label })),
+    models: selectOptions(model).map((option) => {
+      const mapped: ProviderModel = { id: option.value, label: option.label };
+      if (option.description !== undefined) mapped.description = option.description;
+      if (option.metadata !== undefined) mapped.metadata = option.metadata;
+      return mapped;
+    }),
     modes: modeConfig
       ? selectOptions(modeConfig).map((option) => ({
           id: option.value,
@@ -2995,25 +3382,31 @@ function toProviderSetting(option: SessionConfigOption): ProviderSetting {
   };
 }
 
-function selectOptions(
-  option: SessionConfigOption | undefined,
-): Array<{ label: string; value: string; description?: string }> {
+function optionalJsonRecord(
+  value: unknown,
+): Record<string, ReturnType<typeof jsonValue>> | undefined {
+  if (value == null) return undefined;
+  const parsed = jsonValue(value);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  return parsed;
+}
+
+function selectOptions(option: SessionConfigOption | undefined): Array<{
+  label: string;
+  value: string;
+  description?: string;
+  metadata?: Record<string, ReturnType<typeof jsonValue>>;
+}> {
   if (!option || option.type === "boolean") return [];
-  return option.options.flatMap((candidate) =>
-    "group" in candidate
-      ? candidate.options.map((nested) => ({
-          label: nested.name,
-          value: nested.value,
-          description: nested.description ?? undefined,
-        }))
-      : [
-          {
-            label: candidate.name,
-            value: candidate.value,
-            description: candidate.description ?? undefined,
-          },
-        ],
+  const entries = option.options.flatMap((candidate) =>
+    "group" in candidate ? candidate.options : [candidate],
   );
+  return entries.map((entry) => ({
+    label: entry.name,
+    value: entry.value,
+    description: entry.description ?? undefined,
+    metadata: optionalJsonRecord(entry._meta),
+  }));
 }
 
 function selectedValue(option: SessionConfigOption | undefined): string | undefined {
@@ -3069,13 +3462,53 @@ function jsonValue(value: unknown) {
 }
 
 function jsonRecord(value: unknown): Record<string, ReturnType<typeof jsonValue>> {
-  if (value === undefined) return {};
-  const parsed = jsonValue(value);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-  return parsed;
+  return optionalJsonRecord(value) ?? {};
+}
+
+function availableModes(
+  nativeModes: readonly ProviderMode[],
+  acpOptions?: AcpOptions,
+): ProviderMode[] {
+  const modeMetadata = acpOptions?.modeMetadata;
+  const decorated = modeMetadata
+    ? nativeModes.map((mode) => {
+        const metadata = Object.hasOwn(modeMetadata, mode.id) ? modeMetadata[mode.id] : undefined;
+        return metadata ? { ...mode, ...metadata } : mode;
+      })
+    : [...nativeModes];
+  const autoAcceptMode = acpOptions?.autoAcceptMode;
+  return autoAcceptMode
+    ? [...decorated, { ...autoAcceptMode.mode, isUnattended: true }]
+    : decorated;
+}
+
+interface AcpJsonRpcError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+function isAcpJsonRpcError(value: unknown): value is AcpJsonRpcError {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.code === "number" && typeof record.message === "string";
+}
+
+function toProviderError(error: unknown): ProviderError {
+  if (isAcpJsonRpcError(error)) {
+    const code = String(error.code);
+    const data = error.data === undefined ? "" : ` | data=${JSON.stringify(error.data)}`;
+    return {
+      message: error.message,
+      code,
+      diagnostic: `${error.message} | code=${code}${data}`,
+    };
+  }
+  return { message: describeError(error) };
 }
 
 function describeError(error: unknown): string {
+  if (isAcpJsonRpcError(error)) return error.message;
   return error instanceof Error ? error.message : String(error);
 }
 

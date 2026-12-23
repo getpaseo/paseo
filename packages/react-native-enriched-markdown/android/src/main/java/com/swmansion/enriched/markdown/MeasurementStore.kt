@@ -43,7 +43,10 @@ import com.swmansion.enriched.markdown.utils.common.getStringOrDefault
 import com.swmansion.enriched.markdown.utils.common.parseImageRequestHeaders
 import com.swmansion.enriched.markdown.utils.common.parseLinkPillContent
 import com.swmansion.enriched.markdown.utils.common.parseLinkRecognition
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
+import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 import com.swmansion.enriched.markdown.utils.text.extensions.replaceMathSpansWithPlaceholders
+import com.swmansion.enriched.markdown.utils.text.extensions.withMathSpansReplacedForMeasurement
 import com.swmansion.enriched.markdown.utils.text.span.prepareWidthAwareSpans
 import com.swmansion.enriched.markdown.utils.text.view.wrapForInsertionOrderedLayout
 import java.util.concurrent.ConcurrentHashMap
@@ -143,14 +146,26 @@ object MeasurementStore {
     return oldSize != newSize
   }
 
-  fun release(id: Int) {
+  fun release(id: Int) = release(id, PreparedSegmentStore.shared)
+
+  internal fun release(
+    id: Int,
+    preparedStore: PreparedSegmentStore,
+  ) {
     data.remove(id)
     numberOfLinesByViewId.remove(id)
     ellipsizeModeByViewId.remove(id)
+    preparedStore.release(id)
   }
 
-  fun invalidate(id: Int) {
+  fun invalidate(id: Int) = invalidate(id, PreparedSegmentStore.shared)
+
+  internal fun invalidate(
+    id: Int,
+    preparedStore: PreparedSegmentStore,
+  ) {
     data.remove(id)?.sizeKey?.let { sizes.removeMatchingMarkdown(it.markdown) }
+    preparedStore.invalidate(id)
   }
 
   // Content-box width (px) the measure pass last wrapped at; the display view insets to match (#805).
@@ -166,6 +181,33 @@ object MeasurementStore {
     heightMode: YogaMeasureMode?,
     props: ReadableMap?,
     splitTableSegments: Boolean = false,
+  ): Long =
+    getMeasureById(
+      context,
+      id,
+      width,
+      widthMode,
+      height,
+      heightMode,
+      props,
+      splitTableSegments,
+      Parser.shared,
+      PreparedSegmentStore.shared,
+      LocalImageLoader.defaultAsyncLoader,
+    )
+
+  internal fun getMeasureById(
+    context: Context,
+    id: Int?,
+    width: Float,
+    widthMode: YogaMeasureMode?,
+    height: Float,
+    heightMode: YogaMeasureMode?,
+    props: ReadableMap?,
+    splitTableSegments: Boolean,
+    parser: Parser,
+    preparedStore: PreparedSegmentStore,
+    localImageLoader: LocalImageAsyncLoader = LocalImageLoader.defaultAsyncLoader,
   ): Long {
     // Early exit for empty markdown. Honor widthMode here too: empty content has
     // zero intrinsic width, so only fill when the width is EXACTLY assigned -
@@ -188,7 +230,7 @@ object MeasurementStore {
       }
     }
 
-    val size = getMeasureByIdInternal(context, id, width, props, splitTableSegments)
+    val size = getMeasureByIdInternal(context, id, width, props, splitTableSegments, parser, preparedStore, localImageLoader)
 
     // Honor the Yoga width contract. When the parent assigns an exact width
     // (flex child, alignItems: stretch, explicit width / width: "100%"), fill it
@@ -286,10 +328,13 @@ object MeasurementStore {
     width: Float,
     props: ReadableMap?,
     splitTableSegments: Boolean,
+    parser: Parser,
+    preparedStore: PreparedSegmentStore,
+    localImageLoader: LocalImageAsyncLoader,
   ): Long {
     val (allowFontScaling, maxFontSizeMultiplier) = resolveFontScalingSettings(id, props)
 
-    val fontScale = checkAndUpdateFontScale(context, allowFontScaling, maxFontSizeMultiplier)
+    val fontScale = checkAndUpdateFontScale(context, allowFontScaling, maxFontSizeMultiplier, preparedStore)
 
     // Use resolved layout settings, including values supplied by native setters.
     var layoutHash = computePropsHash(props, allowFontScaling, fontScale, maxFontSizeMultiplier)
@@ -310,7 +355,20 @@ object MeasurementStore {
       return size
     }
 
-    val size = measureUncached(context, id, width, props, splitTableSegments, allowFontScaling, fontScale, maxFontSizeMultiplier)
+    val size =
+      measureUncached(
+        context,
+        id,
+        width,
+        props,
+        splitTableSegments,
+        allowFontScaling,
+        fontScale,
+        maxFontSizeMultiplier,
+        parser,
+        preparedStore,
+        localImageLoader,
+      )
     sizes.put(key, size)
     if (id != null) {
       data.computeIfPresent(id) { _, measured -> measured.copy(sizeKey = key) }
@@ -327,18 +385,35 @@ object MeasurementStore {
     allowFontScaling: Boolean,
     fontScale: Float,
     maxFontSizeMultiplier: Float,
+    parser: Parser,
+    preparedStore: PreparedSegmentStore,
+    localImageLoader: LocalImageAsyncLoader,
   ): Long {
     if (splitTableSegments) {
-      return measureAndCacheSplit(context, id, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
+      return measureAndCacheSplit(
+        context,
+        id,
+        width,
+        props,
+        allowFontScaling,
+        fontScale,
+        maxFontSizeMultiplier,
+        parser,
+        preparedStore,
+        localImageLoader,
+      )
     }
 
-    val safeId = id ?: return measureAndCache(context, null, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
-    val cached = data[safeId] ?: return measureAndCache(context, safeId, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
+    val safeId =
+      id ?: return measureAndCache(context, null, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier, parser)
+    val cached =
+      data[safeId]
+        ?: return measureAndCache(context, safeId, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier, parser)
 
     val currentHash = computePropsHash(props, allowFontScaling, fontScale, maxFontSizeMultiplier)
 
     if (cached.markdownHash != currentHash || cached.spannable == null) {
-      return measureAndCache(context, safeId, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
+      return measureAndCache(context, safeId, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier, parser)
     }
 
     // Width changed - re-measure with cached spannable
@@ -395,26 +470,14 @@ object MeasurementStore {
     context: Context,
     allowFontScaling: Boolean,
     maxFontSizeMultiplier: Float,
+    preparedStore: PreparedSegmentStore,
   ): Float {
-    if (!allowFontScaling) {
-      // Clear cache if we switched from scaling to non-scaling
-      if (lastKnownFontScale != 1.0f) {
-        lastKnownFontScale = 1.0f
-        data.clear()
-        sizes.clear()
-      }
-      return 1.0f
-    }
-
-    var currentFontScale = context.resources.configuration.fontScale
-
-    if (maxFontSizeMultiplier >= 1.0f && currentFontScale > maxFontSizeMultiplier) {
-      currentFontScale = maxFontSizeMultiplier
-    }
+    val currentFontScale = resolveEffectiveFontScale(context, allowFontScaling, maxFontSizeMultiplier)
     if (currentFontScale != lastKnownFontScale) {
       lastKnownFontScale = currentFontScale
       data.clear()
       sizes.clear()
+      preparedStore.clearPending()
     }
     return currentFontScale
   }
@@ -427,6 +490,7 @@ object MeasurementStore {
     allowFontScaling: Boolean,
     fontScale: Float,
     maxFontSizeMultiplier: Float,
+    parser: Parser,
   ): Long {
     // 1. Extract Props & Setup
     val markdown = props.getStringOrDefault("markdown", "")
@@ -464,6 +528,7 @@ object MeasurementStore {
         parseLinkPillContent(props.getArrayOrNull("linkPillContent")),
         linkRecognition.text,
         linkRecognition.inlineCode,
+        parser,
       )
     spannable?.replaceMathSpansWithPlaceholders(context)
     val textToMeasure = spannable ?: markdown
@@ -498,6 +563,9 @@ object MeasurementStore {
     allowFontScaling: Boolean,
     fontScale: Float,
     maxFontSizeMultiplier: Float,
+    parser: Parser,
+    preparedStore: PreparedSegmentStore,
+    localImageLoader: LocalImageAsyncLoader,
   ): Long {
     val isStreaming = props.getBooleanOrDefault("streamingAnimation", false)
 
@@ -558,7 +626,7 @@ object MeasurementStore {
 
     return try {
       val ast =
-        Parser.shared.parseMarkdown(
+        parser.parseMarkdown(
           markdown,
           md4cFlags,
           isGFM,
@@ -571,7 +639,16 @@ object MeasurementStore {
       style.imageRequestHeaders = parseImageRequestHeaders(props.getArrayOrNull("imageRequestHeaders"))
       style.linkPillContent = parseLinkPillContent(props.getArrayOrNull("linkPillContent"))
       val segments = splitASTIntoSegments(ast)
-      val renderedSegments = MarkdownSegmentRenderer.render(segments, style, context, null, null, measureOnly = true)
+      val renderedSegments =
+        MarkdownSegmentRenderer.render(
+          segments,
+          style,
+          context,
+          null,
+          null,
+          measureOnly = true,
+          localImageLoader = localImageLoader,
+        )
 
       val mathHeightByIndex = HashMap<Int, Float>()
       val mathSegmentIndices = mutableListOf<Int>()
@@ -608,9 +685,9 @@ object MeasurementStore {
 
         when (segment) {
           is RenderedSegment.Text -> {
-            segment.styledText.replaceMathSpansWithPlaceholders(context)
+            val measuredText = segment.styledText.withMathSpansReplacedForMeasurement(context)
 
-            val layout = createStaticLayout(segment.styledText, fontSize, widthPx, id)
+            val layout = createStaticLayout(measuredText, fontSize, widthPx, id)
             totalHeightPx += layout.height
 
             val segmentMaxLineWidth = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
@@ -674,11 +751,26 @@ object MeasurementStore {
 
       if (id != null) {
         data[id] = MeasurementParams(width, result, null, PaintParams(Typeface.DEFAULT, fontSize), propsHash)
+        if (!isStreaming && !preparedStore.isMounted(id)) {
+          val preparedKey =
+            PreparedSegmentStore.buildKey(
+              context = context,
+              markdown = markdown,
+              style = style,
+              md4cFlags = md4cFlags,
+              isGFM = isGFM,
+              linkRegex = linkRecognition.text,
+              inlineCodeLinkRegex = linkRecognition.inlineCode,
+              allowFontScaling = allowFontScaling,
+              maxFontSizeMultiplier = maxFontSizeMultiplier,
+            )
+          preparedStore.put(id, preparedKey, width, renderedSegments)
+        }
       }
       result
     } catch (e: Exception) {
       Log.w(TAG, "Split measurement failed, falling back", e)
-      measureAndCache(context, id, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
+      measureAndCache(context, id, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier, parser)
     }
   }
 
@@ -718,11 +810,12 @@ object MeasurementStore {
     linkPillContent: Map<String, LinkPillContent> = emptyMap(),
     linkRegex: LinkRegexConfig? = null,
     inlineCodeLinkRegex: LinkRegexConfig? = null,
+    parser: Parser = Parser.shared,
   ): Spannable? {
     if (styleMap == null) return null
 
     return try {
-      val ast = Parser.shared.parseMarkdown(markdown, md4cFlags, isGFM, linkRegex, inlineCodeLinkRegex) ?: return null
+      val ast = parser.parseMarkdown(markdown, md4cFlags, isGFM, linkRegex, inlineCodeLinkRegex) ?: return null
       val style = StyleConfig(styleMap, context, allowFontScaling, maxFontSizeMultiplier)
       style.imageRequestHeaders = imageRequestHeaders
       style.linkPillContent = linkPillContent

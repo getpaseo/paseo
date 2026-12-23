@@ -13,7 +13,25 @@ principal -> grants
 
 A principal is the durable identity the daemon authorizes. A credential proves that a device or service represents it. Keep them separate so you can rotate credentials, attach more than one device, and revoke a Hub user without inventing daemon user accounts.
 
-A pairing invitation is neither. It is an expiring, single-use exchange that creates a principal and credential with the permissions selected by its issuer.
+Accounts are the principals that people and software sign in as, and they all have one shape. `permissions` is the only thing that says what an account may do. `service` marks an account held by software, so surfaces about people, such as **Shared access** and prompt attribution, leave it out. Do not branch authorization on it. `metadata` is data for plugins: Paseo stores it and never reads a key, and writing it takes `access.manage` even on your own account. The built-in root is the account whose id is `owner`.
+
+A pairing invitation is neither. It is an expiring, single-use exchange that creates a principal and credential with the permissions selected by its issuer. A spent invitation is refused as `invite_used` whether it was redeemed or cancelled: the store records one consumed time for both.
+
+## Device keys in the app
+
+The app keeps one device key per daemon, so hosts cannot correlate a device by its key and removing a host ends that host's login. These rules keep that true:
+
+- On a host with accounts, the password is an Owner sign-in and is never saved. The app sends it once with a new key and keeps only the key. A saved password would sign a revoked device back in as Owner, and would be refused after a rotation. A host without accounts has no device keys, so the app saves its password. A password saved by an older build is removed once the device's key is admitted.
+- Every invitation and password sign-in enrolls a new key, saved only once the daemon admits it. Reusing the saved key would fail with `device_key_conflict` when the invitation names a different account or the key was revoked.
+- Removing a host deletes its key. Removing it while connected revokes the credential first; offline, the daemon keeps listing the device.
+- Signing in with a new credential on a saved host revokes the old one, since its key is gone.
+- A refused connection never deletes a key. The relay can refuse a key that a direct connection to the same daemon is using.
+- Storage is the source of truth. Memory holds only keys not yet written, so a key removed in another browser tab is not used again. Each new key is written once, so signing in cannot bring a removed key back.
+- A host without a key gets a new one. Never fall back to `@paseo:device-keypair-v1`, the single key older builds shared: it is copied once onto the hosts saved at upgrade, and a fallback would sign a removed and re-added host back in. If a copy fails, the next launch retries only the hosts still listed from the first attempt, and removing a host takes it off that list.
+
+The CLI and SDK file store (`client-keypair.json`) still holds one key for every daemon.
+
+A password change closes the sessions the old password admitted and keeps every session signed in with a device key.
 
 ## Permissions
 
@@ -35,7 +53,7 @@ Connected-host management uses `tunnel.manage`; source-owned connection and meta
 requires the producer or `access.manage`. Routed operations retain both caller and link authority,
 see [Connected hosts](connected-hosts.md#ownership-and-authority).
 
-Owner, operator, and viewer are UI presets expanded into explicit permissions. Do not persist them as roles. Adding a permission must not silently widen an existing principal.
+Owner, operator, and viewer are UI presets expanded into explicit permissions. Do not persist them as roles. Adding a permission must not silently widen an existing principal. [MCP Server](mcp-server.md) tokens, sign-in approvals, and approval codes follow the same rule with their own presets.
 
 Permissions are additive allows. Missing authority denies the operation. Do not add deny precedence.
 

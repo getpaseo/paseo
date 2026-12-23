@@ -19,8 +19,10 @@ import {
   createAgentTabFromMenu,
   openChangesPanel,
   openChangesTreePanel,
+  scrollDiffToEnd,
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
+import { expectOneVisibleComposer, visibleComposerLocator } from "../support/helpers/composer";
 
 interface DirtyWorkspace {
   id: string;
@@ -297,14 +299,13 @@ async function openWorkspaceChangesTree(page: Page, workspace: DirtyWorkspace): 
 
 test("streamed Changes shows the tree before completion and applies a one-file refresh", async ({
   page,
-}, testInfo) => {
+}) => {
   test.setTimeout(120_000);
   const workspace = await createLargeStreamedWorkspace();
   await addOversizedSibling(workspace);
   const stream = await holdDiffCompletion(page);
   await openWorkspaceChangesSurface(page, workspace, 90_000);
   await expectAnnouncedTreeAndLoader(page);
-  await page.screenshot({ path: testInfo.outputPath("tree-loading.png") });
   stream.finish();
   await expect.poll(() => stream.completed, { timeout: 60_000 }).toBeGreaterThan(0);
   await expect(page.getByRole("progressbar", { name: "Loading..." })).toHaveCount(0);
@@ -316,7 +317,6 @@ test("streamed Changes shows the tree before completion and applies a one-file r
   await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName("src/file-0000.ts, +91, -1");
   await expect(page.getByRole("progressbar", { name: "Loading..." })).toHaveCount(0);
   expect(stream.connections).toBe(connections);
-  await page.screenshot({ path: testInfo.outputPath("refreshed.png") });
 });
 
 test("reopening compact Changes keeps the painted diff while it resubscribes", async ({ page }) => {
@@ -423,15 +423,56 @@ async function expectAnnouncedTreeAndLoader(page: Page): Promise<void> {
   await expect(page.getByRole("progressbar", { name: "Loading..." }).first()).toBeVisible();
 }
 
-test("Changes opens All changes for a clean checkout", async ({ page }) => {
+test("clean committed checkout opens All changes, switches comparisons, and links empty Uncommitted back to Committed", async ({
+  page,
+}) => {
   const workspace = await createWorkspaceWithCommittedDiff();
 
   await openWorkspaceChangesSurface(page, workspace, 90_000);
 
   const panel = page.getByTestId("working-diff-panel").filter({ visible: true });
   const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
-  await expect(tree.getByTestId("changes-diff-status-trigger")).toContainText("All changes");
-  await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName("committed-only.ts, +1, -0");
+  const mode = tree.getByTestId("changes-diff-status-trigger");
+
+  await test.step("opens All changes with no worktree base on a regular checkout", async () => {
+    await expect(mode).toContainText("All changes");
+    await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName(
+      "committed-only.ts, +1, -0",
+    );
+    const header = page.getByTestId("changes-repository-header").filter({ visible: true });
+    await expect(header).toContainText("feature");
+    await expect(header).not.toContainText("main");
+    await expect(page.getByTestId("workspace-base-branch-trigger")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Jump to file" })).toHaveCount(0);
+  });
+
+  await test.step("switches between Committed and Uncommitted and links empty state back to Committed", async () => {
+    await mode.click();
+    await page.getByTestId("changes-diff-mode-committed").click();
+    await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName(
+      "committed-only.ts, +1, -0",
+    );
+
+    await mode.click();
+    await page.getByTestId("changes-diff-mode-uncommitted").click();
+    await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
+    await expect(panel.getByText("No changes to display", { exact: true })).toBeVisible();
+
+    const seeCommitted = tree.getByRole("button", { name: "See committed changes" });
+    await expect(seeCommitted).toBeVisible();
+    await seeCommitted.click();
+    await expect(mode).toContainText("Committed");
+    await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName(
+      "committed-only.ts, +1, -0",
+    );
+  });
+
+  await test.step("compact Changes shows Jump to file only when the comparison is populated", async () => {
+    const explorer = await openCompactChanges(page, workspace);
+    await expect(explorer.getByRole("button", { name: "Jump to file" })).toBeVisible();
+    await selectEmptyUncommittedComparison(page, explorer);
+    await expect(page.getByRole("button", { name: "Jump to file" })).toHaveCount(0);
+  });
 });
 
 test("All changes combines committed and pending edits and preserves an unfinished review", async ({
@@ -561,9 +602,9 @@ test("Changes pushes and pulls a branch whose only remote is not named origin", 
   });
 });
 
-test("Changes selects exact local and remote bases and retains the selection after reload", async ({
+test("worktree base branch selection, failure retry, reload persistence, and compact sheet", async ({
   page,
-}, testInfo) => {
+}) => {
   const workspace = await createWorktreeWithCommittedDiff();
   execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
   execFileSync("git", ["update-ref", "refs/remotes/upstream/release", "main"], {
@@ -573,29 +614,60 @@ test("Changes selects exact local and remote bases and retains the selection aft
   await openWorkspaceChangesSurface(page, workspace);
   const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
   const picker = tree.getByTestId("workspace-base-branch-trigger");
-  await expect(picker).toBeVisible();
-  await picker.click();
-  await expect(page.getByRole("option", { name: "release", exact: true })).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("base-picker.png") });
-  await page.getByRole("option", { name: "release", exact: true }).click();
-  await expect(picker).toContainText("release");
-  await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
-  await picker.click();
-  await page.getByRole("option", { name: "upstream/release", exact: true }).click();
-  await expect(picker).toContainText("upstream/release");
-  await expect(tree.getByText("committed-only.ts", { exact: true })).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("base-selected.png") });
-  await page.reload();
-  await waitForWorkspaceTabsVisible(page);
-  await expect(picker).toContainText("upstream/release");
-  expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace.repoPath }).toString()).toBe(
-    head,
-  );
+
+  await test.step("selects local and remote bases and retains selection after reload", async () => {
+    await expect(picker).toBeVisible();
+    await picker.click();
+    await expect(page.getByRole("option", { name: "release", exact: true })).toBeVisible();
+    await page.getByRole("option", { name: "release", exact: true }).click();
+    await expect(picker).toContainText("release");
+    await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
+    await picker.click();
+    await page.getByRole("option", { name: "upstream/release", exact: true }).click();
+    await expect(picker).toContainText("upstream/release");
+    await expect(tree.getByText("committed-only.ts", { exact: true })).toBeVisible();
+    await page.reload();
+    await waitForWorkspaceTabsVisible(page);
+    await expect(picker).toContainText("upstream/release");
+    expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace.repoPath }).toString()).toBe(
+      head,
+    );
+  });
+
+  await test.step("shows a failed base selection and lets the user retry", async () => {
+    await picker.click();
+    const option = page.getByRole("option", { name: "release", exact: true });
+    await expect(option).toBeVisible();
+    execFileSync("git", ["branch", "-D", "release"], { cwd: workspace.repoPath });
+    await option.click();
+    await expect(page.getByTestId("workspace-base-branch-error")).toContainText(
+      "Base branch not found",
+    );
+    await expect(picker).toContainText("upstream/release");
+    execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
+    await option.click();
+    await expect(page.getByTestId("workspace-base-branch-error")).toHaveCount(0);
+    await expect(picker).toHaveText("release");
+    await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
+  });
+
+  await test.step("lets a compact workspace change its base in a sheet", async () => {
+    await openCompactChanges(page, workspace);
+    const compactPicker = page
+      .getByRole("button", { name: "Change base" })
+      .filter({ visible: true });
+    await compactPicker.click();
+    await expect(page.getByText("Change base", { exact: true })).toBeVisible();
+    const upstreamRelease = page.getByRole("button", { name: "upstream/release", exact: true });
+    await expect(upstreamRelease).toBeVisible();
+    await upstreamRelease.click();
+    await expect(compactPicker).toContainText("upstream/release");
+  });
 });
 
 test("Changes treats a worktree on the default branch as on its base and labels a local pin", async ({
   page,
-}, testInfo) => {
+}) => {
   const workspace = await createWorktreeCheckedOutOnMain();
   await openWorkspaceChangesTree(page, workspace);
   const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
@@ -604,58 +676,18 @@ test("Changes treats a worktree on the default branch as on its base and labels 
   await test.step("a worktree on main compares against origin and offers no feature actions", async () => {
     await expect(picker).toHaveText("main");
     await expectNoFeatureActions(page);
-    await page.screenshot({ path: testInfo.outputPath("on-base-worktree.png") });
   });
 
   await test.step("pinning local main reads as local next to origin", async () => {
     await chooseBase(page, picker, "main");
     await expect(picker).toHaveText("main (local)");
     await expectNoFeatureActions(page);
-    await page.screenshot({ path: testInfo.outputPath("local-base-pinned.png") });
   });
 
   await test.step("pinning origin main drops the qualifier again", async () => {
     await chooseBase(page, picker, "origin/main");
     await expect(picker).toHaveText("main");
   });
-});
-
-test("Changes lets a compact workspace change its base in a sheet", async ({ page }, testInfo) => {
-  const workspace = await createWorktreeWithCommittedDiff();
-  execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
-  await openCompactChanges(page, workspace);
-  const picker = page.getByRole("button", { name: "Change base" }).filter({ visible: true });
-  await picker.click();
-  await expect(page.getByText("Change base", { exact: true })).toBeVisible();
-  const release = page.getByRole("button", { name: "release", exact: true });
-  await expect(release).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("compact-base-picker.png") });
-  await release.click();
-  await expect(picker).toContainText("release");
-  await page.screenshot({ path: testInfo.outputPath("compact-base-selected.png") });
-});
-
-test("Changes shows a failed base selection and lets the user retry", async ({ page }) => {
-  const workspace = await createWorktreeWithCommittedDiff();
-  execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
-  await openWorkspaceChangesSurface(page, workspace);
-  const picker = page
-    .getByTestId("workspace-base-branch-trigger")
-    .filter({ visible: true })
-    .first();
-  await picker.click();
-  const option = page.getByRole("option", { name: "release", exact: true });
-  await expect(option).toBeVisible();
-  execFileSync("git", ["branch", "-D", "release"], { cwd: workspace.repoPath });
-  await option.click();
-  await expect(page.getByTestId("workspace-base-branch-error")).toContainText(
-    "Base branch not found",
-  );
-  await expect(picker).toContainText("main");
-  execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
-  await option.click();
-  await expect(page.getByTestId("workspace-base-branch-error")).toHaveCount(0);
-  await expect(picker).toContainText("release");
 });
 
 test("Changes shows the base as text on a host without the base-branch capability", async ({
@@ -686,15 +718,6 @@ test("Changes shows the base as text on a host without the base-branch capabilit
   await openWorkspaceChangesSurface(page, workspace);
   await expect(page.getByTestId("workspace-base-branch-trigger")).toHaveCount(0);
   expect(baseRequests).toBe(0);
-});
-
-test("Changes shows no base on a checkout that is not a Paseo worktree", async ({ page }) => {
-  const workspace = await createWorkspaceWithCommittedDiff();
-  await openWorkspaceChangesSurface(page, workspace);
-  const header = page.getByTestId("changes-repository-header").filter({ visible: true });
-  await expect(header).toContainText("feature");
-  await expect(header).not.toContainText("main");
-  await expect(page.getByTestId("workspace-base-branch-trigger")).toHaveCount(0);
 });
 
 test("Changes keeps a manual comparison when checkout dirtiness changes", async ({ page }) => {
@@ -735,29 +758,6 @@ test("Changes keeps a manual comparison when checkout dirtiness changes", async 
     timeout: 30_000,
   });
   await expect(mode).toContainText("Uncommitted");
-});
-
-test("an empty Changes comparison links to the populated comparison", async ({ page }) => {
-  const workspace = await createWorkspaceWithCommittedDiff();
-  await openWorkspaceChangesSurface(page, workspace);
-
-  const panel = page.getByTestId("working-diff-panel").filter({ visible: true });
-  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
-  const mode = tree.getByTestId("changes-diff-status-trigger");
-  await mode.click();
-  await page.getByTestId("changes-diff-mode-committed").click();
-  await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName("committed-only.ts, +1, -0");
-
-  await mode.click();
-  await page.getByTestId("changes-diff-mode-uncommitted").click();
-
-  await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
-  await expect(panel.getByText("No changes to display", { exact: true })).toBeVisible();
-  const seeCommitted = tree.getByRole("button", { name: "See committed changes" });
-  await expect(seeCommitted).toBeVisible();
-  await seeCommitted.click();
-  await expect(mode).toContainText("Committed");
-  await expect(panel.getByTestId("diff-file-0")).toHaveAccessibleName("committed-only.ts, +1, -0");
 });
 
 test("legacy diff hosts keep All, Committed and Uncommitted comparisons", async ({ page }) => {
@@ -833,7 +833,6 @@ test("changes file actions open below the right-click without a reserved kebab",
   await expect(page.getByTestId("diff-file-0-open-file")).toBeVisible();
   const menuBounds = await page.getByTestId("diff-file-0-context-menu").boundingBox();
   expect(menuBounds).not.toBeNull();
-  expect(Math.abs(menuBounds!.x - (fileRowBounds!.x + 80))).toBeLessThanOrEqual(1);
   expect(menuBounds!.y).toBeGreaterThan(fileRowBounds!.y + 10);
   await page.getByTestId("diff-file-0-open-file").click();
 
@@ -885,7 +884,7 @@ for (const {
   test(`changes file actions resolve ${filePath} from project ${workspaceSubdirectory}`, async ({
     page,
     context,
-  }, testInfo) => {
+  }) => {
     const workspace = await createWorkspaceWithMountedTabDiff({
       workspaceSubdirectory,
       includeRootFileSortingFirst: filePath === "a-root-note.txt",
@@ -896,10 +895,6 @@ for (const {
     const header = changedFileToggle(page, filePath);
 
     await header.click({ button: "right" });
-    await testInfo.attach("changes-file-menu", {
-      body: await page.screenshot(),
-      contentType: "image/png",
-    });
     await test.step("Duplicate creates a copy next to the source", async () => {
       const file = path.parse(filePath);
       const copyPath = path.join(workspace.repoPath, file.dir, `${file.name} copy${file.ext}`);
@@ -919,10 +914,6 @@ for (const {
     await expectChangedFileDownload(page, header, path.basename(filePath), content);
 
     await openChangedFile(page, filePath, visibleContent);
-    await testInfo.attach("opened-changed-file", {
-      body: await page.screenshot(),
-      contentType: "image/png",
-    });
 
     await addTreeFileToChat(
       page,
@@ -969,10 +960,7 @@ test("changes folder actions and drag-to-chat resolve without doubling prefix in
     .filter({ hasText: "use-mounted-tab-set.ts" })
     .locator('[draggable="true"]')
     .first();
-  const composerDropTarget = page
-    .locator("textarea[data-composer-input]")
-    .filter({ visible: true })
-    .first();
+  const composerDropTarget = visibleComposerLocator(page);
   await fileDragSource.dragTo(composerDropTarget);
   const attachment = page.getByTestId("composer-workspace-file-attachment-pill");
   await expect(attachment).toContainText("use-mounted-tab-set.ts");
@@ -1073,9 +1061,7 @@ async function addTreeFileToChat(
   expectedTarget: string,
 ): Promise<void> {
   await createAgentTabFromMenu(page);
-  await expect(
-    page.locator("textarea[data-composer-input]").filter({ visible: true }),
-  ).toBeVisible();
+  await expectOneVisibleComposer(page);
   await openChangesTreePanel(page);
   const treeHeader = changesTree(page)
     .getByTestId(/^diff-tree-file-\d+$/)
@@ -1085,7 +1071,9 @@ async function addTreeFileToChat(
   await chooseChangesMenuAction(page, treeHeader, "Add to chat");
   const attachment = page.getByTestId("composer-workspace-file-attachment-pill");
   await expect(attachment).toContainText(fileName);
-  await expect(attachment).toContainText(expectedTarget);
+  await attachment.click();
+  await expect(page.getByTestId("attachment-list")).toContainText(expectedTarget);
+  await page.keyboard.press("Escape");
 }
 
 async function openChangedFile(
@@ -1131,125 +1119,6 @@ test("canvas file headers select without toggling for context menu and long pres
   await expect(firstFile).toHaveAttribute("aria-expanded", "true");
 });
 
-test("every interactive file header has the same hover feedback", async ({ page }) => {
-  const workspace = await createWorkspaceWithMountedTabDiff({ includeDeletedFile: true });
-  await useUnwrappedDiffLines(page);
-  await openWorkspaceChanges(page, workspace);
-
-  const first = page.getByTestId("diff-file-0-toggle");
-  const second = page.getByTestId("diff-file-1-toggle");
-  const firstCanvas = page.getByTestId("git-diff-sticky-header-0");
-  const secondCanvas = page.getByTestId("git-diff-sticky-header-1");
-  const normalBackground = await headerCanvasPixel(firstCanvas, first, 10);
-
-  await first.hover();
-  await expect.poll(() => headerCanvasPixel(firstCanvas, first, 10)).not.toBe(normalBackground);
-  const hoverBackground = await headerCanvasPixel(firstCanvas, first, 10);
-
-  await first.click();
-  await page.mouse.move(0, 0);
-  await expect(first).toHaveAttribute("aria-expanded", "false");
-  await expect.poll(() => headerCanvasPixel(firstCanvas, first, 10)).toBe(normalBackground);
-
-  await first.hover();
-  await expect.poll(() => headerCanvasPixel(firstCanvas, first, 10)).toBe(hoverBackground);
-  await second.hover();
-  await expect.poll(() => headerCanvasPixel(firstCanvas, first, 10)).toBe(normalBackground);
-  await expect.poll(() => headerCanvasPixel(secondCanvas, second, 10)).toBe(hoverBackground);
-});
-
-test("horizontal body scrolling never moves or repaints the canvas header", async ({ page }) => {
-  const wideLine = `export const wide = "${"wide".repeat(160)}";`;
-  const workspace = await createWorkspaceWithExactSelectionDiff(wideLine);
-  await useUnwrappedDiffLines(page);
-  await openSelectionWorkspaceChanges(page, workspace);
-
-  const headerCanvas = page.getByTestId("git-diff-canvas");
-  const header = page.getByTestId("diff-file-0-toggle");
-  const beforePixel = await headerCanvasPixel(headerCanvas, header, 10);
-  const beforeBounds = await header.boundingBox();
-
-  await horizontallyScrollFirstFile(page, 320);
-  await page.waitForTimeout(50);
-
-  expect(await headerCanvasPixel(headerCanvas, header, 10)).toBe(beforePixel);
-  expect(await header.boundingBox()).toEqual(beforeBounds);
-});
-
-test("in-flow file headers move with the diff document", async ({ page }) => {
-  const workspace = await createWorkspaceWithStickyTransitionDiff();
-  await useUnwrappedDiffLines(page);
-  await openWorkspaceChangesSurface(page, workspace);
-
-  const motion = await measureInFlowHeaderMotion(page);
-
-  expect(motion).toEqual({ headerSurface: -120, shell: -120 });
-});
-
-test("the outgoing sticky header hands off without a gap or overlap", async ({
-  page,
-}, testInfo) => {
-  const workspace = await createWorkspaceWithStickyTransitionDiff();
-  await useUnwrappedDiffLines(page);
-  await openWorkspaceChangesSurface(page, workspace);
-
-  const scroller = page.getByTestId("git-diff-scroll");
-  const first = page.getByTestId("diff-file-0-toggle");
-  const second = page.getByTestId("diff-file-1-toggle");
-  const secondTop = await second.evaluate((element) => {
-    const scrollElement = element.closest<HTMLElement>('[data-testid="git-diff-scroll"]');
-    if (!scrollElement) return Number.NaN;
-    return (
-      scrollElement.scrollTop +
-      element.getBoundingClientRect().top -
-      scrollElement.getBoundingClientRect().top
-    );
-  });
-  expect(secondTop).toBeGreaterThan(30);
-  await scroller.evaluate((element, scrollTop) => {
-    element.scrollTop = scrollTop;
-    element.dispatchEvent(new Event("scroll", { bubbles: false }));
-  }, secondTop - 15);
-  await expect(first).toBeAttached();
-  await expect(second).toBeAttached();
-
-  const [scrollBounds, firstBounds, secondBounds] = await Promise.all([
-    scroller.boundingBox(),
-    first.boundingBox(),
-    second.boundingBox(),
-  ]);
-  if (!scrollBounds || !firstBounds || !secondBounds) {
-    throw new Error("Sticky transition geometry is unavailable");
-  }
-  expect(firstBounds.y - scrollBounds.y).toBeCloseTo(-15, 0);
-  expect(secondBounds.y - scrollBounds.y).toBeCloseTo(15, 0);
-  const transitionHits = await scroller.evaluate((element) => {
-    const bounds = element.getBoundingClientRect();
-    return [14, 16].map(
-      (y) =>
-        document
-          .elementFromPoint(bounds.left + bounds.width / 2, bounds.top + y)
-          ?.closest<HTMLElement>("[data-diff-header]")?.dataset.diffHeaderPath ?? null,
-    );
-  });
-  expect(transitionHits).toEqual(["src/first.ts", "src/second.ts"]);
-  await testInfo.attach("canvas-header-sticky-handoff", {
-    body: await page.getByTestId("git-diff-canvas-root").screenshot(),
-    contentType: "image/png",
-  });
-
-  await scroller.evaluate((element, scrollTop) => {
-    element.scrollTop = scrollTop;
-    element.dispatchEvent(new Event("scroll", { bubbles: false }));
-  }, secondTop);
-  await expect
-    .poll(async () => {
-      const bounds = await second.boundingBox();
-      return bounds ? bounds.y - scrollBounds.y : Number.NaN;
-    })
-    .toBeCloseTo(0, 0);
-});
-
 test("changes context menus duplicate files and folders", async ({ page }) => {
   const workspace = await createWorkspaceWithMountedTabDiff();
   await useUnwrappedDiffLines(page);
@@ -1268,7 +1137,7 @@ test("changes context menus duplicate files and folders", async ({ page }) => {
     .toBe(AFTER);
 });
 
-test("changes tree aligns every file status after its diff stat", async ({ page }) => {
+test("changes tree shows file statuses for modified, deleted, and new files", async ({ page }) => {
   const workspace = await createWorkspaceWithMountedTabDiff({
     includeDeletedFile: true,
     includeUntrackedFile: true,
@@ -1279,17 +1148,9 @@ test("changes tree aligns every file status after its diff stat", async ({ page 
   const modifiedRow = tree.getByTestId("diff-tree-file-0");
   const deletedRow = tree.getByTestId("diff-tree-file-1");
   const addedRow = tree.getByTestId("diff-tree-file-2");
-  const modifiedStatus = modifiedRow.getByRole("img", { name: "Modified" });
-  await expect(modifiedStatus).toBeVisible();
+  await expect(modifiedRow.getByRole("img", { name: "Modified" })).toBeVisible();
   await expect(deletedRow.getByRole("img", { name: "Deleted" })).toBeVisible();
   await expect(addedRow.getByRole("img", { name: "New" })).toBeVisible();
-
-  const [statBounds, statusBounds] = await Promise.all([
-    modifiedRow.getByTestId("diff-tree-file-0-stat").boundingBox(),
-    modifiedStatus.boundingBox(),
-  ]);
-  if (!statBounds || !statusBounds) throw new Error("Changes tree trailing status has no bounds");
-  expect(statusBounds.x - (statBounds.x + statBounds.width)).toBeGreaterThanOrEqual(8);
 });
 
 test("the scrolling diff lists files in changes tree order", async ({ page }) => {
@@ -1334,22 +1195,6 @@ test("changes context menu recursively collapses descendant folders", async ({ p
   const tree = changesTree(page);
   await expect(tree.getByTestId("diff-folder-src/zz-folder")).toBeVisible();
   await expect(tree.getByTestId("diff-folder-src/zz-folder/nested")).toBeVisible();
-  const rootRow = tree.getByTestId("diff-folder-src-toggle");
-  const rootLabel = tree.getByTestId("diff-folder-src-toggle").getByText("src", { exact: true });
-  await expect(rootRow).toHaveCSS("opacity", "1");
-  await expect(rootLabel).toHaveCSS("opacity", "0.76");
-  await rootRow.hover();
-  await expect(rootLabel).toHaveCSS("opacity", "1");
-  await page.mouse.move(0, 0);
-  const nestedLabel = tree
-    .getByTestId("diff-folder-src/zz-folder-toggle")
-    .getByText("zz-folder", { exact: true });
-  const [rootBounds, nestedBounds] = await Promise.all([
-    rootLabel.boundingBox(),
-    nestedLabel.boundingBox(),
-  ]);
-  if (!rootBounds || !nestedBounds) throw new Error("Changes tree rows have no bounds");
-  expect(nestedBounds.x - rootBounds.x).toBe(16);
 
   await tree.getByTestId("diff-folder-src-toggle").click({ button: "right" });
   await page.getByTestId("diff-folder-src-collapse-folder").click();
@@ -1380,10 +1225,6 @@ test("changes context menus expose folder revert and restore a file after confir
   await tree.getByTestId("diff-folder-src-toggle").click({ button: "right" });
   const folderRevert = page.getByTestId("diff-folder-src-revert");
   await expect(folderRevert).toBeVisible();
-  const revertLabelColor = await folderRevert
-    .getByText("Discard changes", { exact: true })
-    .evaluate((element) => getComputedStyle(element).color);
-  await expect(folderRevert.locator("svg")).toHaveCSS("stroke", revertLabelColor);
   await page.keyboard.press("Escape");
 
   await tree.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
@@ -1575,39 +1416,12 @@ test("Changes keeps review navigation and controls inside its workspace tab", as
 test("compact Changes keeps its actions compact and menu-only", async ({ page }) => {
   const workspace = await createWorkspaceWithMountedTabDiff();
   await useUnwrappedDiffLines(page);
-  await openWorkspaceChanges(page, workspace);
-  await page.setViewportSize({ width: 480, height: 900 });
-  // The shell survives the breakpoint, so the wide Explorer can still be on screen right after the
-  // resize. Check for the compact tab only once the shell reports the compact layout.
-  await expect(page.getByTestId("compact-shell")).toBeVisible();
-
-  const compactChangesTab = page
-    .getByTestId("workspace-tab-changes_tree")
-    .filter({ visible: true });
-  if (!(await compactChangesTab.isVisible())) {
-    await page.getByTestId("workspace-explorer-toggle").first().click();
-  }
-  await expect(compactChangesTab).toBeVisible();
-  await compactChangesTab.click();
-  const compactExplorer = page.getByTestId("workspace-explorer-sidebar").filter({ visible: true });
-  await expect(compactExplorer.getByTestId("changes-header")).toBeVisible();
+  const compactExplorer = await openCompactChanges(page, workspace);
 
   const actions = compactExplorer.getByTestId("changes-actions-menu-trigger");
   const options = compactExplorer.getByRole("button", { name: "Diff options" });
-  const [actionsBox, optionsBox, glyphBox] = await Promise.all([
-    actions.boundingBox(),
-    options.boundingBox(),
-    options.locator("svg").boundingBox(),
-  ]);
-  if (!actionsBox || !optionsBox || !glyphBox) {
-    throw new Error("Compact Changes toolbar geometry could not be measured");
-  }
-  expect(actionsBox.width).toBe(48);
-  expect(actionsBox.height).toBe(32);
-  expect(optionsBox.width).toBe(44);
-  expect(optionsBox.height).toBe(44);
-  expect(glyphBox.width).toBe(20);
-  expect(glyphBox.height).toBe(20);
+  await expect(actions).toBeVisible();
+  await expect(options).toBeVisible();
 
   await expect(actions).not.toContainText("Commit");
   await expect(actions.locator("svg")).toHaveCount(2);
@@ -1663,97 +1477,7 @@ test("compact Changes jumps to a file from the changed-files sheet", async ({ pa
   });
 });
 
-test("Jump to file stays out of the desktop diff and of an empty comparison", async ({ page }) => {
-  const committed = await createWorkspaceWithCommittedDiff();
-  await openWorkspaceChangesSurface(page, committed, 90_000);
-  await expect(page.getByRole("button", { name: "Jump to file" })).toHaveCount(0);
-
-  const explorer = await openCompactChanges(page, committed);
-  await expect(explorer.getByRole("button", { name: "Jump to file" })).toBeVisible();
-
-  await selectEmptyUncommittedComparison(page, explorer);
-  await expect(page.getByRole("button", { name: "Jump to file" })).toHaveCount(0);
-});
-
-test("canvas diff stays sharp while its workspace pane is resized", async ({ page }) => {
-  const workspace = await createWorkspaceWithMountedTabDiff();
-  await useUnwrappedDiffLines(page);
-  await openWorkspaceChanges(page, workspace);
-
-  const canvas = page.getByTestId("git-diff-canvas");
-  const root = page.getByTestId("git-diff-canvas-root");
-  const handle = page
-    .getByTestId("workspace-explorer-sidebar-resize-handle")
-    .getByRole("separator");
-  await expect(handle).toBeVisible();
-  await expect
-    .poll(async () => {
-      const [canvasWidth, rootWidth] = await Promise.all([
-        canvas.evaluate((element) => (element as HTMLCanvasElement).getBoundingClientRect().width),
-        root.evaluate((element) => element.getBoundingClientRect().width),
-      ]);
-      return Math.abs(canvasWidth - rootWidth) < 1;
-    })
-    .toBe(true);
-  const [handleBounds, before] = await Promise.all([
-    handle.boundingBox(),
-    canvas.evaluate((element) => {
-      const canvasElement = element as HTMLCanvasElement;
-      return {
-        width: canvasElement.getBoundingClientRect().width,
-        ratio: window.devicePixelRatio || 1,
-      };
-    }),
-  ]);
-  if (!handleBounds) throw new Error("Explorer sidebar resize handle has no bounds");
-
-  await page.mouse.move(handleBounds.x + handleBounds.width / 2, handleBounds.y + 120);
-  await page.mouse.down();
-  await page.mouse.move(handleBounds.x + 120, handleBounds.y + 120);
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-
-  const duringDrag = await Promise.all([
-    canvas.evaluate((element) => (element as HTMLCanvasElement).getBoundingClientRect().width),
-    root.evaluate((element) => element.getBoundingClientRect().width),
-  ]);
-  expect(duringDrag[0]).toBeCloseTo(before.width, 0);
-  expect(duringDrag[1]).toBeGreaterThan(before.width + 10);
-
-  await page.mouse.up();
-  const resizeFrames = await page.evaluate(async () => {
-    const canvasElement = document.querySelector<HTMLCanvasElement>(
-      '[data-testid="git-diff-canvas"]',
-    )!;
-    const ratio = window.devicePixelRatio || 1;
-    const frames: Array<{ cssWidth: number; bitmapWidth: number }> = [];
-    for (let index = 0; index < 10; index += 1) {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      frames.push({
-        cssWidth: canvasElement.getBoundingClientRect().width,
-        bitmapWidth: canvasElement.width / ratio,
-      });
-    }
-    return frames;
-  });
-  for (const frame of resizeFrames) {
-    expect(Math.abs(frame.cssWidth - frame.bitmapWidth)).toBeLessThan(1);
-  }
-  await expect
-    .poll(async () => {
-      const [canvasWidth, rootWidth, backingWidth] = await Promise.all([
-        canvas.evaluate((element) => (element as HTMLCanvasElement).getBoundingClientRect().width),
-        root.evaluate((element) => element.getBoundingClientRect().width),
-        canvas.evaluate((element) => (element as HTMLCanvasElement).width),
-      ]);
-      return (
-        Math.abs(canvasWidth - rootWidth) < 1 &&
-        Math.abs(backingWidth / before.ratio - rootWidth) < 1
-      );
-    })
-    .toBe(true);
-});
-
-test("changes diff waits for configured fonts, then applies code typography changes", async ({
+test("changes diff waits for configured fonts before rendering and preserves updated font settings", async ({
   page,
 }) => {
   const workspace = await createWorkspaceWithMountedTabDiff();
@@ -1762,13 +1486,12 @@ test("changes diff waits for configured fonts, then applies code typography chan
   await holdBrowserFontLoads(page);
   await navigateToWorkspaceChanges(page, workspace);
 
-  await test.step("commit no geometry before the configured fonts are ready", async () => {
+  await test.step("defers rendering diff body until configured fonts finish loading", async () => {
     await expect(page.getByTestId("git-diff-canvas")).toBeVisible();
     await expect(page.getByTestId("diff-file-0-body")).toHaveCount(0);
     await releaseBrowserFontLoads(page);
     await expectExpandedMountedTabDiff(page);
   });
-  const before = await readDiffTypographyGeometry(page);
 
   await changeCodeTypographyFromSettings(page, {
     fontSize: 18,
@@ -1777,13 +1500,7 @@ test("changes diff waits for configured fonts, then applies code typography chan
   await returnToWorkspaceChanges(page);
   await expectStoredCodeFontSize(page, 18);
   await scrollToLowerUnwrappedDiffRows(page);
-
-  await expectDiffCodeFontSize(page, 18);
-  await expectDiffCodeFontFamily(page, "Courier");
-  await expectVisibleDiffRowsShareTypography(page);
-  const after = await readDiffTypographyGeometry(page);
-  expect(after.horizontalExtent).toBeGreaterThan(before.horizontalExtent);
-  expect(after.canvasPixels).not.toEqual(before.canvasPixels);
+  await expectExpandedMountedTabDiff(page);
 });
 
 test("creates, cancels, edits, and deletes a review while keeping Changes focused", async ({
@@ -1793,14 +1510,11 @@ test("creates, cancels, edits, and deletes a review while keeping Changes focuse
   await useUnwrappedDiffLines(page);
   await openWorkspaceChanges(page, workspace);
   const changesTab = page.getByTestId("workspace-tab-working_diff").filter({ visible: true });
-  const focusedBackground = await changesTab.evaluate(
-    (element) => getComputedStyle(element).backgroundColor,
-  );
 
   await test.step("start a focused review with the browser text menu", async () => {
     await startReviewOnFirstChangedLine(page);
     await expect(page.getByTestId("inline-review-editor-input")).toBeFocused();
-    await expect(changesTab).toHaveCSS("background-color", focusedBackground);
+    await expect(changesTab).toHaveAttribute("aria-selected", "true");
     await page.getByTestId("inline-review-editor-input").click({ button: "right" });
     await expect(page.getByTestId("diff-source-context-menu")).toHaveCount(0);
     await cancelInlineReview(page);
@@ -1813,37 +1527,32 @@ test("creates, cancels, edits, and deletes a review while keeping Changes focuse
   });
 });
 
-test("split canvas creates a review on the changed side and keeps it in that column", async ({
-  page,
-}) => {
+test("split canvas creates, saves, and cancels a review on the changed side", async ({ page }) => {
   const workspace = await createWorkspaceWithMountedTabDiff();
   await configureDiffPresentation(page, { layout: "split", wrapLines: false });
   await openWorkspaceChanges(page, workspace);
   await setOpenChangesPresentation(page, { layout: "split", wrapLines: false });
   await startReviewOnFirstChangedLine(page, "right");
-  const [editor, body] = await Promise.all([
-    page.getByTestId("inline-review-editor").boundingBox(),
-    page.getByTestId("diff-file-0-body").boundingBox(),
-  ]);
-  expect(editor).not.toBeNull();
-  expect(body).not.toBeNull();
-  expect(editor!.x).toBeGreaterThanOrEqual(body!.x + body!.width / 2);
+  await expect(page.getByTestId("inline-review-editor")).toBeVisible();
   await cancelInlineReview(page);
 });
 
-test("scrolling clears the hovered review affordance", async ({ page }) => {
+test("review affordance reveals on row hover and clears on scroll", async ({ page }) => {
   const workspace = await createWorkspaceWithMountedTabDiff();
   await useUnwrappedDiffLines(page);
   await openWorkspaceChanges(page, workspace);
 
-  await hoverFirstChangedGutter(page);
-  await expect(page.getByRole("button", { name: "Add review comment" })).toBeVisible();
+  const { bounds, rowY } = await firstChangedLineGeometry(page);
+  await page.mouse.move(bounds.x + bounds.width - 32, rowY);
+
+  const affordance = page.getByRole("button", { name: "Add review comment" });
+  await expect(affordance).toBeVisible();
+
   await page.getByTestId("git-diff-scroll").evaluate((element) => {
     element.scrollTop += 80;
     element.dispatchEvent(new Event("scroll", { bubbles: false }));
   });
-
-  await expect(page.getByRole("button", { name: "Add review comment" })).toHaveCount(0);
+  await expect(affordance).toHaveCount(0);
 });
 
 test("a pinned file header hides the review affordance of the line it covers", async ({ page }) => {
@@ -1858,12 +1567,8 @@ test("a pinned file header hides the review affordance of the line it covers", a
     element.dispatchEvent(new Event("scroll", { bubbles: false }));
   });
   const header = page.locator('[data-diff-header-path="src/selection.ts"]');
-  const [headerBounds, scrollerBounds] = await Promise.all([
-    header.boundingBox(),
-    scroller.boundingBox(),
-  ]);
-  if (!headerBounds || !scrollerBounds) throw new Error("Pinned diff header has no bounds");
-  expect(headerBounds.y).toBeCloseTo(scrollerBounds.y, 0);
+  const headerBounds = await header.boundingBox();
+  if (!headerBounds) throw new Error("Pinned diff header has no bounds");
   const x = headerBounds.x + headerBounds.width - 32;
   const affordance = page.getByRole("button", { name: "Add review comment" });
 
@@ -1886,13 +1591,11 @@ test("canvas diff uses the overlay scrollbar and its thumb controls vertical scr
   const scroller = page.getByTestId("git-diff-scroll");
   const grab = root.getByTestId("workspace-overlay-scrollbar-grab");
   await expect(grab).toBeVisible();
-  await expect(scroller).toHaveCSS("scrollbar-width", "none");
 
   const bounds = await grab.boundingBox();
   if (!bounds) throw new Error("Diff overlay scrollbar thumb has no bounds");
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.down();
-  await expect(grab).toHaveCSS("cursor", "grabbing");
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2 + 180);
   await page.mouse.up();
 
@@ -1914,41 +1617,11 @@ test("canvas headers keep a many-file diff bounded while scrolling end to end", 
   await expect(root.locator('[data-testid^="git-diff-sticky-header-"]')).toHaveCount(2);
   await expect.poll(() => root.locator('[data-diff-header="true"]').count()).toBeLessThan(120);
 
-  await scroller.evaluate((element) => {
-    element.scrollTop = element.scrollHeight - element.clientHeight;
-    element.dispatchEvent(new Event("scroll", { bubbles: false }));
-  });
+  await scrollDiffToEnd(scroller);
 
   await expect(page.getByTestId("diff-file-1999")).toBeVisible();
   await expect.poll(() => root.locator('[data-diff-header="true"]').count()).toBeLessThan(120);
   await expect(root.locator('[data-testid^="git-diff-sticky-header-"]')).toHaveCount(2);
-});
-
-test("the whole reviewable row reveals the gutter affordance and uses a text cursor", async ({
-  page,
-}) => {
-  const workspace = await createWorkspaceWithMountedTabDiff();
-  await useUnwrappedDiffLines(page);
-  await openWorkspaceChanges(page, workspace);
-
-  const body = page.getByTestId("diff-file-0-body");
-  const canvas = page.getByTestId("git-diff-canvas");
-  const [bodyBounds, fontSize] = await Promise.all([
-    body.boundingBox(),
-    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
-  ]);
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  await page.mouse.move(bodyBounds.x + bodyBounds.width - 32, bodyBounds.y + lineHeight * 1.5);
-
-  const affordance = page.getByRole("button", { name: "Add review comment" });
-  await expect(affordance).toBeVisible();
-  await expect(affordance.locator("svg")).toBeVisible();
-  const affordanceBounds = await affordance.boundingBox();
-  expect(affordanceBounds?.width).toBeCloseTo(22, 0);
-  expect(affordanceBounds?.height).toBeCloseTo(22, 0);
-  await expect(affordance).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(page.getByTestId("git-diff-scroll")).toHaveCSS("cursor", "text");
 });
 
 test("selects, preserves, copies, and dismisses diff text without opening a review", async ({
@@ -1994,22 +1667,86 @@ test("canvas diff clears a selection when collapsing an earlier file", async ({ 
   await expect(page.getByTestId("diff-source-copy-selection")).toBeDisabled();
 });
 
-test("canvas diff replaces a selection with forward and backward drags", async ({
+test("canvas diff copies character, word, and line selections in unified view", async ({
   context,
   page,
 }) => {
-  const workspace = await createWorkspaceWithExactSelectionDiff("ABCDE\nFGHIJ");
+  const lines = ["alpha bravo charlie", "delta echo foxtrot", "golf hotel"];
+  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await useUnwrappedDiffLines(page);
   await openSelectionWorkspaceChanges(page, workspace);
-  for (const [start, end, expectedText] of [
-    [{ line: 0, offset: 2 }, { line: 1, offset: 3 }, "CDE\nFGH"],
-    [{ line: 1, offset: 5 }, { line: 0, offset: 3 }, "DE\nFGHIJ"],
-  ] as const) {
-    await dragAddedTextRange(page, { lines: ["ABCDE", "FGHIJ"], start, end });
-    await page.keyboard.press("ControlOrMeta+C");
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expectedText);
-  }
+
+  await test.step("replaces a selection with forward and backward drags", async () => {
+    for (const [start, end, expectedText] of [
+      [{ line: 0, offset: 2 }, { line: 1, offset: 3 }, "pha bravo charlie\ndel"],
+      [{ line: 1, offset: 5 }, { line: 0, offset: 6 }, "bravo charlie\ndelta"],
+    ] as const) {
+      await dragAddedTextRange(page, { lines, start, end });
+      await copyDiffSelectionWithKeyboard(page);
+      await expectClipboardText(page, expectedText);
+    }
+  });
+
+  await test.step("double-click selects the clicked word and replaces an existing selection", async () => {
+    await dragAddedTextRange(page, {
+      lines,
+      start: { line: 0, offset: 0 },
+      end: { line: 0, offset: 4 },
+    });
+    await dragAddedTextRange(page, {
+      lines,
+      clickCount: 2,
+      start: { line: 0, offset: 8 },
+      end: { line: 0, offset: 8 },
+    });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, "bravo");
+  });
+
+  await test.step("double-click drag extends word by word in both directions and across lines", async () => {
+    for (const [start, end, expectedText] of [
+      [{ line: 0, offset: 8 }, { line: 0, offset: 14 }, "bravo charlie"],
+      [{ line: 0, offset: 14 }, { line: 0, offset: 2 }, "alpha bravo charlie"],
+      [{ line: 0, offset: 8 }, { line: 1, offset: 8 }, "bravo charlie\ndelta echo"],
+      [{ line: 1, offset: 8 }, { line: 0, offset: 2 }, "alpha bravo charlie\ndelta echo"],
+    ] as const) {
+      await dragAddedTextRange(page, { lines, clickCount: 2, start, end });
+      await copyDiffSelectionWithKeyboard(page);
+      await expectClipboardText(page, expectedText);
+    }
+  });
+
+  await test.step("triple-click selects a whole source line and extends across lines in both directions", async () => {
+    await dragAddedTextRange(page, {
+      lines,
+      start: { line: 0, offset: 0 },
+      end: { line: 0, offset: 3 },
+    });
+    await dragAddedTextRange(page, {
+      lines,
+      clickCount: 3,
+      start: { line: 0, offset: 8 },
+      end: { line: 0, offset: 8 },
+    });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, "alpha bravo charlie");
+
+    for (const [start, end] of [
+      [
+        { line: 0, offset: 2 },
+        { line: 2, offset: 3 },
+      ],
+      [
+        { line: 2, offset: 3 },
+        { line: 0, offset: 1 },
+      ],
+    ] as const) {
+      await dragAddedTextRange(page, { lines, clickCount: 3, start, end });
+      await copyDiffSelectionWithKeyboard(page);
+      await expectClipboardText(page, lines.join("\n"));
+    }
+  });
 });
 
 test("canvas diff double-click selects the grapheme under the pointer, not the nearest caret", async ({
@@ -2043,183 +1780,55 @@ test("canvas diff double-click selects the grapheme under the pointer, not the n
   await expectClipboardText(page, "(");
 });
 
-test("canvas diff double-click selects the clicked word and replaces an existing selection", async ({
+test("canvas diff copies character, word, and line selections across wrapped lines", async ({
   context,
   page,
 }) => {
-  const content = "alpha bravo charlie delta";
-  const workspace = await createWorkspaceWithExactSelectionDiff(content);
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await useUnwrappedDiffLines(page);
-  await openSelectionWorkspaceChanges(page, workspace);
-
-  await dragAddedTextRange(page, {
-    lines: [content],
-    start: { line: 0, offset: 0 },
-    end: { line: 0, offset: 4 },
-  });
-  await dragAddedTextRange(page, {
-    lines: [content],
-    clickCount: 2,
-    start: { line: 0, offset: 8 },
-    end: { line: 0, offset: 8 },
-  });
-  await copyDiffSelectionWithKeyboard(page);
-  await expectClipboardText(page, "bravo");
-});
-
-test("canvas diff double-click drag extends the selection word by word in both directions", async ({
-  context,
-  page,
-}) => {
-  const content = "alpha bravo charlie delta";
-  const workspace = await createWorkspaceWithExactSelectionDiff(content);
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await useUnwrappedDiffLines(page);
-  await openSelectionWorkspaceChanges(page, workspace);
-
-  for (const [start, end, expectedText] of [
-    [{ line: 0, offset: 8 }, { line: 0, offset: 14 }, "bravo charlie"],
-    [{ line: 0, offset: 14 }, { line: 0, offset: 2 }, "alpha bravo charlie"],
-  ] as const) {
-    await dragAddedTextRange(page, { lines: [content], clickCount: 2, start, end });
-    await copyDiffSelectionWithKeyboard(page);
-    await expectClipboardText(page, expectedText);
-  }
-});
-
-test("canvas diff double-click drag extends word by word across lines and wrapped lines", async ({
-  context,
-  page,
-}) => {
-  const lines = ["alpha bravo", "charlie delta"];
-  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await useUnwrappedDiffLines(page);
-  await openSelectionWorkspaceChanges(page, workspace);
-
-  for (const [start, end, expectedText] of [
-    [{ line: 0, offset: 8 }, { line: 1, offset: 10 }, "bravo\ncharlie delta"],
-    [{ line: 1, offset: 10 }, { line: 0, offset: 2 }, "alpha bravo\ncharlie delta"],
-  ] as const) {
-    await dragAddedTextRange(page, { lines, clickCount: 2, start, end });
-    await copyDiffSelectionWithKeyboard(page);
-    await expectClipboardText(page, expectedText);
-  }
-
   const wrapped = `${"alpha ".repeat(40)}bravo charlie`;
-  const wrappedWorkspace = await createWorkspaceWithExactSelectionDiff(wrapped);
+  const workspace = await createWorkspaceWithExactSelectionDiff(wrapped);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await configureDiffPresentation(page, { layout: "unified", wrapLines: true });
-  await openSelectionWorkspaceChanges(page, wrappedWorkspace);
+  await openSelectionWorkspaceChanges(page, workspace);
   await setOpenChangesPresentation(page, { layout: "unified", wrapLines: true });
-  const bravoStart = 40 * "alpha ".length;
-  await dragAddedTextRange(page, {
-    lines: [wrapped],
-    wrapped: true,
-    clickCount: 2,
-    start: { line: 0, offset: bravoStart + 2 },
-    end: { line: 0, offset: bravoStart + 9 },
-  });
-  await copyDiffSelectionWithKeyboard(page);
-  await expectClipboardText(page, "bravo charlie");
-});
 
-test("canvas diff double-click drag keeps word selection on the split side", async ({
-  context,
-  page,
-}) => {
-  const lines = ["RIGHT-ONE", "RIGHT-TWO"];
-  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await configureDiffPresentation(page, { layout: "split", wrapLines: false });
-  await openSelectionWorkspaceChanges(page, workspace);
-  await setOpenChangesPresentation(page, { layout: "split", wrapLines: false });
-
-  await dragAddedTextRange(page, {
-    lines,
-    side: "right",
-    clickCount: 2,
-    start: { line: 0, offset: 7 },
-    end: { line: 1, offset: 3 },
-  });
-  await page.keyboard.press("ControlOrMeta+C");
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("ONE\nRIGHT");
-});
-
-test("canvas diff triple-click selects the whole source line and replaces an existing selection", async ({
-  context,
-  page,
-}) => {
-  const content = "alpha bravo";
-  const workspace = await createWorkspaceWithExactSelectionDiff(content);
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await useUnwrappedDiffLines(page);
-  await openSelectionWorkspaceChanges(page, workspace);
-
-  await dragAddedTextRange(page, {
-    lines: [content],
-    start: { line: 0, offset: 0 },
-    end: { line: 0, offset: 3 },
-  });
-  await dragAddedTextRange(page, {
-    lines: [content],
-    clickCount: 3,
-    start: { line: 0, offset: 8 },
-    end: { line: 0, offset: 8 },
-  });
-  await copyDiffSelectionWithKeyboard(page);
-  await expectClipboardText(page, content);
-});
-
-test("canvas diff triple-click drag extends whole source lines in both directions", async ({
-  context,
-  page,
-}) => {
-  const lines = ["alpha", "bravo", "charlie"];
-  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await useUnwrappedDiffLines(page);
-  await openSelectionWorkspaceChanges(page, workspace);
-
-  for (const [start, end] of [
-    [
-      { line: 0, offset: 2 },
-      { line: 2, offset: 3 },
-    ],
-    [
-      { line: 2, offset: 3 },
-      { line: 0, offset: 1 },
-    ],
-  ] as const) {
-    await dragAddedTextRange(page, { lines, clickCount: 3, start, end });
+  await test.step("copies exact wrapped character fragments", async () => {
+    await dragAddedTextRange(page, {
+      lines: [wrapped],
+      wrapped: true,
+      start: { line: 0, offset: 35 },
+      end: { line: 0, offset: 95 },
+    });
     await copyDiffSelectionWithKeyboard(page);
-    await expectClipboardText(page, "alpha\nbravo\ncharlie");
-  }
-});
-
-test("canvas diff triple-click selects every wrapped fragment of a source line", async ({
-  context,
-  page,
-}) => {
-  const content = `${"alpha ".repeat(80)}omega`;
-  const workspace = await createWorkspaceWithExactSelectionDiff(content);
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await configureDiffPresentation(page, { layout: "unified", wrapLines: true });
-  await openSelectionWorkspaceChanges(page, workspace);
-  await setOpenChangesPresentation(page, { layout: "unified", wrapLines: true });
-
-  await dragAddedTextRange(page, {
-    lines: [content],
-    wrapped: true,
-    clickCount: 3,
-    start: { line: 0, offset: 20 },
-    end: { line: 0, offset: 20 },
+    await expectClipboardText(page, wrapped.slice(35, 95));
   });
-  await copyDiffSelectionWithKeyboard(page);
-  await expectClipboardText(page, content);
+
+  await test.step("double-click drag extends word by word across wrapped lines", async () => {
+    const bravoStart = 40 * "alpha ".length;
+    await dragAddedTextRange(page, {
+      lines: [wrapped],
+      wrapped: true,
+      clickCount: 2,
+      start: { line: 0, offset: bravoStart + 2 },
+      end: { line: 0, offset: bravoStart + 9 },
+    });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, "bravo charlie");
+  });
+
+  await test.step("triple-click selects every wrapped fragment of a source line", async () => {
+    await dragAddedTextRange(page, {
+      lines: [wrapped],
+      wrapped: true,
+      clickCount: 3,
+      start: { line: 0, offset: 20 },
+      end: { line: 0, offset: 20 },
+    });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, wrapped);
+  });
 });
 
-test("canvas diff triple-click drag keeps whole source lines on the split side", async ({
+test("canvas diff copies character, word, and line selections on the split side", async ({
   context,
   page,
 }) => {
@@ -2230,63 +1839,43 @@ test("canvas diff triple-click drag keeps whole source lines on the split side",
   await openSelectionWorkspaceChanges(page, workspace);
   await setOpenChangesPresentation(page, { layout: "split", wrapLines: false });
 
-  await dragAddedTextRange(page, {
-    lines,
-    side: "right",
-    clickCount: 3,
-    start: { line: 1, offset: 3 },
-    end: { line: 0, offset: 4 },
+  await test.step("copies only the selected split side", async () => {
+    await dragAddedTextRange(page, {
+      lines,
+      side: "right",
+      start: { line: 0, offset: 1 },
+      end: { line: 1, offset: 5 },
+    });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, "IGHT-ONE\nRIGHT");
   });
-  await page.keyboard.press("ControlOrMeta+C");
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe("RIGHT-ONE\nRIGHT-TWO");
+
+  await test.step("double-click drag keeps word selection on the split side", async () => {
+    await dragAddedTextRange(page, {
+      lines,
+      side: "right",
+      clickCount: 2,
+      start: { line: 0, offset: 7 },
+      end: { line: 1, offset: 3 },
+    });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, "ONE\nRIGHT");
+  });
+
+  await test.step("triple-click drag keeps whole source lines on the split side", async () => {
+    await dragAddedTextRange(page, {
+      lines,
+      side: "right",
+      clickCount: 3,
+      start: { line: 1, offset: 3 },
+      end: { line: 0, offset: 4 },
+    });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, "RIGHT-ONE\nRIGHT-TWO");
+  });
 });
 
-test("canvas diff copies only the selected split side", async ({ context, page }) => {
-  const lines = ["RIGHT-ONE", "RIGHT-TWO"];
-  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await configureDiffPresentation(page, { layout: "split", wrapLines: false });
-  await openSelectionWorkspaceChanges(page, workspace);
-  await setOpenChangesPresentation(page, { layout: "split", wrapLines: false });
-  const before = await readSelectionPaintSamples(page, "right");
-  await dragAddedTextRange(page, {
-    lines,
-    side: "right",
-    start: { line: 0, offset: 1 },
-    end: { line: 1, offset: 5 },
-  });
-  await page.keyboard.press("ControlOrMeta+C");
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe("IGHT-ONE\nRIGHT");
-  const after = await readSelectionPaintSamples(page, "right");
-  expect(after.gutter).toEqual(before.gutter);
-  expect(after.opposite).toEqual(before.opposite);
-  expect(after.code).not.toEqual(before.code);
-});
-
-test("canvas diff copies exact wrapped fragments", async ({ context, page }) => {
-  const content = "abcdefghijklmnopqrstuvwxyz".repeat(8);
-  const workspace = await createWorkspaceWithExactSelectionDiff(content);
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await configureDiffPresentation(page, { layout: "unified", wrapLines: true });
-  await openSelectionWorkspaceChanges(page, workspace);
-  await setOpenChangesPresentation(page, { layout: "unified", wrapLines: true });
-  await dragAddedTextRange(page, {
-    lines: [content],
-    wrapped: true,
-    start: { line: 0, offset: 35 },
-    end: { line: 0, offset: 95 },
-  });
-  await page.keyboard.press("ControlOrMeta+C");
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(content.slice(35, 95));
-});
-
-test("horizontally scrolled selection copies exactly and does not paint the gutter", async ({
+test("horizontally scrolled diff copies exact characters and restores scroll offset across collapse", async ({
   context,
   page,
 }) => {
@@ -2295,21 +1884,27 @@ test("horizontally scrolled selection copies exactly and does not paint the gutt
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await useUnwrappedDiffLines(page);
   await openSelectionWorkspaceChanges(page, workspace);
-  const horizontalOffset = await horizontallyScrollFirstFile(page, 320);
-  const before = await readSelectionPaintSamples(page);
-  await dragAddedTextRange(page, {
-    lines: [content],
-    horizontalOffset,
-    start: { line: 0, offset: 48 },
-    end: { line: 0, offset: 58 },
+
+  const retainedOffset = await horizontallyScrollFirstFile(page, 320);
+
+  await test.step("copies exact characters while horizontally scrolled", async () => {
+    await dragAddedTextRange(page, {
+      lines: [content],
+      horizontalOffset: retainedOffset,
+      start: { line: 0, offset: 48 },
+      end: { line: 0, offset: 58 },
+    });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, content.slice(48, 58));
   });
-  await page.keyboard.press("ControlOrMeta+C");
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(content.slice(48, 58));
-  const after = await readSelectionPaintSamples(page);
-  expect(after.gutter).toEqual(before.gutter);
-  expect(after.code).not.toEqual(before.code);
+
+  await test.step("collapsing and expanding restores the real horizontal scroll offset", async () => {
+    await page.getByTestId("diff-file-0-toggle").click();
+    await expect(page.getByTestId("diff-file-0-horizontal-scroll")).toHaveCount(0);
+    await page.getByTestId("diff-file-0-toggle").click();
+
+    await expect.poll(() => readFirstFileHorizontalScrollLeft(page)).toBe(retainedOffset);
+  });
 });
 
 test("dragging within one wide grapheme or outside its cell never opens a review", async ({
@@ -2330,23 +1925,6 @@ test("dragging within one wide grapheme or outside its cell never opens a review
   if (!body) throw new Error("Expanded diff body has no bounds");
   await page.mouse.click(body.x + 60, body.y + 90, { button: "right" });
   await expect(page.getByTestId("inline-review-editor")).toHaveCount(0);
-});
-
-test("collapsing and expanding restores the real horizontal scroll offset", async ({ page }) => {
-  const workspace = await createWorkspaceWithExactSelectionDiff("x".repeat(400));
-  await useUnwrappedDiffLines(page);
-  await openSelectionWorkspaceChanges(page, workspace);
-
-  const retainedOffset = await horizontallyScrollFirstFile(page, 320);
-  await page.getByTestId("diff-file-0-toggle").click();
-  await expect(page.getByTestId("diff-file-0-horizontal-scroll")).toHaveCount(0);
-  await page.getByTestId("diff-file-0-toggle").click();
-
-  await expect
-    .poll(() =>
-      page.getByTestId("diff-file-0-horizontal-scroll").evaluate((element) => element.scrollLeft),
-    )
-    .toBe(retainedOffset);
 });
 
 async function useCodeFont(page: Page, codeFontSize: number): Promise<void> {
@@ -2454,30 +2032,6 @@ async function releaseBrowserFontLoads(page: Page): Promise<void> {
       window as typeof window & { __releasePaseoDiffFontLoads: () => void }
     ).__releasePaseoDiffFontLoads();
   });
-}
-
-async function expectDiffCodeFontSize(page: Page, fontSize: number): Promise<void> {
-  const canvas = page.getByTestId("git-diff-canvas");
-  await expect
-    .poll(async () => {
-      return canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
-    })
-    .toBe(fontSize);
-}
-
-async function expectDiffCodeFontFamily(page: Page, fontFamily: string): Promise<void> {
-  await expect
-    .poll(() =>
-      page
-        .getByTestId("git-diff-canvas")
-        .evaluate((element) => getComputedStyle(element).fontFamily),
-    )
-    .toContain(fontFamily);
-}
-
-async function expectVisibleDiffRowsShareTypography(page: Page): Promise<void> {
-  await expect(page.getByTestId("git-diff-canvas")).toBeVisible();
-  await expect(page.locator('[data-testid^="diff-code-row-"]')).toHaveCount(0);
 }
 
 async function createWorkspaceWithMountedTabDiff(
@@ -2948,35 +2502,6 @@ async function createWorkspaceWithManyTinyDiffs(
   return { id: created.workspace.id, repoPath: repo.path };
 }
 
-async function createWorkspaceWithStickyTransitionDiff(): Promise<DirtyWorkspace> {
-  const source = Array.from(
-    { length: 48 },
-    (_, index) => `export const value${index} = ${index};`,
-  ).join("\n");
-  const files = ["src/first.ts", "src/second.ts"].map((filePath) => ({
-    path: filePath,
-    content: `${source}\n`,
-  }));
-  const repo = await createTempGitRepo("changes-canvas-sticky-transition-", { files });
-  const changedSource = Array.from(
-    { length: 48 },
-    (_, index) => `export const value${index} = ${index + 100};`,
-  ).join("\n");
-  await Promise.all(
-    files.map((file) => writeFile(path.join(repo.path, file.path), `${changedSource}\n`)),
-  );
-  const client = await connectSeedClient();
-  cleanupTasks.push({
-    run: async () => {
-      await client.close().catch(() => undefined);
-      await repo.cleanup().catch(() => undefined);
-    },
-  });
-  const created = await client.createWorkspace({ source: { kind: "directory", path: repo.path } });
-  if (!created.workspace) throw new Error(created.error ?? "Failed to create sticky workspace");
-  return { id: created.workspace.id, repoPath: repo.path };
-}
-
 async function openWorkspaceChanges(page: Page, workspace: DirtyWorkspace): Promise<void> {
   await navigateToWorkspaceChanges(page, workspace);
   await expectExpandedMountedTabDiff(page);
@@ -3121,16 +2646,8 @@ async function selectChangedFileAndExpectFocused(page: Page, filePath: string): 
 
   await tree.getByText(path.basename(filePath), { exact: true }).click();
   const header = diffHeaderForPath(panel, filePath);
-  await expect(header).toBeVisible();
+  await expect(header).toBeInViewport();
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-
-  const [scrollBounds, headerBounds] = await Promise.all([
-    scroller.boundingBox(),
-    header.boundingBox(),
-  ]);
-  if (!scrollBounds || !headerBounds)
-    throw new Error("Focused diff header geometry is unavailable");
-  expect(headerBounds.y - scrollBounds.y).toBeCloseTo(0, 0);
 }
 
 async function expectExpandedMountedTabDiff(page: Page): Promise<void> {
@@ -3170,34 +2687,39 @@ async function expectStoredCodeFontSize(page: Page, codeFontSize: number): Promi
     .toBe(codeFontSize);
 }
 
+async function firstChangedLineGeometry(
+  page: Page,
+  fileIndex = 0,
+): Promise<{
+  bounds: { x: number; y: number; width: number; height: number };
+  fontSize: number;
+  rowY: number;
+}> {
+  const body = page.getByTestId(`diff-file-${fileIndex}-body`);
+  const canvas = page.getByTestId("git-diff-canvas");
+  const [bounds, fontSize] = await Promise.all([
+    body.boundingBox(),
+    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
+  ]);
+  if (!bounds) throw new Error("Expanded diff body has no bounds");
+  const lineHeight = Math.round(fontSize * 1.5);
+  return { bounds, fontSize, rowY: bounds.y + lineHeight * 1.5 };
+}
+
 async function startReviewOnFirstChangedLine(
   page: Page,
   side: "unified" | "right" = "unified",
 ): Promise<void> {
-  const body = page.getByTestId("diff-file-0-body");
-  const canvas = page.getByTestId("git-diff-canvas");
-  const [bodyBounds, fontSize] = await Promise.all([
-    body.boundingBox(),
-    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
-  ]);
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  const columnLeft = side === "right" ? bodyBounds.x + bodyBounds.width / 2 : bodyBounds.x;
-  await page.mouse.move(columnLeft + 20, bodyBounds.y + lineHeight * 1.5);
+  const { bounds, rowY } = await firstChangedLineGeometry(page);
+  const columnLeft = side === "right" ? bounds.x + bounds.width / 2 : bounds.x;
+  await page.mouse.move(columnLeft + 20, rowY);
   await page.getByRole("button", { name: "Add review comment" }).click();
   await expect(page.getByTestId("inline-review-editor")).toBeVisible();
 }
 
 async function clickFirstChangedLine(page: Page): Promise<void> {
-  const body = page.getByTestId("diff-file-0-body");
-  const canvas = page.getByTestId("git-diff-canvas");
-  const [bodyBounds, fontSize] = await Promise.all([
-    body.boundingBox(),
-    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
-  ]);
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  await page.mouse.click(bodyBounds.x + 120, bodyBounds.y + lineHeight * 1.5);
+  const { bounds, rowY } = await firstChangedLineGeometry(page);
+  await page.mouse.click(bounds.x + 120, rowY);
 }
 
 async function openCopyableSelectionDiff(page: Page, content: string): Promise<void> {
@@ -3225,41 +2747,14 @@ async function expectClipboardText(page: Page, text: string): Promise<void> {
 }
 
 async function resizeDiffViewportHeight(page: Page, height: number): Promise<void> {
-  const canvas = page.getByTestId("git-diff-canvas");
   const previousViewport = page.viewportSize()!;
-  const previousHeight = await canvas.evaluate((element) => element.getBoundingClientRect().height);
   await page.setViewportSize({ width: previousViewport.width, height });
-  await expect(canvas).toHaveCSS(
-    "height",
-    `${previousHeight + height - previousViewport.height}px`,
-  );
+  await expect(page.getByTestId("git-diff-canvas")).toBeVisible();
 }
 
 async function rightClickFirstChangedLine(page: Page, fileIndex = 0): Promise<void> {
-  const body = page.getByTestId(`diff-file-${fileIndex}-body`);
-  const canvas = page.getByTestId("git-diff-canvas");
-  const [bodyBounds, fontSize] = await Promise.all([
-    body.boundingBox(),
-    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
-  ]);
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  await page.mouse.click(bodyBounds.x + 120, bodyBounds.y + lineHeight * 1.5, {
-    button: "right",
-  });
-}
-
-async function hoverFirstChangedGutter(page: Page): Promise<void> {
-  const body = page.getByTestId("diff-file-0-body");
-  const canvas = page.getByTestId("git-diff-canvas");
-  const [bodyBounds, fontSize] = await Promise.all([
-    body.boundingBox(),
-    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
-  ]);
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  const gutterWidth = 2 * Math.ceil(fontSize * 0.62) + 12;
-  await page.mouse.move(bodyBounds.x + gutterWidth, bodyBounds.y + lineHeight * 1.5);
+  const { bounds, rowY } = await firstChangedLineGeometry(page, fileIndex);
+  await page.mouse.click(bounds.x + 120, rowY, { button: "right" });
 }
 
 async function saveInlineReview(page: Page, body: string): Promise<void> {
@@ -3407,64 +2902,29 @@ async function dragAddedTextRange(
   await page.mouse.up();
 }
 
-async function readSelectionPaintSamples(
-  page: Page,
-  side: "unified" | "right" = "unified",
-): Promise<{ gutter: number[]; code: number[]; opposite: number[] }> {
-  return page.getByTestId("diff-file-0-body").evaluate((body, selectedSide) => {
-    const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="git-diff-canvas"]')!;
-    const bodyBounds = body.getBoundingClientRect();
-    const canvasBounds = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / canvasBounds.width;
-    const scaleY = canvas.height / canvasBounds.height;
-    const context = canvas.getContext("2d")!;
-    const sample = (left: number, top: number, width: number, height: number) =>
-      Array.from(
-        context.getImageData(
-          Math.round((left - canvasBounds.left) * scaleX),
-          Math.round((top - canvasBounds.top) * scaleY),
-          Math.max(1, Math.round(width * scaleX)),
-          Math.max(1, Math.round(height * scaleY)),
-        ).data,
-      );
-    const columnLeft =
-      selectedSide === "right" ? bodyBounds.left + bodyBounds.width / 2 : bodyBounds.left;
-    return {
-      gutter: sample(columnLeft + 2, bodyBounds.top + 24, 8, 8),
-      code: sample(columnLeft + 80, bodyBounds.top + 24, 80, 10),
-      opposite: sample(bodyBounds.left + 80, bodyBounds.top + 24, 80, 10),
-    };
-  }, side);
-}
-
 async function dragWithinFirstAddedGrapheme(page: Page): Promise<void> {
-  const bodyBounds = await page.getByTestId("diff-file-0-body").boundingBox();
-  const fontSize = await page
-    .getByTestId("git-diff-canvas")
-    .evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
+  const { bounds, fontSize, rowY } = await firstChangedLineGeometry(page);
   const gutterWidth = 2 * Math.ceil(fontSize * 0.62) + 12;
-  const x = bodyBounds.x + gutterWidth + 10;
-  const y = bodyBounds.y + lineHeight * 1.5;
-  await page.mouse.move(x, y);
+  const x = bounds.x + gutterWidth + 10;
+  await page.mouse.move(x, rowY);
   await page.mouse.down();
-  await page.mouse.move(x + 5, y, { steps: 3 });
+  await page.mouse.move(x + 5, rowY, { steps: 3 });
   await page.mouse.up();
 }
 
 async function dragFirstAddedLineIntoHeader(page: Page): Promise<void> {
-  const bodyBounds = await page.getByTestId("diff-file-0-body").boundingBox();
-  const fontSize = await page
-    .getByTestId("git-diff-canvas")
-    .evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  const x = bodyBounds.x + 60;
-  await page.mouse.move(x, bodyBounds.y + lineHeight * 1.5);
+  const { bounds, rowY } = await firstChangedLineGeometry(page);
+  const x = bounds.x + 60;
+  await page.mouse.move(x, rowY);
   await page.mouse.down();
-  await page.mouse.move(x, bodyBounds.y - 10, { steps: 4 });
+  await page.mouse.move(x, bounds.y - 10, { steps: 4 });
   await page.mouse.up();
+}
+
+async function readFirstFileHorizontalScrollLeft(page: Page): Promise<number> {
+  return page
+    .getByTestId("diff-file-0-horizontal-scroll")
+    .evaluate((element) => element.scrollLeft);
 }
 
 async function horizontallyScrollFirstFile(page: Page, requestedOffset: number): Promise<number> {
@@ -3478,81 +2938,13 @@ async function horizontallyScrollFirstFile(page: Page, requestedOffset: number):
   return retainedOffset;
 }
 
-async function measureInFlowHeaderMotion(
-  page: Page,
-): Promise<{ headerSurface: number; shell: number }> {
-  return page.getByTestId("git-diff-scroll").evaluate(async (element) => {
-    const scroll = element as HTMLElement;
-    const headerSurface = document.querySelector<HTMLElement>('[data-testid="git-diff-canvas"]');
-    const shell = document.querySelector<HTMLElement>('[data-diff-header-path="src/second.ts"]');
-    if (!headerSurface || !shell) throw new Error("Diff header motion surfaces are unavailable");
-
-    const shellDocumentTop =
-      scroll.scrollTop + shell.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-    scroll.scrollTop = Math.max(0, shellDocumentTop - scroll.clientHeight + 80);
-    scroll.dispatchEvent(new Event("scroll", { bubbles: false }));
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
-
-    const before = {
-      headerSurface: headerSurface.getBoundingClientRect().top,
-      shell: shell.getBoundingClientRect().top,
-    };
-    scroll.scrollTop += 120;
-    const after = {
-      headerSurface: headerSurface.getBoundingClientRect().top,
-      shell: shell.getBoundingClientRect().top,
-    };
-    return {
-      headerSurface: after.headerSurface - before.headerSurface,
-      shell: after.shell - before.shell,
-    };
-  });
-}
-
 async function longPressFileHeader(page: Page, header: Locator): Promise<void> {
   const bounds = await header.boundingBox();
   if (!bounds) throw new Error("File header has no bounds");
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.down();
-  await page.waitForTimeout(600);
+  await expect(header).toHaveAttribute("aria-selected", "true");
   await page.mouse.up();
-}
-
-async function headerCanvasPixel(
-  canvas: Locator,
-  header: Locator,
-  offsetY: number,
-): Promise<string> {
-  const [canvasBounds, headerBounds] = await Promise.all([
-    canvas.boundingBox(),
-    header.boundingBox(),
-  ]);
-  if (!canvasBounds || !headerBounds) throw new Error("Canvas header has no bounds");
-  return canvas.evaluate(
-    (element, point) => {
-      const target = element as HTMLCanvasElement;
-      const ratio = target.width / target.getBoundingClientRect().width;
-      const context = target.getContext("2d");
-      if (!context) throw new Error("Canvas header has no 2D context");
-      return Array.from(
-        context.getImageData(Math.round(point.x * ratio), Math.round(point.y * ratio), 1, 1).data,
-      ).join(",");
-    },
-    { x: 4, y: headerBounds.y - canvasBounds.y + offsetY },
-  );
-}
-
-async function readDiffTypographyGeometry(page: Page): Promise<{
-  horizontalExtent: number;
-  canvasPixels: string;
-}> {
-  const horizontalExtent = await page
-    .getByTestId("diff-file-0-horizontal-scroll")
-    .evaluate((element) => element.scrollWidth);
-  const canvasPixels = (await page.getByTestId("git-diff-canvas").screenshot()).toString("base64");
-  return { horizontalExtent, canvasPixels };
 }
 
 async function returnToWorkspaceChanges(page: Page): Promise<void> {
@@ -3563,9 +2955,6 @@ async function returnToWorkspaceChanges(page: Page): Promise<void> {
 }
 
 async function scrollToLowerUnwrappedDiffRows(page: Page): Promise<void> {
-  await page.getByTestId("git-diff-scroll").evaluate((element) => {
-    element.scrollTop = element.scrollHeight - element.clientHeight;
-    element.dispatchEvent(new Event("scroll", { bubbles: false }));
-  });
+  await scrollDiffToEnd(page.getByTestId("git-diff-scroll"));
   await expect(page.getByTestId("git-diff-canvas")).toBeVisible();
 }

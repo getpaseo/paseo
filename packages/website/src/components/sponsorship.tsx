@@ -3,7 +3,9 @@ import * as React from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { BuyMeACoffeeIcon, GitHubIcon, OpenCollectiveIcon } from "~/components/brand-icons";
 import { ContributorsBand } from "~/components/contributors-band";
-import { HairlineGrid, SectionOpener } from "~/components/page-frame";
+import { HairlineGrid } from "~/components/page-frame";
+import { QuietLink } from "~/components/quiet-link";
+import { Section, SectionHead, SectionTitle, Split } from "~/components/section";
 import {
   BUY_ME_A_COFFEE_URL,
   GITHUB_SPONSORS_URL,
@@ -41,7 +43,7 @@ function SectionHeading({
           {title}
         </Heading>
         {badge ? (
-          <span className="rounded-full border border-brand-green/40 bg-brand-green/20 px-2.5 py-0.5 text-xs text-accent-text">
+          <span className="rounded-full border border-emphasis/40 bg-emphasis/20 px-2.5 py-0.5 text-xs text-accent-text">
             {badge}
           </span>
         ) : null}
@@ -299,22 +301,30 @@ export function SponsorPaseoSection({
   );
 }
 
+/** The maintainer's note, cut to what fits beside the ways to back the work. */
+function ShortNote({ className }: { className: string }) {
+  const { t } = useTranslation();
+  const hubLink = useHubLinkComponents();
+  return (
+    <div className={className}>
+      <p>{t("sponsor.note.independent")}</p>
+      <p>{t("sponsor.shortNote.maintained")}</p>
+      <p>
+        <Trans i18nKey="sponsor.shortNote.selfFunded" components={hubLink} />
+      </p>
+      {MAINTAINER_SIGNATURE}
+    </div>
+  );
+}
+
 /** Standalone short sponsor note + backing options (used on /download/thanks). */
 export function SponsorSection() {
   const { t } = useTranslation();
-  const hubLink = useHubLinkComponents();
   return (
     <section>
       <SectionHeading as="h2" title={t("sponsor.title")} />
       <div className="space-y-8">
-        <div className="max-w-2xl space-y-4 text-sm leading-relaxed text-prose">
-          <p>{t("sponsor.note.independent")}</p>
-          <p>{t("sponsor.shortNote.maintained")}</p>
-          <p>
-            <Trans i18nKey="sponsor.shortNote.selfFunded" components={hubLink} />
-          </p>
-          {MAINTAINER_SIGNATURE}
-        </div>
+        <ShortNote className="max-w-2xl space-y-4 text-sm leading-relaxed text-prose" />
         <BackingOptions />
       </div>
     </section>
@@ -322,8 +332,8 @@ export function SponsorSection() {
 }
 
 /**
- * The homepage's invitation to individuals: the short note beside the ways to back the work,
- * then the people who already contribute.
+ * The homepage's invitation to individuals: the ways to back the work beside the short note, then
+ * the people who already contribute.
  */
 export function HomepageBackingSection({
   contributors,
@@ -331,23 +341,33 @@ export function HomepageBackingSection({
   contributors: Promise<Contributors | null>;
 }) {
   const { t } = useTranslation();
-  const hubLink = useHubLinkComponents();
+  const localize = useLocalizePath();
+  const text = React.useMemo(
+    () => (
+      <SectionHead title={t("sponsor.title")}>
+        <ul className="flex flex-col items-start gap-2.5">
+          {DONATION_OPTIONS.map((option) => (
+            <li key={option.href}>
+              <QuietLink href={option.href} external>
+                {option.name}
+              </QuietLink>
+            </li>
+          ))}
+          <li>
+            <QuietLink href={localize("/sponsor#spot")}>{t("sponsor.company.title")}</QuietLink>
+          </li>
+        </ul>
+      </SectionHead>
+    ),
+    [localize, t],
+  );
   return (
-    <section aria-labelledby="backing-heading">
-      <SectionOpener headingId="backing-heading" title={t("sponsor.title")} className="mb-10" />
-      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start">
-        <div className="space-y-4 text-sm leading-relaxed text-prose">
-          <p>{t("sponsor.note.independent")}</p>
-          <p>{t("sponsor.shortNote.maintained")}</p>
-          <p>
-            <Trans i18nKey="sponsor.shortNote.selfFunded" components={hubLink} />
-          </p>
-          {MAINTAINER_SIGNATURE}
-        </div>
-        <BackingOptions />
-      </div>
+    <Section>
+      <Split align="start" text={text}>
+        <ShortNote className="max-w-[34rem] space-y-3.5 text-pretty text-[15px] leading-[1.65] text-muted-foreground *:first:text-foreground" />
+      </Split>
       <ContributorsBand contributors={contributors} />
-    </section>
+    </Section>
   );
 }
 
@@ -391,78 +411,38 @@ function SponsorLink({
   );
 }
 
-function QuietLink({
-  href,
-  className = "",
-  children,
-}: {
-  href: string;
-  className?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <a
-      href={href}
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-extra-muted-foreground transition-colors hover:text-foreground ${LINK_FOCUS_CLASS} ${className}`}
-    >
-      {children}
-      <ArrowRight aria-hidden="true" className="size-3" />
-    </a>
-  );
-}
-
-const SHOWCASE_CELL_CLASS = `group flex flex-col items-start bg-background px-7 pt-7 pb-6 transition-colors hover:bg-card ${CELL_FOCUS_CLASS}`;
-const SHOWCASE_TEXT_CLASS = "mt-3.5 text-sm leading-normal text-pretty text-muted-foreground";
-const SHOWCASE_META_CLASS =
-  "mt-auto flex items-center gap-1.5 pt-5 font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text";
-
-/**
- * The homepage's company sponsors, then one cell inviting the next sponsor while any
- * spot is open. The invite is a single cell, however many spots are open.
- */
+/** The homepage's company sponsors, with a link for the next one. */
 export function SponsorShowcase() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
-  const open = openSpotCount();
   return (
-    <section aria-labelledby="sponsors-heading">
-      <div className="mb-7 flex items-center justify-between gap-4">
-        <h2
-          id="sponsors-heading"
-          className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-accent-text"
-        >
+    <Section gap="strip">
+      <div className="flex items-baseline justify-between gap-6">
+        <SectionTitle className="text-sm text-muted-foreground">
           {t("sponsor.sponsors")}
-        </h2>
-        <QuietLink href={localize("/sponsor")}>{t("sponsor.title")}</QuietLink>
+        </SectionTitle>
+        <QuietLink href={localize("/sponsor#spot")}>{t("sponsor.becomeSponsor")}</QuietLink>
       </div>
-      <HairlineGrid columns="4">
+      <ul className="mt-7 grid gap-x-10 gap-y-9 sm:grid-cols-2 lg:grid-cols-4">
         {SPONSORS.map((sponsor) => (
-          <SponsorLink
-            key={sponsor.url}
-            sponsor={sponsor}
-            surface="home"
-            className={SHOWCASE_CELL_CLASS}
-          >
-            <SponsorLogo sponsor={sponsor} className="h-8" />
-            <span className={SHOWCASE_TEXT_CLASS}>{sponsor.description}</span>
-            <span className={SHOWCASE_META_CLASS}>
-              {sponsorDomain(sponsor)}
-              <ExternalLink aria-hidden="true" className="size-3" />
-            </span>
-          </SponsorLink>
+          <li key={sponsor.url}>
+            <SponsorLink
+              sponsor={sponsor}
+              surface="home"
+              className={`group block max-w-[20rem] lg:max-w-[16rem] ${LINK_FOCUS_CLASS}`}
+            >
+              <SponsorLogo sponsor={sponsor} className="h-[30px]" />
+              <span className="mt-3.5 block text-sm leading-normal text-pretty text-muted-foreground">
+                {sponsor.description}
+              </span>
+              <span className="mt-3 block text-xs text-extra-muted-foreground transition-colors group-hover:text-foreground">
+                {sponsorDomain(sponsor)}
+              </span>
+            </SponsorLink>
+          </li>
         ))}
-        {open > 0 ? (
-          <a href={localize("/sponsor#spot")} className={SHOWCASE_CELL_CLASS}>
-            <SpotIcon className="size-8 text-tick" />
-            <span className={SHOWCASE_TEXT_CLASS}>{t("sponsor.becomeSponsor")}</span>
-            <span className={SHOWCASE_META_CLASS}>
-              {t("sponsor.company.spotsOpen", { open, count: SPONSOR_SPOT_COUNT })}
-              <ArrowRight aria-hidden="true" className="size-3" />
-            </span>
-          </a>
-        ) : null}
-      </HairlineGrid>
-    </section>
+      </ul>
+    </Section>
   );
 }
 

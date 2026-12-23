@@ -85,6 +85,7 @@ export function createMarkdownStyles(
         borderColor: theme.colors.border,
         borderRadius: 8,
         padding: 12,
+        syntaxColors: { ...theme.colors.syntax },
       },
       table: {
         ...paragraph,
