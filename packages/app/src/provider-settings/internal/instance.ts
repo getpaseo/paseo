@@ -23,7 +23,12 @@ function slugify(text: string): string {
 /** `<base>-<name>`, numbered until no provider holds it. */
 export function createInstanceId(baseId: string, name: string, taken: ReadonlySet<string>): string {
   // Plugin provider ids may hold characters a configured provider id may not.
-  const slug = [slugify(baseId), slugify(name)].filter(Boolean).join("-");
+  const base = slugify(baseId);
+  const label = slugify(name);
+  const slug =
+    label === base || label.startsWith(`${base}-`)
+      ? label
+      : [base, label].filter(Boolean).join("-");
   const stem = /^[a-z]/.test(slug) ? slug : `provider-${slug}`;
   let id = stem;
   for (let suffix = 2; taken.has(id); suffix += 1) {
