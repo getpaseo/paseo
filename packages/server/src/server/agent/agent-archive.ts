@@ -1,4 +1,4 @@
-import type { StoredAgentRecord } from "./agent-storage.js";
+import { isMidTurn, type StoredAgentRecord } from "./agent-storage.js";
 
 export type ArchivedStoredAgentRecord = StoredAgentRecord & { archivedAt: string };
 
@@ -23,6 +23,8 @@ export function buildArchivedAgentRecord(
     ...(archivedQueueIds.length ? { archivedQueueIds } : {}),
     updatedAt: latestTimestamp(record.updatedAt, options.updatedAt),
     lastStatus: normalizeArchivedStatus(record.lastStatus),
+    // An archived agent owes no resume, and startup does not read it to say so.
+    ...(record.resumeOnStartup ? { resumeOnStartup: false } : {}),
     requiresAttention: false,
     attentionReason: null,
     attentionTimestamp: null,
@@ -39,5 +41,5 @@ function latestTimestamp(current: string, archiveTime: string): string {
 function normalizeArchivedStatus(
   status: StoredAgentRecord["lastStatus"],
 ): StoredAgentRecord["lastStatus"] {
-  return status === "running" || status === "initializing" ? "idle" : status;
+  return isMidTurn(status) ? "idle" : status;
 }

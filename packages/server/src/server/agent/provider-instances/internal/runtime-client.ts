@@ -83,6 +83,7 @@ const MEMBER_PHASE: { [K in keyof AgentClient]-?: MemberPhase<K> } = {
   supportsLaunchWrap: "static",
   installation: "static",
   nativeSessionStoreKey: "static",
+  declareConfiguredModels: "static",
   resolveConfiguredModel: "static",
   resolveCreateConfig: "static",
   isCreateConfigUnattended: "static",

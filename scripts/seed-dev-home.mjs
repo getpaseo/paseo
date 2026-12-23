@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { copyStoredAgents } from "./copy-stored-agents.mjs";
 import { copyStoredWorkspaces } from "./copy-stored-workspaces.mjs";
 
 export function seedPaseoHome(source, target) {
@@ -41,7 +42,7 @@ export function seedPaseoHome(source, target) {
 
   mkdirSync(target, { recursive: true });
   console.log(`  Seed:    copying metadata from ${source}`);
-  copyJsonTree(join(source, "agents"), join(target, "agents"));
+  copyStoredAgents(source, target, copyJsonTree);
   copyJsonTree(join(source, "projects"), join(target, "projects"));
   copyStoredWorkspaces(source, target);
 

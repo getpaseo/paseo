@@ -128,8 +128,7 @@ test("requires relay invites once, and disabling access control removes the pass
     await requireInvitesOverRelay(page);
     await expectThisDeviceListedOnce(page);
 
-    // A password without spaces also travels as a bearer header.
-    await setHostPassword(page, daemon, "correct-horse-battery");
+    await setHostPassword(page, "correct-horse-battery");
     await expectAccessControl(page, "on");
     await expectPasswordNamedAsWayIn(page);
     await expectThisDeviceListedOnce(page);

@@ -2289,9 +2289,11 @@ export const ko: TranslationResources = {
       setInfo:
         "다른 원격 기기는 즉시 연결이 해제되며 이 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
       setInfoAccessControl:
-        "비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 다른 원격 기기는 즉시 연결이 해제되며 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
+        "비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
       changeInfo:
         "다른 원격 기기는 즉시 연결이 해제되며 새 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      changeInfoAccessControl:
+        "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 새 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
       removeWarning:
         "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
       removeWarningKeepsAccessControl:
@@ -2428,10 +2430,19 @@ export const ko: TranslationResources = {
       title: "액세스 취소됨",
       description: "소유자가 이 호스트에 대한 액세스를 제거했습니다. 새 초대를 요청하세요.",
     },
-    deviceNotRecognized: {
-      title: "인식되지 않는 기기",
+    deviceRevoked: {
+      title: "기기 액세스 취소됨",
       description:
-        "{{hostName}}이(가) 이 기기를 인식하지 못합니다. 소유자에게 새 초대를 요청하세요.",
+        "{{hostName}}이(가) 더 이상 이 기기를 허용하지 않습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    deviceNotVerified: {
+      title: "기기 확인 실패",
+      description:
+        "{{hostName}}이(가) 이 기기를 확인하지 못했습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    inviteUsed: {
+      title: "이미 사용된 초대",
+      description: "이 초대는 이미 사용되었거나 취소되었습니다. 소유자에게 새 초대를 요청하세요.",
     },
     inviteExpired: {
       title: "초대 만료됨",
@@ -2471,6 +2482,7 @@ export const ko: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "이 호스트",
     hostPassword: {
       title: "{{host}}의 비밀번호",
       label: "호스트 비밀번호",
@@ -4014,6 +4026,43 @@ export const ko: TranslationResources = {
       loading: "불러오는 중...",
       addErrorTitle: "프로바이더를 추가할 수 없습니다",
       updateErrorTitle: "프로바이더를 업데이트할 수 없습니다",
+      instance: {
+        saveField: "{{label}} 저장",
+        clear: "지우기",
+        clearField: "{{label}} 지우기",
+        secretSaved: "저장됨",
+        notSet: "설정 안 됨",
+        settings: "설정",
+        name: "이름",
+        description: "설명",
+        optional: "선택 사항",
+        namePlaceholder: "예: 업무용",
+        signInTitle: "터미널에서 로그인",
+        command: "명령",
+        copySignInCommand: "로그인 명령 복사",
+        duplicate: "복제",
+        duplicateHint: "자체 설정과 로그인을 가진 또 하나의 사본",
+        duplicateProvider: "제공자 복제",
+        base: "제공자",
+        separateFolder: "별도 폴더",
+        separateFolderHint: "제공자가 지원하는 경우 로그인과 세션을 따로 보관합니다",
+        create: "만들기",
+        advanced: "고급",
+        advancedHint: "config.json에서 읽음",
+        on: "켜짐",
+        off: "꺼짐",
+        launchCommand: "실행 명령",
+        defaultValue: "기본값",
+        environment: "환경 변수",
+        none: "없음",
+        removeHint: "폴더와 저장된 키까지 삭제합니다",
+        removeMessage: "제공자와 별도 폴더, 저장된 키가 삭제됩니다. 되돌릴 수 없습니다.",
+        copyLabel: "복사본 만들기",
+        secretRequiredTitle: "{{field}} 필요",
+        secretRequiredDescription: "아래 설정에서 {{field}} 항목을 입력해 설정을 마치세요.",
+        removeHintWithoutFolder: "저장된 키와 함께 삭제합니다",
+        removeMessageWithoutFolder: "제공자와 저장된 키를 삭제합니다. 되돌릴 수 없습니다.",
+      },
       actions: {
         menu: "{{name}} 작업",
         remove: "프로바이더 제거",

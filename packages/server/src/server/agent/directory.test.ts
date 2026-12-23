@@ -13,7 +13,7 @@ import {
   resolveAgentListActivityTime,
 } from "./agent-projections.js";
 import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import {
   AgentDirectory,
   agentQueryMatchClass,

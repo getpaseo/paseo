@@ -262,11 +262,13 @@ export class AccessService {
         return ["password"];
       case "auth_required":
       case "invalid_credential":
+      case "credential_revoked":
         return passwordConfigured
           ? ["password", "device_auth", "invite"]
           : ["device_auth", "invite"];
       case "invalid_invite":
       case "invite_expired":
+      case "invite_used":
         return ["invite"];
       case "account_revoked":
         return ["device_auth", "invite"];
@@ -329,7 +331,7 @@ export class AccessService {
     if (input.credentialId && !this.store.isCredentialActive(input.credentialId)) {
       return {
         kind: "rejected",
-        reason: "invalid_credential",
+        reason: "credential_revoked",
         message: "Credential revoked",
         authMethod: input.authMethod,
       };
@@ -732,7 +734,7 @@ export class AccessService {
         }
       : {
           kind: "rejected",
-          reason: "invalid_credential",
+          reason: "credential_revoked",
           message: "Device credential has been revoked",
           authMethod: "device_key",
         };
@@ -791,6 +793,9 @@ export class AccessService {
         label: provenDevice.label,
         clientType: provenDevice.clientType,
       });
+      if (enrolled.replaced) {
+        this.emit({ kind: "credential_revoked", ...enrolled.replaced });
+      }
       this.emit({ kind: "accounts_changed" });
       return {
         kind: "admitted",

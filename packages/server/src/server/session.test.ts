@@ -44,7 +44,7 @@ import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
-import { MessageReceipts } from "./message-receipts/index.js";
+import { createTestMessageReceipts } from "./test-utils/receipt-stores.js";
 import {
   terminalCleanupRecordPath,
   terminalWorkerDirectory,
@@ -409,6 +409,7 @@ function resolveSessionAgentDeps(options: SessionForTestOptions): {
         getAgentWaitingOn: () => 0,
         getAgentLocalWaitingOn: () => 0,
         subscribe: vi.fn(() => () => {}),
+        stopPendingResume: async () => {},
         ...options.agentManager,
       }),
     agentStorage:
@@ -6785,6 +6786,8 @@ function createStoredAgentSessionFixture(options: {
     agentStorage: {
       get: async (agentId: string) => storedById.get(agentId) ?? null,
       listAll: async () => [...storedById.values()],
+      // Tests here ask for agents by their full ID.
+      listIdsByPrefix: async (agentId: string) => (storedById.has(agentId) ? [agentId] : []),
     },
     workspaceRegistry: { get: async () => workspace },
     projectRegistry: { get: async () => project },
@@ -7129,7 +7132,7 @@ async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () =
     { randomUUID },
     { createTestLogger },
     { AgentManager },
-    { AgentStorage },
+    { TestAgentStorage },
     { AgentTimeline },
     { createTestAgentClient },
     { seedCommittedProviderSwitch },
@@ -7137,14 +7140,14 @@ async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () =
     import("node:crypto"),
     import("../test-utils/test-logger.js"),
     import("./agent/agent-manager.js"),
-    import("./agent/agent-storage.js"),
+    import("./test-utils/agent-storage.js"),
     import("./agent/timeline/index.js"),
     import("./test-utils/fake-agent-client.js"),
     import("./agent/test-utils/agent-loading.js"),
   ]);
   const workdir = mkdtempSync(join(tmpdir(), "session-commands-e2e-"));
   const logger = createTestLogger();
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const storage = new TestAgentStorage(join(workdir, "agents"), logger);
   const timeline = new AgentTimeline();
   const claudeCommands = [
     { name: "plan", description: "Plan", argumentHint: "", kind: "command" as const },
@@ -7561,7 +7564,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
     const session = createSessionForTest({
       messages,
       agentMessages,
-      messageReceipts: new MessageReceipts(receiptDir),
+      messageReceipts: createTestMessageReceipts(receiptDir),
       paseoHome: receiptDir,
       agentManager: {
         waitForAgentClose: async () => undefined,
@@ -7675,7 +7678,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
     const session = createSessionForTest({
       messages,
       agentMessages,
-      messageReceipts: new MessageReceipts(receiptDir),
+      messageReceipts: createTestMessageReceipts(receiptDir),
       paseoHome: receiptDir,
       agentManager: {
         getAgent: (id: string) => {
@@ -7855,7 +7858,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
     const session = createSessionForTest({
       messages,
       agentMessages,
-      messageReceipts: new MessageReceipts(receiptDir),
+      messageReceipts: createTestMessageReceipts(receiptDir),
       paseoHome: receiptDir,
       agentManager: {
         waitForAgentClose: async () => undefined,
@@ -7982,7 +7985,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
     const session = createSessionForTest({
       messages,
       agentMessages,
-      messageReceipts: new MessageReceipts(receiptDir),
+      messageReceipts: createTestMessageReceipts(receiptDir),
       paseoHome: receiptDir,
       agentManager: {
         getAgent: (id: string) =>
@@ -8449,7 +8452,7 @@ describe("session agent_update and agent_stream ordering", () => {
     }) => Promise<void>;
   }) {
     const receiptDir = mkdtempSync(join(tmpdir(), options.prefix));
-    const messageReceipts = new MessageReceipts(receiptDir);
+    const messageReceipts = createTestMessageReceipts(receiptDir);
     const records = new Map<string, StoredAgentRecord>([
       [
         "agent-1",
