@@ -2519,6 +2519,7 @@ export const ja: TranslationResources = {
       hostLabel: "ホスト",
       fingerprintLabel: "鍵のフィンガープリント",
       relayLabel: "リレー",
+      addressLabel: "アドレス",
       connect: "接続",
       savedHostLabel: "保存済みのホスト",
       replaceLogin: {

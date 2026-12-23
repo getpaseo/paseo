@@ -2519,6 +2519,7 @@ export const en = {
       hostLabel: "Host",
       fingerprintLabel: "Key fingerprint",
       relayLabel: "Relay",
+      addressLabel: "Address",
       connect: "Connect",
       savedHostLabel: "Saved host",
       replaceLogin: {

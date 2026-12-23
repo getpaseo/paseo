@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
+import { getHostName } from "../../../../server/src/server/host-name";
 
 export interface LinkedHost {
   serverId: string;
@@ -92,15 +93,13 @@ export async function expectHostIdentityChangedWarning(
 }
 
 /** The question shown when an opened link would sign in to a saved host again. */
-export async function expectReplaceLoginQuestion(
-  page: Page,
-  host: { serverId: string },
-): Promise<void> {
+export async function expectReplaceLoginQuestion(page: Page): Promise<void> {
   const sheet = hostConfirmation(page);
   await expect(sheet.getByText("Replace your login?", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(sheet.getByTestId("host-confirmation-saved-host")).toContainText(host.serverId);
+  // The saved host goes by its label, which the app took from the host's name.
+  await expect(sheet.getByTestId("host-confirmation-saved-host")).toHaveText(getHostName());
 }
 
 export async function replaceLogin(page: Page): Promise<void> {

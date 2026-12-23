@@ -2534,6 +2534,7 @@ export const ptBR: TranslationResources = {
       hostLabel: "Host",
       fingerprintLabel: "Impressão da chave",
       relayLabel: "Relay",
+      addressLabel: "Endereço",
       connect: "Conectar",
       savedHostLabel: "Host salvo",
       replaceLogin: {

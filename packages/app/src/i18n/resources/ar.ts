@@ -2522,6 +2522,7 @@ export const ar: TranslationResources = {
       hostLabel: "المضيف",
       fingerprintLabel: "بصمة المفتاح",
       relayLabel: "المُرحّل",
+      addressLabel: "العنوان",
       connect: "اتصال",
       savedHostLabel: "المضيف المحفوظ",
       replaceLogin: {

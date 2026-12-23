@@ -121,7 +121,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
 
     await test.step("Cancel keeps the owner signed in and the invite unused", async () => {
       await reopenPairingLinkWithSavedHosts(page, demoLink);
-      await expectReplaceLoginQuestion(page, daemon);
+      await expectReplaceLoginQuestion(page);
       await cancelHostConfirmation(page);
       await expectPairingSheetClosed(page);
       await expectAppRoute(page, PAIRING_LANDING_ROUTE);
@@ -133,7 +133,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
 
     await test.step("Replace login switches to demo", async () => {
       await reopenPairingLinkWithSavedHosts(page, demoLink);
-      await expectReplaceLoginQuestion(page, daemon);
+      await expectReplaceLoginQuestion(page);
       await replaceLogin(page);
       await expectAppRoute(page, buildNewWorkspaceRoute({ serverId: daemon.serverId }));
       await openSettings(page);

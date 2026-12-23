@@ -46,14 +46,14 @@ test("an opened link asks a protected host's password, and says when its invite 
 
     await test.step("an invite link signs in once confirmed", async () => {
       await reopenPairingLinkWithSavedHosts(page, inviteLink);
-      await expectReplaceLoginQuestion(page, host.daemon);
+      await expectReplaceLoginQuestion(page);
       await replaceLogin(page);
       await expectAppRoute(page, home, { timeout: 30_000 });
     });
 
     await test.step("the same link again is refused in the sheet", async () => {
       await reopenPairingLinkWithSavedHosts(page, inviteLink);
-      await expectReplaceLoginQuestion(page, host.daemon);
+      await expectReplaceLoginQuestion(page);
       await replaceLogin(page);
       await expectInviteRefused(page, "Invite already used");
       await expectPairingSheetFor(page, inviteLink);

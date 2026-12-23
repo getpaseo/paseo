@@ -2520,6 +2520,7 @@ export const ko: TranslationResources = {
       hostLabel: "호스트",
       fingerprintLabel: "키 지문",
       relayLabel: "릴레이",
+      addressLabel: "주소",
       connect: "연결",
       savedHostLabel: "저장된 호스트",
       replaceLogin: {

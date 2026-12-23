@@ -2572,6 +2572,7 @@ export const fr: TranslationResources = {
       hostLabel: "Hôte",
       fingerprintLabel: "Empreinte de la clé",
       relayLabel: "Relais",
+      addressLabel: "Adresse",
       connect: "Se connecter",
       savedHostLabel: "Hôte enregistré",
       replaceLogin: {
