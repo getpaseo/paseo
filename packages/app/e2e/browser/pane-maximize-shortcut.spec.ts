@@ -96,7 +96,12 @@ test("the focused split pane is maximized and restored from the keyboard", async
       await runWorkspaceActionFromCommandCenter(page, "Focus pane right");
       await page.keyboard.press(DEFAULT_SHORTCUT);
       await expectSplit(chat, focused);
-      await runWorkspaceActionFromCommandCenter(page, "Focus pane right");
+
+      // Focus did move to the hidden pane: the next toggle maximizes that one.
+      await page.keyboard.press(DEFAULT_SHORTCUT);
+      await expectMaximized(focused, chat);
+      await page.keyboard.press(DEFAULT_SHORTCUT);
+      await expectSplit(chat, focused);
     });
 
     await test.step("shows the shortcut on the toolbar button", async () => {
