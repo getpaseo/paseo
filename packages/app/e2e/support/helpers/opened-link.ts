@@ -9,17 +9,11 @@ export async function startSilentRelay() {
   const dialed = new Promise<void>((resolve) => {
     connected = resolve;
   });
-  let hungUp: (lifetimeMs: number) => void = () => {};
-  const firstConnectionLifetimeMs = new Promise<number>((resolve) => {
-    hungUp = resolve;
-  });
+  let first: Socket | null = null;
   const server = createServer((socket) => {
-    const openedAt = performance.now();
+    first ??= socket;
     sockets.add(socket);
-    socket.on("close", () => {
-      sockets.delete(socket);
-      hungUp(performance.now() - openedAt);
-    });
+    socket.on("close", () => sockets.delete(socket));
     socket.on("error", () => socket.destroy());
     socket.resume();
     connected();
@@ -29,8 +23,8 @@ export async function startSilentRelay() {
     endpoint: `127.0.0.1:${(server.address() as AddressInfo).port}`,
     /** Resolves once the app has connected. */
     dialed,
-    /** How long the app's first connection lasted, once it has hung up. */
-    firstConnectionLifetimeMs,
+    /** Whether the app's first connection is still up. */
+    isFirstConnectionOpen: () => first !== null && !first.destroyed,
     async close(): Promise<void> {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));

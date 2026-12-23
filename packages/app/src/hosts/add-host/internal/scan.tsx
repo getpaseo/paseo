@@ -5,12 +5,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import type { BarcodeScanningResult, BarcodeSettings } from "expo-camera";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, type PasswordRequiredPairing } from "@/runtime/host-runtime";
 import { openPairScan, type PairScanState } from "./pair-scan-model";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { HostRefusalBody } from "@/hosts/host-refusal-body";
 import { PairLinkModal } from "./pair-link-modal";
+import { openPairLink } from "./pair-link-model";
 import { Button } from "@/components/ui/button";
 
 const styles = StyleSheet.create((theme) => ({
@@ -150,10 +151,6 @@ export function PairScanContent({
     [scan],
   );
 
-  const savePasswordPairing = useCallback(
-    ({ serverId }: { serverId: string }) => onConnected(serverId),
-    [onConnected],
-  );
   const handleRequestPermission = useCallback(() => {
     void requestPermission();
   }, [requestPermission]);
@@ -224,16 +221,41 @@ export function PairScanContent({
           </View>
         )}
       </View>
-      <PairLinkModal
-        visible={scanState.status === "passwordRequired"}
-        passwordRequired={
-          scanState.status === "passwordRequired" ? scanState.passwordRequired : undefined
-        }
-        onClose={scan.closePassword}
-        onSaved={savePasswordPairing}
-      />
+      {scanState.status === "passwordRequired" ? (
+        <ScannedPasswordSheet
+          key={scanState.passwordRequired.link}
+          passwordRequired={scanState.passwordRequired}
+          onConnected={onConnected}
+          onClose={scan.closePassword}
+        />
+      ) : null}
     </View>
   );
+}
+
+/** Continues a scanned pairing whose host asked for its password. */
+function ScannedPasswordSheet({
+  passwordRequired,
+  onConnected,
+  onClose,
+}: {
+  passwordRequired: PasswordRequiredPairing;
+  onConnected: (serverId: string) => void;
+  onClose: () => void;
+}) {
+  const [pairLink] = useState(() =>
+    openPairLink({
+      pairing: passwordRequired.pairing,
+      // The scanner is not told when Add Host ends, so nothing can cancel this attempt.
+      attempt: (run) => run(new AbortController().signal),
+      passwordLink: passwordRequired.link,
+      onConnected: (serverId) => {
+        onConnected(serverId);
+        onClose();
+      },
+    }),
+  );
+  return <PairLinkModal pairLink={pairLink} onClose={onClose} />;
 }
 
 const BARCODE_SCANNER_SETTINGS: BarcodeSettings = { barcodeTypes: ["qr"] };

@@ -6,9 +6,8 @@ import { Alert, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import Link from "lucide-react-native/icons/link";
-import { useHosts, useHostMutations, type PasswordRequiredPairing } from "@/runtime/host-runtime";
-import type { AddHostSession } from "./model";
-import { openPairLink, type PairLink, type PairLinkProblem } from "./pair-link-model";
+import { useHosts } from "@/runtime/host-runtime";
+import type { PairLink, PairLinkProblem } from "./pair-link-model";
 import { resolveFriendlyHostName } from "./direct-connection";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { getIsElectron, isWeb } from "@/constants/platform";
@@ -35,56 +34,15 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 export interface PairLinkModalProps {
-  visible: boolean;
-  /** Continues a confirmed pairing whose host asked for a password. */
-  passwordRequired?: PasswordRequiredPairing;
-  /** The pairing of an opened link, which its session owns and completes. */
-  opened?: PairLink;
+  /** The pairing this sheet shows. Whoever opened it decides what a saved host leads to. */
+  pairLink: PairLink;
   onClose: () => void;
   onCancel?: () => void;
-  onSaved?: (result: { serverId: string }) => void;
-  /** The QR scan's password sheet has none yet, so nothing can end its attempt. */
-  attempt?: AddHostSession["attempt"];
 }
 
-const attemptOutsideASession: AddHostSession["attempt"] = (run) =>
-  run(new AbortController().signal);
-
-export function PairLinkModal(props: PairLinkModalProps) {
-  return (
-    <PairLinkModalContent
-      key={`${props.visible}:${props.passwordRequired?.link ?? ""}`}
-      {...props}
-    />
-  );
-}
-
-function PairLinkModalContent({
-  visible,
-  passwordRequired,
-  opened,
-  onClose,
-  onCancel,
-  onSaved,
-  attempt = attemptOutsideASession,
-}: PairLinkModalProps) {
+export function PairLinkModal({ pairLink, onClose, onCancel }: PairLinkModalProps) {
   const { t } = useTranslation();
   const daemons = useHosts();
-  const { beginLinkPairing } = useHostMutations();
-  const connected = useStableEvent((serverId: string) => {
-    onSaved?.({ serverId });
-    onClose();
-  });
-  const [pairLink] = useState(
-    () =>
-      opened ??
-      openPairLink({
-        pairing: passwordRequired?.pairing ?? beginLinkPairing(),
-        attempt,
-        passwordLink: passwordRequired?.link,
-        onConnected: connected,
-      }),
-  );
   const { isPairing, needsPassword, problem } = useStore(pairLink.state);
   const { initialLink } = pairLink;
   const isMobile = useIsCompactFormFactor();
@@ -160,12 +118,7 @@ function PairLinkModalContent({
   const header = useMemo<SheetHeader>(() => ({ title: t("pairing.link.title") }), [t]);
 
   return (
-    <AdaptiveModalSheet
-      header={header}
-      visible={visible}
-      onClose={handleClose}
-      testID="pair-link-modal"
-    >
+    <AdaptiveModalSheet header={header} visible onClose={handleClose} testID="pair-link-modal">
       <Text style={styles.helper}>{t("pairing.link.helper")}</Text>
 
       <Field label={t("pairing.link.label")} error={errorMessage} testID="pair-link-field">
@@ -178,7 +131,7 @@ function PairLinkModalContent({
           onChangeText={handleChangeOfferUrl}
           placeholder="https://app.paseo.sh/#offer=..."
           // The keyboard would cover what an opened link brings up: its confirmation or refusal.
-          autoFocus={!opened}
+          autoFocus={!pairLink.opened}
           // What comes back is about this link, so it stays as sent until then.
           editable={!isPairing}
           autoCapitalize="none"

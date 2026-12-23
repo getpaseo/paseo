@@ -19,6 +19,8 @@ export interface PairLinkState {
 export interface PairLink {
   /** The link the sheet starts with. */
   initialLink: string | undefined;
+  /** Whether the app was opened with that link. */
+  opened: boolean;
   state: StoreApi<PairLinkState>;
   /** Pairs a typed link. A password retry continues the same pairing. */
   submit(link: string, password?: string): Promise<void>;
@@ -82,6 +84,7 @@ export function openPairLink(options: PairLinkOptions): PairLink {
 
   return {
     initialLink: openedLink ?? passwordLink,
+    opened: openedLink !== undefined,
     state,
     async submit(link, password) {
       if (state.getState().isPairing) return;

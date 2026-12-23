@@ -118,9 +118,12 @@ test("a second link opened in the same tab cancels the one still connecting", as
     const nextLink = await pairingLinkFor(next.daemon);
 
     await test.step("the first link is still connecting", async () => {
+      await page.clock.install();
       await openPairingLink(page, slowLink);
       await connectToConfirmedHost(page);
       await silent.dialed;
+      // The app gives a relay 10 seconds. Stopping its clock means only a cancel can hang up.
+      await page.clock.pauseAt(Date.now() + 1_000);
       await expectPairingSheetFor(page, slowLink);
       await expect(page.getByTestId("pair-link-submit")).toBeDisabled();
       // The password asked for next must belong to the link on screen.
@@ -128,9 +131,10 @@ test("a second link opened in the same tab cancels the one still connecting", as
     });
 
     await test.step("the second link takes over and connects", async () => {
+      expect(silent.isFirstConnectionOpen()).toBe(true);
       await page.goto(nextLink);
-      // The app gives a relay 10 seconds, so a connection this short was cancelled.
-      expect(await silent.firstConnectionLifetimeMs).toBeLessThan(8_000);
+      await expect.poll(() => silent.isFirstConnectionOpen()).toBe(false);
+      await page.clock.resume();
       await expectPairingSheetFor(page, nextLink);
       await connectToConfirmedHost(page);
       await expectAppRoute(page, buildNewWorkspaceRoute({ serverId: next.daemon.serverId }), {

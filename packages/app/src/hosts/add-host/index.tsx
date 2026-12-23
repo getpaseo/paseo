@@ -58,16 +58,16 @@ export function useOpenAddHost() {
 
 function AddHostSessionView({ session }: { session: AddHostSession }) {
   const { t } = useTranslation();
-  const method = useStore(session.step, (state) => state.method);
-  const back = useCallback(() => session.choose(null), [session]);
+  const step = useStore(session.step);
+  const { method } = step;
   const direct = useCallback(() => session.choose("direct"), [session]);
   const ssh = useCallback(() => session.choose("ssh"), [session]);
   const link = useCallback(() => session.choose("link"), [session]);
   const scan = useCallback(() => session.choose("scan"), [session]);
   const scanned = useCallback((serverId: string) => session.complete({ serverId }), [session]);
   const header = useMemo(
-    () => ({ title: t("pairing.scan.title"), back: { onPress: back } }),
-    [t, back],
+    () => ({ title: t("pairing.scan.title"), back: { onPress: session.back } }),
+    [t, session],
   );
   return (
     <>
@@ -82,25 +82,19 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
       <AddHostModal
         visible={method === "direct"}
         onClose={session.close}
-        onCancel={back}
+        onCancel={session.back}
         onSaved={session.complete}
         attempt={session.attempt}
       />
       <AddRemoteSshHostModal
         visible={method === "ssh"}
         onClose={session.close}
-        onCancel={back}
+        onCancel={session.back}
         onSaved={session.complete}
       />
-      <PairLinkModal
-        visible={method === "link"}
-        opened={session.opened ?? undefined}
-        onClose={session.close}
-        // An opened link never went through the method list, so there is nothing to go back to.
-        onCancel={session.opened ? session.close : back}
-        onSaved={session.complete}
-        attempt={session.attempt}
-      />
+      {step.method === "link" ? (
+        <PairLinkModal pairLink={step.pairLink} onClose={session.close} onCancel={session.back} />
+      ) : null}
       {method === "scan" ? (
         <AdaptiveModalSheet
           header={header}
@@ -110,7 +104,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
           snapPoints={SCAN_SNAP_POINTS}
           desktopHeight="85%"
         >
-          <PairScanContent onConnected={scanned} onClose={back} />
+          <PairScanContent onConnected={scanned} onClose={session.back} />
         </AdaptiveModalSheet>
       ) : null}
     </>

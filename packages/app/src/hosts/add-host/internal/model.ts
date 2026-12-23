@@ -11,12 +11,17 @@ export interface AddHostOptions {
   onDismiss?: () => void;
 }
 
+/** Where the session is: the method list, or one method's sheet. */
+export type AddHostStep =
+  | { method: "link"; pairLink: PairLink }
+  | { method: Exclude<AddHostMethod, "link"> | null };
+
 export interface AddHostSession {
   id: number;
-  /** The pairing of the link the app was opened with. */
-  opened: PairLink | null;
-  step: StoreApi<{ method: AddHostMethod | null }>;
+  step: StoreApi<AddHostStep>;
   choose(method: AddHostMethod | null): void;
+  /** Leaves a method for the list. An opened link came from no list, so this closes. */
+  back(): void;
   close(): void;
   complete(result: { serverId: string }): void;
   /**
@@ -31,17 +36,18 @@ export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing })
   let nextId = 0;
   function createSession(options: AddHostOptions) {
     const { openedLink } = options;
-    const step = createStore<{ method: AddHostMethod | null }>(() => ({
-      method: openedLink ? "link" : (options.method ?? null),
-    }));
+    const step = createStore<AddHostStep>(() => ({ method: null }));
     let running: AbortController | null = null;
     let ended = false;
     const session: AddHostSession = {
       id: ++nextId,
-      opened: null,
       step,
       choose(method: AddHostMethod | null) {
-        step.setState({ method });
+        step.setState(stepFor(method), true);
+      },
+      back() {
+        if (openedLink !== undefined) session.close();
+        else session.choose(null);
       },
       close() {
         if (store.getState().session !== session) return;
@@ -60,6 +66,19 @@ export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing })
         return run(running.signal);
       },
     };
+    function pairingSheet(link?: string): AddHostStep {
+      const pairLink = openPairLink({
+        pairing: deps.beginLinkPairing(),
+        attempt: session.attempt,
+        openedLink: link,
+        onConnected: (serverId) => session.complete({ serverId }),
+        onDeclined: session.close,
+      });
+      return { method: "link", pairLink };
+    }
+    function stepFor(method: AddHostMethod | null): AddHostStep {
+      return method === "link" ? pairingSheet() : { method };
+    }
     // Every way a session ends takes it out of the store.
     const unsubscribe = store.subscribe((state) => {
       if (state.session === session) return;
@@ -67,15 +86,7 @@ export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing })
       ended = true;
       running?.abort();
     });
-    if (openedLink) {
-      session.opened = openPairLink({
-        pairing: deps.beginLinkPairing(),
-        attempt: session.attempt,
-        openedLink,
-        onConnected: (serverId) => session.complete({ serverId }),
-        onDeclined: session.close,
-      });
-    }
+    step.setState(openedLink ? pairingSheet(openedLink) : stepFor(options.method ?? null), true);
     return session;
   }
   return {
