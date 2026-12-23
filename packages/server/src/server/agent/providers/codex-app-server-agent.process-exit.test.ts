@@ -696,6 +696,13 @@ test("session close disposes a provider that arrives from an in-flight reconnect
 });
 
 test("a prompt prepared across a Codex exit cannot start on a reconnecting client", async () => {
+  async function completeNextTurn(server: FakeCodexAppServer) {
+    const start = await server.waitForTurnStart();
+    const threadId = String(start.threadId);
+    server.startsTurn({ threadId, turnId: "fake-turn-1" });
+    server.completeTurn({ threadId });
+  }
+
   const workdir = mkdtempSync(join(tmpdir(), "codex-reconnect-"));
   const original = createFakeCodexAppServer();
   const models = Promise.withResolvers<void>();
@@ -726,9 +733,7 @@ test("a prompt prepared across a Codex exit cannot start on a reconnecting clien
   );
   try {
     const initial = session.run("hello");
-    await original.waitForTurnStart();
-    original.startsTurn({ threadId: "thread-1", turnId: "fake-turn-1" });
-    original.completeTurn();
+    await completeNextTurn(original);
     await initial;
 
     const start = session.startTurn([{ type: "image", mimeType: "image/png", data: "YWJj" }]);
@@ -746,9 +751,7 @@ test("a prompt prepared across a Codex exit cannot start on a reconnecting clien
     );
 
     const retry = session.run("retry");
-    await recovered.waitForTurnStart();
-    recovered.startsTurn({ threadId: "thread-1", turnId: "fake-turn-1" });
-    recovered.completeTurn();
+    await completeNextTurn(recovered);
     await retry;
   } finally {
     models.resolve();
