@@ -1610,6 +1610,16 @@ function toTimeoutError(error: unknown, label: string, timeoutMs: number): Error
   return error instanceof Error ? error : new Error(String(error));
 }
 
+/** Why a connection is being retried, and how soon. */
+interface ReconnectOptions {
+  failure?: Error;
+  reason?: string;
+  event?: string;
+  reasonCode?: string;
+  // Attempt now instead of after the backoff delay. Failures of that attempt back off as usual.
+  immediate?: boolean;
+}
+
 interface ConnectionAttempt {
   startedAt: number;
   timeout: ReturnType<typeof setTimeout> | null;
@@ -10016,14 +10026,7 @@ export class DaemonClientCore {
     return this.shouldReconnect && this.config.reconnect?.enabled !== false;
   }
 
-  private scheduleReconnect(input?: {
-    failure?: Error;
-    reason?: string;
-    event?: string;
-    reasonCode?: string;
-    // Attempt now instead of after the backoff delay. Failures of that attempt back off as usual.
-    immediate?: boolean;
-  }): void {
+  private scheduleReconnect(input?: ReconnectOptions): void {
     this.clearConnectionAttempt();
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
@@ -10084,15 +10087,7 @@ export class DaemonClientCore {
 
   private emitDisconnectedStateForReconnect(
     reason: string | undefined,
-    input:
-      | {
-          reason?: string;
-          event?: string;
-          reasonCode?: string;
-          failure?: Error;
-          immediate?: boolean;
-        }
-      | undefined,
+    input: ReconnectOptions | undefined,
   ): void {
     this.updateConnectionState(
       {

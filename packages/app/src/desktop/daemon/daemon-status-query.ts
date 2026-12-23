@@ -1,5 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { getDesktopDaemonStatus, type DesktopDaemonStatus } from "./desktop-daemon";
+import {
+  getDesktopDaemonStatus,
+  shouldUseDesktopDaemon,
+  type DesktopDaemonStatus,
+} from "./desktop-daemon";
 
 export const DESKTOP_DAEMON_STATUS_QUERY_KEY = ["desktop-daemon-status"] as const;
 
@@ -15,6 +19,18 @@ export interface DesktopDaemonReading {
   /** A stopped or failed daemon reports no id, so the last one reported stands. */
   knownServerId: string | null;
 }
+
+/** Where the daemon's status is read from. */
+export interface DaemonStatusSource {
+  /** False outside the desktop app, where there is nothing to ask. */
+  isAvailable(): boolean;
+  readStatus(): Promise<DesktopDaemonStatus>;
+}
+
+export const DESKTOP_APP_STATUS: DaemonStatusSource = {
+  isAvailable: shouldUseDesktopDaemon,
+  readStatus: getDesktopDaemonStatus,
+};
 
 function readingOf(
   status: DesktopDaemonStatus,

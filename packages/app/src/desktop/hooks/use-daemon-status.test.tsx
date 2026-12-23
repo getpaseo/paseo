@@ -6,12 +6,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
-import {
-  DESKTOP_DAEMON_STATUS_QUERY_KEY,
-  type DesktopDaemonReading,
-} from "@/desktop/daemon/daemon-status-query";
 import type { DesktopDaemonStatus } from "@/desktop/daemon/desktop-daemon";
-import { readLocalDaemonIdentity } from "@/hooks/use-is-local-daemon";
+import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import { useDaemonStatus, type DesktopDaemonSource } from "./use-daemon-status";
 
 const running: DesktopDaemonStatus = {
@@ -58,7 +54,7 @@ describe("useDaemonStatus", () => {
     vi.unstubAllGlobals();
   });
 
-  function renderDaemonStatus(source: DesktopDaemonSource) {
+  function renderInDesktopApp<Result>(hook: () => Result) {
     const errors: string[] = [];
     const toast = createToast(errors);
     function Providers({ children }: { children: ReactNode }) {
@@ -68,22 +64,28 @@ describe("useDaemonStatus", () => {
         </QueryClientProvider>
       );
     }
-    const view = renderHook(() => useDaemonStatus(source), { wrapper: Providers });
+    const view = renderHook(hook, { wrapper: Providers });
     return { ...view, errors };
   }
 
   it("shows removal the daemon as the controls last left it", async () => {
-    const { result } = renderDaemonStatus(desktopApp(async () => running));
-    await waitFor(() => expect(result.current.data).not.toBeNull());
+    const source = desktopApp(async () => running);
+    const { result } = renderInDesktopApp(() => ({
+      controls: useDaemonStatus(source),
+      removal: useLocalDaemonServerIdState({ source }),
+    }));
+    await waitFor(() => expect(result.current.controls.data).not.toBeNull());
+    await waitFor(() => expect(result.current.removal).toMatchObject({ runsOwnedDaemon: true }));
 
-    act(() => result.current.setStatus({ ...running, status: "stopped", serverId: "" }));
+    act(() => result.current.controls.setStatus({ ...running, status: "stopped", serverId: "" }));
 
-    const shared = queryClient.getQueryData<DesktopDaemonReading>(DESKTOP_DAEMON_STATUS_QUERY_KEY);
-    expect(readLocalDaemonIdentity(shared!)).toEqual({
-      status: "resolved",
-      serverId: "srv_mine",
-      runsOwnedDaemon: false,
-    });
+    await waitFor(() =>
+      expect(result.current.removal).toEqual({
+        status: "resolved",
+        serverId: "srv_mine",
+        runsOwnedDaemon: false,
+      }),
+    );
   });
 
   it("reports a failing status read once, and again only after it has recovered", async () => {
@@ -94,7 +96,7 @@ describe("useDaemonStatus", () => {
       if (isBroken) throw new Error("IPC is gone");
       return running;
     });
-    const { result, rerender, errors } = renderDaemonStatus(source);
+    const { result, rerender, errors } = renderInDesktopApp(() => useDaemonStatus(source));
     async function readAgain(): Promise<void> {
       const before = reads;
       act(() => result.current.refetch());

@@ -35,7 +35,8 @@ export interface IsolatedHostDaemon {
 export interface IsolatedHostDaemonOptions {
   /** Written to the daemon's config.json; `mutableRelay` adds `daemon.relay` to it. */
   config?: { daemon?: Record<string, unknown>; [key: string]: unknown };
-  environment?: NodeJS.ProcessEnv;
+  /** Set over the runner's environment, which already has local speech switched off. */
+  environment?: Record<string, string | undefined>;
   mutableRelay?: {
     enabled: boolean;
     endpoint?: string;

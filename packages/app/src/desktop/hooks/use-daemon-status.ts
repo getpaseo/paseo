@@ -2,14 +2,14 @@ import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  DESKTOP_APP_STATUS,
   DESKTOP_DAEMON_STATUS_QUERY_KEY,
   desktopDaemonStatusQuery,
   recordDesktopDaemonStatus,
+  type DaemonStatusSource,
 } from "@/desktop/daemon/daemon-status-query";
 import {
   getDesktopDaemonLogs,
-  getDesktopDaemonStatus,
-  shouldUseDesktopDaemon,
   type DesktopDaemonLogs,
   type DesktopDaemonStatus,
 } from "@/desktop/daemon/desktop-daemon";
@@ -18,16 +18,12 @@ import { useDesktopIpcQueryErrorToast } from "@/desktop/hooks/desktop-ipc-error"
 const DAEMON_LOGS_QUERY_KEY = ["desktop-daemon-logs"] as const;
 
 /** What the desktop app answers about its daemon. */
-export interface DesktopDaemonSource {
-  /** False outside the desktop app, where there is nothing to ask. */
-  isAvailable(): boolean;
-  readStatus(): Promise<DesktopDaemonStatus>;
+export interface DesktopDaemonSource extends DaemonStatusSource {
   readLogs(): Promise<DesktopDaemonLogs>;
 }
 
 const DESKTOP_APP: DesktopDaemonSource = {
-  isAvailable: shouldUseDesktopDaemon,
-  readStatus: getDesktopDaemonStatus,
+  ...DESKTOP_APP_STATUS,
   readLogs: getDesktopDaemonLogs,
 };
 

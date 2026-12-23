@@ -14,9 +14,7 @@ export async function startRelayedHost(
   const relay = await startLocalRelayBridge();
   const daemon = await startIsolatedHostDaemon(serverId, {
     mutableRelay: { enabled: true, endpoint: `127.0.0.1:${relay.port}` },
-    environment: options.password
-      ? { ...process.env, PASEO_PASSWORD: options.password }
-      : undefined,
+    environment: options.password ? { PASEO_PASSWORD: options.password } : undefined,
   }).catch(async (error: unknown) => {
     await relay.close();
     throw error;

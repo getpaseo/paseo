@@ -626,7 +626,14 @@ function createPairingStore(
     storage?: HostRuntimeStorage;
     probeSecurityFloor?: "legacy" | "protected";
     /** Holds a sign-in open, the way a slow host does. */
-    beforeConnect?: (input: { connectionId: string; signal?: AbortSignal }) => Promise<void>;
+    beforeConnect?: (input: {
+      connectionId: string;
+      signal?: AbortSignal;
+      /** The password this sign-in sends. */
+      password: string | undefined;
+      /** The client this sign-in produces if it is admitted. */
+      client: FakeDaemonClient;
+    }) => Promise<void>;
     /** Every client a sign-in produced, in the order they were admitted. */
     probedClients?: FakeDaemonClient[];
     /** The client for a sign-in the host's runtime makes itself, when the test drives it. */
@@ -650,11 +657,12 @@ function createPairingStore(
       connectToDaemon: async ({ host, connection, signal }) => {
         input.connectAttempts?.push(connection.id);
         recordRelayDial(host, connection);
-        await input.beforeConnect?.({ connectionId: connection.id, signal });
-        if (input.password && host.password !== input.password) {
+        const client = makeConnectedProbeClient(5);
+        const { password } = host;
+        await input.beforeConnect?.({ connectionId: connection.id, signal, password, client });
+        if (input.password && password !== input.password) {
           throw new DaemonAuthenticationError("password_required");
         }
-        const client = makeConnectedProbeClient(5);
         client.relaySecurityFloor = input.probeSecurityFloor;
         input.probedClients?.push(client);
         return {
@@ -5792,38 +5800,41 @@ describe("HostRuntimeStore", () => {
     /** `slowLink` has been refused for its password and the user's retry is still waiting on the host. */
     async function createPendingPasswordRetry() {
       const retry = createDeferred<void>();
-      const dialed: string[] = [];
-      const probedClients: FakeDaemonClient[] = [];
+      const retrying = createDeferred<FakeDaemonClient>();
+      let isRefused = false;
       const store = createPairingStore({
-        probedClients,
-        beforeConnect: async ({ connectionId }) => {
+        beforeConnect: async ({ connectionId, password, client }) => {
           if (connectionId !== slowConnectionId) return;
-          dialed.push(connectionId);
-          if (dialed.length === 1) throw new DaemonAuthenticationError("password_required");
-          if (dialed.length === 2) await retry.promise;
+          if (password === "secret") {
+            retrying.resolve(client);
+            await retry.promise;
+          } else if (!isRefused) {
+            isRefused = true;
+            throw new DaemonAuthenticationError("password_required");
+          }
         },
       });
       answerHostConfirmations(store, true);
       const { resume } = requireUnpaired(await store.importConnectionLink(slowLink));
       const pending = resume.pairing.submit(resume.link, "secret");
-      await vi.waitFor(() => expect(dialed).toHaveLength(2));
-      return { store, retry, pending, resume, probedClients };
+      const retryClient = await retrying.promise;
+      return { store, retry, pending, resume, retryClient };
     }
 
     it("ends a password retry an older link's sheet is still waiting on", async () => {
-      const { store, retry, pending, probedClients } = await createPendingPasswordRetry();
+      const { store, retry, pending, retryClient } = await createPendingPasswordRetry();
       const newerLink = encodeOfferUrl(
         makeOffer({ relay: { endpoint: "fast.example:443", useTls: false }, invite: "other" }),
       );
       await store.importConnectionLink(newerLink);
-      const newerClient = probedClients.at(-1);
+      const newerClient = store.getSnapshot("srv_offer")?.client;
       retry.resolve();
 
       await expect(pending).resolves.toEqual({ status: "cancelled" });
       expect(store.getSnapshot("srv_offer")?.client).toBe(newerClient);
       expect(savedConnectionIds(store)).toEqual(["relay:fast.example:443"]);
       expect(store.getHosts()[0]?.password).toBeUndefined();
-      expect(probedClients.at(-1)?.isDisposed()).toBe(true);
+      expect(retryClient.isDisposed()).toBe(true);
       store.syncHosts([]);
     });
 
@@ -5888,24 +5899,23 @@ describe("HostRuntimeStore", () => {
     });
 
     it("ends a password retry when the same link is opened again", async () => {
-      const { store, retry, pending, probedClients } = await createPendingPasswordRetry();
+      const { store, retry, pending, retryClient } = await createPendingPasswordRetry();
       await expect(store.importConnectionLink(slowLink)).resolves.toMatchObject({
         status: "connected",
       });
-      const newerClient = probedClients.at(-1);
+      const newerClient = store.getSnapshot("srv_offer")?.client;
       retry.resolve();
 
       await expect(pending).resolves.toEqual({ status: "cancelled" });
       expect(store.getSnapshot("srv_offer")?.client).toBe(newerClient);
+      expect(retryClient.isDisposed()).toBe(true);
       store.syncHosts([]);
     });
 
     it("ends a slow password sign-in once a link signs this device in", async () => {
       const dialing = createDeferred<void>();
       const answer = createDeferred<void>();
-      const probedClients: FakeDaemonClient[] = [];
       const store = createPairingStore({
-        probedClients,
         runtimeClient: (host) => {
           if (host.password !== "owner-password") return null;
           const client = new FakeDaemonClient();
@@ -5922,13 +5932,12 @@ describe("HostRuntimeStore", () => {
       const retry = store.submitHostPassword("srv_offer", "owner-password");
       await dialing.promise;
 
-      // The host's runtime probes through the same seam, so the link's client is the first one after.
-      const linkSignIn = probedClients.length;
       await store.importConnectionLink(linkVia("fast.example:443"));
+      const linkClient = store.getSnapshot("srv_offer")?.client;
       answer.resolve();
 
       await expect(retry).resolves.toMatchObject({ status: "failed" });
-      expect(store.getSnapshot("srv_offer")?.client).toBe(probedClients[linkSignIn]);
+      expect(store.getSnapshot("srv_offer")?.client).toBe(linkClient);
       store.syncHosts([]);
     });
 

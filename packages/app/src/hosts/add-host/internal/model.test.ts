@@ -59,6 +59,17 @@ describe("add host flow", () => {
     expect(session.step.getState()).toEqual({ method: null });
   });
 
+  it("keeps a flow restricted to one host on the step it opened on", () => {
+    const flow = createAddHostFlow();
+    flow.open({ method: "link", scope: { expectedServerId: "srv_studio" } });
+    const session = flow.store.getState().session!;
+
+    session.choose("direct");
+    session.choose("ssh");
+
+    expect(session.step.getState()).toEqual({ method: "link" });
+  });
+
   it("notifies onDismiss once on close and does not notify it on completion", () => {
     const flow = createAddHostFlow();
     let dismissCount = 0;

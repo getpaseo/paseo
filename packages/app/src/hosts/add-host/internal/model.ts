@@ -48,6 +48,8 @@ export function createAddHostFlow() {
       isTargeted: options.scope !== undefined || options.resume !== undefined,
       step,
       choose(method: AddHostMethod | null) {
+        // A restriction holds only on the step that enforces it, so a targeted flow stays there.
+        if (session.isTargeted) return;
         step.setState({ method });
       },
       close() {

@@ -1,9 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  DESKTOP_APP_STATUS,
   desktopDaemonStatusQuery,
+  type DaemonStatusSource,
   type DesktopDaemonReading,
 } from "@/desktop/daemon/daemon-status-query";
-import { shouldStopDesktopDaemon, shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
+import { shouldStopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 
 export type LocalDaemonServerIdState =
   | { status: "loading" }
@@ -39,25 +41,33 @@ function namesLocalDaemon(reading: DesktopDaemonReading | undefined): boolean {
   return identity.status === "resolved" && identity.serverId !== null;
 }
 
-function useLocalDaemonReading(input: { readAgain?: boolean } = {}) {
-  const isDesktopApp = shouldUseDesktopDaemon();
+interface LocalDaemonReadingInput {
+  readAgain?: boolean;
+  source?: DaemonStatusSource;
+}
+
+function useLocalDaemonReading({
+  readAgain,
+  source = DESKTOP_APP_STATUS,
+}: LocalDaemonReadingInput) {
+  const isDesktopApp = source.isAvailable();
   const queryClient = useQueryClient();
 
   return useQuery({
-    ...desktopDaemonStatusQuery(queryClient),
+    ...desktopDaemonStatusQuery(queryClient, source.readStatus),
     enabled: isDesktopApp,
     staleTime: Infinity,
     gcTime: Infinity,
     refetchInterval: ({ state }) => (namesLocalDaemon(state.data) ? false : 1000),
-    refetchOnMount: input.readAgain ? "always" : false,
+    refetchOnMount: readAgain ? "always" : false,
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   });
 }
 
 export function useLocalDaemonServerId(): string | null {
-  const isDesktopApp = shouldUseDesktopDaemon();
-  const query = useLocalDaemonReading();
+  const isDesktopApp = DESKTOP_APP_STATUS.isAvailable();
+  const query = useLocalDaemonReading({});
 
   if (!isDesktopApp) {
     return null;
@@ -71,9 +81,9 @@ export function useLocalDaemonServerId(): string | null {
  * is doing now. The id it already knows stands meanwhile.
  */
 export function useLocalDaemonServerIdState(
-  input: { readAgain?: boolean } = {},
+  input: LocalDaemonReadingInput = {},
 ): LocalDaemonServerIdState {
-  const isDesktopApp = shouldUseDesktopDaemon();
+  const isDesktopApp = (input.source ?? DESKTOP_APP_STATUS).isAvailable();
   const query = useLocalDaemonReading(input);
 
   if (!isDesktopApp) {
