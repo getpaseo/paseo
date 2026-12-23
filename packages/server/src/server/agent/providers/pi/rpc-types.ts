@@ -75,6 +75,7 @@ export interface PiModel {
   name?: string;
   reasoning?: boolean;
   thinkingLevelMap?: Record<string, string | null>;
+  fastModeAvailable?: boolean;
   contextWindow?: number;
   maxTokens?: number;
   api?: string;
@@ -90,6 +91,8 @@ export interface PiSessionState {
   isStreaming: boolean;
   isCompacting: boolean;
   autoCompactionEnabled?: boolean;
+  fastMode?: boolean;
+  fastModeAvailable?: boolean;
   sessionFile?: string;
   sessionId: string;
   sessionName?: string;
@@ -140,6 +143,7 @@ export type PiRpcCommand =
   | { id?: string; type: "clear_queue" }
   | { id?: string; type: "compact"; customInstructions?: string }
   | { id?: string; type: "set_auto_compaction"; enabled: boolean }
+  | { id?: string; type: "set_fast_mode"; enabled: boolean }
   | { id?: string; type: "abort" }
   | { id?: string; type: "get_state" }
   | { id?: string; type: "get_messages" }
@@ -222,6 +226,7 @@ export type PiAgentSessionEvent =
 
 export type PiRuntimeEvent =
   | PiAgentSessionEvent
+  | { type: "fast_mode_changed"; enabled: boolean }
   | {
       type: "extension_ui_request";
       id: string;

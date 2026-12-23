@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
+import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import stripAnsi from "strip-ansi";
 import { z } from "zod";
 
@@ -20,6 +21,7 @@ import {
   type AgentMetadata,
   type AgentMode,
   type AgentModelDefinition,
+  type AgentOptionControl,
   type McpServerConfig,
   type AgentPermissionRequest,
   type AgentPermissionResponse,
@@ -53,6 +55,8 @@ import {
   type ConversationRewindCut,
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
+import { applyProviderOptionsPatch } from "../../option-controls.js";
+import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { StaleProviderSessionError } from "../../stale-provider-session-error.js";
 import { createCliInstallation } from "../cli-installation.js";
@@ -169,10 +173,35 @@ const VOLATILE_PI_SESSION_ENV_KEYS = new Set([
 export const PiProviderOptionsSchema = z
   .object({
     sessionDir: z.string().min(1).optional(),
+    fast_mode: z.boolean().optional(),
     rpcTimeoutMs: z.number().int().positive().default(DEFAULT_PI_RPC_TIMEOUT_MS),
     extensionTimeoutMs: z.number().int().positive().default(DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS),
   })
   .strict();
+
+function piHasFastMode(state: PiSessionState): boolean {
+  return state.fastModeAvailable === true && typeof state.fastMode === "boolean";
+}
+
+const PI_FAST_CONTROL = {
+  type: "toggle",
+  key: "fast_mode",
+  label: "Fast",
+  icon: "zap",
+} satisfies AgentOptionControl;
+
+async function restorePiFastMode(input: {
+  session: PiRuntimeSession;
+  state: PiSessionState;
+  enabled?: boolean;
+}): Promise<PiSessionState> {
+  const { session, state, enabled } = input;
+  if (enabled === undefined || typeof state.fastMode !== "boolean" || enabled === state.fastMode) {
+    return state;
+  }
+  await session.request({ type: "set_fast_mode", enabled });
+  return { ...state, fastMode: enabled };
+}
 
 const PI_HANDLED_BUILTIN_SLASH_COMMANDS: AgentSlashCommand[] = [
   {
@@ -1260,6 +1289,8 @@ export class PiRpcAgentSession implements AgentSession {
   private commandCache: AgentSlashCommand[] | null = null;
   private extensionCommandNames = new Set<string>();
   private state: PiSessionState;
+  readonly openOptionsPatch?: ProviderOptions;
+  private applyingFastMode = false;
   private readonly currentModeId: string | null;
   private readonly logger: Logger;
   private readonly usagePoller: PiUsagePoller;
@@ -1295,6 +1326,12 @@ export class PiRpcAgentSession implements AgentSession {
     this.runtimeSession = options.runtimeSession;
     this.config = options.config;
     this.state = options.initialState;
+    if (
+      typeof this.state.fastMode === "boolean" &&
+      this.state.fastMode !== this.config.providerOptions?.fast_mode
+    ) {
+      this.openOptionsPatch = { fast_mode: this.state.fastMode };
+    }
     this.config.thinkingOptionId = this.state.thinkingLevel;
     this.capabilities = options.capabilities;
     this.provider = PI_PROVIDER;
@@ -1868,6 +1905,38 @@ export class PiRpcAgentSession implements AgentSession {
     }
   }
 
+  get controls(): AgentOptionControl[] {
+    return piHasFastMode(this.state) ? [PI_FAST_CONTROL] : [];
+  }
+
+  async applyOptions(options: ProviderOptions): Promise<void> {
+    assertChangesAreLive({
+      provider: PI_PROVIDER,
+      patch: options,
+      current: this.config.providerOptions,
+      live: ["fast_mode"],
+    });
+    if (options.fast_mode === undefined) return;
+    const next = validateProviderOptions(
+      PI_PROVIDER,
+      PiProviderOptionsSchema,
+      applyProviderOptionsPatch({ options: this.config.providerOptions, patch: options }),
+    );
+    this.requireSessionAfterStop();
+    if (!piHasFastMode(this.state)) throw new Error("Pi fast mode is unavailable for this model");
+    const enabled = next?.fast_mode ?? false;
+    if (enabled === this.state.fastMode) return;
+
+    // The daemon applies this patch itself. Only changes from Pi (such as /fast) need an event.
+    this.applyingFastMode = true;
+    try {
+      await this.runtimeSession.request({ type: "set_fast_mode", enabled });
+      this.state = { ...this.state, fastMode: enabled };
+    } finally {
+      this.applyingFastMode = false;
+    }
+  }
+
   async setModel(modelId: string | null): Promise<{ model: string | null }> {
     const parsedReference = parseResumeModelReference(modelId);
     if (!parsedReference) {
@@ -2337,6 +2406,17 @@ export class PiRpcAgentSession implements AgentSession {
     }
     if (isProcessExitEvent(event)) {
       this.handleProcessExit(event.error, event.stopTimedOut === true);
+      return;
+    }
+    if (event.type === "fast_mode_changed" && typeof event.enabled === "boolean") {
+      if (!this.applyingFastMode && this.state.fastMode !== event.enabled) {
+        this.state = { ...this.state, fastMode: event.enabled };
+        this.emit({
+          type: "options_changed",
+          provider: this.provider,
+          patch: { fast_mode: event.enabled },
+        });
+      }
       return;
     }
     if (event.type === "command_output") {
@@ -2851,6 +2931,7 @@ export class PiRpcAgentClient implements AgentClient {
   private readonly runtime?: PiRuntime;
   private readonly usagePollScheduler?: PiUsagePollScheduler;
   private readonly adapterHints = new Set<string>();
+  private readonly fastModeByCwd = new Map<string, Map<string, boolean>>();
 
   constructor(options: PiRpcAgentClientOptions) {
     this.provider = PI_PROVIDER;
@@ -2910,7 +2991,11 @@ export class PiRpcAgentClient implements AgentClient {
       return new PiRpcAgentSession({
         runtimeSession: started.runtimeSession,
         config,
-        initialState: started.initialState,
+        initialState: await restorePiFastMode({
+          session: started.runtimeSession,
+          state: started.initialState,
+          enabled: providerOptions.fast_mode,
+        }),
         capabilities: capabilitiesForSession(started.supportsMcpServers),
         paseoToolNames: started.paseoToolNames,
         cleanup: started.cleanup,
@@ -2988,7 +3073,8 @@ export class PiRpcAgentClient implements AgentClient {
       authoritativeConfig,
       fallbackCwd: process.cwd(),
     });
-    const processCwd = await resolveResumeProcessCwd(resumeConfig.cwd, options?.purpose);
+    const purpose = options?.purpose;
+    const processCwd = await resolveResumeProcessCwd(resumeConfig.cwd, purpose);
 
     const providerOptions = PiProviderOptionsSchema.parse(resumeConfig.providerOptions ?? {});
     const runtime = this.resolveRuntime(providerOptions.rpcTimeoutMs);
@@ -3033,7 +3119,7 @@ export class PiRpcAgentClient implements AgentClient {
         started.initialState,
         this.buildDefaultModelProbe({
           authoritativeConfig,
-          purpose: options?.purpose,
+          purpose,
           runtime,
           cwd: processCwd,
           launchContext,
@@ -3045,9 +3131,13 @@ export class PiRpcAgentClient implements AgentClient {
           cleanup: combineCleanup([started.cleanup, sessionCopy?.cleanup]),
         },
         resumeConfig,
-        initialState,
+        initialState: await restorePiFastMode({
+          session: started.runtimeSession,
+          state: initialState,
+          enabled: purpose === "history" ? undefined : providerOptions.fast_mode,
+        }),
         persistedSessionFile: sessionCopy ? sessionFile : undefined,
-        closeAfterHistory: options?.purpose === "history",
+        closeAfterHistory: purpose === "history",
         extensionTimeoutMs: providerOptions.extensionTimeoutMs,
       });
     } catch (error) {
@@ -3130,19 +3220,29 @@ export class PiRpcAgentClient implements AgentClient {
         catalogSession.getAvailableModels(null),
       );
       // A fresh Pi session starts on the model Pi resolves from its own settings.
-      const { model: configuredModel } = await runProviderRefreshActivity(
+      const { model: configuredModel, fastMode } = await runProviderRefreshActivity(
         context,
         "get_state",
         () => catalogSession.getState(),
       );
+      const fastModels = new Map<string, boolean>();
       const models = piModels.map((model) => {
         const mapped = mapPiModel(model, PI_PROVIDER);
         const isConfigured =
           model.provider === configuredModel?.provider && model.id === configuredModel?.id;
         if (isConfigured) mapped.isDefault = true;
+        if (model.fastModeAvailable === true && typeof fastMode === "boolean")
+          fastModels.set(mapped.id, fastMode);
         return mapped;
       });
-      return { models, modes: [] };
+      const scope = options.scope === "global" ? "" : options.cwd;
+      return {
+        models,
+        modes: [],
+        onPublished: () => {
+          this.fastModeByCwd.set(scope, fastModels);
+        },
+      };
     } finally {
       context?.signal.removeEventListener("abort", handleAbort);
       await closeSession();
@@ -3150,7 +3250,11 @@ export class PiRpcAgentClient implements AgentClient {
   }
 
   async listControls(config: AgentSessionConfig): Promise<AgentDraftControls> {
-    return { controls: [], options: config.providerOptions ?? {} };
+    const options = config.providerOptions ?? {};
+    const catalog = this.fastModeByCwd.get(config.cwd) ?? this.fastModeByCwd.get("");
+    const fast = config.model && catalog?.get(config.model);
+    if (typeof fast !== "boolean") return { controls: [], options };
+    return { controls: [PI_FAST_CONTROL], options: { fast_mode: fast, ...options } };
   }
 
   async listImportableSessions(

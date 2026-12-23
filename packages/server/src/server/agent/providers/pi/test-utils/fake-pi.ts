@@ -404,6 +404,12 @@ export class FakePiSession implements PiRuntimeSession {
 
   async request(command: { type: string; [key: string]: unknown }): Promise<unknown> {
     switch (command.type) {
+      case "set_fast_mode": {
+        if (typeof command.enabled !== "boolean") throw new Error("Expected a boolean fast mode");
+        this.state = { ...this.state, fastMode: command.enabled };
+        this.emit({ type: "fast_mode_changed", enabled: command.enabled });
+        return {};
+      }
       case "set_subagent_subscription":
         await this.setSubagentSubscription(command.level as FakePiSubagentSubscriptionLevel);
         return {};

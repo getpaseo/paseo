@@ -265,6 +265,84 @@ test("puts the MCP server and tool on a live proxy call's timeline row", async (
   );
 });
 
+test("Pi only offers Fast for a draft whose model reports fast mode", async () => {
+  const pi = new FakePi();
+  const client = createClient(pi);
+  const config = createConfig({ model: "local/fast" });
+  pi.queueSessionSetup((session) => {
+    session.state.fastMode = true;
+    session.models = [
+      { provider: "local", id: "fast", fastModeAvailable: true },
+      { provider: "local", id: "plain", fastModeAvailable: false },
+      { provider: "legacy", id: "plain" },
+    ];
+  });
+  const catalog = await client.fetchCatalog({ scope: "workspace", cwd: config.cwd, force: false });
+  expect((await client.listControls(config)).controls).toEqual([]);
+  catalog.onPublished?.();
+  expect(await client.listControls(config)).toEqual({
+    controls: [{ type: "toggle", key: "fast_mode", label: "Fast", icon: "zap" }],
+    options: { fast_mode: true },
+  });
+  expect((await client.listControls({ ...config, cwd: "/another" })).controls).toEqual([]);
+  const explicit = await client.listControls({ ...config, providerOptions: { fast_mode: false } });
+  expect(explicit.options.fast_mode).toBe(false);
+  for (const model of ["legacy/plain", "local/plain"]) {
+    expect((await client.listControls({ ...config, model })).controls).toEqual([]);
+  }
+  expect(pi.recordedLaunches).toHaveLength(1);
+});
+
+test("Pi Fast follows model switches and slash commands without echoing live updates", async () => {
+  const pi = new FakePi();
+  pi.queueSessionSetup((runtime) => {
+    runtime.state.fastMode = true;
+    runtime.state.fastModeAvailable = true;
+  });
+  const session = await createClient(pi).createSession(createConfig());
+  onTestFinished(() => session.close());
+  const patches: Record<string, unknown>[] = [];
+  session.subscribe((event) => {
+    if (event.type === "options_changed") patches.push(event.patch);
+  });
+  const runtime = pi.latestSession();
+  expect(session.openOptionsPatch).toEqual({ fast_mode: true });
+  expect(session.controls?.[0].key).toBe("fast_mode");
+  await session.applyOptions?.({ fast_mode: false });
+  expect(runtime.state.fastMode).toBe(false);
+  expect(patches).toEqual([]);
+  runtime.state.fastMode = true;
+  runtime.emit({ type: "fast_mode_changed", enabled: true });
+  expect(patches).toEqual([{ fast_mode: true }]);
+  await session.applyOptions?.({ fast_mode: null });
+  expect(runtime.state.fastMode).toBe(false);
+
+  runtime.state.fastModeAvailable = false;
+  runtime.setModelResult = { provider: "local", id: "plain" };
+  await session.setModel?.("local/plain");
+  expect(session.controls).toEqual([]);
+  await expect(session.applyOptions?.({ fast_mode: true })).rejects.toThrow(/unavailable/);
+});
+
+test("Pi applies Fast on create and resume even when the saved default differs", async () => {
+  const pi = new FakePi();
+  pi.setSessionSetup((session) => {
+    session.state.fastMode = false;
+    session.state.fastModeAvailable = true;
+  });
+  const client = createClient(pi);
+  const config = createConfig({ providerOptions: { fast_mode: true } });
+  const created = await client.createSession(config);
+  onTestFinished(() => created.close());
+  expect(pi.latestSession().state.fastMode).toBe(true);
+  const resumed = await client.resumeSession(
+    { provider: "pi", sessionId: "s1", nativeHandle: "/tmp/native-pi-session" },
+    config,
+  );
+  onTestFinished(() => resumed.close());
+  expect(pi.latestSession().state.fastMode).toBe(true);
+});
+
 test("forwards launch-context env to the Pi process launch", async () => {
   const pi = new FakePi();
   const client = createClient(pi);

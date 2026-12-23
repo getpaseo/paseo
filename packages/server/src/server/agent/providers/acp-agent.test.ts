@@ -2052,6 +2052,50 @@ describe("ACPAgentSession Zed parity", () => {
     await expect(session.getCurrentMode()).resolves.toBe(COPILOT_ALLOW_ALL_MODE_ID);
   });
 
+  test("offers Pi fast mode only while ACP advertises the speed selector", async () => {
+    const speed: SessionConfigOption = {
+      type: "select",
+      id: "fast_mode",
+      category: "speed",
+      name: "Fast mode",
+      currentValue: "standard",
+      options: [
+        { value: "standard", name: "Fast off" },
+        { value: "fast", name: "Fast on" },
+      ],
+    };
+    const session = createSession();
+    const setSessionConfigOption = vi.fn(async () => ({
+      configOptions: [{ ...speed, currentValue: "fast" }],
+    }));
+    prepareConfiguredOverrideSession(session, {
+      configOptions: [speed],
+      connection: { setSessionConfigOption },
+    });
+
+    expect(session.controls).toContainEqual(
+      expect.objectContaining({
+        key: "fast_mode",
+        type: "select",
+        choices: [
+          { value: "standard", label: "Fast off" },
+          { value: "fast", label: "Fast on" },
+        ],
+      }),
+    );
+    await session.applyOptions({ fast_mode: "fast" });
+    expect(setSessionConfigOption).toHaveBeenCalledWith({
+      sessionId: "session-1",
+      configId: "fast_mode",
+      value: "fast",
+    });
+    asInternals<ACPSessionInternals>(session).translateSessionUpdate({
+      sessionUpdate: "config_option_update",
+      configOptions: [],
+    });
+    expect(session.controls.map(({ key }) => key)).toEqual(["auto_accept"]);
+  });
+
   test("exposes Copilot custom agents as a select feature", () => {
     const session = createCopilotSessionWithConfig();
     const internals = asInternals<ACPSessionInternals>(session);

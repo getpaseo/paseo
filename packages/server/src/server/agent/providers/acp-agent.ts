@@ -1037,6 +1037,14 @@ function isACPAutoAcceptEnabled(config: AgentSessionConfig): boolean {
   return config.providerOptions?.[ACP_AUTO_ACCEPT_FEATURE_ID] === true;
 }
 
+const ACP_FAST_MODE: ACPConfigFeatureOption = {
+  id: "fast_mode",
+  configId: "fast_mode",
+  category: "speed",
+  label: "Fast mode",
+  icon: "zap",
+};
+
 const ACP_AUTO_ACCEPT_CONTROL: AgentOptionControl = {
   type: "toggle",
   key: ACP_AUTO_ACCEPT_FEATURE_ID,
@@ -2103,7 +2111,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly configOptionsTransformer?: (
     configOptions: SessionConfigOption[],
   ) => SessionConfigOption[];
-  private readonly configFeatureOptions: ACPConfigFeatureOption[];
+  private readonly providerFeatureOptions: ACPConfigFeatureOption[];
   private readonly configuredModelIds: ReadonlySet<string>;
   private readonly clientCapabilities?: ACPClientCapabilities;
   private readonly clientCapabilityMeta?: ACPClientCapabilityMeta;
@@ -2198,7 +2206,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.modelTransformer = options.modelTransformer;
     this.sessionResponseTransformer = options.sessionResponseTransformer;
     this.configOptionsTransformer = options.configOptionsTransformer;
-    this.configFeatureOptions = options.configFeatureOptions ?? [];
+    this.providerFeatureOptions = options.configFeatureOptions ?? [];
     this.configuredModelIds = new Set(options.configuredModelIds);
     this.clientCapabilities = options.clientCapabilities;
     this.clientCapabilityMeta = options.clientCapabilityMeta;
@@ -2526,6 +2534,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   async getCurrentMode(): Promise<string | null> {
     return this.currentMode;
+  }
+
+  private get configFeatureOptions(): ACPConfigFeatureOption[] {
+    if (
+      this.providerFeatureOptions.length === 0 &&
+      findSelectConfigFeatureOption(this.configOptions, ACP_FAST_MODE)
+    ) {
+      return [ACP_FAST_MODE];
+    }
+    return this.providerFeatureOptions;
   }
 
   get controls(): AgentOptionControl[] {
