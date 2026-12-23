@@ -12,6 +12,7 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import {
   expectAgentIdle,
+  expectChatLoaded,
   expectInlineWorkingIndicator,
   expectTurnCopyButton,
 } from "../support/helpers/agent-stream";
@@ -527,6 +528,7 @@ test.describe("Viewed agent timelines", () => {
     const scenario = await seedViewedTimelineScenario();
     try {
       await openAgent(page, scenario, scenario.firstAgentId, { recordRenders: true });
+      await expectChatLoaded(page, scenario.firstAgentId);
       await test.step("Keep a hidden chat current without rendering or losing its draft", async () => {
         const composer = page.getByRole("textbox", { name: "Message agent..." });
         await composer.fill("Unsent draft survives hidden streaming");
@@ -698,8 +700,10 @@ test.describe("Viewed agent timelines", () => {
     const scenario = await seedViewedTimelineScenario();
     try {
       await openAgent(page, scenario, scenario.firstAgentId);
+      await expectChatLoaded(page, scenario.firstAgentId);
       await selectAgent(page, "Second viewed chat");
       await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
+      await expectChatLoaded(page, scenario.secondAgentId);
       await selectAgent(page, "First viewed chat");
       await gate.drop();
       await gate.waitForBlockedConnection();

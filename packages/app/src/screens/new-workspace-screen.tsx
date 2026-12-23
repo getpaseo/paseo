@@ -970,7 +970,12 @@ export function NewWorkspaceScreen({
     [terminalComposerValue],
   );
   const terminalTextReplacement = useMemo(
-    () => ({ kind: "replace" as const, key: launchFocusKey, text: terminalComposerValue }),
+    () => ({
+      kind: "replace" as const,
+      key: launchFocusKey,
+      documentKey: "terminal-prompt",
+      text: terminalComposerValue,
+    }),
     [launchFocusKey, terminalComposerValue],
   );
 

@@ -8202,6 +8202,9 @@ export const UsageReportSchema = z.discriminatedUnion("status", [
  */
 export const UsageRefreshSchema = z.enum(["automatic", "manual"]);
 export type UsageRefresh = z.infer<typeof UsageRefreshSchema>;
+/** A configured provider, as usage reports name the logins it runs on. */
+const ProviderInstanceRefSchema = z.object({ id: z.string(), label: z.string() });
+export type ProviderInstanceRef = z.infer<typeof ProviderInstanceRefSchema>;
 /**
  * A report's latest outcome. `not_fetched` is a manual source the user has not refreshed since the
  * daemon started; sources never return it.
@@ -8219,6 +8222,8 @@ export const UsageReportEntrySchema = z.object({
   icon: z.string().optional(),
   /** Host hint for whether this report starts shown until the user overrides it. Absent means true. */
   defaultEnabled: z.boolean().optional(),
+  /** Providers running on this account. Absent from older hosts and for logins no provider owns. */
+  providerInstances: z.array(ProviderInstanceRefSchema).optional(),
   /** Absent means "automatic". */
   refresh: UsageRefreshSchema.optional(),
   report: UsageEntryReportSchema,

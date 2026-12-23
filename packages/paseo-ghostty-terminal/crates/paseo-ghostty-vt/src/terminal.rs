@@ -3,7 +3,7 @@ use std::ptr;
 
 use crate::error::{check, expect, present, Error};
 use crate::ffi;
-use crate::render::{Frame, RenderState};
+use crate::render::{CursorStyle, Frame, RenderState};
 use crate::search::{Search, SearchHandle};
 use crate::selection::{Gesture, Selection};
 use crate::selectors::{TerminalData, TerminalOption};
@@ -93,6 +93,10 @@ pub struct TerminalOptions {
     /// only approximates this. Zero keeps none.
     pub scrollback_lines: usize,
     pub palette: Palette,
+    /// The cursor until a program picks one, and after it asks for the default
+    /// again.
+    pub cursor_style: CursorStyle,
+    pub cursor_blink: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +131,8 @@ pub struct InputModes {
     /// The most capable mouse format that is on.
     pub mouse_format: MouseFormat,
     pub alternate_screen: bool,
+    /// The wheel moves the cursor on the alternate screen (DEC mode 1007).
+    pub alternate_scroll: bool,
     /// Kitty keyboard protocol flags; zero means legacy encoding.
     pub kitty_keyboard_flags: u8,
 }
@@ -227,6 +233,7 @@ impl Terminal {
         };
         terminal.set(TerminalOption::MODE_DEFAULT, &graphemes)?;
         terminal.set_palette(&options.palette)?;
+        terminal.set_default_cursor(options.cursor_style, options.cursor_blink)?;
         Ok(terminal)
     }
 
@@ -264,6 +271,14 @@ impl Terminal {
         ] {
             self.set(option, &ffi::GhosttyColorRgb::from(color))?;
         }
+        Ok(())
+    }
+
+    fn set_default_cursor(&mut self, style: CursorStyle, blink: bool) -> Result<(), Error> {
+        self.set(TerminalOption::DEFAULT_CURSOR_STYLE, &style.raw())?;
+        self.set(TerminalOption::DEFAULT_CURSOR_BLINK, &blink)?;
+        // The defaults take effect when a program asks for them (DECSCUSR 0).
+        self.write(b"\x1b[0 q");
         Ok(())
     }
 
@@ -367,6 +382,7 @@ impl Terminal {
                 .unwrap_or(MouseTracking::None),
             mouse_format: self.first_enabled(&formats).unwrap_or(MouseFormat::X10),
             alternate_screen: screen == ffi::GHOSTTY_TERMINAL_SCREEN_ALTERNATE,
+            alternate_scroll: self.mode(ffi::GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL),
             kitty_keyboard_flags: self.get(TerminalData::KITTY_KEYBOARD_FLAGS),
         }
     }

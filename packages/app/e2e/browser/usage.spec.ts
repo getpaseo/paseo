@@ -54,11 +54,13 @@ import {
   dragUsageCardAbove,
   expectEveryPinnedValueShown,
   expectNoUsageItem,
+  expectPinnedSources,
   expectPinnedUsage,
   expectPinnedValueCutOff,
   expectPinnedValueShown,
   expectSummaryInSidebar,
   expectUnpinnableRows,
+  expectUsageCardNamed,
   expectUsageCardOrder,
   expectUsageEntryRow,
   expectUsageItemLoading,
@@ -76,6 +78,7 @@ import {
   pressUsageItem,
   refreshAllUsage,
   resizeSidebarTo,
+  runningOn,
   scrollUsageToWindow,
   seedUsagePins,
   setSummaryInSidebar,
@@ -393,6 +396,49 @@ test.describe("usage modal and settings", () => {
     await test.step("compact preserves alphabetical order", () => verifyAtWidth(COMPACT.width));
   });
 
+  test("tells two logins of one source apart until they share a subscription", async ({ page }) => {
+    test.setTimeout(120_000);
+    const [claude, codex] = claudeAndCodexReports();
+    const personal = { ...claude, id: "claude:personal" };
+    const work = { ...claude, id: "claude:work", account: { label: "work@example.com" } };
+    const separate = [
+      runningOn(personal, "Claude"),
+      runningOn(work, "Claude (Work)"),
+      runningOn(codex, "Codex"),
+    ];
+    const shared = [runningOn(personal, "Claude", "Claude (Work)"), runningOn(codex, "Codex")];
+    await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
+    await installUsageReportsFixture(page, {
+      lists: [(request) => (request.forceRefresh ? shared : separate)],
+    });
+    await gotoAppShell(page);
+
+    await test.step("two accounts are two cards, and the second sidebar icon is marked", async () => {
+      await expectPinnedSources(page, { count: 3, tags: ["Work"] });
+      await openUsageFromItem(page);
+      await expectUsageCardNamed(page, "claude:personal", "Claude");
+      await expectUsageCardNamed(page, "claude:work", "Claude (Work)");
+      await expectUsageCardNamed(page, "codex:default", "Codex");
+    });
+
+    await test.step("the Sources list names them the same way", async () => {
+      await openUsageSources(page);
+      await expect(page.getByTestId("usage-source-toggle-claude:work")).toContainText(
+        "Claude (Work)",
+      );
+      await closeUsageOptions(page);
+    });
+
+    await test.step("one shared subscription is one card naming both, with nothing to mark", async () => {
+      await refreshAllUsage(page);
+      await expectUsageCardOrder(page, ["claude:personal", "codex:default"]);
+      await expectUsageCardNamed(page, "claude:personal", "Claude · Claude (Work)");
+      await expectUsageCardNamed(page, "codex:default", "Codex");
+      await closeUsage(page);
+      await expectPinnedSources(page, { count: 2, tags: [] });
+    });
+  });
+
   test("keeps a card turned off and a dragged order after a reload", async ({ page }) => {
     test.setTimeout(120_000);
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
@@ -406,8 +452,9 @@ test.describe("usage modal and settings", () => {
       ],
     });
     await gotoAppShell(page);
-    // Three Weekly labels overflow the summary, so it falls back to compact shorthands.
-    await expectPinnedUsage(page, ["31% wk", "20% wk", "12% wk"]);
+    // Three labels beside the two marks on beta's accounts overflow the summary: values alone.
+    await expectPinnedSources(page, { count: 3, tags: ["home", "work"] });
+    await expectPinnedUsage(page, ["31%", "20%", "12%"]);
     await openUsageFromItem(page);
     await expectUsageCardOrder(page, ["alpha:a", "beta:home", "beta:work"]);
 

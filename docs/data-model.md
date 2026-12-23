@@ -185,6 +185,10 @@ Only unarchived records are cached in memory, because a long-lived host has many
 every unarchived one. A query that includes archived records reads them from SQLite, so it must use
 an index. Do not load the whole table to find a few agents.
 
+Agent history reads agents in order from columns alone and reads a record only when it reaches the
+page, so filter and search it on columns. History ordered by title or status, and `fetch_agents` or
+MCP `list_agents` with archived agents included, still read every record.
+
 ### Import from JSON
 
 The first start with this table imports `$PASEO_HOME/agents/**/*.json` in batches, then renames the

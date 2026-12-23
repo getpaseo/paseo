@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use paseo_ghostty_vt::{CharacterWidths, Palette, Rgb, TerminalOptions};
+use paseo_ghostty_vt::{CharacterWidths, CursorStyle, Palette, Rgb, TerminalOptions};
 use rn_gpui_module::{log_error, ArrayBuffer, ModuleError};
 
 use crate::session::{ReportedModes, SessionRegistry, TerminalSession};
@@ -68,6 +68,9 @@ impl NativeGhosttyTerminalSpec for GhosttyTerminalModule {
             },
             scrollback_lines: config.scrollback_lines as usize,
             palette: palette(&config.theme)?,
+            // Paseo's other terminals start with a blinking bar.
+            cursor_style: CursorStyle::Bar,
+            cursor_blink: true,
         };
         let modes = self
             .registry
@@ -119,6 +122,13 @@ impl NativeGhosttyTerminalSpec for GhosttyTerminalModule {
 
     fn clear(&self, session_id: String) {
         self.with_session(session_id, TerminalSession::clear);
+    }
+
+    async fn get_selection(&self, session_id: String) -> Result<String, ModuleError> {
+        let session = self.registry.get(&session_id);
+        Ok(session
+            .and_then(|session| session.selected_text())
+            .unwrap_or_default())
     }
 }
 

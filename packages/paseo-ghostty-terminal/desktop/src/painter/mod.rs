@@ -65,6 +65,10 @@ impl Prepared {
     pub fn cursor(&self) -> Cursor {
         self.screen.cursor
     }
+
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
 }
 
 impl Painter {
@@ -77,17 +81,23 @@ impl Painter {
         true
     }
 
-    pub fn prepare(&mut self, screen: &Arc<Screen>, window: &Window) -> Prepared {
+    /// The cell the font has on `window`.
+    pub fn metrics(&mut self, window: &Window) -> Rc<Metrics> {
         let scale = window.scale_factor();
-        let text_system = window.text_system();
-        let metrics = match &self.metrics {
+        match &self.metrics {
             Some(metrics) if metrics.scale == scale => metrics.clone(),
             _ => {
                 self.rows.clear();
+                let text_system = window.text_system();
                 let metrics = Rc::new(Metrics::measure(&self.font, scale, text_system));
                 self.metrics.insert(metrics).clone()
             }
-        };
+        }
+    }
+
+    pub fn prepare(&mut self, screen: &Arc<Screen>, window: &Window) -> Prepared {
+        let metrics = self.metrics(window);
+        let text_system = window.text_system();
         if self.background != Some(screen.background) {
             self.rows.clear();
             self.background = Some(screen.background);
