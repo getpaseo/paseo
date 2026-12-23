@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import type { DaemonWebSocketGate } from "./daemon-websocket-gate";
-import { runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
+import { readAccessList, type IsolatedHostDaemon } from "./isolated-host-daemon";
 
 const LEAVE_HINT = "Revokes this device's access and removes its saved connections";
 
@@ -68,10 +68,7 @@ export async function listAccountDevices(
   daemon: IsolatedHostDaemon,
   account: string,
 ): Promise<{ id: string }[]> {
-  const stdout = await runBuiltCli(["access", "ls", "--home", daemon.paseoHome, "--json"]);
-  const view = JSON.parse(stdout) as {
-    accounts: { label: string; devices: { id: string }[] }[];
-  };
+  const view = await readAccessList(daemon);
   const found = view.accounts.find((entry) => entry.label === account);
   if (!found) throw new Error(`Host has no account named ${account}`);
   return found.devices;

@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { expectThisDeviceListedOnce } from "./access-control";
 import { connectToConfirmedHost, hostConfirmation } from "./host-confirmation";
-import { runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
+import { readAccessList, type IsolatedHostDaemon } from "./isolated-host-daemon";
 import {
   chooseSomeoneElseAsCollaborator,
   closePairOrInviteSheet,
@@ -62,8 +62,7 @@ export async function createOwnDeviceInviteLink(page: Page): Promise<string> {
 
 /** Who the host itself still holds an unredeemed invite for, as `paseo access ls` reports it. */
 export async function listPendingInvitees(daemon: IsolatedHostDaemon): Promise<string[]> {
-  const stdout = await runBuiltCli(["access", "ls", "--home", daemon.paseoHome, "--json"]);
-  const view = JSON.parse(stdout) as { invitations: { target: string }[] };
+  const view = await readAccessList(daemon);
   return view.invitations.map((invitation) => invitation.target);
 }
 
