@@ -5,10 +5,11 @@ import { StyleSheet } from "react-native-unistyles";
 import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import { toErrorMessage } from "@/utils/error-messages";
+
 import {
   type TextDraft,
-  finishSecretSave,
+  type FieldEdit,
+  writeEdit,
   followHostValue,
   openTextDraft,
   typeText,
@@ -37,16 +38,45 @@ interface DraftTextRowProps {
  * value whenever that changes, and keeps the draft with the reason when a write fails.
  */
 export function DraftTextRow(props: DraftTextRowProps) {
-  const [draft, setDraft] = useState(() => openTextDraft(props.value));
-  if (draft.hostValue !== props.value) setDraft(followHostValue(draft, props.value));
-  return <DraftTextEditor {...props} draft={draft} setDraft={setDraft} />;
+  const [edit, update] = useState<FieldEdit<"save" | "clear">>({});
+  const draft = edit.draft ?? openTextDraft(props.value);
+  if (draft.hostValue !== props.value)
+    update({ ...edit, draft: followHostValue(draft, props.value) });
+  const setDraft = useCallback(
+    (change: (current: TextDraft) => TextDraft) =>
+      update((current) => ({
+        ...current,
+        draft: change(current.draft ?? openTextDraft(props.value)),
+      })),
+    [props.value],
+  );
+  const save = useCallback(
+    (next: string) => {
+      void writeEdit(update, "save", draft, () => props.onSave(next), props.secret);
+    },
+    [update, draft, props],
+  );
+  const clearValue = useCallback(() => {
+    if (props.clear) void writeEdit(update, "clear", draft, props.clear.run);
+  }, [update, draft, props.clear]);
+  return (
+    <DraftTextEditor
+      {...props}
+      draft={draft}
+      setDraft={setDraft}
+      busy={edit.pending?.target}
+      error={edit.error}
+      onSave={save}
+      clearValue={clearValue}
+    />
+  );
 }
 
 export function DraftTextEditor({
   draft,
   setDraft,
   children,
-  error: rowError,
+  error,
   label,
   hint,
   labelAccessory,
@@ -57,48 +87,33 @@ export function DraftTextEditor({
   onSave,
   clear,
   testID,
-}: DraftTextRowProps & {
+  busy,
+  clearValue,
+}: Omit<DraftTextRowProps, "onSave"> & {
   draft: TextDraft;
   setDraft: (change: (current: TextDraft) => TextDraft) => void;
+  busy?: "save" | "clear";
+  onSave: (value: string) => void;
+  clearValue?: () => void;
 }) {
   const { t } = useTranslation();
-
-  const [busy, setBusy] = useState<"save" | "clear" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
   const type = useCallback(
     (text: string) => setDraft((current) => typeText(current, text, busy === "save")),
     [busy, setDraft],
   );
   const next = draft.text.trim();
   const changed = secret ? next !== "" : next !== value;
-  const canSave = changed && !(required && next === "") && busy === null;
+  const canSave = changed && !(required && next === "") && !busy;
 
-  const write = useCallback((kind: "save" | "clear", run: () => Promise<void>) => {
-    setBusy(kind);
-    setError(null);
-    void run()
-      .catch((failure: unknown) => setError(toErrorMessage(failure)))
-      .finally(() => setBusy(null));
-  }, []);
   const save = useCallback(() => {
-    if (!canSave) return;
-    write("save", async () => {
-      await onSave(next);
-      if (secret) setDraft((current) => finishSecretSave(current, next));
-    });
-  }, [canSave, next, onSave, secret, write, setDraft]);
-  const clearRun = clear?.run;
-  const clearValue = useCallback(() => {
-    if (clearRun) write("clear", clearRun);
-  }, [clearRun, write]);
-
+    if (canSave) onSave(next);
+  }, [canSave, next, onSave]);
   return (
     <SettingsRow
       label={label}
       labelAccessory={labelAccessory}
       hint={hint}
-      error={error ?? rowError}
+      error={error}
       controlLayout="stacked"
       testID={testID}
     >
@@ -122,7 +137,7 @@ export function DraftTextEditor({
           <Button
             variant="ghost"
             onPress={clearValue}
-            disabled={!clear.enabled || busy !== null}
+            disabled={!clear.enabled || !!busy}
             loading={busy === "clear"}
             accessibilityLabel={t("settings.providers.instance.clearField", { label })}
           >

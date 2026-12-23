@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { readMissingSecret } from "./instance-settings";
+import { readMissingSecret, readSettingValues } from "./instance-settings";
 
 import { hostWith } from "./settings-host";
+it("reads only declared non-secret values from accepted config", () => {
+  expect(
+    readSettingValues(
+      [
+        { type: "secret", key: "token", label: "Token" },
+        { type: "toggle", key: "enabled", label: "Enabled" },
+        { type: "text", key: "url", label: "URL" },
+      ],
+      { token: "hidden", enabled: false, other: "undeclared" },
+    ),
+  ).toEqual({ enabled: false });
+});
+
 describe("createProviderSettingsWriter", () => {
   it("keeps the other stored values when a write follows one a closed form still has pending", async () => {
     const host = hostWith({ authMode: "api_key" });

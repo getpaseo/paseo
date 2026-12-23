@@ -11,6 +11,18 @@ import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
 
 export type SettingValue = string | boolean | DirectoryFieldValue;
 
+/** Match the host snapshot's public values while reading the latest accepted config. */
+export function readSettingValues(
+  fields: ProviderInstanceSettingsSnapshot["fields"],
+  stored: Record<string, unknown>,
+) {
+  return Object.fromEntries(
+    fields
+      .filter((field) => field.type !== "secret" && Object.hasOwn(stored, field.key))
+      .map(({ key }) => [key, stored[key]]),
+  );
+}
+
 /** The label of a required secret the instance still needs, or null. */
 export function readMissingSecret(
   settings: ProviderInstanceSettingsSnapshot | undefined,

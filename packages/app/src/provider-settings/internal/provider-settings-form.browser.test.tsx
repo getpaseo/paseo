@@ -188,7 +188,12 @@ function connected(initial: Record<string, unknown> = {}) {
   const settings = settingsFor({
     fields: [
       ...FIELDS,
-      { type: "directory", label: "Folder", key: "dir" },
+      {
+        type: "directory",
+        label: "Folder",
+        key: "dir",
+        visibleWhen: { key: "share", equals: false },
+      },
       {
         type: "text",
         key: "work",
@@ -231,6 +236,35 @@ function connected(initial: Record<string, unknown> = {}) {
 }
 
 describe("config-backed settings", () => {
+  it("keeps a Custom save and its refusal across conditional visibility changes", async () => {
+    const host = connected({ dir: custom });
+    await textbox("Folder").fill("/new");
+    await button("Save Folder").click();
+    host.queryClient.setQueryData(host.key, host.config({ dir: custom, share: true }));
+    await expect.element(textbox("Folder")).not.toBeInTheDocument();
+    host.queryClient.setQueryData(host.key, host.config({ dir: custom }));
+    await expect.element(textbox("Folder")).toHaveValue("/new");
+    await expect.element(button("Save Folder")).toBeDisabled();
+    await host.answer("path refused");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("path refused");
+    await expect.element(button("Save Folder")).toBeEnabled();
+  });
+  it.each(["Folder", "Base URL"])(
+    "follows remote changes to %s after undo during a refused save",
+    async (label) => {
+      const host = connected({ dir: custom, url: "/old", mode: "key" });
+      await textbox(label).fill("/new");
+      await button("Save " + label).click();
+      await textbox(label).fill("/old");
+      await host.answer("refused");
+      await expect.element(page.getByRole("alert")).toHaveTextContent("refused");
+      host.queryClient.setQueryData(
+        host.key,
+        host.config({ dir: { mode: "custom", path: "/remote" }, url: "/remote", mode: "key" }),
+      );
+      await expect.element(textbox(label)).toHaveValue("/remote");
+    },
+  );
   it("saves a Custom path only on Save and keeps refused input", async () => {
     const host = connected();
     await button("Custom").click();

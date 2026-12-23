@@ -5,7 +5,14 @@ import {
   type ProviderConfigField,
 } from "@getpaseo/protocol/provider-config";
 import { useTranslation } from "react-i18next";
-import { openTextDraft, followHostValue, type TextDraft } from "./text-draft";
+import {
+  type FieldEdit,
+  type UpdateEdit,
+  writeEdit,
+  openTextDraft,
+  followHostValue,
+  type TextDraft,
+} from "./text-draft";
 import { DraftTextEditor } from "./draft-text-row";
 import { useOptionalToast } from "@/contexts/toast-api-context";
 import { SettingsRow } from "@/components/settings";
@@ -13,23 +20,19 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { WrappedCode } from "./wrapped-code";
 import { Button } from "@/components/ui/button";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
-import { toErrorMessage } from "@/utils/error-messages";
+
 import type { ProviderSettingsWriter } from "./instance-settings";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 
 type DirectoryMode = "default" | "managed" | "custom";
-export interface DirectoryEdit {
-  draft?: TextDraft;
-  pending?: { target: DirectoryFieldValue | undefined };
-  error?: string;
-}
-type Change = (edit: DirectoryEdit) => DirectoryEdit;
+type Target = DirectoryFieldValue | undefined;
+export type DirectoryEdit = FieldEdit<Target>;
 
 export function directoryView(
   value: unknown,
   edit: DirectoryEdit = {},
-  update: (change: Change) => void,
+  update: UpdateEdit<Target>,
   writer: ProviderSettingsWriter,
   key: string,
 ) {
@@ -46,24 +49,14 @@ export function directoryView(
   const targetValue = edit.pending ? edit.pending.target : saved;
   const shown = edit.draft ? { mode: "custom" as const, path: draft.text.trim() } : targetValue;
 
-  async function write(target: DirectoryFieldValue | undefined) {
-    const pending = { target };
-    const custom = target?.mode === "custom";
-    update(() => ({ pending, draft: custom ? draft : undefined }));
-    try {
-      await writer.saveValue(key, target);
-      update((current) => (current.pending === pending ? { draft: current.draft } : current));
-    } catch (error) {
-      update((current) =>
-        current.pending === pending
-          ? { draft: current.draft, error: custom ? undefined : toErrorMessage(error) }
-          : current,
-      );
-      if (custom) throw error;
-    }
+  function write(target: Target) {
+    void writeEdit(update, target, target?.mode === "custom" ? draft : undefined, () =>
+      writer.saveValue(key, target),
+    );
   }
   return {
     shown,
+    saving: edit.pending?.target?.mode === "custom",
     draft,
     error: edit.error,
     setDraft(change: (current: TextDraft) => TextDraft) {
@@ -78,7 +71,7 @@ export function directoryView(
         update(() => ({}));
         return;
       }
-      void write(mode === "managed" ? { mode } : undefined);
+      write(mode === "managed" ? { mode } : undefined);
     },
     save: (next: string) => write({ mode: "custom", path: next }),
   };
@@ -119,6 +112,7 @@ export function DirectorySetting({
     return (
       <DraftTextEditor
         error={view.error}
+        busy={view.saving ? "save" : undefined}
         label={field.label}
         hint={t("settings.providers.instance.customHint")}
         value={view.draft.hostValue}

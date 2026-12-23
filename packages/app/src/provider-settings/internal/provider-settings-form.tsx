@@ -15,7 +15,11 @@ import {
 import { StatusBadge } from "@/components/ui/status-badge";
 import { toErrorMessage } from "@/utils/error-messages";
 import { DraftTextRow } from "./draft-text-row";
-import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
+import {
+  readSettingValues,
+  type ProviderSettingsWriter,
+  type SettingValue,
+} from "./instance-settings";
 
 import { DirectorySetting, directoryView, type DirectoryEdit } from "./directory-setting";
 // Keep pending writes in the same render that reads accepted daemon config.
@@ -31,11 +35,7 @@ export function useSettingsForm(
   }>({ writer, key: 0, edits: {} });
   if (session.writer !== writer) setSession({ writer, key: session.key + 1, edits: {} });
   const { fields } = settings;
-  const values = Object.fromEntries(
-    fields
-      .filter((field) => field.type !== "secret" && Object.hasOwn(stored, field.key))
-      .map(({ key }) => [key, stored[key]]),
-  );
+  const values = readSettingValues(fields, stored);
   const preview = { ...values };
   const directories = new Map<string, ReturnType<typeof directoryView>>();
   for (const field of fields) {
