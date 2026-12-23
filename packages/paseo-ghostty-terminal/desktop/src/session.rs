@@ -212,6 +212,8 @@ struct State {
     terminal: Option<Terminal>,
     /// How many terminals the session has been given.
     installed: u64,
+    /// How many times what the session showed has been thrown away.
+    erased: u64,
     /// A replay is rebuilding the terminal.
     replaying: bool,
     /// What views last painted, and keep painting during a replay.
@@ -345,7 +347,13 @@ impl TerminalSession {
     pub fn clear(&self) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
         state.terminal.as_mut()?.reset();
+        state.erased += 1;
         state.publish()
+    }
+
+    /// Changes when a new terminal or a clear replaces what the session showed.
+    pub fn erased(&self) -> u64 {
+        lock(&self.state).erased
     }
 
     /// Reads the terminal, for encoding input against its modes.
@@ -466,6 +474,7 @@ impl TerminalSession {
         state.terminal = Some(terminal);
         state.highlight = highlight;
         state.installed += 1;
+        state.erased += 1;
         state.replaying = false;
         state.screen = None;
         state.publish()

@@ -9,10 +9,10 @@ use gpui::{
 };
 use paseo_ghostty_vt::{CursorStyle, Underline};
 
-use super::metrics::{baseline, Metrics};
+use super::metrics::Metrics;
 use super::row::{color, Content, Decoration, DecorationKind, RowLayout, RowShaper};
 use super::sprites::{Corner, Rect, Shape, Sprite};
-use super::{CursorMark, Prepared};
+use super::{cursor_column, CursorMark, Prepared};
 
 impl Prepared {
     pub fn paint(
@@ -79,7 +79,7 @@ impl Prepared {
     fn paint_cursor(&self, grid: &Grid, mark: CursorMark, window: &mut Window, cx: &mut App) {
         let screen = &self.screen;
         let line = usize::from(mark.position.row);
-        let column = mark.position.column - u16::from(mark.position.on_wide_tail);
+        let column = cursor_column(mark.position);
         let Some(cell) = screen.rows.get(line).and_then(|row| row.cell(column)) else {
             return;
         };
@@ -178,7 +178,7 @@ impl Grid<'_> {
         px(device as f32 / self.metrics.scale)
     }
 
-    fn bounds(&self, rect: Rect) -> Bounds<Pixels> {
+    pub fn bounds(&self, rect: Rect) -> Bounds<Pixels> {
         Bounds::new(
             point(self.length(rect.x0), self.length(rect.y0)),
             size(
@@ -223,8 +223,7 @@ impl Grid<'_> {
         cx: &mut App,
     ) {
         let metrics = self.metrics;
-        // A fallback font has its own ascent; keep it on the row's baseline.
-        let drop = metrics.baseline - baseline(metrics.line_height, text.ascent, text.descent);
+        let drop = metrics.baseline_offset(text);
         let origin = point(
             self.origin.x + metrics.cell_width * f32::from(column),
             self.length(self.y(line)) + drop,

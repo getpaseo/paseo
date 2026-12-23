@@ -3,6 +3,7 @@
 
 mod draw;
 mod metrics;
+mod preedit;
 mod row;
 mod sprites;
 
@@ -68,6 +69,11 @@ pub fn cursor_mark(cursor: &Cursor, focused: bool) -> Option<CursorMark> {
         position,
         blinks,
     })
+}
+
+/// The column of the cell the cursor is on: the first of a wide character's two.
+fn cursor_column(position: CursorPosition) -> u16 {
+    position.column - u16::from(position.on_wide_tail)
 }
 
 impl Prepared {

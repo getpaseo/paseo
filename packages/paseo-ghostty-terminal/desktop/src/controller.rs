@@ -6,15 +6,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, ElementInputHandler, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
-    Keystroke, Modifiers, Pixels, WeakEntity, Window,
+    App, Bounds, ClipboardItem, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, Pixels, WeakEntity, Window,
 };
 use react_native_gpui::extensions::input::EditCommand;
 use react_native_gpui::extensions::InteractiveComponent;
 
 use crate::input::{AppShortcut, Intent, Platform, TerminalInput, INTERRUPT};
 use crate::session::TerminalSession;
-use crate::surface::{SurfaceEvent, TerminalSurface};
+use crate::surface::{SurfaceEvent, TerminalSurface, TextInput};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Output {
@@ -105,6 +105,10 @@ impl Controller {
         };
         match event {
             SurfaceEvent::Focused(focused) => {
+                if !focused {
+                    // Their releases go elsewhere.
+                    self.input.borrow_mut().forget_held();
+                }
                 let report = session.read(|terminal| terminal.encode_focus(*focused));
                 self.send(report.unwrap_or_default());
             }
@@ -117,10 +121,12 @@ impl Controller {
                 self.send(bytes);
             }
             SurfaceEvent::Selection(selected) => self.report_selection(*selected),
-            SurfaceEvent::Text(text) => {
-                if let Some(text) = self.input.borrow().text(text) {
-                    self.type_bytes(&session, text.as_bytes().to_vec());
-                }
+            SurfaceEvent::Text { text, key } => {
+                let bytes = session.read(|terminal| {
+                    let mut input = self.input.borrow_mut();
+                    input.committed(terminal, text, key.as_ref())
+                });
+                self.type_bytes(&session, bytes.unwrap_or_default());
             }
         }
     }
@@ -293,8 +299,11 @@ impl Controller {
 }
 
 impl InteractiveComponent for Controller {
-    fn claims_keystroke(&self, keystroke: &Keystroke, _cx: &App) -> bool {
-        self.input.borrow().intent(keystroke).is_some()
+    fn claims_keystroke(&self, keystroke: &Keystroke, cx: &App) -> bool {
+        let composing = self
+            .surface()
+            .is_some_and(|surface| surface.read(cx).composing().is_some());
+        self.input.borrow().claims(keystroke, composing)
     }
 
     fn takes_text(&self, _cx: &App) -> bool {
@@ -338,7 +347,7 @@ impl InteractiveComponent for Controller {
                 (self.emit)(Output::Resize { cols, rows });
             }
         }
-        window.handle_input(focus, ElementInputHandler::new(bounds, surface), cx);
+        window.handle_input(focus, TextInput::new(bounds, surface), cx);
     }
 }
 
