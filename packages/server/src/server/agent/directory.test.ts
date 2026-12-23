@@ -691,6 +691,47 @@ test("a batched scan lists what sorting the whole directory lists, from any curs
   }
 }, 60_000);
 
+test("a scan places a live agent by its live timestamp, once, on its side of the cursor", async () => {
+  const at = (seconds: number) => new Date(Date.parse(NOW) + seconds * 1000).toISOString();
+  const record = (id: string, seconds: number): StoredAgentRecord => ({
+    id,
+    provider: "codex",
+    cwd: home,
+    workspaceId: "open",
+    createdAt: NOW,
+    updatedAt: at(seconds),
+    lastStatus: "idle",
+    labels: {},
+  });
+  const resumed = record("resumed", 10);
+  for (const stored of [resumed, record("middle", 20), record("newest", 30)]) {
+    await storage.upsert(stored);
+  }
+  // Live state has moved on since it was stored, past every other agent.
+  const history = await historyDirectory({ live: [{ ...resumed, updatedAt: at(40) }] });
+  const sort: SortSpec<FetchAgentsSortKey>[] = [{ key: "updated_at", direction: "desc" }];
+  const pager = createFetchAgentsPager();
+  const scanAfter = async (cursor: ScanAgentsInput["cursor"]) => {
+    const scan = history.scan({
+      filter: { includeArchived: true },
+      sort,
+      cursor,
+      firstBatchSize: 1,
+    });
+    const listed = [];
+    for await (const batch of scan) listed.push(...batch);
+    return listed;
+  };
+
+  // `visible` is the suite's seeded agent, older than these three.
+  const all = await scanAfter(null);
+  expect(all.map((agent) => agent.id)).toEqual(["resumed", "newest", "middle", "visible"]);
+
+  const newest = (await all[1]!.load())!;
+  const older = await scanAfter(pager.decode(pager.encode(newest, sort), sort));
+  expect(older.map((agent) => agent.id)).toEqual(["middle", "visible"]);
+});
+
 test("a scan decodes a record only when it is loaded, and never a subagent it leaves out", async () => {
   const database = openDaemonDatabase({
     path: ":memory:",
