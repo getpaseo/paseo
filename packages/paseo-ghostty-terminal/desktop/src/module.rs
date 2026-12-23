@@ -141,9 +141,12 @@ impl NativeGhosttyTerminalSpec for GhosttyTerminalModule {
             SearchStep::Previous => FindStep::Previous,
         };
         let events = self.events.clone();
-        session.find(&query, step, move |report| {
+        let found = session.find(&query, step, move |report| {
             events.on_search_result(search_result(session_id.clone(), report));
         });
+        if let Err(error) = found {
+            failed("search", error);
+        }
     }
 
     fn clear_search(&self, session_id: String) {

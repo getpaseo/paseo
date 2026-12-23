@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use paseo_ghostty_vt::TerminalOptions;
@@ -17,8 +18,17 @@ const PATIENCE: Duration = Duration::from_secs(10);
 struct Finding {
     registry: Arc<SessionRegistry>,
     session: Arc<TerminalSession>,
-    sender: mpsc::Sender<FindReport>,
+    /// `None` once no further search is to be started.
+    sender: Option<mpsc::Sender<FindReport>>,
     reports: Receiver<FindReport>,
+}
+
+/// A search's thread waits for more to do, so it has to be told to stop, also
+/// by a test that fails.
+impl Drop for Finding {
+    fn drop(&mut self) {
+        self.session.end_find();
+    }
 }
 
 impl Finding {
@@ -31,16 +41,32 @@ impl Finding {
         Finding {
             registry,
             session,
-            sender,
+            sender: Some(sender),
             reports,
         }
     }
 
     fn find(&self, query: &str, step: FindStep) {
-        let sender = self.sender.clone();
-        self.session.find(query, step, move |report| {
-            let _ = sender.send(report);
-        });
+        let sender = self.sender.clone().expect("a fixture that still searches");
+        self.session
+            .find(query, step, move |report| {
+                let _ = sender.send(report);
+            })
+            .expect("a search");
+    }
+
+    /// The reports left once the search is over. The channel closes when no
+    /// search holds a sender, so nothing can follow them.
+    fn remaining(&mut self) -> Vec<FindReport> {
+        self.sender = None;
+        let mut reports = Vec::new();
+        loop {
+            match self.reports.recv_timeout(PATIENCE) {
+                Ok(report) => reports.push(report),
+                Err(RecvTimeoutError::Disconnected) => return reports,
+                Err(RecvTimeoutError::Timeout) => panic!("the search is still on"),
+            }
+        }
     }
 
     /// The next report that satisfies `wanted`.
@@ -179,48 +205,87 @@ fn output_follows_again_while_nothing_matches() {
 
 #[test]
 fn only_the_latest_query_is_reported_in_the_end() {
-    let finding = Finding::new("needle hay needle");
+    let mut finding = Finding::new("needle hay needle");
     for query in ["n", "ne", "needle", "h", "hay"] {
         finding.find(query, FindStep::Current);
     }
 
     finding.report(|report| report.query == "hay" && report.total == 1);
     assert_eq!(
-        finding.reports.recv_timeout(Duration::from_millis(200)),
-        Err(RecvTimeoutError::Timeout)
-    );
-    assert_eq!(
         highlighted(&finding.screen()),
         [(0, "hay".to_string(), true)]
     );
+    finding.session.end_find();
+    assert_eq!(finding.remaining(), []);
+}
+
+#[test]
+fn a_query_typed_again_before_the_search_answers_is_still_answered() {
+    let finding = Finding::new("needle");
+    finding.find("needle", FindStep::Current);
+    finding.at(0, 1);
+
+    // A replay keeps the search from looking while the query changes and back.
+    finding.session.replay_begin();
+    finding.find("need", FindStep::Current);
+    finding.find("needle", FindStep::Current);
+    finding.session.write(b"needle");
+    finding.session.replay_end();
+
+    finding.report(|report| report.query == "needle" && report.total == 1);
+}
+
+/// Rewrites the cursor's line until dropped.
+struct Writer {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start(session: Arc<TerminalSession>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                while !stop.load(Ordering::Relaxed) {
+                    session.write("\rhay".repeat(200).as_bytes());
+                }
+            }
+        });
+        Writer {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("the writer");
+        }
+    }
 }
 
 #[test]
 fn output_that_never_stops_does_not_starve_the_search() {
-    let finding = Finding::new("needle\r\n");
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = std::thread::spawn({
-        let session = finding.session.clone();
-        let stop = stop.clone();
-        move || {
-            while !stop.load(Ordering::Relaxed) {
-                session.write("hay needle\r\n".repeat(200).as_bytes());
-            }
-        }
-    });
+    let finding = Finding::new("needle\r\nneedle\r\n");
+    let _writer = Writer::start(finding.session.clone());
 
     finding.find("needle", FindStep::Current);
-    finding.report(|report| report.total > 0);
+    finding.at(1, 2);
+    // Only a step can move off the newest match.
     finding.find("needle", FindStep::Previous);
-    finding.report(|report| report.total > 0);
-    stop.store(true, Ordering::Relaxed);
-    writer.join().unwrap();
+    finding.at(0, 2);
 }
 
-/// Waits for the find thread to let go of the session.
-fn only_owners(session: &Arc<TerminalSession>, owners: usize) {
+/// Drops the fixture and waits for every find thread to let go of the session.
+fn released(finding: Finding) {
+    let session = Arc::downgrade(&finding.session);
+    drop(finding);
     let deadline = Instant::now() + PATIENCE;
-    while Arc::strong_count(session) > owners {
+    while session.upgrade().is_some() {
         assert!(
             Instant::now() < deadline,
             "the find thread is still running"
@@ -231,30 +296,30 @@ fn only_owners(session: &Arc<TerminalSession>, owners: usize) {
 
 #[test]
 fn ending_a_search_removes_its_highlights_and_its_thread() {
-    let finding = Finding::new("needle");
+    let mut finding = Finding::new("needle");
     finding.find("needle", FindStep::Current);
     finding.at(0, 1);
 
     finding.session.end_find();
 
     assert_eq!(finding.screen().matches, []);
-    // The registry and this test.
-    only_owners(&finding.session, 2);
     finding.session.write(b" needle");
-    assert_eq!(finding.reports.try_recv().ok(), None);
+    assert_eq!(finding.remaining(), []);
     // What was selected stays, as it does in the other terminals.
     assert_eq!(finding.session.selected_text().as_deref(), Some("needle"));
+    released(finding);
 }
 
 #[test]
 fn destroying_a_session_ends_its_search() {
-    let finding = Finding::new("needle");
+    let mut finding = Finding::new("needle");
     finding.find("needle", FindStep::Current);
     finding.at(0, 1);
 
     finding.registry.destroy("a");
 
-    only_owners(&finding.session, 1);
+    assert_eq!(finding.remaining(), []);
+    released(finding);
 }
 
 #[test]
@@ -264,12 +329,12 @@ fn a_replay_is_searched_once_it_ends() {
     finding.at(0, 1);
 
     finding.session.replay_begin();
+    // Wakes the search while the screen is still being rebuilt.
+    finding.find("needle", FindStep::Current);
     finding.session.write(b"needle needle needle");
-    assert_eq!(
-        finding.reports.recv_timeout(Duration::from_millis(200)),
-        Err(RecvTimeoutError::Timeout)
-    );
     finding.session.replay_end();
 
-    finding.report(|report| report.total == 3);
+    // The next report there is, so nothing was said of the half built screen.
+    let next = finding.report(|_| true);
+    assert_eq!(next.total, 3);
 }

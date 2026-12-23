@@ -406,9 +406,11 @@ fn outlines(
 fn find(registry: &SessionRegistry, query: &str, cx: &mut VisualTestContext) {
     let (sender, reports) = std::sync::mpsc::channel();
     let session = registry.get("a").unwrap();
-    session.find(query, FindStep::Current, move |report| {
-        let _ = sender.send(report);
-    });
+    session
+        .find(query, FindStep::Current, move |report| {
+            let _ = sender.send(report);
+        })
+        .expect("a search");
     while reports
         .recv_timeout(Duration::from_secs(10))
         .expect("a report")

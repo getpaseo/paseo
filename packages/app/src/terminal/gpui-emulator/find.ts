@@ -3,6 +3,7 @@ import type {
   TerminalFindResult,
 } from "../../components/terminal-emulator-contract";
 import type { SearchResult, TerminalAppShortcut } from "../../../../paseo-ghostty-terminal/src";
+import { findShortcut } from "../../pane-find/find-shortcut";
 import { getShortcutOs } from "../../utils/shortcut-platform";
 
 /** Which match to move to; "current" stays on the one already picked. */
@@ -30,8 +31,8 @@ const NOTHING_FOUND: TerminalFindResult = {
 
 /** Find's keystroke, which the view has to leave to the app. */
 export function findAppShortcut(): TerminalAppShortcut {
-  const isMac = getShortcutOs() === "mac";
-  return { code: "KeyF", shift: false, alt: false, ctrl: !isMac, meta: isMac };
+  const { code, ctrl, meta, shift, alt } = findShortcut({ isMac: getShortcutOs() === "mac" });
+  return { code, ctrl, meta, shift, alt };
 }
 
 /** The search of one native terminal, as the find bar drives it. */

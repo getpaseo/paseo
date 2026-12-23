@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, MutexGuard};
 use std::time::Duration;
 
-use paseo_ghostty_vt::{MatchSpan, SearchResults};
+use paseo_ghostty_vt::{Error, MatchSpan, SearchResults};
 
 use super::{lock, State, TerminalSession};
 
@@ -66,6 +66,9 @@ pub(super) struct Find {
     wake: Arc<Condvar>,
     report: Report,
     reported: Option<FindReport>,
+    /// The query has changed and has not been reported on. It is reported even
+    /// if what there is matches an earlier report.
+    unanswered: bool,
 }
 
 impl Find {
@@ -98,21 +101,15 @@ impl TerminalSession {
         query: &str,
         step: FindStep,
         report: impl Fn(FindReport) + Send + 'static,
-    ) {
+    ) -> Result<(), Error> {
         let mut state = lock(&self.state);
         let State { terminal, find, .. } = &mut *state;
         let Some(terminal) = terminal.as_mut() else {
-            return;
+            return Ok(());
         };
         let changed = find.as_ref().is_none_or(|find| find.query != query);
         if changed {
-            if let Err(error) = terminal.search().set_query(query) {
-                rn_gpui_module::log_error(
-                    "NativeGhosttyTerminal.search",
-                    &rn_gpui_module::ModuleError::new(error.to_string()),
-                );
-                return;
-            }
+            terminal.search().set_query(query)?;
         }
         let new_thread = find.is_none();
         let find = find.get_or_insert_with(|| Find {
@@ -122,11 +119,13 @@ impl TerminalSession {
             wake: Arc::default(),
             report: Box::new(|_| {}),
             reported: None,
+            unanswered: true,
         });
         find.report = Box::new(report);
         if changed {
             find.query = query.to_owned();
             find.moves = VecDeque::from([Move::Older]);
+            find.unanswered = true;
         } else {
             match step {
                 FindStep::Current => {}
@@ -146,6 +145,7 @@ impl TerminalSession {
                 .spawn(move || session.search_until_ended(&wake))
                 .expect("spawning the find thread");
         }
+        Ok(())
     }
 
     /// Forgets the query and its matches. What is selected stays.
@@ -175,20 +175,20 @@ impl TerminalSession {
             terminal.search().results();
             drop(state);
 
-            // The rest of the scrollback, letting others in between steps.
-            loop {
+            // The rest of the scrollback, letting others in between steps. The
+            // lock is kept from the last step to the report, so that the query
+            // reported on is the one that was searched to the end.
+            let mut state = loop {
                 let mut state = lock(&self.state);
                 let Some((terminal, _)) = state.search(wake) else {
                     return;
                 };
                 if !terminal.search().advance() {
-                    break;
+                    break state;
                 }
                 drop(state);
                 std::thread::yield_now();
-            }
-
-            let mut state = lock(&self.state);
+            };
             if !state.publish_find(wake) {
                 return;
             }
@@ -256,7 +256,7 @@ impl State {
         }
         let results = terminal.search().results();
         let report = describe(&find.query, &results, terminal.cols(), terminal.rows());
-        let news = find.reported.as_ref() != Some(&report);
+        let news = std::mem::take(&mut find.unanswered) || find.reported.as_ref() != Some(&report);
         if news {
             (find.report)(report.clone());
             find.reported = Some(report);
