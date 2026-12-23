@@ -6,6 +6,8 @@ import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachm
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import { selectedFileFromWebFile, type SelectedFile } from "@/attachments/selected-file";
+import { FileUploadTooLargeError } from "@/attachments/upload-limit";
+import { MAX_RELAY_UPLOAD_BYTES } from "@getpaseo/protocol/upload-limits";
 import type {
   AgentAttachment,
   ForgeSearchItem,
@@ -208,7 +210,7 @@ function createFakeSendClient(
   return {
     calls,
     uploadCalls,
-    maxUploadBytes: null,
+    crossesRelay: false,
     getLastServerInfoMessage: () => ({
       features: { uploadedImageAttachments: options.uploadedImageAttachments ?? true },
     }),
@@ -1424,10 +1426,11 @@ describe("findForgeItemByOption / isAttachmentSelectedForForgeItem", () => {
   });
 });
 
-const RELAY_MAX_BYTES = 50 * 1024 * 1024;
-
-function oversizedWebFile(): SelectedFile {
-  return selectedFileFromWebFile(new File([new Uint8Array(RELAY_MAX_BYTES + 1)], "video.mp4"));
+/** A web file that reports a size over the relay limit without holding those bytes. */
+function oversizedWebFile(): File {
+  const file = new File([new Uint8Array([1])], "video.mp4");
+  Object.defineProperty(file, "size", { value: MAX_RELAY_UPLOAD_BYTES + 1 });
+  return file;
 }
 
 describe("file upload preparation", () => {
@@ -1445,7 +1448,7 @@ describe("file upload preparation", () => {
     const sent: string[] = [];
     const upload = uploadFileAttachments({
       client: {
-        maxUploadBytes: null,
+        crossesRelay: false,
         uploadFile: async (file) => {
           sent.push(file.fileName);
           expect(file.bytes).toEqual(new Uint8Array([1, 2]));
@@ -1489,10 +1492,12 @@ describe("file upload preparation", () => {
           throw new Error("read failed");
         },
       };
+      const oversized = oversizedWebFile();
+      const load = vi.spyOn(oversized, "arrayBuffer");
       await expect(
         uploadFileAttachments({
           client: {
-            maxUploadBytes: RELAY_MAX_BYTES,
+            crossesRelay: true,
             uploadFile: async () => {
               sends++;
               throw new Error("unexpected send");
@@ -1500,15 +1505,11 @@ describe("file upload preparation", () => {
           },
           files: [
             selectedFileFromWebFile(new File([new Uint8Array([1])], "valid.bin")),
-            failure === "oversized" ? oversizedWebFile() : unreadable,
+            failure === "oversized" ? selectedFileFromWebFile(oversized) : unreadable,
           ],
         }),
-      ).rejects.toThrow(
-        failure === "unreadable"
-          ? "read failed"
-          : "video.mp4 is too large. Uploads over the relay are limited to 50MB. " +
-              "Use a direct or Tailscale connection for larger files.",
-      );
+      ).rejects.toThrow(failure === "unreadable" ? "read failed" : FileUploadTooLargeError);
+      expect(load).not.toHaveBeenCalled();
       expect(sends).toBe(0);
     },
   );
@@ -1516,9 +1517,13 @@ describe("file upload preparation", () => {
   it("uploads a file over 50 MB when the connection has no upload limit", async () => {
     const client = createFakeSendClient();
 
-    const attachments = await uploadFileAttachments({ client, files: [oversizedWebFile()] });
+    const video = new File([new Uint8Array(MAX_RELAY_UPLOAD_BYTES + 1)], "video.mp4");
+    const attachments = await uploadFileAttachments({
+      client,
+      files: [selectedFileFromWebFile(video)],
+    });
 
     expect(attachments).toHaveLength(1);
-    expect(client.uploadCalls[0]?.bytes.byteLength).toBe(RELAY_MAX_BYTES + 1);
+    expect(client.uploadCalls[0]?.bytes.byteLength).toBe(MAX_RELAY_UPLOAD_BYTES + 1);
   });
 });

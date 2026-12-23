@@ -5,7 +5,7 @@
 import type { Ref } from "react";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
 import type { InlinePathTarget } from "@/assistant-file-links";
-import type { TerminalFile } from "../terminal/file-paste";
+import type { SelectedFile } from "@/attachments/selected-file";
 import type { TerminalCharacterWidths } from "../terminal/character-widths";
 import type { PendingTerminalModifiers, TerminalDataInput } from "../utils/terminal-keys";
 import type { TerminalRendererReadyChange } from "../utils/terminal-renderer-readiness";
@@ -127,5 +127,5 @@ export interface TerminalEmulatorProps {
   pendingModifiers?: PendingTerminalModifiers;
   focusRequestToken?: number;
   resizeRequestToken?: number;
-  onFilePaste?: (file: Promise<TerminalFile | null>) => void;
+  onFilePaste?: (file: Promise<SelectedFile | null>) => void;
 }

@@ -1,7 +1,7 @@
 import { page, userEvent } from "@vitest/browser/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
-import type { TerminalFile } from "../file-paste";
+import type { SelectedFile } from "@/attachments/selected-file";
 import {
   encodeTerminalOutput,
   TerminalEmulatorRuntime,
@@ -47,7 +47,7 @@ interface MountedTerminal {
   inputModeChanges: TerminalInputModeState[];
   openedUrls: string[];
   clipboard: FakeClipboard;
-  filePastes: Promise<TerminalFile | null>[];
+  filePastes: Promise<SelectedFile | null>[];
 }
 
 class FakeClipboard implements TerminalClipboard {
@@ -156,7 +156,7 @@ function createTerminalHost(input: CreateTerminalHostInput): MountedTerminal {
   const inputModeChanges: TerminalInputModeState[] = [];
   const openedUrls: string[] = [];
   const clipboard = new FakeClipboard();
-  const filePastes: Promise<TerminalFile | null>[] = [];
+  const filePastes: Promise<SelectedFile | null>[] = [];
   const runtime = new TerminalEmulatorRuntime(
     input.isMac === undefined ? undefined : { isMac: input.isMac },
     clipboard,
@@ -538,11 +538,9 @@ describe("terminal emulator runtime in a real browser", () => {
     dispatchTerminalKey({ host: mounted.host, key: "v", ctrlKey: true });
 
     expect(mounted.filePastes).toHaveLength(1);
-    await expect(mounted.filePastes[0]).resolves.toEqual({
-      fileName: "clipboard.jpg",
-      mimeType: "image/jpeg",
-      bytes: new Uint8Array([1, 2, 3]),
-    });
+    const file = await mounted.filePastes[0];
+    expect(file).toMatchObject({ fileName: "clipboard.jpg", mimeType: "image/jpeg" });
+    await expect(file?.readBytes(null)).resolves.toEqual(new Uint8Array([1, 2, 3]));
     expect(mounted.inputs).toEqual([]);
   });
 
@@ -561,11 +559,9 @@ describe("terminal emulator runtime in a real browser", () => {
 
     expect(event.defaultPrevented).toBe(true);
     expect(mounted.filePastes).toHaveLength(1);
-    await expect(mounted.filePastes[0]).resolves.toEqual({
-      fileName: "shot.png",
-      mimeType: "image/png",
-      bytes: new Uint8Array([1, 2, 3]),
-    });
+    const file = await mounted.filePastes[0];
+    expect(file).toMatchObject({ fileName: "shot.png", mimeType: "image/png" });
+    await expect(file?.readBytes(null)).resolves.toEqual(new Uint8Array([1, 2, 3]));
     await nextFrame();
     expect(mounted.inputs).toEqual([]);
   });

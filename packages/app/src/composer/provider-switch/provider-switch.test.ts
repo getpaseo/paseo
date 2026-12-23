@@ -153,7 +153,7 @@ describe("app provider switching integration", () => {
       client: {
         sendAgentMessage,
         switchAgentProvider,
-        maxUploadBytes: null,
+        crossesRelay: false,
         uploadFile: vi.fn(),
         getLastServerInfoMessage: () => null,
       },
@@ -199,7 +199,7 @@ describe("app provider switching integration", () => {
         client: {
           sendAgentMessage,
           switchAgentProvider,
-          maxUploadBytes: null,
+          crossesRelay: false,
           uploadFile: vi.fn(),
           getLastServerInfoMessage: () => null,
         },
@@ -224,7 +224,7 @@ describe("app provider switching integration", () => {
         client: {
           sendAgentMessage,
           switchAgentProvider,
-          maxUploadBytes: null,
+          crossesRelay: false,
           uploadFile: vi.fn(),
           getLastServerInfoMessage: () => null,
         },

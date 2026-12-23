@@ -663,7 +663,7 @@ export interface SessionOptions {
   onBinaryMessage?: (frame: Uint8Array) => void;
   onBinaryMessageToSource?: (source: object, frame: Uint8Array) => Promise<void>;
   getTransportBufferedAmount?: (source?: object) => number | null;
-  getMaxUploadBytes?: (source: object) => number | null;
+  sourceCrossesRelay?: (source: object) => boolean;
   getConnectedHostBufferedAmount?: () => number | null;
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
   publishWorkspaceArchiveUpdates?: (workspaceIds: Iterable<string>) => Promise<void>;
@@ -1175,7 +1175,7 @@ export class Session {
       onBinaryMessage,
       onBinaryMessageToSource,
       getTransportBufferedAmount,
-      getMaxUploadBytes,
+      sourceCrossesRelay,
       onLifecycleIntent,
       onWorkspaceRecovered,
       publishScriptStatusUpdate,
@@ -1305,7 +1305,7 @@ export class Session {
         isFilePathAllowed: (cwd, relPath) =>
           !this.authorization.hasScope() ||
           this.scopeResolver.allowsCwdAndOptionalRelative(cwd, relPath),
-        maxUploadBytes: (source) => getMaxUploadBytes?.(source) ?? null,
+        crossesRelay: (source) => sourceCrossesRelay?.(source) ?? false,
       },
       downloadTokenStore,
       paseoHome,

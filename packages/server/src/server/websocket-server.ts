@@ -113,7 +113,6 @@ import {
   PluginFrameOpcode,
 } from "@getpaseo/protocol/binary-frames/index";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
-import { MAX_RELAY_UPLOAD_BYTES } from "@getpaseo/protocol/upload-limits";
 import { MAX_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import {
   safeParseSkippingUnknownVariants,
@@ -773,7 +772,7 @@ interface SocketSessionOptions {
   onBinaryMessage?: (frame: Uint8Array) => void;
   onBinaryMessageToSource?: (source: object, frame: Uint8Array) => Promise<void>;
   getTransportBufferedAmount?: (source?: object) => number | null;
-  getMaxUploadBytes?: (source: object) => number | null;
+  sourceCrossesRelay?: (source: object) => boolean;
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
   hubExecutionAgents?: HubExecutionAgents;
   hubRelationships?: HubRelationshipManagement;
@@ -2397,8 +2396,7 @@ export class VoiceAssistantWebSocketServer {
         }
         await this.sendBinaryToClientAndWait(source as WebSocketLike, frame);
       },
-      getMaxUploadBytes: (source) =>
-        this.socketCrossesRelay(source as WebSocketLike) ? MAX_RELAY_UPLOAD_BYTES : null,
+      sourceCrossesRelay: (source) => this.socketCrossesRelay(source as WebSocketLike),
       getTransportBufferedAmount: (source) => {
         if (!connection) {
           return null;
@@ -2511,7 +2509,7 @@ export class VoiceAssistantWebSocketServer {
       onBinaryMessage: options.onBinaryMessage,
       onBinaryMessageToSource: options.onBinaryMessageToSource,
       getTransportBufferedAmount: options.getTransportBufferedAmount,
-      getMaxUploadBytes: options.getMaxUploadBytes,
+      sourceCrossesRelay: options.sourceCrossesRelay,
       onLifecycleIntent: options.onLifecycleIntent,
       logger: options.connectionLogger.child({ module: "session" }),
       publishWorkspaceArchiveUpdates: (workspaceIds) => this.publishWorkspaceUpdates(workspaceIds),

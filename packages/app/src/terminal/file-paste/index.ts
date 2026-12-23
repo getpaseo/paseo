@@ -1,7 +1,8 @@
+import type { SelectedFile } from "@/attachments/selected-file";
 import { assertWithinUploadLimit, type UploadLimit } from "@/attachments/upload-limit";
 import { prepareTerminalPath } from "../drop/terminal-path";
 
-/** File bytes from a paste or drop gesture, before they become a file on the host. */
+/** The bytes of a paste or drop gesture, ready to become a file on the host. */
 export interface TerminalFile {
   fileName: string;
   mimeType: string;
@@ -36,7 +37,7 @@ export class TerminalFilePasteQueue {
   constructor(private readonly events: TerminalFilePasteEvents) {}
 
   /** Queues a gesture. `file` resolves to null when the gesture carried no file. */
-  add(file: Promise<TerminalFile | null>, target: TerminalFilePasteTarget): void {
+  add(file: Promise<SelectedFile | null>, target: TerminalFilePasteTarget): void {
     const generation = this.generation;
     this.pending += 1;
     this.tail = this.tail.then(() => this.paste(file, target, generation));
@@ -54,19 +55,26 @@ export class TerminalFilePasteQueue {
   }
 
   private async paste(
-    read: Promise<TerminalFile | null>,
+    gesture: Promise<SelectedFile | null>,
     target: TerminalFilePasteTarget,
     generation: number,
   ): Promise<void> {
     const isCurrent = () => generation === this.generation;
     try {
-      const file = await read;
+      const file = await gesture;
       if (!file || !isCurrent()) {
         return;
       }
-      assertWithinUploadLimit(file.fileName, file.bytes.byteLength, target.uploadLimit);
+      const bytes = await file.readBytes(target.uploadLimit);
+      if (!isCurrent()) {
+        return;
+      }
       this.setUploading(true);
-      const path = await target.upload({ ...file, fileName: toShellSafeFileName(file.fileName) });
+      const path = await target.upload({
+        fileName: toShellSafeFileName(file.fileName),
+        mimeType: file.mimeType,
+        bytes,
+      });
       if (isCurrent()) {
         target.paste(`${prepareTerminalPath(path)} `);
         this.events.onUploaded();
@@ -97,25 +105,24 @@ function toShellSafeFileName(fileName: string): string {
   return fileName.replace(/[^\w.-]/g, "_");
 }
 
-export async function readTerminalFile(file: File): Promise<TerminalFile> {
-  return {
-    fileName: file.name,
-    mimeType: file.type,
-    bytes: new Uint8Array(await file.arrayBuffer()),
-  };
-}
-
-export function terminalFileFromBase64(input: {
+export function selectedFileFromBase64(input: {
   fileName: string;
   mimeType: string;
   data: string;
-}): TerminalFile {
-  const binary = atob(input.data);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return { fileName: input.fileName, mimeType: input.mimeType, bytes };
+}): SelectedFile {
+  return {
+    fileName: input.fileName,
+    mimeType: input.mimeType,
+    readBytes: async (limit) => {
+      const binary = atob(input.data);
+      assertWithinUploadLimit(input.fileName, binary.length, limit);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      return bytes;
+    },
+  };
 }
 
 /** File extension for a clipboard image, which arrives as bytes with only a MIME type. */

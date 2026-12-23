@@ -56,7 +56,7 @@ export interface AttachmentPersister {
 }
 
 export interface ComposerSendClient {
-  maxUploadBytes: number | null;
+  crossesRelay: boolean;
   sendAgentMessage: (
     agentId: string,
     text: string,
@@ -142,7 +142,7 @@ export async function pickAndPersistImages(input: {
 }
 
 export async function uploadFileAttachments(input: {
-  client: Pick<ComposerSendClient, "uploadFile" | "maxUploadBytes">;
+  client: Pick<ComposerSendClient, "uploadFile" | "crossesRelay">;
   files: SelectedFile[];
 }): Promise<Extract<ComposerAttachment, { kind: "file" }>[]> {
   const result: Extract<ComposerAttachment, { kind: "file" }>[] = [];

@@ -1,9 +1,11 @@
 import { getMimeTypeFromPath } from "@/attachments/file-types";
-import { readDesktopFileBytes } from "@/attachments/selected-file";
-import type { UploadLimit } from "@/attachments/upload-limit";
+import {
+  readDesktopFileBytes,
+  selectedFileFromWebFile,
+  type SelectedFile,
+} from "@/attachments/selected-file";
 import type { DroppedItem } from "@/components/file-drop/types";
 import type { DesktopHostBridge } from "@/desktop/host";
-import { readTerminalFile, type TerminalFile } from "../file-paste";
 
 function getLegacyFilePath(file: File): string | null {
   const path = Reflect.get(file, "path");
@@ -30,18 +32,18 @@ function fileNameFromPath(path: string): string {
   return path.split(/[/\\]/).findLast((segment) => segment.length > 0) ?? path;
 }
 
-async function readDesktopFile(path: string, limit: UploadLimit | null): Promise<TerminalFile> {
+function selectedDesktopFile(path: string): SelectedFile {
   return {
     fileName: fileNameFromPath(path),
     mimeType: getMimeTypeFromPath(path),
-    bytes: await readDesktopFileBytes(path, limit),
+    readBytes: (limit) => readDesktopFileBytes(path, limit),
   };
 }
 
 /** How a dropped item reaches the terminal. */
 export type TerminalDropDelivery =
   | { kind: "path"; path: string }
-  | { kind: "upload"; read: () => Promise<TerminalFile> };
+  | { kind: "upload"; file: SelectedFile };
 
 /**
  * A dropped file pastes its own path only when the host is the machine the file
@@ -50,15 +52,15 @@ export type TerminalDropDelivery =
  */
 export function routeTerminalDrop(
   item: DroppedItem,
-  input: { hostIsLocal: boolean; bridge: DesktopHostBridge | null; limit: UploadLimit | null },
+  input: { hostIsLocal: boolean; bridge: DesktopHostBridge | null },
 ): TerminalDropDelivery {
   if (item.kind === "desktop-path") {
     return input.hostIsLocal
       ? { kind: "path", path: item.path }
-      : { kind: "upload", read: () => readDesktopFile(item.path, input.limit) };
+      : { kind: "upload", file: selectedDesktopFile(item.path) };
   }
   const clientPath = input.hostIsLocal ? getClientFilePath(item.file, input.bridge) : null;
   return clientPath
     ? { kind: "path", path: clientPath }
-    : { kind: "upload", read: () => readTerminalFile(item.file) };
+    : { kind: "upload", file: selectedFileFromWebFile(item.file) };
 }

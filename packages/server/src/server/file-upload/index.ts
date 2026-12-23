@@ -6,7 +6,7 @@ import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import type { UploadedFileAttachment, UploadedImage } from "@getpaseo/protocol/messages";
-import { MAX_UPLOADED_IMAGE_BYTES } from "@getpaseo/protocol/upload-limits";
+import { MAX_RELAY_UPLOAD_BYTES, MAX_UPLOADED_IMAGE_BYTES } from "@getpaseo/protocol/upload-limits";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
 
 const READ_UPLOAD_OPEN_FLAGS =
@@ -114,7 +114,7 @@ interface PendingUpload {
   fileName: string;
   mimeType: string;
   size: number;
-  maxBytes: number | null;
+  crossesRelay: boolean;
   path: string;
   receivedBytes: number;
   started: boolean;
@@ -137,12 +137,12 @@ export class FileUploadStore {
       options.staleUploadTimeoutMs ?? FileUploadStore.defaultStaleUploadTimeoutMs;
   }
 
-  /** `maxBytes` is the limit of the connection carrying the upload; null when it has none. */
+  /** `crossesRelay` says the upload's bytes cross the relay, which limits its size. */
   beginUpload(
     request: FileUploadRequest,
     source: object = this.defaultSource,
     finished: (response: FileUploadResponse | null) => void = () => {},
-    maxBytes: number | null = null,
+    crossesRelay = false,
   ): () => Promise<void> {
     const existingUpload = this.pending.get(source)?.get(request.requestId);
     if (existingUpload) void this.cancel(existingUpload).catch(() => {});
@@ -158,7 +158,7 @@ export class FileUploadStore {
       fileName,
       mimeType: request.mimeType,
       size: request.size,
-      maxBytes,
+      crossesRelay,
       path: join(uploadDir, fileName),
       receivedBytes: 0,
       started: false,
@@ -223,9 +223,9 @@ export class FileUploadStore {
   private async startWriting(upload: PendingUpload): Promise<void> {
     if (upload.started) throw new Error("Upload begin frame repeated.");
     // Chunks may not exceed the declared size, so checking it here bounds the whole upload.
-    if (upload.maxBytes !== null && upload.size > upload.maxBytes) {
+    if (upload.crossesRelay && upload.size > MAX_RELAY_UPLOAD_BYTES) {
       throw new Error(
-        `Uploads over the relay are limited to ${upload.maxBytes / (1024 * 1024)}MB. ` +
+        `Uploads over the relay are limited to ${MAX_RELAY_UPLOAD_BYTES / (1024 * 1024)}MB. ` +
           "Use a direct or Tailscale connection for larger files.",
       );
     }

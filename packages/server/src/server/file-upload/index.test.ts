@@ -115,7 +115,7 @@ describe("file uploads", () => {
     expect(readFileSync(file!.path, "utf8")).toBe("hello world");
   });
 
-  it("rejects an upload over the connection's limit before writing it", async () => {
+  it("rejects an oversized relay upload before writing it", async () => {
     const paseoHome = makePaseoHome();
     const uploads = new FileUploadStore({ paseoHome });
 
@@ -130,7 +130,7 @@ describe("file uploads", () => {
       },
       undefined,
       undefined,
-      MAX_RELAY_UPLOAD_BYTES,
+      true,
     );
 
     await expect(uploads.receiveFrame(uploadBegins("req-limit"))).resolves.toEqual({

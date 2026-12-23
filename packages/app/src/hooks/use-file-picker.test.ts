@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { UploadLimit } from "@/attachments/upload-limit";
+import { FileUploadTooLargeError, type UploadLimit } from "@/attachments/upload-limit";
 import { type PickedFileAccess, selectedFileFromPickerAsset } from "./use-file-picker";
 
-const LIMIT = 50 * 1024 * 1024;
+const LIMIT = 1024;
 const RELAY_LIMIT: UploadLimit = { reason: "relay", maxBytes: LIMIT };
-const RELAY_MESSAGE =
-  "video.mp4 is too large. Uploads over the relay are limited to 50MB. " +
-  "Use a direct or Tailscale connection for larger files.";
 
 function fakeFiles(cachedSize: number): PickedFileAccess & { reads: string[] } {
   const reads: string[] = [];
@@ -37,7 +34,7 @@ describe("native document picker files", () => {
     const files = fakeFiles(0);
 
     await expect(pick({ size: LIMIT + 1, files }).readBytes(RELAY_LIMIT)).rejects.toThrow(
-      RELAY_MESSAGE,
+      FileUploadTooLargeError,
     );
     expect(files.reads).toEqual([]);
   });
@@ -47,7 +44,9 @@ describe("native document picker files", () => {
     async (size) => {
       const files = fakeFiles(LIMIT + 1);
 
-      await expect(pick({ size, files }).readBytes(RELAY_LIMIT)).rejects.toThrow(RELAY_MESSAGE);
+      await expect(pick({ size, files }).readBytes(RELAY_LIMIT)).rejects.toThrow(
+        FileUploadTooLargeError,
+      );
       expect(files.reads).toEqual([]);
     },
   );
@@ -73,7 +72,7 @@ describe("native document picker files", () => {
   it("reads a pick over 50 MB when the connection has no upload limit", async () => {
     const files = fakeFiles(0);
 
-    await expect(pick({ size: LIMIT + 1, files }).readBytes(null)).resolves.toEqual(
+    await expect(pick({ size: 50 * 1024 * 1024 + 1, files }).readBytes(null)).resolves.toEqual(
       new Uint8Array([1, 2, 3]),
     );
     expect(files.reads).toEqual(["file:///cache/video.mp4"]);

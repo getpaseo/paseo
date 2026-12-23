@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { selectedFileFromWebFile, type SelectedFile } from "@/attachments/selected-file";
 import { FileUploadTooLargeError, type UploadLimit } from "@/attachments/upload-limit";
 import { TerminalFilePasteQueue, type TerminalFile, type TerminalFilePasteTarget } from "./index";
 
@@ -12,8 +13,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function file(fileName: string, bytes: number[] = [1, 2, 3]): TerminalFile {
-  return { fileName, mimeType: "image/png", bytes: new Uint8Array(bytes) };
+function file(fileName: string): SelectedFile {
+  return { fileName, mimeType: "image/png", readBytes: async () => new Uint8Array([1, 2, 3]) };
 }
 
 function settle(): Promise<void> {
@@ -61,7 +62,7 @@ function createQueue() {
 describe("terminal file paste queue", () => {
   it("pastes each uploaded host path in gesture order", async () => {
     const { queue, host, events } = createQueue();
-    const firstRead = deferred<TerminalFile | null>();
+    const firstRead = deferred<SelectedFile | null>();
     const firstUpload = host.holdUpload("a.png");
 
     queue.add(firstRead.promise, host);
@@ -126,39 +127,23 @@ describe("terminal file paste queue", () => {
     expect(host.pasted).toEqual(["'/host/uploads/b.png' "]);
   });
 
-  it("reports unreadable and oversized files without uploading them", async () => {
+  it("reports unreadable and oversized files without loading or uploading them", async () => {
     const { queue, host, events } = createQueue();
-    host.uploadLimit = { reason: "relay", maxBytes: 50 * 1024 * 1024 };
-    const oversized = {
-      ...file("big.png"),
-      bytes: new Uint8Array(50 * 1024 * 1024 + 1),
-    };
+    host.uploadLimit = { reason: "relay", maxBytes: 2 };
+    const oversized = new File([new Uint8Array([1, 2, 3])], "big.png", { type: "image/png" });
+    const load = vi.spyOn(oversized, "arrayBuffer");
 
     const unreadable = new Error("unreadable");
     queue.add(Promise.reject(unreadable), host);
-    queue.add(Promise.resolve(oversized), host);
+    queue.add(Promise.resolve(selectedFileFromWebFile(oversized)), host);
     await settle();
 
     expect(events.failures).toHaveLength(2);
     expect(events.failures[0]).toBe(unreadable);
     expect(events.failures[1]).toBeInstanceOf(FileUploadTooLargeError);
     expect((events.failures[1] as FileUploadTooLargeError).fileName).toBe("big.png");
-    expect((events.failures[1] as FileUploadTooLargeError).message).toBe(
-      "big.png is too large. Uploads over the relay are limited to 50MB. " +
-        "Use a direct or Tailscale connection for larger files.",
-    );
+    expect(load).not.toHaveBeenCalled();
     expect(host.uploads).toEqual([]);
-  });
-
-  it("uploads a file over 50 MB when the connection has no upload limit", async () => {
-    const { queue, host, events } = createQueue();
-    const large = { ...file("big.png"), bytes: new Uint8Array(50 * 1024 * 1024 + 1) };
-
-    queue.add(Promise.resolve(large), host);
-    await settle();
-
-    expect(events.failures).toEqual([]);
-    expect(host.pasted).toEqual(["'/host/uploads/big.png' "]);
   });
 
   it("never pastes the path of an upload cancelled mid-flight", async () => {

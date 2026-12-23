@@ -663,8 +663,8 @@ async function waitForCapturedLog(
       clients.push(direct);
       await relayed.connect();
       await direct.connect();
-      expect(relayed.maxUploadBytes).toBe(MAX_RELAY_UPLOAD_BYTES);
-      expect(direct.maxUploadBytes).toBeNull();
+      expect(relayed.crossesRelay).toBe(true);
+      expect(direct.crossesRelay).toBe(false);
 
       const oversized = {
         fileName: "recording.bin",

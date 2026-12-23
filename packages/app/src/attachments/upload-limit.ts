@@ -1,4 +1,4 @@
-import { MAX_UPLOADED_IMAGE_BYTES } from "@getpaseo/protocol/upload-limits";
+import { MAX_RELAY_UPLOAD_BYTES, MAX_UPLOADED_IMAGE_BYTES } from "@getpaseo/protocol/upload-limits";
 import { i18n } from "@/i18n/i18next";
 
 /** A cap on an upload. The reason picks the message, because the way around it differs. */
@@ -14,9 +14,8 @@ export const IMAGE_UPLOAD_LIMIT: UploadLimit = {
 };
 
 /** The cap on a file upload through this client; null when its connection has none. */
-export function fileUploadLimit(client: { maxUploadBytes: number | null }): UploadLimit | null {
-  if (client.maxUploadBytes === null) return null;
-  return { reason: "relay", maxBytes: client.maxUploadBytes };
+export function fileUploadLimit(client: { crossesRelay: boolean }): UploadLimit | null {
+  return client.crossesRelay ? { reason: "relay", maxBytes: MAX_RELAY_UPLOAD_BYTES } : null;
 }
 
 export function formatFileTooLargeMessage(fileName: string, limit: UploadLimit): string {

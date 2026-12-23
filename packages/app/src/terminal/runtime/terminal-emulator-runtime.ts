@@ -38,7 +38,8 @@ import type {
 import { isFindShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
 import { isMacUserAgent } from "@/utils/mac-user-agent";
 import { resolveTerminalFontFamily, resolveTerminalFontSize } from "./terminal-font";
-import { imageExtension, readTerminalFile, type TerminalFile } from "../file-paste";
+import { selectedFileFromWebFile, type SelectedFile } from "@/attachments/selected-file";
+import { imageExtension } from "../file-paste";
 
 const FIND_HIGHLIGHT_LIMIT = 20_000;
 
@@ -68,7 +69,7 @@ export interface TerminalEmulatorRuntimeCallbacks {
   ) => Promise<void> | void;
   onInputModeChange?: (state: TerminalInputModeState) => Promise<void> | void;
   /** A paste gesture that can carry a file; resolves to null when it carried none. */
-  onFilePaste?: (file: Promise<TerminalFile | null>) => void;
+  onFilePaste?: (file: Promise<SelectedFile | null>) => void;
 }
 
 export interface TerminalResizeRequest {
@@ -187,16 +188,13 @@ const browserClipboard: TerminalClipboard = {
   writeText: (text) => getBrowserClipboard()?.writeText(text) ?? rejectUnavailableClipboard(),
 };
 
-async function readClipboardImage(clipboard: TerminalClipboard): Promise<TerminalFile | null> {
+async function readClipboardImage(clipboard: TerminalClipboard): Promise<SelectedFile | null> {
   for (const item of await clipboard.read()) {
     const mimeType = item.types.find((type) => type.startsWith("image/"));
     if (mimeType) {
       const blob = await item.getType(mimeType);
-      return {
-        fileName: `clipboard.${imageExtension(mimeType)}`,
-        mimeType,
-        bytes: new Uint8Array(await blob.arrayBuffer()),
-      };
+      const fileName = `clipboard.${imageExtension(mimeType)}`;
+      return selectedFileFromWebFile(new File([blob], fileName, { type: mimeType }));
     }
   }
   return null;
@@ -764,7 +762,7 @@ export class TerminalEmulatorRuntime {
       }
       event.preventDefault();
       event.stopPropagation();
-      onFilePaste(readTerminalFile(file));
+      onFilePaste(Promise.resolve(selectedFileFromWebFile(file)));
     };
     input.host.addEventListener("paste", filePasteHandler, true);
 

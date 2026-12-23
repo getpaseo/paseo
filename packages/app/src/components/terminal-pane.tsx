@@ -47,12 +47,9 @@ import {
   type TerminalVirtualKeyboardControl,
 } from "@/terminal/runtime/terminal-virtual-keyboard";
 import { encodeTerminalPaste, pasteTerminalClipboard } from "@/terminal/runtime/terminal-paste";
-import {
-  TerminalFilePasteQueue,
-  terminalFileFromBase64,
-  type TerminalFile,
-} from "@/terminal/file-paste";
+import { TerminalFilePasteQueue, selectedFileFromBase64 } from "@/terminal/file-paste";
 import { useToast } from "@/contexts/toast-context";
+import type { SelectedFile } from "@/attachments/selected-file";
 import { fileUploadLimit } from "@/attachments/upload-limit";
 import type { DismissToast } from "@/components/toast-host";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
@@ -145,12 +142,12 @@ type PendingTerminalInput =
       input: TerminalKeyInput;
     };
 
-async function readNativeClipboardImage(): Promise<TerminalFile | null> {
+async function readNativeClipboardImage(): Promise<SelectedFile | null> {
   const image = await Clipboard.getImageAsync({ format: "png" });
   if (!image) {
     return null;
   }
-  return terminalFileFromBase64({
+  return selectedFileFromBase64({
     fileName: "clipboard.png",
     mimeType: "image/png",
     data: image.data.slice(image.data.indexOf(",") + 1),
@@ -953,7 +950,7 @@ export function TerminalPane({
     }
   });
 
-  const handleFilePaste = useStableEvent((file: Promise<TerminalFile | null>) => {
+  const handleFilePaste = useStableEvent((file: Promise<SelectedFile | null>) => {
     filePastes.add(file, {
       upload: async (upload) => {
         if (!client || !isConnected) {
@@ -974,12 +971,11 @@ export function TerminalPane({
     const bridge = getDesktopHost();
     const paths: string[] = [];
     for (const item of items) {
-      const limit = client ? fileUploadLimit(client) : null;
-      const delivery = routeTerminalDrop(item, { hostIsLocal: isLocalHost, bridge, limit });
+      const delivery = routeTerminalDrop(item, { hostIsLocal: isLocalHost, bridge });
       if (delivery.kind === "path") {
         paths.push(delivery.path);
       } else {
-        handleFilePaste(delivery.read());
+        handleFilePaste(Promise.resolve(delivery.file));
       }
     }
     if (paths.length > 0) {

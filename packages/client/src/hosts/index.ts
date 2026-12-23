@@ -119,8 +119,8 @@ export function createHostChannelTransport(
         return origin.supportsDrain;
       },
       maxFrameBytes: MAX_HOST_CHANNEL_FRAME_BYTES,
-      get maxUploadBytes() {
-        return origin.maxUploadBytes ?? undefined;
+      get crossesRelay() {
+        return origin.crossesRelay;
       },
       send(data) {
         if (closed || !routeId)

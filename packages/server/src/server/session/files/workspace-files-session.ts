@@ -52,7 +52,7 @@ export interface WorkspaceFilesSessionHost {
   hasBinaryChannel(): boolean;
   retainWorkspaceDemand(key: string, cwd: string): () => void;
   isFilePathAllowed?(cwd: string, relativePath?: string): boolean;
-  maxUploadBytes(source: object): number | null;
+  crossesRelay(source: object): boolean;
 }
 
 export interface WorkspaceFilesSessionOptions {
@@ -474,7 +474,7 @@ export class WorkspaceFilesSession {
           .release()
           .catch((error) => this.logger.error({ err: error }, "Upload cleanup failed"));
       },
-      this.host.maxUploadBytes(operation.source),
+      this.host.crossesRelay(operation.source),
     );
   }
 
