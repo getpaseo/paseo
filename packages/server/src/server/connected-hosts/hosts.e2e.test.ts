@@ -184,6 +184,28 @@ test("SDK saves unreachable hosts, rejects syntax and preserves source identity 
   expect((await paseo.hosts.list()).hosts).toEqual([]);
 });
 
+async function openCliSocket(host: TestPaseoDaemon, clientId: string) {
+  const socket = new WebSocket(`ws://127.0.0.1:${host.port}/ws`);
+  cleanup.push(async () => socket.terminate());
+  await once(socket, "open");
+  const info = once(socket, "message");
+  socket.send(
+    JSON.stringify({
+      type: "hello",
+      clientId,
+      clientType: "cli",
+      protocolVersion: 1,
+      capabilities: { owned_subscriptions: true },
+    }),
+  );
+  const [welcome] = await info;
+  expect(JSON.parse(welcome.toString())).toMatchObject({
+    type: "session",
+    message: { type: "status", payload: { status: "server_info" } },
+  });
+  return socket;
+}
+
 test("a stalled client cannot disconnect another client's connected-host route", async () => {
   const b = await daemon();
   const wire = await hostWire(b);
@@ -204,29 +226,17 @@ test("a stalled client cannot disconnect another client's connected-host route",
   cleanup.push(async () => {
     connections.unsubscribe(onConnection);
   });
-  const slow = new WebSocket(`ws://127.0.0.1:${a.port}/ws`);
-  cleanup.push(async () => slow.terminate());
-  await once(slow, "open");
-  const info = once(slow, "message");
-  slow.send(
-    JSON.stringify({
-      type: "hello",
-      clientId: "slow",
-      clientType: "cli",
-      protocolVersion: 1,
-      capabilities: { owned_subscriptions: true },
-    }),
-  );
-  await info;
-  slow.pause();
-  // The daemon echoes the request ID. Leave that response queued above the route limit.
+  const slow = await openCliSocket(a, "slow");
+  // Keep the echoed request ID queued regardless of how much TCP buffers on this OS.
+  const socket = await accepted.promise;
+  socket.cork();
+  cleanup.push(async () => socket.uncork());
   slow.send(
     JSON.stringify({
       type: "session",
       message: { type: "hosts.list.request", requestId: "x".repeat(40 * 1024 * 1024) },
     }),
   );
-  const socket = await accepted.promise;
   await expect
     .poll(() => socket.writableLength, { timeout: 10000 })
     .toBeGreaterThan(32 * 1024 * 1024);
@@ -1710,20 +1720,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
 
 test("malformed routing headers terminate their physical source and leave the daemon usable", async () => {
   const b = await daemon();
-  const socket = new WebSocket(`ws://127.0.0.1:${b.port}/ws`);
-  cleanup.push(async () => socket.terminate());
-  await once(socket, "open");
-  const info = once(socket, "message");
-  socket.send(
-    JSON.stringify({
-      type: "hello",
-      clientId: "malformed-route",
-      clientType: "cli",
-      protocolVersion: 1,
-      capabilities: { owned_subscriptions: true },
-    }),
-  );
-  await info;
+  const socket = await openCliSocket(b, "malformed-route");
   const opened = once(socket, "message");
   socket.send(
     JSON.stringify({
