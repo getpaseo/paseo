@@ -528,7 +528,7 @@
       "app": {
         "workspaces": "Workspaces",
         "needsInput": "Needs input",
-        "ranCommands": "Ran 6 commands",
+        "ranCommands": "Ran {{count}} commands",
         "workedFor": "Worked for 1m 3s",
         "allChanges": "All changes",
         "pinned": "Pinned",

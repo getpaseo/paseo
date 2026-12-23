@@ -86,9 +86,10 @@ test.describe("server-rendered Chinese pages", () => {
     await expect(mockup).not.toContainText("Ready to review");
 
     await expect(page.getByRole("img", { name: "Paseo 工作区抽屉" })).toContainText("等待输入");
-    await expect(page.getByRole("img", { name: "Paseo Agent 对话" })).toContainText(
-      "运行了 6 条命令",
-    );
+    const chat = page.getByRole("img", { name: "Paseo Agent 对话" });
+    const commands = chat.getByText("Shell", { exact: true });
+    await expect(commands.first()).toBeAttached();
+    await expect(chat).toContainText(`运行了 ${await commands.count()} 条命令`);
     await expect(page.getByRole("img", { name: "Paseo diff 视图" })).toContainText("所有更改");
   });
 

@@ -19,29 +19,27 @@ import { LetterTile, PaseoTile } from "./atoms";
 const paseo = <PaseoTile />;
 const blank = <img src="/blank-page.svg" alt="" className="size-[20px]" />;
 const dotfiles = <LetterTile letter="D" tone="amber" />;
+const selectedWorkspace = { title: "Paseo homepage", tile: paseo } as const;
 const groups = [
   {
     label: "needsInput",
     icon: CircleAlert,
     tone: "text-mock-dot-warning",
-    rows: [["Approve the release build", paseo]],
+    rows: [{ title: "Approve the release build", tile: paseo }],
   },
   {
     label: "readyToReview",
     icon: CircleCheck,
     tone: "text-mock-dot-success",
-    rows: [
-      ["Paseo homepage", paseo],
-      ["Add automatic page titles", blank],
-    ],
+    rows: [selectedWorkspace, { title: "Add automatic page titles", tile: blank }],
   },
   {
     label: "working",
     icon: Contrast,
     tone: "text-mock-dot-running",
     rows: [
-      ["Fix commit safe area in emulators", paseo],
-      ["Improve editor typing latency", blank],
+      { title: "Fix commit safe area in emulators", tile: paseo },
+      { title: "Improve editor typing latency", tile: blank },
     ],
   },
   {
@@ -49,12 +47,12 @@ const groups = [
     icon: CircleCheck,
     tone: "text-mock-fg-muted",
     rows: [
-      ["Add a tmux status line", dotfiles],
-      ["Preserve focus between pages", blank],
-      ["Design semantic permissions", paseo],
-      ["Fix reconnect after sleep", paseo],
-      ["Update editor shortcuts", blank],
-      ["Add shell completions", dotfiles],
+      { title: "Add a tmux status line", tile: dotfiles },
+      { title: "Preserve focus between pages", tile: blank },
+      { title: "Design semantic permissions", tile: paseo },
+      { title: "Fix reconnect after sleep", tile: paseo },
+      { title: "Update editor shortcuts", tile: blank },
+      { title: "Add shell completions", tile: dotfiles },
     ],
   },
 ] as const;
@@ -86,20 +84,20 @@ export function MobileSidebar() {
             {t(`landing.mockup.app.${label}`)}
             <ChevronDown className="ml-auto" size={16} />
           </div>
-          {rows.map(([title, tile]) => (
+          {rows.map((row) => (
             <div
-              key={title}
-              className={`-mx-[8px] flex h-[44px] items-center gap-[8px] rounded-[8px] px-[8px] ${title === "Paseo homepage" ? "bg-mock-sidebar-selected" : ""}`}
+              key={row.title}
+              className={`-mx-[8px] flex h-[44px] items-center gap-[8px] rounded-[8px] px-[8px] ${row === selectedWorkspace ? "bg-mock-sidebar-selected" : ""}`}
             >
               <span className="relative shrink-0">
-                {tile}
+                {row.tile}
                 {label !== "done" && (
                   <span
                     className={`absolute -right-[2px] -bottom-[2px] rounded-full bg-current ring-2 ring-mock-sidebar ${tone} ${label === "working" ? "size-[9px] border-2 border-mock-sidebar outline outline-current" : "size-[6px]"}`}
                   />
                 )}
               </span>
-              <span className="truncate text-mock-fg/80">{title}</span>
+              <span className="truncate text-mock-fg/80">{row.title}</span>
               <EllipsisVertical className="ml-auto text-mock-fg-muted" size={16} />
             </div>
           ))}

@@ -61,7 +61,7 @@ function CommandTurn() {
       </div>
       <div className="-mx-[12px] flex h-[32px] items-center gap-[10px] rounded-full bg-mock-fg/[0.04] px-[12px] text-[15px]">
         <ChevronDown size={14} />
-        {t("landing.mockup.app.ranCommands")}
+        {t("landing.mockup.app.ranCommands", { count: TOOL_ROWS.length })}
       </div>
     </div>
   );

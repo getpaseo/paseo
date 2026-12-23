@@ -528,7 +528,7 @@
       "app": {
         "workspaces": "工作区",
         "needsInput": "等待输入",
-        "ranCommands": "运行了 6 条命令",
+        "ranCommands": "运行了 {{count}} 条命令",
         "workedFor": "用时 1 分 3 秒",
         "allChanges": "所有更改",
         "pinned": "已置顶",

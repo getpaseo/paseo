@@ -202,6 +202,8 @@ function deviceLayout(store, device) {
   };
 }
 
+const TERMINAL_INSET = 18;
+
 function calloutLayout(callout, frame, store) {
   const [cropX, cropY, cropWidth, cropHeight] = callout.crop;
   const scale = Math.min(frame.scale * callout.zoom, (store.width - 2 * MARGIN) / cropWidth);
@@ -218,7 +220,9 @@ function calloutLayout(callout, frame, store) {
     frame.top +
     frame.bezel +
     cropY * frame.scale +
-    (callout.alignTop ? 18 : (cropHeight / 2 + callout.shift) * frame.scale - height / 2);
+    (callout.alignTop
+      ? TERMINAL_INSET
+      : (cropHeight / 2 + callout.shift) * frame.scale - height / 2);
   const clamp = (value, max) => Math.round(Math.min(Math.max(value, MARGIN), max - MARGIN));
   return {
     width,
@@ -299,7 +303,7 @@ function page({ store, shot, frame, screen, callout, calloutImage, font, marks }
   .screen { position: relative; width: ${frame.screenWidth}px; height: ${frame.screenHeight}px; border-radius: ${frame.radius}px; overflow: hidden; }
   .screen img { display: block; width: ${frame.screenWidth}px; height: ${frame.screenHeight}px; }
   .island { position: absolute; left: 50%; background: #000; }
-  .callout.terminal { box-sizing: content-box; padding: 18px; margin: -18px; background: #181b1a; }
+  .callout.terminal { box-sizing: content-box; padding: ${TERMINAL_INSET}px; margin: -${TERMINAL_INSET}px; background: #181b1a; }
   .callout { position: absolute; display: block; border-radius: 36px; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.14), 0 40px 100px rgba(0, 0, 0, 0.6); }
 </style>
 ${behind}
