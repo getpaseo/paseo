@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { Keyboard, StyleSheet as RNStyleSheet, View } from "react-native";
@@ -23,6 +24,7 @@ import { runOnUISync } from "react-native-worklets";
 import { NavigationContainerRefContext } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
 import { LoadingState } from "@/components/ui/loading-state";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { getFocusedWorkspaceSelection } from "@/navigation/workspace-route-navigation";
@@ -88,7 +90,10 @@ function prepareHistory(destination: ActiveWorkspaceSelection) {
   return () => sync?.replaceVisibleAgentIds(owner, []);
 }
 
-/** Runs on the UI thread, so a busy JS thread neither delays the cover nor its spinner. */
+/**
+ * Runs on the UI thread, so a busy JS thread neither delays the cover nor its spinner. Lifting the
+ * cover leaves the spinner clock running, so the body's own loading state takes over mid-delay.
+ */
 function applySwitchPresentation(
   covering: SharedValue<boolean>,
   spinnerOpacity: SharedValue<number>,
@@ -96,14 +101,14 @@ function applySwitchPresentation(
 ): void {
   "worklet";
   covering.value = nextCovering;
+  if (!nextCovering) return;
+  spinnerOpacity.value = 0;
   // The delay is not motion, so reduced-motion settings must not skip it.
-  spinnerOpacity.value = nextCovering
-    ? withDelay(
-        SWITCH_SPINNER_DELAY_MS,
-        withTiming(1, { duration: 0, reduceMotion: ReduceMotion.Never }),
-        ReduceMotion.Never,
-      )
-    : 0;
+  spinnerOpacity.value = withDelay(
+    SWITCH_SPINNER_DELAY_MS,
+    withTiming(1, { duration: 0, reduceMotion: ReduceMotion.Never }),
+    ReduceMotion.Never,
+  );
 }
 
 interface SwitchControllerRuntime {
@@ -159,7 +164,7 @@ export function WorkspaceSwitchProvider({
   bindNavigation?: boolean;
 }) {
   const covering = useSharedValue(false);
-  const spinnerOpacity = useSharedValue(0);
+  const spinnerOpacity = useSharedValue(1);
   const [runtime] = useState(() => createRuntime(covering, spinnerOpacity, overrides));
   const { controller } = runtime;
   const settled = useContext(SettledPanelContext);
@@ -441,24 +446,28 @@ export function useSwitchDestinationReport(
   }, [destination, content]);
 }
 
-export function WorkspaceSwitchDeck({ children }: { children: ReactNode }) {
+/**
+ * Covers the chat body while a switch waits for it. Whatever surrounds the body, the header and the
+ * composer, stays on screen and usable.
+ */
+export function ChatBodyCover({ children }: { children: ReactNode }) {
   const runtime = useContext(SwitchContext);
-  if (!runtime) {
-    return <View style={rnStyles.deck}>{children}</View>;
-  }
-  return <SwitchDeck runtime={runtime}>{children}</SwitchDeck>;
+  if (!runtime) return children;
+  return <CoveredChatBody runtime={runtime}>{children}</CoveredChatBody>;
 }
 
-function SwitchDeck({
+function CoveredChatBody({
   runtime: { covering, spinnerOpacity },
   children,
 }: {
   runtime: SwitchControllerRuntime;
   children: ReactNode;
 }) {
-  const deckProps = useAnimatedProps(
+  // Only a phone switches behind a cover, and only for the panel on screen.
+  const isCompact = useIsCompactFormFactor();
+  const isPanelActive = useRetainedPanelActive();
+  const bodyProps = useAnimatedProps(
     () => ({
-      pointerEvents: covering.value ? ("none" as const) : ("auto" as const),
       accessibilityElementsHidden: covering.value,
       importantForAccessibility: covering.value
         ? ("no-hide-descendants" as const)
@@ -467,6 +476,31 @@ function SwitchDeck({
     null,
     undefined,
   );
+  // The cover is a sibling, so mounting it never remounts the chat.
+  return (
+    <>
+      <Animated.View
+        style={rnStyles.body}
+        pointerEvents="box-none"
+        animatedProps={bodyProps}
+        collapsable={false}
+      >
+        {children}
+      </Animated.View>
+      {isCompact && isPanelActive ? (
+        <CoverLayers covering={covering} spinnerOpacity={spinnerOpacity} />
+      ) : null}
+    </>
+  );
+}
+
+function CoverLayers({
+  covering,
+  spinnerOpacity,
+}: {
+  covering: SharedValue<boolean>;
+  spinnerOpacity: SharedValue<number>;
+}) {
   const maskStyle = useAnimatedStyle(
     () => ({
       opacity: covering.value ? 1 : 0,
@@ -476,7 +510,6 @@ function SwitchDeck({
   );
   const maskProps = useAnimatedProps(
     () => ({
-      accessibilityViewIsModal: covering.value,
       accessibilityElementsHidden: !covering.value,
       importantForAccessibility: covering.value
         ? ("auto" as const)
@@ -487,17 +520,18 @@ function SwitchDeck({
   );
   const indicatorStyle = useAnimatedStyle(
     () => ({
-      opacity: spinnerOpacity.value,
+      opacity: covering.value ? spinnerOpacity.value : 0,
     }),
-    [spinnerOpacity],
+    [covering, spinnerOpacity],
   );
   const indicatorProps = useAnimatedProps(
-    () => ({
-      accessibilityElementsHidden: !spinnerOpacity.value,
-      importantForAccessibility: spinnerOpacity.value
-        ? ("auto" as const)
-        : ("no-hide-descendants" as const),
-    }),
+    () => {
+      const shown = covering.value && spinnerOpacity.value > 0;
+      return {
+        accessibilityElementsHidden: !shown,
+        importantForAccessibility: shown ? ("auto" as const) : ("no-hide-descendants" as const),
+      };
+    },
     null,
     undefined,
   );
@@ -506,10 +540,7 @@ function SwitchDeck({
   // Keep the centered indicator mounted at a fixed parent/index with constant props so
   // Android's ProgressBarContainerView never recreates its inner ProgressBar mid-wait.
   return (
-    <View style={rnStyles.deck} collapsable={false}>
-      <Animated.View style={rnStyles.deck} animatedProps={deckProps} collapsable={false}>
-        {children}
-      </Animated.View>
+    <>
       <Animated.View
         testID="workspace-switch-mask"
         animatedProps={maskProps}
@@ -527,12 +558,37 @@ function SwitchDeck({
       >
         <LoadingState testID="workspace-switch-indicator" />
       </Animated.View>
-    </View>
+    </>
+  );
+}
+
+/**
+ * The chat body's own loading state. Its spinner runs on the switch cover's clock, so a switch that
+ * hands over to it neither restarts the delay nor shows the spinner early.
+ */
+export function ChatBodyLoadingState(props: ComponentProps<typeof LoadingState>) {
+  const runtime = useContext(SwitchContext);
+  if (!runtime) return <LoadingState {...props} />;
+  return <DelayedLoadingState spinnerOpacity={runtime.spinnerOpacity} {...props} />;
+}
+
+function DelayedLoadingState({
+  spinnerOpacity,
+  ...props
+}: ComponentProps<typeof LoadingState> & { spinnerOpacity: SharedValue<number> }) {
+  const spinnerStyle = useAnimatedStyle(
+    () => ({ opacity: spinnerOpacity.value }),
+    [spinnerOpacity],
+  );
+  return (
+    <Animated.View style={[rnStyles.body, spinnerStyle]}>
+      <LoadingState {...props} />
+    </Animated.View>
   );
 }
 
 const rnStyles = RNStyleSheet.create({
-  deck: { flex: 1 },
+  body: { flex: 1 },
   overlay: {
     ...RNStyleSheet.absoluteFill,
   },

@@ -71,7 +71,6 @@ import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-
 import { WorkspaceRenameHost } from "@/components/workspace-rename-host";
 import { WorkspaceArchiveUndoShortcutHost } from "@/workspace/archive-undo";
 import { WorkspaceExplorerOpenGesture } from "@/mobile-panels/explorer-open-gesture";
-import { WorkspaceSwitchDeck } from "@/mobile-panels/switch-cover";
 import { ProviderSettingsHost } from "@/components/provider-settings-host";
 import { WorkspaceSetupDialog } from "@/components/workspace-setup-dialog";
 import { WorkspaceShortcutTargetsSubscriber } from "@/components/workspace-shortcut-targets-subscriber";
@@ -535,9 +534,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         compact={isCompactLayout}
       />
       <WorkspaceExplorerOpenGesture enabled={chromeEnabled && isCompactLayout}>
-        <WindowChromeRegion corners={contentCorners}>
-          <WorkspaceSwitchDeck>{children}</WorkspaceSwitchDeck>
-        </WindowChromeRegion>
+        <WindowChromeRegion corners={contentCorners}>{children}</WindowChromeRegion>
       </WorkspaceExplorerOpenGesture>
     </WindowLayoutSurface>
   );

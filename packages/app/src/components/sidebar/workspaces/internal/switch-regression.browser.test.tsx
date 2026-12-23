@@ -31,7 +31,6 @@ import {
   SwitchDestinationProvider,
   useWorkspaceSwitchControllerForTest,
   useWorkspaceSwitchDestination,
-  WorkspaceSwitchDeck,
   WorkspaceSwitchProvider,
 } from "@/mobile-panels/switch-cover";
 import {
@@ -697,11 +696,7 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
     begin = () => {
       controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
     };
-    return (
-      <WorkspaceSwitchDeck>
-        <Destination opening={opening} />
-      </WorkspaceSwitchDeck>
-    );
+    return <Destination opening={opening} />;
   }
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -830,17 +825,15 @@ describe("switch cover over a real agent panel", () => {
     const panel = mountAgentPanelSwitch(UNAVAILABLE_TARGET);
 
     panel.begin();
-    await expect.poll(panel.cover).toBe("1");
-    await expect.poll(panel.spinner).toBe("1");
     await expect
       .poll(() => panel.container.textContent)
       .toContain(i18n.t("agentPanel.unavailable.reconnectingTo", { serverLabel: "Offline Host" }));
     expect(panel.switching()?.destination).toEqual({ serverId: SERVER_A, workspaceId: "ws-2" });
+    // A screen with no chat body is never covered.
+    expect(panel.find("workspace-switch-mask")).toBeNull();
 
     panel.laidOut();
     await expect.poll(panel.switching).toBeNull();
-    await expect.poll(panel.cover).toBe("0");
-    await expect.poll(panel.spinner).toBe("0");
   });
 });
 

@@ -1,6 +1,8 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
 import {
+  ChatBodyCover,
+  ChatBodyLoadingState,
   loadingSwitchContent,
   SWITCH_ERROR_CONTENT,
   useSwitchDestination,
@@ -9,7 +11,6 @@ import {
 } from "@/mobile-panels/switch-cover";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { LoadingState } from "@/components/ui/loading-state";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
 import SquarePen from "lucide-react-native/icons/square-pen";
@@ -792,9 +793,9 @@ function AgentLoadingState({
     reportWait ? switchDestination : null,
     loadingSwitchContent(wait.source),
   );
-  if (wait.source === "cache") return <LoadingState testID={testID} />;
+  if (wait.source === "cache") return <ChatBodyLoadingState testID={testID} />;
   return (
-    <LoadingState
+    <ChatBodyLoadingState
       testID={testID}
       accessibilityLabel={
         wait.waitingFor === "agent"
@@ -808,7 +809,9 @@ function AgentLoadingState({
 function AgentLoadingView(props: { serverId: string; agentId: string }) {
   return (
     <View style={styles.container}>
-      <AgentLoadingState {...props} testID="agent-loading" />
+      <ChatBodyCover>
+        <AgentLoadingState {...props} testID="agent-loading" />
+      </ChatBodyCover>
     </View>
   );
 }
@@ -1462,17 +1465,19 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   // composer visible and interactive.
   const dockContent = (
     <View style={styles.contentContainer} pointerEvents="box-none">
-      {streamContent}
+      <ChatBodyCover>
+        {streamContent}
 
-      <ChatHistoryStatus
-        serverId={serverId}
-        agentId={agentId}
-        sync={sync}
-        historyReplacement={historyPresentation.historyReplacement}
-        showHistorySyncOverlay={showHistorySyncOverlay}
-        showInitialHistoryOverlay={historyPresentation.showInitialHistoryOverlay}
-        onRetry={retryTimelineSync}
-      />
+        <ChatHistoryStatus
+          serverId={serverId}
+          agentId={agentId}
+          sync={sync}
+          historyReplacement={historyPresentation.historyReplacement}
+          showHistorySyncOverlay={showHistorySyncOverlay}
+          showInitialHistoryOverlay={historyPresentation.showInitialHistoryOverlay}
+          onRetry={retryTimelineSync}
+        />
+      </ChatBodyCover>
     </View>
   );
 
@@ -1537,7 +1542,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
 });
 
 /**
- * What a chat shows while its history gets onto the screen, and what it tells a switch cover above
+ * What a chat shows while its history gets onto the screen, and what it tells the switch cover over
  * it. The cover and the chat's own loading layers never hide the same content twice.
  */
 function useHistoryPresentation({
@@ -1674,7 +1679,7 @@ function ChatHistoryLoadingOverlay({
   if (showInitialHistoryOverlay) {
     return (
       <View style={[styles.historySyncOverlay, styles.initialHistoryOverlay]}>
-        <LoadingState
+        <ChatBodyLoadingState
           testID="agent-initial-fill"
           accessibilityLabel={t("agentPanel.states.loadingHistory")}
         />

@@ -64,8 +64,9 @@ function ActionGroupBinding({
 }
 
 /**
- * Binds every workspace action to the model's commands while `enabled`. A workspace still behind a
- * switch cover takes no input, so it binds after the reveal.
+ * Binds every workspace action to the model's commands while `enabled`. Nothing on screen needs the
+ * bindings during a switch, when the header and composer act through their own callbacks, so it binds
+ * after the reveal.
  */
 export function WorkspaceActions(props: WorkspaceActionsProps) {
   return (
