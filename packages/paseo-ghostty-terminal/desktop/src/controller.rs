@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ClipboardItem, ElementInputHandler, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
-    Keystroke, Pixels, WeakEntity, Window,
+    Keystroke, Modifiers, Pixels, WeakEntity, Window,
 };
 use react_native_gpui::extensions::input::EditCommand;
 use react_native_gpui::extensions::InteractiveComponent;
@@ -156,12 +156,25 @@ impl Controller {
         }
     }
 
+    /// The commands a context menu opened with `modifiers` offers, and whether
+    /// each can be chosen now. `None` when the press belonged to a program that
+    /// tracks the mouse.
+    pub fn menu(&self, modifiers: Modifiers) -> Option<[(EditCommand, bool); 3]> {
+        let session = self.session()?;
+        let input = self.input.borrow();
+        if session.read(|terminal| input.program_has_mouse(terminal, modifiers))? {
+            return None;
+        }
+        Some([
+            (EditCommand::Copy, session.selected_text().is_some()),
+            (EditCommand::Paste, true),
+            (EditCommand::SelectAll, true),
+        ])
+    }
+
     pub fn select_all(&self) {
         if let Some(session) = self.session() {
-            session.select(|selection| {
-                selection.select_all();
-                true
-            });
+            session.select(|selection| selection.select_all());
         }
     }
 
@@ -248,7 +261,7 @@ impl Controller {
         }
     }
 
-    pub(crate) fn session(&self) -> Option<Arc<TerminalSession>> {
+    fn session(&self) -> Option<Arc<TerminalSession>> {
         self.target
             .borrow()
             .as_ref()

@@ -333,13 +333,15 @@ impl TerminalSession {
         text.filter(|text| !text.is_empty())
     }
 
-    /// Changes what is selected. `change` returns whether that shows.
-    pub fn select(&self, change: impl FnOnce(&mut Selection<'_>) -> bool) {
+    /// Changes what is selected, and wakes the views if that shows.
+    pub fn select(&self, change: impl FnOnce(&mut Selection<'_>)) {
         let mut state = lock(&self.state);
         let Some(terminal) = state.terminal.as_mut() else {
             return;
         };
-        if change(&mut terminal.selection()) {
+        let before = terminal.selection().shown();
+        change(&mut terminal.selection());
+        if terminal.selection().shown() != before {
             state.repaint();
         }
     }
@@ -347,14 +349,11 @@ impl TerminalSession {
     /// Drops the selection, if there is one. A following Shift+click still
     /// extends from where the last press was.
     pub fn clear_selection(&self) {
-        let mut state = lock(&self.state);
-        let Some(terminal) = state.terminal.as_mut() else {
-            return;
-        };
-        if terminal.selection().is_active() {
-            terminal.selection().clear();
-            state.repaint();
-        }
+        self.select(|selection| {
+            if selection.is_active() {
+                selection.clear();
+            }
+        });
     }
 
     /// Lets `route` decide where a turn of the wheel goes and carries that out

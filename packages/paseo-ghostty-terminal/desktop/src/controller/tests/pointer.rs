@@ -4,7 +4,6 @@
 use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point};
 
 use super::*;
-use crate::menu::{choose, register_view};
 use crate::surface::AUTOSCROLL_INTERVAL;
 
 /// Where in cell `column` of row `row`, `across` of the way from its left.
@@ -88,13 +87,6 @@ impl Terminal<'_> {
             _ => true,
         });
         changes
-    }
-
-    fn choose(&mut self, id: &str) {
-        let controller = self.controller.clone();
-        register_view(7, &controller);
-        self.cx.update(|_, cx| choose(7, id, cx));
-        self.settle();
     }
 }
 
@@ -282,21 +274,44 @@ fn a_press_focuses_the_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_menu_copies_pastes_and_selects_all(cx: &mut TestAppContext) {
+fn the_edit_commands_copy_paste_and_select_all(cx: &mut TestAppContext) {
     let mut terminal = mount(cx);
     terminal.program("first\r\nsecond");
     terminal.clipboard("pasted");
 
-    terminal.choose("copy");
+    assert!(!terminal.edit(EditCommand::Copy));
     assert_eq!(terminal.copy().as_deref(), Some("pasted"));
 
-    terminal.choose("paste");
+    terminal.edit(EditCommand::Paste);
     assert_eq!(terminal.input(), "pasted");
 
-    terminal.choose("selectAll");
+    terminal.edit(EditCommand::SelectAll);
     assert_eq!(terminal.selections(), [true]);
-    terminal.choose("copy");
+    assert!(terminal.edit(EditCommand::Copy));
     assert_eq!(terminal.copy().as_deref(), Some("first\nsecond"));
+}
+
+#[gpui::test]
+fn the_menu_offers_copy_with_a_selection_and_leaves_a_tracking_program_its_click(
+    cx: &mut TestAppContext,
+) {
+    let mut terminal = mount(cx);
+    terminal.program("text");
+    let offered = |copy| {
+        Some([
+            (EditCommand::Copy, copy),
+            (EditCommand::Paste, true),
+            (EditCommand::SelectAll, true),
+        ])
+    };
+    assert_eq!(terminal.controller.menu(plain()), offered(false));
+
+    terminal.edit(EditCommand::SelectAll);
+    assert_eq!(terminal.controller.menu(plain()), offered(true));
+
+    terminal.program("\x1b[?1000h");
+    assert_eq!(terminal.controller.menu(plain()), None);
+    assert_eq!(terminal.controller.menu(Modifiers::shift()), offered(true));
 }
 
 #[gpui::test]

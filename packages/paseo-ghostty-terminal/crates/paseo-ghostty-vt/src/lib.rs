@@ -33,7 +33,7 @@ pub use render::{
     Row, RowId, Rows, Underline,
 };
 pub use search::{MatchSpan, Search, SearchResults};
-pub use selection::{Autoscroll, Click, Selection};
+pub use selection::{Autoscroll, Click, Selection, Shown};
 pub use surface::{Pointer, SurfaceGeometry};
 pub use terminal::{
     CharacterWidths, InputModes, MouseFormat, MouseTracking, Palette, Rgb, Scrollbar, Terminal,

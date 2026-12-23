@@ -45,13 +45,6 @@ pub(super) enum Press {
     Selection,
 }
 
-/// Whether a program that tracks the mouse gets the pointer. Shift takes it
-/// back, to select or to open the menu, and so does Option on macOS.
-pub fn program_has_mouse(terminal: &Terminal, modifiers: Modifiers, platform: Platform) -> bool {
-    let overridden = modifiers.shift || (platform == Platform::Mac && modifiers.alt);
-    terminal.input_modes().mouse_tracking != MouseTracking::None && !overridden
-}
-
 /// A position over the grid as Ghostty takes it: in whole device pixels, with
 /// every cell the same whole number of them.
 pub(super) struct GridPointer {
@@ -108,6 +101,13 @@ impl GridPointer {
 }
 
 impl TerminalInput {
+    /// Whether a program that tracks the mouse gets the pointer. Shift takes it
+    /// back, to select or to open the menu, and so does Option on macOS.
+    pub fn program_has_mouse(&self, terminal: &Terminal, modifiers: Modifiers) -> bool {
+        let overridden = modifiers.shift || (self.platform == Platform::Mac && modifiers.alt);
+        terminal.input_modes().mouse_tracking != MouseTracking::None && !overridden
+    }
+
     /// Selects, or returns what to tell a program that tracks the mouse.
     pub fn mouse(&mut self, session: &TerminalSession, mouse: &Mouse) -> Vec<u8> {
         match mouse.action {
@@ -120,14 +120,12 @@ impl TerminalInput {
                     session.select(|selection| {
                         let at = GridPointer::at(selection.grid(), mouse);
                         selection.drag(at.pointer, &at.geometry, false);
-                        true
                     });
                     Vec::new()
                 }
                 None => {
-                    let hovers = session.read(|terminal| {
-                        program_has_mouse(terminal, mouse.modifiers, self.platform)
-                    });
+                    let hovers =
+                        session.read(|terminal| self.program_has_mouse(terminal, mouse.modifiers));
                     if hovers != Some(true) {
                         return Vec::new();
                     }
@@ -141,10 +139,7 @@ impl TerminalInput {
                 }
                 Some(Press::Selection) if button == MouseButton::Left => {
                     self.press = None;
-                    session.select(|selection| {
-                        selection.release();
-                        false
-                    });
+                    session.select(|selection| selection.release());
                     Vec::new()
                 }
                 _ => Vec::new(),
@@ -153,11 +148,10 @@ impl TerminalInput {
                 if self.press == Some(Press::Selection) {
                     session.select(|selection| {
                         if selection.autoscroll().is_none() {
-                            return false;
+                            return;
                         }
                         let at = GridPointer::at(selection.grid(), mouse);
                         selection.autoscroll_tick(at.pointer, &at.geometry, false);
-                        true
                     });
                 }
                 Vec::new()
@@ -173,8 +167,7 @@ impl TerminalInput {
         clicks: usize,
     ) -> Vec<u8> {
         self.press = None;
-        let claimed =
-            session.read(|terminal| program_has_mouse(terminal, mouse.modifiers, self.platform));
+        let claimed = session.read(|terminal| self.program_has_mouse(terminal, mouse.modifiers));
         let Some(claimed) = claimed else {
             return Vec::new();
         };
@@ -193,7 +186,7 @@ impl TerminalInput {
             let at = GridPointer::at(selection.grid(), mouse);
             let extends = mouse.modifiers.shift && clicks == 1;
             if extends && selection.extend(at.pointer, &at.geometry) {
-                return true;
+                return;
             }
             let click = match clicks {
                 0 | 1 => Click::Single,
@@ -201,7 +194,6 @@ impl TerminalInput {
                 _ => Click::Triple,
             };
             selection.press(at.pointer, &at.geometry, click);
-            true
         });
         Vec::new()
     }

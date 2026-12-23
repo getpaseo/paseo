@@ -136,6 +136,9 @@ async function cellPoint(testID: string, column: number, row: number, dx = 0.5) 
 }
 
 async function rightClick(point: { x: number; y: number }, modifiers?: { shift: boolean }) {
+  // The renderer takes two right presses at one point within 5ms for one press
+  // that two nodes saw, and the driver can send them that close together.
+  await new Promise((resolve) => setTimeout(resolve, 20));
   await driver.request("mouseDown", { ...point, button: "right", modifiers });
   await driver.request("mouseUp", { ...point, button: "right", modifiers });
 }
@@ -477,14 +480,24 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
     await expect.poll(() => reported("input")).toBe(sent);
     expect((await menu()).open).toBe(false);
 
-    await rightClick(point, { shift: true });
-    await expect.poll(async () => (await menu()).open).toBe(true);
-    expect((await menu()).items!.map(({ label }) => label)).toEqual([
-      "Copy",
-      "Paste",
-      "Select All",
-    ]);
-    await driver.request("dismissGpuiMenu");
+    // Each entry is chosen as displayed, from the menu Shift opens here.
+    const choose = async (label: string) => {
+      await rightClick(point, { shift: true });
+      await expect.poll(async () => (await menu()).open).toBe(true);
+      const item = (await menu()).items!.find((entry) => entry.label === label)!;
+      expect(item.enabled, label).toBe(true);
+      await driver.request("selectGpuiMenuItem", { id: item.id });
+    };
+
+    await driver.request("setClipboardText", { text: "" });
+    await choose("Select All");
+    await choose("Copy");
+    await expect.poll(async () => (await clipboard())?.trimEnd()).toBe("mouse");
+
+    // None of that reached the program. Pasting does.
     expect(await reported("input")).toBe(sent);
+    await driver.request("setClipboardText", { text: "pasted" });
+    await choose("Paste");
+    await expect.poll(() => reported("input")).toBe(JSON.stringify(JSON.parse(sent) + "pasted"));
   });
 });

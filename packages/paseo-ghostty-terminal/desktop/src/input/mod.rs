@@ -18,7 +18,7 @@ use rn_gpui_module::{log_error, ModuleError};
 use crate::session::{TerminalSession, Wheeled};
 use keys::{is_app_shortcut, physical_key, PhysicalKey};
 pub use keys::{AppShortcut, Intent, Platform, INTERRUPT};
-pub use pointer::{program_has_mouse, Action, Mouse};
+pub use pointer::{Action, Mouse};
 use pointer::{GridPointer, Press};
 use wheel::WheelAccumulator;
 

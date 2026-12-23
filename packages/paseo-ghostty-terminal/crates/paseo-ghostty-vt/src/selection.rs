@@ -90,10 +90,36 @@ pub struct Selection<'a> {
     pub(crate) terminal: &'a mut Terminal,
 }
 
+/// A cell by its page, column and row.
+type Cell = (usize, u16, u16);
+
+/// Everything that painting the selection depends on. Compare two, taken with no
+/// write between them, to tell whether a change in between shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// Rows above the viewport.
+    scrolled: u64,
+    /// Both ends, and whether they span a block.
+    ends: Option<([Cell; 2], bool)>,
+}
+
 impl Selection<'_> {
     /// The columns and rows a pointer can be over.
     pub fn grid(&self) -> (u16, u16) {
         (self.terminal.cols(), self.terminal.rows())
+    }
+
+    pub fn shown(&self) -> Shown {
+        let end = |at: ffi::GhosttyGridRef| (at.node as usize, at.x, at.y);
+        Shown {
+            scrolled: self.terminal.scrollbar().offset,
+            ends: self.terminal.selected().map(|selection| {
+                (
+                    [end(selection.start), end(selection.end)],
+                    selection.rectangle,
+                )
+            }),
+        }
     }
 
     /// Starts a selection. A single click only clears the previous one.
@@ -119,10 +145,7 @@ impl Selection<'_> {
 
     /// Extends the selection to the pointer. A rectangle selects a block.
     pub fn drag(&mut self, pointer: Pointer, geometry: &SurfaceGeometry, rectangle: bool) {
-        let event = self.terminal.gesture.drag;
-        self.point_at(event, pointer, geometry);
-        self.shape(event, geometry, rectangle);
-        let selection = self.apply(event);
+        let selection = self.drag_to(pointer, geometry, rectangle);
         self.terminal.select(selection.as_ref());
     }
 
@@ -134,10 +157,7 @@ impl Selection<'_> {
         if !self.get(GestureData::ANCHOR, &mut anchor) {
             return false;
         }
-        let event = self.terminal.gesture.drag;
-        self.point_at(event, pointer, geometry);
-        self.shape(event, geometry, false);
-        let selection = self.apply(event);
+        let selection = self.drag_to(pointer, geometry, false);
         if let Some(selection) = &selection {
             self.terminal.select(Some(selection));
         }
@@ -206,6 +226,19 @@ impl Selection<'_> {
     pub fn text(&self) -> Option<String> {
         let selection = self.terminal.selected()?;
         Some(format(self.terminal.raw(), &selection))
+    }
+
+    /// What a drag to the pointer selects from the last press.
+    fn drag_to(
+        &mut self,
+        pointer: Pointer,
+        geometry: &SurfaceGeometry,
+        rectangle: bool,
+    ) -> Option<ffi::GhosttySelection> {
+        let event = self.terminal.gesture.drag;
+        self.point_at(event, pointer, geometry);
+        self.shape(event, geometry, rectangle);
+        self.apply(event)
     }
 
     /// Returns whether the gesture has a value for `data`.
