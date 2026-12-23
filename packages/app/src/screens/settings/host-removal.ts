@@ -4,9 +4,7 @@ import { useCallback, useState } from "react";
 export type HostRemovalKind = "leave" | "remove" | "removeLocalhost" | "stopLocalhost";
 
 export interface HostRemovalFacts {
-  isConnected: boolean;
-  /** The credential this connection signed in with, which only a reachable host can revoke. */
-  credentialId: string | null | undefined;
+  revokesAccess: boolean;
   isLocalDaemon: boolean;
   /** False while the desktop has yet to name its own daemon, which this host may turn out to be. */
   isConfirmedNotLocalDaemon: boolean;
@@ -52,18 +50,25 @@ export const HOST_REMOVAL_COPY = {
 export function selectHostRemovalKind(facts: HostRemovalFacts): HostRemovalKind {
   if (facts.stopsOwnedDaemon) return "stopLocalhost";
   if (facts.isLocalDaemon) return "removeLocalhost";
-  if (facts.isConfirmedNotLocalDaemon && facts.isConnected && facts.credentialId) return "leave";
+  if (facts.isConfirmedNotLocalDaemon && facts.revokesAccess) return "leave";
   return "remove";
 }
 
 /**
- * The confirmation keeps the wording it opened with: removing the host drops the connection, and
- * with it the grounds for that wording, while the dialog is still up.
+ * The open confirmation keeps its wording: removing the host drops the connection, and with it the
+ * grounds for that wording, while the dialog is still up. A host that changed before the person
+ * confirmed gets the current wording and has to be confirmed again.
  */
 export function useHostRemovalConfirmation(facts: HostRemovalFacts) {
   const liveKind = selectHostRemovalKind(facts);
   const [openedKind, setOpenedKind] = useState<HostRemovalKind | null>(null);
   const open = useCallback(() => setOpenedKind(liveKind), [liveKind]);
   const close = useCallback(() => setOpenedKind(null), []);
-  return { kind: openedKind ?? liveKind, isOpen: openedKind !== null, open, close };
+  /** True when the dialog still says what removing would do. */
+  const confirm = useCallback(() => {
+    if (openedKind === liveKind) return true;
+    setOpenedKind(liveKind);
+    return false;
+  }, [liveKind, openedKind]);
+  return { kind: openedKind ?? liveKind, isOpen: openedKind !== null, open, close, confirm };
 }

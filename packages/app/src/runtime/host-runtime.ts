@@ -86,7 +86,7 @@ import {
 } from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
 import { keepsSavedPassword } from "@/hosts/saved-password";
-import { revokeCredentialAndClose } from "./revoke-credential";
+import { revocableCredentialId, revokeCredentialAndClose } from "./revoke-credential";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
 import { readValidatedString } from "@/storage/validated-storage";
@@ -4007,6 +4007,20 @@ export function useHostRuntimeIsConnected(serverId: string): boolean {
     (onStoreChange) => store.subscribe(serverId, onStoreChange),
     () => isHostRuntimeConnected(store.getSnapshot(serverId)),
     () => isHostRuntimeConnected(store.getSnapshot(serverId)),
+  );
+}
+
+/** Whether removing this host now would also revoke this device's access on it. */
+export function useHostRemovalRevokesAccess(serverId: string): boolean {
+  const store = useHostRuntimeStore();
+  const read = () => {
+    const client = store.getSnapshot(serverId)?.client;
+    return client ? revocableCredentialId(client) !== null : false;
+  };
+  return useSyncExternalStore(
+    (onStoreChange) => store.subscribe(serverId, onStoreChange),
+    read,
+    read,
   );
 }
 

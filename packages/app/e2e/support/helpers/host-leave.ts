@@ -1,5 +1,4 @@
 import { expect, type Page } from "@playwright/test";
-import type { DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { readAccessList, type IsolatedHostDaemon } from "./isolated-host-daemon";
 
 const LEAVE_HINT = "Revokes this device's access and removes its saved connections";
@@ -41,26 +40,46 @@ export async function askToLeaveHost(page: Page): Promise<void> {
   await expectLeaveConfirmation(page);
 }
 
-/**
- * Confirms, keeping the revoke from reaching the daemon. The app has let go of the connection by
- * then, so this is the moment the host reads as offline while the dialog is still up.
- */
-export async function leaveHostWithRevokeHeld(
+/** Presses the dialog's destructive button, which has to read `label`. */
+export async function confirmHostRemoval(
   page: Page,
-  gate: DaemonWebSocketGate,
-): Promise<{ release(): void }> {
-  const revoke = gate.routeClientRequests(
-    (request) => (request.type === "access.credential.revoke.request" ? "hold" : null),
-    "Hold the credential revoke",
-  );
-  await confirmation(page).getByRole("button", { name: "Leave host", exact: true }).click();
-  await revoke.waitForHeldRequest();
-  return {
-    release() {
-      revoke.remove();
-      revoke.release();
-    },
-  };
+  label: "Leave host" | "Remove",
+): Promise<void> {
+  await confirmation(page).getByRole("button", { name: label, exact: true }).click();
+}
+
+export async function expectRemoveConfirmation(page: Page): Promise<void> {
+  const dialog = confirmation(page);
+  await expect(dialog.getByText("Remove host", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+}
+
+export async function cancelHostRemoval(page: Page): Promise<void> {
+  await confirmation(page).getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(confirmation(page)).toHaveCount(0);
+}
+
+/** Waits for the page to know the connection is gone, which an open dialog does not show. */
+export async function expectHostConnectionLost(page: Page): Promise<void> {
+  await expect(page.getByTestId("host-connection-error")).toBeVisible({ timeout: 30_000 });
+}
+
+/**
+ * Marks the document if "Remove host" is put on the page from now on, however briefly. Removal
+ * drops the connection while the dialog is up, which is too short a moment to assert against.
+ */
+export async function recordRemoveHostWording(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    new MutationObserver(() => {
+      if (document.body.textContent?.includes("Remove host")) {
+        document.documentElement.dataset.removeHostShown = "true";
+      }
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+}
+
+export async function expectRemoveHostNeverShown(page: Page): Promise<void> {
+  await expect(page.locator("html")).not.toHaveAttribute("data-remove-host-shown");
 }
 
 /** The devices still signed in to an account, as `paseo access ls` reports them. */

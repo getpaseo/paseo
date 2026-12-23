@@ -5,11 +5,15 @@ import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   askToLeaveHost,
-  expectLeaveConfirmation,
+  cancelHostRemoval,
+  confirmHostRemoval,
+  expectHostConnectionLost,
   expectLeaveHostOffered,
+  expectRemoveConfirmation,
+  expectRemoveHostNeverShown,
   expectRemoveHostOffered,
-  leaveHostWithRevokeHeld,
   listAccountDevices,
+  recordRemoveHostWording,
 } from "../support/helpers/host-leave";
 import { connectHostOwner } from "../support/helpers/host-owner";
 import { joinHostWithInviteLink } from "../support/helpers/host-refusal";
@@ -40,13 +44,21 @@ test("a signed-in device leaves a shared host and gives up its access", async ({
         await expectLeaveHostOffered(page);
       });
 
-      await test.step("keeps saying Leave host after the connection goes", async () => {
+      await test.step("asks again when the host drops before confirming", async () => {
         await askToLeaveHost(page);
-        const revoke = await leaveHostWithRevokeHeld(page, network);
-        await expectLeaveConfirmation(page);
+        await network.drop();
+        await expectHostConnectionLost(page);
+        await confirmHostRemoval(page, "Leave host");
+        await expectRemoveConfirmation(page);
+        await cancelHostRemoval(page);
+        network.restore();
         await expectLeaveHostOffered(page);
-        await expect(page.getByText("Remove host", { exact: true })).toHaveCount(0);
-        revoke.release();
+      });
+
+      await test.step("never says Remove host while leaving drops the connection", async () => {
+        await askToLeaveHost(page);
+        await recordRemoveHostWording(page);
+        await confirmHostRemoval(page, "Leave host");
       });
 
       await test.step("lands on the hosts list with its access revoked", async () => {
@@ -54,6 +66,7 @@ test("a signed-in device leaves a shared host and gives up its access", async ({
         await expect(page.getByTestId(`client-host-row-${daemon.serverId}`)).toHaveCount(0);
         await expectNoHostRefusalSheet(page);
         await expect(page.getByText("Host not found", { exact: true })).toHaveCount(0);
+        await expectRemoveHostNeverShown(page);
         await expect.poll(() => listAccountDevices(daemon, "Teammate")).toEqual([]);
       });
     } finally {

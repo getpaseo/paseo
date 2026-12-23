@@ -34,7 +34,7 @@ import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import {
   useHostMutations,
-  useHostRuntimeIsConnected,
+  useHostRemovalRevokesAccess,
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
@@ -412,19 +412,16 @@ function RemoveClientHostSection({
   const { data: daemonStatusData, setStatus } = useDaemonStatus();
   const [isRemoving, setIsRemoving] = useState(false);
   const daemonStatus = daemonStatusData?.status ?? null;
-  const isConnected = useHostRuntimeIsConnected(host.serverId);
-  const credentialId = useSessionStore(
-    (state) => state.sessions[host.serverId]?.serverInfo?.currentCredentialId,
-  );
+  const revokesAccess = useHostRemovalRevokesAccess(host.serverId);
   const isConfirmedNotLocalDaemon = useIsConfirmedNotLocalDaemon(host.serverId);
   const {
     kind,
     isOpen: isConfirming,
     open: openConfirmation,
     close: closeConfirmation,
+    confirm,
   } = useHostRemovalConfirmation({
-    isConnected,
-    credentialId,
+    revokesAccess,
     isLocalDaemon,
     isConfirmedNotLocalDaemon,
     stopsOwnedDaemon: isLocalDaemon && daemonStatus?.ownedByDesktop === true,
@@ -451,6 +448,7 @@ function RemoveClientHostSection({
   );
 
   const handleConfirmRemove = useCallback(() => {
+    if (!confirm()) return;
     setIsRemoving(true);
     const remove = async () => {
       let didDisableDaemonManagement = false;
@@ -499,6 +497,7 @@ function RemoveClientHostSection({
       .finally(() => setIsRemoving(false));
   }, [
     closeConfirmation,
+    confirm,
     daemonStatus,
     host.serverId,
     isLocalDaemon,

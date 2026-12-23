@@ -6,8 +6,7 @@ import { describe, expect, it } from "vitest";
 import { selectHostRemovalKind, useHostRemovalConfirmation } from "./host-removal";
 
 const signedInRemoteHost = {
-  isConnected: true,
-  credentialId: "cred_1",
+  revokesAccess: true,
   isLocalDaemon: false,
   isConfirmedNotLocalDaemon: true,
   stopsOwnedDaemon: false,
@@ -16,8 +15,7 @@ const signedInRemoteHost = {
 describe("selectHostRemovalKind", () => {
   it.each([
     ["a connected, signed-in remote host", {}, "leave"],
-    ["an offline host", { isConnected: false }, "remove"],
-    ["a host this device holds no credential on", { credentialId: undefined }, "remove"],
+    ["a host that removal would not revoke access on", { revokesAccess: false }, "remove"],
     ["a host that may yet prove to be local", { isConfirmedNotLocalDaemon: false }, "remove"],
     [
       "an attached local daemon",
@@ -34,27 +32,47 @@ describe("selectHostRemovalKind", () => {
   });
 });
 
+function openOnSignedInHost() {
+  const hook = renderHook(useHostRemovalConfirmation, { initialProps: signedInRemoteHost });
+  act(() => hook.result.current.open());
+  return hook;
+}
+
+const offline = { ...signedInRemoteHost, revokesAccess: false };
+
+function confirm(hook: ReturnType<typeof openOnSignedInHost>): boolean {
+  let confirmed = false;
+  act(() => {
+    confirmed = hook.result.current.confirm();
+  });
+  return confirmed;
+}
+
 describe("useHostRemovalConfirmation", () => {
-  it("keeps the wording it opened with while the connection drops", () => {
-    const { result, rerender } = renderHook(useHostRemovalConfirmation, {
-      initialProps: signedInRemoteHost,
-    });
+  it("keeps the confirmed wording while removal drops the connection", () => {
+    const hook = openOnSignedInHost();
 
-    act(() => result.current.open());
-    rerender({ ...signedInRemoteHost, isConnected: false });
+    expect(confirm(hook)).toBe(true);
+    hook.rerender(offline);
 
-    expect(result.current).toMatchObject({ kind: "leave", isOpen: true });
+    expect(hook.result.current).toMatchObject({ kind: "leave", isOpen: true });
+  });
+
+  it("asks again, in current words, when the host changed before confirming", () => {
+    const hook = openOnSignedInHost();
+    hook.rerender(offline);
+
+    expect(hook.result.current.kind).toBe("leave");
+    expect(confirm(hook)).toBe(false);
+    expect(hook.result.current).toMatchObject({ kind: "remove", isOpen: true });
+    expect(confirm(hook)).toBe(true);
   });
 
   it("follows the host again once closed", () => {
-    const { result, rerender } = renderHook(useHostRemovalConfirmation, {
-      initialProps: signedInRemoteHost,
-    });
+    const hook = openOnSignedInHost();
+    hook.rerender(offline);
+    act(() => hook.result.current.close());
 
-    act(() => result.current.open());
-    rerender({ ...signedInRemoteHost, isConnected: false });
-    act(() => result.current.close());
-
-    expect(result.current).toMatchObject({ kind: "remove", isOpen: false });
+    expect(hook.result.current).toMatchObject({ kind: "remove", isOpen: false });
   });
 });
